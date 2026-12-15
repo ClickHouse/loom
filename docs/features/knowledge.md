@@ -397,6 +397,9 @@ selected resources are read.
 | [`knowledge.source.sync_now`](../reference/operations/knowledge.md#knowledgesourcesync_now)       | writer | Record a request for a sync of this source (`full`: list every document; `accept_absent`: accept a held retirement); answers `starts_after`.                  |
 | [`knowledge.source.exclude`](../reference/operations/knowledge.md#knowledgesourceexclude)         | writer | Put documents on the source's exclusion list, or take them off it; a listed document's copy is retired ([below](#excluding-a-document-of-a-source)).          |
 
+From a terminal, `loom knowledge source check --namespace <ns> --name <source>` runs the
+probe of `knowledge.source.check` and exits 0 only when the source was reached.
+
 A source reads its items, of mixed types, each an object with a `type`: at most 300
 (`MAX_ITEMS`) for `gdrive`, and 20 for `linear` and `notion`, whose turns read every
 item on every pass with no pass-time bound on the listing. A `gdrive` turn stops at the
@@ -1507,7 +1510,8 @@ A server that does not state the rule answers no `access_rule`; read that as
 `not_stated`. A caller without the viewer role on the namespace or collection gets the
 refusal a collection that does not exist gives, and a refused `add` answers no rule.
 `loom knowledge source list` and `loom knowledge source add --dry-run` print the answer
-whole, and `loom call knowledge.source.inspect` reads one source.
+whole, and `loom knowledge source inspect --namespace <ns> --name <source>` reads one
+source.
 
 ### Whether a source's permissions are current
 
@@ -1843,6 +1847,18 @@ menu item in the dashboard or with the three operations:
 | `gdrive`    | `knowledge.source.push_configure` creates the channels for the account and up to 19 shared drives it belongs to and answers `active`. There is nothing to choose at the provider.                                                                                                                                                                                       |
 | `linear`    | `push_configure` answers `pending` with the notification address (`callback_url`). Create a webhook in Linear with that address, subscribed to Documents and Projects, then call `knowledge.source.push_confirm` with the answer's `generation` and the webhook's `signing_secret`.                                                                                     |
 | `notion`    | `push_configure` answers `pending` with the notification address. Add it to the Notion connection, subscribed to the page, database and data source events. `knowledge.source.push_status` with `reveal_challenge: true` shows the verification token Notion sent; verify it in Notion, then call `push_confirm` with the `generation` and the `challenge_fingerprint`. |
+
+From a terminal,
+`loom knowledge source push enable --namespace <ns> --name <source>` sends
+`push_configure`, `loom knowledge source push status --namespace <ns> --name <source>`
+prints the setup's state and its generation (`--reveal-challenge` also prints the
+verification token a pending `notion` setup holds),
+`loom knowledge source push confirm --namespace <ns> --name <source> --generation <n>`
+confirms it, with `--challenge-fingerprint <value>` for a `notion` source or
+`--signing-secret-file <file>` for a `linear` one, whose secret is read from the file or
+standard input and is never an argument, and
+`loom knowledge source push disable --namespace <ns> --name <source>` ends the setup;
+`enable`, `confirm` and `disable` write at once.
 
 [Event types to subscribe to](../architecture/source-push.md#event-types-to-subscribe-to)
 lists each event and what the turn it asks for does. Issue and comment events ask for
@@ -2570,7 +2586,9 @@ loom call knowledge.list order=recent limit=50
 loom call knowledge.list order=recent limit=50 cursor=<next_cursor>
 ```
 
-`loom call knowledge.list` is the command line's way to it. The Python client takes
+`loom docs ls --order recent` lists the documents newest first from a terminal, and
+`loom call knowledge.list` takes the cursor and the operation's other fields. The Python
+client takes
 `knowledge.list(order="recent")`, the generated clients send the same field, and the
 dashboard's Library offers it as the sort **Newest at the source**.
 
@@ -3354,17 +3372,31 @@ page a call; a server a release behind has no such op and answers `NotFound`.
 ### From a terminal
 
 `loom docs` reads a server's documents as files with the session `loom login` stored, from
-any terminal; `loom knowledge` runs on the server host.
+any terminal; `loom knowledge`, in the server package, manages their sources and schema
+checks.
 
 ```bash
 loom docs ls docs/adr/
 loom docs cat docs/adr/0001.md --lines 10:40 -n
 loom docs grep -i -C 2 'token validation' docs/
+loom docs search 'token validation' --folder docs/ --top-k 5
 ```
 
 - `loom docs ls [<prefix>]` prints a folder's entries in path order, one address a line,
-  a subfolder ending in `/`; `-l` adds a subfolder's document count and a document's
-  write time and title.
+  a subfolder ending in `/`; `-l` adds a subfolder's document count, or for a document
+  four tab-separated columns after the address: the time Loom wrote it, the title, the
+  source's date and the source's link, one empty for what the document lacks. `--tag`
+  (any one) or `--all-tags` (every one), `--no-tag`, `--since` and `--until` keep the
+  documents that pass, a day read in UTC, and a subfolder counts those.
+  `--order ingested|recent` lists every document under the folder, at any depth, newest
+  first, with no subfolder.
+- `loom docs search <query>` prints the passages that answer the query, best first, each
+  hit a block (the address, date and title; where the passage sits; its first lines),
+  then a `ranked by:` line. It takes `--top-k` (5 by default), `--folder`, `--exact`,
+  `--tag` or `--all-tags`, `--since`, `--until`, `--order relevance|recent` with
+  `more: --cursor <cursor>` on a page ordered by date, and `--explain`, and any other
+  field of `knowledge.search` as `name=value` after the query. It exits 0 when a passage
+  was printed, 1 when none matched and 2 when the search could not run.
 - `loom docs cat <address>` prints a document as stored; `--lines A:B` (or `A:` to the
   end, or `A` alone) prints a range, and `-n` prints each line as `path:line:text`.
 - `loom docs grep <pattern> [<prefix> ...]` prints each matching line as
@@ -5208,6 +5240,15 @@ missing knowledge, is resolved by naming the memory or document that now holds i
 server stores the revision it read there. A reporter lists the reports they
 filed with the same `knowledge.reports.list`, which serves anyone below admin their own
 reports alone, and adds evidence to their own report with `knowledge.reports.evidence`.
+
+From a terminal, `loom reports list --namespace <ns>` prints the queue (`--state` and
+`--kind` repeat, `--mine` lists the reports assigned to the caller and `--filed-by-me`
+the ones the caller filed), `loom reports show <report_id> --namespace <ns>` prints one
+report, and `loom reports take`, `release`, `ask-evidence`, `resolve`, `dismiss` and
+`reopen`, each with the report's id and `--namespace <ns>`, write at once with the
+version they read; `ask-evidence`, `dismiss` and `reopen` need `--reason`.
+`loom reports evidence <report_id> --namespace <ns> --run <run_id>` adds a reference, and
+`loom reports file` files a report.
 
 `knowledge.reports.list` with `group_by: ["target"]` answers the revisions the reports
 are about in place of the reports: one row for each revision of a memory row or a

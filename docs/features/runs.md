@@ -1524,6 +1524,10 @@ loom call run.revision_runs namespace=team-metrics key=metric/active-users \
 loom call run.revision_runs namespace=team-kb report_id=<report id>
 ```
 
+From a terminal, `loom history revisions <key> --namespace <ns>` prints one line a
+revision (`--kind`, `--since`, `--until`, `--limit`, `--run-namespace`, and
+`--report <id>` in place of the key).
+
 ```python
 answer = await agent.run.revision_runs("deploy_window")
 print(answer["statement"])
@@ -1720,6 +1724,10 @@ loom call run.compare_revisions namespace=team-metrics key=metric/active-users \
 loom call run.compare_revisions namespace=team-kb kind=document key=handbook/leave.md \
   baseline=3 compared=4 task_set:='{"model":["m-large"]}'
 ```
+
+From a terminal, `loom history compare <key> <baseline> <compared> --namespace <ns>`
+prints one line a side; a field of `task_set` is a `task_set.<field>=<value>` token after
+the versions.
 
 ```python
 answer = await agent.run.compare_revisions(

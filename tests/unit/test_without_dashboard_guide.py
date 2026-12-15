@@ -1,10 +1,11 @@
 """`docs/guides/without-the-dashboard.md` against the code: its table has a row for every
 entry of the dashboard's navigation and names every command family that has a view,
 every command, flag, operation, field and SDK method the page names exists, and its
-worklist sample is what `loom worklist` prints. The feature pages that describe a view's
-dashboard path are read for their commands, flags, operations and fields too, and each
-names the commands of its view. Each check reads a page and returns its faults, so the
-last case can hand it a wrong line."""
+worklist sample is what `loom worklist` prints. Every page under `docs/features/`,
+`docs/guides/`, `docs/operations/` and `docs/architecture/` is read for its commands,
+flags, operations and fields too, and a feature page names the commands of the view or
+the operations it describes. Each check reads a page and returns its faults, so the last
+case can hand it a wrong line."""
 
 from __future__ import annotations
 
@@ -40,19 +41,80 @@ VIEW, COMMAND, SDK = COLUMNS = [
     "Command, or operation for `loom call`",
     "SDK (`agent = loom.Agent(org, namespace, name)`)",
 ]
-# The feature pages that describe a view's dashboard path, each with the commands of
-# that view it names.
+# The feature pages that describe a view's dashboard path or an operation a command
+# reads, each with the commands it names.
 VIEW_COMMANDS = {
     "docs/features/regression-suites.md": ("loom suites",),
-    "docs/features/runs.md": ("loom runs list", "loom runs grade", "loom runs retract-credit"),
+    "docs/features/runs.md": (
+        "loom runs list",
+        "loom runs grade",
+        "loom runs retract-credit",
+        "loom history revisions",
+        "loom history compare",
+    ),
     "docs/features/tasks-and-decisions.md": ("loom tasks",),
     "docs/features/memory/conflicts-and-refusal.md": (
         "loom definitions",
         "loom guardrails never-save",
     ),
     "docs/features/memory/procedures-and-learnings.md": ("loom learnings",),
+    "docs/features/namespaces-and-sharing.md": (
+        "loom copy-rule save",
+        "loom copy-rule runs",
+        "loom namespace take-up",
+        "loom namespace tune",
+    ),
+    "docs/features/memory/writing.md": ("loom proposals reopen",),
+    "docs/features/knowledge.md": (
+        "loom docs search",
+        "loom knowledge source inspect",
+        "loom knowledge source push",
+        "loom knowledge source check",
+        "loom reports list",
+    ),
+    "docs/features/memory/extraction.md": ("loom memory extractions", "loom guardrails rules"),
+    "docs/features/memory/history-and-provenance.md": (
+        "loom stewardship",
+        "loom reports file",
+        "loom history restore",
+    ),
+    "docs/features/memory/retention-and-erasure.md": ("loom memory health",),
 }
-PAGES = [GUIDE, *(ROOT / page for page in VIEW_COMMANDS)]
+# The pages whose console lines are parsed: the guide and the pages that describe a
+# view's dashboard path.
+PAGES = [
+    GUIDE,
+    ROOT / "docs/features/regression-suites.md",
+    ROOT / "docs/features/runs.md",
+    ROOT / "docs/features/tasks-and-decisions.md",
+    ROOT / "docs/features/memory/conflicts-and-refusal.md",
+    ROOT / "docs/features/memory/procedures-and-learnings.md",
+]
+# Every page read for its commands, flags, operations and fields.
+DOCS_PAGES = [
+    page
+    for folder in ("features", "guides", "operations", "architecture")
+    for page in sorted((ROOT / "docs" / folder).rglob("*.md"))
+]
+# The design pages that describe a command or a flag the build lacks, each with the
+# faults it raises. An entry no page raises is built: remove it.
+NOT_BUILT = {
+    "docs/architecture/assistant.md": {
+        "loom ch-setup --rotate-analysis-key: no flag --rotate-analysis-key",
+    },
+    "docs/architecture/authority-migration.md": {
+        "loom authority migrate --apply: no flag --apply",
+        "loom authority migrate --abort: no flag --abort",
+    },
+    "docs/architecture/failure-and-recovery.md": {
+        "loom authority migrate --apply: no flag --apply",
+    },
+    "docs/architecture/document-sources.md": {
+        "loom knowledge source add|update|list --namespace <ns> --link <url>...: no flag --link",
+        "loom connection list|disconnect: no command 'connection'",
+        "loom knowledge mirror erase --all: no command 'mirror'",
+    },
+}
 WORKLIST = "## What waits for a decision"
 # The command whose answer the worklist sample prints, with its namespace.
 WORKLIST_NAMESPACE = "support"
@@ -66,6 +128,8 @@ _PRINTED = re.compile(r"(?:^[ \t]*(?:\$ )?|`)loom ([^`\n]*)", re.MULTILINE)
 # The shell words that end a command.
 _END = {"|", ">", ">>", "<", ";", "&&", "\\"}
 _NAME = re.compile(r"[a-z][a-z0-9-]*")
+# A word that stands for several subcommands, such as `accept|reject`.
+_NAMES = re.compile(rf"{_NAME.pattern}(?:\|{_NAME.pattern})+")
 _FLAG = re.compile(r"--?[A-Za-z][\w-]*")
 _FIELD = re.compile(r"([A-Za-z_][\w.]*):?=")
 _SDK_NAME = re.compile(r"agent((?:\.\w+)+)(\.\*)?")
@@ -161,27 +225,28 @@ def _options(node: Any) -> set[str]:
     return {option for argument in node["arguments"] for option in argument["option_strings"]}
 
 
-def _walk(words: list[str]) -> tuple[Any, list[str], str | None]:
-    """The parser `words` end at, the words after it, and the word that names no
-    subcommand, if one does. An SDK command is read in the SDK's parser, any other in the
-    command tree."""
-    node: Any = _sdk_parser() if words[:1] and words[0] in cli.COMMANDS else TREE
+def _walk(words: list[str]) -> tuple[list[Any], list[str], str | None]:
+    """The parsers `words` end at, the words after them, and the name that is no
+    subcommand, if one is. An SDK command is read in the SDK's parser, any other in the
+    command tree. An `a|b` word ends the walk at the parser of each of its parts."""
+    nodes: list[Any] = [_sdk_parser() if words[:1] and words[0] in cli.COMMANDS else TREE]
     rest = list(words)
-    while rest and (children := _subcommands(node)):
-        if rest[0] in children:
-            node, rest = children[rest[0]], rest[1:]
-        elif _NAME.fullmatch(rest[0]):
-            return node, rest, rest[0]
+    while rest and len(nodes) == 1 and (children := _subcommands(nodes[0])):
+        parts = rest[0].split("|") if _NAMES.fullmatch(rest[0]) else [rest[0]]
+        if all(part in children for part in parts):
+            nodes, rest = [children[part] for part in parts], rest[1:]
+        elif all(_NAME.fullmatch(part) for part in parts):
+            return nodes, rest, next(part for part in parts if part not in children)
         else:
             break
-    return node, rest, None
+    return nodes, rest, None
 
 
-def _unknown_flags(node: Any, words: list[str]) -> list[str]:
-    """The words that have the form of a flag, up to any `=`, and are no option of the
-    parser. Every command takes `--help`."""
+def _unknown_flags(nodes: list[Any], words: list[str]) -> list[str]:
+    """The words that have the form of a flag, up to any `=`, and are no option of one
+    of the parsers. Every command takes `--help`."""
     flags = [word.split("=")[0] for word in words]
-    known = _options(node) | {"--help", "-h"}
+    known = set.intersection(*map(_options, nodes)) | {"--help", "-h"}
     return [flag for flag in flags if _FLAG.fullmatch(flag) and flag not in known]
 
 
@@ -228,12 +293,12 @@ def flag_faults(page: Path) -> list[str]:
     command before it is one fault."""
     faults: list[str] = []
     for words in _printed(page):
-        node, rest, unknown = _walk(words)
+        nodes, rest, unknown = _walk(words)
         if not unknown:
-            faults += [f"loom {' '.join(words)}: no flag {f}" for f in _unknown_flags(node, rest)]
+            faults += [f"loom {' '.join(words)}: no flag {f}" for f in _unknown_flags(nodes, rest)]
     for row in _rows(page):
         for cell in row.values():
-            last: Any = None
+            last: list[Any] | None = None
             for span in code_spans(cell):
                 if span.startswith("loom "):
                     last = _walk(_words(span.removeprefix("loom ")))[0]
@@ -387,36 +452,53 @@ def test_every_command_family_is_named_in_the_table() -> None:
     assert set(_NO_VIEW_OPS.values()) <= set(NOT_IN_DASHBOARD)
 
 
-_EACH_PAGE = pytest.mark.parametrize("page", PAGES, ids=lambda page: page.name)
+def _faults_by_page(check: Callable[[Path], list[str]]) -> dict[str, set[str]]:
+    """The faults `check` finds on each docs page that has one, by the page's path."""
+    found = {str(page.relative_to(ROOT)): set(check(page)) for page in DOCS_PAGES}
+    return {page: faults for page, faults in found.items() if faults}
 
 
-@_EACH_PAGE
-def test_every_printed_command_is_a_command(page: Path) -> None:
-    # A page read for nothing would pass: every page prints commands, the guide the most.
-    assert len(_printed(page)) > (140 if page == GUIDE else 0)
-    assert not command_faults(page)
+def _not_built(kind: str) -> dict[str, set[str]]:
+    """The faults of `kind` (`command` or `flag`) the design pages raise, by page."""
+    held = {
+        page: {fault for fault in faults if f": no {kind} " in fault}
+        for page, faults in NOT_BUILT.items()
+    }
+    return {page: faults for page, faults in held.items() if faults}
 
 
-@_EACH_PAGE
-def test_every_printed_flag_is_a_flag_of_its_command(page: Path) -> None:
-    assert not flag_faults(page)
+_DIFFERS = (
+    "a fault `NOT_BUILT` lacks is a wrong line of its page; "
+    "an entry of `NOT_BUILT` its page no longer raises is built: remove it"
+)
 
 
-@_EACH_PAGE
-def test_every_operation_named_is_registered(page: Path) -> None:
-    assert not operation_faults(page)
+def test_every_printed_command_is_a_command() -> None:
+    # A page read for nothing would pass: the pages print commands, the guide the most.
+    assert len(_printed(GUIDE)) > 140
+    assert sum(len(_printed(page)) for page in DOCS_PAGES) > 1500
+    assert _faults_by_page(command_faults) == _not_built("command"), _DIFFERS
 
 
-@_EACH_PAGE
-def test_every_loom_call_field_is_a_field_of_its_operation(page: Path) -> None:
-    assert not field_faults(page)
+def test_every_printed_flag_is_a_flag_of_its_command() -> None:
+    assert _faults_by_page(flag_faults) == _not_built("flag"), _DIFFERS
+
+
+def test_every_operation_named_is_registered() -> None:
+    assert not _faults_by_page(operation_faults)
+
+
+def test_every_loom_call_field_is_a_field_of_its_operation() -> None:
+    targets = [target for page in DOCS_PAGES for target, _ in _calls(page)]
+    assert sum(target in OPERATIONS_BY_NAME for target in targets) > 200
+    assert not _faults_by_page(field_faults)
 
 
 def test_every_sdk_method_named_exists() -> None:
     assert not sdk_faults(GUIDE)
 
 
-@_EACH_PAGE
+@pytest.mark.parametrize("page", PAGES, ids=lambda page: page.name)
 def test_every_console_line_of_an_sdk_command_parses(page: Path) -> None:
     assert not console_faults(page)
 
@@ -481,11 +563,14 @@ def _worklist_sample_of(kinds: tuple[Any, ...], reasons: dict[str, str] | None =
     ("check", "page"),
     [
         (command_faults, "`loom reports lst`"),
+        (command_faults, "`loom copy-rule pause\\|resum <rule_id>`"),
         (flag_faults, "`loom history versions <key> --dif`"),
+        (flag_faults, "`loom proposals accept\\|reject <key> --shaa x`"),
         (flag_faults, _table([("Memories", "`--apply` writes it", "")])),
         (flag_faults, _table([("Memories", "`loom history versions <key>`, `--diff --dif`", "")])),
         (operation_faults, "`loom call memory.serch query=x`"),
         (field_faults, "`loom call memory.search topk=5`"),
+        (field_faults, "```console\n$ loom call memory.set memory_key=x \\\n    key=y\n```\n"),
         (operation_faults, _table([("Memories", "`memory.histroy`", "")])),
         (operation_faults, _table([("Memories", "`memory.get_by_idd include_reviews:=true`", "")])),
         (field_faults, _table([("Memories", "`memory.get_by_id include_review:=true`", "")])),
