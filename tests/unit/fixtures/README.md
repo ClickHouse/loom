@@ -34,6 +34,16 @@ statement kind the test asserts was read off the file by hand, so a parser chang
 The formatters (Prettier, Taplo) skip the directory, since they would rewrite the bytes the locators point into. The
 table above covers the JSON files at the top level only.
 
+## The PR decisions block
+
+`pr_block/` holds the Loom decisions block of a pull request description. `prd_example.md`, read by
+`test_pr_block.py`, is the block the product description shows, with the hash its text has: the renderer must write
+it byte for byte. `github_block.md` and `github_rendered.html`, read by `test_pr_block_github_fixture.py`, are a block
+holding code-like text, references and mentions and the HTML GitHub's Markdown API returned for it in `gfm` mode with
+a repository as context. The test renders the block again and checks that GitHub showed every field word for word and
+linked nothing. A change to the format sends the new block and replaces both files after reading the reply. Prettier
+skips the directory, which holds the bytes the tests compare.
+
 ## The hidden-text reader scan
 
 `hidden_readers/` is a small `server/` tree for `test_hidden_text_readers.py`: a store module with a reader of the

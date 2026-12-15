@@ -65,6 +65,16 @@ namespace being erased is not walked. A GitHub entry without a token is not walk
 cursor on each run until the window is done
 ([code index operations](../../operations/code-index-operations.md#first-index)).
 
+A description can end with a Loom decisions block: the decisions behind the change,
+between a `<!-- loom:decisions-start` line and a `<!-- loom:decisions-end` comment, one
+folded entry per decision. The worker reads a PR's lexemes, linked issues and stored
+excerpt, and so its changelog category, from the description without that block, so a
+decision's text never reads as the PR's own words. It still reads the `Loom-Run:` lines
+inside the block's end comment, which link the runs they name to the PR. The block's
+references and mentions are written inert, so GitHub links, closes and notifies nothing
+from it, and the anchor parser reads its markers as Loom's, with no `unknown_marker`
+warning.
+
 ### History stays inside the indexed head
 
 The worker fills `loom.code_pr_history` from the forge up to now, and the mirror follows
