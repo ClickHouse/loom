@@ -17,10 +17,12 @@ from server.core.hashing import (
     sha256_value,
 )
 from server.memory.domain.trust import (
+    canonical_content_sha256,
     content_sha256_of,
     live_sha256,
     row_content_hash,
     row_content_sha256,
+    same_content_as_stored,
     selected_row_sha256,
     served_value_sha256,
 )
@@ -509,3 +511,65 @@ def test_complete_mode_listing_and_point_read_tokens_agree():
     assert row_content_hash(
         {"value": served_text, "value_json": rendered}
     ) == served_content_sha256({"count": 1, "keep": "x"})
+
+
+def test_canonical_content_sha256_records_the_committed_rows_token():
+    # A fresh write records `canonical_content_sha256(value)`, and the committed row
+    # binds that same token on every surface (the read token, verify's precondition,
+    # live recomputation), so a write and its row never diverge in projection mode.
+    # The value renders unchanged (no null/empty member, no float), so the recorded
+    # token is the served rendering's hash — the previous build's token too.
+    value = {"meta": {"flag": True}, "score": 1, "term": "Example"}
+    row = _row(value)
+    assert canonical_content_sha256(value) == content_sha256_of(value)
+    assert canonical_content_sha256(value) == row_content_hash(row)
+    assert canonical_content_sha256(value) == live_sha256("", row["value"])
+    # complete mode: the canonical is the hash of the full served object, the same the
+    # committed row binds, null members and whole floats included.
+    from server.settings import settings
+
+    settings.memory_content_hash_mode = "complete"
+    full = {"count": 1.0, "none": None, "keep": "x"}
+    assert canonical_content_sha256(full) == served_content_sha256(full)
+    assert canonical_content_sha256(full) == row_content_hash(_row(full))
+    # A top-level array records the write-time full token; the committed row's stored
+    # text has normalized the float, so its token differs — as the write gate pins.
+    assert canonical_content_sha256([1.0]) == sha256_value([1.0])
+    assert row_content_hash({"value": "[1]", "value_json": "{}"}) == sha256_value([1])
+
+
+def test_canonical_content_sha256_follows_the_storage_authority(monkeypatch):
+    # Under the ClickHouse authority the canonical is the mode's hash of the served
+    # rendering; under the Postgres authority (which keeps the stored text in both
+    # columns) it is the full served value — the token a Postgres head binds, not the
+    # rendering a ClickHouse row would serve.
+    value = {"a": 1, "b": None}
+    assert canonical_content_sha256(value) == content_sha256_of(value)
+    assert canonical_content_sha256(value) == served_content_sha256({"a": 1})
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    full = served_content_sha256(value)
+    assert canonical_content_sha256(value) == full
+    assert canonical_content_sha256(value) == row_content_hash(
+        {"value": '{"a": 1, "b": null}', "value_json": '{"a": 1, "b": null}'}
+    )
+    assert canonical_content_sha256(value) != served_content_sha256({"a": 1})
+
+
+def test_same_content_as_stored_binds_a_row_from_either_build():
+    # Rows written before the projection switch hold the full-value token; rows
+    # written since hold the canonical — either stored token means the same content,
+    # and an absent stored column never restates.
+    value = {"a": 1, "b": None}
+    full = sha256_value(value)
+    canonical = canonical_content_sha256(value)
+    assert full != canonical
+    assert same_content_as_stored(value, full)
+    assert same_content_as_stored(value, canonical)
+    assert not same_content_as_stored(value, "")
+    assert not same_content_as_stored(value, sha256_value({"a": 2}))
+    assert not same_content_as_stored({"a": 1}, full)
+    # an array row keeps the write-time full token in its stored column
+    assert same_content_as_stored([1.0], sha256_value([1.0]))
+    assert not same_content_as_stored([1.0], sha256_value([1]))

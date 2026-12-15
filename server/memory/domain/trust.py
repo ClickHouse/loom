@@ -31,6 +31,7 @@ from server.core.hashing import (
     _no_repeated_key,
     hash_text,
     served_content_sha256,
+    sha256_value,
     sha256_value_json,
 )
 from server.memory.domain.provenance import is_pipeline_actor
@@ -183,6 +184,29 @@ def content_sha256_of(value: Any) -> str:
     if len(json.dumps(rendered, default=str)) > 2:
         return served_content_sha256(rendered)
     return served_content_sha256(value)
+
+
+def canonical_content_sha256(value: Any) -> str:
+    """The token a write records for `value`: the hash the committed row binds on every
+    surface. A Postgres head keeps the writer's serialization in both columns, so it
+    binds the full served value; a ClickHouse write row binds the mode's canonical hash
+    (`content_sha256_of`) — the projection rendering under `projection`, the full value
+    under `complete`. The committed row serves the same token on every surface, so its
+    stored column and `memory.get` agree with what the write recorded."""
+    if pg.enabled():
+        return served_content_sha256(value)
+    return content_sha256_of(value)
+
+
+def same_content_as_stored(value: Any, stored_sha: str) -> bool:
+    """Whether `value` is the content a row's stored `content_sha256` column binds.
+    Rows written before the projection switch hold the full-value token; rows written
+    since hold the canonical token (`canonical_content_sha256`) — either match binds the
+    same content, so a value-vs-stored comparison keeps its verdict for both
+    populations."""
+    if not stored_sha:
+        return False
+    return sha256_value(value) == stored_sha or canonical_content_sha256(value) == stored_sha
 
 
 def _parse_served(raw: str) -> Any:

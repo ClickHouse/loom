@@ -46,6 +46,7 @@ from server.memory.domain.expire_reasons import carried_reason
 from server.memory.domain.memory_types import is_definition, is_embedded
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
 from server.memory.domain.sensitive_retention import sensitive_retention
+from server.memory.domain.trust import canonical_content_sha256, same_content_as_stored
 from server.memory.store.pg_memory import policy_part
 from server.memory.store.rows import next_version, version_over
 
@@ -430,7 +431,9 @@ def _bulk_skip_gate(
         state.results.append(result)
         state.steps.append(_Step(result=result, entry=entry, row=latest.row, repeats=latest))
         return True
-    restated = state.existing_sha.get(entry.memory_key) == entry_sha
+    restated = same_content_as_stored(
+        entry.value, str(state.existing_sha.get(entry.memory_key) or "")
+    )
     # A ttl_seconds asks to change the expiry, which a read_only lock refuses even when
     # nothing else changes (memory.set: 423, refused_action 'expire').
     if (
@@ -839,9 +842,12 @@ async def _bulk_build_rows(
             # caller sends again: it goes again with that one, after it.
             _refuse_entry(state, entry.memory_key, UNCHECKED)
             continue
-        entry_sha = _content_sha256(entry.value)
+        entry_sha = canonical_content_sha256(entry.value)
         dup = identity_dupes.get(
             (entry_sha, fact_scope.scope_key(entry.tags or (), input.session_id))
+        ) or identity_dupes.get(
+            # A keeper written before the projection switch stores the full token.
+            (_content_sha256(entry.value), fact_scope.scope_key(entry.tags or (), input.session_id))
         )
         if _bulk_skip_gate(entry, entry_sha, state, dup):
             continue

@@ -16,7 +16,6 @@ from server.core import org_quota, pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
-from server.core.hashing import sha256_value as _content_sha256
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
@@ -53,7 +52,11 @@ from server.memory.domain.files import files_for_set
 from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
 from server.memory.domain.resolved_head import stale_hash_refusal
-from server.memory.domain.trust import row_content_hash
+from server.memory.domain.trust import (
+    canonical_content_sha256,
+    row_content_hash,
+    same_content_as_stored,
+)
 from server.memory.domain.value_shape import value_shape_advisories
 from server.memory.store import key_write_lock, pg_memory, review_gate
 from server.memory.store.lifecycle import finish_followups
@@ -112,7 +115,7 @@ def _guard_existing_row(
     if existing is None:
         return False, None
     existing_sha = getattr(existing, "content_sha256", "") or served_sha256(existing)
-    restated = _content_sha256(input.value) == existing_sha
+    restated = same_content_as_stored(input.value, existing_sha)
     if not restated:
         _lock.assert_unlocked(existing, "value", op="memory.set")
     if input.clear_expiry or input.ttl_seconds is not None:
@@ -149,7 +152,7 @@ def _pinned_dry_run_output(
         version=0,
         pinned=False,
         memory_id=blocker,
-        content_sha256=_content_sha256(input.value),
+        content_sha256=canonical_content_sha256(input.value),
         namespace=input.namespace,
         memory_key=input.memory_key,
         conflict_verdict="rejected",
@@ -386,7 +389,7 @@ async def _set_prepare_value(w: _SetWrite) -> None:
     input, existing, expires_at, restated = w.input, w.existing, w.expires_at, w.restated
 
     serialized_value = json.dumps(input.value)
-    new_sha = _content_sha256(input.value)
+    new_sha = canonical_content_sha256(input.value)
 
     # The set path honors the caller's key (no cross-key consolidation), so a new or changed
     # value starts at 1. A byte-identical restatement of the live value is the frequency
@@ -524,7 +527,9 @@ def _head_entities(w: _SetWrite) -> list[str]:
     tag the same text again. The parse-failure mark is not taken: it is about the model's
     replies, not the text, and an empty list lets the worker try again."""
     existing = w.existing
-    if existing is None or existing.content_sha256 != w.new_sha:
+    if existing is None or not same_content_as_stored(
+        w.input.value, str(existing.content_sha256 or "")
+    ):
         return []
     return [e for e in existing.entities if e != PARSE_FAILED_SENTINEL]
 
@@ -645,7 +650,12 @@ def _set_build_memory_row(w: _SetWrite) -> None:
             existing,
             memory_row,
             capture_origin=app_provenance.revision_capture_origin(
-                str(existing.content_sha256 or ""), str(memory_row.get("content_sha256") or "")
+                str(existing.content_sha256 or ""),
+                (
+                    str(existing.content_sha256 or "")
+                    if same_content_as_stored(input.value, str(existing.content_sha256 or ""))
+                    else str(memory_row.get("content_sha256") or "")
+                ),
             ),
         )
     else:

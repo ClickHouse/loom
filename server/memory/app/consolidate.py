@@ -54,6 +54,7 @@ from server.memory.domain.sensitivity import (
     sensitivity_tags,
     value_reads_high,
 )
+from server.memory.domain.trust import canonical_content_sha256
 from server.memory.store import vector_index as memory_vector_index
 from server.memory.store.pg_memory import AdmissionContendedError, MemoryErased
 from server.memory.store.rows import next_version
@@ -792,7 +793,7 @@ async def _write_canonical(
         cluster,
         canonical_key=canonical_key,
         canonical_value=canonical_value,
-        content_sha256=sha256_value(canonical_value),
+        content_sha256=canonical_content_sha256(canonical_value),
         version=version,
         now=now_naive,
         sensitivity=sensitivity,

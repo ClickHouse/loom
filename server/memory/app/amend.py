@@ -39,7 +39,6 @@ from server.core.datetimes import (
     to_naive_utc_second,
 )
 from server.core.errors import ValidationError
-from server.core.hashing import sha256_value
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryAmendInput, MemoryAmendOutput
 from server.memory.app.provenance import writer_actor
@@ -57,6 +56,7 @@ from server.memory.domain.delete_marks import amend_trace
 from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.past_time import world_start
 from server.memory.domain.provenance import source_class_for
+from server.memory.domain.trust import canonical_content_sha256, same_content_as_stored
 from server.memory.store.rows import MemoryRow, amend_versions
 
 log = logging.getLogger("loom.memory.amend")
@@ -128,7 +128,11 @@ async def _correction_row(
     entities = revision_entities(
         None,
         head.entities,
-        input.value if sha != head.content_sha256 else None,
+        (
+            input.value
+            if not same_content_as_stored(input.value, str(head.content_sha256 or ""))
+            else None
+        ),
         high=sensitivity == "high",
     )
     return memory_repo.build_revision_row(
@@ -216,7 +220,7 @@ async def handle_memory_amend(input: MemoryAmendInput) -> MemoryAmendOutput:
     check_update_precondition(input, head)
     start, end = _span(input, head)
     serialized = json.dumps(input.value)
-    sha = sha256_value(input.value)
+    sha = canonical_content_sha256(input.value)
     enforce_char_limit(head.char_limit, serialized)
     policy = await refuse_blacklisted(input.org, head.namespace, serialized)
 

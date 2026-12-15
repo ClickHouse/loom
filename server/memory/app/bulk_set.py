@@ -100,6 +100,7 @@ from server.memory.domain.conflicts import (
 )
 from server.memory.domain.memory_types import is_definition, is_embedded
 from server.memory.domain.temporal_sql import LIVE_STATUSES
+from server.memory.domain.trust import canonical_content_sha256
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import conflicts as conflicts_store
 from server.memory.store import identity_key, pg_memory, pg_publish, review_gate
@@ -252,7 +253,19 @@ async def _bulk_identity_dupes(
     _dedup_scope = str(_settings_dedup.memory_bulk_dedup_scope)
     if _dedup_scope == "identity" and input.entries:
         try:
-            _shas = sorted({_content_sha256(entry.value) for entry in input.entries})
+            # The keeper's stored content_sha256 is the full token on rows written before
+            # the projection switch and the canonical token on rows written since; the
+            # bloom-filter probe must carry both.
+            _shas = sorted(
+                {
+                    sha
+                    for entry in input.entries
+                    for sha in (
+                        _content_sha256(entry.value),
+                        canonical_content_sha256(entry.value),
+                    )
+                }
+            )
             params: dict[str, Any] = {
                 "org": input.org,
                 "ns": input.namespace,
@@ -1717,7 +1730,18 @@ async def _bulk_review(
         # covers the namespace-wide scope alone (`review_policy.applies`), is not read.
         state.review = state.capture = True
         state.replaced = dict(input._replaces)
-        shas = sorted({_content_sha256(entry.value) for entry in input.entries})
+        # A rejected proposal stores the full token before the projection switch and the
+        # canonical token since; read the review history by both.
+        shas = sorted(
+            {
+                sha
+                for entry in input.entries
+                for sha in (
+                    _content_sha256(entry.value),
+                    canonical_content_sha256(entry.value),
+                )
+            }
+        )
         state.rejected_shas = await capture_review.rejected_before(ch, input, shas)
         state.fact_keys = await memory_repo.keys_holding_facts(
             input.org, input.namespace, [entry.memory_key for entry in input.entries], ch=ch

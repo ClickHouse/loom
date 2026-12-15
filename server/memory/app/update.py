@@ -19,7 +19,6 @@ from server.core import pg, pg_lease
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, PreconditionFailedError
-from server.core.hashing import sha256_value as _content_sha256
 from server.core.naming import named
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
@@ -60,7 +59,13 @@ from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.temporal_sql import SERVED_STATUSES
-from server.memory.domain.trust import attests, row_content_hash, row_content_sha256
+from server.memory.domain.trust import (
+    attests,
+    canonical_content_sha256,
+    row_content_hash,
+    row_content_sha256,
+    same_content_as_stored,
+)
 from server.memory.store import key_write_lock, pg_memory
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
@@ -565,7 +570,7 @@ def _revision_entities(
 ) -> list[str] | None:
     """`revision_entities` for a revision of `existing` that sent the entities `sent`
     and leaves the row 'high' or not."""
-    changed = new_sha != existing.content_sha256
+    changed = not same_content_as_stored(new_value, str(existing.content_sha256 or ""))
     return revision_entities(sent, existing.entities, new_value if changed else None, high=high)
 
 
@@ -588,7 +593,7 @@ async def _revised_edges(
     only its declared entities' edges, so what any value's text gave the graph goes,
     after the response; so do the links of an unchanged value to the pairs the entities
     declared for it do not make."""
-    revalued = new_sha != existing.content_sha256
+    revalued = not same_content_as_stored(new_value, str(existing.content_sha256 or ""))
     graph_write_marks.note_revision(existing, memory_row, new_sha)
     if revalued or entities is not None:
         await project_revised_edges(
@@ -649,7 +654,7 @@ def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, lis
     # re-emitted whole (never an in-place ALTER).
     new_value = existing.value if input.value is None else input.value
     serialized_value = json.dumps(new_value)
-    new_sha = _content_sha256(new_value)
+    new_sha = canonical_content_sha256(new_value)
     new_tags = _revised_tags(input, existing)
     new_concepts = (
         list(getattr(existing, "concepts", None) or [])

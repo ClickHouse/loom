@@ -268,7 +268,7 @@ async def test_a_verified_idea_revised_in_its_tags_alone_still_disputes(wired, m
     from server.settings import settings
 
     monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
-    sha = update_mod._content_sha256("Deploys happen on Tuesday")
+    sha = update_mod.canonical_content_sha256("Deploys happen on Tuesday")
     verified = _row(
         memory_type="preference",
         status="active",

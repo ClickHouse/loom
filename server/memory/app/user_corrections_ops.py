@@ -48,7 +48,7 @@ from server.memory.app.user_corrections import blank_forgotten, counts_now
 from server.memory.domain import fact_scope
 from server.memory.domain import user_corrections as uc
 from server.memory.domain.temporal_sql import served_statuses
-from server.memory.domain.trust import row_content_sha256
+from server.memory.domain.trust import row_content_hash
 from server.memory.store import reads
 from server.memory.store import user_corrections as store
 from server.memory.store.rows import MemoryRow, version_time
@@ -472,11 +472,13 @@ async def _readable_row(
 
 
 async def _pin(row: MemoryRow) -> MemorySetOutput:
-    """Pin the row at its own identity, refused when it changed since it was read."""
+    """Pin the row at its own identity, refused when it changed since it was read. The
+    precondition is the hash `memory.set` checks (`row_content_hash`, the one `memory.get`
+    serves), not the stored column, so an unchanged row pins on either population."""
     from server.memory.app.handlers import handle_memory_pin
 
     return await handle_memory_pin(
-        set_input_from_row(row, pinned=True, if_match_sha256=row_content_sha256(row))
+        set_input_from_row(row, pinned=True, if_match_sha256=row_content_hash(row))
     )
 
 
