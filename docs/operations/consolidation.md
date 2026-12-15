@@ -111,7 +111,7 @@ vector search once the worker's walk over every memory reaches them, one slice o
    ClickHouse: until then such a memory's commit answers 503 `OVERLOADED`
    (`reason: "rollout_incomplete"`) and the run stops part way;
    run it again once the servers have rolled
-   ([rolling upgrades](../architecture/rolling-upgrades.md), rule 295).
+   ([rolling upgrades](../architecture/rolling-upgrades.md), rule 297).
 
 6. Hand out the receipt's `set_up_again` list (the source org's service accounts, bots
    and connected accounts, whichever namespaces the bundle selects), and register the

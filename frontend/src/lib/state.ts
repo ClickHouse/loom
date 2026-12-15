@@ -45,6 +45,7 @@ export type View =
   | "admin:health"
   | "admin:guardrails"
   | "admin:policies"
+  | "admin:legal_holds"
   | "admin:suites"
   | "admin:activity"
   | "admin:usage"
@@ -75,6 +76,7 @@ export const ALL_VIEWS: View[] = [
   "admin:health",
   "admin:guardrails",
   "admin:policies",
+  "admin:legal_holds",
   "admin:suites",
   "admin:activity",
   "admin:usage",
@@ -95,6 +97,7 @@ const CANONICAL_PATH: Partial<Record<View, string>> = {
   browse: "spaces",
   setup: "settings",
   "connected-accounts": "settings/connected-accounts",
+  "admin:legal_holds": "admin/legal-holds",
   // Where a source worker profile's authorization server sends the browser back.
   "worker-connect": "worker-connect/callback",
 };
@@ -203,6 +206,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // (`?revision=`; without it the page shows the current one), and the shared collection
   // whose suites the page reads in place of the namespace's (`?suites_of=`).
   "admin:suites": ["suite", "revision", "suites_of"],
+  // The hold open on Legal holds, by its namespace and id (hold numbers restart in each
+  // namespace), and whether the page lists every namespace (`all=1`).
+  "admin:legal_holds": ["hold", "hold_ns", "all"],
 };
 
 /** The key naming the namespace a page shows. The app's own addresses carry it first (a

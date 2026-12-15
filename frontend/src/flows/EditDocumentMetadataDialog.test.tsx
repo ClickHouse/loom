@@ -182,6 +182,36 @@ describe("EditDocumentMetadataDialog", () => {
     },
   );
 
+  it("a save that drops a held document's source tag says why, keeps the edit and opens the hold", async () => {
+    vi.mocked(updateKnowledgeMetadata).mockRejectedValue(
+      new ApiError({
+        status: 423,
+        code: "LEGAL_HOLD",
+        message: "'Refunds' is on legal hold H-7 (Matter 2026-14), so its source tags can't be removed.",
+        detail: { hold_ids: ["H-7"], held: ["docs/refunds.md"], held_count: 1, namespace: "team" },
+      }),
+    );
+    const { onSaved, onOpenChange } = await mount();
+    expect(
+      await screen.findByText("'Refunds' is on legal hold H-7 (Matter 2026-14), so its source tags can't be removed."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open the hold" })).toBeInTheDocument();
+    expect(screen.queryByText(/^Save failed: /)).toBeNull();
+    expect(screen.getByLabelText("Title")).toHaveValue("Refund escalation");
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+  });
+
+  it("a save the holds could not be checked for says nothing was saved", async () => {
+    vi.mocked(updateKnowledgeMetadata).mockRejectedValue(
+      new ApiError({ status: 503, code: "HOLDS_UNREADABLE", message: "x", detail: { retryable: true } }),
+    );
+    await mount();
+    expect(
+      await screen.findByText("Loom couldn't check legal holds, so nothing was saved. Try again in a minute."),
+    ).toBeInTheDocument();
+  });
+
   it("a document deleted since the dialog opened says so and offers Reload", async () => {
     vi.mocked(updateKnowledgeMetadata).mockRejectedValue(
       new ApiError({ status: 404, code: "NOT_FOUND", message: "no live document with source_uri='docs/refunds.md'" }),

@@ -368,6 +368,15 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "live answers `reason: live` and restores nothing.\n"
         "ARGS: `source_uri`; `if_revision` restores only that deleted revision."
     ),
+    "knowledge.legal_hold.place": (
+        "WHAT: Preserve a namespace's documents for a legal matter: a source's documents "
+        "or named documents stay undeletable and unmovable until a namespace admin "
+        "releases the hold.\n"
+        "WHEN: 'put a legal hold on', 'preserve these meetings for the matter'.\n"
+        "WHEN NOT: protecting one memory is memory.lock.\n"
+        "ARGS: reason, targets [{kind: source|document, value}], dry_run first to see "
+        "what it covers."
+    ),
     "knowledge.delete": (
         "WHAT: Tombstone a document by `source_uri`. Searches stop "
         "returning it immediately; the row is preserved for audit.\n"
@@ -687,7 +696,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Guarded ops answer 423 LOCKED with the reason. Only an admin loosens.\n"
         "WHEN: 'make sure this never changes', 'freeze the deploy window', "
         "'this must not be deleted / forgotten', 'protect this fact', "
-        "'legal hold on X', 'keep this exactly as is'.\n"
+        "'keep this exactly as is'.\n"
         "WHEN NOT: Keeping a fact ahead of later conflicting writes is "
         "memory.pin; sharing it is memory.promote. Never lock on inferred "
         "intent.\n"

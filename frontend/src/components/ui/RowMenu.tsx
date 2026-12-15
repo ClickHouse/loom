@@ -26,6 +26,8 @@ export interface RowMenuProps {
   items: RowMenuItem[];
   /** -1 inside a grid row that is one tab stop (its keys reach the menu). */
   tabIndex?: number;
+  /** Called as the menu opens: an item that needs a read before it is offered asks here. */
+  onOpen?: () => void;
 }
 
 /**
@@ -38,7 +40,7 @@ export interface RowMenuProps {
  * closing menu gives back opens no tooltip: the person just used the button, and the
  * tooltip would cover the control beside it.
  */
-export function RowMenu({ name, items, tabIndex }: RowMenuProps) {
+export function RowMenu({ name, items, tabIndex, onOpen }: RowMenuProps) {
   const label = `Actions for ${name}`;
   const prefix = useId();
   // Set while Radix gives the focus back (synchronously, in its own close handler, unless
@@ -49,7 +51,7 @@ export function RowMenu({ name, items, tabIndex }: RowMenuProps) {
     prefix,
   );
   return (
-    <Dropdown modal={false}>
+    <Dropdown modal={false} onOpenChange={(open) => open && onOpen?.()}>
       <MenuTrigger>
         {/* The default 32 px size, as Click UI's Table row actions. */}
         <IconButton

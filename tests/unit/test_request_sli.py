@@ -1314,6 +1314,13 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/identity/app/conversation_logging.py", "check_may_set_logging", cond),
         # The wording of a refusal another check decided.
         ("server/memory/app/decision_extract.py", "_readable_names", never),
+        # (a legal hold refuses either way; this picks whether the refusal names the hold)
+        ("server/knowledge/app/legal_holds.py", "assert_not_held", never),
+        # A document or source is served either way; this picks whether its legal hold
+        # fields are shown.
+        ("server/knowledge/app/legal_holds.py", "admin_held_sets", never),
+        # Each namespace a legal hold listing names: an unverified verdict marks.
+        ("server/knowledge/app/legal_holds.py", "_named_scope", cond),
         # (the ADMIN check refused the link; this picks 403 or NOT_A_TRACKER_NAMESPACE)
         ("server/code/app/repo_admin.py", "_tracker_or_refuse", never),
         # (the scope's protection refused the change; this picks whether it is named)

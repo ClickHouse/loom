@@ -1142,18 +1142,21 @@ it is deleted, or when an admin dismisses the corrections with
 The `evidence_changed` kind lists the served facts of the namespace whose source document
 changed or is gone. The rule that finds them is the one
 [the curator](../architecture/curator.md) lists its stale facts with: the worklist reads
-that rule's answer and compares nothing itself. The rule judges two kinds of fact. A fact
-graded `cited` is listed when a shared document it cites holds another title or text than
-the fact cited, or was deleted. A definition taken from a shared document (its
+that rule's answer and compares nothing itself. The rule judges three kinds of fact. A
+fact graded `cited` is listed when a shared document it cites holds another title or text
+than the fact cited, or was deleted. A definition taken from a shared document (its
 `source_resource_id` is the document's address) is listed when the document was written
-or deleted after the definition was. A fact filed under one user or one session is not
+or deleted after the definition was. A decision mined from a document is listed when its
+[lineage edge](../architecture/decision-lineage.md) is `kept`: the document was gone and
+the decision stays, frozen. A fact filed under one user or one session is not
 judged by the rule, so it is never listed, and neither is a fact that cites the revision
 its document still serves.
 
 Each one is an item, as under every kind of memory rows, ordered by its key's served
 reads. Its `state` says what happened to the document: `source_changed` (the document
 holds another title or text than the fact cited or, for a definition, was written after
-it) or `source_gone` (the namespace holds no live document at that address). An item
+it) or `source_gone` (the namespace holds no live document at that address or, for a
+mined decision, its document is gone). An item
 names no document: no address, title, revision or hash. A fact that is also conflicted is
 one item under each of the two kinds, and `state` is on this kind's item alone.
 

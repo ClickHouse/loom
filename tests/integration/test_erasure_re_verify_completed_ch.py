@@ -408,6 +408,119 @@ async def test_a_users_late_receipts_go_and_later_reads_stay(
     assert await hygiene._re_verify_run(ch, args) == 0
 
 
+def _lineage_edge(org: str, namespace: str, key: str, version: int, **over: Any) -> dict[str, Any]:
+    """A lineage edge of an extractor decision in `namespace` quoting NS's document."""
+    row = {
+        "org": org,
+        "namespace": namespace,
+        "agent": "loom-decisions",
+        "memory_key": key,
+        "doc_namespace": NS,
+        "source_uri": "notes/handover.md",
+        "memory_id": str(uuid.uuid4()),
+        "section": "Handover",
+        "origin": "document",
+        "item_type": "other_document",
+        "quotes": '[{"text": "The rota moves on Mondays."}]',
+        "state": "live",
+        "version": version,
+    }
+    return {**row, **over}
+
+
+async def _lineage_heads(ch: Any, org: str) -> dict[str, tuple[str, str, str, str]]:
+    """key -> (namespace, cause, quotes, doc_user_id) of each edge head."""
+    rows = await ch.query_all(
+        "SELECT memory_key, namespace, cause, quotes, doc_user_id"
+        " FROM loom.decision_sources FINAL WHERE org = {org:String}",
+        params={"org": org},
+    )
+    return {
+        str(r["memory_key"]): (
+            str(r["namespace"]),
+            str(r["cause"]),
+            str(r["quotes"]),
+            str(r["doc_user_id"]),
+        )
+        for r in rows
+    }
+
+
+async def test_lineage_edges_a_namespace_saga_left_go_or_are_stamped(
+    ch: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A saga of a build without the lineage steps left the namespace's edges and another
+    namespace's edge quoting its document: the first go, the second is stamped `erasure`
+    without its quote, and an edge written after the census stays as written."""
+    from server.cli import hygiene
+    from server.erasure.store.steps_lineage import version_at
+
+    org = unique_org("re-verify")
+    recorded, verified = _recorded_and_verified()
+    erasure_id = await _completed_saga(org, recorded, verified)
+    before, after = (
+        version_at(verified - timedelta(seconds=30)),
+        version_at(verified + timedelta(seconds=30)),
+    )
+    quote = '[{"text": "The rota moves on Mondays."}]'
+    await ch.insert(
+        "loom.decision_sources",
+        [
+            _lineage_edge(org, NS, "here", before),
+            _lineage_edge(org, "trunk", "quoting", before),
+            _lineage_edge(org, "trunk", "later", after),
+        ],
+    )
+    args = _args(org, erasure_id, recorded)
+    assert await hygiene._re_verify_run(ch, args) == 1
+    assert "    decision lineage edges before the census: 2\n" in capsys.readouterr().out
+
+    args.resume = True
+    assert await hygiene._re_verify_run(ch, args) == 0
+    assert "before the census: deleted 2; left 0\n" in capsys.readouterr().out
+    assert await _lineage_heads(ch, org) == {
+        "quoting": ("trunk", "erasure", "[]", ""),
+        "later": ("trunk", "", quote, ""),
+    }
+
+    args.resume = False
+    assert await hygiene._re_verify_run(ch, args) == 0
+
+
+async def test_lineage_edges_quoting_a_users_documents_are_stamped(
+    ch: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A user saga of a build without the lineage step deleted the user's documents and
+    left the edges quoting them: found by the uploader they record, they are stamped
+    `erasure` without the quote or the user's id; another uploader's edge stays."""
+    from server.cli import hygiene
+    from server.erasure.store.steps_lineage import version_at
+
+    org = unique_org("re-verify")
+    user = f"u-{uuid.uuid4().hex[:12]}"
+    recorded, verified = _recorded_and_verified()
+    erasure_id = await _completed_saga(org, recorded, verified, user_id=user)
+    before = version_at(verified - timedelta(seconds=30))
+    quote = '[{"text": "The rota moves on Mondays."}]'
+    await ch.insert(
+        "loom.decision_sources",
+        [
+            _lineage_edge(org, "trunk", "theirs", before, doc_user_id=user),
+            _lineage_edge(org, "trunk", "another", before, doc_user_id="someone-else"),
+        ],
+    )
+    args = _args(org, erasure_id, recorded)
+    assert await hygiene._re_verify_run(ch, args) == 1
+    assert "    decision lineage edges before the census: 1\n" in capsys.readouterr().out
+
+    args.resume = True
+    assert await hygiene._re_verify_run(ch, args) == 0
+    assert await _lineage_heads(ch, org) == {
+        "theirs": ("trunk", "erasure", "[]", ""),
+        "another": ("trunk", "", quote, "someone-else"),
+    }
+
+
 def _purge_args(org: str, erasure_id: str) -> argparse.Namespace:
     args = _args(org, erasure_id, datetime(1970, 1, 1))
     args.purge, args.completed_since = True, None
