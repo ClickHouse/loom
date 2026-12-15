@@ -563,13 +563,21 @@ export async function deleteKnowledge(
   });
 }
 
-export type RestoreRefusal = "not_found" | "live" | "revision_mismatch" | "not_restorable" | "expired";
+export type RestoreRefusal = "not_found" | "live" | "revision_mismatch" | "not_restorable" | "expired" | "purged";
+
+/** What deleted a document for good for privacy (`knowledge.restore`'s `purge_cause`). */
+export type PurgeCause = "retention" | "store_deleted" | "rule" | "channel_change" | "optout" | "erasure";
 
 export type KnowledgeRestoreResult = {
   doc_id: string;
   revision: number | null;
   chunks_restored: number;
   original: "kept" | "gone" | "none";
+  /** With reason `purged`: what removed it. */
+  purge_cause?: PurgeCause | "";
+  /** With reason `purged`: when it was purged, or when it was removed while its purge is
+   *  still to run (UTC). */
+  purged_at?: string | null;
 } & ({ restored: true; reason: "" } | { restored: false; reason: RestoreRefusal });
 
 /** Undo a delete: the deleted revision and its chunks are live again, never what an
@@ -769,6 +777,19 @@ export interface DiscussionDocument {
   participants: DiscussionParticipant[];
   turns: DiscussionTurn[];
   next_turns_cursor: string | null;
+}
+
+/** `discussion` of a search hit of a meeting or chat: who said the cited text and when. A
+ *  turn's char range counts code points of the hit's `content`. */
+export interface DiscussionHit extends Omit<DiscussionDocument, "participants" | "turns" | "next_turns_cursor"> {
+  /** Where the first cited turn starts, as a person reads it; "" without an offset. */
+  offset_text: string;
+  /** The first and last cited turns; every cited turn, up to 20, with include_turns. */
+  turns: DiscussionTurn[];
+  turn_count: number;
+  /** Each speaker of the cited turns in the order they first speak, at most 20. */
+  speakers: string[];
+  turns_truncated: boolean;
 }
 
 /** One passage of a document as an earlier ingestion wrote it. */
@@ -1007,6 +1028,9 @@ export interface KnowledgeHit {
   since?: "current" | "changed" | null;
   /** Its document was restored after the time asked with no recorded delete time. */
   restored_since?: boolean;
+  /** Who said the passage and when, for a meeting or chat; a server older than the field
+   *  sends none. */
+  discussion?: DiscussionHit | null;
 }
 
 /** A searched namespace whose method is `hnsw` that a search ranked by brute force. */

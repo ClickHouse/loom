@@ -30,6 +30,10 @@ EXEMPT: dict[str, str] = {
     "loom.analysis_canary": "the analysis probe's one row, at org '' and namespace '', a scope no tenant uses",
     "loom.instance_transfers": "a platform admin's transfer ledger, keyed by id; its namespaces name what an export copies",
     "loom.document_rules": "the name's document rules (a repository id and a switch); no content, and the namespace erasure deletes them",
+    "loom.document_removals": (
+        "removal records: an address, its hash and a cause, no content; a record acts only "
+        "on the doc_ids it removed, and a later owner's documents carry new ones"
+    ),
     "loom.legal_holds": (
         "a matter and its targets, no document text; the namespace erasure scrubs a "
         "released hold to its number, and this build places no hold, so none is active"
@@ -130,6 +134,7 @@ EXEMPT: dict[str, str] = {
 PG_EXEMPT: dict[str, str] = {
     "loom.memory_refusals": "hash-only refusal policy intentionally survives namespace reuse; no content or outside target",
     "loom.memory_deliveries": "which targets a revision still owes; beside its revision",
+    "loom.memory_unconfirmed": "rows not yet seen on every replica; keys and versions",
     "loom.memory_journal": "each row beside its revision, which the in-use check reads",
     "loom.memory_journal_floor": "the highest seq of a namespace's dropped journal partitions",
     "loom.memory_redactions": "a redaction's record; kept past its namespace's last memory",

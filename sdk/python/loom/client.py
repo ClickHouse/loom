@@ -220,6 +220,14 @@ class CodeOps:
             "_ops.CodeBlameRangeOutput", await self._agent.call("code.blame_range", body, **options)
         )
 
+    async def branch_diff(
+        self, body: _ops.CodeBranchDiffBody | None = None, /, **options: Any
+    ) -> _ops.CodeBranchDiffOutput:
+        """`code.branch.diff`."""
+        return cast(
+            "_ops.CodeBranchDiffOutput", await self._agent.call("code.branch.diff", body, **options)
+        )
+
     async def calibrate(
         self, body: _ops.CodeCalibrateBody | None = None, /, **options: Any
     ) -> _ops.CodeCalibrateOutput:
@@ -242,6 +250,14 @@ class CodeOps:
         """`code.callers`."""
         return cast(
             "_ops.CodeCallersOutput", await self._agent.call("code.callers", body, **options)
+        )
+
+    async def catch_up(
+        self, body: _ops.CodeCatchUpBody | None = None, /, **options: Any
+    ) -> _ops.CodeCatchUpOutput:
+        """`code.catch_up`."""
+        return cast(
+            "_ops.CodeCatchUpOutput", await self._agent.call("code.catch_up", body, **options)
         )
 
     async def changed_paths(
@@ -695,6 +711,12 @@ class CodeOps:
             "_ops.CodeVerifyCitationsOutput",
             await self._agent.call("code.verify_citations", body, **options),
         )
+
+    async def why(
+        self, body: _ops.CodeWhyBody | None = None, /, **options: Any
+    ) -> _ops.CodeWhyOutput:
+        """`code.why`."""
+        return cast("_ops.CodeWhyOutput", await self._agent.call("code.why", body, **options))
 
 
 class CollectionOps:
@@ -4114,6 +4136,32 @@ class ProfileSchemaOps:
         )
 
 
+class QuestionOps:
+    """The `question.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def answer(
+        self, body: _ops.QuestionAnswerBody | None = None, /, **options: Any
+    ) -> _ops.QuestionAnswerOutput:
+        """`question.answer`."""
+        return cast(
+            "_ops.QuestionAnswerOutput", await self._agent.call("question.answer", body, **options)
+        )
+
+    async def ask(
+        self, body: _ops.QuestionAskBody | None = None, /, **options: Any
+    ) -> _ops.QuestionAskOutput:
+        """`question.ask`."""
+        return cast(
+            "_ops.QuestionAskOutput", await self._agent.call("question.ask", body, **options)
+        )
+
+
 class RunOps:
     """The `run.*` operations."""
 
@@ -4861,6 +4909,7 @@ class OpsClient:
         self.procedure: ProcedureOps = ProcedureOps(agent)
         self.profile: ProfileOps = ProfileOps(agent)
         self.profile_schema: ProfileSchemaOps = ProfileSchemaOps(agent)
+        self.question: QuestionOps = QuestionOps(agent)
         self.run: RunOps = RunOps(agent)
         self.search: SearchOps = SearchOps(agent)
         self.session: SessionOps = SessionOps(agent)

@@ -12,8 +12,10 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
-from server.auth.authz import row_reach
+from server.auth.authz import row_in_scope, row_reach
+from server.code.app.common import resolve_code_identity
 from server.code.domain.index import repo_documents
 from server.code.domain.index.remote import repo_id_of
 from server.code.domain.index.repos import (
@@ -26,6 +28,7 @@ from server.code.domain.index.repos import (
 from server.code.domain.scope import current_code_scope
 from server.observability import degradations
 from server.operations.base import Role
+from server.settings import settings
 
 log = logging.getLogger("loom.repo_scope")
 
@@ -174,6 +177,50 @@ def resolve_repository(org: str, ref: str) -> Repository | None:
     if not trunk:
         trunk, tag = trunk_namespace_of(org, ref), namespace_repo_tag(org, ref)
     return by_id.get(tag.removeprefix("repo:")) if trunk and tag else None
+
+
+@dataclass(frozen=True, slots=True)
+class ReadableRepository:
+    """A configured repository the caller may read, and the code namespace a read of it
+    takes."""
+
+    repository: Repository
+    # A branch namespace of the repository the request named, else its trunk.
+    namespace: str
+    cfg: Any  # repo_for_namespace(org, namespace)
+
+
+async def readable_repository(org: str, *, repo: str, namespace: str) -> ReadableRepository | None:
+    """The configured repository `repo` (any reference `resolve_repository` takes) or the
+    code namespace `namespace` names, when the caller may read the namespace read: with
+    `repo`, `namespace` when it is a branch namespace of that repository, else the trunk.
+    None for an unknown name, an unread registry (noted) or a refusal, verified or not:
+    a caller answers each alike, so the answer never tells an unreadable repository from
+    an unknown one."""
+    named = namespace_repo_tag(org, namespace).removeprefix("repo:")
+    try:
+        found = resolve_repository(org, repo) if repo else repositories_by_id(org).get(named)
+        if found is None:
+            return None
+        read = namespace if named == found.repo_id else found.code_namespace
+        cfg = repo_for_namespace(org, read)
+    except RegistryUnread as e:  # unread: closed, as an unknown name
+        degradations.partial("identity", "repo_registry_unread", e)
+        return None
+    if cfg is None or not await row_in_scope(org, read, Role.VIEWER):
+        return None
+    return ReadableRepository(found, read, cfg)
+
+
+async def requested_repository(input: Any) -> tuple[str, ReadableRepository | None]:
+    """(org, `readable_repository`) of a request that names its repository by `repo` or
+    a code `namespace`: with neither, the deployment's code namespace
+    (`resolve_code_identity`)."""
+    org = input.org or settings.code_org
+    named = input.named_namespace
+    if not input.repo and not named:
+        org, named = resolve_code_identity(input.org, input.namespace)
+    return org, await readable_repository(org, repo=input.repo, namespace=named)
 
 
 async def anchor_targets(org: str, repo_ids: Sequence[str]) -> dict[str, AnchorTarget]:

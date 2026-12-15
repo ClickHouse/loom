@@ -42,6 +42,16 @@ _capsule: SessionProtection | None = None
 _no_state = False
 
 
+def workload_agent(env: Mapping[str, str] | None = None) -> bool:
+    """Whether the command runs as a workload agent: `LOOM_CLIENT_ID` with a workload token
+    (`LOOM_WORKLOAD_TOKEN` or `LOOM_WORKLOAD_TOKEN_FILE`)."""
+    environ = os.environ if env is None else env
+    return bool(
+        environ.get("LOOM_CLIENT_ID")
+        and (environ.get("LOOM_WORKLOAD_TOKEN") or environ.get("LOOM_WORKLOAD_TOKEN_FILE"))
+    )
+
+
 def declares(env: Mapping[str, str] | None = None, stdout: TextIO | None = None) -> bool:
     """Whether this command declares session protection.
 
@@ -60,10 +70,7 @@ def declares(env: Mapping[str, str] | None = None, stdout: TextIO | None = None)
         terminal = out.isatty()
     except (AttributeError, OSError, ValueError):
         return False
-    agent = environ.get("LOOM_CLIENT_ID") and (
-        environ.get("LOOM_WORKLOAD_TOKEN") or environ.get("LOOM_WORKLOAD_TOKEN_FILE")
-    )
-    return terminal is True and not agent
+    return terminal is True and not workload_agent(environ)
 
 
 @contextlib.contextmanager

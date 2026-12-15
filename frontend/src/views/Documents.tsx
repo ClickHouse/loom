@@ -97,7 +97,7 @@ import {
   namespaceLabel,
   repeatedTitles,
 } from "../lib/collections";
-import { fmtInt, formatBytesShort } from "../lib/format";
+import { fmtInt, formatBytesShort, utcDate } from "../lib/format";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { ALL_DOCUMENTS, linkedAll, placeQuery } from "../lib/libraryPlace";
 import { isRefusal, listAcross, MAX_PLACES_READ, type PlaceFailure } from "../lib/libraryAcross";
@@ -300,14 +300,26 @@ const NO_LIST_TO_ADD =
   "The collections could not be loaded, so My files is not known yet; load them again to add here.";
 const ADD_WAITS = "My files is not known until the collections are loaded.";
 
-// Why a restore left the document deleted (`knowledge.restore`'s `reason`).
-const RESTORE_REFUSED: Record<RestoreRefusal, string> = {
+// Why a restore left the document deleted (`knowledge.restore`'s `reason`); `purged` has
+// a sentence of its own (`restoreRefusedText`).
+const RESTORE_REFUSED: Record<Exclude<RestoreRefusal, "purged">, string> = {
   not_found: "the namespace no longer holds it",
   live: "a live version is already there",
   revision_mismatch: "it changed since it was deleted",
   not_restorable: "an erasure reached it, or no delete retired it",
   expired: "the delete is too old to undo",
 };
+
+/** The toast of a restore that left `label` deleted. */
+function restoreRefusedText(label: string, r: { reason: RestoreRefusal; purged_at?: string | null }): string {
+  if (r.reason === "purged") {
+    const day = utcDate(r.purged_at);
+    return day
+      ? `${label} was deleted for good on ${day}, so it can't be restored.`
+      : `${label} was deleted for good, so it can't be restored.`;
+  }
+  return `${label} was not restored: ${RESTORE_REFUSED[r.reason]}`;
+}
 
 export function Documents() {
   const picked = useIdentity();
@@ -713,13 +725,16 @@ export function Documents() {
   // Review queue name it beside `?doc=`). It shows once the preview of its document has
   // read it, a render after the preview opened, so it stacks over it: two dialogs opened
   // in one render each hide the other from assistive technology. Closing it leaves the
-  // preview open.
+  // preview open. A draft of a new document, at an address no document holds yet, opens
+  // alone (`newDraftAt`), and closing it leaves the address.
   const draftId = useUrlParam("draft");
   const docParam = useUrlParam("doc");
-  const reviewed =
-    draftId && previewEntry && !previewLoading && (docParam === null || docParam === previewEntry.source_uri)
-      ? previewEntry
-      : null;
+  const [newDraftAt, setNewDraftAt] = useState<{ namespace: string; uri: string } | null>(null);
+  let reviewed: { namespace: string; uri: string } | null = null;
+  if (draftId && previewEntry) {
+    if (!previewLoading && (docParam === null || docParam === previewEntry.source_uri))
+      reviewed = { namespace: previewEntry.namespace || identity.namespace, uri: previewEntry.source_uri };
+  } else if (draftId && newDraftAt && docParam === newDraftAt.uri) reviewed = newDraftAt;
   const [, setDraftMoves] = useState(0);
   const setDraft = (id: string | null) => {
     setViewParam("draft", id);
@@ -1104,9 +1119,13 @@ export function Documents() {
     linkedMark.current = urlParam("mark");
     clearPendingDoc();
     // A link to a document the namespace does not hold opens nothing, and the URL stops
-    // naming it; a failed read says so and keeps the link.
-    handlers.current.openByUri(uri, () => setViewParam("doc", null));
-  }, [pendingDocSourceUri, rows, rowsScope, collection, shown, clearPendingDoc, readKey]);
+    // naming it, unless it names a draft there: a new document's review opens alone. A
+    // failed read says so and keeps the link.
+    const draft = urlParam("draft");
+    handlers.current.openByUri(uri, () =>
+      draft ? setNewDraftAt({ namespace: collection ?? identity.namespace, uri }) : setViewParam("doc", null),
+    );
+  }, [pendingDocSourceUri, rows, rowsScope, collection, shown, clearPendingDoc, readKey, identity.namespace]);
   // After a row's delete, the read that drops the row hands focus to the search field (a
   // move's dialog hands it there itself as it closes).
   useEffect(() => {
@@ -1153,7 +1172,7 @@ export function Documents() {
         setDeleteConflict({ entry: r, conflict });
         return;
       }
-      toast(`Deleted ${source_uri}`, "ok", undoNotice(place, source_uri));
+      toast(`Deleted ${source_uri}`, "ok", undoNotice(place, source_uri, r.title));
     } catch (e) {
       const held = holdErrorCopy(e, "delete");
       if (held) {
@@ -1168,7 +1187,7 @@ export function Documents() {
       toastCommitted(
         e,
         `Deleted ${source_uri}; the list may show it for a moment, and Undo may need a moment too`,
-        undoNotice(place, source_uri),
+        undoNotice(place, source_uri, r.title),
       );
     }
     // The row and its menu leave with the next read: focus then goes to the search.
@@ -1195,7 +1214,9 @@ export function Documents() {
   };
 
   // The delete's Undo: the place it was deleted from, whatever the page shows now.
-  const onRestore = async (place: { org: string; namespace: string }, source_uri: string) => {
+  // The document is named by its title, and by its address only when it has none.
+  const onRestore = async (place: { org: string; namespace: string }, source_uri: string, title = "") => {
+    const label = title || source_uri;
     // The Undo button leaves with its notice: focus goes to the search, or to the page
     // when the notice outlived the Library.
     (searchRef.current ?? document.getElementById("main"))?.focus();
@@ -1203,24 +1224,22 @@ export function Documents() {
       const r = await restoreKnowledge(place, source_uri);
       if (r.restored) {
         toast(
-          r.original === "gone"
-            ? `Restored ${source_uri}; its uploaded original was already removed`
-            : `Restored ${source_uri}`,
+          r.original === "gone" ? `Restored ${label}; its uploaded original was already removed` : `Restored ${label}`,
           "ok",
         );
         reloadAfterWrite();
       } else {
-        toast(`${source_uri} was not restored: ${RESTORE_REFUSED[r.reason]}`, "info");
+        toast(restoreRefusedText(label, r), "info");
       }
     } catch (e) {
       // Refused for now (another write holds the source, or a delivery may still land, which
       // can wait on an operator): the notice comes back with its Undo, which left when pressed.
       if (e instanceof ApiError && e.code === "BACKEND_UNAVAILABLE") {
         toastWithId(
-          `${source_uri} is not restored yet; try Undo again later`,
+          `${label} is not restored yet; try Undo again later`,
           "info",
           e,
-          undoNotice(place, source_uri),
+          undoNotice(place, source_uri, title),
         );
         return;
       }
@@ -1228,9 +1247,9 @@ export function Documents() {
     }
   };
   // A delete's notice options: its key (a later delete of the document replaces it) and Undo.
-  const undoNotice = (place: { org: string; namespace: string }, source_uri: string) => ({
+  const undoNotice = (place: { org: string; namespace: string }, source_uri: string, title = "") => ({
     key: `delete:${place.org}/${place.namespace}/${source_uri}`,
-    action: { label: "Undo", run: () => void onRestore(place, source_uri) },
+    action: { label: "Undo", run: () => void onRestore(place, source_uri, title) },
   });
 
   const onDownload = async (r: KnowledgeEntry) => {
@@ -3251,9 +3270,14 @@ export function Documents() {
       <Modal
         open={!!reviewed}
         onOpenChange={(v) => {
-          if (!v) setDraft(null);
+          if (v) return;
+          setDraft(null);
+          if (!previewEntry && newDraftAt) {
+            setNewDraftAt(null);
+            setViewParam("doc", null);
+          }
         }}
-        title={docsText("ui.review.title", { uri: reviewed?.source_uri ?? "" })}
+        title={docsText("ui.review.title", { uri: reviewed?.uri ?? "" })}
         className="max-w-[1100px] w-full"
         initialFocus="dialog"
       >
@@ -3261,8 +3285,8 @@ export function Documents() {
           <Suspense fallback={<Loading label={docsText("ui.review.draft_loading")} className="h-24" />}>
             <DraftReview
               org={identity.org}
-              namespace={previewNs}
-              sourceUri={reviewed.source_uri}
+              namespace={reviewed.namespace}
+              sourceUri={reviewed.uri}
               draftId={draftId}
               // A decision changes the document's drafts, a publish its text and its row's
               // badge: the list and the preview under the review are read again.

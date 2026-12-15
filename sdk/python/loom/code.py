@@ -848,6 +848,71 @@ class CodeClient:
                 body[key] = value
         return await self._agent.transport.post("/v1/code.blame_range", body)
 
+    async def why(
+        self,
+        path: str,
+        start_line: int,
+        end_line: int | None = None,
+        *,
+        repo: str = "",
+        at_commit: str = "",
+        limit_prs: int = 3,
+        namespace: str = "",
+    ) -> dict[str, Any]:
+        """Why lines `start_line`-`end_line` of `path` exist (`end_line` defaults to
+        `start_line`): the merged PRs that last changed them, the runs you can read
+        linked to each, with their goal, summary, decisions and checks, and the
+        decisions linked to the file. `repo` names the repository (owner/name, a remote
+        URL or a code namespace; '' = `namespace`, else the deployment's code
+        namespace); `at_commit` the commit the line numbers were read at. `verdict` is
+        `found`, `no_readable_run` or `unknown` with `causes`; PR history must be on."""
+        body: dict[str, Any] = {
+            "path": path,
+            "start_line": start_line,
+            "end_line": start_line if end_line is None else end_line,
+            "limit_prs": limit_prs,
+        }
+        for key, value in (("repo", repo), ("at_commit", at_commit), ("namespace", namespace)):
+            if value:
+                body[key] = value
+        return await self._agent.transport.post("/v1/code.why", body)
+
+    async def catch_up(
+        self,
+        *,
+        path: str = "",
+        prefix: str = "",
+        symbol: str = "",
+        repo: str = "",
+        since: str = "last",
+        until: str = "",
+        remember: bool = False,
+        limit: int = 100,
+        namespace: str = "",
+    ) -> dict[str, Any]:
+        """What merged in an area since you last caught up there: the merged PRs that
+        touched a file (`path`), a folder (`prefix`, `/` for the whole repository) or a
+        `symbol`'s definition files, oldest first and grouped by module, each with its
+        stored brief's headline, the runs you can read linked to it, its decisions and a
+        checks summary. Name exactly one scope (ValueError otherwise). `since` is `last`
+        (after your position here, else the last 30 days), a date, a date and time, an
+        answer's `next_since` or a commit; `until` '' is the indexed head. `remember`
+        keeps the newest PR listed as your position: pass it only when the person asks to
+        mark the area as read. `repo` and `namespace` are sent only when given."""
+        scopes = {"path": path, "prefix": prefix, "symbol": symbol}
+        named = {key: value for key, value in scopes.items() if value}
+        if len(named) != 1:
+            raise ValueError("name exactly one of path, prefix or symbol")
+        body: dict[str, Any] = {**named, "limit": limit}
+        for key, value in (("repo", repo), ("until", until), ("namespace", namespace)):
+            if value:
+                body[key] = value
+        if since != "last":
+            body["since"] = since
+        if remember:
+            body["remember"] = True
+        return await self._agent.transport.post("/v1/code.catch_up", body)
+
     async def first_build(
         self,
         *,
