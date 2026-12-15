@@ -96,7 +96,7 @@ def test_show_prints_the_hold_and_how_to_list_its_documents(
         "Targets: source weekly-planning (live) · 31 documents; "
         "document Acme MSA (docs://acme-msa.pdf) · 1 document",
         "Covers 32 documents",
-        "List the documents with: loom holds show H-7 --namespace legal --documents",
+        "List the documents with: loom holds show H-7 --namespace legal --documents --org acme",
     ]
     op, body = wire.calls[0]
     assert op == "knowledge.legal_hold.get" and body["hold_id"] == "h-7"
@@ -346,6 +346,21 @@ def test_apply_command_keeps_the_typed_order_and_quotes() -> None:
     assert (
         cli_holds.apply_command(args)
         == 'loom holds update h-7 --namespace legal --remove-source "weekly planning"'
+    )
+
+
+def test_apply_command_repeats_the_session_options_without_url_userinfo() -> None:
+    args = argparse.Namespace(
+        holds_cmd="release",
+        hold_id="H-7",
+        given=[("--namespace", "legal"), ("--dry-run", None)],
+        org="acme",
+        server="https://ci:s3cret@loom.example",
+        profile="ci",
+    )
+    assert cli_holds.apply_command(args) == (
+        "loom holds release H-7 --namespace legal "
+        "--org acme --server https://loom.example --profile ci"
     )
 
 

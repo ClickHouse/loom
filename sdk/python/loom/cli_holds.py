@@ -32,6 +32,7 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final, TextIO
 
+from loom import cli_output
 from loom.cli_curator import _line, _session, _session_options
 from loom.errors import LoomError
 
@@ -262,10 +263,9 @@ def _typed(args: argparse.Namespace, *, leave_out: Sequence[str]) -> list[str]:
         if flag in leave_out:
             continue
         words.append(flag if value is None else f"{flag} {_quoted(value)}")
-    for flag in ("org", "server", "profile"):
-        if value := getattr(args, flag, None):
-            words.append(f"--{flag} {_quoted(value)}")
-    return words
+    # The session options as every printed command repeats them: the server address
+    # holds no `user:password@`.
+    return words + [_quoted(word) for word in cli_output.session_words(args)]
 
 
 def hold_label(args: argparse.Namespace) -> str:
@@ -567,11 +567,10 @@ def _render(args: argparse.Namespace, answer: Mapping[str, Any]) -> list[str]:
     if cmd == "show":
         lines = render_hold(hold, namespace)
         if not args.documents:
-            return [
-                *lines,
-                f"List the documents with: loom holds show {hold_label(args)} --namespace "
-                f"{_quoted(args.namespace)} --documents",
-            ]
+            read = ["loom", "holds", "show", hold_label(args)]
+            read += [*cli_output.option("--namespace", args.namespace), "--documents"]
+            session = cli_output.session_words(args)
+            return [*lines, f"List the documents with: {cli_output.printed_command(read, session)}"]
         docs = [d for d in answer.get("documents") or [] if isinstance(d, Mapping)]
         lines += [document_line(d) for d in docs]
         if cursor := answer.get("next_cursor"):
