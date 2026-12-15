@@ -486,6 +486,8 @@ OpName = Literal[
     "profile_schema.clear",
     "profile_schema.get",
     "profile_schema.set",
+    "question.answer",
+    "question.ask",
     "run.active",
     "run.begin",
     "run.compare_revisions",
@@ -1011,6 +1013,8 @@ OP_NAMES: tuple[str, ...] = (
     "profile_schema.clear",
     "profile_schema.get",
     "profile_schema.set",
+    "question.answer",
+    "question.ask",
     "run.active",
     "run.begin",
     "run.compare_revisions",
@@ -6407,6 +6411,30 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "question.answer": OpSpec(
+        "question.answer",
+        "QuestionAnswerInput",
+        "QuestionAnswerBody",
+        "QuestionAnswerOutput",
+        False,
+        "writer",
+        "experimental",
+        2500,
+        True,
+        False,
+    ),
+    "question.ask": OpSpec(
+        "question.ask",
+        "QuestionAskInput",
+        "QuestionAskBody",
+        "QuestionAskOutput",
+        True,
+        "writer",
+        "experimental",
+        1500,
+        False,
+        False,
+    ),
     "run.active": OpSpec(
         "run.active",
         "RunActiveInput",
@@ -7540,6 +7568,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.set_from_messages": {"source_class": ""},
     "namespace.worklist": {"upstream_key": ""},
     "run.active": {"pr_number": ""},
+    "task.counts": {"question_namespaces": ""},
+    "task.list": {"for_me": ""},
 }
 
 
@@ -29959,6 +29989,133 @@ class ProfileSchemaSetBody(TypedDict, total=False):
     json_schema: Required[dict[str, Any]]
 
 
+class QuestionAnswerInput(TypedDict, total=False):
+    "Answer a question as a writer of the namespace its inbox belongs to; send that"
+
+    org: Required[str]
+    namespace: Required[str]
+    agent: NotRequired[str]
+    question_id: Required[str]
+    choice: Required[str]
+    text: NotRequired[str]
+    note: NotRequired[str]
+
+
+class QuestionAnswerBody(TypedDict, total=False):
+    "Answer a question as a writer of the namespace its inbox belongs to; send that"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    question_id: Required[str]
+    choice: Required[str]
+    text: NotRequired[str]
+    note: NotRequired[str]
+
+
+class QuestionAnswerOutput(TypedDict, total=False):
+    question_id: Required[str]
+    status: Required[Literal["answered"]]
+    answer: Required["QuestionAnswer"]
+    next: NotRequired[str]
+    ignored_args: NotRequired[list[str]]
+
+
+class QuestionAnswer(TypedDict, total=False):
+    "An answer as it is served: the choice from the question's task, the rest read from"
+
+    choice: NotRequired[str]
+    label: NotRequired[str]
+    text: NotRequired[str]
+    note: NotRequired[str]
+    answered_by: NotRequired[str]
+    answered_via: NotRequired[str]
+    answered_at: NotRequired[Optional[str]]
+    decision_key: NotRequired[str]
+    decision_namespace: NotRequired[str]
+    decision_record_id: NotRequired[str]
+
+
+class QuestionAskInput(TypedDict, total=False):
+    "Ask, or with `question_id` read a question asked before and wait for its answer."
+
+    org: Required[str]
+    namespace: Required[str]
+    agent: NotRequired[str]
+    run_id: NotRequired[str]
+    question: NotRequired[str]
+    context: NotRequired[str]
+    options: NotRequired[list["QuestionOption"]]
+    recommended: NotRequired[str]
+    recommended_reason: NotRequired[str]
+    links: NotRequired["QuestionLinks"]
+    to: NotRequired[str]
+    deadline: NotRequired[Optional[str]]
+    force: NotRequired[bool]
+    question_id: NotRequired[str]
+    idempotency_key: NotRequired[str]
+    wait_seconds: NotRequired[int]
+
+
+class QuestionOption(TypedDict, total=False):
+    id: Required[str]
+    label: Required[str]
+    why: NotRequired[str]
+
+
+class QuestionLinks(TypedDict, total=False):
+    files: NotRequired[list[str]]
+    pr_number: NotRequired[int]
+    urls: NotRequired[list[str]]
+
+
+class QuestionAskBody(TypedDict, total=False):
+    "Ask, or with `question_id` read a question asked before and wait for its answer."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    run_id: NotRequired[str]
+    question: NotRequired[str]
+    context: NotRequired[str]
+    options: NotRequired[list["QuestionOption"]]
+    recommended: NotRequired[str]
+    recommended_reason: NotRequired[str]
+    links: NotRequired["QuestionLinks"]
+    to: NotRequired[str]
+    deadline: NotRequired[Optional[str]]
+    force: NotRequired[bool]
+    question_id: NotRequired[str]
+    idempotency_key: NotRequired[str]
+    wait_seconds: NotRequired[int]
+
+
+class QuestionAskOutput(TypedDict, total=False):
+    question_id: Required[str]
+    inbox: NotRequired[str]
+    run_id: Required[str]
+    addressed_to: NotRequired[str]
+    status: Required[Literal["settled_by_precedent", "open", "answered", "expired", "dismissed"]]
+    precedents: NotRequired[list["QuestionPrecedent"]]
+    answer: NotRequired[Optional["QuestionAnswer"]]
+    run_ended: NotRequired[bool]
+    next: NotRequired[str]
+    waited_ms: NotRequired[int]
+    ignored_args: NotRequired[list[str]]
+
+
+class QuestionPrecedent(TypedDict, total=False):
+    memory_key: Required[str]
+    namespace: Required[str]
+    scenario: NotRequired[str]
+    outcome: NotRequired[str]
+    similarity: NotRequired[float]
+    decision_maker: NotRequired[str]
+    answered_via: NotRequired[str]
+    addressed_to: NotRequired[str]
+    made_at: NotRequired[str]
+
+
 class RunActiveInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -30382,6 +30539,7 @@ class RunGetOutput(TypedDict, total=False):
     intents: NotRequired[list["IntentView"]]
     intents_expired: NotRequired[bool]
     code: NotRequired["RunCode"]
+    questions: NotRequired[list["QuestionSummary"]]
 
 
 class RunRow(TypedDict, total=False):
@@ -30506,6 +30664,20 @@ class RunPending(TypedDict, total=False):
     sha: Required[str]
     repo_id: Required[str]
     cause: Required[Literal["pr_history_off", "repo_not_indexed", "not_merged"]]
+
+
+class QuestionSummary(TypedDict, total=False):
+    "One question a run asked, as `run.get` lists it."
+
+    question_id: Required[str]
+    title: Required[str]
+    status: Required[Literal["settled_by_precedent", "open", "answered", "expired", "dismissed"]]
+    inbox: Required[str]
+    inbox_namespace: Required[str]
+    addressed_to: NotRequired[str]
+    asked_at: Required[str]
+    deadline: NotRequired[str]
+    answer: NotRequired[Optional["QuestionAnswer"]]
 
 
 class RunGradeInput(TypedDict, total=False):
@@ -32128,6 +32300,7 @@ class TaskCountsInput(TypedDict, total=False):
     namespace: Required[str]
     agent: NotRequired[str]
     inbox: NotRequired[Optional[str]]
+    question_namespaces: NotRequired[list[str]]
 
 
 class TaskCountsBody(TypedDict, total=False):
@@ -32135,16 +32308,28 @@ class TaskCountsBody(TypedDict, total=False):
     namespace: NotRequired[str]
     agent: NotRequired[str]
     inbox: NotRequired[Optional[str]]
+    question_namespaces: NotRequired[list[str]]
 
 
 class TaskCountsOutput(TypedDict, total=False):
     counts: Required[list["InboxCount"]]
+    questions: NotRequired[list["QuestionCount"]]
+    question_namespaces_read: NotRequired[list[str]]
 
 
 class InboxCount(TypedDict, total=False):
     inbox: Required[str]
     status: Required[str]
     blocked_on: NotRequired[str]
+    for_me: NotRequired[bool]
+    n: Required[int]
+    oldest: NotRequired[Optional[str]]
+
+
+class QuestionCount(TypedDict, total=False):
+    namespace: Required[str]
+    inbox: Required[str]
+    for_me: Required[bool]
     n: Required[int]
     oldest: NotRequired[Optional[str]]
 
@@ -32340,6 +32525,7 @@ class TaskListInput(TypedDict, total=False):
     limit: NotRequired[int]
     fields: NotRequired[list[str]]
     newest_first: NotRequired[bool]
+    for_me: NotRequired[bool]
 
 
 class TaskListBody(TypedDict, total=False):
@@ -32371,6 +32557,7 @@ class TaskListBody(TypedDict, total=False):
     limit: NotRequired[int]
     fields: NotRequired[list[str]]
     newest_first: NotRequired[bool]
+    for_me: NotRequired[bool]
 
 
 class TaskListOutput(TypedDict, total=False):

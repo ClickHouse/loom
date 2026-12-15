@@ -63,7 +63,7 @@ const cursor = reportRow({
 });
 const CURSOR_SAVINGS =
   "Est. tokens saved is not measured for Cursor (Grok Build): Loom has not verified that its refusals reach the model.";
-const CURSOR_EXPERIMENTAL = "Cursor (Grok Build) support is experimental; checked with version 3.34.14.";
+const CURSOR_EXPERIMENTAL = "Cursor (Grok Build) support is experimental; checked with versions 3.34.14, 3.34.23.";
 const CURSOR_FOLLOW =
   "Calls of the tool an answer named are not seen for Cursor (Grok Build); 'followed' is a lower bound.";
 const CURSOR_NOTES = [

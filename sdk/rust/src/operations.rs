@@ -8904,6 +8904,42 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::TaskUpdatesOutput>, crate::CallFailure> {
         self.call("task.updates", &request, options).await
     }
+    /// Call `question.ask`.
+    pub async fn question_ask(
+        &self,
+        request: crate::QuestionAskInput,
+    ) -> Result<crate::QuestionAskOutput, crate::Error> {
+        self.question_ask_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `question.ask` with per-request options and metadata.
+    pub async fn question_ask_with_options(
+        &self,
+        request: crate::QuestionAskInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::QuestionAskOutput>, crate::CallFailure> {
+        self.call("question.ask", &request, options).await
+    }
+    /// Call `question.answer`.
+    pub async fn question_answer(
+        &self,
+        request: crate::QuestionAnswerInput,
+    ) -> Result<crate::QuestionAnswerOutput, crate::Error> {
+        self.question_answer_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `question.answer` with per-request options and metadata.
+    pub async fn question_answer_with_options(
+        &self,
+        request: crate::QuestionAnswerInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::QuestionAnswerOutput>, crate::CallFailure> {
+        self.call("question.answer", &request, options).await
+    }
     /// Call `ui.vitals`.
     pub async fn ui_vitals(
         &self,

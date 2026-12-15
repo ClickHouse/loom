@@ -6179,7 +6179,11 @@ CREATE TABLE IF NOT EXISTS loom.tasks
     `created_at` DateTime DEFAULT now(),
     `updated_at` DateTime DEFAULT now(),
     `version` UInt64,
-    `is_deleted` UInt8 DEFAULT 0
+    `is_deleted` UInt8 DEFAULT 0,
+    `q_run_namespace` String MATERIALIZED if(kind = 'question', JSONExtractString(brief, 'run_namespace'), ''),
+    `q_run_id` String MATERIALIZED if(kind = 'question', JSONExtractString(brief, 'run_id'), ''),
+    `q_addressed_to` String MATERIALIZED if(kind = 'question', JSONExtractString(brief, 'addressed_to'), ''),
+    INDEX q_run_id_bloom_idx q_run_id TYPE bloom_filter(0.01) GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, inbox, task_id)

@@ -4223,6 +4223,36 @@ type QueryResultColumn = wire.QueryResultColumn
 // QuerySnapshot is a model used by Loom operations.
 type QuerySnapshot = wire.QuerySnapshot
 
+// QuestionAnswer is a model used by Loom operations.
+type QuestionAnswer = wire.QuestionAnswer
+
+// QuestionAnswerInput is the request to question.answer.
+type QuestionAnswerInput = wire.QuestionAnswerInput
+
+// QuestionAnswerOutput is the response from question.answer.
+type QuestionAnswerOutput = wire.QuestionAnswerOutput
+
+// QuestionAskInput is the request to question.ask.
+type QuestionAskInput = wire.QuestionAskInput
+
+// QuestionAskOutput is the response from question.ask.
+type QuestionAskOutput = wire.QuestionAskOutput
+
+// QuestionCount is a model used by Loom operations.
+type QuestionCount = wire.QuestionCount
+
+// QuestionLinks is a model used by Loom operations.
+type QuestionLinks = wire.QuestionLinks
+
+// QuestionOption is a model used by Loom operations.
+type QuestionOption = wire.QuestionOption
+
+// QuestionPrecedent is a model used by Loom operations.
+type QuestionPrecedent = wire.QuestionPrecedent
+
+// QuestionSummary is a model used by Loom operations.
+type QuestionSummary = wire.QuestionSummary
+
 // Ratio is a model used by Loom operations.
 type Ratio = wire.Ratio
 
@@ -5441,6 +5471,7 @@ type Client struct {
 	Procedure        ProcedureService
 	Profile          ProfileService
 	ProfileSchema    ProfileSchemaService
+	Question         QuestionService
 	Run              RunService
 	Session          SessionService
 	Skill            SkillService
@@ -5494,6 +5525,7 @@ func (c *Client) initServices() {
 	c.Procedure = ProcedureService{client: c.clientTransport}
 	c.Profile = ProfileService{client: c.clientTransport}
 	c.ProfileSchema = ProfileSchemaService{client: c.clientTransport}
+	c.Question = QuestionService{client: c.clientTransport}
 	c.Run = RunService{client: c.clientTransport}
 	c.Session = SessionService{client: c.clientTransport}
 	c.Skill = SkillService{client: c.clientTransport}
@@ -5621,6 +5653,9 @@ type ProfileService struct{ client *clientTransport }
 
 // ProfileSchemaService provides the operations on Client.ProfileSchema.
 type ProfileSchemaService struct{ client *clientTransport }
+
+// QuestionService provides the operations on Client.Question.
+type QuestionService struct{ client *clientTransport }
 
 // RunService provides the operations on Client.Run.
 type RunService struct{ client *clientTransport }
@@ -11593,6 +11628,36 @@ func (s ProfileSchemaService) Set(ctx context.Context, in ProfileSchemaSetInput)
 	return callOperation[ProfileSchemaSetOutput](s.client, ctx, "profile_schema.set", in)
 }
 
+// Answer calls question.answer.
+func (s QuestionService) Answer(ctx context.Context, in QuestionAnswerInput) (*QuestionAnswerOutput, error) {
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[QuestionAnswerOutput](s.client, ctx, "question.answer", in)
+}
+
+// Ask calls question.ask.
+// Use WithInput to supply additional request fields.
+func (s QuestionService) Ask(ctx context.Context, opts ...Option[QuestionAskInput]) (*QuestionAskOutput, error) {
+	in := applyOptions(opts)
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[QuestionAskOutput](s.client, ctx, "question.ask", in)
+}
+
 // Active calls run.active.
 // Use WithInput to supply additional request fields.
 func (s RunService) Active(ctx context.Context, opts ...Option[RunActiveInput]) (*RunActiveOutput, error) {
@@ -13166,6 +13231,8 @@ var operationPolicies = map[string]operationPolicy{
 	"profile_schema.clear":                   {idempotent: true, readOnly: false},
 	"profile_schema.get":                     {idempotent: true, readOnly: true},
 	"profile_schema.set":                     {idempotent: true, readOnly: false},
+	"question.answer":                        {idempotent: false, readOnly: false},
+	"question.ask":                           {idempotent: true, readOnly: false},
 	"run.active":                             {idempotent: true, readOnly: true},
 	"run.begin":                              {idempotent: true, readOnly: false},
 	"run.compare_revisions":                  {idempotent: true, readOnly: true},
