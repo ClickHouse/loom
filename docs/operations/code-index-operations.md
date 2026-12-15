@@ -123,28 +123,28 @@ LOOM_CODE_REPOS_JSON='[
 ]'
 ```
 
-| Field                                | Meaning                                                                                                                       |
-| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
-| `namespace`, `org`                   | where the index lives                                                                                                         |
-| `repo`                               | `owner/name` on GitHub, `host/owner/name` on a Forgejo host                                                                   |
-| `git_dir`, `git_remote`              | the bare clone and its remote; entries that share a clone name the same remote                                                |
-| `git_branch`                         | the branch this namespace tracks                                                                                              |
-| `path_prefixes`                      | prefixes to index (list or comma-separated); an entry without it indexes the whole tree minus the built-in denylist           |
-| `exclude`                            | globs never indexed (list or comma-separated)                                                                                 |
-| `embed_exclude`                      | globs indexed but never described or embedded (see below): symbols, edges, the test map and the lexical leg keep them         |
-| `exclude_generated`                  | refuse files whose content marks them generated (`Code generated … DO NOT EDIT.`, `@generated`)                               |
-| `include_contrib_paths`              | vendored `contrib/` paths to index anyway, so their definitions bind the repository's call sites                              |
-| `depends_on`                         | other code namespaces this code calls into; a definition missing here is looked up there                                      |
-| `embed_reuse_from`                   | a namespace whose embeddings are reused when the chunk text is identical (a release branch of the same repository)            |
-| `public`                             | the repository is public on its host: anyone in the org can join its index as a reader at once                                |
-| `classification`                     | `restricted` for a private repository: a maintainer approves each reader, and it is never org-readable                        |
-| `scip_producer`, `scip_checkout_dir` | the compiler-tier indexer (`clang`, `typescript`, `python`, `go`; unset, the tree's build files pick) and its working tree    |
-| `scip_extra_producers`               | further compiler-tier producers over the same tree (a Python repository with a TypeScript frontend), each in its own checkout |
-| `git_extra_branches`                 | globs of other remote branches the shared mirror should carry                                                                 |
-| `github_token`                       | per-entry override of `LOOM_CODE_GITHUB_TOKEN`                                                                                |
-| `forge`                              | `forgejo` for a Forgejo host: its pull requests are read from the host's API                                                  |
-| `git_proxy_identity`                 | the user name its git presents to an operator's [git proxy](#git-through-a-forward-proxy); unset, the deployment's default    |
-| `indexer`                            | who builds the index: `local` (default) or `external`, [another Loom instance](#an-entry-indexed-by-another-loom-instance)    |
+| Field                                | Meaning                                                                                                                                                                                               |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `namespace`, `org`                   | where the index lives                                                                                                                                                                                 |
+| `repo`                               | `owner/name` on GitHub, `host/owner/name` on a Forgejo host                                                                                                                                           |
+| `git_dir`, `git_remote`              | the bare clone and its remote; entries that share a clone name the same remote                                                                                                                        |
+| `git_branch`                         | the branch this namespace tracks                                                                                                                                                                      |
+| `path_prefixes`                      | prefixes to index (list or comma-separated); an entry without it indexes the whole tree minus the built-in denylist                                                                                   |
+| `exclude`                            | globs never indexed (list or comma-separated)                                                                                                                                                         |
+| `embed_exclude`                      | globs indexed but never described or embedded (see below): symbols, edges, the test map and the lexical leg keep them                                                                                 |
+| `exclude_generated`                  | refuse files whose content marks them generated (`Code generated … DO NOT EDIT.`, `@generated`)                                                                                                       |
+| `include_contrib_paths`              | vendored `contrib/` paths to index anyway, so their definitions bind the repository's call sites                                                                                                      |
+| `depends_on`                         | other code namespaces this code calls into; a definition missing here is looked up there                                                                                                              |
+| `embed_reuse_from`                   | a namespace whose embeddings are reused when the chunk text is identical (a release branch of the same repository)                                                                                    |
+| `public`                             | the repository is public on its host: anyone in the org can join its index as a reader at once                                                                                                        |
+| `classification`                     | `restricted` for a private repository: a maintainer approves each reader, and it is never org-readable                                                                                                |
+| `scip_producer`, `scip_checkout_dir` | the compiler-tier indexer (`clang`, `typescript`, `python`, `go`; unset, the tree's build files pick; [`jvm`](#compiler-tier) only when named, never inferred, an uploaded tier) and its working tree |
+| `scip_extra_producers`               | further compiler-tier producers over the same tree (a Python repository with a TypeScript frontend), each in its own checkout; a `jvm` extra has no checkout Loom manages                             |
+| `git_extra_branches`                 | globs of other remote branches the shared mirror should carry                                                                                                                                         |
+| `github_token`                       | per-entry override of `LOOM_CODE_GITHUB_TOKEN`                                                                                                                                                        |
+| `forge`                              | `forgejo` for a Forgejo host: its pull requests are read from the host's API                                                                                                                          |
+| `git_proxy_identity`                 | the user name its git presents to an operator's [git proxy](#git-through-a-forward-proxy); unset, the deployment's default                                                                            |
+| `indexer`                            | who builds the index: `local` (default) or `external`, [another Loom instance](#an-entry-indexed-by-another-loom-instance)                                                                            |
 
 Name a `git_remote` host in ASCII, as punycode for an internationalised name: a page
 add refuses any other, so the two spell a host alike.
@@ -578,18 +578,23 @@ index does.
 | Go         | `go`            | `LOOM_CODE_SCIP_GO_DELTA_ENABLED`                             | Go and scip-go (in the image)                                                                                       |
 
 Java and Scala have no worker. For an entry that names `jvm` as its `scip_producer` or in
-`scip_extra_producers`, run `scripts/scip_harness/run_jvm_delta.sh` with a writer token
-on a host or CI job that has `mvn`, a JDK 11 or later and scip-java, under
+`scip_extra_producers`, run `scripts/scip_harness/run_jvm_delta.sh` with a writer token on
+a host or CI job that has `mvn`, a JDK 11 or later and scip-java, under
 `loom code entry-lock --org ORG --namespace NS --tier jvm -- <command>` so that no other
 pass runs on the entry at the same time and the run is recorded as the tier's health.
 `code_scip_apply` must be on: it applies the upload and moves `scip_commit_jvm`. Each Maven
-module builds as a repository job in a worktree of the indexed commit, so the checkout is
-neither written nor cleaned. The worktree holds no submodule content, so a build that reads
-a submodule fails. Inside the sandbox Maven reaches public repositories through the job's
-relay alone (Maven Central, unless a pom names another) and never reads the operator's
+module builds as a repository job in a temporary worktree of the indexed commit, so the
+checkout's working tree (its tracked files, local edits and build output) is neither
+written nor cleaned. The pass does write to the checkout's repository: an upload fetches
+the indexed commit into it, and a pass that builds registers its worktree there (removed
+when the pass ends, left behind if the pass is killed), so a checkout this user cannot
+write fails. The worktree holds no submodule content, so a build that reads a submodule
+fails. Inside the sandbox Maven reaches public repositories through the job's relay alone
+(Maven Central, unless a pom names another) and never reads the operator's
 `~/.m2/settings.xml`, so a build that resolves through a private mirror or a repository
-that needs credentials fails. A failed build uploads nothing. Scala needs the SemanticDB compiler plugin declared in the
-module's pom; the harness README has the setup and the module rules.
+that needs credentials fails. A failed build uploads nothing. Scala needs the SemanticDB
+compiler plugin declared in the module's pom; the harness README has the setup and the
+module rules.
 
 An entry that names no `scip_producer` gets every tier whose build file its tree carries:
 `go.mod` (at any depth) for Go; `tsconfig.json`, `jsconfig.json` or `package.json` at the

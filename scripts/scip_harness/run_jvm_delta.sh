@@ -68,9 +68,9 @@ else
   # converter — a namespace-scoped writer token 403s on a body without
   # them; the transport then checks GLOBAL roles), the fast tier's git_head
   # (the commit this pass indexes — the checkout's own HEAD says nothing
-  # about it), the entry's bare clone, whether the entry opts in to the jvm
-  # tier (an entry whose own producer has a worker and names no jvm tier
-  # gets no pass), and when the fast tier reached git_head, on the clock of
+  # about it), the entry's bare clone, whether the entry names `jvm` as its
+  # producer or an extra one (an entry that does not gets no pass), and when
+  # the fast tier reached git_head, on the clock of
   # the server process that wrote the fast tier's rows (the one that also
   # stamps code_files.created_at). That time is the delta's indexed_at, which
   # the apply writes as the watermark's time: a file the fast tier rewrites
@@ -111,25 +111,17 @@ async def m():
     bare = os.path.abspath(cfg.git_dir or settings.code_git_dir) if cfg else ""
     producer = cfg.scip_producer if cfg else ""
     extras = tuple(cfg.scip_extra_producers) if cfg else ()
-    if "jvm" in extras or producer == "jvm":
-        owner = "manual"  # an explicit jvm opt-in, whatever the primary tier is
-    elif producer in ("go", "typescript", "python", "clang"):
-        owner = producer  # its in-process worker moves this checkout
-    else:
-        owner = "none"  # no jvm opt-in: a producer inferred from the tree claims nothing
-    print(org, ns, wm or "-", head or "-", bare or "-", owner, indexed_at)
+    # only an explicit jvm opt-in, whatever the primary tier is: no build file infers it
+    tier = "jvm" if producer == "jvm" or "jvm" in extras else "-"
+    print(org, ns, wm or "-", head or "-", bare or "-", tier, indexed_at)
     await c.disconnect()
 asyncio.run(m())
 PYEOF
   )
-  read -r ORG NS BASE HEAD_SHA BARE OWNER INDEXED_AT <<<"$IDENT"
+  read -r ORG NS BASE HEAD_SHA BARE TIER INDEXED_AT <<<"$IDENT"
   [[ "$BASE" == "-" ]] && BASE=""
-  if [[ "$OWNER" == "none" ]]; then
+  if [[ "$TIER" != "jvm" ]]; then
     echo ">> $NS: the entry names no jvm producer — no jvm tier"
-    exit 0
-  fi
-  if [[ "$OWNER" != "manual" ]]; then
-    echo ">> $NS: the checkout belongs to the $OWNER worker — skipping the jvm tier"
     exit 0
   fi
   if [[ "$HEAD_SHA" == "-" ]]; then
@@ -200,37 +192,34 @@ if [[ -n "$BASE" && "$BASE" != "--full" ]]; then
   require_base "$BASE" "$CHECKOUT"
 fi
 
-# The pass lists and builds a worktree of HEAD_SHA under WORK, never the
-# checkout itself. Every source compiles from scratch there, so each payload a
-# scan finds is this pass's output: a reused checkout's target/ keeps the
-# payloads of an earlier build, which a build that emits none for a file (the
-# plugin removed, an incremental compile that skipped it) would leave behind to
-# be published at this commit. The checkout keeps its tracked files, its local
-# edits and its build output: the harness deletes nothing in it.
 if ! git -C "$CHECKOUT" cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null; then
   echo "jvm harness: commit $HEAD_SHA is not in $CHECKOUT" >&2
   exit 2
 fi
-TREE="$WORK/tree"
-env -u LOOM_API_KEY git -C "$CHECKOUT" "${NO_GC[@]}" worktree add --quiet --detach "$TREE" "$HEAD_SHA"
-on_exit "git -C $(printf '%q' "$CHECKOUT") worktree remove --force $(printf '%q' "$TREE") >/dev/null 2>&1"
-# The worktree's metadata lives in the checkout's repository: a build reads it
-# (a plugin that records the commit) and never writes it.
-GIT_COMMON=$(cd "$CHECKOUT" && cd "$(git rev-parse --git-common-dir)" && pwd)
+
+# head_files <pathspec...>: HEAD_SHA's files that match, as git_paths lists
+# them, read from the commit before any worktree exists: a diff from the empty
+# tree takes the same pathspecs as ls-files.
+EMPTY_TREE=$(git -C "$CHECKOUT" hash-object -t tree /dev/null)
+head_files() {
+  git_paths -C "$CHECKOUT" diff --name-only -z --no-renames --end-of-options \
+    "$EMPTY_TREE" "$HEAD_SHA" -- "$@"
+}
 
 # A window with no JVM change at all: no module would contribute, and without
 # a batch the watermark never reaches head — each pass would rebuild the root
 # build again. An upload carries one empty delta (the python tier's
 # mechanism), whose apply moves the watermark; offline output writes none.
+# The window and its exits read the two commits alone: a pass that builds
+# nothing checks nothing out.
 if [[ -n "$BASE" ]]; then
-  (cd "$TREE" && window_files "$WORK" "$BASE" "$HEAD_SHA" '*.java' '*.scala' 'pom.xml' '**/pom.xml')
+  (cd "$CHECKOUT" && window_files "$WORK" "$BASE" "$HEAD_SHA" '*.java' '*.scala' 'pom.xml' '**/pom.xml')
   if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" ]]; then
     echo ">> no jvm changes in $BASE..$HEAD_SHA — advancing watermark via empty delta"
     if [[ -n "${DELTA_OUT:-}" ]]; then exit 0; fi
     : >"$WORK/index.scip"
     convert_delta --indexed-at "$INDEXED_AT" --index "$WORK/index.scip" --commit "$HEAD_SHA" --base "$BASE" \
-      --changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt" \
-      --source-root "$TREE" --producer scip-jvm --delta-version 3
+      --changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt" --producer scip-jvm
     exit 0
   fi
   # A pom can change what the compiler emits from UNCHANGED sources —
@@ -245,9 +234,9 @@ if [[ -n "$BASE" ]]; then
       if [[ "$dir" == "." ]]; then
         # the usual single-module layout: a root pom's compiler settings
         # affect every source, not none
-        git_paths -C "$TREE" ls-files -z -- '*.java' '*.scala'
+        head_files '*.java' '*.scala'
       else
-        git_paths -C "$TREE" ls-files -z -- "$dir/*.java" "$dir/*.scala"
+        head_files "$dir/*.java" "$dir/*.scala"
       fi
     done <"$WORK/changed_poms.txt" >>"$WORK/changed.txt"
     sort -zu "$WORK/changed.txt" -o "$WORK/changed.txt"
@@ -256,7 +245,7 @@ if [[ -n "$BASE" ]]; then
   # nested module that still has its own pom is live. Retire only sources
   # that no surviving pom claims; rebuild the rest so their rows stay exact.
   if grep -qzE '(^|/)pom\.xml$' "$WORK/deleted.txt"; then
-    git_paths -C "$TREE" ls-files -z -- 'pom.xml' '**/pom.xml' >"$WORK/live_poms.txt"
+    head_files 'pom.xml' '**/pom.xml' >"$WORK/live_poms.txt"
     LIVE_MODS=()
     while IFS= read -r -d '' m; do
       LIVE_MODS+=("$(parent_dir "$m")")
@@ -265,9 +254,9 @@ if [[ -n "$BASE" ]]; then
     while IFS= read -r -d '' pom; do
       dir=$(parent_dir "$pom")
       if [[ "$dir" == "." ]]; then
-        git_paths -C "$TREE" ls-files -z -- '*.java' '*.scala'
+        head_files '*.java' '*.scala'
       else
-        git_paths -C "$TREE" ls-files -z -- "$dir/*.java" "$dir/*.scala"
+        head_files "$dir/*.java" "$dir/*.scala"
       fi
     done <"$WORK/deleted_poms.txt" >"$WORK/unclaimed.txt"
     while IFS= read -r -d '' src; do
@@ -301,8 +290,7 @@ if [[ -n "$BASE" ]]; then
     fi
     : >"$WORK/index.scip"
     convert_delta --indexed-at "$INDEXED_AT" --index "$WORK/index.scip" --commit "$HEAD_SHA" --base "$BASE" \
-      --changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt" \
-      --source-root "$TREE" --producer scip-jvm --delta-version 3
+      --changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt" --producer scip-jvm
     exit 0
   fi
 else
@@ -310,12 +298,26 @@ else
   # a full run emits only the tracked JVM files: scip-java also indexes what
   # javac compiles out of untracked derived sources (target/generated-sources),
   # and those rows would land and never be re-emitted or tombstoned
-  git_paths -C "$TREE" ls-files -z -- '*.java' '*.scala' >"$WORK/tracked.txt"
+  head_files '*.java' '*.scala' >"$WORK/tracked.txt"
   : >"$WORK/deleted.txt" # the stray check reads the same two paths in both modes
   # A full run still retires rows: a Scala module whose plugin was removed
   # emits no payload, and its old compiler rows must not survive the pass.
   CHANGED_ARGS=(--changed-files "$WORK/tracked.txt" --deleted-files "$WORK/deleted.txt")
 fi
+
+# The pass builds a worktree of HEAD_SHA under WORK, never the checkout
+# itself. Every source compiles from scratch there, so each payload a scan
+# finds is this pass's output: a reused checkout's target/ keeps the payloads
+# of an earlier build, which a build that emits none for a file (the plugin
+# removed, an incremental compile that skipped it) would leave behind to be
+# published at this commit. The checkout keeps its tracked files, its local
+# edits and its build output: the harness deletes nothing in it.
+TREE="$WORK/tree"
+env -u LOOM_API_KEY git -C "$CHECKOUT" "${NO_GC[@]}" worktree add --quiet --detach "$TREE" "$HEAD_SHA"
+on_exit "git -C $(printf '%q' "$CHECKOUT") worktree remove --force $(printf '%q' "$TREE") >/dev/null 2>&1"
+# The worktree's metadata lives in the checkout's repository: a build reads it
+# (a plugin that records the commit) and never writes it.
+GIT_COMMON=$(cd "$CHECKOUT" && cd "$(git rev-parse --git-common-dir)" && pwd)
 
 # The root build: sibling artifacts into the local repository (a module's
 # scip-java build resolves them from there, not from the reactor), and the
@@ -588,4 +590,4 @@ fi
 
 # upload mode addresses the entry the watermark was read for (ORG / NS)
 convert_delta --indexed-at "$INDEXED_AT" --index "$INDEX" --commit "$HEAD_SHA" ${BASE:+--base "$BASE"} \
-  "${CHANGED_ARGS[@]}" --source-root "$TREE" --producer scip-jvm --delta-version 3
+  "${CHANGED_ARGS[@]}" --source-root "$TREE" --producer scip-jvm

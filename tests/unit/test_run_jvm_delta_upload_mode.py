@@ -2,8 +2,8 @@
 wherever its checkout was left: it fetches git_head into the checkout's
 repository (from the bare clone when readable, else the checkout's origin) and
 builds a worktree of it, leaving the checkout as it was, stays quiet when the
-watermark is already there, leaves alone an entry another tier's worker
-serves, builds one index for the whole pass (the builds run as repository jobs
+watermark is already there, leaves alone an entry that names no jvm
+producer, builds one index for the whole pass (the builds run as repository jobs
 and never see the writer token), and fails the whole pass when a module's
 producer fails. The server-side reads are a stub `python` that answers the
 identity line; the build helper is the real one on a host without the sandbox;
@@ -12,6 +12,7 @@ scip-java and mvn run as stubs."""
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -176,9 +177,9 @@ _REACHED_AT = 1_760_000_000
 
 
 def _run(
-    r: dict[str, object], *, wm: str, head: str, bare: str, owner: str = "manual"
+    r: dict[str, object], *, wm: str, head: str, bare: str, tier: str = "jvm"
 ) -> tuple[str, str]:
-    done = _script(r, FAKE_IDENT=f"org code-x {wm} {head} {bare} {owner} {_REACHED_AT}")
+    done = _script(r, FAKE_IDENT=f"org code-x {wm} {head} {bare} {tier} {_REACHED_AT}")
     done.check_returncode()
     calls = Path(str(r["calls"]))
     return done.stdout, calls.read_text() if calls.exists() else ""
@@ -213,19 +214,11 @@ def test_the_watermark_at_git_head_is_current_wherever_the_checkout_sits(repos) 
     assert calls == ""
 
 
-@pytest.mark.parametrize("producer", ["go", "typescript", "python"])
-def test_a_checkout_another_worker_moves_is_never_touched(repos, producer: str) -> None:
+def test_an_entry_naming_no_jvm_producer_gets_no_jvm_pass(repos) -> None:
+    """An entry whose producers name no jvm tier, inferred or another tier's (the
+    identity read gives "-" for both), is neither fetched into nor built."""
     out, calls = _run(
-        repos, wm=str(repos["c1"]), head=str(repos["c2"]), bare=str(repos["bare"]), owner=producer
-    )
-    assert f"belongs to the {producer} worker" in out
-    assert calls == ""
-    assert _git(Path(str(repos["checkout"])), "rev-parse", "HEAD") == repos["c1"]
-
-
-def test_an_entry_naming_no_producer_gets_no_jvm_pass(repos) -> None:
-    out, calls = _run(
-        repos, wm=str(repos["c1"]), head=str(repos["c2"]), bare=str(repos["bare"]), owner="none"
+        repos, wm=str(repos["c1"]), head=str(repos["c2"]), bare=str(repos["bare"]), tier="-"
     )
     assert "names no jvm producer" in out
     assert calls == ""
@@ -250,15 +243,36 @@ def test_scala_sources_run_the_build_and_the_semanticdb_converter(scala_repos) -
     assert "scip-java index" not in calls
 
 
-def test_a_scala_pass_logs_no_line_per_payload_or_source(scala_repos) -> None:
+def test_a_scala_pass_logs_no_line_per_payload_or_source(tmp_path: Path) -> None:
     """The payload scan, the conversion and the retirement print no line per
-    directory, file or source: the stderr of a pass over a large tree is its
-    failures and skips."""
-    r = scala_repos
-    done = _script(r, FAKE_IDENT=f"org code-x {r['c1']} {r['c2']} {r['bare']} manual {_REACHED_AT}")
+    directory, file or source: a pass over a module of many Scala sources, each
+    with its payload, names none of them on either stream, so the output of a
+    pass over a large tree is its failures and skips."""
+    r = _repos(tmp_path, "a.scala", "object A {}\n")
+    checkout = Path(str(r["checkout"]))
+    (checkout / "src").mkdir()
+    sources = [f"src/Source{i:02d}.scala" for i in range(12)]
+    for name in sources:
+        (checkout / name).write_text(f"object {Path(name).stem}\n")
+    _git(checkout, "add", "src")
+    _git(checkout, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "many")
+    head = _git(checkout, "rev-parse", "HEAD")
+    # one payload per source, named for its module-relative path as the plugin names it
+    (Path(str(r["bin"])) / "mvn").write_text(
+        "#!/usr/bin/env bash\n"
+        'echo "mvn $*" >>"$(dirname "$0")/../calls"\n'
+        "find . -name '*.scala' -not -path '*/target/*' | while IFS= read -r f; do\n"
+        '  out="target/classes/META-INF/semanticdb/${f#./}.semanticdb"\n'
+        '  mkdir -p "$(dirname "$out")" && : >"$out"\n'
+        "done\n"
+    )
+    done = _script(r, FAKE_IDENT=f"org code-x {r['c1']} {head} {r['bare']} jvm {_REACHED_AT}")
     done.check_returncode()
-    assert "semanticdb_to_scip.py" in Path(str(r["calls"])).read_text()
-    assert "DEBUG" not in done.stderr
+    calls = Path(str(r["calls"])).read_text()
+    assert "semanticdb_to_scip.py" in calls
+    assert all(f"changed {name}" in calls for name in sources)  # every source was in the pass
+    for name in ["a.scala", *sources]:
+        assert Path(name).name not in done.stderr + done.stdout
 
 
 def test_delta_out_mode_converts_without_uploading(repos) -> None:
@@ -279,28 +293,26 @@ def _ident_snippet() -> str:
 
 
 @pytest.mark.parametrize(
-    ("producer", "extras", "owner"),
+    ("producer", "extras", "tier"),
     [
-        ("", (), "none"),
-        ("", ("jvm",), "manual"),
-        ("jvm", (), "manual"),
-        ("jvm", ("python",), "manual"),
-        ("go", (), "go"),
-        ("typescript", (), "typescript"),
-        ("python", (), "python"),
-        ("python", ("jvm",), "manual"),
-        ("", ("python",), "none"),  # an inferred primary with python extras names no jvm tier
-        ("clang", (), "clang"),
+        ("", (), "-"),
+        ("", ("jvm",), "jvm"),
+        ("jvm", (), "jvm"),
+        ("jvm", ("python",), "jvm"),
+        ("go", (), "-"),
+        ("typescript", (), "-"),
+        ("python", (), "-"),
+        ("python", ("jvm",), "jvm"),
+        ("", ("python",), "-"),  # an inferred primary with python extras names no jvm tier
+        ("clang", (), "-"),
     ],
 )
-def test_the_manual_jvm_pass_goes_where_the_entry_says(
-    monkeypatch, capsys, producer, extras, owner
+def test_only_an_entry_naming_jvm_gets_the_jvm_pass(
+    monkeypatch, capsys, producer, extras, tier
 ) -> None:
-    """Another tier's producer means that tier's worker moves the checkout —
-    unless the entry also names a jvm tier beside it, which the manual pass
-    then serves; an entry naming no producer at all — and no extra, there is
-    no build-file inference — gets no pass. A jvm worker takes what the entry
-    names for it once it exists; this is the manual-only shape."""
+    """The identity read gives the jvm tier to an entry that names `jvm` as its
+    producer or an extra one, whatever its other tiers are; an entry naming another
+    producer, or none (no build file infers the jvm tier), gets "-" and no pass."""
     from unittest.mock import AsyncMock
 
     from server.code.app.index import repo_registry
@@ -323,7 +335,7 @@ def test_the_manual_jvm_pass_goes_where_the_entry_says(
 
     exec(_ident_snippet(), {})
 
-    assert capsys.readouterr().out.split()[5] == owner
+    assert capsys.readouterr().out.split()[5] == tier
 
 
 def test_the_identity_read_gives_when_the_fast_tier_reached_git_head(monkeypatch, capsys) -> None:
@@ -355,8 +367,8 @@ def test_the_identity_read_gives_when_the_fast_tier_reached_git_head(monkeypatch
 
     exec(_ident_snippet(), {})
 
-    org, ns, wm, head, _bare, owner, indexed_at = capsys.readouterr().out.split()
-    assert (org, ns, wm, head, owner) == ("org", "code-x", "a" * 40, "b" * 40, "manual")
+    org, ns, wm, head, _bare, tier, indexed_at = capsys.readouterr().out.split()
+    assert (org, ns, wm, head, tier) == ("org", "code-x", "a" * 40, "b" * 40, "jvm")
     assert int(indexed_at) == 1_796_117_405  # 2026-12-01T09:30:05Z
 
 
@@ -389,7 +401,7 @@ def test_the_identity_read_loads_the_repository_registry_before_listing_entries(
             "git_branch": "main",
             "active": 1,
             "row_kind": "page",
-            "scip_producer": "go",
+            "scip_producer": "jvm",
         }
     ]
     monkeypatch.setattr(store_index, "CodeRepo", lambda *a: repo)
@@ -404,7 +416,8 @@ def test_the_identity_read_loads_the_repository_registry_before_listing_entries(
     finally:
         repo_registry.reset_for_tests()
 
-    assert capsys.readouterr().out.split()[5] == "go"
+    # the jvm tier comes from the registry row: with no entry the read gives "-"
+    assert capsys.readouterr().out.split()[5] == "jvm"
 
 
 def test_an_entry_another_instance_indexes_stops_the_identity_read(monkeypatch) -> None:
@@ -719,6 +732,38 @@ def test_a_deletions_only_window_tombstones_without_rebuilding(tmp_path: Path) -
     assert "scip_to_delta.py" in calls  # the tombstone delta was converted
 
 
+@pytest.mark.parametrize("window", ["docs only", "deletions only"])
+def test_a_window_that_builds_nothing_checks_nothing_out(tmp_path: Path, window: str) -> None:
+    """A docs-only window ends in an empty delta and a deletions-only one in a
+    tombstone delta, both read from the two commits: the pass registers no
+    worktree of the head commit, so it never pays for a checkout it does not
+    build in."""
+    r = _repos(tmp_path, "a.java", "class A {}\n", second_file="readme.txt")
+    head = str(r["c2"])
+    if window == "deletions only":
+        checkout = Path(str(r["checkout"]))
+        _git(checkout, "rm", "-q", "a.java")
+        _git(checkout, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "gone")
+        head = _git(checkout, "rev-parse", "HEAD")
+    wrap = tmp_path / "git-bin"
+    wrap.mkdir()
+    log = tmp_path / "git-worktree.log"
+    (wrap / "git").write_text(
+        "#!/usr/bin/env bash\n"
+        f'[[ " $* " == *" worktree "* ]] && echo "git $*" >>"{log}"\n'
+        f'exec "{shutil.which("git")}" "$@"\n'
+    )
+    (wrap / "git").chmod(0o755)
+    done = _script(
+        r,
+        FAKE_IDENT=f"org code-x {r['c1']} {head} {r['bare']} jvm {_REACHED_AT}",
+        PATH=f"{wrap}:{os.environ['PATH']}",
+    )
+    done.check_returncode()
+    assert "scip_to_delta.py" in Path(str(r["calls"])).read_text()  # the delta was written
+    assert not log.exists(), log.read_text()
+
+
 def test_a_scala_module_with_no_payloads_after_a_failed_root_build_fails_the_pass(
     tmp_path: Path,
 ) -> None:
@@ -933,7 +978,7 @@ def test_upload_mode_refuses_a_partial_module_selection(repos) -> None:
         "http://loom",
         "org",
         "code-x",
-        FAKE_IDENT=f"org code-x {r['c1']} {r['c2']} {r['bare']} manual {_REACHED_AT}",
+        FAKE_IDENT=f"org code-x {r['c1']} {r['c2']} {r['bare']} jvm {_REACHED_AT}",
         MODULES="a-module",
     )
     assert done.returncode != 0
@@ -1285,7 +1330,7 @@ def test_an_upload_s_builds_see_no_variable_outside_the_allowlist(repos) -> None
     r = repos
     done = _script(
         r,
-        FAKE_IDENT=f"org code-x {r['c1']} {r['c2']} {r['bare']} manual {_REACHED_AT}",
+        FAKE_IDENT=f"org code-x {r['c1']} {r['c2']} {r['bare']} jvm {_REACHED_AT}",
         LOOM_CH_PASSWORD="ch-secret",
         CLICKHOUSE_PASSWORD="ch-secret",
         LOOM_JWT_SECRET="jwt-secret",
@@ -1469,7 +1514,7 @@ def test_the_sandbox_requirement_reaches_the_build_job(tmp_path: Path) -> None:
         env={
             **os.environ,
             "LOOM_CODE_SANDBOX_REQUIRED": "true",
-            "FAKE_IDENT": f"org code-x - {head} - manual {_REACHED_AT}",
+            "FAKE_IDENT": f"org code-x - {head} - jvm {_REACHED_AT}",
             "CALLS": str(tmp_path / "calls"),
             "PYTHON": str(bin_dir / "python"),
             "SCIP_JAVA": str(bin_dir / "scip-java"),
@@ -1553,7 +1598,7 @@ def test_a_sandbox_requirement_from_a_settings_file_reaches_the_build_job(tmp_pa
         **os.environ,
         "LOOM_SETTINGS_FILE": str(settings_file),
         "LOOM_ENV_FILE": "",
-        "FAKE_IDENT": f"org code-x - {head} - manual {_REACHED_AT}",
+        "FAKE_IDENT": f"org code-x - {head} - jvm {_REACHED_AT}",
         "CALLS": str(tmp_path / "calls"),
         "PYTHON": str(bins / "python"),
         "SCIP_JAVA": str(bins / "scip-java"),

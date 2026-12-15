@@ -620,8 +620,9 @@ through the same path `code.scip_ingest` uses. One pass covers every merge since
 watermark.
 
 The JVM tier has no worker: an operator or a CI job runs its harness with a writer token,
-and `code_scip_apply` applies the upload. Its delta is `delta_version` 3, which a build
-that applies versions 1 and 2 only refuses instead of applying it as the C++ tier's. A
+and `code_scip_apply` applies the upload. `scip_to_delta.py` writes `delta_version` 3 for
+any JVM producer (`scip-jvm`, `scip-java`, `jvm`), which a build that applies versions 1
+and 2 only refuses instead of applying it as the C++ tier's. A
 delta file that a worker or `loom code scip-full --apply-delta` reads applies as the
 reader's own tier, so it stays at versions 1 and 2. The JVM watermark's time is the second
 the fast tier reached the commit the build indexed (the delta's `indexed_at`), not the

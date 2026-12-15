@@ -10,6 +10,8 @@ chains the index itself defines become edges."""
 from __future__ import annotations
 
 import importlib.util
+import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -400,6 +402,38 @@ def test_the_jvm_batch_carries_version_three():
     delta = c.convert("/dev/null", set(), [], "c" * 40, "", delta_version=3)
     assert delta["delta_version"] == 3
     assert c.convert("/dev/null", set(), [], "c" * 40, "")["delta_version"] == 1
+
+
+@pytest.mark.parametrize(
+    ("producer", "version"),
+    [
+        ("scip-jvm", 3),
+        ("scip-java", 3),
+        ("jvm", 3),
+        ("scip-java 0.10.3", 3),
+        ("SCIP-Java@0.10", 3),
+        ("scip-javascript", 1),
+        ("scip-python", 1),
+        ("scip_harness", 1),
+    ],
+)
+def test_a_jvm_producer_s_delta_is_version_three_whoever_converts_it(
+    tmp_path: Path, producer: str, version: int
+) -> None:
+    """The converter run under a JVM producer writes version 3 without any other flag,
+    even from an empty index, whose scheme names no tier: at version 1 a server that
+    applies versions 1 and 2 only would take a `scip-java` upload as C++ rows and move
+    the C++ watermark. The producers it raises are the ones the server applies as the
+    JVM tier."""
+    from server.code.workers.scip_apply import watermark_key_for
+
+    index, out = tmp_path / "index.scip", tmp_path / "delta.json"
+    index.write_bytes(b"")
+    argv = [sys.executable, str(_PATH), "--index", str(index), "--commit", "c" * 40]
+    argv += ["--producer", producer, "--dry-run", str(out)]
+    subprocess.run(argv, check=True, capture_output=True, timeout=60)
+    assert json.loads(out.read_text())["delta_version"] == version
+    assert (watermark_key_for(producer) == "scip_commit_jvm") == (version == 3)
 
 
 def test_a_field_initializer_between_methods_does_not_emit_a_call_edge():

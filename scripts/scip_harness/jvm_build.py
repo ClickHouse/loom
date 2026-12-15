@@ -134,8 +134,8 @@ def main() -> int:
     env = build_env(os.environ)
     # Every build in the pass shares one local repository: the root
     # `mvn install` publishes sibling artifacts there for module builds to
-    # resolve. An operator's MAVEN_OPTS (the worker's per-entry cache) wins —
-    # and that path must be mounted too, or the sandbox hides it from Maven.
+    # resolve. An operator's -Dmaven.repo.local in MAVEN_OPTS wins, and that
+    # path must be mounted too, or the sandbox hides it from Maven.
     opts = env.get("MAVEN_OPTS", "")
     if "maven.repo.local" not in opts:
         env["MAVEN_OPTS"] = (opts + f" -Dmaven.repo.local={args.m2}").strip()

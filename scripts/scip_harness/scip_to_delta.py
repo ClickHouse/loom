@@ -43,6 +43,7 @@ from __future__ import annotations
 import argparse
 import bisect
 import hashlib
+import itertools
 import json
 import mmap
 import os
@@ -104,6 +105,14 @@ TS_SCHEME = "scip-typescript"
 # maven scheme; the branch below recognises either spelling.
 JVM_SCHEMES = ("scip", "semanticdb")
 JVM_MANAGER = "maven"
+# The producer names an upload applies as the JVM tier under, matched as the server's
+# `watermark_key_for` matches them: alone or before a version (`scip-java 0.10`,
+# `scip-java@0.10`), never a name that only starts so (`scip-javascript`).
+_JVM_PRODUCER_RE = re.compile(r"(?:jvm|scip-jvm|scip-java)(?:[ @/]|$)")
+# A server that applies versions 1 and 2 only maps a producer it does not know to the
+# C++ tier: a JVM delta is version 3, so such a server refuses it instead of applying
+# it as C++ rows that move the C++ watermark.
+JVM_DELTA_VERSION = 3
 _TS_CODE_EXTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".d.ts")
 _TS_DESC_RE = re.compile(
     r"(?:`(?P<quoted>[^`]+)`|(?P<plain>[^`/#().:\[\]\s]+))"
@@ -1325,30 +1334,20 @@ def _text_as_utf8(payload: bytes, descriptor) -> bytes:
 _TS_TYPE_KINDS = frozenset({"class", "interface", "type", "enum"})
 
 
-def _index_scheme(data: bytes, scip_pb2, skips: _Skips) -> str:
-    """The scheme of the first non-local symbol in the index (`cxx` for
-    scip-clang, `scip-python`, `scip-typescript`, `scip-go`)."""
+def _index_head(data: bytes, scip_pb2, skips: _Skips) -> tuple[str, str]:
+    """The scheme and the manager (its first two tokens) of the first non-local symbol
+    in the index: (`cxx`, …) for scip-clang, (`scip-python`, …), (`scip-typescript`, …),
+    (`scip-go`, `gomod`); the JVM producers are one maven scheme under two spellings,
+    (`semanticdb`, `maven`) for scip-java and (`scip`, `maven`) for the SemanticDB
+    converter. Reads up to that symbol only."""
     for doc in _stream_documents(data, scip_pb2, skips=skips):
-        for si in doc.symbols:
-            if not si.symbol.startswith("local "):
-                return si.symbol.split(" ", 1)[0]
-        for occ in doc.occurrences:
-            if not occ.symbol.startswith("local "):
-                return occ.symbol.split(" ", 1)[0]
-    return ""
-
-
-def _index_manager(data: bytes, scip_pb2, skips: _Skips) -> str:
-    """The manager (the scheme's second token: `maven`, `gomod`, …) of the
-    first non-local symbol — the JVM producers are one maven scheme under
-    two spellings (`semanticdb maven` for scip-java, `scip maven` for the
-    SemanticDB converter)."""
-    for doc in _stream_documents(data, scip_pb2, skips=skips):
-        fields = [si.symbol for si in doc.symbols if not si.symbol.startswith("local ")]
-        fields += [occ.symbol for occ in doc.occurrences if not occ.symbol.startswith("local ")]
-        if fields:
-            return fields[0].split(" ")[1] if " " in fields[0] else ""
-    return ""
+        for symbol in itertools.chain(
+            (si.symbol for si in doc.symbols), (occ.symbol for occ in doc.occurrences)
+        ):
+            if not symbol.startswith("local "):
+                scheme, _, rest = symbol.partition(" ")
+                return scheme, rest.partition(" ")[0]
+    return "", ""
 
 
 def _project_root(data: bytes, scip_pb2) -> Path | None:
@@ -1451,9 +1450,9 @@ def _prepare(
         src = _SourceLines(Path(source_root) if source_root else None)
     global _TS, _GO, _JVM, _JVM_DEFS
     _TS = None
-    scheme = _index_scheme(data, scip_pb2, skips)
+    scheme, manager = _index_head(data, scip_pb2, skips)
     is_ts = scheme == TS_SCHEME
-    is_jvm = scheme in JVM_SCHEMES and _index_manager(data, scip_pb2, skips) == JVM_MANAGER
+    is_jvm = scheme in JVM_SCHEMES and manager == JVM_MANAGER
     # JVM definitions resolve through a map built index-wide: the qualified
     # name is scoped by the defining document, so a cross-file reference
     # lands on the row its target defines
@@ -2025,6 +2024,13 @@ def _summary(counts: dict) -> str:
     )
 
 
+def delta_version_for(producer: str) -> int:
+    """The lowest version a delta uploaded under `producer` carries, whoever runs the
+    converter: `JVM_DELTA_VERSION` for a JVM producer, 1 for every other (a delta that
+    lists skipped files is at least 2)."""
+    return JVM_DELTA_VERSION if _JVM_PRODUCER_RE.match(producer.lower()) else 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--index", required=True, help="path to index.scip")
@@ -2034,7 +2040,12 @@ def main() -> int:
     ap.add_argument("--deleted-files", help="newline list of deleted paths")
     ap.add_argument("--loom-url", default="")
     ap.add_argument("--token", default="")
-    ap.add_argument("--producer", default="scip_harness")
+    ap.add_argument(
+        "--producer",
+        default="scip_harness",
+        help="the producer the upload names; a JVM one (`scip-jvm`, `scip-java`, `jvm`) "
+        "makes the delta version 3",
+    )
     ap.add_argument("--org", default="", help="override loom org (multi-repo)")
     ap.add_argument("--namespace", default="", help="override loom namespace (multi-repo)")
     ap.add_argument("--dry-run", help="write delta JSON here instead of uploading")
@@ -2082,14 +2093,6 @@ def main() -> int:
         help="checkout to read source lines from for factory constructor calls; "
         "default: the index's project_root; '' disables",
     )
-    ap.add_argument(
-        "--delta-version",
-        type=int,
-        default=1,
-        help="the lowest version the delta carries: 3 for the JVM tier, whose batches "
-        "a server that applies versions 1 and 2 only refuses during a rolling upgrade; "
-        "1 for every other tier (a delta that lists skipped files is at least 2)",
-    )
     args = ap.parse_args()
     if args.source_root and not Path(args.source_root).is_dir():
         # A root that names nothing maps no package directory: every TypeScript symbol
@@ -2124,7 +2127,7 @@ def main() -> int:
         path_prefix=prefix,
         stop_on_failed_document=bool(args.stop_on_failed_document),
         failed=_path_list(args.failed_files),
-        delta_version=args.delta_version,
+        delta_version=delta_version_for(args.producer),
         indexed_at=args.indexed_at,
     )
 

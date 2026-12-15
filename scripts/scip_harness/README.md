@@ -289,9 +289,13 @@ directory (`git worktree add --detach`), removed when the pass ends. Each
 source compiles from scratch there, so every payload a scan finds is this
 pass's output; a reused checkout's `target/` would keep payloads an earlier
 build wrote, which a build that emits none for a file (the plugin removed, an
-incremental compile that skipped it) would leave to be published. The checkout
-is neither written nor cleaned: its tracked files, local edits and build output
-stay as they are. A `DELTA_OUT` run needs `<head>` in the checkout. The worktree
+incremental compile that skipped it) would leave to be published. The
+checkout's working tree is neither written nor cleaned: its tracked files, local
+edits and build output stay as they are. Its repository is written: an upload
+fetches the indexed commit into it, and the worktree is registered there (under
+`.git/worktrees/`, left behind if the pass is killed), so a checkout this user
+cannot write fails. A window that needs no build (no JVM change, or deletions
+only) is read from the two commits and adds no worktree. A `DELTA_OUT` run needs `<head>` in the checkout. The worktree
 holds no submodule content, whatever the checkout has initialized: a build that
 reads a submodule fails, and nothing uploads.
 
@@ -365,9 +369,10 @@ alone (Maven Central, unless a pom names another) and never reads the
 operator's `~/.m2/settings.xml`, so a build that resolves through a private
 mirror or a repository that needs credentials fails, and nothing uploads.
 `JVM_BUILD_TIMEOUT` is the seconds each Maven or scip-java
-job may run (default 7200). The delta is `delta_version` 3: a
-server that applies versions 1 and 2 only refuses the batch instead of applying
-it as the C++ tier's. The path lists are NUL-separated, as every harness's are
+job may run (default 7200). `scip_to_delta.py` writes `delta_version` 3 for
+any JVM producer (`scip-jvm`, `scip-java`, `jvm`), whoever runs it: a server
+that applies versions 1 and 2 only refuses the batch instead of applying it as
+the C++ tier's. The path lists are NUL-separated, as every harness's are
 (`git_paths`).
 
 A module's producer failure (scip-java nonzero, a merge failure) fails the
