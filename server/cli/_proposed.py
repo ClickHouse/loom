@@ -28,8 +28,8 @@ def stored_as_proposal(answer: object) -> bool:
 def waiting_lines(keys: Sequence[str], namespace: str, session: Sequence[str] = ()) -> list[str]:
     """The lines an importer prints for the writes stored as proposals, [] for none: a
     header with the command that lists them, the first `KEYS_NAMED` keys in write order
-    and a count of the rest. `session` is the `--org`, `--server` and `--profile` the
-    import was given, as `loom proposals` takes them. A character of a key that is not
+    and a count of the rest. `session` is the `--org`, `--server` and `--profile` that
+    command carries, as `loom proposals` takes them. A character of a key that is not
     printable prints as a space, so a stored key cannot start a line or move the cursor."""
     if not keys:
         return []

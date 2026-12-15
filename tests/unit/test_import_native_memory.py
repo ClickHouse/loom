@@ -417,6 +417,21 @@ def test_dry_run_lists_entries_and_target(env: Env, capsys: pytest.CaptureFixtur
     assert "Undo this import" not in out
 
 
+def test_the_target_line_names_the_server_without_a_credential(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the `into:` line of an import holds the `user:password@`, the query
+    or the fragment of the server's address."""
+    note(env.folder, "build.md", "make lint before a push")
+    assert imp(env, "--server-url", "https://robot:s3cret@loom.example/base?key=word#frag") == 0
+    out = out_of(capsys)
+    assert out.splitlines()[2] == (
+        "  into:    acme on https://loom.example/base as agent claude-code; "
+        "project notes tagged project:acme"
+    )
+    assert not any(mark in out for mark in ("robot", "s3cret", "key=word", "frag"))
+
+
 def test_dry_run_prints_no_hint_itself(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
     note(env.folder, "a.md", "one fact")
     args = _args(*BASE, "--client", "claude-code", "--project", str(env.project))

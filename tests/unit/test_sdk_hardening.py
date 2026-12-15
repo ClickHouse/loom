@@ -5,8 +5,10 @@ hands back response metadata. Server-free: httpx.MockTransport."""
 from __future__ import annotations
 
 import ast
+import asyncio
 import re
 import sys
+import traceback
 import uuid
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
@@ -26,6 +28,7 @@ from loom.errors import (
     Overloaded,
     RateLimited,
 )
+from loom.reference_client import ReferenceClient
 from loom.transport import (
     SDK_IDENT,
     Transport,
@@ -134,14 +137,15 @@ def _shows_the_address_alone(text: str) -> bool:
     return _SHOWN in text and not any(mark in text for mark in marks)
 
 
-def _reads_an_address(value: ast.expr) -> bool:
-    """A bare name, an attribute or a string key that is one of `_ADDRESS_NAMES`."""
+def _reads_an_address(value: ast.expr, names: frozenset[str] = _ADDRESS_NAMES) -> bool:
+    """A bare name, an attribute or a string key that is one of `names`: by default the
+    names the SDK reads a server address under."""
     if isinstance(value, ast.Name):
-        return value.id in _ADDRESS_NAMES
+        return value.id in names
     if isinstance(value, ast.Attribute):
-        return value.attr in _ADDRESS_NAMES
+        return value.attr in names
     if isinstance(value, ast.Subscript) and isinstance(value.slice, ast.Constant):
-        return value.slice.value in _ADDRESS_NAMES
+        return value.slice.value in names
     return False
 
 
@@ -330,6 +334,140 @@ async def test_blank_key_sends_no_authorization_header(monkeypatch: pytest.Monke
     assert "authorization" not in seen[0]
     assert "none" in repr(a.transport)
     await a.close()
+
+
+#: Made-up keys a header cannot carry; each holds both parts `_holds_a_part_of_the_key` looks for.
+_UNSENDABLE_KEYS = {
+    "a line feed inside": "sk-made\nup-key",
+    "a carriage return inside": "sk-made\rup-key",
+    "a NUL inside": "sk-made\0up-key",
+    "a tab inside": "sk-made\tup-key",
+    "U+0001 inside": "sk-made\x01up-key",
+    "DEL inside": "sk-made\x7fup-key",
+    "U+00E9 inside": "sk-madeéup-key",
+    "U+20AC inside": "sk-made€up-key",
+    "a NUL at the end": "sk-madeup-key\0",
+}
+
+
+def _holds_a_part_of_the_key(text: str) -> bool:
+    return "sk-made" in text or "up-key" in text
+
+
+@pytest.mark.parametrize("key", _UNSENDABLE_KEYS.values(), ids=_UNSENDABLE_KEYS.keys())
+def test_a_key_a_header_cannot_carry_is_refused_when_the_client_is_built_naming_the_option_alone(
+    key: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a client is built on a key that is not printable ASCII once stripped, or
+    when the refusal, its printed traceback or a log record holds a part of the key."""
+
+    def from_the_environment() -> Agent:
+        monkeypatch.setenv("LOOM_API_KEY", key)
+        return Agent(org="o", namespace="n", agent="a", base_url="http://x")
+
+    builds = [
+        lambda: Transport("http://x", api_key=key),
+        lambda: Agent(org="o", namespace="n", agent="a", base_url="http://x", api_key=key),
+    ]
+    if "\0" not in key:  # an environment value cannot hold a NUL
+        builds.append(from_the_environment)
+    with caplog.at_level("DEBUG"):
+        for build in builds:
+            with pytest.raises(LoomError) as ei:
+                build()
+            err = ei.value
+            assert type(err) is LoomError
+            assert (err.category, err.retryable) == ("input", False)
+            assert str(err) == (
+                "Transport: api_key (the argument, LOOM_API_KEY or ~/.loom/token) must be "
+                "printable ASCII: it holds a line break or another character outside "
+                "printable ASCII"
+            )
+            assert err.__cause__ is None and err.__context__ is None
+            assert not _holds_a_part_of_the_key("".join(traceback.format_exception(err)))
+    assert not any(_holds_a_part_of_the_key(r.getMessage()) for r in caplog.records)
+
+
+async def _authorization_sent(t: Transport) -> str | None:
+    """The `Authorization` header of a request `t` sends, as the server receives it."""
+    seen: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        return httpx.Response(200, json={})
+
+    # The transport alone is swapped, so the client keeps its default headers.
+    t._client._transport = httpx.MockTransport(handler)
+    await t.post("/v1/memory.get", {})
+    return seen[0].headers.get("Authorization")
+
+
+async def test_a_key_with_whitespace_at_its_ends_is_sent_stripped() -> None:
+    """Fails when a key that only ends in a newline, or has whitespace around it, is
+    refused or sent with it."""
+    t = Transport("http://x", api_key=" sk-madeup-key\n")
+    assert await _authorization_sent(t) == "Bearer sk-madeup-key"
+    await t.close()
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [{"base_url": "not a url"}, {"base_url": "http://x", "api_key": "sk-made\nup-key"}],
+    ids=["base_url", "api_key"],
+)
+def test_a_reference_client_raises_when_built_on_what_the_transport_refuses(
+    refused: dict[str, str],
+) -> None:
+    """Fails when `ReferenceClient(...)`, whose calls are fail-soft, is built on a
+    `base_url` or an `api_key` the transport refuses, or when the refusal holds a part
+    of the key."""
+    with pytest.raises(LoomError) as ei:
+        ReferenceClient("acme", "bot", consumer="bot", **refused)
+    assert (ei.value.category, ei.value.retryable) == ("input", False)
+    assert not _holds_a_part_of_the_key("".join(traceback.format_exception(ei.value)))
+
+
+@pytest.fixture
+def token_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """`~/.loom/token` of an empty home, with no other credential source set."""
+    for var in ("LOOM_API_KEY", "LOOM_BASE_URL", "LOOM_CLIENT_ID", "LOOM_PROFILE"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".loom").mkdir()
+    return tmp_path / ".loom" / "token"
+
+
+def test_a_token_file_whose_first_line_a_header_cannot_carry_is_refused_naming_the_file(
+    token_file: Path,
+) -> None:
+    """Fails when a client is built on a `~/.loom/token` whose first line is not printable
+    ASCII, or when the refusal does not name the file or holds a part of its text."""
+    token_file.write_text("sk-made\tup-key\n", encoding="utf-8")
+    with pytest.raises(LoomError) as ei:
+        Agent(org="o", namespace="n", agent="a", base_url="http://x")
+    err = ei.value
+    assert type(err) is LoomError
+    assert (err.category, err.retryable) == ("input", False)
+    assert "~/.loom/token" in str(err)
+    assert err.__cause__ is None and err.__context__ is None
+    assert not _holds_a_part_of_the_key("".join(traceback.format_exception(err)))
+
+
+def test_a_token_file_that_starts_with_a_byte_order_mark_gives_the_key_after_the_mark(
+    token_file: Path,
+) -> None:
+    """Fails when a `~/.loom/token` saved with a byte order mark is refused, or is sent
+    with the mark."""
+    token_file.write_bytes(b"\xef\xbb\xbfsk-madeup-key\n")
+
+    async def sent() -> str | None:
+        a = Agent(org="o", namespace="n", agent="a", base_url="http://x")
+        try:
+            return await _authorization_sent(a.transport)
+        finally:
+            await a.close()
+
+    assert asyncio.run(sent()) == "Bearer sk-madeup-key"
 
 
 # ---- identifying headers and the response envelope ----------------------

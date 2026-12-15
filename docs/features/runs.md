@@ -282,9 +282,10 @@ run in this order:
 2. Else the run the `X-Loom-Run-Id` header names, when that run is active in the call's
    namespace. The Python SDK's run scope sends the header over HTTP, and an orchestrator
    can send it on the MCP connection of an agent it started under its run. Over MCP the
-   header names the run of `run.intent` and `question.ask` only: every other MCP call
-   files its reads under the session's run ([MCP sessions](#mcp-sessions)), and a
-   connection to the `assistant` toolset names no run with it.
+   header names the run of `run.intent` and `question.ask`, and by its own rule that of a
+   `decision.record` that names no run ([MCP sessions](#mcp-sessions)); every other MCP
+   call files its reads under the session's run, and a connection to the `assistant`
+   toolset names no run with it.
 3. Else the call is refused with 422 `RUN_REQUIRED`: pass `run_id`.
 
 The header is a claim, not an address: a header that names a run that is absent, closed
@@ -2104,7 +2105,8 @@ worker closes such a run once no request has named it for
   a run when its request ledger row carries the run's id, under any token and in any
   namespace: a `run_id` in the body, or the `X-Loom-Run-Id` header over HTTP. Over MCP
   a read is labelled with the session's run, so there only a call that passes the
-  run's `run_id` names it.
+  run's `run_id`, or a `decision.record` that takes the run `X-Loom-Run-Id` claims,
+  names it.
 - **What the close records.** `status` is `completed` and `metadata.closed_by` is
   `idle`. The close judges nothing: its outcome is `none`, so no memory is credited, and
   the run's memories are kept whatever `LOOM_MEMORY_RUN_COMPLETE_RETAIN` says.
@@ -2143,6 +2145,20 @@ the calls that are filed otherwise, and those that begin no run.
 about another namespace's item is filed without the session's run, and a report
 in the default namespace waits for the run's row inside its latency budget and
 is filed without the run when the row is not written by then.
+
+A `decision.record` that names no run carries the run the `X-Loom-Run-Id` header claims
+instead, when that run is an active run of the caller in the connection's default
+namespace. A header naming a closed run, another principal's run or a run of another
+namespace leaves the session's run. The Claude Code plugin sends its `cc-` run in the
+header, with the token its hooks began that run under, so a decision recorded through
+MCP in a plugin session carries the plugin's run. Recorded in the session's namespace,
+it is listed by the run's `run.get` and by the views of the runs linked to the pull
+request that run opens. Recorded in another namespace, such as a team decision in the
+repository's trunk code namespace, it carries the run too, but those views read the
+run's own namespace. A positive check is kept for 60 seconds per MCP session and token,
+so a decision recorded in that window can carry a run that closed in it. A connection
+without the header, such as the Codex plugin's, names its run with `run_id`; over HTTP a
+`decision.record` carries only the `run_id` it names.
 
 `run.begin` over MCP opens a second run under an id of its own, which the
 agent passes on its writes. A `run_id` on a read filters to the run's own rows,
@@ -2333,6 +2349,14 @@ list shows it. A run id the namespace holds no run for and a run the reader may 
 show one notice, "No run you can read has this id.", and neither prints the id or the
 namespace the address carried. A namespace the reader holds no role on opens the page
 that says so, as for [every address](dashboard.md#a-pages-address-and-its-namespace).
+
+From a terminal, `loom runs show <run_id> --namespace <ns>` prints the run as `run.get`
+reads it, and with `--served` what it was served. `loom runs list --namespace <ns>`
+lists the namespace's runs, one line a run, with each run's grade.
+`loom runs grade <run_id> pass --namespace <ns>` records a grade on a closed run, `pass`
+or `fail`, and writes at once. `loom runs retract-credit <run_id> --namespace <ns>`
+cancels the usage credit the run gave the memories it relied on, and is a dry run until
+`--apply`.
 
 ## The Loom-Run trailer
 
@@ -2636,4 +2660,7 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
 - [Read receipts](../architecture/read-receipts.md) — the revision of an item a run's
   read carried.
 - [Run coordination](../architecture/run-coordination.md) — the live-state table, its
-  version rule, the state rules and their erasure.
+  version rule, the state rules, their erasure and the statements that
+  [measure use](../architecture/run-coordination.md#measuring-use).
+- [Parallel coding agents on one repository](../use-cases/parallel-coding-agents.md) —
+  the journeys that use runs, overlaps and questions together.

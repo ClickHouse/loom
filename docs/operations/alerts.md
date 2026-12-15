@@ -425,6 +425,38 @@ A privacy removal has waited more than 12 hours for its purge, for 30 minutes: h
 the 24-hour bound is gone and the vector copies still have to leave. The causes and
 first steps are those of LoomDocumentPurgeBehind.
 
+## LoomErasureCompactionBehind
+
+No compaction pass without a failed mask has run for more than two hours past
+`LOOM_ERASURE_COMPACTION_INTERVAL_HOURS`, so rows a lightweight delete masked, erased ones
+among them, may still be in a table's parts and in every backup taken of them, and the
+receipts of the erasures whose saga deletes from that table wait for `storage_clear_at`. The
+gauge reads the interval each time the worker looks, so a changed interval needs no change
+to the alert.
+
+The `erasure_reclaim` worker runs the compaction pass on the process that holds the workers'
+lease, which alone reports the gauge ([the compaction
+pass](../features/memory/retention-and-erasure.md#the-compaction-pass)). Read its passes in
+`workers.status`:
+
+- Partial passes: a table's mask failed, and the pass's first failed leg names the table
+  (`mask of <table>`). A ClickHouse error there is the mask's own, or a server of the
+  cluster that still did not answer 90 minutes into the pass (a replica of the Replicated
+  database, or of `LOOM_CH_CLUSTER` elsewhere), and "the mask stopped before it finished"
+  means it was killed. "A mask sent before the last pass still runs on this table" means a
+  mask, or a mutation it waits behind, has not finished in an interval: find it in
+  `system.mutations` (`is_done = 0` and its `latest_fail_reason`) and fix its cause, or
+  kill it.
+- Passes that fail or time out before the end of their tables: the error is on the pass's
+  row and in the worker's log. On a Replicated database, code 497 ("Not enough
+  privileges") from a remote replica means the user of the database's cluster lacks the
+  grants of step 4 in [replicated MergeTree
+  tables](deployment.md#replicated-mergetree-tables).
+
+A mask still running when the pass stops waiting, 90 minutes in, is not a failed leg, and
+neither is a younger mask still running when a table's turn comes: the mask goes on after
+the pass, and the worker stamps the receipts it clears once it has finished.
+
 ## LoomPostgresPoolSaturated
 
 A process uses 90% or more of its pooled Postgres connections for 10 minutes. Requests
