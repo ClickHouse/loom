@@ -115,24 +115,33 @@ _UNDECIDED_MARK = "undecided, not a rule"
 _UPSTREAM_MARK = "rests on a memory that changed after this one was written or last confirmed"
 
 
+def _readable_json(raw: str) -> str:
+    """Render a complete JSON preview without asking the model to decode escapes."""
+    if "\\u" not in raw or not raw.startswith(('"', "{", "[")):
+        return raw
+    try:
+        value = json.loads(raw)
+        if not isinstance(value, (str, dict, list)):
+            return raw
+        readable = json.dumps(value, ensure_ascii=False)
+        # A lone surrogate is valid escaped JSON, but not valid UTF-8.
+        readable.encode("utf-8")
+    except (ValueError, RecursionError):
+        return raw
+    return readable
+
+
 def _memory_text(m: Any) -> str:
     """The row's served text (`served_label.text`), capped."""
     excerpt = getattr(m, "content_excerpt", "") or ""
     stage = getattr(m, "stage", "") or ""
     served = served_label.text(excerpt, stage, getattr(m, "memory_type", "") or "", json_text=True)
-    # The model should read a memory's text, not try to decode JSON code points.
-    if "\\u" in served and served.startswith(('"', "{", "[")):
-        try:
-            value, end = json.JSONDecoder().raw_decode(served)
-            tail = served[end:]
-            key = getattr(m, "memory_key", "")
-            if isinstance(value, (str, dict, list)) and tail in ("", f" (#{key})"):
-                readable = json.dumps(value, ensure_ascii=False) + tail
-                # A lone surrogate is valid escaped JSON, but not valid UTF-8.
-                readable.encode("utf-8")
-                served = readable
-        except (ValueError, RecursionError):
-            pass
+    key = getattr(m, "memory_key", "")
+    suffix = f" (#{key})" if key else ""
+    if suffix and served.endswith(suffix):
+        served = _readable_json(served.removesuffix(suffix)) + suffix
+    else:
+        served = _readable_json(served)
     return served[:_EXCERPT_CHAR_LIMIT]
 
 

@@ -146,7 +146,17 @@ async def test_synthesis_prompt_keeps_cyrillic_memory_readable() -> None:
         r"Plain text contains \u044f",
         r'"\u044f incomplete',
         r'"\ud800" (#code_word)',
+        r'"\u044f" (#another_key)',
     ],
 )
 def test_memory_prompt_preserves_literal_or_incomplete_escapes(excerpt: str) -> None:
     assert rendering._memory_text(_hit("code_word", excerpt)) == excerpt
+
+
+def test_unicode_preview_keeps_json_quotes_and_its_key() -> None:
+    encoded = r'{"word": "\u044f\u0022"} (#code_word)'
+
+    decoded = rendering._memory_text(_hit("code_word", encoded))
+
+    assert decoded.endswith(" (#code_word)")
+    assert json.loads(decoded.removesuffix(" (#code_word)")) == {"word": '\u044f"'}
