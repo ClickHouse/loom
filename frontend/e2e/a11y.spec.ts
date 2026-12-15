@@ -225,7 +225,10 @@ test.describe("open overlays", () => {
 
   test("the two header bells", async ({ page }) => {
     await open(page, "/memories");
-    for (const name of [/^Pending approvals/, /^Tasks waiting for a person/]) {
+    // The task bell is named for what waits: "1 task in triage", or "Tasks waiting for a person".
+    const taskBell =
+      /^(Tasks waiting for a person|\d+ (questions? for you|tasks? in triage|tasks? blocked on a person))/;
+    for (const name of [/^Pending approvals/, taskBell]) {
       await page.getByRole("button", { name }).click();
       await expect(page.getByRole("dialog")).toBeVisible();
       expect(await violations(page)).toEqual([]);

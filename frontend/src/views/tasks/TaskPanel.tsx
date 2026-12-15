@@ -1,10 +1,9 @@
-import { forwardRef, useEffect, useId, useRef, useState, type ReactNode, type Ref } from "react";
+import { forwardRef, useEffect, useId, useRef, useState, type Ref } from "react";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import * as RadixDialog from "@radix-ui/react-dialog";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Dropdown } from "@clickhouse/click-ui/Dropdown";
 import { Link } from "@clickhouse/click-ui/Link";
-import { Title } from "@clickhouse/click-ui/Title";
 import {
   getTask,
   listPolicies,
@@ -31,6 +30,7 @@ import {
   menuLabel,
   posterKind,
   posterName,
+  QUESTION_ACTIONS,
   rel,
   reminderBrief,
   REMINDER_KIND,
@@ -41,6 +41,7 @@ import {
   type PosterRecord,
   type TaskAction,
 } from "../../lib/tasks";
+import { QUESTION_KIND, TASK_PANEL_FOCUS } from "../../lib/questions";
 import { humanizeError } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
 import { actorName, displaySubject } from "../../lib/grantSubject";
@@ -49,7 +50,8 @@ import { IconButton } from "../../components/IconButton";
 import { Alert, ExternalLink, Loading, Stat, Unavailable } from "../../components/ui";
 import { GatedItem, menuReasons } from "../../components/ui/GatedItem";
 import { ListTime } from "../../components/ui/ListTime";
-import { KindTag, PriorityBadge, StatusPill, copyTaskId } from "./TaskBits";
+import { KindTag, PanelSection as Section, PriorityBadge, StatusPill, copyTaskId } from "./TaskBits";
+import { QuestionPanel } from "./QuestionPanel";
 import { MenuTrigger } from "../../components/ui/Menu";
 import { keepOpenOnToasts } from "../../components/Toast";
 
@@ -63,8 +65,9 @@ import { keepOpenOnToasts } from "../../components/Toast";
  * criteria, Inputs as key/value with links, Constraints in a warning tone), the outcome,
  * and the timeline from `task.history` with people, agents and the sweeper told apart.
  * A weekly reminder's brief is drawn as what it is (`Reminder`): its counts, the accounts
- * that should act and the way to the Stewardship tab. The side panel and the sheet share
- * this layout.
+ * that should act and the way to the Stewardship tab. A question's brief is the question,
+ * its options and what it links to (`QuestionPanel`), answered or dismissed from the bar.
+ * The side panel and the sheet share this layout.
  *
  * Reads `task.get` + `task.history` once per opened task (and again after
  * an action, via `reloadKey`); a triage task adds one `task.list posted_by`
@@ -79,6 +82,14 @@ interface Props {
   inboxes: Inbox[];
   /** Why the caller's role cannot move the task, or null: the moves stay in view with it. */
   writeReason: string | null;
+  /** Why the caller's role cannot answer or dismiss a question, or null. */
+  answerReason?: string | null;
+  /** The dashboard's subject: a question says "For you" when it names it. */
+  subject?: string;
+  /** The namespaces the viewer reads (`lib/fleet.ts`): a question's run and precedents are read there only. */
+  fleet?: readonly string[];
+  /** A question was dismissed from its body ("Asking run ended"): its closed row. */
+  onChanged?: (closed: TaskRow) => void;
   now: number;
   /** Bumped by the page after an action; the panel re-reads. */
   reloadKey: number;
@@ -152,6 +163,7 @@ const PRIMARY_ACTIONS: ActionButton[] = [
   { action: "unblock", label: "Unblock" },
   { action: "resume", label: "Resume now" },
   { action: "dismiss", label: "Dismiss" },
+  { action: "answer", label: "Answer" },
 ];
 // The one secondary beside it, the first of these the status allows: the other way the
 // task usually goes (fail a run, park a queued task, decline the rest, reopen a closed one).
@@ -160,6 +172,7 @@ const SECONDARY_ACTIONS: ActionButton[] = [
   { action: "defer", label: "Defer…" },
   { action: "wont_do", label: "Won't do…" },
   { action: "reopen", label: "Reopen…" },
+  { action: "dismiss_question", label: "Dismiss…" },
 ];
 // Everything else the status allows, under More, in this order.
 const MENU_ACTIONS: TaskAction[] = ["block", "defer", "wont_do", "edit", "reassign", "cancel"];
@@ -168,27 +181,6 @@ interface ActionButton {
   action: TaskAction;
   label: string;
   tip?: string;
-}
-
-/** `aside` is a short muted line beside the title. */
-function Section({ title, aside, children }: { title: string; aside?: ReactNode; children: ReactNode }) {
-  return (
-    <div className="tq-sec">
-      {aside ? (
-        <div className="mb-1.5 flex flex-wrap items-baseline gap-x-2">
-          <Title type="h3" size="sm">
-            {title}
-          </Title>
-          <span className="text-xs text-text-muted">{aside}</span>
-        </div>
-      ) : (
-        <Title type="h3" size="sm" className="mb-1.5">
-          {title}
-        </Title>
-      )}
-      {children}
-    </div>
-  );
 }
 
 /** A weekly reminder's brief: the server's sentence, the counts of the moment the task was
@@ -451,7 +443,23 @@ function Menu({ items }: { items: MenuItem[] }) {
 
 // A ref: under a Radix Dialog.Portal (the sheet), Radix tracks its child by one.
 export const TaskPanel = forwardRef<HTMLElement, Props>(function TaskPanel(
-  { identity, row, inboxes, writeReason, now, reloadKey, onClose, onAction, onOpenTask, onHistory, sheet = false },
+  {
+    identity,
+    row,
+    inboxes,
+    writeReason,
+    answerReason = null,
+    subject = "",
+    fleet = [],
+    now,
+    reloadKey,
+    onClose,
+    onAction,
+    onOpenTask,
+    onChanged,
+    onHistory,
+    sheet = false,
+  },
   ref,
 ) {
   const [task, setTask] = useState<TaskRow | null>(null);
@@ -530,6 +538,8 @@ export const TaskPanel = forwardRef<HTMLElement, Props>(function TaskPanel(
   // A role that cannot move the task sees the moves its status allows, unavailable.
   const allowed = new Set(actionsFor(current.status, current.kind));
   const reminder = current.kind === REMINDER_KIND;
+  const question = current.kind === QUESTION_KIND;
+  const reasonFor = (a: TaskAction) => (QUESTION_ACTIONS.has(a) ? answerReason : writeReason);
   const brief = briefSections(task?.brief);
   const outcome = task?.outcome && Object.keys(task.outcome).length > 0 ? task.outcome : null;
   const act = (a: TaskAction) => onAction(a, a === "edit" && task ? task : current);
@@ -555,13 +565,14 @@ export const TaskPanel = forwardRef<HTMLElement, Props>(function TaskPanel(
         : "Reason";
   const showReason = !!current.reason && WAITS_OR_ENDED.has(groupOfStatus(current.status));
   const parentTaskId = current.parent_task_id;
+  const origin = task?.origin ?? "";
 
   const titleClass = "text-lg font-semibold m-0 mb-1 [text-wrap:balance] break-words";
   const body = (
     <>
       <div className="px-4 py-3 border-b border-border">
         <div className="flex items-center gap-2 flex-wrap mb-2">
-          <StatusPill status={current.status} />
+          <StatusPill status={current.status} kind={current.kind} outcome={task?.outcome} />
           <PriorityBadge priority={current.priority} />
           <KindTag kind={current.kind} />
           <span className="flex-1" />
@@ -569,11 +580,21 @@ export const TaskPanel = forwardRef<HTMLElement, Props>(function TaskPanel(
         </div>
         {/* tabIndex -1: the page puts focus here when the button pressed went away with the move it made. */}
         {sheet ? (
-          <RadixDialog.Title className={titleClass} tabIndex={-1} data-panel-title="">
+          <RadixDialog.Title
+            className={titleClass}
+            tabIndex={-1}
+            data-panel-title=""
+            data-focus-key={TASK_PANEL_FOCUS + current.task_id}
+          >
             {current.title}
           </RadixDialog.Title>
         ) : (
-          <h2 className={titleClass} tabIndex={-1} data-panel-title="">
+          <h2
+            className={titleClass}
+            tabIndex={-1}
+            data-panel-title=""
+            data-focus-key={TASK_PANEL_FOCUS + current.task_id}
+          >
             {current.title}
           </h2>
         )}
@@ -600,6 +621,18 @@ export const TaskPanel = forwardRef<HTMLElement, Props>(function TaskPanel(
             </span>
           )}
           {current.status === "deferred" && current.resume_at && <span>· resumes {rel(current.resume_at, now)}</span>}
+          {origin && (
+            <span className="min-w-0 break-all">
+              · origin{" "}
+              {URL_RE.test(origin) ? (
+                <ExternalLink href={origin} size="sm">
+                  {origin}
+                </ExternalLink>
+              ) : (
+                origin
+              )}
+            </span>
+          )}
           {parentTaskId && (
             <Button type="empty" htmlType="button" iconLeft="git-merge" onClick={() => onOpenTask(parentTaskId)}>
               Reassigned from {shortId(parentTaskId)}
@@ -611,14 +644,14 @@ export const TaskPanel = forwardRef<HTMLElement, Props>(function TaskPanel(
           <div className="mt-3 flex gap-2 items-center justify-end flex-wrap" role="group" aria-label="Actions">
             <Menu items={menu} />
             {secondary && (
-              <Unavailable reason={writeReason} tip={secondary.tip}>
+              <Unavailable reason={reasonFor(secondary.action)} tip={secondary.tip}>
                 <Button type="secondary" htmlType="button" onClick={() => act(secondary.action)}>
                   {secondary.label}
                 </Button>
               </Unavailable>
             )}
             {primary && (
-              <Unavailable reason={writeReason} tip={primary.tip}>
+              <Unavailable reason={reasonFor(primary.action)} tip={primary.tip}>
                 <Button type="primary" htmlType="button" onClick={() => act(primary.action)}>
                   {primary.label}
                 </Button>
@@ -640,6 +673,15 @@ export const TaskPanel = forwardRef<HTMLElement, Props>(function TaskPanel(
             {task?.status === "triage" && <Track record={record} policy={policy} task={task} />}
             {reminder && task ? (
               <Reminder task={task} namespace={identity.namespace} />
+            ) : question && task ? (
+              <QuestionPanel
+                identity={identity}
+                task={task}
+                subject={subject}
+                fleet={fleet}
+                writeReason={answerReason}
+                onChanged={(closed) => onChanged?.(closed)}
+              />
             ) : (
               <Section title="Objective">
                 {task ? (
@@ -651,7 +693,7 @@ export const TaskPanel = forwardRef<HTMLElement, Props>(function TaskPanel(
                 )}
               </Section>
             )}
-            {!reminder && brief.criteria.length > 0 && (
+            {!reminder && !question && brief.criteria.length > 0 && (
               <Section title="Acceptance criteria">
                 <ul className="m-0 pl-4.5 text-text-muted list-disc">
                   {brief.criteria.map((c, i) => (
@@ -660,7 +702,7 @@ export const TaskPanel = forwardRef<HTMLElement, Props>(function TaskPanel(
                 </ul>
               </Section>
             )}
-            {!reminder && brief.inputs.length > 0 && (
+            {!reminder && !question && brief.inputs.length > 0 && (
               <Section title="Inputs">
                 <dl className="tq-kv">
                   {brief.inputs.map(([k, v]) => (
@@ -674,12 +716,12 @@ export const TaskPanel = forwardRef<HTMLElement, Props>(function TaskPanel(
                 </dl>
               </Section>
             )}
-            {!reminder && brief.constraints && (
+            {!reminder && !question && brief.constraints && (
               <Section title="Constraints">
                 <div className="tq-constraint">{brief.constraints}</div>
               </Section>
             )}
-            {outcome && (
+            {outcome && !question && (
               <Section title="Outcome">
                 <dl className="tq-kv tq-outcome">
                   {Object.entries(outcome).map(([k, v]) => (

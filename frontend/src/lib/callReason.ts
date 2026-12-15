@@ -113,6 +113,10 @@ export const PAGE_OP_MIN_ROLE = {
   "task.reassign": "writer",
   "inbox.register": "admin",
   "inbox.policy_set": "admin",
+  // A question's panel: its answer, and the decisions it shows (its own answer, precedents).
+  "question.answer": "writer",
+  "decision.precedents": "viewer",
+  "decision.chain": "viewer",
   "inbox.principals": "admin",
   // The Skills page: its list and a skill's own page read on open, and Check a folder
   // stays in view with its reason.

@@ -100,13 +100,26 @@ const full = (r: TaskListRow, extra: Partial<TaskRow> = {}): TaskRow => ({
   ...extra,
 });
 
+/** A `task.counts` answer with no questions. */
+const counted = (counts: InboxCount[]) => ({ counts, questions: [], questionNamespacesRead: [], ignoredArgs: [] });
+
+// The page reads its counts through the shared read the bell uses; here each one reaches the mock.
+vi.mock("../api/taskCounts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../api/taskCounts")>();
+  const taskCounts = vi.fn(async (_id: unknown, _opts?: unknown) => counted(COUNTS));
+  return {
+    ...actual,
+    taskCounts,
+    sharedTaskCounts: (id: { org: string; namespace: string }, fleet: readonly string[]) =>
+      taskCounts(id, { questionNamespaces: fleet }),
+  };
+});
 vi.mock("../api/tasks", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/tasks")>();
   return {
     ...actual,
     listInboxes: vi.fn(async () => [INBOX]),
     listTasks: vi.fn(async () => ({ tasks: ROWS, truncated: false })),
-    taskCounts: vi.fn(async () => COUNTS),
     getTask: vi.fn(async () => null),
     taskHistory: vi.fn(async () => []),
     listPolicies: vi.fn(async () => []),
@@ -186,16 +199,21 @@ describe("Tasks page", () => {
     vi.clearAllMocks();
     resetNamespaceRoleCache();
     localStorage.clear();
+    sessionStorage.clear();
+    // The counts wait for a frame (afterPaint). jsdom draws its frames on a timer of its
+    // own, which a test that fakes setInterval would stop for the rest of the file.
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0));
     window.history.replaceState(null, "", "/tasks");
     // Defaults again: a test that sets a lasting implementation must not leak.
     vi.mocked(listInboxes).mockImplementation(async () => [INBOX]);
     vi.mocked(listTasks).mockImplementation(async () => ({ tasks: ROWS, truncated: false }));
-    vi.mocked(taskCounts).mockImplementation(async () => COUNTS);
+    vi.mocked(taskCounts).mockImplementation(async () => counted(COUNTS));
     vi.mocked(getTask).mockImplementation(async () => null);
     vi.mocked(listPolicies).mockImplementation(async () => []);
   });
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
     useStore.setState({ whoami: null, myNamespaces: null, identity: null });
   });
 
@@ -205,7 +223,8 @@ describe("Tasks page", () => {
     await waitFor(() => expect(listTasks).toHaveBeenCalledTimes(1));
     await screen.findByRole("row", { name: "Task urgent" });
     expect(listInboxes).toHaveBeenCalledTimes(1);
-    expect(taskCounts).toHaveBeenCalledTimes(1);
+    // After paint: the rail's counts and the questions tile, from the read the bell shares.
+    await waitFor(() => expect(taskCounts).toHaveBeenCalledTimes(1));
     expect(vi.mocked(taskCounts).mock.calls[0][0]).toEqual({ org: "dev", namespace: "team" });
     const [caller, opts] = vi.mocked(listTasks).mock.calls[0];
     expect(caller).toEqual({ org: "dev", namespace: "team" });
@@ -277,7 +296,7 @@ describe("Tasks page", () => {
     const user = userEvent.setup();
     render(<Tasks />);
     await screen.findByRole("row", { name: "Task urgent" });
-    expect(taskCounts).toHaveBeenCalledTimes(1); // the tiles cost no extra call
+    await waitFor(() => expect(taskCounts).toHaveBeenCalledTimes(1)); // the tiles cost no extra call
     const tiles = screen.getByRole("group", { name: "Needs you" });
     expect(within(tiles).getByRole("button", { name: "Triage · decide: 1" })).toBeInTheDocument();
     expect(within(tiles).getByRole("button", { name: "Blocked on a person: 1" })).toBeInTheDocument();
@@ -341,7 +360,12 @@ describe("Tasks page", () => {
     render(<Tasks />);
     await screen.findByRole("heading", { name: "Couldn't load tasks" });
     const tiles = screen.getByRole("group", { name: "Needs you" });
-    expect(within(tiles).queryByText("0")).toBeNull();
+    // The four tiles count the rows; the questions tile counts task.counts, which answered.
+    const rowTiles = within(tiles)
+      .getAllByRole("button")
+      .filter((b) => !b.getAttribute("aria-label")?.startsWith("Questions for you"));
+    expect(rowTiles).toHaveLength(4);
+    for (const b of rowTiles) expect(within(b).queryByText("0")).toBeNull();
     expect(within(tiles).getByRole("button", { name: "Triage · decide: not loaded" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("row", { name: "Task urgent" })).toBeInTheDocument();
@@ -505,7 +529,8 @@ describe("Tasks page", () => {
     render(<Tasks />);
     await screen.findByRole("row", { name: "Task urgent" });
     const rail = screen.getByRole("navigation", { name: "Inboxes" });
-    expect(within(rail).getByRole("button", { name: /private-bot.*1 to do · 1 running/ })).toHaveAttribute(
+    // The counts land after paint.
+    expect(await within(rail).findByRole("button", { name: /private-bot.*1 to do · 1 running/ })).toHaveAttribute(
       "aria-current",
       "true",
     );
@@ -539,7 +564,7 @@ describe("Tasks page", () => {
     expect(
       within(screen.getByRole("rowgroup", { name: /^Triage/ })).getByText("Nothing waiting for a decision."),
     ).toBeInTheDocument();
-    expect(taskCounts).toHaveBeenCalledTimes(2); // the rail's numbers follow the action
+    await waitFor(() => expect(taskCounts).toHaveBeenCalledTimes(2)); // the rail's numbers follow the action
     // The decision is made: the focus goes on to the next task, not back to the page.
     const next = screen.getByRole("row", { name: "Task low-late" });
     expect(next).toHaveFocus();
@@ -887,7 +912,7 @@ describe("Tasks page", () => {
       seed(admin, [row("admin")]);
       render(<Tasks />);
       await screen.findByRole("row", { name: "Task urgent" });
-      expect(taskCounts).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(taskCounts).toHaveBeenCalledTimes(1));
       await act(async () => {
         vi.advanceTimersByTime(60_000);
       });
@@ -1046,12 +1071,12 @@ describe("Tasks page", () => {
   });
 
   it("a namespace switch while A's task.counts is in flight shows only B's counts", async () => {
-    let answerA: (v: InboxCount[]) => void = () => {};
+    let answerA: (v: ReturnType<typeof counted>) => void = () => {};
     vi.mocked(listInboxes).mockResolvedValueOnce([INBOX]).mockResolvedValueOnce([INBOX2]);
     vi.mocked(listTasks).mockResolvedValue({ tasks: [task("from-b", { inbox: INBOX2.inbox })], truncated: false });
     vi.mocked(taskCounts)
       .mockImplementationOnce(() => new Promise((r) => (answerA = r)))
-      .mockResolvedValueOnce([{ inbox: "public-bot", status: "todo", blocked_on: "", n: 2, oldest: null }]);
+      .mockResolvedValueOnce(counted([{ inbox: "public-bot", status: "todo", blocked_on: "", n: 2, oldest: null }]));
     seed(admin, [row("admin"), { ...row("admin"), namespace: "other" }]);
     render(<Tasks />);
     await waitFor(() => expect(taskCounts).toHaveBeenCalledTimes(1));
@@ -1060,7 +1085,7 @@ describe("Tasks page", () => {
     const rail = screen.getByRole("navigation", { name: "Inboxes" });
     await within(rail).findByRole("button", { name: /public-bot.*2 to do/ });
     await act(async () => {
-      answerA([{ inbox: "public-bot", status: "todo", blocked_on: "", n: 9, oldest: null }]);
+      answerA(counted([{ inbox: "public-bot", status: "todo", blocked_on: "", n: 9, oldest: null }]));
       await new Promise((r) => setTimeout(r, 0));
     });
     expect(within(rail).getByRole("button", { name: /public-bot.*2 to do/ })).toBeInTheDocument();

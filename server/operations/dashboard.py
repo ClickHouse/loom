@@ -107,9 +107,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "conversation.append",
             "conversation.compact",
             "conversation.import",
-            "decision.chain",
             "decision.outcome",
-            "decision.precedents",
             "decision.record",
             "help.get",
             "help.search",
@@ -207,9 +205,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "ops.capabilities",
             # polled by clients; the dashboard shows deployment health on its own pages
             "ops.incidents",
-            # an orchestrator answers its workers' questions; a person answers through
-            # an SDK or `loom call`
-            "question.answer",
             # an orchestrator, the SDK and `loom call` poll the fleet of runs
             "run.active",
             "run.retract_credit",

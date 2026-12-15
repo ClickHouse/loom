@@ -1,0 +1,227 @@
+import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { RunGetResponse } from "../../api";
+import type { TaskRow } from "../../api/tasks";
+import { axeViolations } from "../../test/axe";
+import { QuestionPanel } from "./QuestionPanel";
+
+// A question's body in the task panel: the question, whom it is for, the options with the
+// recommendation, its links, the precedents and the asking run read with the viewer's own
+// grants, and once answered the answer, with the decision's words when it can be read.
+
+vi.mock("../../api/decisions", () => ({
+  listPrecedents: vi.fn(async () => ({ precedents: [], ignoredArgs: [] })),
+  readDecision: vi.fn(async () => null),
+}));
+vi.mock("../../api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../api")>();
+  return { ...actual, getRun: vi.fn() };
+});
+vi.mock("../../api/tasks", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../api/tasks")>();
+  return { ...actual, cancelTask: vi.fn(), answerQuestion: vi.fn() };
+});
+import { getRun } from "../../api";
+import { listPrecedents, readDecision } from "../../api/decisions";
+import { answerQuestion, cancelTask } from "../../api/tasks";
+
+const identity = { org: "dev", namespace: "team" };
+
+/** A panel section, by its heading. */
+const sectionOf = (title: string): HTMLElement =>
+  screen.getByRole("heading", { name: title }).closest<HTMLElement>(".tq-sec") ?? document.body;
+
+const brief = (extra: Record<string, unknown> = {}) => ({
+  v: 1,
+  question: "Which retry policy should the importer use?",
+  context: "The importer times out on large files.",
+  options: [
+    { id: "a", label: "Three tries", why: "Fails fast" },
+    { id: "b", label: "Five tries", why: "Rides out a slow replica" },
+  ],
+  recommended: "a",
+  recommended_reason: "The replica recovers within a minute.",
+  links: { files: ["importer/retry.py"], pr_number: 0, urls: ["https://example.com/runbook"] },
+  run_id: "run-1",
+  run_namespace: "factory",
+  addressed_to: "",
+  asked_via: "mcp",
+  ...extra,
+});
+
+const question = (extra: Partial<TaskRow> = {}): TaskRow =>
+  ({
+    task_id: "q-1",
+    inbox: "questions-team",
+    kind: "question",
+    priority: 2,
+    status: "blocked",
+    reason: "",
+    blocked_on: "human",
+    not_before: null,
+    resume_at: null,
+    deadline: null,
+    defer_count: 0,
+    title: "Which retry policy should the importer use?",
+    from_agent: "importer",
+    from_subject: "sa:importer",
+    owner: "",
+    lease_until: null,
+    parent_task_id: null,
+    disclosure: "internal",
+    created_at: "2026-09-20T00:00:00",
+    updated_at: "2026-09-20T00:00:00",
+    version: 1,
+    org: "dev",
+    namespace: "team",
+    brief: brief(),
+    outcome: {},
+    origin: "",
+    attempt: 0,
+    fence: 0,
+    last_actor: "",
+    ...extra,
+  }) as TaskRow;
+
+const run = (status: string): RunGetResponse =>
+  ({ found: true, run: { run_id: "run-1", goal: "Import the October files", status } }) as unknown as RunGetResponse;
+
+function mount(task: TaskRow, fleet: string[] = ["team", "factory"], writeReason: string | null = null) {
+  const onChanged = vi.fn();
+  const view = render(
+    <QuestionPanel
+      identity={identity}
+      task={task}
+      subject="maya@example.com"
+      fleet={fleet}
+      writeReason={writeReason}
+      onChanged={onChanged}
+    />,
+  );
+  return { onChanged, ...view };
+}
+
+describe("QuestionPanel", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getRun).mockResolvedValue(run("active"));
+    vi.mocked(listPrecedents).mockResolvedValue({ precedents: [], ignoredArgs: [] });
+    vi.mocked(readDecision).mockResolvedValue(null);
+  });
+  afterEach(cleanup);
+
+  it("shows the question, whom it is for, the options, the links, the precedents and the asking run", async () => {
+    const { container } = mount(question());
+    expect(screen.getByText("Which retry policy should the importer use?")).toBeInTheDocument();
+    expect(screen.getByText("The importer times out on large files.")).toBeInTheDocument();
+    expect(screen.getByText("For anyone")).toBeInTheDocument();
+    const options = sectionOf("Options");
+    expect(within(options).getByText("Three tries")).toBeInTheDocument();
+    expect(within(options).getByText("Recommended")).toBeInTheDocument();
+    expect(within(options).getByText("Rides out a slow replica")).toBeInTheDocument();
+    expect(within(options).getByText("Recommended because: The replica recovers within a minute.")).toBeInTheDocument();
+    expect(screen.getByText("importer/retry.py")).toHaveClass("font-mono");
+    expect(screen.getByRole("link", { name: "https://example.com/runbook (opens in a new tab)" })).toBeInTheDocument();
+    expect(await screen.findByText("No precedent")).toBeInTheDocument();
+    expect(await screen.findByText("Import the October files")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open run" })).toBeInTheDocument();
+    // A running run: nothing to dismiss.
+    expect(screen.queryByText("Asking run ended")).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("reads the precedents and the run only in namespaces the viewer reads", async () => {
+    mount(question());
+    await screen.findByText("No precedent");
+    expect(vi.mocked(listPrecedents).mock.calls[0]).toEqual([
+      identity,
+      expect.objectContaining({
+        query: "Which retry policy should the importer use?",
+        namespaces: ["team", "factory"],
+        category: "question",
+        topK: 3,
+      }),
+    ]);
+    expect(getRun).toHaveBeenCalledWith({ org: "dev", namespace: "factory" }, "run-1");
+    cleanup();
+    vi.clearAllMocks();
+    mount(question(), ["team"]);
+    await screen.findByText("No precedent");
+    expect(vi.mocked(listPrecedents).mock.calls[0][1].namespaces).toEqual(["team"]);
+    expect(getRun).not.toHaveBeenCalled();
+    // The run's id stays in view, with no read.
+    expect(screen.getByText("run-1")).toBeInTheDocument();
+  });
+
+  it("a question for the viewer says so, and one for a teammate names her", async () => {
+    mount(question({ brief: brief({ addressed_to: "human:maya@example.com" }) }));
+    expect(screen.getByText("For you")).toBeInTheDocument();
+    cleanup();
+    mount(question({ brief: brief({ addressed_to: "human:sam@example.com" }) }));
+    expect(screen.getByText("For sam@example.com")).toBeInTheDocument();
+  });
+
+  it("a run that ended offers Dismiss, which cancels the question in one click", async () => {
+    vi.mocked(getRun).mockResolvedValue(run("completed"));
+    const closed = question({ status: "cancelled", reason: "asking run ended" });
+    vi.mocked(cancelTask).mockResolvedValue({ task: closed, seq: 2 });
+    const { onChanged } = mount(question());
+    expect(await screen.findByText("Asking run ended")).toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(cancelTask).toHaveBeenCalledWith(identity, "q-1", "asking run ended"));
+    expect(answerQuestion).not.toHaveBeenCalled();
+    await waitFor(() => expect(onChanged).toHaveBeenCalledWith(closed));
+  });
+
+  it("an answered question shows the option's label, then the decision's words, reason and person", async () => {
+    vi.mocked(readDecision).mockResolvedValue({
+      memory_key: "decision/retry",
+      namespace: "team",
+      scenario: "Which retry policy should the importer use?",
+      outcome: "Five tries",
+      reasoning: "The replica is slow on Mondays.",
+      decision_maker: "human:maya@example.com",
+      made_at: "2026-09-20T01:00:00",
+      record_id: "r-1",
+    });
+    mount(
+      question({
+        status: "done",
+        outcome: {
+          choice: "b",
+          answered_via: "dashboard",
+          decision_key: "decision/retry",
+          decision_namespace: "team",
+          decision_record_id: "r-1",
+        },
+      }),
+    );
+    const answer = sectionOf("Answer");
+    expect(within(answer).getByText("Five tries")).toBeInTheDocument();
+    expect(await within(answer).findByText("The replica is slow on Mondays.")).toBeInTheDocument();
+    expect(within(answer).getByText(/answered in the dashboard · by maya@example.com/)).toBeInTheDocument();
+    expect(readDecision).toHaveBeenCalledWith({ org: "dev", namespace: "team" }, "decision/retry");
+    // Its own decision is its answer, never one of its precedents.
+    expect(vi.mocked(listPrecedents)).toHaveBeenCalledTimes(1);
+  });
+
+  it("a decision that is gone leaves the label alone, with no error", async () => {
+    mount(
+      question({
+        status: "done",
+        outcome: { choice: "a", decision_key: "decision/retry", decision_namespace: "team" },
+      }),
+    );
+    await waitFor(() => expect(readDecision).toHaveBeenCalled());
+    const answer = sectionOf("Answer");
+    expect(within(answer).getByText("Three tries")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("a brief it cannot read says so and offers no actions", () => {
+    mount(question({ brief: { v: 2 } }));
+    expect(screen.getByText("This question's details can't be read.")).toBeInTheDocument();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+});

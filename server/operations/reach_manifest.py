@@ -388,12 +388,16 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "decision.chain": (
         "sdk_method",
         "sdk_example",
+        "dashboard",
     ),
     "decision.outcome": (
         "sdk_method",
         "sdk_example",
     ),
-    "decision.precedents": ("sdk_method",),
+    "decision.precedents": (
+        "sdk_method",
+        "dashboard",
+    ),
     "decision.record": (
         "sdk_method",
         "sdk_example",
@@ -1496,7 +1500,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "question.answer": ("sdk_method",),
+    "question.answer": (
+        "sdk_method",
+        "dashboard",
+    ),
     "question.ask": ("sdk_method",),
     "run.active": ("sdk_method",),
     "run.begin": (

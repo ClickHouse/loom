@@ -27,7 +27,8 @@ import { ListTime, Panel, SectionHeading } from "../../components/ui";
 import { canReadNamespace } from "../../lib/namespace";
 import * as words from "../../lib/runWords";
 import { BACK_TO_RUN } from "../../lib/runsWords";
-import { savePick, useStore } from "../../lib/state";
+import { openQuestion } from "../../lib/questions";
+import { useStore } from "../../lib/state";
 
 const RESULT_STATE: Record<CheckResult, BadgeState> = {
   pass: "success",
@@ -51,17 +52,10 @@ function oldestWaiting(questions: readonly QuestionSummary[]): QuestionSummary |
     );
 }
 
-/** Opens a question on the Tasks page, in its inbox's namespace: a switch first when that is
- *  not the page's, as the namespace picker switches. */
+/** Opens a question on the Tasks page, in its inbox's namespace. Back reopens the run only
+ *  from the namespace it was opened in: a switch drops it. */
 function answerInTasks(q: QuestionSummary): void {
-  const { identity, setIdentity, navigate } = useStore.getState();
-  const elsewhere = !!identity && !!q.inbox_namespace && q.inbox_namespace !== identity.namespace;
-  if (elsewhere) {
-    setIdentity({ ...identity, namespace: q.inbox_namespace });
-    savePick(q.inbox_namespace);
-  }
-  // Back reopens the run only from the namespace it was opened in: a switch dropped it.
-  navigate("tasks", { query: { inbox: q.inbox, task: q.question_id }, ...(elsewhere ? {} : { back: BACK_TO_RUN }) });
+  openQuestion(q.inbox_namespace, q.inbox, q.question_id, BACK_TO_RUN);
 }
 
 function AnswerInTasks({ question }: { question: QuestionSummary }) {

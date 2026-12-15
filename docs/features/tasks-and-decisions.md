@@ -249,7 +249,9 @@ lease held by `loom-ui`; Mark done and Fail are `task.complete` / `task.fail`, f
 dragging a row or card onto another group, which runs the one-step move there (into To do accepts, unblocks, resumes
 or reopens; into In progress starts; into Waiting blocks; into Closed marks done or won't do). Groups a task cannot
 reach in one step are dimmed while it is held. Inbox settings pick posters from the identities Loom already knows in
-the org (`inbox.principals`, admin).
+the org (`inbox.principals`, admin). The page answers and dismisses questions too
+([answering on the Tasks page](#answering-on-the-tasks-page)), and a task's `origin` that is an `http(s)` address is
+a link.
 
 ### Settings
 
@@ -872,6 +874,37 @@ The decision carries `question_id`, whom the question was for, and how the answe
 `text` sent with an option's id is named in `ignored_args` and stored nowhere. Where the namespace's review rule is on,
 an answer from a writer who is not a person, such as an agent's, is stored as a proposed decision, like any
 `decision.record` call of that writer.
+
+### Answering on the Tasks page
+
+The dashboard reads questions across the namespaces the person reads
+([which namespaces a person's view reads](runs.md#which-namespaces-a-persons-view-reads)), with one `task.counts`
+call a minute that the header's task bell and the Tasks page share.
+
+- **Counts.** The Tasks page's **Questions for you** tile counts the open questions for the person, says how long
+  the oldest has waited and how many wait in all, and opens the question inbox that holds the oldest, in its
+  namespace. With more than 20 namespaces it says "Counting 20 of N namespaces". The task bell counts the questions
+  for the person beside the tasks in triage and the tasks blocked on a person of the selected namespace, and names
+  each part ("2 questions for you, 1 task in triage"). Its list shows the questions for the person, oldest first;
+  choosing one opens it in its namespace.
+- **A question inbox.** The list shows the questions for the person (**For you**) or every one (**All questions in
+  this inbox**). A row says whom a question is for ("For you", "For <person>", "For anyone"), and a closed one how
+  it ended: Answered, Settled by precedent or Dismissed. The open questions are read apart from the closed ones,
+  of which the list shows the 50 most recently asked, so a new question never falls past the list's limit.
+- **The panel.** A question's panel shows the question and its context, whom it is for, the options with the
+  recommendation, its links, up to three precedents like it and the run that asked. The precedents and the run are
+  read with the person's own grants, in the question's namespace and the run's namespace when the person reads it.
+  A closed question shows the option chosen and, when the person can read the decision, its own words, its
+  reasoning and who answered.
+- **Answer.** **Answer** opens a dialog with the whole question that starts on the recommended option: **Accept
+  recommendation** sends `recommended`, another option or **Other** with the person's own words sends **Answer**,
+  and an optional note becomes the decision's reasoning. The dialog says whether the answer settles later questions:
+  it does for a question for anyone or for the person, and not for a teammate's. A question answered or dismissed
+  meanwhile is refused with a sentence that says so.
+- **Dismiss.** **Dismiss…** cancels the question with a reason (`task.cancel`), and records no decision. When the
+  asking run has ended, **Dismiss** beside "Asking run ended" cancels it in one click.
+
+Both buttons need the writer role on the question's namespace.
 
 ### The question as a task
 

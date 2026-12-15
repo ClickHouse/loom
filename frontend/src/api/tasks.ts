@@ -7,9 +7,10 @@
 // one read, `taskCounts`, lives in `api/taskCounts.ts` and is re-exported here: a module
 // rides in one chunk, and the bell loads at boot.
 import { post } from "../api";
+import type { QuestionAnswerWire } from "./runs";
 import { body } from "./taskCounts";
 
-export { taskCounts } from "./taskCounts";
+export { sharedTaskCounts, taskCounts, taskCountsKey, type TaskCounts } from "./taskCounts";
 
 export type TaskStatus =
   | "triage"
@@ -84,12 +85,21 @@ const TASKS_LIST_FIELDS = [
   "version",
 ];
 
+/** A question inbox's rows also say whom each question is for and which run asked it: the
+ *  server's computed columns (`TASK_READ_FIELDS`), which a server a release behind drops. */
+export const QUESTION_LIST_FIELDS = [...TASKS_LIST_FIELDS, "q_addressed_to", "q_run_id", "q_run_namespace"];
+
 /** A list row: the projected fields; `brief` is absent. */
 export type TaskListRow = Omit<
   TaskRow,
   "brief" | "outcome" | "origin" | "attempt" | "fence" | "last_actor" | "org" | "namespace"
 > &
-  Partial<Pick<TaskRow, "brief" | "outcome" | "origin" | "attempt" | "fence" | "last_actor" | "org" | "namespace">>;
+  Partial<Pick<TaskRow, "brief" | "outcome" | "origin" | "attempt" | "fence" | "last_actor" | "org" | "namespace">> & {
+    /** A question's addressee (`human:<subject>`), "" for anyone; absent on other kinds. */
+    q_addressed_to?: string;
+    q_run_id?: string;
+    q_run_namespace?: string;
+  };
 
 export interface TaskEvent {
   seq: number;
@@ -141,11 +151,24 @@ export interface PosterPolicy {
   version: number;
 }
 
+// Mirrors InboxCount and QuestionCount in server/tasks/api/models_task.py.
 export interface InboxCount {
   inbox: string;
   status: TaskStatus | string;
   /** On blocked rows: sender | human | external; "" otherwise. */
   blocked_on: string;
+  /** False on the rows of questions for another person: one group can be two rows, so a
+   *  reader sums `n`. A server a release behind sends none. */
+  for_me?: boolean;
+  n: number;
+  oldest: string | null;
+}
+
+/** Open questions of one namespace's question inbox, for the caller or not. */
+export interface QuestionCountRow {
+  namespace: string;
+  inbox: string;
+  for_me: boolean;
   n: number;
   oldest: string | null;
 }
@@ -273,9 +296,14 @@ export async function listTasks(
     owner?: string;
     limit?: number;
     fields?: string[];
+    /** Only the questions for the caller (and every task of another kind). */
+    forMe?: boolean;
+    /** Newest first instead of the queue order. */
+    newestFirst?: boolean;
   } = {},
-): Promise<{ tasks: TaskListRow[]; truncated: boolean }> {
-  const out = await post<{ tasks: TaskListRow[]; truncated: boolean }>(
+  // `ignoredArgs`: the arguments the server did not read (absent in a stub that sends none).
+): Promise<{ tasks: TaskListRow[]; truncated: boolean; ignoredArgs?: string[] }> {
+  const out = await post<{ tasks: TaskListRow[]; truncated: boolean; ignored_args?: string[] }>(
     "/v1/task.list",
     body(id, {
       ...(opts.inbox ? { inbox: opts.inbox } : {}),
@@ -288,9 +316,12 @@ export async function listTasks(
       ...(opts.owner ? { owner: opts.owner } : {}),
       limit: opts.limit ?? 200,
       fields: opts.fields ?? TASKS_LIST_FIELDS,
+      // Sent only when set: a server a release behind names a sent field in ignored_args.
+      ...(opts.forMe ? { for_me: true } : {}),
+      ...(opts.newestFirst ? { newest_first: true } : {}),
     }),
   );
-  return { tasks: out.tasks || [], truncated: !!out.truncated };
+  return { tasks: out.tasks || [], truncated: !!out.truncated, ignoredArgs: out.ignored_args ?? [] };
 }
 
 export async function getTask(id: Caller, taskId: string): Promise<TaskRow | null> {
@@ -417,6 +448,30 @@ export async function wontDoTask(id: Caller, taskId: string, reason: string): Pr
 
 export async function cancelTask(id: Caller, taskId: string, reason: string): Promise<{ task: TaskRow; seq: number }> {
   return post("/v1/task.cancel", body(id, { task_id: taskId, reason }));
+}
+
+// ---------------------------------------------------------------- questions
+
+// Mirrors QuestionAnswerInput and QuestionAnswerOutput in server/tasks/api/models_question.py.
+/** `QuestionAnswerInput.text`: an "other" answer's own words. */
+export const QUESTION_TEXT_MAX = 1000;
+/** `QuestionAnswerInput.note`. */
+export const QUESTION_NOTE_MAX = 2000;
+
+export interface QuestionAnswerOutput {
+  question_id: string;
+  status: "answered";
+  answer: QuestionAnswerWire;
+  next: string;
+}
+
+/** Answers a question of the page's namespace: `choice` is an option's id, `recommended`, or
+ *  `other` with `text`. The answer is recorded there as a decision. */
+export async function answerQuestion(
+  id: Caller,
+  input: { question_id: string; choice: string; text?: string; note?: string },
+): Promise<QuestionAnswerOutput> {
+  return post("/v1/question.answer", body(id, input));
 }
 
 export async function reopenTask(id: Caller, taskId: string, reason: string): Promise<{ task: TaskRow; seq: number }> {

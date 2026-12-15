@@ -17,18 +17,21 @@ export const POSTED_BY: ReadonlyArray<readonly [PosterFilter | typeof ANY, strin
  * A phone's filters: the four "Needs you" tiles (each with its count), the kind and the
  * poster as one Filters menu beside the inbox, since a row of 44 px tiles under a touch
  * pointer pushes the first task past the chrome budget. The trigger counts the filters on.
+ * `questions` is the questions tile's item ("Questions for you · N"), which goes to an inbox.
  */
 export function FiltersMenu({
   filters,
   counts,
   kinds,
   onChange,
+  questions,
 }: {
   filters: Filters;
   /** Null while the rows load or could not be read. */
   counts: Record<Attention, number> | null;
   kinds: string[];
   onChange: (next: Partial<Filters>) => void;
+  questions?: { forMe: number; onPress: () => void };
 }) {
   const on = [filters.attention, filters.kind, filters.poster].filter((v) => v !== null).length;
   return (
@@ -39,6 +42,11 @@ export function FiltersMenu({
         </Button>
       </MenuTrigger>
       <Dropdown.Content align="end" aria-label="Filters" aria-labelledby={undefined}>
+        {questions && (
+          <Dropdown.Group aria-label="Questions">
+            <Dropdown.Item onSelect={questions.onPress}>Questions for you · {questions.forMe}</Dropdown.Item>
+          </Dropdown.Group>
+        )}
         <MenuChoiceGroup label="Needs you">
           <MenuChoice radio checked={filters.attention === null} onSelect={() => onChange({ attention: null })}>
             Everything
