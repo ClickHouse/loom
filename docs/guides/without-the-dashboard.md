@@ -33,13 +33,13 @@ the server package installed and the SDK beside it to read the session. In each 
 | Credential | `LOOM_API_KEY`, a bot's `LOOM_CLIENT_ID`, the session when it signed in to that server, `~/.loom/token` | `--token`, `LOOM_API_KEY`, the file `LOOM_API_KEY_FILE` names, the session when it signed in to that server, `token` in `~/.loom/config.json`, `~/.loom/token` |
 
 `--profile <name>` names the session to sign with and its server, ahead of the environment and of saved tokens. With a
-server flag that names another server the command refuses: an SDK command with exit 1, a server package command with
-exit 2, as it does with `--token`. A session's token is sent only to the server it signed in to. A bot
-(`LOOM_CLIENT_ID`) signs as itself and never with a person's session. A command `loom` prints for you to run next (the
-line under a preview, the third line of `loom worklist`) carries the `--org`, `--server` and `--profile` its run was
-given ([the rule](tokens-and-grants.md#sign-in-from-a-terminal-or-a-notebook); the server package's commands
-[follow it](../reference/cli.md#conventions)); the samples of this page were run with none. Each command's flags are in
-the [CLI reference](../reference/cli.md#commands).
+server flag that names another server the command refuses: an SDK command with exit 1 (`loom rename-plan` and
+`loom skill status`: 2), a server package command with exit 2, as it does with `--token`. A session's token is sent only
+to the server it signed in to. A bot (`LOOM_CLIENT_ID`) signs as itself and never with a person's session. A command
+`loom` prints for you to run next (the line under a preview, the third line of `loom worklist`) carries the `--org`,
+`--server` and `--profile` its run was given ([the rule](tokens-and-grants.md#sign-in-from-a-terminal-or-a-notebook);
+the server package's commands [follow it](../reference/cli.md#conventions)); the samples of this page were run with
+none. Each command's flags are in the [CLI reference](../reference/cli.md#commands).
 
 `loom login` stores a session that refreshes itself. Behind a router of [cells](../architecture/cells.md),
 `loom login --org <org>` signs in at the org's own cell: it asks the router's `GET /cells/lookup`, keeps the server it
