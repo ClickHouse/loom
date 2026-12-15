@@ -391,10 +391,55 @@ async def test_the_same_key_in_two_sessions_picks_one_keeper_every_time() -> Non
     assert list(got.values()) == [("user_task_branch", first)]
 
 
+@pytest.mark.parametrize("mode", ["projection", "complete"])
+@pytest.mark.parametrize("same_value", [True, False])
+@pytest.mark.asyncio
+async def test_imported_native_object_reinforces_only_matching_content(
+    harness, monkeypatch: pytest.MonkeyPatch, mode: str, same_value: bool
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_content_hash_mode", mode)
+    value = {"a": 1}
+
+    class _ImportedKeeperCH(_StubCH):
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            if "content_sha256 IN" not in sql:
+                return []
+            self.lookups.append((sql, params))
+            return [
+                {
+                    "head_sha": sha256_value(value),
+                    "head_value": "imported summary",
+                    "head_value_json": json.dumps(value if same_value else {"a": 2}),
+                    "session_id": "s-old",
+                    "memory_key": "old-key",
+                    "memory_id": "mid-keeper",
+                    "memory_type": "semantic",
+                    "head_tags": [],
+                }
+            ]
+
+    ch = _ImportedKeeperCH(None)
+    events = harness(ch)
+    batch = _input("new-key")
+    batch.entries[0].value = value
+    out = await mem_extract.handle_memory_bulk_set(batch)
+    assert out.identity_duplicates == ({"new-key": "old-key"} if same_value else {})
+    assert len(_memory_rows(ch)) == (0 if same_value else 1)
+    assert len(events) == (1 if same_value else 0)
+    assert "toString(argMax(value_json, version)) AS head_value_json" in ch.lookups[0][0]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("same_value", [True, False])
+@pytest.mark.parametrize("imported", [True, False])
+@pytest.mark.parametrize("unpublished_candidate", [True, False])
 async def test_under_postgres_projected_candidates_use_the_authoritys_complete_value(
-    monkeypatch: pytest.MonkeyPatch, same_value: bool
+    monkeypatch: pytest.MonkeyPatch,
+    same_value: bool,
+    imported: bool,
+    unpublished_candidate: bool,
 ) -> None:
     from server.memory.store import pg_memory
 
@@ -403,19 +448,29 @@ async def test_under_postgres_projected_candidates_use_the_authoritys_complete_v
     candidate = {
         "head_sha": projected_sha,
         "head_value": json.dumps(value),
+        "head_value_json": '{"a":999}',
         "session_id": "s-old",
         "memory_key": "old-key",
         "memory_id": "m-old",
     }
 
     async def unpublished(*_args: Any, **_kwargs: Any) -> list[Any]:
-        return [candidate]
+        return [candidate] if unpublished_candidate else []
+
+    class _DeliveredKeeperCH(_StubCH):
+        async def query_all(self, *_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+            return [] if unpublished_candidate else [candidate]
 
     async def heads(keys: Any) -> dict[Any, Any]:
         return {
             k: {
                 "content_sha256": projected_sha,
-                "value": json.dumps(value if same_value else {"a": 1, "note": []}),
+                "value": (
+                    "imported summary"
+                    if imported
+                    else json.dumps(value if same_value else {"a": 1, "note": []})
+                ),
+                "value_json": {"a": 1} if same_value else {"a": 2},
                 "memory_id": "m-authority",
                 "memory_type": "semantic",
                 "tags": [],
@@ -428,10 +483,12 @@ async def test_under_postgres_projected_candidates_use_the_authoritys_complete_v
     monkeypatch.setattr(pg_memory, "unpublished_keepers", unpublished)
     monkeypatch.setattr(pg_memory, "heads_by_keys", heads)
     batch = _input("new-key")
-    batch.entries[0].value = value
-    got = await _bulk_set_mod._bulk_identity_dupes(_StubCH(None), batch)
+    batch.entries[0].value = {"a": 1} if imported else value
+    got = await _bulk_set_mod._bulk_identity_dupes(_DeliveredKeeperCH(None), batch)
     assert got == (
-        {(sha256_value(value), EVERYWHERE_KEY): ("old-key", "m-authority")} if same_value else {}
+        {(sha256_value(batch.entries[0].value), EVERYWHERE_KEY): ("old-key", "m-authority")}
+        if same_value
+        else {}
     )
 
 

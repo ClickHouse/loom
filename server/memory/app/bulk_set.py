@@ -24,7 +24,7 @@ from server.core.errors import (
     LoomServerError,
     ValidationError,
 )
-from server.core.hashing import hash_text
+from server.core.hashing import hash_text, served_row_value
 from server.core.hashing import sha256_value as _content_sha256
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
@@ -113,7 +113,6 @@ from server.memory.store.pg_memory import (
     PeerErased,
     write_recheck,
 )
-from server.memory.store.rows import parse_memory_value
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
@@ -294,7 +293,8 @@ async def _bulk_identity_dupes(
                        toString(argMax(memory_id, version)) AS memory_id,
                        argMax(memory_type, version) AS memory_type,
                        argMax(tags, version) AS head_tags,
-                       argMax(value, version) AS head_value
+                       argMax(value, version) AS head_value,
+                       toString(argMax(value_json, version)) AS head_value_json
                 FROM loom.memory
                 WHERE {identity}
                   AND (session_id, memory_key) IN (
@@ -324,7 +324,11 @@ async def _bulk_identity_dupes(
             for _r in _rows:
                 if is_definition(_r):
                     continue  # a definition's key is its identity: no other entry folds into it
-                complete_sha = _content_sha256(parse_memory_value(_r["head_value"]))
+                complete_sha = _content_sha256(
+                    served_row_value(
+                        {"value": _r["head_value"], "value_json": _r.get("head_value_json")}
+                    )
+                )
                 if complete_sha not in complete_shas:
                     continue  # a projection match alone cannot establish equality
                 scope = fact_scope.scope_key(_r["head_tags"], str(_r["session_id"]))
@@ -368,6 +372,7 @@ async def _keepers_on_the_authority(
             "memory_type": h["memory_type"],
             "head_tags": list(h.get("tags") or []),
             "head_value": h["value"],
+            "head_value_json": h.get("value_json"),
         }
         for k, r in zip(keys, rows, strict=True)
         if (h := heads.get(k)) is not None
