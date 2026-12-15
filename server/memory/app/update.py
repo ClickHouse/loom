@@ -228,7 +228,7 @@ async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpda
     )
     if existing is None:
         return MemoryUpdateByIdOutput(updated=False)
-    with _value_carried(input.value is not None):
+    with _value_carried(input.value is not None), _sent_again_before_the_revision():
         return await _update_live_row(input, existing, ch, op="memory.update_by_id")
 
 
@@ -242,6 +242,20 @@ async def revise_fetched_row(
     `input` carries no value."""
     with _value_carried(False):
         return await _update_live_row(input, existing, get_client(), op=op, same_head=True)
+
+
+@contextmanager
+def _sent_again_before_the_revision() -> Iterator[None]:
+    """A revision refused before its version is in (a moved head, the recheck rollout
+    check) is marked retryable: the handlers have only read before it (the key's rows, the
+    id's namespace, the head), so the same call can be sent again."""
+    from server.memory.store import pg_publish
+
+    try:
+        yield
+    except (ContendedBeforeCommitError, pg_publish.RecheckRefusedFirstWrite) as e:
+        e.extra["retryable"] = True
+        raise
 
 
 @contextmanager
@@ -320,7 +334,6 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
     reason="not_found". Several rows → 409 AMBIGUOUS_KEY listing them.
     """
     import server.memory.store as memory_repo
-    from server.memory.store import pg_publish
 
     ch = get_client()
     candidates = await live_rows_for_key(input, ch)
@@ -340,14 +353,8 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
     if existing is None:
         return MemoryUpdateOutput(updated=False, memory_key=input.memory_key, reason="not_found")
     assert_own_row(existing, op="memory.update")
-    with _value_carried(input.value is not None):
-        try:
-            out = await _update_live_row(input, existing, ch, op="memory.update")
-        except (ContendedBeforeCommitError, pg_publish.RecheckRefusedFirstWrite) as e:
-            # No version is in and nothing above this point writes (the handler has only
-            # read the key's rows), so the same call can be sent again.
-            e.extra["retryable"] = True
-            raise
+    with _value_carried(input.value is not None), _sent_again_before_the_revision():
+        out = await _update_live_row(input, existing, ch, op="memory.update")
     return MemoryUpdateOutput(
         updated=out.updated,
         memory_id=memory_id,
