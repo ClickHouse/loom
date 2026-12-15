@@ -834,7 +834,11 @@ async def _finish(repo: Any, org: str, ns: str, head: str, total: int) -> str:
 
 
 async def _write_embed_stage(repo: Any, org: str, ns: str, **detail: Any) -> str:
-    embeddable, embedded = await repo.chunk_embed_coverage(org, ns)
+    """The stage the vector coverage gives, `ready` or `embedding`, written. The coverage is
+    read with sequential consistency: a replica that has not seen the writes of the last
+    slice or backfill shows no chunks, which would count as full coverage."""
+    with sequential_reads():
+        embeddable, embedded = await repo.chunk_embed_coverage(org, ns)
     coverage = embedding_coverage(embeddable, embedded)
     reached = "ready" if is_searchable(coverage) else "embedding"
     await set_stage(
@@ -850,24 +854,24 @@ async def _write_embed_stage(repo: Any, org: str, ns: str, **detail: Any) -> str
     return reached
 
 
-async def mark_queued_embedding(repo: Any, org: str, ns: str) -> bool:
+async def enter_embedding(repo: Any, org: str, ns: str) -> bool:
     """A full backfill has ended its index phase: an entry still `queued` is `embedding`
     from here. Written BEFORE the first watermark, so a run that ends after the watermark
     leaves a stage `maybe_finish_embedding` finishes; a `queued` entry with a watermark
     and no such write is what an older build's `--limit` sample leaves, and no pass may
-    certify it. Any other stage is left to its writer. Returns whether the stage moved."""
-    if await repo.get_state(org, ns, STAGE_KEY) != "queued":
-        return False
-    await set_stage(repo, org, ns, "embedding")
-    return True
+    certify it. Any other stage is left to its writer. Returns whether the entry is
+    `embedding` now, moved here or already there."""
+    stage = await repo.get_state(org, ns, STAGE_KEY)
+    if stage == "queued":
+        await set_stage(repo, org, ns, "embedding")
+        return True
+    return bool(stage == "embedding")
 
 
 async def settle_embedding_stage(repo: Any, org: str, ns: str) -> str:
-    """The stage the first-build slices end on, `ready` or `embedding`, from the vector
-    coverage. It is read with sequential consistency: a replica that has not seen the
-    run's writes shows no chunks, which would count as full coverage."""
-    with sequential_reads():
-        return await _write_embed_stage(repo, org, ns)
+    """The stage a full backfill ends on once its watermark is written: `ready` or
+    `embedding`, from the vector coverage."""
+    return await _write_embed_stage(repo, org, ns)
 
 
 async def maybe_finish_embedding(cfg: Any, repo: Any) -> str:

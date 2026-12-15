@@ -585,7 +585,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     if not repair and not suffix and not (sample and first_watermark):
         from server.code.app.index import history_bound
         from server.code.app.index.bootstrap import (
-            mark_queued_embedding,
+            enter_embedding,
             record_backfill_stamps,
             settle_embedding_stage,
         )
@@ -593,10 +593,10 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         # A full run publishes the stage before the watermark: that is the evidence a
         # `queued` entry's watermark is not a sample's, and a run that ends in between
         # leaves `embedding`, which the worker finishes.
-        moved = not sample and await mark_queued_embedding(repo, org, ns)
+        embedding = not sample and await enter_embedding(repo, org, ns)
         await repo.set_state(org, ns, "git_head", head, detail="backfill")
         await record_backfill_stamps(repo, org, ns)
-        if moved:
+        if embedding:
             await settle_embedding_stage(repo, org, ns)
         # Where the commit sits in the merged-PR ledger, so a backfill of an older
         # commit is not ranked or linked by changes merged after it.

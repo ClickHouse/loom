@@ -45,7 +45,7 @@ def test_a_queued_entry_with_vectors_missing_goes_to_embedding(
     assert store.state[STAGE_KEY] == "embedding"
 
 
-@pytest.mark.parametrize("stage", ["cloning", "indexing", "embedding", "ready", "failed", ""])
+@pytest.mark.parametrize("stage", ["cloning", "indexing", "ready", "failed", ""])
 def test_an_entry_in_another_stage_is_not_touched(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, stage: str
 ) -> None:
@@ -158,6 +158,68 @@ def test_a_worker_pass_finishes_the_embedding_stage_a_failed_coverage_read_left(
     cfg = repo_config(org="acme", namespace="code-x", git_dir="/nowhere.git", path_prefixes=())
     assert asyncio.run(maybe_finish_embedding(cfg, store)) == stage
     assert store.state[STAGE_KEY] == stage
+
+
+def _lagging_replica(store: Any, embeddable: int, embedded: int) -> None:
+    """An ordinary read answers from a replica that has not seen the chunks yet and finds
+    none; a sequential read finds them all."""
+
+    async def _embed_coverage(_org: str, _ns: str) -> tuple[int, int]:
+        from server.core.ch import sequential_reads_active
+
+        return (embeddable, embedded) if sequential_reads_active() else (0, 0)
+
+    store.chunk_embed_coverage = _embed_coverage
+
+
+def test_a_worker_pass_reads_the_coverage_with_sequential_consistency(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """A failed coverage read after a full backfill leaves `embedding`; the worker pass
+    that recovers it must not take a lagging replica's empty answer for full coverage."""
+    store, _plan = _harness(monkeypatch, tmp_path, ["a.py"])
+    store.state[STAGE_KEY] = "embedding"
+    store.state["git_head"] = "f" * 40
+    _lagging_replica(store, embeddable=10, embedded=0)
+    assert _worker_pass(store) == "embedding"
+    assert store.state[STAGE_KEY] == "embedding"
+
+
+def test_a_worker_pass_still_finishes_the_stage_when_the_vectors_are_there(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    store, _plan = _harness(monkeypatch, tmp_path, ["a.py"])
+    store.state[STAGE_KEY] = "embedding"
+    store.state["git_head"] = "f" * 40
+    _lagging_replica(store, embeddable=10, embedded=10)
+    assert _worker_pass(store) == "ready"
+    assert store.state[STAGE_KEY] == "ready"
+
+
+@pytest.mark.parametrize(("embedded", "stage"), [(10, "ready"), (0, "embedding")])
+def test_a_backfill_rerun_settles_an_entry_already_in_embedding(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, embedded: int, stage: str
+) -> None:
+    """The run before it wrote `embedding` and the watermark, then lost the coverage read:
+    the stage is no longer `queued`, and the rerun settles it all the same."""
+    store, _plan = _harness(monkeypatch, tmp_path, ["a.py"])
+    store.state[STAGE_KEY] = "embedding"
+    _lagging_replica(store, embeddable=10, embedded=embedded)
+    assert _backfill() == 0
+    assert store.state["git_head"] == "f" * 40
+    assert store.state[STAGE_KEY] == stage
+
+
+def test_a_limited_backfill_does_not_settle_an_entry_in_embedding(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    store, _plan = _harness(monkeypatch, tmp_path, ["a.py", "b.py"])
+    _sample_of_two_files(monkeypatch)
+    store.state["git_head"] = "e" * 40
+    store.state[STAGE_KEY] = "embedding"
+    _coverage(store, embeddable=10, embedded=10)
+    assert _backfill(limit=1) == 0
+    assert store.state[STAGE_KEY] == "embedding"
 
 
 def _worker_pass(store: Any) -> str:
