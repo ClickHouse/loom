@@ -58,12 +58,12 @@ else
   # in-process code_scip_py_delta worker runs the tier (this pass runs under
   # `loom code entry-lock`, the same lock a full C++ re-index holds), and
   # Python's own checkout when a go/typescript worker moves the entry's.
-  # "-" stands for an empty field so `read` keeps the columns aligned. An entry another Loom instance indexes ends
-  # the read with a non-zero exit, and with it the script: this host
-  # fetches and checks out nothing for it.
-  IDENT=$(
+  # Each field ends in a NUL, so a path with a space or a newline stays one field. An entry
+  # another Loom instance indexes ends the read with a non-zero exit, and with it the
+  # script: this host fetches and checks out nothing for it.
+  (
     cd "$LOOM_ROOT" && ORG_ARG="$ORG_ARG" NS_ARG="$NS_ARG" "$PYTHON" - <<PYEOF
-import asyncio, os
+import asyncio, os, sys
 from server.core.ch import get_client
 from server.settings import settings
 async def m():
@@ -105,13 +105,17 @@ async def m():
     # the go/typescript worker moves the entry's checkout: Python indexes its own, as its worker would
     moved = cfg and owner == "manual" and producer in ("go", "typescript")
     own = os.path.abspath(checkout_for(cfg, "python")) if moved else ""
-    print(org, ns, wm or "-", head or "-", bare or "-", owner, own or "-")
+    sys.stdout.write("".join(f"{v}\0" for v in (org, ns, wm or "", head or "", bare, owner, own)))
     await c.disconnect()
 asyncio.run(m())
 PYEOF
-  )
-  read -r ORG NS BASE HEAD_SHA BARE OWNER OWN_CHECKOUT <<<"$IDENT"
-  [[ "$BASE" == "-" ]] && BASE=""
+  ) >"$WORK/ident"
+  for field in ORG NS BASE HEAD_SHA BARE OWNER OWN_CHECKOUT; do
+    IFS= read -r -d '' "$field" || {
+      echo "run_python_delta: the identity read ends before $field" >&2
+      exit 1
+    }
+  done <"$WORK/ident"
   if [[ "$OWNER" == "worker" ]]; then
     echo ">> $NS: the code_scip_py_delta worker owns the python tier — skipping"
     exit 0
@@ -124,7 +128,7 @@ PYEOF
     echo ">> $NS: scip_excluded_producers drops the python tier, skipping"
     exit 0
   fi
-  if [[ "$HEAD_SHA" == "-" ]]; then
+  if [[ -z "$HEAD_SHA" ]]; then
     echo ">> $NS: git_head not seeded — nothing to index yet"
     exit 0
   fi
@@ -133,7 +137,7 @@ PYEOF
     exit 0
   fi
   ENTRY_CHECKOUT=""
-  if [[ "$OWN_CHECKOUT" != "-" ]]; then
+  if [[ -n "$OWN_CHECKOUT" ]]; then
     # a first pass starts it empty; the entry's checkout stays a fetch source below
     ENTRY_CHECKOUT=$CHECKOUT
     mkdir -p "$OWN_CHECKOUT"
@@ -155,7 +159,7 @@ PYEOF
     if [[ -n "$ENTRY_CHECKOUT" ]] && checkout_root "$ENTRY_CHECKOUT"; then
       ENTRY_OK=1
     fi
-    if [[ "$BARE" != "-" ]] && git -C "$BARE" cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null; then
+    if [[ -n "$BARE" ]] && git -C "$BARE" cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null; then
       SOURCE=$BARE
     elif [[ -n "$ENTRY_OK" ]] && git -C "$ENTRY_CHECKOUT" cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null; then
       SOURCE=$ENTRY_CHECKOUT
