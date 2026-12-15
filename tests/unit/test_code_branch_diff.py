@@ -818,48 +818,37 @@ async def test_a_tombstone_that_did_not_retire_the_trees_file_is_left_alone(
     assert "same.py" in out.files_removed and out.heads_stable
 
 
-def test_only_the_paths_the_diff_reports_as_missing_can_be_a_deletion_that_matters() -> None:
-    """A side's deletion changes the answer only where the other manifest holds the path
-    and this one lacks it; for an overlap's sibling it is the wanted set it lacks."""
-    here, there = {"a.py": blob("a"), "b.py": blob("b")}, {"b.py": blob("b"), "c.py": blob("c")}
-    both = {"x": here, "y": there}
-    assert branch_diff._missing("x", both, None) == {"c.py"}
-    assert branch_diff._missing("y", both, None) == {"a.py"}
-    assert branch_diff._missing("x", {"x": here}, {"a.py", "z.py"}) == {"z.py"}
+@pytest.mark.asyncio
+async def test_a_branch_only_file_deleted_before_publication_makes_the_diff_unstable(
+    world, monkeypatch
+) -> None:
+    fake, _ = world
+    trees = _trees(fake)
+    fake.head_set_at[FEATURE] = fake.clock + 10
+
+    async def tree(org, ns, head, paths):
+        return trees.get(head)
+
+    monkeypatch.setattr(branch_diff, "_head_tree", tree)
+    fake.deleted[FEATURE] = {"old-history.py": blob("old")}
+    before = await branch_diff.handle_code_branch_diff(call())
+    assert before.heads_stable and "new.py" in before.files_added
+
+    old = PreviousBuild(fake, FEATURE, "e" * 40, [{"new.py": None}])
+    old.round(0)
+    fake.symbols[FEATURE].pop("new.py")
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert fake.row_writes[FEATURE][-1][2] < fake.head_set_at[FEATURE]
+    assert out.head.git_head == H[FEATURE] and "new.py" not in out.files_added
+    assert not out.heads_stable
 
 
 @pytest.mark.asyncio
-async def test_a_tombstone_neither_manifest_holds_is_not_read_and_does_not_matter(
-    world, monkeypatch
-) -> None:
-    """Tombstones accumulate over a repository's whole history. One at a path neither
-    side's manifest holds cannot change the diff, so it is not read, even where the head's
-    tree still holds the blob it retired, while a deletion the other side's manifest shows
-    is asked of the tree."""
+async def test_a_truncated_tombstone_manifest_does_not_certify_stability(world, monkeypatch):
     fake, _ = world
-    trees = _trees(fake)
-    asked: list[list[str]] = []
-    original = fake.file_manifest
-
-    async def file_manifest(org, ns, *, prefix="", paths=None, limit=0, deleted=False):
-        if deleted:
-            asked.append(sorted(paths))
-        return await original(org, ns, prefix=prefix, paths=paths, limit=limit, deleted=deleted)
-
-    async def tree(org: str, ns: str, head: str, paths):
-        return trees.get(head)
-
-    monkeypatch.setattr(fake, "file_manifest", file_manifest)
-    monkeypatch.setattr(branch_diff, "_head_tree", tree)
-    fake.head_set_at[FEATURE] = fake.clock + 10
-    fake.deleted[FEATURE] = {"ghost.py": blob("ghost")}
-    trees[H[FEATURE]]["ghost.py"] = blob("ghost")[0]
-    out = await branch_diff.handle_code_branch_diff(call())
-    assert out.heads_stable
-    assert all("ghost.py" not in paths for paths in asked)
-    fake.write_files(FEATURE, {"same.py": None}, "e" * 40)
-    out = await branch_diff.handle_code_branch_diff(call())
-    assert not out.heads_stable and any("same.py" in paths for paths in asked)
+    monkeypatch.setattr(settings, "code_branch_diff_max_manifest_files", 5)
+    fake.deleted[FEATURE] = {f"gone-{i}.py": blob(str(i)) for i in range(6)}
+    assert not (await branch_diff.handle_code_branch_diff(call())).heads_stable
 
 
 @pytest.mark.asyncio
@@ -1890,9 +1879,8 @@ def test_a_root_file_lookup_lists_only_the_path_asked(monkeypatch) -> None:
     assert args[-2:] == ("--", ":(literal)README.md")
 
 
-def test_a_lookup_of_many_paths_is_scoped_to_their_directory(monkeypatch) -> None:
-    """Past the count a command line carries as pathspecs, the listing is the recursive one
-    scoped to the directory the paths share, as before."""
+@pytest.mark.parametrize("wide", [False, True])
+def test_a_lookup_that_exceeds_the_pathspec_budget_is_scoped(monkeypatch, wide) -> None:
     import asyncio
 
     from server.code.app.index import gitrepo
@@ -1904,10 +1892,16 @@ def test_a_lookup_of_many_paths_is_scoped_to_their_directory(monkeypatch) -> Non
         return ""
 
     monkeypatch.setattr(gitrepo, "_git", spy)
-    asked = [f"d/f{i}.py" for i in range(gitrepo.TREE_PATHSPEC_MAX + 1)]
+    if wide:
+        folder = "/".join(["é" * 100] * 6)
+        asked = [f"d/{folder}/f{i}.py" for i in range(64)]
+        scope = f"d/{folder}"
+    else:
+        asked = [f"d/f{i}.py" for i in range(gitrepo.TREE_PATHSPEC_MAX + 1)]
+        scope = "d"
     assert asyncio.run(gitrepo.tree_blobs_at("/x", "b" * 40, asked)) == {}
     [args] = calls
-    assert "-r" in args and args[-2:] == ("--", ":(literal)d")
+    assert "-r" in args and args[-2:] == ("--", f":(literal){scope}")
 
 
 def test_a_listing_is_scoped_to_the_directory_the_paths_share() -> None:
@@ -2019,16 +2013,20 @@ def test_ancestry_git_cannot_read_is_unknown_and_one_call_decides_the_rest(
         asyncio.run(gitrepo.commits_outside(git_dir, "f" * 40, commits[:3]))
 
     calls: list[tuple[str, ...]] = []
+    revisions: list[bytes] = []
     real = gitrepo._git
 
     async def counting(directory: str, *args: str, **kw):
         calls.append(args)
+        if args[0] == "rev-list":
+            revisions.append(kw["stdin"])
         return await real(directory, *args, **kw)
 
     monkeypatch.setattr(gitrepo, "_git", counting)
     outside = asyncio.run(gitrepo.commits_outside(git_dir, commits[-1], [*commits, side]))
     assert outside == {side}
     assert [c[0] for c in calls].count("rev-list") == 1
+    assert set(revisions[0].decode().splitlines()) == {*commits, side}
     assert not any(c[0] == "merge-base" for c in calls)
 
 

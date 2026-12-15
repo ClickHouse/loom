@@ -417,16 +417,16 @@ async def _settled(
         if any(unfinished):
             return False
     if manifests:
+        scoped = sorted(paths) if paths is not None else None
         held = await asyncio.gather(
             *(
-                _tree_holds(repo, org, n, head, manifests[n], _missing(n, manifests, paths))
+                _tree_holds(repo, org, n, head, manifests[n], prefix, scoped)
                 for n, head in heads.items()
                 if n in manifests
             )
         )
         if not all(held):
             return False
-        scoped = sorted(paths) if paths is not None else None
         fresh_manifests = await asyncio.gather(
             *(
                 repo.file_manifest(
@@ -446,39 +446,29 @@ async def _settled(
     return True
 
 
-def _missing(ns: str, manifests: dict[str, Manifest], paths: set[str] | None) -> set[str]:
-    """The paths a deletion on `ns`'s side could change the answer for: those the diff reports
-    as missing there, which the other manifest holds and `ns`'s lacks (for an overlap's
-    sibling, the wanted `paths` its manifest lacks). Bounded by the manifests the call
-    already holds, not by the tombstones a repository has accumulated."""
-    if paths is not None:
-        return paths - manifests[ns].keys()
-    theirs = {p for n, m in manifests.items() if n != ns for p in m}
-    return theirs - manifests[ns].keys()
-
-
 async def _tree_holds(
     repo: CodeRepo,
     org: str,
     ns: str,
     head: str,
     manifest: Manifest,
-    missing: set[str],
+    prefix: str,
+    paths: list[str] | None,
 ) -> bool:
-    """Whether the head's tree agrees with the index about the files the read judged by: the
-    live rows of `manifest` and the `missing` paths that are deleted (their newest row a
-    tombstone), both asked of one listing of the tree (see `_holds_tree`). False when this
-    process holds the head and the listing of its tree failed: a read that could not be
-    completed is not an index that agrees with its head, and `heads_stable` answers whether the
-    reads held still. The leg is left out only where it cannot be asked — no mirror, or one
-    that has not fetched `head` — which `_head_tree` decides and the caller can see. The
-    tombstones are read for exactly `missing`, in batches, so a path no manifest holds costs
-    nothing however many a long history has left."""
+    """Compare live files and tombstones in scope against the pinned tree.
+
+    A file unique to this branch can disappear from both manifests before the
+    head moves. Include tombstones across the prefix for the main comparison,
+    and use only the requested paths for an overlap. Overflow is inconclusive.
+    """
     from server.code.app.index import gitrepo
 
-    deleted = (
-        await repo.file_manifest(org, ns, paths=sorted(missing), deleted=True) if missing else {}
+    cap = settings.code_branch_diff_max_manifest_files
+    deleted = await repo.file_manifest(
+        org, ns, prefix=prefix, paths=paths, limit=cap + 1, deleted=True
     )
+    if len(deleted) > cap:
+        return False
     try:
         tree = await _head_tree(org, ns, head, sorted({*manifest, *deleted}))
     except gitrepo.GitError as e:

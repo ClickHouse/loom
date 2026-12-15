@@ -881,19 +881,18 @@ def _scope_dir(paths: set[str]) -> str:
     return "/".join(shared)
 
 
-# Past this many paths a lookup is scoped to the directory they share instead of naming each
-# one, which keeps the command line short however large a manifest is.
-# not a setting: a bound on the length of the git command line, not a rate or a budget
+# Keep pathspecs small enough for a process argument list, including multibyte names.
+# not a setting: bounds for the git command line
 TREE_PATHSPEC_MAX = 256
+TREE_PATHSPEC_BYTES = 64 * 1024
 
 
 async def tree_blobs_at(
     git_dir: str, rev: str, paths: Sequence[str], *, timeout_s: float | None = None
 ) -> dict[str, str]:
     """Path -> blob id at `rev` for exactly `paths`, in one `git ls-tree -z` bounded by
-    `timeout_s`. Up to `TREE_PATHSPEC_MAX` paths are named as literal pathspecs, so git reads
-    those entries and nothing else, a file at the repository root included. More are listed
-    with `-r` scoped to the directory they share, and the records of paths not asked about are
+    `timeout_s`. A short list of paths fits in literal pathspecs, including root files.
+    Longer lists use `-r` scoped to the directory they share. Records not asked about are
     dropped as they are read, so what is held is one entry per path asked. A rev the mirror
     does not hold is a GitError, never an empty map. A path the rev does not hold is absent."""
     if not _is_rev(rev):
@@ -901,14 +900,18 @@ async def tree_blobs_at(
     wanted = {p for p in paths if p}
     if not wanted:
         return {}
-    if len(wanted) <= TREE_PATHSPEC_MAX:
+    overhead = len(":(literal)") + 1 + struct.calcsize("P")
+    if (
+        len(wanted) <= TREE_PATHSPEC_MAX
+        and sum(len(os.fsencode(p)) + overhead for p in wanted) <= TREE_PATHSPEC_BYTES
+    ):
         listing = ["ls-tree", "-z", "--end-of-options", _rev(rev), "--"]
         # `:(literal)` so a name with a glob character is that file
         listing += [f":(literal){p}" for p in sorted(wanted)]
     else:
         scope = _scope_dir(wanted)
         listing = ["ls-tree", "-r", "-z", "--end-of-options", _rev(rev)]
-        if scope:
+        if scope and len(os.fsencode(scope)) + overhead <= TREE_PATHSPEC_BYTES:
             listing += ["--", f":(literal){scope}"]
     out = await _git(git_dir, *listing, timeout_s=timeout_s)
     blobs: dict[str, str] = {}
@@ -1020,7 +1023,16 @@ async def commits_outside(
     if not present:
         return set()
     left = None if timeout_s is None else max(timeout_s - (time.monotonic() - started), 0.001)
-    listed = await _git(git_dir, "rev-list", *present, "--not", _rev(head), timeout_s=left)
+    payload = ("\n".join(present) + "\n").encode("ascii")
+    listed = await _git(
+        git_dir,
+        "rev-list",
+        "--stdin",
+        "--end-of-options",
+        f"^{_rev(head)}",
+        stdin=payload,
+        timeout_s=left,
+    )
     return set(present) & set(listed.split())
 
 
