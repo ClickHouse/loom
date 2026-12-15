@@ -334,6 +334,7 @@ async def test_replaces_draft_at_a_new_address(ns: str) -> None:
     with acting(AGENT, ns, http=False):
         held = await _write(ns, NEW, "# Deploy v2\n", replaces=[URI])
     assert held.outcome == "draft", held.note
+    assert held.note.startswith(f"Held as a draft for review; readers find no document at {NEW}")
     assert held.note.endswith(f"Publishing creates {NEW} and marks {URI} replaced.")
     with acting(PERSON, ns):
         waiting = await _get(ns, NEW, draft_id=held.draft_id)
@@ -399,6 +400,52 @@ async def test_an_agents_edit_with_derived_from_is_held_and_its_publish_applies_
     assert [d.source_uri for d in after.derived_from or ()] == ["sources/spec.md"]
 
 
+async def test_a_write_that_builds_on_a_draft_keeps_the_links_it_leaves_out(ns: str) -> None:
+    """An omitted link field keeps the draft's, as one over a document keeps the
+    document's: the author's next edit of a draft that carries `derived_from` stores it
+    again, and its publish links the source."""
+    from server.knowledge.store import document_drafts
+
+    with acting(PERSON, ns):
+        await _write(ns, "sources/spec.md", "# Spec\n")
+    built = [{"source_uri": "sources/spec.md", "revision": 1}]
+    held = await _agent_draft(ns, TEXT + "\nFrom the spec.\n", derived_from=built)
+    with acting(AGENT, ns, http=False):
+        again = await _write(
+            ns, URI, TEXT + "\nFrom the spec, v2.\n", revision=1, draft=held.content_sha256
+        )
+    assert (again.outcome, again.draft_id) == ("draft", held.draft_id), again.note
+    row = await document_drafts.get(ORG, ns, URI, again.draft_id)
+    assert row is not None and row.content_sha256 == again.content_sha256
+    assert json.loads(row.derived_from) == [
+        {"namespace": None, "revision": 1, "source_uri": "sources/spec.md"}
+    ]
+    with acting(PERSON, ns):
+        await _decide(ns, again.draft_id, "publish", approved_sha256=again.content_sha256)
+        after = await _get(ns)
+    assert [d.source_uri for d in after.derived_from or ()] == ["sources/spec.md"]
+
+
+async def test_a_next_write_of_a_new_documents_draft_stays_a_draft(ns: str) -> None:
+    """The author's next write of a new document's draft that leaves out `replaces` still
+    replaces the live document, so it is held again at the new address rather than
+    published unreviewed, and its publish links the document."""
+    with acting(AGENT, ns, http=False):
+        held = await _write(ns, NEW, "# Deploy v2\n", replaces=[URI])
+        again = await _write(
+            ns, NEW, "# Deploy v2\n\nRoll back on red.\n", draft=held.content_sha256
+        )
+    assert (again.outcome, again.draft_id, again.revision) == ("draft", held.draft_id, 0)
+    assert again.note.endswith(f"Publishing creates {NEW} and marks {URI} replaced.")
+    with acting(PERSON, ns):
+        waiting = await _get(ns, NEW, draft_id=again.draft_id)
+        assert waiting.found is False and waiting.draft is not None
+        assert (waiting.draft.base_revision, waiting.draft.replaces) == (0, [URI])
+        await _decide(ns, again.draft_id, "publish", uri=NEW, approved_sha256=again.content_sha256)
+        old = await _get(ns)
+    assert old.replaced_by is not None and old.replaced_by.source_uri == NEW
+
+
 async def test_an_unchanged_write_that_would_rebuild_its_links_is_held(ns: str) -> None:
     """An agent's write of the text the document holds that names other sources would only
     rebuild its links: it is held as a draft of the live text with them, and its publish
@@ -423,10 +470,35 @@ async def test_an_unchanged_write_that_would_rebuild_its_links_is_held(ns: str) 
     ]
 
 
+async def test_a_links_publish_leaves_the_revision_history_notes_alone(ns: str) -> None:
+    """A draft of the live text that carries links writes no revision: once a later draft
+    publishes the next revision, the history names that draft's note on it and none on
+    the revision the links draft linked, which a person wrote."""
+    from server.knowledge.store import document_drafts
+
+    with acting(PERSON, ns):
+        for uri in ("sources/a.md", "sources/b.md"):
+            await _write(ns, uri, f"# {uri}\n")
+        first = [{"source_uri": "sources/a.md", "revision": 1}]
+        await _write(ns, URI, TEXT, revision=1, derived_from=first)
+    both = [*first, {"source_uri": "sources/b.md", "revision": 1}]
+    with acting(AGENT, ns, http=False):
+        links = await _write(ns, URI, TEXT, revision=2, derived_from=both, note="links b")
+    with acting(OTHER, ns, http=False):
+        text = await _write(ns, URI, TEXT + "\nWait.\n", revision=2, note="adds the wait")
+    assert (links.outcome, text.outcome) == ("draft", "draft")
+    with acting(PERSON, ns):
+        out = await _decide(ns, links.draft_id, "publish", approved_sha256=links.content_sha256)
+        await _decide(ns, text.draft_id, "publish", approved_sha256=text.content_sha256)
+    assert (out.revision, out.draft.published_revision) == (2, 2)
+    notes = await document_drafts.published_notes(ORG, ns, [URI])
+    assert notes == {(URI, 3): ("adds the wait", f"human:{PERSON}")}
+
+
 async def test_a_draft_whose_replaced_document_was_deleted_stays_open(ns: str) -> None:
     """D-38: the publish resolves the draft's `replaces` again under the person's request:
-    a document it replaces deleted since answers 422 `replaces_unknown`, nothing is
-    published and the draft stays open."""
+    a document of another namespace it replaces, deleted since, answers 422
+    `replaces_unknown`, nothing is published and the draft stays open."""
     from server.core.errors import ValidationError
     from server.knowledge.api.models_knowledge import KnowledgeDeleteInput
     from server.knowledge.app.writes import handle_knowledge_delete
@@ -449,6 +521,28 @@ async def test_a_draft_whose_replaced_document_was_deleted_stays_open(ns: str) -
     assert unknown.value.extra["reason"] == "replaces_unknown"
     assert waiting.found is False and waiting.draft is not None
     assert waiting.draft.state == "open"
+
+
+async def test_a_draft_whose_replaced_document_a_rename_deleted_still_links_it(
+    ns: str,
+) -> None:
+    """A document of the draft's namespace that no user holds stays usable once deleted
+    (a rename that deleted it first): the publish creates the new document and links the
+    deleted one."""
+    from server.knowledge.api.models_knowledge import KnowledgeDeleteInput
+    from server.knowledge.app.writes import handle_knowledge_delete
+
+    with acting(AGENT, ns, http=False):
+        held = await _write(ns, NEW, "# Deploy v2\n", replaces=[URI])
+    assert held.outcome == "draft", held.note
+    with acting(PERSON, ns):
+        await handle_knowledge_delete(KnowledgeDeleteInput(org=ORG, namespace=ns, source_uri=URI))
+        out = await _decide(
+            ns, held.draft_id, "publish", uri=NEW, approved_sha256=held.content_sha256
+        )
+        new = await _get(ns, NEW)
+    assert (out.outcome, new.found) == ("published", True)
+    assert [(r.source_uri, r.live) for r in new.replaces or ()] == [(URI, False)]
 
 
 async def test_a_batch_holds_each_entry_with_its_links(ns: str) -> None:

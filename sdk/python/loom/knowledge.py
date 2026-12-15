@@ -419,8 +419,8 @@ class KnowledgeClient:
         draft_id: str | None = None,
     ) -> dict[str, Any] | None:
         """Fetch a single document by source_uri. Returns None when missing, unless a
-        live document replaces the address (a rename) or you hold a draft there (a new
-        document held for review): then the answer, with `found: False` and
+        live document replaces the address (a rename) or you hold an open draft there (a
+        new document held for review): then the answer, with `found: False` and
         `replaced_by` naming that document as you may know of it, or `your_draft`.
 
         `lines=(start, end)` returns only those lines of the text (from 1, both
@@ -478,8 +478,8 @@ class KnowledgeClient:
             payload["draft_id"] = draft_id
         result = await self._agent.transport.post("/v1/knowledge.get", payload)
         at_a_time = known_as_of is not None or revision is not None
-        held = result.get("draft") or result.get("your_draft")
-        answers = at_a_time or result.get("replaced_by") or held
+        drafting = (result.get("your_draft") or {}).get("state") == "open"
+        answers = at_a_time or result.get("replaced_by") or result.get("draft") or drafting
         if not result.get("found") and not answers:
             return None
         return result

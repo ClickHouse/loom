@@ -223,6 +223,18 @@ def carries_links(row: DraftRow) -> bool:
     return bool(row.replaces or row.derived_from)
 
 
+def creates(row: DraftRow) -> bool:
+    """Whether publishing `row` creates its document: a draft at a new address, with base
+    revision 0 and the documents it replaces."""
+    return row.base_revision == 0 and bool(row.replaces)
+
+
+def wrote_revision(row: DraftRow) -> bool:
+    """Whether the publish of `row` wrote its `published_revision`: a publish that applied
+    the links of a draft of the live text alone records the revision it linked, its base."""
+    return row.published_revision > row.base_revision
+
+
 def holds_replaces(sent: Sequence[str] | None, live: Live) -> bool:
     """Whether a draft over `live` can hold the `replaces` a write sent: not `[]`, which
     ends the links the field declared and which a stored list cannot tell from none sent,
@@ -249,14 +261,14 @@ def publish_replaces(row: DraftRow, declared: Collection[str]) -> list[str] | No
     """The `replaces` the publish of `row` sends: the stored entries, but at a new address
     those its text's frontmatter `declared` (its parse links them); None for none, which
     keeps the links the field declared."""
-    new_address = row.base_revision == 0
+    new_address = creates(row)
     return [r for r in row.replaces if not (new_address and r in declared)] or None
 
 
 def lands_at(row: DraftRow, revision: int) -> bool:
     """Whether the publish of `row` stores `revision`: the one after its base, or any at a
     new address, which a deleted document there numbered past 1."""
-    return revision == row.base_revision + 1 or (row.base_revision == 0 and bool(row.replaces))
+    return revision == row.base_revision + 1 or creates(row)
 
 
 def limit_refusal(mine: int, total: int) -> LimitRefusal:

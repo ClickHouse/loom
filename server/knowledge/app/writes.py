@@ -14,7 +14,7 @@ import logging
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, nullcontext
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -923,6 +923,45 @@ def proposal_of(body: KnowledgeAddInput | _KnowledgeBulkEntry) -> drafts.Proposa
     )
 
 
+async def _draft_links(
+    org: str,
+    namespace: str,
+    actor: str,
+    bodies: Sequence[KnowledgeAddInput | _KnowledgeBulkEntry],
+) -> dict[str, dict[str, Any]]:
+    """By source_uri, the link fields each of `bodies` that builds on its author's open
+    draft (`expected_draft_sha256`) leaves out, as the draft holds them
+    (`drafts.sent_links`): a write that builds on a draft keeps the draft's links, as one
+    over a document keeps the document's, so it is judged, stored and published with
+    them."""
+    named = {
+        b.source_uri: b.expected_draft_sha256
+        for b in bodies
+        if b.expected_draft_sha256 and (b.replaces is None or b.derived_from is None)
+    }
+    sent = await drafts.sent_links(org, namespace, actor, named) if named else {}
+    return {b.source_uri: _left_out(b, sent[b.source_uri]) for b in bodies if b.source_uri in sent}
+
+
+def _left_out(
+    body: KnowledgeAddInput | _KnowledgeBulkEntry, draft: drafts.SentLinks
+) -> dict[str, Any]:
+    """The link fields `body` leaves out that its `draft` holds."""
+    out: dict[str, Any] = {}
+    if body.replaces is None and draft.replaces is not None:
+        out["replaces"] = draft.replaces
+    if body.derived_from is None and draft.derived_from is not None:
+        out["derived_from"] = draft.derived_from
+    return out
+
+
+async def _building_on_draft[B: KnowledgeAddInput](body: B, actor: str) -> B:
+    """`body` with the link fields it leaves out taken from the draft it builds on
+    (`_draft_links`)."""
+    kept = await _draft_links(body.org, body.namespace, actor, [body])
+    return body.model_copy(update=kept.get(body.source_uri, {}))
+
+
 def _rules_changed(namespace: str) -> OverloadedError:
     """503 `rules_changed`: a write judged a draft before it embedded and publish under
     its claim has no embedding to store; a retry embeds."""
@@ -1340,6 +1379,7 @@ async def handle_knowledge_upsert(
         input = input.model_copy(
             update={"metadata": {**input.metadata, "source_worker_subject": author}}
         )
+    input = await _building_on_draft(input, stamp["actor"])
     org, ns, uri = input.org, input.namespace, input.source_uri
     links = await link_targets.resolve(
         org, ns, uri, derived_from=input.derived_from, replaces=input.replaces, tags=input.tags
@@ -1410,11 +1450,12 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     `expected_revision`, only over that live revision. An earlier version at the
     address is retired, as an upsert retires it."""
     input = input.model_copy(update={"metadata": folded_metadata(input)})
+    stamp = authorship(input)
+    input = await _building_on_draft(input, stamp["actor"])
     org, ns, uri = input.org, input.namespace, input.source_uri
     links = await link_targets.resolve(
         org, ns, uri, derived_from=input.derived_from, replaces=input.replaces, tags=input.tags
     )
-    stamp = authorship(input)
     p = await prepare_text(input, route="knowledge.add", stamp=stamp, links=links)
     r = await _commit_or_rebuild(p, input, links, route="knowledge.add", stamp=stamp)
     if isinstance(r, drafts.DraftStored):
@@ -2781,11 +2822,15 @@ async def handle_knowledge_bulk_add(
     together (`_store_bulk_under_claim`); every entry answers its outcome."""
     # not served: a write's prior row; the write serves no text
     stamp = authorship(input)
-    folded = [e.model_copy(update={"metadata": folded_metadata(e)}) for e in input.entries]
-    input = input.model_copy(update={"entries": folded})
     uris = [e.source_uri for e in input.entries]
     _refuse_repeated(uris)
     org, ns = input.org, input.namespace
+    drafted = await _draft_links(org, ns, stamp["actor"], input.entries)
+    folded = [
+        e.model_copy(update={"metadata": folded_metadata(e), **drafted.get(e.source_uri, {})})
+        for e in input.entries
+    ]
+    input = input.model_copy(update={"entries": folded})
     sent = [
         link_targets.LinkEntry(e.source_uri, e.derived_from, e.replaces, e.tags)
         for e in input.entries

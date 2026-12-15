@@ -54,7 +54,7 @@ from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.core.tombstone_purge import TOMBSTONE_DAYS
 from server.knowledge.api.models_anchors import MarkRef
-from server.knowledge.app import client_channel, link_targets, mark_refs
+from server.knowledge.app import client_channel, frontmatter_reads, mark_refs
 from server.knowledge.app.document_rules import (
     NamespaceAnchorRules,
     anchor_rules_of,
@@ -279,7 +279,7 @@ class _Setting:
         cls, row: DocumentRow, wave: WaveReads, writer_reads: WriterReads | None
     ) -> _Setting:
         org, ns = row.org, row.namespace
-        fm = await link_targets.frontmatter_of(row.content)
+        fm = await frontmatter_reads.read(row.content)
         inputs = _ScopeInputs.of(org, ns, fm, await wave.rules(org, ns))
         scope = inputs.scope(row, fm)
         targets = await wave.targets(org, scope.repo_ids)

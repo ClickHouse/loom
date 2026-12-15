@@ -45,6 +45,7 @@ from server.core.errors import (
 from server.core.hashing import sha256_document_text
 from server.core.repo_base import _CHClient
 from server.knowledge.api.models_anchors import (
+    DerivedFromIn,
     DraftOut,
     DraftReviewOut,
     LastDecisionOut,
@@ -59,6 +60,7 @@ from server.knowledge.app import (
     code_readers,
     copy_freshness,
     document_rules,
+    frontmatter_reads,
     link_targets,
     links_read,
     source_claims,
@@ -306,6 +308,54 @@ async def store_draft(
     return stored
 
 
+@dataclass(frozen=True)
+class SentLinks:
+    """The link fields of a draft as its write sent them; None for a field it holds none
+    of."""
+
+    replaces: list[str] | None
+    derived_from: list[DerivedFromIn] | None
+
+
+async def sent_links(
+    org: str, namespace: str, actor: str, named: Mapping[str, str]
+) -> dict[str, SentLinks]:
+    """The link fields of `actor`'s open draft of each document `named` names by its
+    content_sha256 (source_uri -> hash), read with sequential consistency, for a write
+    that builds on it: the `replaces` its publish sends (`_sent_replaces`, which reads a
+    new document's draft text) and its `derived_from`."""
+    with sequential_reads():
+        rows = await store.of_documents(
+            org, namespace, list(named), since=naive_utc_now_ms() - _KEEP
+        )
+    found: dict[str, DraftRow] = {}
+    for r in rows:  # the newest first, as `drafts.builds_on` picks
+        if r.actor == actor and r.state == "open" and r.content_sha256 == named[r.source_uri]:
+            found.setdefault(r.source_uri, r)
+    texts = [(namespace, r.source_uri, r.draft_id) for r in found.values() if drafts.creates(r)]
+    if texts:
+        with sequential_reads():
+            found |= {r.source_uri: r for r in await store.full_rows(org, texts)}
+    return {uri: SentLinks(await _sent_replaces(r), _sent_sources(r)) for uri, r in found.items()}
+
+
+async def _sent_replaces(draft: DraftRow) -> list[str] | None:
+    """The `replaces` the write of `draft` sent, as its publish sends them
+    (`drafts.publish_replaces`): a new document's draft leaves out those its text's
+    frontmatter declares, which the parse links."""
+    if not drafts.creates(draft):
+        return drafts.publish_replaces(draft, ())
+    declared = (await frontmatter_reads.read(draft.content)).links
+    return drafts.publish_replaces(draft, {raw for _, raw in declared})
+
+
+def _sent_sources(draft: DraftRow) -> list[DerivedFromIn] | None:
+    """The `derived_from` the write of `draft` sent; None when it sent none."""
+    if not draft.derived_from:
+        return None
+    return [DerivedFromIn.model_validate(s) for s in json.loads(draft.derived_from)]
+
+
 def _conflict(
     rows: Sequence[DraftRow],
     mine: Sequence[DraftRow],
@@ -339,7 +389,7 @@ async def _stored_replaces(p: Proposal, live: Live) -> tuple[str, ...]:
     the frontmatter entries of its text at a new address."""
     if live.exists:
         return drafts.stored_replaces(p.replaces, (), live)
-    declared = [raw for _, raw in (await link_targets.frontmatter_of(p.content)).links]
+    declared = [raw for _, raw in (await frontmatter_reads.read(p.content)).links]
     return drafts.stored_replaces(p.replaces, declared, live)
 
 
@@ -631,13 +681,14 @@ def stored_note(source_uri: str, d: DraftStored) -> str:
     head, row = d.head, d.draft
     if d.outcome == "draft" and row is not None:
         note = mark_notes.refusal_text(
-            "draft_stored",
+            "draft_stored" if head.exists else "draft_stored_new",
             revision=head.revision,
+            uri=source_uri,
             hash=row.content_sha256,
             ns=row.namespace,
             link=review_link(row.namespace, source_uri, row.draft_id),
         )
-        if row.base_revision == 0 and row.replaces:
+        if drafts.creates(row):
             note += mark_notes.refusal_text(
                 "draft_stored_replaces", uri=source_uri, old_uri=", ".join(row.replaces)
             )
@@ -993,8 +1044,8 @@ async def reviewed(
 ) -> DraftReviewOut:
     """What publishing `row` does against the document's head `prior`: the live revision
     it replaces and who published that and, for an effective-open draft, what
-    `_publishing` reads and the documents it marks replaced (`_replaced`; nothing for a
-    draft that can no longer be published)."""
+    `_publishing` reads and the documents it newly marks replaced (`_replaced`; nothing
+    for a draft that can no longer be published)."""
     live = live_of(prior)
     head = prior if live.exists and prior is not None else None
     is_open = drafts.effective_state(row, live) == "open"
@@ -1037,20 +1088,17 @@ async def _publishing(
 
 
 async def _replaced(org: str, row: DraftRow) -> list[ReplacedByOut]:
-    """The documents publishing `row` marks replaced, those its stored `replaces` and its
-    text's frontmatter name, each as the reviewer may know of it
-    (`link_targets.readable`), a live one with its title."""
+    """The documents publishing `row` newly marks replaced (`link_targets.newly_replaced`):
+    those named by the `replaces` its publish sends and by its text's frontmatter, each
+    with its title while live."""
     page = (row.namespace, row.source_uri)
     declared = await link_targets.declared_of(page, row.tags, row.content)
-    named = [*row.replaces, *(raw for _, raw in declared.links)]
-    parsed = [link_targets.parsed(page, raw, row.tags) for raw in named]
-    targets = list(dict.fromkeys(at for at in parsed if not isinstance(at, str)))
-    readable = await link_targets.readable(org, targets) if targets else set()
-    titles = await links_read.titles(org, sorted(readable)) if readable else {}
+    field = drafts.publish_replaces(row, {raw for _, raw in declared.links}) or ()
+    newly = await link_targets.newly_replaced(org, declared, field)
+    targets = [(t.namespace, t.source_uri) for t in newly]
+    titles = await links_read.titles(org, targets) if targets else {}
     return [
         ReplacedByOut(readable=True, namespace=ns, source_uri=uri, title=titles.get((ns, uri), ""))
-        if (ns, uri) in readable
-        else ReplacedByOut(readable=False)
         for ns, uri in targets
     ]
 
@@ -1118,7 +1166,7 @@ def _landed(draft: DraftRow, prior: DocumentRow | None, rows: Sequence[DraftRow]
     version (a crash between the two): the live revision is the one it stores
     (`drafts.lands_at`), was published from a draft, holds the draft's fields and change
     note, and no other draft of the document in `rows` (read under the claim; none before
-    it, where the check only advises) is recorded as publishing it. The revision's author
+    it, where the check only advises) is recorded as writing it. The revision's author
     is not compared: a publish that keeps the text keeps the document's author
     (`writes._author_for`)."""
     if draft.state != "open" or prior is None:
@@ -1129,7 +1177,9 @@ def _landed(draft: DraftRow, prior: DocumentRow | None, rows: Sequence[DraftRow]
         and prior.change_note == draft.change_note
         and write_outcome.holds_fields(prior, _proposed(draft))
         and not any(
-            r.published_revision == prior.revision for r in rows if r.draft_id != draft.draft_id
+            r.published_revision == prior.revision and drafts.wrote_revision(r)
+            for r in rows
+            if r.draft_id != draft.draft_id
         )
     )
 
@@ -1145,9 +1195,8 @@ def _author_stamp(draft: DraftRow) -> dict[str, str]:
 
 
 async def _body(draft: DraftRow) -> KnowledgeUpsertInput:
-    """The draft as the upsert its publish writes, guarded by its base, with the links it
-    stores (`drafts.publish_replaces`)."""
-    declared = {raw for _, raw in (await link_targets.frontmatter_of(draft.content)).links}
+    """The draft as the upsert its publish writes, guarded by its base, with the links its
+    write sent."""
     return KnowledgeUpsertInput(
         org=draft.org,
         namespace=draft.namespace,
@@ -1159,8 +1208,8 @@ async def _body(draft: DraftRow) -> KnowledgeUpsertInput:
         metadata=json.loads(draft.metadata or "{}"),
         expected_revision=drafts.publish_guard(draft),
         change_note=draft.change_note,
-        derived_from=json.loads(draft.derived_from) if draft.derived_from else None,
-        replaces=drafts.publish_replaces(draft, declared),
+        derived_from=_sent_sources(draft),
+        replaces=await _sent_replaces(draft),
     )
 
 
@@ -1305,7 +1354,7 @@ async def _publish(
     prepared: PreparedText | None = None
     if draft.state == "open" and not _landed(draft, prior):
         _publishable(draft, input.approved_sha256, live_of(prior))
-        p = await _prepared(draft, _publish_of(draft, publisher, channel))
+        p, _ = await _prepared(draft, _publish_of(draft, publisher, channel))
         # settled over a head that moved: the claimed checks answer it
         prepared = None if isinstance(p, write_outcome.Settled) else p
     async with source_claims.holding_source(input.org, input.namespace, input.source_uri):
@@ -1324,19 +1373,20 @@ def _publish_of(draft: DraftRow, publisher: str, channel: str) -> DraftPublish:
     )
 
 
-async def _prepared(draft: DraftRow, publish: DraftPublish) -> PreparedText | write_outcome.Settled:
-    """The draft text chunked and embedded as its publish writes it, with its links
-    (`_links`), no claim taken; or how the write path settled it, with nothing embedded."""
+async def _prepared(
+    draft: DraftRow, publish: DraftPublish
+) -> tuple[PreparedText | write_outcome.Settled, LinkPlan | None]:
+    """The draft text chunked and embedded as its publish writes it, no claim taken, or
+    how the write path settled it, with nothing embedded; and the draft's links resolved
+    again (`_links`), which the prepared write carries."""
     from server.knowledge.app import writes
 
     body = await _body(draft)
-    return await writes.prepare_text(
-        body,
-        route="knowledge.upsert",
-        stamp=_author_stamp(draft),
-        links=await _links(body),
-        publish=publish,
+    links = await _links(body)
+    p = await writes.prepare_text(
+        body, route="knowledge.upsert", stamp=_author_stamp(draft), links=links, publish=publish
     )
+    return p, links
 
 
 async def _publish_claimed(
@@ -1385,10 +1435,10 @@ async def _publish_claimed(
     # Read as landed or settled before the claim, or prepared from a version of the draft
     # its author replaced since, with the same text and other fields or dry run.
     if prepared is None or prepared.publish != publish:
-        p = await _prepared(draft, publish)
+        p, links = await _prepared(draft, publish)
         if isinstance(p, write_outcome.Settled) and _relinks(draft, p):
-            assert prior is not None  # the live revision holds the draft
-            return await _publish_links(input, draft, prior, publish)
+            assert prior is not None and links is not None  # the live revision holds the draft
+            return await _publish_links(input, draft, prior, publish, links)
         if isinstance(p, write_outcome.Settled):  # a writer without the claim moved the head
             raise _settled(draft, p)
         prepared = p
@@ -1427,16 +1477,19 @@ def _relinks(draft: DraftRow, settled: write_outcome.Settled) -> bool:
 
 
 async def _publish_links(
-    input: KnowledgeDraftDecideInput, draft: DraftRow, prior: DocumentRow, publish: DraftPublish
+    input: KnowledgeDraftDecideInput,
+    draft: DraftRow,
+    prior: DocumentRow,
+    publish: DraftPublish,
+    links: LinkPlan,
 ) -> KnowledgeDraftDecideOutput:
     """Under the claim, the publish of a draft whose write the live revision `prior`
-    already holds (`_relinks`): its links (`_links`) applied to that revision after the
-    audit row, with no revision written."""
+    already holds (`_relinks`): its resolved `links` applied to that revision after the
+    audit row, with no revision written; its `published` version records that revision
+    (`drafts.wrote_revision`)."""
     from server.knowledge.app import writes
 
     live = live_of(prior)
-    links = await _links(await _body(draft))
-    assert links is not None  # the draft carries links
     await _record(input, draft, publish.published_by, publish.channel)
     anchors = await writes.publish_links(prior, links, publish)
     row = transition(

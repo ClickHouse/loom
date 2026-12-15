@@ -3,12 +3,13 @@
 The only place that decides "may this caller know of this target": `resolve` checks a
 write's sources and replaced documents before anything is embedded,
 `frontmatter_targets` checks what a document's frontmatter replaces at each parse,
-`judged` adds those to what the review judges a write by, and `readable` decides what a
-read names and which sources a confirm may name. A source that is missing, unreadable,
-named at a revision above its live one, the page itself or named twice is refused with
-one text, and so is a replaced document that is missing, in a namespace the writer
-cannot write, deleted where `usable_target` says no, malformed, the document itself or
-named twice: the answer never says which.
+`judged` adds those to what the review judges a write by, `newly_replaced` lists what a
+draft's publish marks replaced, and `readable` decides what a read names and which
+sources a confirm may name. A source that is missing, unreadable, named at a revision
+above its live one, the page itself or named twice is refused with one text, and so is a
+replaced document that is missing, in a namespace the writer cannot write, deleted where
+`usable_target` says no, malformed, the document itself or named twice: the answer never
+says which.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from server.code.domain.index.repo_documents import repo_document_of
 from server.core import ch_params
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.knowledge.api.models_anchors import DerivedFromIn
-from server.knowledge.app import copy_freshness
+from server.knowledge.app import copy_freshness, frontmatter_reads
 from server.knowledge.domain import document_links as rules
 from server.knowledge.domain.document_links import (
     EdgeFacts,
@@ -36,18 +37,14 @@ from server.knowledge.domain.document_links import (
     SentSource,
     TargetHead,
 )
-from server.knowledge.domain.frontmatter import Frontmatter, read_frontmatter
 from server.knowledge.domain.mark_notes import refusal_text
-from server.knowledge.domain.section_split import frontmatter_block
 from server.knowledge.store import document_links, document_parses, documents
 from server.knowledge.store.document_links import BOTH_KINDS
 from server.observability.invocation import call_transport
 
 Address = tuple[str, str]  # (namespace, source_uri)
+_Entry = tuple[LinkKey, str, Address]  # a replaces entry: its key, as written, its address
 UNVERIFIED = "a permission of a linked document could not be checked; retry"
-# not a setting: above this many characters a frontmatter is read off the event loop; the
-# pure-Python YAML loader takes about as long for these as a 16 KiB parse
-_FRONTMATTER_IN_THREAD_CHARS = 2_048
 _REPLACES: tuple[Kind, ...] = ("replaces",)
 
 
@@ -425,13 +422,13 @@ def _key(name: str) -> LinkKey:
     return "supersedes" if name == "supersedes" else "replaces"
 
 
-def _bounded(d: Declared, warnings: list[LinkWarning]) -> list[tuple[LinkKey, str, Address]]:
+def _bounded(d: Declared, warnings: list[LinkWarning]) -> list[_Entry]:
     """The first REPLACES_MAX entries that name a document, each address once; a warning
     for a malformed entry and one for the entries past the bound."""
     if len(d.links) > rules.REPLACES_MAX:
         first = _key(d.links[rules.REPLACES_MAX][0])
         warnings.append(LinkWarning("limit_exceeded", first, "", str(len(d.links))))
-    out: list[tuple[LinkKey, str, Address]] = []
+    out: list[_Entry] = []
     for name, raw in d.links[: rules.REPLACES_MAX]:
         at = parsed(d.key, raw, d.tags)
         if isinstance(at, str):
@@ -483,26 +480,18 @@ async def frontmatter_targets(
     return FrontmatterTargets(resolved, warnings)
 
 
-async def frontmatter_of(text: str) -> Frontmatter:
-    """`read_frontmatter` of `text`, off the event loop for a long block."""
-    yaml_start, yaml_end, _ = frontmatter_block(text)
-    if yaml_end - yaml_start > _FRONTMATTER_IN_THREAD_CHARS:
-        return await asyncio.to_thread(read_frontmatter, text)
-    return read_frontmatter(text)
-
-
 async def declared_of(key: Address, tags: Sequence[str], text: str) -> Declared:
     """The frontmatter replaces of `text`, written at `key` with `tags`."""
-    return Declared(key, tags, (await frontmatter_of(text)).links)
+    return Declared(key, tags, (await frontmatter_reads.read(text)).links)
 
 
-async def _declared_targets(
-    org: str, docs: Sequence[Declared]
+async def _usable_targets(
+    org: str, found: Mapping[Address, Sequence[_Entry]]
 ) -> dict[Address, list[ResolvedTarget]]:
-    """The documents each of `docs`' frontmatter replaces that its parse would link
-    (`frontmatter_targets`' rule), each `linked` when a live replaces edge of the document
-    names it already; 503 when a write grant could not be verified, as `resolve` does."""
-    found = {d.key: _bounded(d, []) for d in docs}
+    """The documents each declaring document's entries in `found` name that its links
+    would hold (`frontmatter_targets`' rule), each `linked` when a live replaces edge of
+    the document names it already; 503 when a write grant could not be verified, as
+    `resolve` does."""
     named = {(key, at) for key, entries in found.items() for _, _, at in entries}
     if not named:
         return {}
@@ -528,6 +517,19 @@ async def _declared_targets(
     return out
 
 
+async def newly_replaced(org: str, doc: Declared, field: Sequence[str]) -> list[ResolvedTarget]:
+    """The documents a write of `doc` that sends `replaces` `field` would newly mark
+    replaced: each one the field or the frontmatter names that its links would hold
+    (`_usable_targets`), once, unless a live replaces edge of the document names it
+    already."""
+    sent = _bounded(Declared(doc.key, doc.tags, [("replaces", raw) for raw in field]), [])
+    entries: dict[Address, _Entry] = {}
+    for entry in (*sent, *_bounded(doc, [])):
+        entries.setdefault(entry[2], entry)
+    found = await _usable_targets(org, {doc.key: list(entries.values())})
+    return [t for t in found.get(doc.key, ()) if not t.linked]
+
+
 async def judged(
     org: str, docs: Sequence[Declared], plans: Sequence[LinkPlan | None]
 ) -> list[LinkPlan | None]:
@@ -535,7 +537,7 @@ async def judged(
     documents its text's frontmatter replaces (`docs`, in the same order) that the field
     does not name, so that a declaration in the text is judged as the field is. Only the
     review reads these plans; the write applies its own."""
-    found = await _declared_targets(org, docs)
+    found = await _usable_targets(org, {d.key: _bounded(d, []) for d in docs})
     out: list[LinkPlan | None] = []
     for d, plan in zip(docs, plans, strict=True):
         field = (plan.replaces or ()) if plan is not None else ()

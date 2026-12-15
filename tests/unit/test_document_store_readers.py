@@ -275,6 +275,8 @@ APPLIES = frozenset(
         "knowledge.app.inspect._Inspect.one",
         "knowledge.app.inspect._Inspect.withheld",
         "knowledge.app.link_targets._not_withheld",
+        "knowledge.app.link_targets._usable_targets",
+        "knowledge.app.link_targets.newly_replaced",
         "knowledge.app.link_targets.readable",
         "knowledge.app.links_read._dependants",
         "knowledge.app.links_read.serve",

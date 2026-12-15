@@ -156,7 +156,9 @@ class DraftOut(BaseModel):
     decided_by: str = ""
     decided_channel: str = ""
     decided_at: datetime | None = None
-    # The revision publishing the draft made; 0 until then.
+    # The revision publishing the draft made; 0 until then. A draft of the live text that
+    # carries links writes none: its publish records the revision it linked, its
+    # base_revision.
     published_revision: int = 0
     # The documents the draft's write named to replace, as written; at a new address
     # (`base_revision` 0) also those its text's frontmatter replaces.
@@ -499,8 +501,8 @@ class DraftReviewOut(BaseModel):
     # The open marks the draft does not address, opened or given an anchor after it was
     # written: publishing leaves them open.
     after_draft_marks: list[MarkRef] = Field(default_factory=list)
-    # The documents publishing marks replaced, those the draft's `replaces` and its
-    # text's frontmatter name.
+    # The documents publishing newly marks replaced: those the draft's `replaces` and its
+    # text's frontmatter name that the document does not replace already.
     replaces: list[ReplacedByOut] = Field(default_factory=list)
     # The other open drafts of the document publishing this one outdates.
     outdates: list[OpenDraftOut] = Field(default_factory=list)

@@ -167,7 +167,7 @@ class KnowledgeAddInput(BaseModel):
     # draft) and shown to reviewers.
     change_note: str = Field(default="", max_length=NOTE_CHARS_MAX)
     # Under Agent drafts: the content_sha256 of your open draft of this document, which
-    # this write then replaces.
+    # this write then replaces. Omitting `derived_from` or `replaces` keeps the draft's.
     expected_draft_sha256: str | None = Field(default=None, min_length=64, max_length=64)
 
 

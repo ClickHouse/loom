@@ -1276,10 +1276,12 @@ Held as a draft for review; readers still get revision 4. Your next write to thi
 An agent's new document publishes as before, unless its `replaces`, or its frontmatter
 `replaces` or `supersedes`, names a live document: replacing a document hides it from
 readers as surely as editing it, so the write is held as a draft at the new address,
-with `base_revision` 0, and its note says `Publishing creates <uri> and marks <old>
-replaced.` Readers find no document at the address until a person publishes the draft.
+with `base_revision` 0. Its note starts `Held as a draft for review; readers find no
+document at <uri> yet.` and ends `Publishing creates <uri> and marks <old> replaced.`
+Readers find no document at the address until a person publishes the draft.
 
-A draft keeps the `derived_from` and `replaces` its write sent. A write the live
+A draft keeps the `derived_from` and `replaces` its write sent, and a write that builds
+on it and leaves either field out keeps the draft's. A write the live
 revision already holds answers `outcome: "unchanged"` with no draft, unless it sends
 `derived_from` or `replaces`: then it is held as a draft of the live text that carries
 them. A write without `expected_draft_sha256` opens one draft of a document per author
@@ -1348,22 +1350,25 @@ decision again.
 
 A draft's links apply in the publish's claim, as its write would have applied them: the
 publish resolves its `replaces` again and checks its `derived_from`. A document it
-replaces that was deleted since answers 422 `replaces_unknown` and leaves the draft
-open, for the person to reject it or publish it once the document is back. Protection
-does not refuse a publish, which is a person's act: a protected document the draft names
-is marked replaced. Publishing a new document's draft creates the document; publishing a
-draft of the live text writes no revision and applies its links.
+replaces that was deleted since, in another namespace or held by one user, answers 422
+`replaces_unknown` and leaves the draft open, for the person to reject it or publish it
+once the document is back; one of the draft's namespace that no user holds is linked, as
+a rename that deleted it first. Protection does not refuse a publish, which is a
+person's act: a protected document the draft names is marked replaced. Publishing a new
+document's draft creates the document; publishing a draft of the live text writes no
+revision and applies its links, and its `published_revision` is the live revision it
+linked.
 
-| Case                                                        | Answer                                                 |
-| ----------------------------------------------------------- | ------------------------------------------------------ |
-| A revision was published after the draft was made           | 409 `DRAFT_OUTDATED`: reject it or ask for a new draft |
-| The live revision already holds what the draft proposes     | 409 `PRECONDITION_FAILED`, `reason: "draft_live"`      |
-| The draft's title or text changed since the person read it  | 409 `PRECONDITION_FAILED`, `reason: "approved_sha256"` |
-| A document the draft replaces was deleted since             | 422 `replaces_unknown`; the draft stays open           |
-| Publishing a rejected draft, or rejecting a published one   | 409 `PRECONDITION_FAILED`, `reason: "draft_decided"`   |
-| A reject without a note                                     | 422, `reason: "note_required"`                         |
-| A draft id not of this document (of another namespace, too) | 404                                                    |
-| A namespace you cannot write                                | 403 `AUTH_INSUFFICIENT`, as for any write              |
+| Case                                                              | Answer                                                 |
+| ----------------------------------------------------------------- | ------------------------------------------------------ |
+| A revision was published after the draft was made                 | 409 `DRAFT_OUTDATED`: reject it or ask for a new draft |
+| The live revision already holds what the draft proposes           | 409 `PRECONDITION_FAILED`, `reason: "draft_live"`      |
+| The draft's title or text changed since the person read it        | 409 `PRECONDITION_FAILED`, `reason: "approved_sha256"` |
+| A replaced document (another namespace's or a user's) was deleted | 422 `replaces_unknown`; the draft stays open           |
+| Publishing a rejected draft, or rejecting a published one         | 409 `PRECONDITION_FAILED`, `reason: "draft_decided"`   |
+| A reject without a note                                           | 422, `reason: "note_required"`                         |
+| A draft id not of this document (of another namespace, too)       | 404                                                    |
+| A namespace you cannot write                                      | 403 `AUTH_INSUFFICIENT`, as for any write              |
 
 A draft is kept 30 days after its decision, or after a newer revision outdated it, and
 then deleted with every version.

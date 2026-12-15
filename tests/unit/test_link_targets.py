@@ -510,3 +510,29 @@ async def test_the_review_judges_what_the_frontmatter_replaces_beside_the_field(
     world.writes["team"] = None
     with pytest.raises(BackendUnavailableError):
         await link_targets.judged(ORG, [doc], [None])
+
+
+@pytest.mark.asyncio
+async def test_a_drafts_review_lists_only_what_publishing_newly_replaces(world: _World) -> None:
+    """`newly_replaced` names each document the field or the frontmatter names once, and
+    leaves out one the page replaces already, a deleted one its parse would not link and
+    one in a namespace the reader cannot write: a typo fix of a page that replaces others
+    marks nothing replaced."""
+    world.writes["team"] = True
+    world.heads[("team", "kb/old.md")] = DocumentHead(45, "h2", "-", 2)
+    world.heads[("team", "kb/gone.md")] = DocumentHead(46, "h1", "-", 1, deleted=True)
+    world.edges = [_link("replaces", "team", "kb/old.md")]
+    doc = _declared(
+        ("replaces", "kb/a.md"),
+        ("supersedes", "knowledge:team/kb/old.md"),
+        ("replaces", "knowledge:team/kb/gone.md"),
+        ("replaces", "kb/gone.md"),
+    )
+    field = ["kb/a.md", f"knowledge:{HIDDEN}/kb/a.md"]
+    newly = await link_targets.newly_replaced(ORG, doc, field)
+    assert [(t.namespace, t.source_uri, t.linked) for t in newly] == [
+        (NS, "kb/a.md", False),
+        (NS, "kb/gone.md", False),
+    ]
+    typo_fix = _declared(("supersedes", "knowledge:team/kb/old.md"))
+    assert await link_targets.newly_replaced(ORG, typo_fix, []) == []

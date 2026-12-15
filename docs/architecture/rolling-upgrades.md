@@ -5935,8 +5935,11 @@ full stop covers it.
      live at its address. N-1 serves no `replaces` in `DraftOut` or `DraftReviewOut`, and
      its `knowledge.draft_decide` publishes such a draft without its links: the text of
      an edit or a new document lands and the links do not, and a draft of the live text
-     answers 409 `draft_live`. Publish the drafts that carry links once every replica runs
-     N, or re-send their links after a publish through N-1. A rollback leaves them stored,
+     answers 409 `draft_live`. An author's next write that builds on such a draft and
+     leaves its links out keeps them on N; on N-1 it stores a version without them, and
+     the next write of a new document's draft, which then names nothing live, publishes
+     there unreviewed and unlinked. Publish the drafts that carry links once every replica
+     runs N, or re-send their links after a publish through N-1. A rollback leaves them stored,
      so list them before rolling back ([upgrades](../operations/upgrades.md)).
 
 ## What checks them

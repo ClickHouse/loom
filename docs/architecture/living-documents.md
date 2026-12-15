@@ -924,7 +924,12 @@ and `derived_from` as JSON), not an original, so `writes._verdict` refuses a wri
 bulk entry alone). It refuses the same way a `replaces` a stored row cannot tell apart
 (`drafts.holds_replaces`): `[]`, which reads back as not sent, and a list over a document
 live at revision 0, whose draft would read as a new address's. An unchanged write that
-sends links (a rebuild) is held as a draft of the live text (`writes._rebuild`). A
+sends links (a rebuild) is held as a draft of the live text (`writes._rebuild`). A write
+that names its author's open draft (`expected_draft_sha256`) and leaves out
+`derived_from` or `replaces` takes the draft's (`writes._draft_links`, one sequential
+read of the drafts before the links resolve), so it is judged, stored and published with
+them: a new address's next draft stays a draft, as the field it no longer sends still
+names a live document. A
 `draft` verdict stores the proposal in `loom.document_drafts` instead of publishing it;
 nothing a reader, the search, the coverage reads or the hook reads ever reads that table
 but the draft reads below ([feature](../features/living-documents.md#agent-drafts)).
@@ -982,14 +987,21 @@ metadata edit keeps them and new text resets them.
 **A draft's links.** The publish's write carries the draft's `derived_from` and its
 `replaces` but the frontmatter entries a new address's draft stored, which the parse
 links (`drafts.publish_replaces`). It resolves them before the claim and again under it
-(`link_targets.resolve`, as the person), so a replaced document deleted meanwhile answers
-422 `replaces_unknown` and the draft stays open, and applies them through the write's
-effects. The person is exempt from the rules, so a protected target does not refuse. A
+(`link_targets.resolve`, as the person), once each, so a replaced document deleted
+meanwhile answers 422 `replaces_unknown` and the draft stays open when it is in another
+namespace or one user holds it; one of the draft's namespace that no user holds is still
+linked, as a rename that deleted it first (`link_targets.usable_target`). It applies them
+through the write's effects. The person is exempt from the rules, so a protected target does not refuse. A
 new address's draft publishes guarded by revision 0 (`drafts.publish_guard`), so a
 document written there meanwhile outdates it. A draft of the live text that carries links
 (`drafts.carries_links`, settled `unchanged` at its base) writes no revision: after the
 audit row, `writes.publish_links` applies the links to the live row as a rebuild does,
-and the draft's `published` version names the live revision.
+and the draft's `published` version names the live revision, its base. Such a version
+wrote no revision (`drafts.wrote_revision`), so neither the revision history's change
+notes (`document_drafts.published_notes`) nor a crash repair (`drafts._landed`) count it.
+The review lists what publishing newly marks replaced (`link_targets.newly_replaced`):
+the documents the field and the frontmatter name that the links would hold and that the
+document does not replace already.
 
 **Only the draft's parts close.** The publish passes the dry run's `anchor_commits`
 (`anchor_at`) and `clears` (`draft_clears`) to `plan_revision`. An open part the dry run
@@ -1006,7 +1018,7 @@ revision one past its base, holding its fields and change note and published fro
 (any live revision for a new address's draft, which a deleted document there numbered
 past 1: `drafts.lands_at`). The next decision on it repairs it (`drafts._landed`): it
 stores the `published` version and writes no second revision. A revision another draft of
-the document is recorded as publishing is not this draft's, so a draft the same as a
+the document is recorded as writing is not this draft's, so a draft the same as a
 published one, which the outdating missed, is outdated rather than repaired. The
 revision's author is not compared: a publish that keeps the text keeps the document's
 author.

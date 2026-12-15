@@ -345,19 +345,19 @@ async def test_the_frontmatter_a_write_stores_is_judged_as_its_replaces(
     documents its frontmatter replaces (`link_targets.judged`) as its `replaces` field,
     and a person's reads nothing of them."""
     shields.protected = {(NS, "old.md"): PERSON}
-    declared: list[link_targets.Declared] = []
+    declared: list[tuple[Any, Any]] = []
 
-    async def targets(_org: str, docs: list[link_targets.Declared]) -> dict[Any, Any]:
-        declared.extend(docs)
+    async def targets(_org: str, found: dict[Any, Any]) -> dict[Any, Any]:
+        declared.extend(found.items())
         plan = _replacing((NS, "old.md"))
-        return {d.key: list(plan.replaces or ()) for d in docs}
+        return {key: list(plan.replaces or ()) for key in found}
 
-    monkeypatch.setattr(link_targets, "_declared_targets", targets)
+    monkeypatch.setattr(link_targets, "_usable_targets", targets)
     text = "---\nsupersedes: old.md\n---\n# New\n"
     with pytest.raises(DocumentLockedError) as refused:
         await _judge("knowledge.add", None, uri="new.md", text=text)
     assert refused.value.extra["declared"] == "old.md"
-    assert [(d.key, d.links) for d in declared] == [((NS, "new.md"), (("supersedes", "old.md"),))]
+    assert declared == [((NS, "new.md"), [("supersedes", "old.md", (NS, "old.md"))])]
     await _judge("knowledge.add", None, actor=PERSON, uri="new.md", text=text)
     assert len(declared) == 1
 

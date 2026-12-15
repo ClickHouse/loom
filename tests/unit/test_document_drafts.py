@@ -200,6 +200,18 @@ def test_a_new_documents_publish_lands_at_any_revision() -> None:
     assert not drafts.lands_at(_row(base_revision=0), 7)
 
 
+def test_a_new_documents_draft_creates_it_and_a_links_publish_writes_no_revision() -> None:
+    """A base-0 draft with what it replaces creates its document; a draft of a document no
+    write numbered does not. A publish that applied a draft's links alone records the
+    revision it linked, its base, and wrote none."""
+    assert drafts.creates(_row(base_revision=0, replaces=("old.md",)))
+    assert not drafts.creates(_row(base_revision=0))
+    assert not drafts.creates(_row(replaces=("old.md",)))
+    assert drafts.wrote_revision(_row(state="published", published_revision=4))
+    assert not drafts.wrote_revision(_row(state="published", published_revision=3))
+    assert not drafts.wrote_revision(_row())
+
+
 def test_the_limits_count_the_authors_and_the_namespaces_waiting_drafts() -> None:
     assert drafts.limit_refusal(19, 99) == ""
     assert drafts.limit_refusal(20, 0) == "author_drafts_max"
@@ -354,12 +366,12 @@ async def test_a_batch_holds_each_entry_with_its_links(monkeypatch: pytest.Monke
     resolved = AsyncMock(side_effect=lambda _o, _n, sent: [plans.get(e.source_uri) for e in sent])
     monkeypatch.setattr(link_targets, "resolve_many", resolved)
 
-    async def declared(_org: str, docs: list[link_targets.Declared]) -> dict[Any, Any]:
-        named = {d.key: d.links for d in docs if d.links}
-        assert named == {("ns", "fm.md"): (("supersedes", "old2.md"),)}
+    async def usable(_org: str, found: dict[Any, Any]) -> dict[Any, Any]:
+        named = {key: entries for key, entries in found.items() if entries}
+        assert named == {("ns", "fm.md"): [("supersedes", "old2.md", ("ns", "old2.md"))]}
         return {("ns", "fm.md"): [ResolvedTarget(0, "ns", "old2.md", 3, live, "old2.md")]}
 
-    monkeypatch.setattr(link_targets, "_declared_targets", declared)
+    monkeypatch.setattr(link_targets, "_usable_targets", usable)
     monkeypatch.setattr(document_rules, "review_actor", lambda: AGENT)
     read = AsyncMock(side_effect=lambda _o, namespaces: dict.fromkeys(namespaces, DRAFTS_ON))
     monkeypatch.setattr(document_rules, "rules_for_many", read)
@@ -678,3 +690,85 @@ async def test_a_list_is_the_servers_when_a_listed_namespaces_writer_check_is_un
     )
     assert selection is not None and selection.writer_namespaces == ("written",)
     assert fail_closed.answered_unverified() is marked
+
+
+async def test_a_write_that_builds_on_a_draft_keeps_the_links_it_leaves_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write naming its author's open draft by hash takes each link field it leaves out
+    from that draft, read sequentially: an edit's `derived_from` and `replaces`, and a new
+    document's `replaces` without those its text's frontmatter declares, whose text one
+    more read fetches. A field the write sends, `[]` included, is its own; a hash of no
+    open draft of the author keeps nothing."""
+    from unittest.mock import AsyncMock
+
+    from server.core.ch import sequential_reads_active
+    from server.knowledge.api.models_knowledge import KnowledgeUpsertInput, _KnowledgeBulkEntry
+    from server.knowledge.app import writes
+    from server.knowledge.store import document_drafts as store
+
+    sources = '[{"namespace": null, "revision": 2, "source_uri": "src.md"}]'
+    edit = _row(source_uri="e.md", replaces=("x.md",), derived_from=sources)
+    new = _row(
+        source_uri="n.md",
+        base_revision=0,
+        replaces=("old.md", "fm.md"),
+        content_sha256="b" * 64,
+    )
+    text = dataclasses.replace(new, content="---\nreplaces: fm.md\n---\n# N\n")
+    others = _row(source_uri="o.md", actor="process:other", content_sha256="c" * 64)
+
+    async def of_documents(_org: str, _ns: str, uris: list[str], **_k: Any) -> list[DraftRow]:
+        assert sequential_reads_active()
+        return [r for r in (edit, new, others) if r.source_uri in uris]
+
+    full = AsyncMock(side_effect=lambda *_a: [text] if sequential_reads_active() else [])
+    monkeypatch.setattr(store, "of_documents", of_documents)
+    monkeypatch.setattr(store, "full_rows", full)
+
+    def entry(uri: str, sha: str, **sent: Any) -> _KnowledgeBulkEntry:
+        return _KnowledgeBulkEntry(
+            source_uri=uri, content="# X\n", expected_draft_sha256=sha, **sent
+        )
+
+    bodies = [
+        entry("e.md", "a" * 64),
+        entry("n.md", "b" * 64, derived_from=[]),
+        entry("o.md", "c" * 64),
+        entry("x.md", "d" * 64),
+    ]
+    kept = await writes._draft_links("o", "ns", AGENT, bodies)
+    assert set(kept) == {"e.md", "n.md"}
+    assert kept["e.md"]["replaces"] == ["x.md"]
+    assert [s.model_dump() for s in kept["e.md"]["derived_from"]] == [
+        {"namespace": None, "revision": 2, "source_uri": "src.md"}
+    ]
+    assert kept["n.md"] == {"replaces": ["old.md"]}
+    full.assert_awaited_once_with("o", [("ns", "n.md", new.draft_id)])
+    body = KnowledgeUpsertInput(
+        org="o",
+        namespace="ns",
+        source_uri="e.md",
+        content="# X\n",
+        replaces=["y.md"],
+        expected_draft_sha256="a" * 64,
+    )
+    built = await writes._building_on_draft(body, AGENT)
+    assert isinstance(built, KnowledgeUpsertInput)
+    assert built.replaces == ["y.md"] and built.derived_from is not None
+
+
+def test_a_new_documents_draft_note_says_nothing_is_live_there() -> None:
+    """A draft at a new address answers that readers find no document there, not a
+    revision 0, and what publishing creates and marks replaced."""
+    from server.knowledge.app import drafts as app
+    from server.knowledge.domain.write_outcome import Live as Head
+
+    row = _row(source_uri="new.md", base_revision=0, replaces=("old.md",))
+    nothing = Head(False, 0, "", "", None, "")
+    note = app.stored_note("new.md", app.DraftStored("draft", row, nothing, None))
+    assert note.startswith("Held as a draft for review; readers find no document at new.md yet.")
+    assert note.endswith(" Publishing creates new.md and marks old.md replaced.")
+    live = Head(True, 3, "f" * 64, AGENT, None, "d")
+    edited = app.stored_note("a.md", app.DraftStored("draft", _row(), live, None))
+    assert edited.startswith("Held as a draft for review; readers still get revision 3.")
