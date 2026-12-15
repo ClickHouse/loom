@@ -1,5 +1,5 @@
-"""Content sealed under a content key: AES-256-GCM over its JSON (storage-authority.md,
-"Content keys").
+"""Content sealed under a content key: AES-256-GCM over its compressed JSON
+(storage-authority.md, "Content keys").
 
 A sealed row keeps its metadata plain and holds the fields it seals as one ciphertext in
 `enc`; a row with no `enc` is plain. The key is a row of `loom.content_keys`
@@ -12,6 +12,7 @@ import base64
 import hashlib
 import json
 import os
+import zlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -27,17 +28,19 @@ KeyRef = tuple[str, str, UUID]
 
 
 def seal(content: Any, key: bytes) -> str:
-    """`content`'s JSON sealed under `key`, with a fresh nonce, in base64."""
+    """`content`'s JSON, compressed, sealed under `key` with a fresh nonce, in base64.
+    Compressed first: Postgres compresses a large plain value, but not ciphertext."""
     nonce = os.urandom(_NONCE_BYTES)
-    return base64.b64encode(
-        nonce + AESGCM(key).encrypt(nonce, json.dumps(content).encode(), None)
-    ).decode()
+    # Level 1: a document's text can be megabytes, compressed on the event loop.
+    plain = zlib.compress(json.dumps(content).encode(), 1)
+    return base64.b64encode(nonce + AESGCM(key).encrypt(nonce, plain, None)).decode()
 
 
 def unseal(sealed: str, key: bytes) -> Any:
     """`seal`'s content back."""
     blob = base64.b64decode(sealed)
-    return json.loads(AESGCM(key).decrypt(blob[:_NONCE_BYTES], blob[_NONCE_BYTES:], None))
+    plain = AESGCM(key).decrypt(blob[:_NONCE_BYTES], blob[_NONCE_BYTES:], None)
+    return json.loads(zlib.decompress(plain))
 
 
 def seal_fields(row: Mapping[str, Any], fields: tuple[str, ...], key: bytes) -> dict[str, Any]:
@@ -72,18 +75,23 @@ def name_key_id_sql(name: str) -> str:
 
 
 @dataclass(frozen=True)
-class Plain:
-    """A table of schema `loom` whose `column` its writer stores sealed, which the boot
-    seals where it is stored plain (`content_keys.seal_plain`): its primary key's columns,
-    each with its type, whether a stored value is sealed, in SQL, a row's key (`key_ref`,
-    of the key and `extra` columns) and the stored value sealed under it (`seal`)."""
+class SealedTable:
+    """A table whose writer stores `column` sealed: the boot seals the rows it finds
+    stored plain (`content_keys.seal_plain`)."""
 
+    # The table, in schema `loom`.
     table: str
+    # Its primary key's columns, each with its Postgres type.
     key: tuple[tuple[str, str], ...]
+    # The column a writer seals.
     column: str
+    # Whether a row's `column` is sealed, in SQL.
     sealed_sql: str
+    # A row's content key, from its key and `extra` columns.
     key_ref: Callable[[Any], KeyRef]
+    # A stored value sealed under its key.
     seal: Callable[[Any, bytes], Any]
+    # The columns `key_ref` reads beside the key.
     extra: tuple[str, ...] = ()
 
 

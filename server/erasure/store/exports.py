@@ -19,7 +19,7 @@ from server.erasure.store.rows import (
     ConversationThreadExportRow,
     MemoryExportRow,
 )
-from server.memory.domain.content_keys import key_sql, open_row
+from server.memory.domain.sealed_memory import key_sql, open_row
 from server.observability.store.event_reads import MASKED_EVENTS
 
 # Export-side reads (data subject access request).

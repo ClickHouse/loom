@@ -453,13 +453,15 @@ cell's org triggers guard the journal through its parent ([cells](cells.md)).
 
 A stored memory row, a head's, a revision's or a journal payload's, holds its content
 sealed. A sealed row keeps its metadata plain and replaces the fields a redaction clears
-(`value`, `value_json`, `evidence`, `rejection_reason`, `entities`, `concepts`) with
-`enc`, their JSON as AES-256-GCM ciphertext, and `value_len`, the longer of `value` and
-`value_json` in characters, for the head filter on `max_value_chars`, which runs in SQL.
-The key is one random 32-byte row of `loom.content_keys` per memory in its namespace
-(`key_id` is the `memory_id`): a namespace restored from another's snapshot keeps the
-memory ids, and its rows are sealed under its own keys. The table is hash-partitioned by
-`org` into 64, so an org's keys share one partition.
+(`value`, `value_json`, `evidence`, `rejection_reason`, `entities`, `concepts`) with `enc`,
+their JSON as AES-256-GCM ciphertext, and `value_len`, the longer of `value` and
+`value_json` in characters, for the head filter on `max_value_chars`, which runs in SQL. The
+JSON is compressed (zlib) before it is encrypted (`server/core/seal.py`): Postgres
+compresses a large plain value, but ciphertext does not compress, so a sealed row stores
+about as much as the plain one did. The key is one random 32-byte row of `loom.content_keys`
+per memory in its namespace (`key_id` is the `memory_id`): a namespace restored from
+another's snapshot keeps the memory ids, and its rows are sealed under its own keys. The
+table is hash-partitioned by `org` into 64, so an org's keys share one partition.
 
 Postgres alone makes a key (`server/core/content_keys.py`). A commit, once it holds its
 heads' locks, inserts the key of each memory it writes with `gen_random_bytes(32)`
@@ -470,16 +472,16 @@ past its transaction, so no stale copy can bring back a key an erasure deleted. 
 stores the row it clears plain: it holds no content.
 
 Every reader of a stored row selects the row's key beside it, in the same statement, and
-opens the row in Python (`server/memory/domain/content_keys.py`); a sealed row read
-without its key fails the read, and a plain row is served as stored. A row lock that
-waited on a commit returns the row that commit wrote, while the key subquery still reads
-the statement's snapshot, taken before the commit inserted the key: a read that locks
-heads selects again, under the lock, the key of each sealed head that came back without
-one (`pg_memory._with_keys`). A statement that reads content in SQL reads it from a
-plain row only and takes a sealed row whole to open it: the length filter reads
-`value_len`, a guidance read takes a sealed procedure's whole body, and a redaction
-removes the ciphertext as it clears the fields. The delivery claim opens a row before
-its ClickHouse insert, so ClickHouse rows stay plain.
+opens the row in Python (`server/memory/domain/sealed_memory.py`); a sealed row read without
+its key fails the read, and a plain row is served as stored. A row lock that waited on a
+commit returns the row that commit wrote, while the key subquery still reads the statement's
+snapshot, taken before the commit inserted the key: a read that locks heads selects again,
+under the lock, the key of each sealed head that came back without one
+(`pg_memory._with_keys`). A statement that reads content in SQL reads it from a plain row
+only and takes a sealed row whole to open it: the length filter reads `value_len`, a
+guidance read takes a sealed procedure's whole body, and a redaction removes the ciphertext
+as it clears the fields. The delivery claim opens a row before its ClickHouse insert, so
+ClickHouse rows stay plain.
 
 An erasure page deletes, in its transaction and after its rows, the key of each of its
 memories that no head or revision still holds ([erasure](#erasure)): a user's page
@@ -489,41 +491,43 @@ stays in its partition's dead row until the partition is rewritten, so the saga'
 partition with `pg_repack` (`server/erasure/store/key_rewrite.py`). A page that deleted
 a key marks the saga's ledger row in its transaction (`keys_deleted`), and a saga that
 deleted none, such as a repository's removal or a user with no Postgres row, rewrites
-nothing; one whose ledger row is missing rewrites. `pg_repack` copies the live rows to a
-new file while writes go on and takes the partition's exclusive lock three times: at its
-start to put its trigger on the partition, at the end to swap the files in and drop the
-trigger, and after the swap commits to drop its log table and the old file. A key read
-selects from every partition (the key's org comes from the row it is read beside, so the
-planner prunes none), so while any of these lock requests waits, memory reads in every
-org of the cell wait behind it. `pg_repack` never cancels a session that holds the
-partition (`--no-kill-backend`) and asks for each lock for 1 to 2 s (`--wait-timeout=1`,
-which it counts in whole seconds), in requests of up to a second each. A lock it gives up
-at its start ends the run with exit 0 and nothing changed. One it gives up at the swap or
-the drop is asked for twice more, by its cleanup and at its exit, so reads wait through
-three such asks, and the run exits 1 with what it made left on the partition: its trigger
-and tables at the swap, its tables at the drop, where its copy table holds the old file.
-The step compares the partition's file before and after each run, whatever its exit code.
-A changed file means the rewrite ran: the swap dropped the trigger, so nothing on the
-partition writes to what the run left, and the step drops it without the partition's lock
-(three tries of a second each), failing if it cannot, as the old file still holds the
-erased keys. Unchanged, the step drops what the run left, its trigger under the
-partition's exclusive lock, and runs `pg_repack` again, up to three runs one to four
-seconds apart, before it fails and the saga runs it again. What it could not drop waits
-for the partition's next rewrite. Only a copy that starts after the delete committed
-leaves the key out: the erasures waiting on one partition take turns under a session
-advisory lock, which each tries again every half second rather than waits for, since a
-session waiting for it would hold a transaction open that the holder's `pg_repack` waits
+nothing; one whose ledger row is missing rewrites. The replay answers' step deletes every
+answer its org stored within their retention (a day), each with its key (below), so in an
+org that made an idempotent request that day nearly every erasure rewrites the partition, at
+the stall described next per rewrite. `pg_repack` copies the live rows to a new file while
+writes go on and takes the partition's exclusive lock three times: at its start to put its
+trigger on the partition, at the end to swap the files in and drop the trigger, and after
+the swap commits to drop its log table and the old file. A key read selects from every
+partition (the key's org comes from the row it is read beside, so the planner prunes none),
+so while any of these lock requests waits, memory reads in every org of the cell wait behind
+it. `pg_repack` never cancels a session that holds the partition (`--no-kill-backend`) and
+asks for each lock for 1 to 2 s (`--wait-timeout=1`, which it counts in whole seconds), in
+requests of up to a second each. A lock it gives up at its start ends the run with exit 0
+and nothing changed. One it gives up at the swap or the drop is asked for twice more, by its
+cleanup and at its exit, so reads wait through three such asks, and the run exits 1 with
+what it made left on the partition: its trigger and tables at the swap, its tables at the
+drop, where its copy table holds the old file. The step compares the partition's file before
+and after each run, whatever its exit code. A changed file means the rewrite ran: the swap
+dropped the trigger, so nothing on the partition writes to what the run left, and the step
+drops it without the partition's lock (three tries of a second each), failing if it cannot,
+as the old file still holds the erased keys. Unchanged, the step drops what the run left,
+its trigger under the partition's exclusive lock, and runs `pg_repack` again, up to three
+runs one to four seconds apart, before it fails and the saga runs it again. What it could
+not drop waits for the partition's next rewrite. Only a copy that starts after the delete
+committed leaves the key out: the erasures waiting on one partition take turns under a
+session advisory lock, which each tries again every half second rather than waits for, since
+a session waiting for it would hold a transaction open that the holder's `pg_repack` waits
 on before its swap. One whose ask came before the start of the last finished rewrite
 (`loom.content_key_rewrites`) is served by it, so they share one. A rewrite cut off is
 interrupted and waited for, as only an interrupt makes `pg_repack` drop its trigger and
-tables; a run killed outright leaves them, copying every key a commit inserts, and the
-next rewrite drops them before it starts (a trigger under the partition's lock), or fails
-while that run still holds `pg_repack`'s own lock on the partition. The step marks itself
-in the ledger row (`PG_ONLY_STEPS`), so a restore to a point before it runs it again, and
-a census that reopens a step that deletes keys reopens it too. An org's deletion deletes
-its keys after every table a sealed row lives in, then rewrites the partition. The
-ciphertext left in freed pages, the WAL and base backups is unreadable once the rewrite
-has run and the base backups and WAL archived before it have expired.
+tables; a run killed outright leaves them, copying every key a commit inserts, and the next
+rewrite drops them before it starts (a trigger under the partition's lock), or fails while
+that run still holds `pg_repack`'s own lock on the partition. The step marks itself in the
+ledger row (`PG_ONLY_STEPS`), so a restore to a point before it runs it again, and a census
+that reopens a step that deletes keys reopens it too. An org's deletion deletes its keys
+after every table a sealed row lives in, then rewrites the partition. The ciphertext left in
+freed pages, the WAL and base backups is unreadable once the rewrite has run and the base
+backups and WAL archived before it have expired.
 
 A knowledge document's head and delivery rows hold its text sealed the same way
 (`server/knowledge/domain/sealed_documents.py`): `content` and `description` go in `enc`,
@@ -533,11 +537,15 @@ its namespace; its `key_id` is the first 16 bytes of the SHA-256 of the source's
 commit makes its sources' keys once it holds their heads' locks, under the namespace's
 document lock, which it takes shared. Readers open a sealed row as memory readers do. The
 list's preview, which SQL cuts from a plain row, is cut once a sealed row is opened, and the
-head revision read measures a sealed head's text once it is opened. Whatever deletes a
-source's last head and owed delivery deletes the source's key in its transaction, holding
-the namespace's document lock alone, so no commit is between making a key and committing the
-rows sealed under it: the erasure step, a writer taking a commit back
-(`pg_documents.drop_version`) and the drop of a head ClickHouse no longer backs. A settled
+head revision read, which measures a head's text in SQL, reads a sealed head's
+`content_bytes`, the same measure kept plain beside its ciphertext. A delivery claimed for
+publication is opened in its own publish, so one that cannot be opened fails alone. Whatever
+deletes a source's last head and owed delivery deletes the source's key in its transaction,
+holding the namespace's document lock alone, so no commit is between making a key and
+committing the rows sealed under it: the erasure step, a writer taking a commit back
+(`pg_documents.drop_version`) and the drop of a head ClickHouse no longer backs. That drop
+runs from a read, so it only tries the lock and, while a commit or an erasure holds it,
+leaves the head for a later read to drop; the read leaves the head out either way. A settled
 delivery, which no reader opens without its head, keeps no key. A head taken back while an
 older delivery is owed leaves the key to that delivery, and once it is published ClickHouse
 alone holds the source: the erasure step also deletes the keys of the sources ClickHouse
@@ -550,22 +558,29 @@ own, in no namespace, whose `key_id` is the SHA-256 prefix of the row's key hash
 (`server/core/idempotency.py`). The store makes the key in the transaction that stores the
 answer, and a store whose claim moved on stores nothing and takes the key back with its
 rollback. A replay reads the key in a statement after the row's, as its row lock may have
-waited on the store that made it. Every statement that deletes answers deletes their keys
-with them: the expiry sweep, an expired key's takeover and the erasure step, which marks the
-saga's ledger row when it deleted one.
+waited on the store that made it. Whatever deletes answers deletes their keys in its
+transaction, in a statement after the rows' delete, for the same reason: that delete may
+have waited on a store's row lock and then deleted the answer the store committed, whose key
+only a later snapshot holds. The expiry sweep and an expired key's takeover delete the keys
+of the rows they deleted. The erasure step, which deletes a day of answers, deletes every
+answer key of its org whose answer is gone, as every answer's key goes with its row, and
+marks the saga's ledger row when it deleted one.
 
 A build before content keys stored every row plain, and the copy of a ClickHouse deployment
 into Postgres (`loom authority migrate`) still does. A boot under the Postgres authority
 that finds no mark in `loom.content_seal` seals them before it serves
-(`server/memory/app/content_seal.py`): under a session advisory lock, so processes booting
-together seal once, it walks each table whose writer seals (memory heads and revisions,
-knowledge heads and deliveries, replay answers) in key order, a page of rows a transaction
-(up to 1,000, and past the first only while the rows before it store under 32 MiB, as a
-document's text can be megabytes), seals each plain row under its key, rewrites the five
-tables with `VACUUM FULL`, so no plain copy an update left in a freed page stays, and sets
-the mark. A boot cut short walks again and skips the sealed rows. A boot that finds no mark
-follows the [full stop](rolling-upgrades.md#the-first-release-after-14-needs-a-full-stop) or
-the [authority switch](authority-migration.md), and every booting process waits on the lock
+(`content_keys.seal_at_boot`): under a session advisory lock, so processes booting together
+seal once, it walks each table whose writer seals (memory heads and revisions, knowledge
+heads and deliveries, replay answers; `server/boot.py` names them) in key order, a page of
+rows a transaction, seals each plain row under its key, rewrites the five tables with
+`VACUUM FULL`, so no plain copy an update left in a freed page stays, and sets the mark. A
+page is up to 1,000 rows, and past the first only while the rows before it store under
+32 MiB, as a document's text can be megabytes. Its keys are read with each row's stored size
+alone, which reads no document; only the rows of the page are then read whole, to lock and
+seal those stored plain. A boot cut short walks again and skips the sealed rows. A boot that
+finds no mark follows the
+[full stop](rolling-upgrades.md#the-first-release-after-14-needs-a-full-stop) or the
+[authority switch](authority-migration.md), and every booting process waits on the lock
 before it serves, so no request waits on the walk or the rewrite.
 
 ### Rejected layouts

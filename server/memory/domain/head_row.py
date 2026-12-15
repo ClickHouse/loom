@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from server.memory.domain.content_keys import open_row
+from server.memory.domain.sealed_memory import open_row
 
 # The typed columns of `loom.memory_current` that are also `loom.memory` fields.
 TYPED_HEAD_FIELDS = (

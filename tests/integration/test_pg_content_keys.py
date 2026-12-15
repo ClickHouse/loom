@@ -24,7 +24,7 @@ from server.core.seal import SEALED
 from server.erasure.store import consent, exports, steps_pg
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app.use_guidance import procedure_status_for_row
-from server.memory.domain.content_keys import seal_row
+from server.memory.domain.sealed_memory import seal_row
 from server.memory.store import pg_memory
 from server.memory.store.reads import _GUIDANCE_COLUMNS
 from tests.integration._eventually import eventually
@@ -855,7 +855,8 @@ def _canonical(answer: Any) -> str:
 async def test_the_boot_seals_the_plain_rows_once_and_rewrites_their_tables(
     conn: Any, admin: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.memory.app import content_seal
+    from server import boot
+    from server.core import content_keys
 
     @contextlib.asynccontextmanager
     async def session() -> AsyncIterator[Any]:
@@ -869,7 +870,7 @@ async def test_the_boot_seals_the_plain_rows_once_and_rewrites_their_tables(
     monkeypatch.setattr(pg, "migration_session", session)
     plain = await answers()
     assert await _pages_holding(admin, "loom.memory_current", b"value of k") == 1
-    assert await content_seal.seal_at_boot() == 8
+    assert await content_keys.seal_at_boot(boot.sealed_tables()) == 8
     still_plain = f"SELECT count(*) FROM loom.memory_revisions WHERE NOT row ? '{SEALED}'"
     assert await conn.fetchval(still_plain) == 0
     assert await answers() == plain
@@ -878,7 +879,7 @@ async def test_the_boot_seals_the_plain_rows_once_and_rewrites_their_tables(
     assert await _pages_holding(admin, "loom.memory_revisions", b"value of k") == 0
     # Marked: the next boot seals nothing, a plain row included.
     await _memory(conn, ("o", "n", "a", "u1", "s1", "late"), uuid.uuid4(), seq=5)
-    assert await content_seal.seal_at_boot() == 0
+    assert await content_keys.seal_at_boot(boot.sealed_tables()) == 0
 
 
 async def test_the_boot_check_reads_the_extension_the_role_may_use(

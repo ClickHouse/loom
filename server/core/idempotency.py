@@ -23,6 +23,7 @@ import asyncio
 import hashlib
 import json
 import logging
+from collections.abc import Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -35,7 +36,15 @@ from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import NotFoundError
-from server.core.seal import SEALED, KeyRef, Plain, name_key_id, name_key_id_sql, seal, unseal
+from server.core.seal import (
+    SEALED,
+    KeyRef,
+    SealedTable,
+    name_key_id,
+    name_key_id_sql,
+    seal,
+    unseal,
+)
 
 log = logging.getLogger(__name__)
 
@@ -287,18 +296,41 @@ async def store(
 
 # ---- the Postgres authority ----------------------------------------------------
 
-# A stored answer is sealed under a content key of its own (storage-authority.md,
-# "Content keys"): the row's key hash names it, in no namespace. Whatever deletes an
-# answer deletes its key in the same statement, after a `gone` CTE of the deleted rows'
-# org and key_hash.
-GONE_ANSWER_KEYS = (
-    "DELETE FROM loom.content_keys k USING gone WHERE k.org = gone.org "
-    f"AND k.namespace = '' AND k.key_id = {name_key_id_sql('gone.key_hash')}"
+# A stored answer is sealed under a content key of its own, which the row's key hash names,
+# in no namespace (storage-authority.md, "Content keys"). Whatever deletes answers deletes
+# their keys in its transaction, in a statement after the rows': a row lock the row delete
+# waited for may have been a store's, and only a later statement's snapshot holds the key
+# that store made.
+_DROP_ANSWER_KEYS = (
+    "DELETE FROM loom.content_keys k USING unnest($1::text[], $2::uuid[]) AS g(org, key_id) "
+    "WHERE k.org = g.org AND k.namespace = '' AND k.key_id = g.key_id"
+)
+# The keys of an org's ($1) answers that are gone. Every answer key goes with its answer's
+# row, so these are the keys of the rows the transaction deleted before.
+_DROP_ORG_ANSWER_KEYS = (
+    "DELETE FROM loom.content_keys k WHERE k.org = $1 AND k.namespace = '' "
+    "AND NOT EXISTS (SELECT 1 FROM loom.idempotency i WHERE i.org = $1 "
+    f"AND {name_key_id_sql('i.key_hash')} = k.key_id)"
 )
 
 
 def _answer_key(org: str, key: str) -> KeyRef:
     return (org, "", name_key_id(key))
+
+
+async def _drop_answer_keys(conn: Any, gone: Sequence[tuple[str, str]]) -> None:
+    """Delete the keys of the answers (org, key hash) the transaction deleted."""
+    if gone:
+        await conn.execute(
+            _DROP_ANSWER_KEYS, [o for o, _ in gone], [name_key_id(k) for _, k in gone]
+        )
+
+
+async def drop_org_answer_keys(conn: Any, org: str) -> int:
+    """Delete the keys of the org's answers the transaction deleted before, which may be
+    a day of them: how many went."""
+    done = await conn.execute(_DROP_ORG_ANSWER_KEYS, org)
+    return int(done.split()[-1])
 
 
 def _sealed(body: Any) -> bool:
@@ -311,7 +343,7 @@ def _seal_answer(body: Any, key: bytes) -> dict[str, str]:
 
 
 # The answers the boot seals where they are stored plain.
-ANSWERS = Plain(
+ANSWERS = SealedTable(
     "idempotency",
     (("org", "text"), ("key_hash", "text")),
     "response_body",
@@ -350,11 +382,11 @@ async def check_owned(owner: Scope, operation: str, body_hash: str) -> CacheResu
         row = await conn.fetchrow(_PG_READ, owner.org, owner.key)
         if row is not None and row["expired"]:
             await conn.execute(
-                "WITH gone AS (DELETE FROM loom.idempotency WHERE org = $1 AND key_hash = $2 "
-                f"RETURNING org, key_hash) {GONE_ANSWER_KEYS}",
+                "DELETE FROM loom.idempotency WHERE org = $1 AND key_hash = $2",
                 owner.org,
                 owner.key,
             )
+            await _drop_answer_keys(conn, [(owner.org, owner.key)])
             row = None
         if row is not None and row["request_digest"] != body_hash:
             return CacheResult(hit=None, conflict=True)
@@ -534,17 +566,18 @@ async def sweep_expired(limit: int, after: datetime | None = None) -> tuple[int,
     """Delete up to `limit` idempotency keys past their retention, oldest first from
     `after` (the retention worker's cursor; None: the head of the index): a retry with
     one of them runs as a new request. Returns how many, and the latest expiry deleted."""
-    row = await pg.fetchrow(
-        "WITH gone AS (DELETE FROM loom.idempotency WHERE ctid IN ("
-        "  SELECT ctid FROM loom.idempotency WHERE expires_at < now() "
-        "  AND expires_at >= coalesce($2::timestamptz, '-infinity') "
-        "  ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED) "
-        f"RETURNING org, key_hash, expires_at), keys AS ({GONE_ANSWER_KEYS}) "
-        "SELECT count(*), max(expires_at) FROM gone",
-        limit,
-        after,
-    )
-    return int(row[0]), row[1]
+    async with pg.transaction() as conn:
+        gone = await conn.fetch(
+            "DELETE FROM loom.idempotency WHERE ctid IN ("
+            "  SELECT ctid FROM loom.idempotency WHERE expires_at < now() "
+            "  AND expires_at >= coalesce($2::timestamptz, '-infinity') "
+            "  ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED) "
+            "RETURNING org, key_hash, expires_at",
+            limit,
+            after,
+        )
+        await _drop_answer_keys(conn, [(r["org"], r["key_hash"]) for r in gone])
+    return len(gone), max((r["expires_at"] for r in gone), default=None)
 
 
 async def expired_age(after: datetime | None = None) -> float:

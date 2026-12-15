@@ -1,4 +1,4 @@
-"""The content keys Postgres makes, and the boot's seal of a table's rows stored plain
+"""The content keys Postgres makes, and the boot's seal of the rows stored plain
 (storage-authority.md, "Content keys").
 
 Postgres alone makes a key: a writer inserts one, with `gen_random_bytes`, for each
@@ -6,14 +6,30 @@ content id it writes that has none, after it holds the locks that order its writ
 reads the keys back in a second statement, which also sees a key another writer inserted
 meanwhile. No process supplies a key's bytes or keeps them past its transaction, so no
 stale copy can bring back a key an erasure deleted.
+
+A build before content keys stored every row plain, and so does the copy of a ClickHouse
+deployment into Postgres (`loom authority migrate`). A boot that finds no mark in
+`loom.content_seal` seals them, under a session advisory lock so that processes booting
+together seal once: it walks each table whose writer seals in key order, a page of rows
+a transaction, seals each plain row under its content id's key, then rewrites the tables
+(`VACUUM FULL`), so that no plain copy an update left in a freed page stays, and sets the
+mark. A boot cut short walks again from the first row and skips the sealed ones. A boot
+that finds no mark follows a full stop (upgrades.md) or the authority switch
+(authority-migration.md), and every booting process waits on the lock before it serves,
+so the rewrite's exclusive lock holds back no request.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import logging
+from collections.abc import Iterable, Sequence
 from typing import Any
 
-from server.core.seal import KeyRef, Plain
+from server.core import pg
+from server.core.ch import query_tag
+from server.core.seal import KeyRef, SealedTable
+
+log = logging.getLogger(__name__)
 
 _INSERT_KEYS = """
 INSERT INTO loom.content_keys (org, namespace, key_id, key)
@@ -45,7 +61,7 @@ async def keys_for(conn: Any, refs: Iterable[KeyRef]) -> dict[KeyRef, bytes]:
     await conn.execute(_INSERT_KEYS, *_columns(wanted))
     keys = await stored_keys(conn, wanted)
     if len(keys) != len(wanted):
-        raise RuntimeError("a content key the commit made is missing")
+        raise RuntimeError("a content key was not found right after its insert")
     return keys
 
 
@@ -63,50 +79,105 @@ async def stored_keys(conn: Any, refs: Iterable[KeyRef]) -> dict[KeyRef, bytes]:
 
 # ---- the boot's seal of the rows stored plain ------------------------------------------
 
+# A fixed key for pg_advisory_lock: every booting process seals under it.
+_LOCK_KEY = 0x6C6F6F6D_7365616C  # "loomseal"
+# not a setting: the rows a seal transaction reads at most
+_PAGE_ROWS = 1000
+# not a setting: the stored bytes a seal transaction reads past its first row, since a
+# document's text can be megabytes
+_PAGE_BYTES = 32 << 20
 
-def _plain(plain: Plain, after: tuple[Any, ...] | None) -> str:
-    """The plain rows of `plain` after `after` on its primary key (None: from its start),
-    locked in key order, as a writer locks them: at most the next-to-last parameter many,
-    and past the first only while the bytes stored before a row are under the last one
-    (a document's text can be megabytes)."""
-    names = ", ".join(c for c, _ in plain.key)
-    places = ", ".join(f"${i + 1}" for i in range(len(plain.key)))
+
+def _names(sealed: SealedTable) -> str:
+    return ", ".join(c for c, _ in sealed.key)
+
+
+def _page(sealed: SealedTable, after: tuple[Any, ...] | None) -> str:
+    """The statement reading the keys of the next page of `sealed` after `after` (None:
+    from its first row), in key order. Its last two parameters bound the page: at most
+    `limit` rows, and past the first only while the rows before stored under `max_bytes`.
+    `pg_column_size` reads a large value's TOAST pointer, not the value, so the statement
+    reads no document."""
+    names = _names(sealed)
+    n = len(sealed.key) if after is not None else 0
+    places = ", ".join(f"${i + 1}" for i in range(n))
     cursor = f"({names}) > ({places}) AND " if after is not None else ""
-    n = len(plain.key) if after is not None else 0
-    selected = ", ".join([names, *(f"t.{c}" for c in plain.extra), f"t.{plain.column}"])
     return (
-        f"WITH page AS (SELECT {names}, sum(size) OVER (ORDER BY {names}) - size AS before "
-        f"FROM (SELECT {names}, pg_column_size({plain.column}) AS size "
-        f"FROM loom.{plain.table} WHERE {cursor}{plain.column} IS NOT NULL "
-        f"AND NOT ({plain.sealed_sql}) ORDER BY {names} LIMIT ${n + 1}) s) "
-        f"SELECT {selected} FROM loom.{plain.table} t JOIN page USING ({names}) "
-        f"WHERE page.before < ${n + 2} ORDER BY {names} FOR UPDATE OF t"
+        f"SELECT {names} FROM (SELECT {names}, "
+        f"sum(size) OVER (ORDER BY {names}) - size AS before "
+        f"FROM (SELECT {names}, pg_column_size({sealed.column}) AS size "
+        f"FROM loom.{sealed.table} WHERE {cursor}{sealed.column} IS NOT NULL "
+        f"ORDER BY {names} LIMIT ${n + 1}) s) p "
+        f"WHERE before < ${n + 2} ORDER BY {names}"
     )
 
 
-def _update(plain: Plain) -> str:
-    """The statement that stores the sealed values of rows of `plain` in place: it changes
-    no head's liveness (`tests/unit/test_org_quota_census.py`)."""
-    table, names = plain.table, [c for c, _ in plain.key]
-    arrays = ", ".join(f"${i + 1}::{t}[]" for i, (_, t) in enumerate(plain.key))
-    n = len(plain.key) + 1
+def _plain_rows(sealed: SealedTable) -> str:
+    """The rows of `sealed` with the keys given that are stored plain, locked in key
+    order, as a writer locks them."""
+    names = _names(sealed)
+    arrays = ", ".join(f"${i + 1}::{t}[]" for i, (_, t) in enumerate(sealed.key))
+    selected = ", ".join([names, *(f"t.{c}" for c in sealed.extra), f"t.{sealed.column}"])
     return (
-        f"UPDATE loom.{table} t SET {plain.column} = s.sealed "
+        f"SELECT {selected} FROM loom.{sealed.table} t "
+        f"JOIN unnest({arrays}) AS p({names}) USING ({names}) "
+        f"WHERE NOT ({sealed.sealed_sql}) ORDER BY {names} FOR UPDATE OF t"
+    )
+
+
+def _update(sealed: SealedTable) -> str:
+    """The statement that stores the sealed values of rows of `sealed` in place: it
+    changes no head's liveness (`tests/unit/test_org_quota_census.py`)."""
+    table, names = sealed.table, [c for c, _ in sealed.key]
+    arrays = ", ".join(f"${i + 1}::{t}[]" for i, (_, t) in enumerate(sealed.key))
+    n = len(sealed.key) + 1
+    return (
+        f"UPDATE loom.{table} t SET {sealed.column} = s.sealed "
         f"FROM unnest({arrays}, ${n}::jsonb[]) AS s({', '.join(names)}, sealed) "
         f"WHERE ({', '.join(f't.{c}' for c in names)}) = ({', '.join(f's.{c}' for c in names)})"
     )
 
 
 async def seal_plain(
-    conn: Any, plain: Plain, after: tuple[Any, ...] | None, limit: int, max_bytes: int
+    conn: Any, sealed: SealedTable, after: tuple[Any, ...] | None, limit: int, max_bytes: int
 ) -> tuple[int, tuple[Any, ...] | None]:
-    """Seal up to `limit` plain rows of `plain` after `after` (None: from the first), in
-    this transaction, a row past the first only while the rows before it store less than
-    `max_bytes`: how many, and the key of the last one (None when none was left)."""
-    rows = await conn.fetch(_plain(plain, after), *(after or ()), limit, max_bytes)
-    if not rows:
+    """Seal the plain rows of the next page of `sealed` after `after` (`_page`), in this
+    transaction: how many, and the key of the page's last row (None: no row was left)."""
+    names = [c for c, _ in sealed.key]
+    page = await conn.fetch(_page(sealed, after), *(after or ()), limit, max_bytes)
+    if not page:
         return 0, None
-    keys = await keys_for(conn, [plain.key_ref(r) for r in rows])
-    sealed = [plain.seal(r[plain.column], keys[plain.key_ref(r)]) for r in rows]
-    await conn.execute(_update(plain), *[[r[c] for r in rows] for c, _ in plain.key], sealed)
-    return len(rows), tuple(rows[-1][c] for c, _ in plain.key)
+    rows = await conn.fetch(_plain_rows(sealed), *[[r[c] for r in page] for c in names])
+    if rows:
+        keys = await keys_for(conn, [sealed.key_ref(r) for r in rows])
+        values = [sealed.seal(r[sealed.column], keys[sealed.key_ref(r)]) for r in rows]
+        await conn.execute(_update(sealed), *[[r[c] for r in rows] for c in names], values)
+    return len(rows), tuple(page[-1][c] for c in names)
+
+
+async def seal_at_boot(tables: Sequence[SealedTable]) -> int:
+    """Under the Postgres authority, seal the rows of `tables` stored plain unless an
+    earlier boot did; the rows sealed."""
+    if not pg.enabled():
+        return 0
+    sealed = 0
+    with query_tag("boot.content_seal"):
+        async with pg.migration_session() as conn:
+            # Held until the session closes.
+            await conn.execute("SELECT pg_advisory_lock($1)", _LOCK_KEY)
+            if await conn.fetchval("SELECT EXISTS (SELECT 1 FROM loom.content_seal)"):
+                return 0
+            for table in tables:
+                after = None
+                while True:
+                    async with conn.transaction():
+                        n, after = await seal_plain(conn, table, after, _PAGE_ROWS, _PAGE_BYTES)
+                    sealed += n
+                    if after is None:
+                        break
+            await conn.execute(f"VACUUM FULL {', '.join(f'loom.{t.table}' for t in tables)}")
+            await conn.execute(
+                "INSERT INTO loom.content_seal (sealed_at) VALUES (now()) ON CONFLICT DO NOTHING"
+            )
+    log.info("sealed %d rows stored plain under their content keys", sealed)
+    return sealed

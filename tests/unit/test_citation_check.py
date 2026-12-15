@@ -1411,12 +1411,9 @@ async def test_head_revisions_measures_only_a_head_newer_than_clickhouse(
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         sent.append((sql, *args))
-        plain = {"sealed": None, "content_key": None}
         return [
-            {"source_uri": "a", "version": 30, "revision": 3, "deleted": False, "text_bytes": 12}
-            | plain,
-            {"source_uri": "b", "version": 10, "revision": 1, "deleted": True, "text_bytes": 0}
-            | plain,
+            {"source_uri": "a", "version": 30, "revision": 3, "deleted": False, "text_bytes": 12},
+            {"source_uri": "b", "version": 10, "revision": 1, "deleted": True, "text_bytes": 0},
         ]
 
     monkeypatch.setattr(pg, "fetch", fetch)
@@ -1426,7 +1423,11 @@ async def test_head_revisions_measures_only_a_head_newer_than_clickhouse(
         "b": pg_documents.HeadRevision(10, 1, True, 0),
     }
     sql, *args = sent[0]
-    assert "CASE WHEN h.version > s.version THEN octet_length(h.row->>'content')" in sql
+    # A sealed head keeps the measure plain beside its ciphertext.
+    assert (
+        "CASE WHEN h.version > s.version THEN coalesce((h.row->>'content_bytes')::bigint, "
+        "octet_length(h.row->>'content'))" in sql
+    )
     # A key Postgres cannot store holds no head and is not sent.
     assert args == [ORG, NS, ["a", "b"], [20, 10]]
     assert await pg_documents.head_revisions(ORG, NS, {}) == {} and len(sent) == 1

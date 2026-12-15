@@ -3,7 +3,8 @@
 
 Under the Postgres authority a head's `row` and a delivery's hold the document's text
 (`CONTENT_FIELDS`) sealed in `enc`, and every other column plain: the keys, hashes,
-spans, permissions and metadata the statements read in SQL. The key is the source's in
+spans, permissions and metadata the statements read in SQL, and the text's stored size
+(`CONTENT_BYTES`), which the head revision read measures. The key is the source's in
 its namespace: one row of `loom.content_keys` per source address, which every version of
 the source is sealed under, so an erasure that leaves no row of the source deletes it.
 Pure: no I/O.
@@ -11,12 +12,13 @@ Pure: no I/O.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from typing import Any
 from uuid import UUID
 
 from server.core.seal import (
-    Plain,
+    SealedTable,
     name_key_id,
     name_key_id_sql,
     open_fields,
@@ -27,6 +29,8 @@ from server.core.seal import (
 # The document's text and the description its writer gave it. The title, like a memory's
 # key, stays plain: listings read it before they admit a caller to the text.
 CONTENT_FIELDS = ("content", "description")
+# A sealed row's `text_bytes`, plain beside its ciphertext.
+CONTENT_BYTES = "content_bytes"
 
 
 def key_ref(org: str, namespace: str, source_uri: str) -> tuple[str, str, UUID]:
@@ -44,15 +48,25 @@ def key_sql(alias: str) -> str:
     )
 
 
+def text_bytes(content: Any) -> int:
+    """`octet_length(row->>'content')` of a stored row's `content`: its UTF-8 bytes, or
+    the JSON text of its base64 form."""
+    if content is None:
+        return 0
+    return len((content if isinstance(content, str) else json.dumps(content)).encode())
+
+
 def seal_document(row: Mapping[str, Any], key: bytes) -> dict[str, Any]:
     """A stored row (`pg_documents.encode_row`'s) with its text sealed under `key`."""
-    return seal_fields(row, CONTENT_FIELDS, key)
+    return {**seal_fields(row, CONTENT_FIELDS, key), CONTENT_BYTES: text_bytes(row.get("content"))}
 
 
 def open_document(row: Mapping[str, Any], key: bytes | None) -> dict[str, Any]:
     """A stored row with its text in place: a sealed row opened with `key`, its source's
     content key, and a plain row as stored."""
-    return open_fields(row, key)
+    out = open_fields(row, key)
+    out.pop(CONTENT_BYTES, None)
+    return out
 
 
 # The key `k` of a source `p` (namespace, uri) of org $1 that no head or owed delivery
@@ -81,7 +95,7 @@ def _row_key(row: Any) -> tuple[str, str, UUID]:
 
 
 # The knowledge tables the boot seals, in key order as a commit locks heads.
-HEADS = Plain(
+HEADS = SealedTable(
     "knowledge_heads",
     (("org", "text"), ("namespace", "text"), ("source_uri", "text")),
     "row",
@@ -89,7 +103,7 @@ HEADS = Plain(
     _row_key,
     seal_document,
 )
-DELIVERIES = Plain(
+DELIVERIES = SealedTable(
     "knowledge_deliveries",
     (("org", "text"), ("namespace", "text"), ("source_uri", "text"), ("version", "bigint")),
     "row",

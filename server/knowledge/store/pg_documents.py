@@ -12,7 +12,6 @@ documents", describes the tables and the order.
 from __future__ import annotations
 
 import base64
-import json
 import time
 from collections.abc import Mapping, Sequence, Set
 from datetime import datetime
@@ -24,6 +23,7 @@ from server.core.errors import NotFoundError, PreconditionFailedError, Validatio
 from server.core.seal import SEALED
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
 from server.knowledge.domain.sealed_documents import (
+    CONTENT_BYTES,
     CONTENT_FIELDS,
     DROP_KEYS,
     key_ref,
@@ -64,7 +64,8 @@ class DocumentErased(NotFoundError):
 
 
 class Delivery(NamedTuple):
-    """A committed row still owed to ClickHouse, as a claim holds it."""
+    """A committed row still owed to ClickHouse, as a claim holds it: `row` as stored,
+    sealed or plain, with its source's content key."""
 
     org: str
     namespace: str
@@ -74,6 +75,12 @@ class Delivery(NamedTuple):
     targets: int
     token: int
     attempts: int
+    content_key: bytes | None = None
+
+    def document(self) -> dict[str, Any]:
+        """The loom.documents row to publish, opened: a row that cannot be opened fails
+        its own publish."""
+        return decode_row(open_document(self.row, self.content_key))
 
 
 # The columns the heads and deliveries also keep as Postgres text (the keys a lock, an
@@ -330,7 +337,7 @@ async def heads(
     if not uris or pg.unstorable([org, namespace]):
         return {}
     args: list[Any] = [org, namespace, sorted(set(uris))]
-    sealed = not columns or not set(columns).isdisjoint(CONTENT_FIELDS)
+    reads_text = not columns or not set(columns).isdisjoint(CONTENT_FIELDS)
     if not columns:
         projection = "h.row"
     elif _HEAD_KEYS.issuperset(columns):
@@ -339,7 +346,7 @@ async def heads(
         projection = (
             "(SELECT jsonb_object_agg(k, h.row->k) FROM unnest($4::text[]) AS f(k) WHERE h.row ? k)"
         )
-        args.append([*columns, SEALED] if sealed else list(columns))
+        args.append([*columns, SEALED] if reads_text else list(columns))
     # The delivery of a head's version is one row by its primary key, and `settled` is
     # read from it, never a condition of its scan: the owed queue's partial index cannot
     # serve it. The organization is bound through a scalar subquery (`_owed_heads`), which
@@ -347,7 +354,7 @@ async def heads(
     # length of the list never enters that price: read as one scan, a list longer than
     # the average organization costs less through `knowledge_heads_by_user`, which reads
     # every head of the caller's organization.
-    key = f"CASE WHEN h.row ? '{SEALED}' THEN {key_sql('h')} END" if sealed else "NULL"
+    key = f"CASE WHEN h.row ? '{SEALED}' THEN {key_sql('h')} END" if reads_text else "NULL"
     got = await pg.fetch(
         f"SELECT h.source_uri, {projection} AS row, {key} AS content_key, "
         "COALESCE((SELECT NOT d.settled FROM loom.knowledge_deliveries d "
@@ -400,18 +407,15 @@ async def head_revisions(
     read without the rest of the row. `held` gives the version ClickHouse holds of each
     source (0 for none): the text is measured, in UTF-8 bytes as Postgres stores it,
     only for a head newer than that, and is 0 otherwise. Text kept in base64
-    (`keep_text`) is measured in that form, so larger than it is. A sealed head's text
-    is measured once it is opened."""
+    (`keep_text`) is measured in that form, so larger than it is. A sealed head keeps
+    that measure plain beside its ciphertext (`CONTENT_BYTES`)."""
     uris = sorted(u for u in held if not pg.unstorable(u))
     if not uris or pg.unstorable([org, namespace]):
         return {}
-    newer_sealed = f"h.version > s.version AND h.row ? '{SEALED}'"
     got = await pg.fetch(
         "SELECT h.source_uri, h.version, h.revision, h.deleted, "
-        "CASE WHEN h.version > s.version THEN octet_length(h.row->>'content') ELSE 0 END "
-        f"AS text_bytes, CASE WHEN {newer_sealed} THEN "
-        f"jsonb_build_object('{SEALED}', h.row->'{SEALED}') END AS sealed, "
-        f"CASE WHEN {newer_sealed} THEN {key_sql('h')} END AS content_key "
+        f"CASE WHEN h.version > s.version THEN coalesce((h.row->>'{CONTENT_BYTES}')::bigint, "
+        "octet_length(h.row->>'content')) ELSE 0 END AS text_bytes "
         "FROM loom.knowledge_heads h "
         "JOIN unnest($3::text[], $4::bigint[]) AS s(source_uri, version) "
         "ON h.source_uri = s.source_uri WHERE h.org = $1 AND h.namespace = $2",
@@ -425,20 +429,10 @@ async def head_revisions(
             int(r["version"]),
             int(r["revision"]),
             bool(r["deleted"]),
-            _text_bytes(open_document(r["sealed"], r["content_key"]).get("content"))
-            if r["sealed"] is not None
-            else int(r["text_bytes"] or 0),
+            int(r["text_bytes"] or 0),
         )
         for r in got
     }
-
-
-def _text_bytes(content: Any) -> int:
-    """`octet_length(row->>'content')` of a stored row's `content`: its UTF-8 bytes, the
-    JSON text of its base64 form."""
-    if content is None:
-        return 0
-    return len((content if isinstance(content, str) else json.dumps(content)).encode())
 
 
 class HeadHash(NamedTuple):
@@ -513,9 +507,14 @@ async def serving(org: str, sources: Sequence[tuple[str, str]]) -> dict[tuple[st
 async def drop_unbacked(org: str, namespace: str, source_uri: str, version: int) -> None:
     """Delete the source's head at `version` when it owes ClickHouse nothing: a head
     whose published row ClickHouse no longer holds was erased by a build that keeps no
-    heads, and must neither serve nor hold back the source's next write."""
+    heads, and must neither serve nor hold back the source's next write. A read calls it,
+    so it only tries the namespace's document lock: held by a commit or an erasure, the
+    head stays for a later read to drop, and this read leaves it out all the same."""
     async with pg.transaction() as conn:
-        await _lock_namespace(conn, org, namespace)
+        if not await conn.fetchval(
+            f"SELECT pg_try_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", org, namespace
+        ):
+            return
         # `settled` is read from the source's deliveries, never a condition of their scan,
         # and the organization is bound through a scalar subquery, as in `heads`.
         live = await conn.fetchval(
@@ -595,10 +594,11 @@ async def claim_due(limit: int, *, refused: Sequence[str]) -> tuple[list[Deliver
             str(r["namespace"]),
             str(r["source_uri"]),
             int(r["version"]),
-            decode_row(open_document(r["row"], r["content_key"])),
+            r["row"],
             int(r["targets"]),
             int(r["lease_token"]),
             int(r["attempts"]),
+            None if r["content_key"] is None else bytes(r["content_key"]),
         )
         for r in got
     ]

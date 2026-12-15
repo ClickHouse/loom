@@ -46,12 +46,12 @@ from typing import Any
 from uuid import UUID
 
 from server.core import jobs, org_quota, pg, usage_counts
-from server.core.idempotency import GONE_ANSWER_KEYS
+from server.core.idempotency import drop_org_answer_keys
 from server.erasure.store import key_rewrite
 from server.knowledge.domain.sealed_documents import DROP_KEYS, UNHELD_KEYS
 from server.knowledge.domain.suites import PG_TABLES
-from server.memory.domain.content_keys import key_sql, open_row
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
+from server.memory.domain.sealed_memory import key_sql, open_row
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -609,7 +609,7 @@ async def _erase_knowledge_once(
         )
         # In the rows' transaction, so the key goes with them: the rewrite after the step
         # leaves it out.
-        dropped = await _drop_document_keys(
+        dropped, locked = await _drop_document_keys(
             conn, org, {(r["namespace"], r["source_uri"]) for r in [*leases, *heads]}, locked
         )
         left = [float(r["left_s"]) for r in leases]
@@ -628,9 +628,10 @@ async def _erase_knowledge_once(
             unheld = await conn.fetch(
                 UNHELD_KEYS, org, [ns for ns, _, _ in page], [uri for _, uri, _ in page]
             )
-            dropped |= await _drop_document_keys(
+            more, locked = await _drop_document_keys(
                 conn, org, {(r["namespace"], r["uri"]) for r in unheld}, locked
             )
+            dropped |= more
         if dropped:
             await _mark_keys_deleted(conn, org)
         worker_metadata = 0 if scoped is None else await _delete_worker_metadata(conn, org, scoped)
@@ -659,18 +660,18 @@ async def _erase_knowledge_once(
 
 async def _drop_document_keys(
     conn: Any, org: str, sources: set[tuple[str, str]], locked: set[str]
-) -> bool:
+) -> tuple[bool, set[str]]:
     """Delete the keys of `sources` (namespace, source URI) that no head or owed delivery
-    holds (`DROP_KEYS`), whether any went. A key goes only under its namespace's document
-    lock: one not in `locked`, the namespaces the transaction holds, is locked first."""
+    holds (`DROP_KEYS`). A key goes only under its namespace's document lock: one not in
+    `locked`, the namespaces the transaction holds, is locked first. Returns whether a
+    key went, and the namespaces the transaction now holds."""
     if not sources:
-        return False
+        return False, locked
     more = sorted({ns for ns, _ in sources} - locked)
     await _lock_knowledge(conn, org, more)
-    locked.update(more)
     ordered = sorted(sources)
     done = await conn.execute(DROP_KEYS, org, [ns for ns, _ in ordered], [u for _, u in ordered])
-    return str(done) != "DELETE 0"
+    return str(done) != "DELETE 0", locked | set(more)
 
 
 # Source worker metadata: a collection's approvals, and the enrollment challenges,
@@ -879,20 +880,18 @@ async def delete_pg_idempotency(org: str) -> int:
             "RETURNING fenced_at",
             org,
         )
-    # Its own connection, with no statement timeout: an org keeps a day of keys. Each
-    # answer's content key goes with it.
+    # Its own connection, with no statement timeout: an org keeps a day of keys. The
+    # answers' content keys go in the same transaction, after them.
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
-        gone = await conn.fetchrow(
+        n = await conn.fetchval(
             "WITH gone AS (DELETE FROM loom.idempotency WHERE org = $1 AND state <> 'running' "
-            f"AND created_at <= $2 RETURNING org, key_hash), keys AS ({GONE_ANSWER_KEYS} "
-            "RETURNING 1) SELECT (SELECT count(*) FROM gone) AS n, "
-            "(SELECT count(*) FROM keys) AS keys",
+            "AND created_at <= $2 RETURNING 1) SELECT count(*) FROM gone",
             org,
             fenced_at,
         )
-        if gone["keys"]:
+        if await drop_org_answer_keys(conn, org):
             await _mark_keys_deleted(conn, org)
-    return int(gone["n"] or 0)
+    return int(n or 0)
 
 
 # A namespace's regression suites: no user axis, as their ClickHouse tables have none.

@@ -11,7 +11,7 @@ from server.core import pg
 from server.core.ch import get_client, set_query_tag
 from server.core.seal import SEALED
 from server.knowledge.domain.live_chunks import live_chunk_sql
-from server.knowledge.domain.sealed_documents import CONTENT_FIELDS, key_sql, open_document
+from server.knowledge.domain.sealed_documents import key_sql, open_document
 from server.knowledge.domain.serving import Serving
 from server.knowledge.domain.source_fields import DATE_KEY, LINK_KEY
 from server.knowledge.domain.sources import json_object
@@ -330,13 +330,12 @@ async def list_projection(
         return None
     opened = open_document(saved["row"], saved["content_key"])
     preview = base64.b64decode(saved["preview"] or "")
-    if "content" in opened:  # only a sealed row's: the statement reads no plain text
-        text = restore_text(opened["content"])
+    # Only a sealed row holds its text here, which the statement could not cut a preview of;
+    # the list does not name it.
+    text = restore_text(opened.pop("content", None))
+    if text is not None:
         preview = text.encode("utf-8", "surrogatepass") if isinstance(text, str) else b""
-    # The text a sealed row opened with that the list does not name.
-    row = decode_row(
-        {c: v for c, v in opened.items() if c in _LIST_COLUMNS or c not in CONTENT_FIELDS}
-    )
+    row = decode_row(opened)
     row["content_preview"] = preview[:220].decode("utf-8", "replace")
     row.update(_metadata_fields(row.pop("metadata", None)))
     return row

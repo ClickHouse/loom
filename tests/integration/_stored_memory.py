@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.memory.domain.content_keys import key_sql, open_row
+from server.memory.domain.sealed_memory import key_sql, open_row
 
 
 async def stored_rows(

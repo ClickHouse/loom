@@ -1,11 +1,12 @@
 """Under the Postgres authority a commit stores its rows sealed under content keys Postgres
 makes (`server.core.content_keys`), an erasure rewrites its org's key partition
 after the steps that delete keys (`server.erasure.store.key_rewrite`), and a boot seals
-the rows stored plain once (`server.memory.app.content_seal`). Under ClickHouse alone
-none of it runs."""
+the rows stored plain once (`content_keys.seal_at_boot`). Under ClickHouse alone none
+of it runs."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import contextlib
 import contextvars
@@ -21,13 +22,13 @@ from uuid import UUID
 
 import pytest
 
+from server import boot
 from server.core import content_keys, pg
 from server.core.seal import SEALED
 from server.erasure.app import saga_steps
 from server.erasure.store import key_rewrite, steps_pg
 from server.memory import store
-from server.memory.app import content_seal
-from server.memory.domain.content_keys import open_row
+from server.memory.domain.sealed_memory import open_row
 from server.memory.store import pg_memory
 from tests.unit.test_memory_verify import _row
 
@@ -714,7 +715,7 @@ async def test_a_clickhouse_only_boot_seals_nothing(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(pg, "migration_session", no_session)
-    assert await content_seal.seal_at_boot() == 0
+    assert await content_keys.seal_at_boot(boot.sealed_tables()) == 0
 
 
 def test_ci_runs_the_pg_repack_build_the_image_ships() -> None:
@@ -827,11 +828,42 @@ def test_a_plain_answer_replays_as_stored() -> None:
     assert (hit.status_code, hit.body) == (201, {"value": "v"})
 
 
-def test_the_boot_seals_every_table_whose_writer_seals() -> None:
-    assert [t.table for t in content_seal._TABLES] == [
-        "memory_current",
-        "memory_revisions",
-        "knowledge_heads",
-        "knowledge_deliveries",
-        "idempotency",
-    ]
+def test_the_boot_seals_every_table_a_writer_seals() -> None:
+    """A module that seals (`seal`, `seal_fields`) declares the tables it seals for the
+    boot (`SealedTable`), and the boot seals every table declared."""
+    declared: set[str] = set()
+    for path in (ROOT / "server").rglob("*.py"):
+        if path == ROOT / "server/core/seal.py":
+            continue
+        tree = ast.parse(path.read_text())
+        seals = any(
+            isinstance(n, ast.ImportFrom)
+            and n.module == "server.core.seal"
+            and {a.name for a in n.names} & {"seal", "seal_fields"}
+            for n in ast.walk(tree)
+        )
+        tables = {
+            n.args[0].value
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Name)
+            and n.func.id == "SealedTable"
+            and isinstance(n.args[0], ast.Constant)
+        }
+        assert tables or not seals, f"{path} seals, and declares no table for the boot"
+        declared |= tables
+    assert {t.table for t in boot.sealed_tables()} == declared
+    assert len(declared) == 5
+
+
+def test_a_seal_page_reads_no_document_to_find_its_rows() -> None:
+    """The page's keys come from their stored sizes alone; whether a row is sealed, which
+    reads the whole value, is asked only of the rows the byte bound let in."""
+    from server.knowledge.domain import sealed_documents
+
+    table = sealed_documents.HEADS
+    page = content_keys._page(table, ("o", "n", "kb://a"))
+    assert "pg_column_size(row)" in page and table.sealed_sql not in page
+    assert "LIMIT $4) s) p WHERE before < $5" in page
+    plain = content_keys._plain_rows(table)
+    assert f"WHERE NOT ({table.sealed_sql})" in plain and plain.endswith("FOR UPDATE OF t")

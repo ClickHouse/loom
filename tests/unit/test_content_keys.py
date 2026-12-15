@@ -1,4 +1,4 @@
-"""A stored memory row sealed under its content key (`server.memory.domain.content_keys`):
+"""A stored memory row sealed under its content key (`server.memory.domain.sealed_memory`):
 a reader serves the same row from a sealed and a plain one, refuses a sealed one read
 without its key, and an erasure page deletes the keys in its transaction, after the
 rows."""
@@ -16,8 +16,8 @@ from cryptography.exceptions import InvalidTag
 
 from server.core.seal import SEALED
 from server.erasure.store import consent, steps_pg
-from server.memory.domain import content_keys
-from server.memory.domain.content_keys import VALUE_LEN, open_row, seal_row
+from server.memory.domain import sealed_memory
+from server.memory.domain.sealed_memory import VALUE_LEN, open_row, seal_row
 from server.memory.store import pg_memory
 
 KEY = os.urandom(32)
@@ -62,6 +62,17 @@ def test_a_sealed_row_keeps_its_metadata_and_hides_its_content() -> None:
     assert seal_row(ROW, KEY)[SEALED] != sealed[SEALED]
 
 
+def test_sealed_content_is_compressed_before_it_is_encrypted() -> None:
+    """Postgres compresses a large plain value but not ciphertext, so a sealed document
+    would store several times its plain size."""
+    from server.core.seal import seal, unseal
+
+    text = "## A heading\n\nA paragraph of a document, as markdown. " * 2000
+    sealed = seal({"content": text}, KEY)
+    assert len(sealed) < len(text) // 10
+    assert unseal(sealed, KEY) == {"content": text}
+
+
 def test_a_reader_returns_the_same_row_sealed_or_plain() -> None:
     assert open_row(seal_row(ROW, KEY), KEY) == ROW
     assert open_row(ROW, None) == open_row(ROW, KEY) == ROW
@@ -81,15 +92,15 @@ def test_a_sealed_row_without_its_key_or_under_another_is_refused() -> None:
 
 
 def test_the_sealed_fields_are_the_fields_a_redaction_clears() -> None:
-    assert set(content_keys.CONTENT_FIELDS) == set(pg_memory._SCRUB_VALUES)
+    assert set(sealed_memory.CONTENT_FIELDS) == set(pg_memory._SCRUB_VALUES)
     # The scrub drops the ciphertext with them, so the cleared values are what is served.
     assert f"- '{SEALED}' - '{VALUE_LEN}'" in pg_memory._SCRUBBED
 
 
 def test_value_len_is_the_longer_of_the_value_and_its_json() -> None:
-    assert content_keys.value_len({"value": "ab", "value_json": "{}"}) == 2
-    assert content_keys.value_len({"value": "", "value_json": '{"a": 1}'}) == 8
-    assert content_keys.value_len({}) == 2  # value_json's default, '{}'
+    assert sealed_memory.value_len({"value": "ab", "value_json": "{}"}) == 2
+    assert sealed_memory.value_len({"value": "", "value_json": '{"a": 1}'}) == 8
+    assert sealed_memory.value_len({}) == 2  # value_json's default, '{}'
 
 
 async def test_a_locked_read_selects_a_missing_key_again() -> None:

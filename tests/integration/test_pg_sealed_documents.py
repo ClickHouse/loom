@@ -6,6 +6,7 @@ stored plain once and leaves no page holding their text."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import uuid
@@ -15,12 +16,12 @@ from typing import Any
 
 import pytest
 
+from server import boot
 from server.core import content_keys, idempotency, pg
 from server.core.seal import SEALED, name_key_id
 from server.erasure.store import mutations, pg_ledger, steps_pg
 from server.knowledge.domain import sealed_documents
 from server.knowledge.store import pg_documents, source_documents
-from server.memory.app import content_seal
 from tests.integration._pg_database import own_database
 from tests.integration.test_pg_content_keys import _pages_holding
 from tests.integration.test_pg_content_keys import admin as admin  # the fixture
@@ -141,7 +142,7 @@ async def _delivery(
 
 async def _seal(conn: Any) -> int:
     """The boot's seal, which finds every row stored plain."""
-    sealed = await content_seal.seal_at_boot()
+    sealed = await content_keys.seal_at_boot(boot.sealed_tables())
     for table in ("knowledge_heads", "knowledge_deliveries"):
         plain = await conn.fetchval(
             f"SELECT count(*) FROM loom.{table} WHERE NOT row ? '{SEALED}' OR row ? 'content'"
@@ -157,7 +158,7 @@ async def _claimed(conn: Any) -> list[tuple[str, str, dict[str, Any]]]:
         "UPDATE loom.knowledge_deliveries SET lease_until = now() - interval '1 s' "
         "WHERE lease_until <> 'infinity'"
     )
-    return sorted((c.namespace, c.source_uri, c.row) for c in claimed)
+    return sorted((c.namespace, c.source_uri, c.document()) for c in claimed)
 
 
 async def _replayed(key: str) -> Any:
@@ -303,17 +304,18 @@ async def test_an_erasure_deletes_the_key_a_source_clickhouse_alone_holds_kept(
 async def test_a_seal_page_past_its_first_row_stops_at_its_byte_bound(conn: Any) -> None:
     """A document's text can be megabytes: a page of the boot's seal takes rows past its
     first only while the bytes stored before them are under the bound."""
-    async with conn.transaction():
-        got = await content_keys.seal_plain(conn, sealed_documents.HEADS, None, 1000, 1)
-    assert got == (1, ("o", "copy", "kb://a"))
-    async with conn.transaction():
-        got = await content_keys.seal_plain(conn, sealed_documents.HEADS, got[1], 1000, 1 << 20)
-    assert got == (2, ("o", "n", "kb://b"))
-    async with conn.transaction():
-        assert await content_keys.seal_plain(conn, sealed_documents.HEADS, None, 1000, 1) == (
-            0,
-            None,
-        )
+
+    async def page(after: Any, max_bytes: int) -> tuple[int, Any]:
+        async with conn.transaction():
+            return await content_keys.seal_plain(
+                conn, sealed_documents.HEADS, after, 1000, max_bytes
+            )
+
+    assert await page(None, 1) == (1, ("o", "copy", "kb://a"))
+    assert await page(("o", "copy", "kb://a"), 1 << 20) == (2, ("o", "n", "kb://b"))
+    assert await page(("o", "n", "kb://b"), 1 << 20) == (0, None)
+    # A sealed row counts toward its page, which moves past it.
+    assert await page(None, 1) == (0, ("o", "copy", "kb://a"))
     heads = await pg_documents.heads("o", "n", ["kb://b"])
     assert heads["kb://b"].row["content"] == ODD
 
@@ -339,19 +341,73 @@ async def test_an_answer_is_stored_sealed_and_replays_as_sent(conn: Any) -> None
 
 
 async def test_an_answers_erasure_and_expiry_delete_their_keys(conn: Any) -> None:
-    await _claim(conn, "k")
-    await idempotency._pg_store("o", "k", 200, ANSWER, None)
+    for key in ("k", "t"):
+        await _claim(conn, key)
+        await idempotency._pg_store("o", key, 200, ANSWER, None)
     await _seal(conn)
     assert {k for k in await _keys(conn) if k[0] == ""} == {
         ("", name_key_id("k")),
+        ("", name_key_id("t")),
         ("", name_key_id("plain")),
     }
     await conn.execute("UPDATE loom.idempotency SET expires_at = now() WHERE key_hash = 'k'")
     assert (await idempotency.sweep_expired(10))[0] == 1
+    # An expired key's takeover deletes the stored answer and its key before it claims.
+    await conn.execute("UPDATE loom.idempotency SET expires_at = now() WHERE key_hash = 't'")
+    owner = idempotency.Scope(key="t", org="o", subject="s")
+    assert (await idempotency.check_owned(owner, "memory.set", "d")).hit is None
+    assert await conn.fetchval("SELECT count(*) FROM loom.idempotency WHERE key_hash = 't'") == 0
     assert {k for k in await _keys(conn) if k[0] == ""} == {("", name_key_id("plain"))}
     saga = await _saga(conn)
     with mutations.saga_scope(saga):
         assert await steps_pg.delete_pg_idempotency("o") == 1
+    assert {k for k in await _keys(conn) if k[0] == ""} == set()
+    assert await pg_ledger.keys_deleted("o", saga)
+
+
+async def _held(conn: Any) -> bool:
+    """Whether a session waits on a row lock."""
+    for _ in range(200):
+        if await conn.fetchval("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted)"):
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+async def test_an_answers_erasure_deletes_the_key_a_store_made_while_it_waited(
+    conn: Any, dsn: str
+) -> None:
+    """A claim a commit marked `committed` is not fenced, so its answer's store goes on.
+    The erasure's delete of the row waits on the store's row lock, and deletes the
+    answer the store committed: the store's key goes too."""
+    import asyncpg
+
+    await conn.execute(
+        "INSERT INTO loom.idempotency (org, key_hash, subject, operation, request_digest, "
+        "state, lease_token, expires_at) VALUES ('o', 'raced', 's', 'memory.set', 'd', "
+        "'committed', 1, now() + interval '1 day')"
+    )
+    store = await asyncpg.connect(dsn)
+    try:
+        await pg.init_connection(store)
+        stored = store.transaction()
+        await stored.start()
+        ref = idempotency._answer_key("o", "raced")
+        key = (await content_keys.keys_for(store, [ref]))[ref]
+        await store.execute(
+            "UPDATE loom.idempotency SET state = 'done', status_code = 200, "
+            "response_body = $1 WHERE org = 'o' AND key_hash = 'raced'",
+            idempotency._seal_answer(ANSWER, key),
+        )
+        saga = await _saga(conn)
+        with mutations.saga_scope(saga):
+            erased = asyncio.create_task(steps_pg.delete_pg_idempotency("o"))
+            assert await _held(store)
+            await stored.commit()
+            assert await erased == 2  # this answer and the plain one
+    finally:
+        await store.close()
+    assert await conn.fetchval("SELECT count(*) FROM loom.idempotency") == 0
     assert {k for k in await _keys(conn) if k[0] == ""} == set()
     assert await pg_ledger.keys_deleted("o", saga)
 
@@ -369,4 +425,4 @@ async def test_the_boot_leaves_no_page_holding_the_text_it_sealed(conn: Any, adm
         assert await _pages_holding(admin, table, text) == 0
     # Marked: the next boot seals nothing.
     await _document(conn, "n", "kb://late", "u1", content="late")
-    assert await content_seal.seal_at_boot() == 0
+    assert await content_keys.seal_at_boot(boot.sealed_tables()) == 0
