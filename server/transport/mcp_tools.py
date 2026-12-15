@@ -43,6 +43,7 @@ from server.memory.domain.context_layout import (
     unshown_notes,
 )
 from server.memory.domain.cut_mark import rest_mark
+from server.memory.domain.entity_identity import hidden_name_line
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.toolsets import (
@@ -1236,9 +1237,10 @@ def search_answer(
     payload: dict[str, Any], arguments: dict[str, Any], namespace: str, mcp_session_id: str
 ) -> dict[str, Any]:
     """The MCP result of `search.query` (the `loom_search` tool): the text
-    summary clients read first — the tracker verdict, the counts, then each
-    section's hits — and the lean structured result. `payload` is the op's
-    output as the handler assembled it; `namespace` the one it addressed. A
+    summary clients read first — the tracker verdict, the counts, a line for each
+    name a person marked not an entity, then each section's hits — and the lean
+    structured result. `payload` is the op's output as the handler assembled it;
+    `namespace` the one it addressed. A
     `reviewed_only` answer counts its memory hits alone and names what it did not
     search (`_count_lines`)."""
     top_k = int(arguments.get("top_k") or 5)
@@ -1259,6 +1261,13 @@ def search_answer(
             + (f" and {more} more (namespaces_skipped)" if more > 0 else "")
             + "."
         )
+    # The memory section's `identity` block prints nothing but one line for each name a
+    # person marked not an entity, with or without hits.
+    lines.extend(
+        hidden_name_line(entry["asked"], entry.get("namespace"), namespace)
+        for entry in payload["memory"].get("identity") or ()
+        if entry.get("hidden")
+    )
     if prof_hits:
         lines.append("\nProfile hits:")
         for h in prof_hits[:top_k]:
