@@ -6238,6 +6238,20 @@ full stop covers it.
      reads as any row whose op the registry does not have. A rollback leaves nothing
      behind. The mixed-version gate does not check this rule.
 
+322. **A validation refusal's error list is bounded by N only** (no migration, no stored
+     form): N lists the first 20 errors of a 422 `VALIDATION_FAILED` in `detail.errors`,
+     of the MCP tool error of the same call in `structuredContent.errors` and of a
+     route's own 422 in `detail`. Each has `type`, `loc`, `msg` and the scalar values of
+     `ctx`, within the lengths of the
+     [error envelope](../reference/errors.md#the-error-envelope-over-http), and none
+     has `input`; `errors_more` counts the errors left out. N-1 lists every error, each
+     with its `input`, and sends no count. A client reads `type`, `loc` and `msg` of
+     the errors listed, which both builds serve, and reads an absent `errors_more` as
+     no error left out. N's MCP `ORG_MISMATCH` refusal names the org the call sent only
+     when the name can be listed; N-1 names it always. No fleet gate, and a rollback
+     leaves nothing behind. `tests/unit/test_validation_refusal_bounds.py` checks N's
+     answers. The mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

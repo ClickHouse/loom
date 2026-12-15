@@ -14,7 +14,8 @@ from server.auth.single_user import single_user_subject
 from server.core.errors import (
     AuthInsufficientError,
     IdentityIncompleteError,
-    loads_keeping_non_finite,
+    items_keeping_non_finite,
+    listed_errors,
 )
 from server.core.ttl_cache import TtlCache
 from server.identity.domain.read_scope import ReadFilters, request_read_filters
@@ -386,15 +387,26 @@ def validation_note(errors: list[dict[str, Any]]) -> Exception:
 
 
 def validation_errors(e: Any) -> list[dict[str, Any]]:
-    """A pydantic ValidationError as JSON-safe dicts for a 422 body.
+    """The errors of a pydantic ValidationError that a refusal lists (`listed_errors`),
+    as JSON-safe dicts.
 
     `e.errors()` keeps the raising exception object under `ctx.error` for a
     `value_error` (any `@model_validator` / `@field_validator` that raises
     ValueError), and the response encoder then fails on it — the client would see
     a 500 for what is a 422. `e.json()` is the serialiser pydantic itself
-    guarantees; round-tripping through it drops nothing a client can use. A
-    non-finite input (`1e400`) comes back as a string: JSON has no inf."""
+    guarantees. It writes no `input`, so no value of the call is copied, and only
+    the errors listed are decoded from its text. A list that cannot be written is
+    one error with a fixed message, never the exception's own text, which quotes
+    the call's values."""
     try:
-        return list(loads_keeping_non_finite(e.json(include_url=False)))
+        text = e.json(include_url=False, include_input=False)
+        return listed_errors(items_keeping_non_finite(text))
     except Exception:  # noqa: BLE001 — never let the error report itself fail
-        return [{"type": "validation_error", "msg": str(e)}]
+        return [{"type": "validation_error", "msg": "Input validation failed"}]
+
+
+def errors_more(e: Any, listed: list[dict[str, Any]]) -> int:
+    """How many errors of `e` the refusal that lists `listed` leaves out; 0 for an `e`
+    that counts none."""
+    count = getattr(e, "error_count", None)
+    return max(0, count() - len(listed)) if callable(count) else 0

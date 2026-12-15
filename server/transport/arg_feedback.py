@@ -253,19 +253,26 @@ def _error_line(e: dict[str, Any]) -> str:
 
 
 def feedback(
-    op: Any, arguments: Any, errors: list[dict[str, Any]], *, include_example: bool = True
+    op: Any,
+    arguments: Any,
+    errors: list[dict[str, Any]],
+    *,
+    left_out: int = 0,
+    include_example: bool = True,
 ) -> tuple[str, dict[str, Any]]:
     """`(message, data)` for a call whose arguments failed validation: the
     message is the whole correction in one line-per-part block; `data`
-    carries the same parts typed, plus pydantic's `errors`."""
+    carries the same parts typed, plus the `errors` the refusal lists
+    (`validation_errors`) and, as `errors_more`, the `left_out` count of those it
+    does not."""
     model = op.input_model
     near = guesses(model, arguments)
     req, opt = required_args(op), optional_args(op)
     retry = _retry_example(op, arguments, near, errors) if include_example else None
     lines = [f"{op.name}: invalid arguments."]
     lines += [_error_line(e) for e in errors[:_MAX_ERRORS]]
-    if len(errors) > _MAX_ERRORS:
-        lines.append(f"(+{len(errors) - _MAX_ERRORS} more errors)")
+    if len(errors) + left_out > _MAX_ERRORS:
+        lines.append(f"(+{len(errors) + left_out - _MAX_ERRORS} more errors)")
     for key, target in near.items():
         lines.append(f"unknown {key!r}" + (f" — did you mean {target!r}?" if target else ""))
     lines.append("required: " + (", ".join(req) or "none"))
@@ -275,13 +282,14 @@ def feedback(
     data = {
         # HTTP's code for the same request (a 422 `detail.code`).
         "code": LoomValidationError.code,
-        # pydantic's `input` echoes the whole call on a missing field
-        "errors": [{k: v for k, v in e.items() if k not in ("input", "url")} for e in errors],
+        "errors": errors,
         "op": op.name,
         "required": req,
         "optional": opt,
         "unknown": near,
     }
+    if left_out:
+        data["errors_more"] = left_out
     if retry is not None:
         call, shown = retry
         lines.append(f"example: {shown}")
