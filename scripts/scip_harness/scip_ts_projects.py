@@ -370,8 +370,22 @@ def _own_package(config: Path, spec: str) -> tuple[Path, str] | None:
 
 def _scope(config: Path) -> Path | None:
     """The directory of the package `config` lies in, the one of its nearest
-    `package.json` (`getPackageScopeForPath`)."""
-    return next((d for d in config.parents if os.path.isfile(d / "package.json")), None)
+    `package.json` (`_scope_manifests`)."""
+    manifest = _scope_manifests(config)[-1]
+    return manifest.parent if os.path.isfile(manifest) else None
+
+
+def _scope_manifests(config: Path) -> list[Path]:
+    """The `package.json` files TypeScript looks for to find the package `config` lies in
+    (`getPackageScopeForPath`), in its order: one in each directory from that of `config`
+    up, to the first that exists, or to the root when none does. Creating one before that
+    one, or deleting it, moves the package."""
+    found: list[Path] = []
+    for directory in config.parents:
+        found.append(directory / "package.json")
+        if os.path.isfile(found[-1]):
+            break
+    return found
 
 
 def _imported(config: Path, spec: str, ranged: bool) -> tuple[list[Path], list[str]]:
@@ -1040,29 +1054,26 @@ def _referenced_configs(config: Path, data: dict[str, Any]) -> list[Path]:
 
 
 def _manifests_read(config: Path, spec: str) -> list[Path]:
-    """The `package.json` files TypeScript reads to resolve an `extends` entry that is no
-    path (`_names_a_file`), as `_extends_candidates` reads the entry: the one in the
-    directory `.` or `..` names; or the one of the package `config` lies in when the entry
-    starts with `#`, whose `imports` TypeScript reads (`_imported`), or with that
-    package's name (`_own_package`), then under node_modules a package's own and one in
-    the directory the entry names, `..` resolved by name (`_exported`, `_package_config`,
-    `_versioned`). One that gains, changes or drops its `imports`, `exports`, `tsconfig`
-    or `typesVersions` field moves the config the entry names."""
+    """The `package.json` files TypeScript looks for to resolve an `extends` entry that is
+    no path (`_names_a_file`), as `_extends_candidates` reads the entry, whether the
+    checkout holds them or not: the one in the directory `.` or `..` names; else those it
+    looks for to find the package `config` lies in (`_scope_manifests`), whose `imports`,
+    `name` and `exports` it reads for any such entry (`_imported`, `_own_package`), then
+    under node_modules a package's own and one in the directory the entry names, `..`
+    resolved by name (`_exported`, `_package_config`, `_versioned`). Creating or deleting
+    one, or editing its `imports`, `name`, `exports`, `tsconfig` or `typesVersions`
+    field, moves the config the entry names."""
     spec = spec.replace("\\", "/")
     if _names_a_file(spec):
         return []
     if spec in (".", ".."):
-        directories = [config.parent / spec]
-    else:
-        scope = _scope(config)
-        reads_scope = spec.startswith("#") or _own_package(config, spec) is not None
-        directories = [scope] if scope is not None and reads_scope else []
+        return [Path(os.path.normpath(config.parent / spec / "package.json"))]
+    found = _scope_manifests(config)
+    if ":" not in spec:
         name, _ = _package_name(spec)
         parents = (config.parent, *config.parent.parents)
-        if ":" not in spec:
-            directories += [p / "node_modules" / d for p in parents for d in (name, spec)]
-    found = (Path(os.path.normpath(d / "package.json")) for d in directories)
-    return [manifest for manifest in dict.fromkeys(found) if os.path.isfile(manifest)]
+        found += [p / "node_modules" / d / "package.json" for p in parents for d in (name, spec)]
+    return list(dict.fromkeys(Path(os.path.normpath(manifest)) for manifest in found))
 
 
 def _reported_names(path: Path, checkout: Path, root: Path) -> set[str]:

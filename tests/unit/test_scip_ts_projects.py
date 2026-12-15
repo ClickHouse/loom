@@ -1495,9 +1495,11 @@ def test_an_extends_entry_with_its_own_package_s_name_reads_that_package_s_expor
 def test_the_manifests_an_extends_entry_reads_are_the_ones_typescript_reads(
     tmp_path: Path,
 ) -> None:
-    """The `package.json` files that count for an entry follow it as TypeScript reads it:
-    the directory's for `.` and `..`, the own package's for an entry with its name, a
-    backslash read as `/`, and none under node_modules for an entry with a `:`."""
+    """The `package.json` files that count for an entry follow it as TypeScript 5.9.3
+    (`strace` of `tsc --showConfig`) looks for them, whether the checkout holds them or
+    not: the directory's for `.` and `..`, the package's the config lies in for any other
+    entry, its name or not, a backslash read as `/`, and none under node_modules for an
+    entry with a `:`."""
     _write(tmp_path, "packages/config/package.json", json.dumps({"name": "@org/config"}))
     for package in ("@org/config", "cfg:base"):
         _write(tmp_path, f"packages/config/node_modules/{package}/package.json", "{}")
@@ -1505,9 +1507,12 @@ def test_the_manifests_an_extends_entry_reads_are_the_ones_typescript_reads(
     own = tmp_path / "packages/config/package.json"
     linked = tmp_path / "packages/config/node_modules/@org/config/package.json"
     assert _MOD._manifests_read(config, ".") == [own]
-    assert _MOD._manifests_read(config, "..") == []
-    assert _MOD._manifests_read(config, "@org\\config\\base.json") == [own, linked]
-    assert _MOD._manifests_read(config, "cfg:base") == []
+    assert _MOD._manifests_read(config, "..") == [tmp_path / "packages/package.json"]
+    read = _MOD._manifests_read(config, "@org\\config\\base.json")
+    assert [manifest for manifest in read if manifest.is_file()] == [own, linked]
+    assert read[:2] == [own, linked]
+    assert tmp_path / "packages/node_modules/@org/config/package.json" in read
+    assert _MOD._manifests_read(config, "cfg:base") == [own]
     assert _MOD._manifests_read(config, ".\\base.json") == []
 
 
@@ -1574,13 +1579,16 @@ def test_a_config_its_own_package_maps_an_entry_to_extends_from_where_it_is_foun
     assert _MOD._files_stay_in(config, config.parent)
 
 
-def _run(cmd: str, checkout: Path, changed: str, *args: str) -> subprocess.CompletedProcess[bytes]:
-    """The script's `cmd` over a window that changes `changed` alone."""
+def _run(
+    cmd: str, checkout: Path, changed: str, *args: str, listed_as: str = "--changed-file-list"
+) -> subprocess.CompletedProcess[bytes]:
+    """The script's `cmd` over a window that changes `changed` alone, in the list
+    `listed_as` names."""
     listed = checkout / "changed.txt"
     listed.write_bytes(os.fsencode(changed) + b"\0")
     return subprocess.run(
         [sys.executable, str(_SCRIPT), cmd, "--checkout", str(checkout)]
-        + ["--changed-file-list", str(listed), *args],
+        + [listed_as, str(listed), *args],
         capture_output=True,
     )
 
@@ -1662,8 +1670,86 @@ def test_an_extends_entry_that_starts_with_a_hash_reads_the_nearest_package_json
     _git(tmp_path, "add", "-A")
     config = tmp_path / "packages/app/tsconfig.json"
     assert _MOD._extended_config(config, "#preset") is None
-    assert _MOD._manifests_read(config, "#preset") == [tmp_path / "packages/app/package.json"]
+    manifests = _MOD._manifests_read(config, "#preset")
+    assert manifests[0] == tmp_path / "packages/app/package.json"
+    assert tmp_path / "package.json" not in manifests
     assert "aliases.json" not in _MOD.extended_configs(tmp_path).names
+
+
+_SELF_NAMED = {"name": "@svc/cfg", "exports": {"./base.json": "./inner.json"}}
+
+
+@pytest.mark.parametrize(
+    ("spec", "manifests", "change", "read"),
+    [
+        (
+            "#cfg",
+            {
+                "package.json": {"imports": {"#cfg": "./outer.json"}},
+                "services/package.json": {"imports": {"#cfg": "./inner.json"}},
+            },
+            ("services/package.json", None),
+            "outer.json",
+        ),
+        (
+            "@svc/cfg/base.json",
+            {
+                "package.json": {**_SELF_NAMED, "exports": {"./base.json": "./outer.json"}},
+                "services/package.json": _SELF_NAMED,
+            },
+            ("services/package.json", None),
+            "outer.json",
+        ),
+        (
+            "@svc/cfg/base.json",
+            {"services/package.json": _SELF_NAMED},
+            ("services/web/package.json", {"name": "web"}),
+            "node_modules/@svc/cfg/base.json",
+        ),
+        (
+            "@svc/cfg/base.json",
+            {"services/package.json": _SELF_NAMED},
+            ("services/package.json", {**_SELF_NAMED, "name": "@svc/other"}),
+            "node_modules/@svc/cfg/base.json",
+        ),
+        (
+            "..",
+            {"services/package.json": {"tsconfig": "./inner.json"}, "services/tsconfig.json": {}},
+            ("services/package.json", None),
+            "services/tsconfig.json",
+        ),
+    ],
+    ids=["imports-deleted", "exports-deleted", "exports-created", "exports-renamed", "dot-dot"],
+)
+def test_a_package_json_an_extends_entry_looks_for_counts_created_edited_or_deleted(
+    tmp_path: Path, spec: str, manifests: dict[str, Any], change: tuple[str, Any], read: str
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) looks for a `package.json` in each directory
+    from the config's up, for any entry that is no path, and reads the first it finds: the
+    package's `imports`, then its `name` and `exports`. Deleting a nearer one moves the
+    lookup to an outer package, creating one moves it to the new one, and renaming the
+    package ends its own `exports` lookup; `..` reads the directory's. A window that does
+    any of them rebuilds every member, a deleted file listed as deleted."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "services/web/tsconfig.json", json.dumps({"extends": spec}))
+    for name in ("outer.json", "services/inner.json", "node_modules/@svc/cfg/base.json"):
+        _write(tmp_path, name, json.dumps({"compilerOptions": {"paths": {}}}))
+    _write(tmp_path, "node_modules/@svc/cfg/package.json", json.dumps({"name": "@svc/cfg"}))
+    for name, manifest in manifests.items():
+        _write(tmp_path, name, json.dumps(manifest))
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    path, content = change
+    if content is None:
+        (tmp_path / path).unlink()
+    else:
+        _write(tmp_path, path, json.dumps(content))
+    config = tmp_path / "services/web/tsconfig.json"
+    assert _MOD._extended_config(config, spec) == tmp_path / read
+    projects = ["apps/web", "apps/admin"]
+    listed_as = "--deleted-file-list" if content is None else "--changed-file-list"
+    out = _run("filter", tmp_path, path, "--", *projects, listed_as=listed_as)
+    assert out.stdout == b"".join(os.fsencode(p) + b"\0" for p in projects), out.stderr
 
 
 @pytest.mark.parametrize(

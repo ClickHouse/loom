@@ -902,8 +902,10 @@ memory the workers process has. The full index of such a tree takes about an hou
   package manifest or a lockfile converts the whole
   index of the project (of each selected member, under an umbrella root; of every member
   when the changed config is an extended one, a referenced one or one a project is named
-  by), since a `paths` alias or a package's `exports` can retarget an import in a file
-  that did not change. An `imports` target that names a package rather than a `./`
+  by, or a `package.json` an `extends` entry that is no file path looks for, such as the
+  nearest one to its config, a created or deleted one included), since a
+  `paths` alias or a package's `exports` can retarget an import in a file that did not
+  change. An `imports` target that names a package rather than a `./`
   path can resolve to any file, and the harness does not follow it: while a config
   extends an entry that can reach one, every window that changes a path other than a
   TypeScript source converts those whole indexes. A window that deletes a config a
