@@ -128,6 +128,13 @@ session's MCP calls, replies and shell commands from `codex exec --json`'s event
 app-server's `item/completed` notifications; a call through `loom_op` counts as the op it
 names. `--codex-mode` other than the task's is refused, and so is any runner but `codex`.
 
+The runner starts each question session with `LOOM_ORG` and `LOOM_NAMESPACE` set to the
+run's org and namespace (`--namespace`, else the task's), so its session start reads the
+namespace the runner seeds and grades, whatever `~/.loom/config.json` or the token names.
+`question_notice_relay` also gets a fresh `TMPDIR`, removed after the session: the
+questions' notice shows at most once a day per temporary directory, so a second run that
+day, a `--compare` run among them, would otherwise see none.
+
 ### Any other agent
 
 `--runner manual` prints the brief. Run any agent you like against the namespace it

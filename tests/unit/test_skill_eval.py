@@ -865,7 +865,7 @@ def test_a_calls_task_runs_only_with_codex_in_its_mode() -> None:
 
 def test_the_app_server_command_runs_the_plugins_client_and_keeps_the_token_out() -> None:
     task = se.load_task("question_attended")
-    cmd = se.codex_app_server_command(task, base_url="http://h/", toolset=task.toolset)
+    cmd = se.codex_app_server_command(base_url="http://h/", toolset=task.toolset)
     assert cmd[:2] == ["node", str(se.APP_SERVER_CLIENT)] and se.APP_SERVER_CLIENT.is_file()
     assert 'mcp_servers.loom.url="http://h/mcp?toolset=coding+tasks"' in cmd
     assert 'mcp_servers.loom.bearer_token_env_var="LOOM_API_KEY"' in cmd
@@ -907,3 +907,32 @@ def test_the_relay_seeds_two_questions_and_dismisses_them() -> None:
         "run_id": run_id,
         "status": "cancelled",
     }
+
+
+def test_a_seeded_calls_run_starts_in_its_scope_with_a_fresh_tmp_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/question.ask":
+            return httpx.Response(200, json={"question_id": "q", "run_id": "r"})
+        return httpx.Response(200, json={})
+
+    def run_agent(task: se.Task, runner: str, **kw: Any) -> dict[str, Any]:
+        env = kw["extra_env"]
+        seen.update(env, tmp_was_there=Path(env["TMPDIR"]).is_dir())
+        session = {"ops": [], "replies": ["Answer them in the Loom dashboard."], "commands": []}
+        return {"session": session}
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setenv("LOOM_API_KEY", "T")
+    monkeypatch.setattr(
+        se, "client_from_env", lambda: se.LoomClient("http://loom", "T", transport=transport)
+    )
+    monkeypatch.setattr(se, "run_agent", run_agent)
+    argv = ["--task", "question_notice_relay", "--runner", "codex", "--org", ORG]
+    assert se.main([*argv, "--namespace", "ns-x", "--out-dir", str(tmp_path)]) == 0
+    # The session start reads the seeded namespace, and shows the day's notice again.
+    assert (seen["LOOM_ORG"], seen["LOOM_NAMESPACE"], seen["tmp_was_there"]) == (ORG, "ns-x", True)
+    assert not Path(seen["TMPDIR"]).exists()

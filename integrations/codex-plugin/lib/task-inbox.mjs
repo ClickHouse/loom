@@ -9,8 +9,8 @@
 // The same counts tell the person, never the agent, how many questions
 // agents asked them wait in the namespace's question inboxes: a question is
 // the person's to answer, so the agent's line leaves those inboxes out.
-// Counts come from one `task.counts` call, cached for a minute per scope so
-// two sessions opened together make one request. Silent on everything else:
+// Counts come from one `task.counts` call, cached for a minute per scope and
+// token so two sessions opened together make one request. Silent on everything else:
 // no token, an op the deployment does not serve (404), a token without the read (403), a slow
 // server, an empty board.
 

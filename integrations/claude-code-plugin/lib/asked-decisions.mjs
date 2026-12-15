@@ -51,12 +51,22 @@ export function captureAllowed({ serverUrl, scope, tmp, durable }) {
 
 /** The session start's once notice that answers given in the session become
  *  decisions every reader of the namespace sees, or null: only where the host
- *  asks questions in the session (Claude Code), with the capture and the memory
- *  plane on, and while the namespace's recording switch reads off (`recording`,
+ *  asks questions in the session (Claude Code), with the capture, the memory
+ *  plane and the run ledger on (the capture rides the ledger's after-tool
+ *  report), and while the namespace's recording switch reads off (`recording`,
  *  null when unknown). `plugin`: the session's MCP entry is the plugin's own,
  *  whose option turns it off; elsewhere the variable does. */
-export function askedDecisionsNotice({ recording, namespace, client, memory, plugin = false, env = process.env }) {
-  if (client !== "claude-code" || !memory || recording !== false || !namespace || !captureAskedOn(env)) return null;
+export function askedDecisionsNotice({
+  recording,
+  namespace,
+  client,
+  memory,
+  ledger,
+  plugin = false,
+  env = process.env,
+}) {
+  if (client !== "claude-code" || !memory || !ledger || recording !== false || !namespace || !captureAskedOn(env))
+    return null;
   const off = plugin ? "the plugin option capture_asked_decisions" : "LOOM_CAPTURE_ASKED_DECISIONS=off";
   return {
     priority: 4,
@@ -137,10 +147,11 @@ export function askedDecisionBodies(payload, scope, sessionId) {
 }
 
 /** The decisions an after-tool call records: those of an answered
- *  AskUserQuestion, where the session is on the record, the memory plane runs,
- *  the capture is on and allowed in this scope (`captureAllowed`); [] else. */
-export function askedDecisions(event, payload, { env = process.env, off = false, serverUrl, scope, tmp, durable }) {
-  if (event !== "PostToolUse" || payload?.tool_name !== "AskUserQuestion" || !payload.session_id || off) return [];
+ *  AskUserQuestion, where the memory plane runs and the capture is on and
+ *  allowed in this scope (`captureAllowed`); [] else. The caller asks only
+ *  while the session is on the record. */
+export function askedDecisions(event, payload, { env = process.env, serverUrl, scope, tmp, durable }) {
+  if (event !== "PostToolUse" || payload?.tool_name !== "AskUserQuestion" || !payload.session_id) return [];
   if (!planeEnabled("memory", env) || !captureAskedOn(env)) return [];
   return captureAllowed({ serverUrl, scope, tmp, durable })
     ? askedDecisionBodies(payload, scope, payload.session_id)

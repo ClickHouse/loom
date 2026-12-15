@@ -26,7 +26,7 @@ import httpx
 import pytest
 
 from server.code.domain.index.remote import repo_id_of
-from tests.integration._resources import ch_client_from_env, ch_target, unique_org
+from tests.integration._resources import auth_on_sync, ch_client_from_env, ch_target, unique_org
 
 ROOT = Path(__file__).resolve().parents[2]
 DRIVER = ROOT / "integrations/claude-code-plugin/tests/e2e/run-ledger-session.mjs"
@@ -228,8 +228,7 @@ def questions(
     node = shutil.which("node")
     if not node or not shutil.which("git"):
         pytest.skip("the plugin session needs node and git on PATH")
-    probe = httpx.get(f"{control_plane_url}/v1/me/service_accounts", timeout=10.0, trust_env=False)
-    if probe.status_code != 401:
+    if not auth_on_sync(control_plane_url):
         pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
     plugin = request.param
     org = unique_org("asked")

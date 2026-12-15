@@ -2666,6 +2666,7 @@ test("while recording reads off, an answer waits for the notice; the code mode a
       namespace: "agent-test",
       client: "claude-code",
       memory: true,
+      ledger: true,
       env: {},
     });
     assert.ok(
@@ -2679,6 +2680,28 @@ test("while recording reads off, an answer waits for the notice; the code mode a
       assert.ok(quiet.reports.some((body) => body.waiting === ""));
       assert.deepEqual(quiet.decisions, []);
     }
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("off the record, an answered question sends only the report that clears its wait", async () => {
+  const box = sandbox();
+  offRecord(box);
+  begin(box);
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    writeRecording(loom.url, "acme", "agent-test", true, { tmp: box.tmp });
+    const sent = await askAndAnswer(box, loom, env(box, loom.url, { LOOM_NAMESPACE_HEALTH: "off" }));
+    onlyMarks(loom);
+    assert.deepEqual(sent.decisions, []);
+    assert.deepEqual(
+      loom.bodies.map((b) => b.op),
+      sent.reports.map(() => "run.progress"),
+    );
+    assert.equal(sent.reports.at(-1).waiting, "");
   } finally {
     await loom.close();
     await removeSandbox(box);

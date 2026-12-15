@@ -321,18 +321,6 @@ async function sendChecks(body, opts) {
   if (again) await postBoundedResult("run.progress", again, opts);
 }
 
-/** Send a run.intent the way sendProgress sends a report with no checks. */
-async function sendIntent(body, { token, serverUrl, wait = false }) {
-  if (wait) await postBoundedResult("run.intent", body, { token, serverUrl });
-  else postFireAndForget("run.intent", body, { token, serverUrl });
-}
-
-/** Send an asked decision (lib/asked-decisions.mjs) the same way. */
-async function sendDecision(body, { token, serverUrl, wait = false }) {
-  if (wait) await postBoundedResult("decision.record", body, { token, serverUrl });
-  else postFireAndForget("decision.record", body, { token, serverUrl });
-}
-
 /** Send a run.progress. `wait` holds the process for the answer, within
  *  `timeoutMs`, where it would otherwise exit before the request is written
  *  (a Codex hook with a one-second budget) or before a refused report goes
@@ -410,10 +398,12 @@ export async function afterToolProgress(
   // process exits a grace after its scripts return (runHooksTogether), which
   // would cut short the resend of a report the run's limit of checks refused.
   const wait = !inHook;
+  // The intent and the decisions go as a report with no checks does (sendProgress).
+  const post = wait ? postBoundedResult : postFireAndForget;
   await Promise.all([
     sendProgress(progressBody(scope, sid, fields, { marker, turns, off }), { token, serverUrl, wait }),
-    intent && sendIntent(intent, { token, serverUrl, wait }),
-    ...decisions.map((body) => sendDecision(body, { token, serverUrl, wait })),
+    intent && post("run.intent", intent, { token, serverUrl }),
+    ...decisions.map((body) => post("decision.record", body, { token, serverUrl })),
   ]);
 }
 

@@ -64,6 +64,7 @@ import {
   resolveToken,
   runHookMain,
   scheduleExit,
+  tokenId,
 } from "../lib/loom-client.mjs";
 import {
   clientProcess,
@@ -412,6 +413,7 @@ async function main() {
     namespace: scope.namespace,
     client,
     memory,
+    ledger,
     plugin: ownsMcpEntry(),
   });
   const attention = attentionFor(scope, serverUrl, scopeKey, {
@@ -686,9 +688,11 @@ async function conflictCount(scope, token, serverUrl) {
   return counts ? counts.total : null;
 }
 
-/** Where the task inbox line for a scope is cached: one file per (server, org, namespace). */
-function taskLineCachePath(scope) {
-  return tmpStatePath("taskq", `${resolveServerUrl()}|${scope.org}|${scope.namespace}`);
+/** Where the task inbox line and the questions for a scope are cached: one file
+ *  per server, org, namespace and token (`tokenId`, the token itself for one
+ *  without a jti), since which questions are the caller's depends on who calls. */
+function taskLineCachePath(scope, token) {
+  return tmpStatePath("taskq", `${resolveServerUrl()}|${scope.org}|${scope.namespace}|${tokenId(token) || token}`);
 }
 
 /** No task inbox line and no question waiting. */
@@ -702,7 +706,7 @@ const NO_TASKS = { line: "", questions: { n: 0, inbox: "", inboxes: 0 } };
  *  a minute at most. */
 async function taskInbox(scope, token) {
   if (!scope || !scope.org || !scope.namespace) return NO_TASKS;
-  const cp = taskLineCachePath(scope);
+  const cp = taskLineCachePath(scope, token);
   const cached = readJsonFile(cp, null);
   if (cacheIsFresh(cached)) return { line: cached.line, questions: cached.questions };
   const result = await postBounded("task.counts", countsBody(scope), { token, serverUrl: resolveServerUrl() });

@@ -3065,6 +3065,32 @@ test("the questions waiting for the person are told to the person after the pres
   assert.equal(loom.ops.filter((op) => op === "task.counts").length, 1);
 });
 
+test("the cached counts are each token's: another token's start in the minute reads its own", async (t) => {
+  const loom = await fakeLoom({ answers: { "task.counts": () => QUESTION_COUNTS } });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url) };
+  const agent = `${claims({ alg: "none" })}.${claims({ org: "o", namespaces: ["code-x"], sub: "sa:bot", jti: "t2" })}.sig`;
+  await startSession(loom.url, dir, home, { env: { ...env, LOOM_API_KEY: agent } });
+  await startSession(loom.url, dir, home, { env });
+  await startSession(loom.url, dir, home, { env });
+  assert.equal(loom.ops.filter((op) => op === "task.counts").length, 2);
+});
+
+test("with the run ledger off nothing is captured, so no start tells of the capture", async (t) => {
+  const loom = await fakeLoom({ answers: { "namespace.get": () => SHARED_OFF } });
+  t.after(loom.close);
+  const told = async (extra) => {
+    const { home, dir } = checkout(t);
+    const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url), ...extra };
+    const starts = [];
+    for (let i = 0; i < 3; i++) starts.push(await startSession(loom.url, dir, home, { env }));
+    return starts.some((out) => /Loom records the answers/.test(out));
+  };
+  assert.equal(await told({}), true);
+  assert.equal(await told({ LOOM_RUN_LEDGER: "off" }), false);
+});
+
 test("Codex relays the questions' notice with the dashboard alone, is not told of the capture, and its run line says where to ask", async (t) => {
   const loom = await fakeLoom({
     answers: { "task.counts": () => QUESTION_COUNTS, "namespace.get": () => SHARED_OFF },

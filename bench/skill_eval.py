@@ -81,10 +81,12 @@ runs both replay fixtures through this module against a fake loom whose
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -137,8 +139,8 @@ class Task:
     agent: str
     body: str
     path: Path
-    # The rest of the front matter: `grade`, `codex_mode`, `env`, `toolset`, `seed` and a
-    # `grade: calls` task's rules (`CallRules`).
+    # The whole front matter, which also holds `grade`, `codex_mode`, `env`, `toolset`,
+    # `seed` and a `grade: calls` task's rules (`CallRules`).
     meta: dict[str, str] = field(default_factory=dict)
 
     @property
@@ -380,9 +382,9 @@ def codex_command(task: Task, *, base_url: str, toolset: str = "all") -> list[st
     ]
 
 
-def codex_app_server_command(task: Task, *, base_url: str, toolset: str = "all") -> list[str]:
-    """The task's prompt as one turn of `codex app-server`, a person's session, through the
-    plugin's client; the prompt goes on standard input, the bearer in `$LOOM_API_KEY`."""
+def codex_app_server_command(*, base_url: str, toolset: str = "all") -> list[str]:
+    """One turn of `codex app-server`, a person's session, through the plugin's client; the
+    task's prompt goes on standard input, the bearer in `$LOOM_API_KEY`."""
     return [
         "node",
         str(APP_SERVER_CLIENT),
@@ -403,9 +405,12 @@ def run_agent(
     token: str,
     max_turns: int,
     codex_mode: str = "exec",
+    extra_env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Shell out to the agent. Never called from tests."""
-    env = dict(os.environ, **task.env, LOOM_BASE_URL=base_url, LOOM_API_KEY=token)
+    env = dict(
+        os.environ, **task.env, **(extra_env or {}), LOOM_BASE_URL=base_url, LOOM_API_KEY=token
+    )
     stdin = None
     if runner == "claude-code":
         fd, tmp = tempfile.mkstemp(prefix="skill_eval_mcp_", suffix=".json")
@@ -415,7 +420,7 @@ def run_agent(
         cmd = claude_code_command(task, mcp_config_path=Path(tmp), max_turns=max_turns)
         shown = cmd[:-1] + ["<task prompt>"]
     elif runner == "codex" and codex_mode == "app-server":
-        cmd = codex_app_server_command(task, base_url=base_url, toolset=task.toolset)
+        cmd = codex_app_server_command(base_url=base_url, toolset=task.toolset)
         stdin, tmp, shown = task.prompt, "", cmd + ["< <task prompt>"]
     elif runner == "codex":
         cmd = codex_command(task, base_url=base_url, toolset=task.toolset)
@@ -487,9 +492,6 @@ def score_audit(report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-# ---------------------------------------------------------------- shape
-
-
 # ---------------------------------------------------------------- calls
 
 
@@ -551,8 +553,12 @@ def op_of(tool: str, arguments: Any) -> str:
             arguments = {}
     if tool == "loom_op":
         return str(arguments.get("op") or "") if isinstance(arguments, dict) else ""
-    by_tool = {op.mcp_tool_name: name for name, op in OPERATIONS_BY_NAME.items()}
-    return by_tool.get(tool, "")
+    return _op_by_tool().get(tool, "")
+
+
+@functools.cache
+def _op_by_tool() -> dict[str, str]:
+    return {op.mcp_tool_name: name for name, op in OPERATIONS_BY_NAME.items()}
 
 
 def codex_session(stdout: str) -> dict[str, list[Any]]:
@@ -663,6 +669,9 @@ def unseed_questions(
         client.call("run.complete", {**ident, "run_id": seeded["run_id"], "status": "cancelled"})
     except (LoomError, httpx.HTTPError) as exc:
         print(f"run.complete {seeded['run_id']}: {exc}", file=sys.stderr)
+
+
+# ---------------------------------------------------------------- shape
 
 
 def is_readable_key(key: str) -> bool:
@@ -978,9 +987,14 @@ def main(argv: list[str] | None = None) -> int:
         token = os.environ.get("LOOM_API_KEY", "")
         if not token:
             raise SystemExit("LOOM_API_KEY is required for an agent run")
-        if task.meta.get("seed") == "questions":
-            seeded = seed_questions(client, org=args.org, namespace=ns, agent=task.agent)
+        # A calls task's session starts in the scope the runner seeds and grades, not the one
+        # the person's config or token names.
+        agent_env = {"LOOM_ORG": args.org, "LOOM_NAMESPACE": ns} if task.grade == "calls" else {}
         try:
+            if task.meta.get("seed") == "questions":
+                seeded = seed_questions(client, org=args.org, namespace=ns, agent=task.agent)
+                # The questions' notice shows at most once a day per temporary directory.
+                agent_env["TMPDIR"] = tempfile.mkdtemp(prefix="skill_eval_tmp_")
             agent_run = run_agent(
                 task,
                 args.runner,
@@ -988,10 +1002,13 @@ def main(argv: list[str] | None = None) -> int:
                 token=token,
                 max_turns=args.max_turns,
                 codex_mode=codex_mode,
+                extra_env=agent_env,
             )
         finally:
             if seeded:
                 unseed_questions(client, seeded, org=args.org, namespace=ns, agent=task.agent)
+            if "TMPDIR" in agent_env:
+                shutil.rmtree(agent_env["TMPDIR"], ignore_errors=True)
     try:
         result = evaluate(
             client,

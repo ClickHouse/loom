@@ -72,9 +72,9 @@ test("the capture is on unless the variable, else the plugin option, turns it of
   );
 });
 
-test("the notice is told once a scope, only while recording reads off, with the capture and memory on", (t) => {
+test("the notice is told once a scope, only while recording reads off, with the capture, memory and ledger on", (t) => {
   const { durable } = dirs(t);
-  const base = { recording: false, namespace: "dev", client: "claude-code", memory: true, env: {} };
+  const base = { recording: false, namespace: "dev", client: "claude-code", memory: true, ledger: true, env: {} };
   const notice = askedDecisionsNotice(base);
   assert.deepEqual(notice, {
     priority: 4,
@@ -89,11 +89,12 @@ test("the notice is told once a scope, only while recording reads off, with the 
     askedDecisionsNotice({ ...base, plugin: true }).text,
     / Turn this off with the plugin option capture_asked_decisions\.$/,
   );
-  // Recording on or unknown, the capture or the memory plane off, a host that
-  // asks no question in the session: nothing to tell.
+  // Recording on or unknown, the capture, the memory plane or the run ledger
+  // off, a host that asks no question in the session: nothing to tell.
   assert.equal(askedDecisionsNotice({ ...base, recording: true }), null);
   assert.equal(askedDecisionsNotice({ ...base, recording: null }), null);
   assert.equal(askedDecisionsNotice({ ...base, memory: false }), null);
+  assert.equal(askedDecisionsNotice({ ...base, ledger: false }), null);
   assert.equal(askedDecisionsNotice({ ...base, client: "codex" }), null);
   assert.equal(askedDecisionsNotice({ ...base, env: { LOOM_CAPTURE_ASKED_DECISIONS: "off" } }), null);
   assert.equal(askedDecisionsNotice({ ...base, env: { CLAUDE_PLUGIN_OPTION_CAPTURE_ASKED_DECISIONS: "false" } }), null);
@@ -126,6 +127,7 @@ test("captureAllowed: recording last read on, or the notice shown in the scope",
     namespace: "dev",
     client: "claude-code",
     memory: true,
+    ledger: true,
     env: {},
   });
   onceNotice(notice, { scopeKey: `${SERVER}|acme|dev`, durable, now: NOW });
@@ -213,7 +215,7 @@ test("a secret in the question or an option is redacted, and every field keeps i
   assert.equal(askedDecisionBodies(answered(five, ["a", "a", "a", "a", "a"]), SCOPE, SID).length, QUESTIONS_MAX);
 });
 
-test("askedDecisions: an answered AskUserQuestion on the record, with the memory plane and the capture on", (t) => {
+test("askedDecisions: an answered AskUserQuestion, with the memory plane and the capture on", (t) => {
   const { tmp, durable } = dirs(t);
   writeRecording(SERVER, SCOPE.org, SCOPE.namespace, true, { tmp, now: NOW });
   const opts = { env: {}, serverUrl: SERVER, scope: SCOPE, tmp, durable };
@@ -222,7 +224,6 @@ test("askedDecisions: an answered AskUserQuestion on the record, with the memory
   assert.deepEqual(askedDecisions("PreToolUse", payload, opts), []);
   assert.deepEqual(askedDecisions("PostToolUse", { ...payload, tool_name: "Bash" }, opts), []);
   assert.deepEqual(askedDecisions("PostToolUse", { ...payload, session_id: undefined }, opts), []);
-  assert.deepEqual(askedDecisions("PostToolUse", payload, { ...opts, off: true }), []);
   assert.deepEqual(askedDecisions("PostToolUse", payload, { ...opts, env: { LOOM_MODE: "code" } }), []);
   assert.deepEqual(
     askedDecisions("PostToolUse", payload, { ...opts, env: { LOOM_CAPTURE_ASKED_DECISIONS: "off" } }),

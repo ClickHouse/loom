@@ -1602,14 +1602,16 @@ The notice is the first of these that is due:
   you have a minute.", at most once a day.
 - **Questions agents asked you.** Where the memory plane runs, at most once a day while they
   wait: "2 agent questions for you in questions-_namespace_: answer them in the Loom
-  dashboard or with `loom questions`." It counts the open questions addressed to you in the
-  namespace's question inbox, never a teammate's, from the task-inbox line's `task.counts`
+  dashboard or with `loom questions`." It counts the open questions in the namespace's
+  question inbox addressed to you or to no one in particular, never a teammate's, from the
+  task-inbox line's `task.counts`
   read: a server that does not mark the questions for you shows none, and
   `LOOM_TASK_INBOX_LINE=off` turns it off with the line. The agent's own line leaves those
   questions out, so it is never invited to answer one
   ([questions](../tasks-and-decisions.md#questions)).
 - **Answers you give in a session are recorded.** Once per server and namespace on this
-  machine, where the memory plane runs and the namespace's conversation logging is off:
+  machine, where the memory plane and the run ledger run and the namespace's conversation
+  logging is off:
   "Loom records the answers you give to an agent's questions in your sessions as team
   decisions every reader of _namespace_ sees, also while conversation recording is off. Turn
   this off with the plugin option capture_asked_decisions." Until a start showed it, no

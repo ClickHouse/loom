@@ -122,11 +122,20 @@ def letters_id() -> str:
     return uuid.uuid4().hex.translate(_DIGITS_AS_LETTERS)
 
 
+# A read route that answers 401 without a bearer where the server checks bearers.
+_AUTH_PROBE = "/v1/me/service_accounts"
+
+
 async def auth_on(url: str) -> bool:
     """Whether the server at `url` checks bearers: a read route answers 401 without one."""
     async with httpx.AsyncClient(base_url=url, timeout=10.0) as c:
-        r = await c.get("/v1/me/service_accounts")
+        r = await c.get(_AUTH_PROBE)
     return r.status_code == 401
+
+
+def auth_on_sync(url: str) -> bool:
+    """`auth_on` for a synchronous fixture."""
+    return httpx.get(f"{url}{_AUTH_PROBE}", timeout=10.0).status_code == 401
 
 
 def worker_history_orgs(client: Any, orgs: Iterable[str] | None = None) -> dict[str, int]:

@@ -768,7 +768,7 @@ in.
   answer, and with `LOOM_SETUP_LINE=off`. The hook reads the file and never
   writes to the repository.
 - **loom-session-start, task inbox line.** One `task.counts` for the
-  session's scope, cached a minute per (server, org, namespace); when inboxes
+  session's scope, cached a minute per (server, org, namespace, token); when inboxes
   the namespace owns hold tasks in triage or todo, one line names the counts
   and `task.pull`. Silent on an empty board, a 404, a 403 or a slow server.
 - **loom-session-start, needs attention.** The primer ends with at most one
@@ -845,8 +845,8 @@ in.
   teammate's questions raise none; a server that marks no row shows none),
   with where to answer them, the Loom dashboard and, from the hook's
   `systemMessage`, `loom questions`, at most once a day; once per server, org
-  and namespace, under Claude Code where the memory plane runs and the
-  namespace's Record conversations switch reads off, that the answers the
+  and namespace, under Claude Code where the memory plane and the run ledger
+  run and the namespace's Record conversations switch reads off, that the answers the
   person gives to the agent's questions in a session are recorded as
   decisions every reader of the namespace sees, and how to turn that off
   (**loom-run, asked decisions**); then the review notice for conflicted rows, at most
