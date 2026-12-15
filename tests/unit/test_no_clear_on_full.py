@@ -161,6 +161,9 @@ UNBOUNDED: dict[str, str] = {
     "server/memory/app/blacklist_guard.py::_org_slots": _PER_ORG,
     "server/memory/app/blacklist_guard.py::_pending_hits": _OWED,
     "server/memory/app/code_grounding.py::_WARNED": _CODE_KEYED,
+    "server/memory/app/decision_cascade.py::_DISCOVERED": (
+        "in-flight: the namespaces of the last good discovery, replaced whole by the next"
+    ),
     "server/memory/app/definition_disputes.py::_locating": _IN_FLIGHT,
     "server/memory/app/graph_settle.py::_owed": _OWED,
     "server/memory/app/graph_settle.py::_settling": _IN_FLIGHT,
@@ -210,6 +213,10 @@ HAND_WRITTEN_LRU: dict[str, str] = {
     "server/router/app.py::self._placed": "per-org: one placement per org the router routes",
     "server/core/org_quota.py::_hints": "per-org: the orgs seen at a limit; a dropped one is refused at its commit instead",
     "server/code/app/anchor_reads.py::self": "a parsed-file map built per follow pass",
+    "server/memory/app/decision_cascade.py::_SEEN": (
+        "the lineage worker's last backfill of each namespace, at most SEEN_MAX: a dropped"
+        " one costs one extra backfill"
+    ),
 }
 
 

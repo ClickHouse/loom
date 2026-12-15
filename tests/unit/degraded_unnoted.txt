@@ -112,7 +112,6 @@ server/code/app/review_brief.py::_mark_found_nothing::1                         
 server/code/app/review_brief.py::_payload_for::1                                       cache_fallback
 server/code/app/risk.py::RiskPrefetch._run::1                                          full_answer_fallback
 server/code/app/risk.py::RiskPrefetch.start::1                                         full_answer_fallback
-server/code/app/run_links.py::resolve_pending::1                                       logged_only_nonanswer  # the PR history worker's link step: the links stay pending and the error is the pass's
 server/code/app/search/definitions.py::_literal_leg::timeout::1                        answer  # the bound names nothing, as the leg's design says; the run counts it (`literal_read_cut`) and no cache keeps what it built (`degradations.unkeepable`)
 server/code/app/search/handler.py::_embedding_model_name::1                            full_answer_fallback
 server/code/app/search/rerank.py::_cause_stage::timeout::1                             deadline  # cut at what the search's deadline left; partial_reason names the cause
@@ -349,9 +348,13 @@ server/memory/app/decision.py::_link_causes::1                                  
 server/memory/app/decision.py::_link_depends_on::1                                     noted_by_caller  # returns each failed key with its error: handle_decision_record raises DependsOnNotLinkedError naming them in depends_on_failed
 server/memory/app/decision.py::_write_decision::1                                      write
 server/memory/app/decision.py::handle_decision_outcome::1                              write
+server/memory/app/decision_cascade.py::_namespaces::1                                  logged_only_nonanswer  # the lineage worker's discovery: the namespaces found before stand
+server/memory/app/decision_cascade.py::sweep_namespace::1                              logged_only_nonanswer  # the lineage worker's pass: the namespace is retried at the next
 server/memory/app/decision_extract.py::_call::timeout::1                               logged_only_nonanswer  # the extract run (CLI, source sync): a lost window is a dropped line in its report
+server/memory/app/decision_extract.py::_drop_edge::1                                   write
 server/memory/app/decision_extract.py::_may::1                                         logged_only_nonanswer
 server/memory/app/decision_extract.py::_readable_names::1                              logged_only_nonanswer
+server/memory/app/decision_extract.py::_record_edges::1                                write
 server/memory/app/decision_extract.py::symbol_definitions::1                           logged_only_nonanswer
 server/memory/app/digest_chain.py::link_digest::1                                      write
 server/memory/app/drops.py::_count::1                                                  telemetry

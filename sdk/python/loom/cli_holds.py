@@ -32,6 +32,7 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final, TextIO
 
+from loom import cli_output
 from loom.cli_curator import _line, _session, _session_options
 from loom.errors import LoomError
 
@@ -652,4 +653,5 @@ def _answered(args: argparse.Namespace, answer: Any) -> int:
         print(json.dumps(answer, indent=2, default=str))
     else:
         _print(args, _render(args, answer))
+        cli_output.print_notes(answer)
     return 0

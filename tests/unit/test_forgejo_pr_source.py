@@ -321,6 +321,7 @@ async def test_worker_writes_pr_rows_for_a_forgejo_entry(monkeypatch: pytest.Mon
         patch("server.code.store.index.CodeRepo", return_value=repo),
         patch("server.code.domain.index.repos.configured_repos", return_value=[_forgejo_entry()]),
         patch.object(forgejo, "get_client", return_value=_replay(routes, calls)),
+        patch.object(w.run_links, "resolve_pending", AsyncMock()),
     ):
         result = await w.run_pass()
     assert result.errors == [] and result.prs_upserted == 4 and result.reviews_upserted == 0
@@ -525,6 +526,7 @@ async def test_the_worker_reads_past_ten_pages_of_other_branches_to_its_cursor()
         patch("server.code.store.index.CodeRepo", return_value=repo),
         patch("server.code.domain.index.repos.configured_repos", return_value=[_forgejo_entry()]),
         patch.object(forgejo, "get_client", return_value=_replay(routes, [])),
+        patch.object(w.run_links, "resolve_pending", AsyncMock()),
     ):
         result = await w.run_pass()
     assert result.errors == []
