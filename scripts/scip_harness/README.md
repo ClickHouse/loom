@@ -385,7 +385,14 @@ allowlist. `JVM_BUILD_TIMEOUT` is the seconds each Maven or scip-java
 job may run (default 7200). `scip_to_delta.py` writes `delta_version` 3 for
 any JVM producer (`scip-jvm`, `scip-java`, `jvm`), whoever runs it: a server
 that applies versions 1 and 2 only refuses the batch instead of applying it as
-the C++ tier's. The path lists are NUL-separated, as every harness's are
+the C++ tier's. A JVM upload names `--indexed-at`, the Unix second on the
+server's clock when the fast tier reached `--commit` (its `git_head` state
+row's time), which the converter refuses to upload without and the server
+fails a batch without before any row: dated at the apply instead, the
+watermark would read a file the fast tier rewrote while the build ran as
+current against the build's rows. The harness reads it with the watermark;
+a CI job that runs `scip_to_delta.py --producer scip-java` reads it the same
+way. The path lists are NUL-separated, as every harness's are
 (`git_paths`).
 
 A module's producer failure (scip-java nonzero, a merge failure) fails the

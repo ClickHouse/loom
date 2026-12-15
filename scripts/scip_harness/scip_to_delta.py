@@ -2087,7 +2087,8 @@ def main() -> int:
         type=int,
         default=0,
         help="unix seconds, on the server's clock, when the fast tier reached --commit "
-        "(the watermark's time); 0 leaves the apply time",
+        "(the watermark's time); a JVM upload must name it, for any other 0 leaves the "
+        "apply time",
     )
     ap.add_argument(
         "--full",
@@ -2135,6 +2136,16 @@ def main() -> int:
     if not args.dry_run and not (args.loom_url and args.token):
         print("--loom-url and --token required to upload", file=sys.stderr)
         return 2
+    delta_version = delta_version_for(args.producer)
+    if delta_version == JVM_DELTA_VERSION and not args.dry_run and args.indexed_at <= 0:
+        # the server fails such a batch: dated at its apply, the JVM watermark would
+        # read a file the fast tier rewrote while the build ran as current
+        print(
+            "--indexed-at required to upload under a JVM producer: when the fast tier "
+            "reached --commit",
+            file=sys.stderr,
+        )
+        return 2
 
     prefix = args.path_prefix.strip("/")
     changed = None
@@ -2160,7 +2171,7 @@ def main() -> int:
         path_prefix=prefix,
         stop_on_failed_document=bool(args.stop_on_failed_document),
         failed=_path_list(args.failed_files),
-        delta_version=delta_version_for(args.producer),
+        delta_version=delta_version,
         indexed_at=args.indexed_at,
     )
 

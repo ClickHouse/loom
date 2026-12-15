@@ -479,6 +479,20 @@ def test_a_jvm_producer_s_delta_is_version_three_whoever_converts_it(
     assert (watermark_key_for(producer) == "scip_commit_jvm") == (version == 3)
 
 
+@pytest.mark.parametrize("indexed_at", [[], ["--indexed-at", "0"], ["--indexed-at", "-5"]])
+def test_a_jvm_upload_without_indexed_at_is_refused(tmp_path: Path, indexed_at: list) -> None:
+    """The server fails a JVM batch without indexed_at, so the converter refuses to
+    upload one: a CI job's `--producer scip-java` run must say when the fast tier
+    reached its commit. Offline output (`--dry-run`) needs none."""
+    index = tmp_path / "index.scip"
+    index.write_bytes(b"")
+    argv = [sys.executable, str(_PATH), "--index", str(index), "--commit", "c" * 40]
+    argv += ["--producer", "scip-java", "--loom-url", "http://127.0.0.1:9", "--token", "t"]
+    done = subprocess.run([*argv, *indexed_at], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 2
+    assert "--indexed-at required to upload under a JVM producer" in done.stderr
+
+
 def test_a_field_initializer_between_methods_does_not_emit_a_call_edge():
     """A reference in a field initializer has no enclosing callable. The
     nearest-preceding-definition fallback must not attribute it to the method

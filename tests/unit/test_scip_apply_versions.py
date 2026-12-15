@@ -1,8 +1,8 @@
 """The apply worker's delta-version gate and watermark time: versions 1 to 3 apply,
 each moving the watermark its producer names, and a version this build does not
-know fails the batch. A delta's indexed_at is the watermark's time: one outside the
-store's DateTime range fails the batch before any row, and one past the apply time
-is the apply time."""
+know fails the batch. A delta's indexed_at is the watermark's time: a JVM batch
+without one, or one outside the store's DateTime range, fails the batch before any
+row, and one past the apply time is the apply time."""
 
 from __future__ import annotations
 
@@ -31,19 +31,26 @@ def _applying(monkeypatch, applied: list) -> None:
     monkeypatch.setattr(sd, "apply_delta", record)
 
 
+# When the fast tier reached the indexed commit: the time a JVM batch must name.
+_REACHED = 1_760_000_000
+_REACHED_AT = datetime.fromtimestamp(_REACHED, tz=UTC).replace(tzinfo=None)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "producer,version,key,tier",
+    "producer,version,indexed_at,key,tier,at",
     [
-        ("scip-jvm", 3, "scip_commit_jvm", "jvm"),
-        ("scip-java", 3, "scip_commit_jvm", "jvm"),
-        ("scip-clang", 1, "scip_commit", "clang"),
-        ("scip-clang", 2, "scip_commit", "clang"),  # it lists skipped files
-        ("scip-python", 1, "scip_commit_py", "python"),
+        ("scip-jvm", 3, _REACHED, "scip_commit_jvm", "jvm", _REACHED_AT),
+        ("scip-java", 3, _REACHED, "scip_commit_jvm", "jvm", _REACHED_AT),
+        ("scip-java", 1, _REACHED, "scip_commit_jvm", "jvm", _REACHED_AT),
+        # no indexed_at: the apply time stands
+        ("scip-clang", 1, 0, "scip_commit", "clang", None),
+        ("scip-clang", 2, 0, "scip_commit", "clang", None),  # it lists skipped files
+        ("scip-python", 1, 0, "scip_commit_py", "python", None),
     ],
 )
 async def test_each_delta_version_applies_and_advances_only_its_producer_s_watermark(
-    monkeypatch, producer: str, version: int, key: str, tier: str
+    monkeypatch, producer: str, version: int, indexed_at: int, key: str, tier: str, at
 ) -> None:
     """The JVM producer writes version 3 deltas: a build that applies versions 1 and
     2 only refuses them during a rolling upgrade, so it cannot advance the C++
@@ -52,7 +59,7 @@ async def test_each_delta_version_applies_and_advances_only_its_producer_s_water
     batch = pending_batch("code-x", "b1")
     batch["producer"] = producer
     commit = w._fixed_str(batch["commit_sha"])
-    repo = FakeApplyRepo([batch], {"b1": _delta(version, commit)})
+    repo = FakeApplyRepo([batch], {"b1": _delta(version, commit, indexed_at=indexed_at)})
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
     applied: list = []
     _applying(monkeypatch, applied)
@@ -61,7 +68,29 @@ async def test_each_delta_version_applies_and_advances_only_its_producer_s_water
     assert (result.batches_applied, result.errors) == (1, [])
     assert applied == [("code-x", version, commit, tier)]
     assert repo.states == [("code-x", key, commit)]
-    assert repo.states_at == [(key, None)]  # no indexed_at: the apply time stands
+    assert repo.states_at == [(key, at)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("producer", "version"), [("scip-java", 3), ("scip-jvm", 3), ("jvm", 1)])
+async def test_a_jvm_batch_without_indexed_at_fails_before_any_row(
+    monkeypatch, producer: str, version: int
+) -> None:
+    """A CI job's `scip_to_delta.py --producer scip-java` without `--indexed-at`, or an
+    older uploader's batch: dated at the apply, the JVM watermark would read a file the
+    fast tier rewrote while the build ran as current against the build's rows. The
+    batch fails before the apply, so no row is written and no watermark moves."""
+    batch = pending_batch("code-jvm", "b1")
+    batch["producer"] = producer
+    repo = FakeApplyRepo([batch], {"b1": _delta(version, "c" * 40)})
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
+    applied: list = []
+    _applying(monkeypatch, applied)
+    result = w.CodeScipApplyResult()
+    await w._run(result)
+    assert result.batches_failed == 1 and "a JVM upload names indexed_at" in result.errors[0]
+    assert applied == [] and repo.states == []
+    assert repo.upserts == [("code-jvm", "b1", "failed")]
 
 
 @pytest.mark.asyncio
@@ -76,7 +105,8 @@ async def test_a_mixed_build_poll_applies_v1_and_v3_batches_without_crossing_wat
     v3 = pending_batch("code-jvm", "b2")
     v3["producer"] = "scip-jvm"
     v3["commit_sha"] = b"d" * 40
-    repo = FakeApplyRepo([v1, v3], {"b1": _delta(1, "c" * 40), "b2": _delta(3, "d" * 40)})
+    payloads = {"b1": _delta(1, "c" * 40), "b2": _delta(3, "d" * 40, indexed_at=_REACHED)}
+    repo = FakeApplyRepo([v1, v3], payloads)
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
     applied: list = []
     _applying(monkeypatch, applied)
@@ -114,17 +144,14 @@ async def test_a_delta_s_indexed_at_is_the_watermark_s_time(monkeypatch) -> None
     the indexed commit, not the apply time."""
     batch = pending_batch("code-jvm", "b1")
     batch["producer"] = "scip-jvm"
-    reached = 1_760_000_000
-    repo = FakeApplyRepo([batch], {"b1": _delta(3, "c" * 40, indexed_at=reached)})
+    repo = FakeApplyRepo([batch], {"b1": _delta(3, "c" * 40, indexed_at=_REACHED)})
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
     _applying(monkeypatch, [])
     result = w.CodeScipApplyResult()
     await w._run(result)
     assert result.batches_applied == 1
     assert repo.states == [("code-jvm", "scip_commit_jvm", "c" * 40)]
-    assert repo.states_at == [
-        ("scip_commit_jvm", datetime.fromtimestamp(reached, tz=UTC).replace(tzinfo=None))
-    ]
+    assert repo.states_at == [("scip_commit_jvm", _REACHED_AT)]
 
 
 @pytest.mark.asyncio

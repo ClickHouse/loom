@@ -628,7 +628,9 @@ reader's own tier, so it stays at versions 1 and 2. The JVM watermark's time is 
 the fast tier reached the commit the build indexed (the delta's `indexed_at`), not the
 second the upload applied: a Java or Scala file row is current for the tier when the fast
 tier wrote it before that second or at that commit, so a file it rewrote while the build
-ran is stale for compiler reads.
+ran is stale for compiler reads. A JVM batch without `indexed_at` therefore fails before
+the apply, with no row written and no watermark moved, and the converter refuses to
+upload one.
 
 An external producer such as a CI job can upload a delta in parts with
 `code.scip_ingest`; parts are staged in `code_scip_batches` / `code_scip_parts` and
