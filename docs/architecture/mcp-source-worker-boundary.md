@@ -1211,8 +1211,10 @@ and also exits 1 for `pending`, so a script runs it again. `worker-connect --nam
 `worker-accounts` takes, and calls nothing else: a connection is started in the browser
 that will finish it, where the start sets its cookie. It prints a line for each profile
 of the page whose `authorization` is `person`: the worker id, the profile digest,
-`connected` or `not connected`, and the `connect_url`, joined to the server URL when
-the answer's address is relative, tab-separated. Standard error says "No profile on
+`connected` or `not connected`, and the `connect_url`, tab-separated. A relative
+`connect_url` is joined to the server URL without any `user:password@`, query or
+fragment, and printed as answered when the server URL cannot be shown without one.
+Standard error says "No profile on
 this page lets a person connect their own account." for a page with none, and `more:
 --after-json <cursor>` when another page follows. `loom knowledge source live
 --name <source> --resource <id>` calls `knowledge.source.live` and prints the document in

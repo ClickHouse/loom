@@ -180,6 +180,55 @@ describe("MemoryInspector on a trunk", () => {
     });
   }
 
+  // Fails if a trunk offers Confirm, which writes the attestation of the Verify it leaves out,
+  // or shows a reader a refusal in writer words, a role a repository does not have.
+  const served: [MyNamespaceEntry["role"], Partial<MemoryDetail>][] = [
+    ["admin", { review_actions: ["confirm"], review_refusals: {}, review_refusal_text: {} }],
+    [
+      "viewer",
+      {
+        review_actions: [],
+        review_refusals: { confirm: "writer_required" },
+        review_refusal_text: { confirm: "Confirming needs write access to this namespace." },
+      },
+    ],
+  ];
+  for (const [role, review] of served) {
+    it(`on a trunk a decision whose read serves review actions offers no Confirm (${role})`, async () => {
+      seed(role, { ...ROW, origin: "document", content_sha256: "abc", ...review });
+      await open();
+      const items = await menu();
+      await within(items).findByRole("menuitem", { name: "Copy" });
+      expect(within(items).queryByRole("menuitem", { name: "Verify" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+      expect(screen.queryByText(/write access/)).toBeNull();
+    });
+  }
+
+  // Fails if a trunk's meeting decision whose reviews went unread reads as unconfirmed, or
+  // as nothing, once its review actions are not drawn.
+  it("on a trunk a decision whose reviews went unread says so in its confirmation label", async () => {
+    seed("viewer", {
+      ...ROW,
+      origin: "meeting",
+      confirmation: {
+        state: "unconfirmed",
+        by: [],
+        process_checked: false,
+        stale_review: false,
+        needs_evidence: false,
+        marked_wrong: null,
+      },
+      review_actions: [],
+      review_refusals: {},
+      review_refusal_text: {},
+      degraded: ["decision_trust: review_records_unread (TimeoutError)"],
+    });
+    await open();
+    expect(await screen.findByText("Reviews could not be read")).toBeInTheDocument();
+    expect(screen.queryByText(/Unconfirmed/)).toBeNull();
+  });
+
   // Fails if a drawer a link opens at boot, whose memory.get answers before code.repos does,
   // draws the writes a trunk leaves out, or Edit on another member's row, in the meantime.
   it("a drawer opened while code.repos is read waits for it before drawing any action", async () => {
