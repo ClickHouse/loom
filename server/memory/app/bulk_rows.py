@@ -844,9 +844,6 @@ async def _bulk_build_rows(
         entry_sha = _content_sha256(entry.value)
         dup = identity_dupes.get(
             (entry_sha, fact_scope.scope_key(entry.tags or (), input.session_id))
-        ) or identity_dupes.get(
-            # A keeper written before the projection switch stores the full token.
-            (_content_sha256(entry.value), fact_scope.scope_key(entry.tags or (), input.session_id))
         )
         if _bulk_skip_gate(entry, entry_sha, state, dup):
             continue

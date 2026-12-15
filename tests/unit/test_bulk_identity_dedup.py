@@ -9,6 +9,7 @@ under a key variant reinforces it and is not written.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -46,6 +47,7 @@ class _StubCH:
             return [
                 {
                     "head_sha": sha256_value(VALUE),
+                    "head_value": VALUE,
                     "session_id": "s-old",
                     "memory_key": key,
                     "memory_id": mid,
@@ -114,6 +116,49 @@ def _input(key: str = "user_clickhouse_task_branch", session: str = "s-new") -> 
 
 def _memory_rows(ch: _StubCH) -> list[dict[str, Any]]:
     return [r for table, rows, _ in ch.insert_calls if table == "loom.memory" for r in rows]
+
+
+@pytest.mark.parametrize("mode", ["projection", "complete"])
+@pytest.mark.parametrize("same_value", [True, False])
+@pytest.mark.asyncio
+async def test_old_projection_hash_requires_complete_content_equality(
+    harness, monkeypatch: pytest.MonkeyPatch, mode: str, same_value: bool
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_content_hash_mode", mode)
+    value = {"a": 1, "note": None}
+    projected_sha = sha256_value({"a": 1})
+    stored_value = value if same_value else {"a": 1, "note": []}
+
+    class _OldKeeperCH(_StubCH):
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            if "content_sha256 IN" not in sql:
+                return []
+            self.lookups.append((sql, params))
+            if projected_sha not in params["shas"]:
+                return []
+            return [
+                {
+                    "head_sha": projected_sha,
+                    "head_value": json.dumps(stored_value),
+                    "session_id": "s-old",
+                    "memory_key": "old-key",
+                    "memory_id": "mid-keeper",
+                    "memory_type": "semantic",
+                    "head_tags": [],
+                }
+            ]
+
+    ch = _OldKeeperCH(None)
+    events = harness(ch)
+    batch = _input("new-key")
+    batch.entries[0].value = value
+    out = await mem_extract.handle_memory_bulk_set(batch)
+    assert out.identity_duplicates == ({"new-key": "old-key"} if same_value else {})
+    assert len(_memory_rows(ch)) == (0 if same_value else 1)
+    assert len(events) == (1 if same_value else 0)
+    assert set(ch.lookups[0][1]["shas"]) == {sha256_value(value), projected_sha}
 
 
 @pytest.mark.asyncio
@@ -347,6 +392,50 @@ async def test_the_same_key_in_two_sessions_picks_one_keeper_every_time() -> Non
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("same_value", [True, False])
+async def test_under_postgres_projected_candidates_use_the_authoritys_complete_value(
+    monkeypatch: pytest.MonkeyPatch, same_value: bool
+) -> None:
+    from server.memory.store import pg_memory
+
+    value = {"a": 1, "note": None}
+    projected_sha = sha256_value({"a": 1})
+    candidate = {
+        "head_sha": projected_sha,
+        "head_value": json.dumps(value),
+        "session_id": "s-old",
+        "memory_key": "old-key",
+        "memory_id": "m-old",
+    }
+
+    async def unpublished(*_args: Any, **_kwargs: Any) -> list[Any]:
+        return [candidate]
+
+    async def heads(keys: Any) -> dict[Any, Any]:
+        return {
+            k: {
+                "content_sha256": projected_sha,
+                "value": json.dumps(value if same_value else {"a": 1, "note": []}),
+                "memory_id": "m-authority",
+                "memory_type": "semantic",
+                "tags": [],
+                "status": "active",
+            }
+            for k in keys
+        }
+
+    monkeypatch.setattr("server.core.pg.enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "unpublished_keepers", unpublished)
+    monkeypatch.setattr(pg_memory, "heads_by_keys", heads)
+    batch = _input("new-key")
+    batch.entries[0].value = value
+    got = await _bulk_set_mod._bulk_identity_dupes(_StubCH(None), batch)
+    assert got == (
+        {(sha256_value(value), EVERYWHERE_KEY): ("old-key", "m-authority")} if same_value else {}
+    )
+
+
+@pytest.mark.asyncio
 async def test_under_postgres_a_keeper_is_one_the_authority_still_holds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -370,6 +459,7 @@ async def test_under_postgres_a_keeper_is_one_the_authority_still_holds(
                 "status": "active",
                 "memory_type": "semantic",
                 "memory_id": f"auth-{k[5]}",
+                "value": VALUE,
                 **held[k[5]],
             }
             for k in keys
@@ -411,6 +501,7 @@ async def test_under_postgres_a_keeper_clickhouse_does_not_hold_yet_is_found(
                 "memory_type": "semantic",
                 "memory_id": f"auth-{k[5]}",
                 "content_sha256": held[k[5]],
+                "value": VALUE,
             }
             for k in keys
         }
@@ -444,7 +535,7 @@ async def test_under_postgres_an_unpublished_definition_is_never_the_keeper(
         ]
 
     async def _heads(keys: Any) -> dict[Any, Any]:
-        head = {"status": "active", "memory_id": "auth-1", "content_sha256": sha}
+        head = {"status": "active", "memory_id": "auth-1", "content_sha256": sha, "value": VALUE}
         return {k: {**head, "memory_type": "definition"} for k in keys}
 
     class _ClickHouseHoldsNone:
@@ -480,6 +571,7 @@ async def test_under_postgres_a_key_rewritten_a_moment_ago_keeps_its_new_bytes(
                 "memory_type": "semantic",
                 "memory_id": "auth-k",
                 "content_sha256": new_sha,
+                "value": new,
             }
             for k in keys
         }
@@ -524,6 +616,7 @@ async def test_under_postgres_a_keeper_delivered_between_the_two_reads_is_found(
                 "memory_type": "semantic",
                 "memory_id": "auth-k",
                 "content_sha256": sha,
+                "value": VALUE,
             }
             for k in keys
         }

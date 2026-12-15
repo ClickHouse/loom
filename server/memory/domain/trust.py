@@ -178,6 +178,11 @@ def content_sha256_of(value: Any) -> str:
     whose served value this hashes from the same model."""
     if content_hash_mode() == "complete":
         return served_content_sha256(value)
+    return projection_content_sha256(value)
+
+
+def projection_content_sha256(value: Any) -> str:
+    """The previous build's content token, independently of the current read mode."""
     if not isinstance(value, dict):
         return served_content_sha256(value)
     rendered = _projection_rendering(value)

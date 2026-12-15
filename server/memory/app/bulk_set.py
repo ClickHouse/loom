@@ -100,6 +100,7 @@ from server.memory.domain.conflicts import (
 )
 from server.memory.domain.memory_types import is_definition, is_embedded
 from server.memory.domain.temporal_sql import LIVE_STATUSES
+from server.memory.domain.trust import projection_content_sha256
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import conflicts as conflicts_store
 from server.memory.store import identity_key, pg_memory, pg_publish, review_gate
@@ -112,6 +113,7 @@ from server.memory.store.pg_memory import (
     PeerErased,
     write_recheck,
 )
+from server.memory.store.rows import parse_memory_value
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
@@ -250,7 +252,11 @@ async def _bulk_identity_dupes(
     _dedup_scope = str(_settings_dedup.memory_bulk_dedup_scope)
     if _dedup_scope == "identity" and input.entries:
         try:
-            _shas = sorted({_content_sha256(entry.value) for entry in input.entries})
+            complete_shas = {_content_sha256(entry.value) for entry in input.entries}
+            # An older writer may have stored a projection token for complete content.
+            _shas = sorted(
+                complete_shas | {projection_content_sha256(entry.value) for entry in input.entries}
+            )
             params: dict[str, Any] = {
                 "org": input.org,
                 "ns": input.namespace,
@@ -287,7 +293,8 @@ async def _bulk_identity_dupes(
                 SELECT argMax(content_sha256, version) AS head_sha, session_id, memory_key,
                        toString(argMax(memory_id, version)) AS memory_id,
                        argMax(memory_type, version) AS memory_type,
-                       argMax(tags, version) AS head_tags
+                       argMax(tags, version) AS head_tags,
+                       argMax(value, version) AS head_value
                 FROM loom.memory
                 WHERE {identity}
                   AND (session_id, memory_key) IN (
@@ -317,9 +324,12 @@ async def _bulk_identity_dupes(
             for _r in _rows:
                 if is_definition(_r):
                     continue  # a definition's key is its identity: no other entry folds into it
+                complete_sha = _content_sha256(parse_memory_value(_r["head_value"]))
+                if complete_sha not in complete_shas:
+                    continue  # a projection match alone cannot establish equality
                 scope = fact_scope.scope_key(_r["head_tags"], str(_r["session_id"]))
                 identity_dupes.setdefault(
-                    (hash_text(_r["head_sha"]), scope),
+                    (complete_sha, scope),
                     (str(_r["memory_key"]), str(_r["memory_id"])),
                 )
         except Exception as e:  # noqa: BLE001 — a dedup read never blocks an ingest
@@ -357,6 +367,7 @@ async def _keepers_on_the_authority(
             "memory_id": str(h["memory_id"]),
             "memory_type": h["memory_type"],
             "head_tags": list(h.get("tags") or []),
+            "head_value": h["value"],
         }
         for k, r in zip(keys, rows, strict=True)
         if (h := heads.get(k)) is not None
