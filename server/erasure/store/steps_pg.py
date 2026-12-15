@@ -398,7 +398,8 @@ async def _capture_history(
     """Keep payload fingerprints and dependent keys before native history is removed.
 
     Delivered revisions may retain only typed metadata. Their plaintext is captured
-    from ClickHouse history by the refusal step; their keys still find raw dependents.
+    from `loom.memory_versions` by `memory.refusals.delivered`, after this step's wait;
+    their keys still find raw dependents.
     Each batch's refusals also go to the refusal twin before the page commits.
     """
     from server.erasure.store.refusals import capture_native_chunks, record_with_twin

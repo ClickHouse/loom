@@ -302,12 +302,13 @@ def served_to_enough(conditions: CopyRuleConditions, row: Any, readers: frozense
 def verified_by_another(row: Any) -> bool:
     """Whether a person other than the row's writer attested the row's current content:
     the one signal a writer cannot produce alone. A service account's attestation, the
-    writer's own and one bound to an earlier hash do not count."""
+    writer's own (in any case: a decision's attestation is stored case-folded) and one
+    bound to an earlier hash do not count."""
     by = row.verified_by or ""
     return (
         trust.attests(by, row.verified_sha256, row.content_sha256)
         and by.startswith(trust.HUMAN_PREFIX)
-        and by != (row.actor or "")
+        and trust.fold_principal(by) != trust.fold_principal(row.actor or "")
     )
 
 

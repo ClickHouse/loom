@@ -68,20 +68,13 @@ class _Entry:
 
 @dataclass
 class _Flush:
-    """When a flush started, and its fence admissions so far (`counting_admission`)."""
+    """When a flush started, and when it ended."""
 
     started: float
-    admissions: list[tuple[float, str]]
     ended: float | None = None
 
     def took_s(self, now: float) -> float:
         return (now if self.ended is None else self.ended) - self.started
-
-    def fence_wait_s(self) -> float:
-        return sum(seconds for seconds, _ in self.admissions)
-
-    def last_fence(self) -> str:
-        return next((fence for _, fence in reversed(self.admissions) if fence), "")
 
 
 @dataclass
@@ -217,10 +210,9 @@ async def _run(batch: _Batch) -> None:
                 await asyncio.sleep(wait)
             batch.sending, batch.queue = batch.queue, []
             batch.tokens -= 1
-            with lease_writes.counting_admission() as admissions:
-                flush = _Flush(time.monotonic(), admissions)
-                batch.flush = flush
-                await _flush(batch.sending)
+            flush = _Flush(time.monotonic())
+            batch.flush = flush
+            await _flush(batch.sending)
             flush.ended = time.monotonic()
             batch.ahead, batch.flush = flush, None
             batch.sending = []
@@ -349,31 +341,27 @@ def _fail(entry: _Entry, error: BaseException, stage: str) -> None:
     logged, and its waiting writer told its publication is pending.
 
     The line names the stage that left it ('queued' or 'after_read': its lease ran out
-    before its send; 'unanswered' or 'refused' by ClickHouse, a fence or the lease
-    store; 'retirement'; 'flush_failed') and its cause, with the flush's timing. For
-    'queued' that is the flush ahead's, which held the queue, or none when that flush
-    ended before the entry was queued. `flush_size` counts the whole flush's commits."""
+    before its send; 'unanswered' or 'refused' by ClickHouse or an erasure's refusal;
+    'retirement'; 'flush_failed') and its cause, with the flush's timing. For 'queued'
+    that is the flush ahead's, which held the queue, or none when that flush ended
+    before the entry was queued. `flush_size` counts the whole flush's commits."""
     batch = _batch()
     now = time.monotonic()
     flush = batch.flush
     started = flush.started if flush is not None else now
-    ahead = ""
     if stage == "queued":
         flush = batch.ahead
         if flush is None or flush.ended is None or flush.ended <= entry.queued_at:
             flush = None  # no flush held this entry in the queue
-        ahead = f" ahead_fence={flush.last_fence() if flush is not None else ''}"
     log.warning(
         "pg_batch: left to the delivery worker: stage=%s cause=%s flush_size=%d queued_s=%.2f"
-        " lease_left_s=%.2f flush_s=%.2f fence_wait_s=%.2f%s",
+        " lease_left_s=%.2f flush_s=%.2f",
         stage,
         lease_writes.cause_summary(error),
         len(batch.sending),
         now - entry.queued_at,
         entry.committed.deadline - started,
         flush.took_s(now) if flush is not None else 0.0,
-        flush.fence_wait_s() if flush is not None else 0.0,
-        ahead,
     )
     entry.error = error
     if not entry.done.done():
@@ -601,14 +589,16 @@ async def _publish(group: list[_Entry]) -> None:
 
     async def send(documents: list[dict[str, Any]]) -> None:
         for block in partition_blocks(documents, created_month):
-            admitted = await inserts.insert_embedding_rows(block, ch=ch)
+            admitted = await inserts.insert_embedding_rows(block, ch=ch, delivered=True)
             acknowledged.update(_doc_key(row) for row in admitted)
 
     async def send_documents() -> None:
-        # Both sends acquire the same consent fences; competing can split their claims.
-        await rows_finished.wait()
-        if not rows_landed:
-            served.update((i, {}) for i in stubbed)
+        # Each send checks its own refusals and heads, so only a stub waits for its row.
+        # A group with one waits whole: one documents insert, not two.
+        if stubbed:
+            await rows_finished.wait()
+            if not rows_landed:
+                served.update((i, {}) for i in stubbed)
         await send([d for e in group for d in served.get(id(e), {}).values()])
         # Once more, never a loop, for the documents refused over a head that moved.
         again = await _onto_moved_heads(group, served, acknowledged)

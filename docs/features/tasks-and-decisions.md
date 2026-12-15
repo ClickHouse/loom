@@ -1028,6 +1028,30 @@ loom questions dismiss 1a2b3c4d --reason "Settled in the design review."
 
 `--json` prints each operation's answer. The [CLI reference](../reference/cli.md) lists the command.
 
+### Client coverage
+
+- **Claude Code plugin.** Where the memory plane runs, the session start tells the person how many open questions for
+  them wait in the namespace's question inbox, with where to answer them, the dashboard and `loom questions`, at most
+  once a day; the agent's task-inbox line leaves the question inboxes out. An answer the person gives to the agent's
+  own question in the session (AskUserQuestion) is recorded as a decision with `answered_via: in_session` and the
+  session's run, unless `capture_asked_decisions` is off. Every reader of the namespace sees it, also while
+  conversation logging is off, and the person's user erasure leaves it, as it leaves any answer. While the
+  namespace's logging is off, nothing is recorded until a session start told the person once
+  ([data handling](integrations/claude-code.md#data-handling)). It is a [precedent](#asking) like an answer in the
+  dashboard, keyed by the question's text alone: the next answer to the same text in the namespace, from any session,
+  revises it, and a later question of that text from one of the person's runs that offers the chosen label is settled
+  by it unless the ask passes `force`. A short question such as "How should I proceed?" can therefore meet an
+  unrelated one; `capture_asked_decisions=false` keeps in-session answers out of the precedents.
+- **Codex plugin.** The same count, which the agent relays naming the dashboard alone. Codex has no question tool of
+  its own, so no answer is captured. The session start tells the agent its run id, to ask a person who attends the
+  conversation there, and to use `question.ask` only in a headless run; where `CI` or agent mode says no person
+  attends, to ask with `question.ask`.
+- **The `loom-code` skill.** It tells an agent whose person is in the conversation to ask there, and to use
+  `question.ask` only when no person attends or the person asks to queue the question.
+- **Other clients.** An agent asks with `question.ask` over MCP or the SDKs, and the person answers on the Tasks page
+  or with `loom questions`. A `decision.record` body that claims `in_session` is stored as such only as
+  [how a decision was answered](#how-a-decision-was-answered) says.
+
 ### The question as a task
 
 A question is a task of kind `question`: `task.get`, `task.list`, `task.history` and the Tasks board read it, and

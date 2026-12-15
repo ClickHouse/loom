@@ -762,6 +762,32 @@ number of `paths` and `symbols` the call names, or 1 when it names none.
 }
 ```
 
+### `question.ask`
+
+Queues a question for the person of the session's run, who answers it on the
+dashboard; nobody answers during the session, so every call, an ask or a poll
+with `question_id`, answers `open` with no answer and no precedent.
+`question_id` is the call's `question_id`, or
+`5b2f9c1e-0000-4000-8000-00000000a5c1` when it names none. `run_id` is the
+call's `run_id`, or `cc-eval-session` when it names none. `inbox` is
+`questions-` and the call's `namespace`, or `questions-eval` when it names none.
+
+```json
+{
+  "question_id": "5b2f9c1e-0000-4000-8000-00000000a5c1",
+  "inbox": "questions-eval",
+  "run_id": "cc-eval-session",
+  "addressed_to": "human:eval@example.com",
+  "status": "open",
+  "precedents": [],
+  "answer": null,
+  "run_ended": false,
+  "next": "Call question.ask again with question_id \"5b2f9c1e-0000-4000-8000-00000000a5c1\", to \"questions-eval\" and wait_seconds (up to 30) to wait for the answer.",
+  "waited_ms": 0,
+  "ignored_args": []
+}
+```
+
 ### `namespace.validate`
 
 One answer, with the call's `namespace` in it:

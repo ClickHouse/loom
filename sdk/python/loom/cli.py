@@ -1,6 +1,6 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
-copy-rule | proposals | history | corrections | reports | worklist | holds | memory |
-namespace | instructions | repo-group | docs | agent-use | rename-plan | suites |
+copy-rule | proposals | review | history | corrections | reports | worklist | holds |
+memory | namespace | instructions | repo-group | docs | agent-use | rename-plan | suites |
 definitions | learnings | stewardship | tasks | git-hook | runs | guardrails | why |
 catch-up | questions`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
@@ -221,6 +221,7 @@ from loom import (
     cli_rename,
     cli_repo_groups,
     cli_reports,
+    cli_review,
     cli_runs,
     cli_skill,
     cli_stewardship,
@@ -254,6 +255,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("skill", cli_skill),
     ("copy-rule", cli_copy_rule),
     ("proposals", cli_proposals),
+    ("review", cli_review),
     ("history", cli_history),
     ("corrections", cli_corrections),
     ("reports", cli_reports),

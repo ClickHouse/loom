@@ -11,6 +11,7 @@ from typing import Any
 
 from server.core import pg
 from server.core.ch import sequential_reads
+from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.store import pg_memory
@@ -161,6 +162,15 @@ _SAME_STATE_COLS = tuple(
 _STATE_HASH = f"cityHash64(tuple({', '.join(_SAME_STATE_COLS)}))"
 
 
+# The columns of a version `HistoryVersion` reads, its value aside.
+_HISTORY_COLS = """memory_id, version, confidence, source_trace, pinned,
+               created_at, updated_at, expires_at, tombstoned_at, redacted_at, redaction_reason,
+               actor, source_class, agent, user_id, session_id, status, conflict_with, tags,
+               sensitivity, verified_at, verified_by, verified_sha256,
+               lock_mode, lock_reason, lock_until,
+               valid_at, valid_to, temporal_anchor, invalid_at, rejection_reason"""
+
+
 async def list_history(
     identity: Identity,
     memory_key: str,
@@ -206,12 +216,7 @@ async def list_history(
     # The version list is read without the value column (the union scans the
     # identity's whole history), then the values
     # of the listed versions alone — 13.6 MB → under 1 MB for eight versions.
-    cols = """memory_id, version, confidence, source_trace, pinned,
-               created_at, updated_at, expires_at, tombstoned_at, redacted_at, redaction_reason,
-               actor, source_class, agent, user_id, session_id, status, conflict_with, tags,
-               sensitivity, verified_at, verified_by, verified_sha256,
-               lock_mode, lock_reason, lock_until,
-               valid_at, valid_to, temporal_anchor, invalid_at, rejection_reason"""
+    cols = _HISTORY_COLS
     params = {
         "org": identity.org,
         "ns": identity.namespace,
@@ -302,6 +307,38 @@ async def list_history(
             )
         )
     return out
+
+
+async def versions_by_hashes(
+    identity: Identity, memory_key: str, hashes: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, HistoryVersion]:
+    """content hash -> the newest version of the key holding it, with its value: the texts
+    a decision's review records name by hash. A hash no version holds any longer
+    (deleted by a purge, an erasure or a mutation) is absent."""
+    wanted = sorted({h for h in hashes if h})
+    if not wanted:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT {_HISTORY_COLS}, value, toString(value_json) AS value_json, content_sha256
+        FROM loom.memory_versions FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{a:String}}
+          AND user_id = {{u:String}} AND session_id = {{s:String}} AND memory_key = {{k:String}}
+          AND content_sha256 IN {{hashes:Array(String)}}
+        ORDER BY version DESC
+        LIMIT 1 BY content_sha256
+        """,
+        params={
+            "org": identity.org,
+            "ns": identity.namespace,
+            "a": identity.agent,
+            "u": identity.user_id,
+            "s": identity.session_id,
+            "k": memory_key,
+            "hashes": wanted,
+        },
+    )
+    return {hash_text(r["content_sha256"]): HistoryVersion.from_row(r) for r in rows}
 
 
 async def find_history_target(

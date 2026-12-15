@@ -4,7 +4,8 @@ tombstone copies."""
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -140,21 +141,43 @@ WHERE org = {org:String}
 LIMIT 1000"""
 
 
-# The keys of the active decision records each run of `{rids}` recorded, its `{per}`
-# newest a run by when each was made (`DecisionRecord.made_at`: the stated time, else the
-# write time), the order the run's decisions are served in. A record names its run only
-# inside its JSON, so the read parses every active decision record of the namespace: once
-# per namespace, for any number of runs.
-_DECISION_KEYS_FOR_RUNS = f"""
-SELECT JSONExtractString(record_json, 'run_id') AS rid, memory_key,
-  max(ifNull(valid_at, created_at)) AS made
-FROM loom.memory_records FINAL
-WHERE {_ACTIVE}
-  AND JSONExtractString(record_json, 'run_id') IN {{rids:Array(String)}}
-GROUP BY rid, memory_key
-ORDER BY made DESC
-LIMIT {{per:UInt32}} BY rid
+# Decision record versions read of one run at most, its newest: far above the 50 decisions
+# a run serves at most and their revisions. Each run has its own share, so a busy run never
+# cuts another run's records out of the read.
+RUN_RECORDS_MAX = 1_000  # not a setting: the scale bound of one run's read
+
+# The decision records the named runs wrote: their run-id field rows, read on the sort-key
+# prefix (org, namespace, schema_name, field_name) plus the bloom index on value_string. A
+# field row is written with its record and a revision mints a new record id, so the value
+# is the record's run id. No FINAL: a field row read twice names the same pair, and the
+# caller deduplicates the ids. `lim` holds every run's share, so only the share cuts.
+_RUN_FIELD_ROWS = f"""
+SELECT toString(record_id) AS rec, value_string AS rid
+FROM loom.memory_record_fields
+WHERE org = {{org:String}}
+  AND namespace = {{ns:String}}
+  AND schema_name = {{schema:String}}
+  AND field_name = 'run_id'
+  AND value_string IN {{rids:Array(String)}}
+ORDER BY created_at DESC
+LIMIT {RUN_RECORDS_MAX} BY rid
 LIMIT {{lim:UInt32}}"""
+
+# Those records' keys, when each was made (`DecisionRecord.made_at`: the stated time, else
+# the write time) and whether it is current. The PREWHERE names sort-key columns only, so
+# FINAL still merges every version of a record and the state is its newest; it reads the
+# record_id column of the namespace's decision records, the other columns only in granules
+# holding a match, and never record_json. One row a record id, so `lim`, the number of ids
+# bound, never cuts.
+_RECORD_STATES = """
+SELECT toString(record_id) AS rec, memory_key, ifNull(valid_at, created_at) AS made,
+  status = 'active' AND tombstoned_at IS NULL AS current
+FROM loom.memory_records FINAL
+PREWHERE org = {org:String}
+  AND namespace = {ns:String}
+  AND schema_name = {schema:String}
+  AND record_id IN {ids:Array(UUID)}
+LIMIT {lim:UInt32}"""
 
 
 class ActiveRecord(NamedTuple):
@@ -385,19 +408,75 @@ async def decision_keys_for_runs(
     ch: _CHClient | None = None,
 ) -> list[tuple[str, str]]:
     """`(run_id, memory_key)` of the active decision records each of `run_ids` recorded in
-    the namespace, newest made first, at most `per_run` a run. The ids are bound a slice at
-    a time; each slice parses every active decision record of the namespace."""
-    ch = ch or _default_client()
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespace,
-        "schema": SCHEMA_NAME,
-        "rids": list(run_ids),
-        "per": per_run,
-        "lim": per_run * len(run_ids),
-    }
-    rows = await query_all_sliced(ch, _DECISION_KEYS_FOR_RUNS, params, "rids")
-    return [(str(r["rid"]), str(r["memory_key"])) for r in rows]
+    the namespace, newest made first, at most `per_run` a run. The run ids are bound a
+    slice at a time; their field rows name the records, whose keys and states are read
+    without their JSON."""
+    fields, states = await _run_records(org, namespace, run_ids, ch or _default_client())
+    return _keys_by_run(fields, states, current=True, per_run=per_run)
+
+
+async def departed_decision_keys_for_runs(
+    org: str,
+    namespace: str,
+    run_ids: Sequence[str],
+    *,
+    per_run: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str]]:
+    """`(run_id, memory_key)` of the decisions each of `run_ids` recorded in the namespace
+    that no active record of that run holds any more (retired, superseded, or revised
+    under another run), newest made first, at most `per_run` a run. Bound a slice at a
+    time, as `decision_keys_for_runs`."""
+    fields, states = await _run_records(org, namespace, run_ids, ch or _default_client())
+    return _keys_by_run(fields, states, current=False, per_run=per_run)
+
+
+async def _run_records(
+    org: str, namespace: str, run_ids: Sequence[str], ch: _CHClient
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The run-id field rows of `run_ids`' decision records, then those records' states."""
+    params: dict[str, Any] = {"org": org, "ns": namespace, "schema": SCHEMA_NAME}
+    rids = list(run_ids)
+    fields = await query_all_sliced(
+        ch, _RUN_FIELD_ROWS, params | {"rids": rids, "lim": RUN_RECORDS_MAX * len(rids)}, "rids"
+    )
+    ids = list(dict.fromkeys(str(r["rec"]) for r in fields))
+    states = await query_all_sliced(
+        ch, _RECORD_STATES, params | {"ids": ids, "lim": len(ids)}, "ids"
+    )
+    return fields, states
+
+
+def _keys_by_run(
+    fields: Iterable[Mapping[str, Any]],
+    states: Iterable[Mapping[str, Any]],
+    *,
+    current: bool,
+    per_run: int,
+) -> list[tuple[str, str]]:
+    """`(run_id, memory_key)` grouped by run and key: with `current`, the groups holding a
+    current record, made at its newest current record; else the groups holding none, made
+    at their newest record. Newest first, at most `per_run` a run."""
+    run_of = {str(f["rec"]): str(f["rid"]) for f in fields}
+    # (run, key) -> (holds a current record, made): a current record outranks any other.
+    groups: dict[tuple[str, str], tuple[bool, datetime]] = {}
+    for s in states:
+        if (run := run_of.get(str(s["rec"]))) is None:
+            continue
+        group, seen = (run, str(s["memory_key"])), (bool(s["current"]), s["made"])
+        groups[group] = max(groups.get(group, seen), seen)
+    picked = sorted(
+        ((made, group) for group, (live, made) in groups.items() if live == current),
+        key=lambda item: item[0],
+        reverse=True,
+    )
+    taken: Counter[str] = Counter()
+    out: list[tuple[str, str]] = []
+    for _, (run, key) in picked:
+        if taken[run] < per_run:
+            taken[run] += 1
+            out.append((run, key))
+    return out
 
 
 async def live_writer_record(

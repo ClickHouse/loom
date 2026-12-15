@@ -3003,33 +3003,32 @@ full stop covers it.
 
 153. **An erasure captures what its removed deliveries landed** (Postgres authority; no
      migration, no setting and no gate): N's saga runs a step after `pg_memory.delete`,
-     `memory.refusals.delivered`, which records refusals again from the scope's
-     `loom.memory_versions` and `loom.memory_embeddings` rows, so a memory row or search
-     document of either build that lands after the `memory.refusals` step read history is
-     captured before the ClickHouse steps remove it. A ClickHouse-authority saga does not
-     run it. Nor does a replay after a restore: after a Postgres restore ClickHouse holds
-     what was written after the erasure, and a replay after a ClickHouse restore runs no
-     `pg_memory.delete`, so no wait has late landings to capture, and the refusals the first
-     run recorded are in Postgres, which that restore leaves alone. A resumed saga that runs
-     `pg_memory.delete` again (a census found its rows) runs `memory.refusals.delivered`
-     again too. An open erasure requeued after a Postgres restore runs both captures again:
-     the restore can undo refusal rows they recorded while ClickHouse's checkpoint still
-     lists them, and the scope's intake is still blocked, so the rerun refuses no later
-     write. The rerun reads only what ClickHouse still holds, so a refusal the restore
-     undid is lost once the saga has run the ClickHouse steps after the captures
-     (`memory_versions.delete` among them), and so is every refusal a completed erasure
-     recorded after the restore's point, since its Postgres-restore replay runs no
-     capture. That holds for both captures' refusals, with or without the Keeper fence. Rule
-     265's twin gives those back for every capture page that a build writing it recorded.
-     N-1 does not know the step, so a saga N-1 resumes leaves it out, and one N resumes
-     after N-1's `pg_memory.delete` runs it, past that step's wait. N still holds the
-     `memory_refusal/` Keeper fence through a delivery's own send, since N-1's refusal
-     step waits only for those fences and N-1 does not run the capture.
+     `memory.refusals.delivered`, the one capture of the scope's `loom.memory_versions` and
+     `loom.memory_embeddings` rows (rule 317). It reads them once that step has waited out
+     the leases of the deliveries it removed, so a memory row or search document that a
+     delivery of either build lands during the saga is captured before the ClickHouse steps
+     remove it. A ClickHouse-authority saga does not run it. Nor does a replay after a
+     restore: after a Postgres restore ClickHouse holds what was written after the erasure,
+     and a replay after a ClickHouse restore runs no `pg_memory.delete`, so no wait has late
+     landings to capture, and the refusals the first run recorded are in Postgres, which
+     that restore leaves alone. A resumed saga that runs `pg_memory.delete` again (a census
+     found its rows) runs `memory.refusals.delivered` again too. An open erasure requeued
+     after a Postgres restore runs both captures again: the restore can undo refusal rows
+     they recorded while ClickHouse's checkpoint still lists them, and the scope's intake is
+     still blocked, so the rerun refuses no later write. The rerun reads only what
+     ClickHouse still holds, so a refusal the restore undid is lost once the saga has run
+     the ClickHouse steps after the captures (`memory_versions.delete` among them), and so
+     is every refusal a completed erasure recorded after the restore's point, since its
+     Postgres-restore replay runs no capture. That holds for both captures' refusals, with
+     or without the fence. Rule 265's twin gives those back for every capture page that a
+     build writing it recorded. N-1 does not know the step, so a saga N-1 resumes leaves it
+     out, and one N resumes after N-1's `pg_memory.delete` runs it, past that step's wait.
+     Rule 317 drops the `memory_refusal/` fence from a delivery's own send.
      `tests/unit/test_pg_authority.py` checks the step's place,
      `tests/unit/test_memory_refusals.py` that it reads only those two tables, takes no
-     Keeper drain and tags its statements apart, `tests/unit/test_restore_reconcile.py` that
-     a Postgres-restore replay leaves it out, that a resume rerunning `pg_memory.delete`
-     runs it again and that a Postgres-restore requeue reruns both captures, and
+     drain and tags its statements apart, `tests/unit/test_restore_reconcile.py` that a
+     Postgres-restore replay leaves it out, that a resume rerunning `pg_memory.delete` runs
+     it again and that a Postgres-restore requeue reruns both captures, and
      `tests/integration/test_pg_authority.py` a memory row and a search document that land
      after the refusal step.
 
@@ -6126,7 +6125,64 @@ full stop covers it.
      of -1, but its status and gauges list no JVM tier, and it neither writes nor
      forgets the record. The mixed-version gate does not check this rule.
 
-317. **An MCP request's `id` is bounded by N only** (`POST /mcp`; no migration, no stored
+317. **A delivery's send takes no refusal fence** (Postgres authority; no migration, no
+     setting and no gate): a flush's memory rows, search documents and old vectors'
+     retirement, and the publication lanes' sends, take no `memory_refusal/` stripe and hold
+     only the refusal locks and checks in Postgres, under their delivery lease. The
+     `memory.refusals` step's drain therefore no longer waits for them, and the step reads
+     neither `loom.memory_versions` nor `loom.memory_embeddings`:
+     `memory.refusals.delivered` (rule 153) is the one capture of both, after
+     `pg_memory.delete` has waited out every lease of the deliveries it removed, so it
+     records whatever such a send landed. A 1.4 process fences its own sends but runs no
+     such capture, so its saga would miss a row N's send lands after its refusal step. N is
+     the first release after 1.4, whose upgrade is a full stop, so no N-1 process serves
+     beside it, and a saga a 1.4 process started and N resumes runs the capture after
+     `pg_memory.delete`, whichever build ran that step. Every other sender keeps its fence
+     and the drain before the first capture. The decision purge (rule 311) waits out the
+     leases of the deliveries it removes in Postgres before its ClickHouse deletes, so their
+     sends have ended by then. A delivery it did not remove, of a key committed again or an
+     id its first read missed, can land between those deletes, so the purge's residue check
+     also counts the keys' Postgres heads and leaves such a key unconfirmed for its next
+     call. Under the ClickHouse authority every sender keeps its fence and the first capture
+     reads both tables, since that saga runs no second capture. A rollback is the full
+     stop's restore: N stores nothing for this rule, and N-1's sends take the fence again.
+     `tests/unit/test_delivery_sends_unfenced.py` checks the four sends, that one outside a
+     delivery lease raises and the senders that keep their fence,
+     `tests/unit/test_decision_purge.py` that such a key stays unconfirmed,
+     `tests/unit/test_memory_refusals.py` that under Postgres the two captures read each
+     source table once and that under the ClickHouse authority the first reads every table,
+     and `tests/integration/test_pg_authority.py` a send held inside its insert while the
+     refusal step drains; the mixed-version gate does not check this rule.
+
+318. **Decision review records** (`loom.decision_reviews`, migration
+     `251_decision_reviews.sql`): `memory.verify` and `stewardship.review` of a decision
+     write records, and the `decision_cascade` worker's review leg runs, only once every
+     replica runs this migration (`fleet_at(ch, DECISION_REVIEW_MIGRATION)`, cached true
+     for 60 seconds). Until then N writes the attestation alone, as N-1 does. Every N
+     read folds an attestation no record explains as a record of the attestation's actor
+     (on a decision with no record, or when the attestation is newer than every record
+     and its actor has none standing), so N-1's confirmations read `confirmed` at once;
+     the backfill, the next review and the leg store that record under one id. N reads
+     `confirmation` on every read of a decision; N-1 serves no `confirmation` and no
+     `reviews`, and ignores `include_reviews`. N's extractor reads the records of its
+     own rows and holds the review guards; N-1's has none, and no record N writes
+     rejects or corrects a row, so the extractors agree. **Rollback** leaves the records
+     in place and unread. The attestation N-1's last confirmation of a decision leaves is
+     folded by N's reads once N serves again, as above. An earlier confirmation that a
+     later N-1 attestation overwrote, a revoke, or a `correction_requested` or
+     `needs_evidence` review that N-1 makes on a decision that has records is not
+     recorded: once N serves alone the records decide again, so `confirmation` and
+     `verified_by` disagree on that decision until its next review or leg repair
+     rewrites `verified_by` from the records. Repeat each such review then; N-1's audit
+     rows for `memory.verify` and `stewardship.review` since the rollback name them. A
+     namespace or user erasure N-1 runs leaves the records of its scope: run
+     `loom erasure-re-verify --completed-since <rollback start> --resume` once N serves
+     alone. A decision purge N-1 runs leaves the purged decision's records (reviewer
+     names, reasons, notes; no decision text): delete them with the statement in
+     [upgrades](../operations/upgrades.md#rollback). The mixed-version gate does not
+     check this rule.
+
+319. **An MCP request's `id` is bounded by N only** (`POST /mcp`; no migration, no stored
      form): N answers invalid request `-32600` under the id `loom-transport`, and runs
      nothing, for a request whose `id` is not a string of valid UTF-8 and at most 4,096
      bytes as JSON with every non-ASCII character escaped or an integer of at most 128

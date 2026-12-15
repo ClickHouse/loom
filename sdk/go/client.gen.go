@@ -899,6 +899,12 @@ type ConfirmResultOut = wire.ConfirmResultOut
 // ConfirmShares is a model used by Loom operations.
 type ConfirmShares = wire.ConfirmShares
 
+// Confirmation is a model used by Loom operations.
+type Confirmation = wire.Confirmation
+
+// ConfirmedBy is a model used by Loom operations.
+type ConfirmedBy = wire.ConfirmedBy
+
 // ConflictBacklog is a model used by Loom operations.
 type ConflictBacklog = wire.ConflictBacklog
 
@@ -2765,6 +2771,9 @@ type MarkRef = wire.MarkRef
 // MarkTrendDay is a model used by Loom operations.
 type MarkTrendDay = wire.MarkTrendDay
 
+// MarkedWrong is a model used by Loom operations.
+type MarkedWrong = wire.MarkedWrong
+
 // MemoryAgentsListInput is the request to memory.agents_list.
 type MemoryAgentsListInput = wire.MemoryAgentsListInput
 
@@ -4390,6 +4399,9 @@ type RequirementView = wire.RequirementView
 
 // ResourceIdentity is a model used by Loom operations.
 type ResourceIdentity = wire.ResourceIdentity
+
+// ReviewEntry is a model used by Loom operations.
+type ReviewEntry = wire.ReviewEntry
 
 // RunActiveInput is the request to run.active.
 type RunActiveInput = wire.RunActiveInput
