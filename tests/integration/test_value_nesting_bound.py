@@ -356,17 +356,18 @@ async def test_each_dot_of_an_object_key_is_a_level_of_a_value(caller: _Caller) 
 
 # Stored texts no write stores: nested deeper than the parser reads, as arrays and as
 # the object of one dotted key, and a key whose parts, alone or with the arrays it
-# holds, are more than the JSON column parses inside one another.
+# holds, are more than the JSON column parses inside one another. The arrays are as
+# many as a write accepts: a client that reads the column decodes their type by name.
 _STORED_DEEPER = {
     "arrays-20000": _text(20_000),
     "key-of-10000-parts": json.dumps(_dotted(10_000)),
     "key-of-1500-parts": json.dumps(_dotted(1_500)),
-    "key-of-600-parts-holding-500-arrays": json.dumps(
-        {".".join("a" for _ in range(600)): _arrays(500)}
+    "key-of-950-parts-holding-100-arrays": json.dumps(
+        {".".join("a" for _ in range(950)): _arrays(100)}
     ),
 }
 # The shapes the parser reads: an answer serves them cut, with the note.
-_SERVED_CUT = {"key-of-1500-parts", "key-of-600-parts-holding-500-arrays"}
+_SERVED_CUT = {"key-of-1500-parts", "key-of-950-parts-holding-100-arrays"}
 
 
 @pytest.mark.parametrize("shape", sorted(_STORED_DEEPER))

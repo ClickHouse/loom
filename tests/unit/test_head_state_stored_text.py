@@ -180,8 +180,8 @@ def test_a_version_row_carries_a_json_column_the_store_parses(parts: int) -> Non
 
 def test_a_version_row_counts_the_arrays_a_dotted_key_holds() -> None:
     """Fails when only the objects of a rendering are counted: the column parses arrays
-    and objects to one depth, so a key of 600 parts that holds 500 arrays renders nested
-    1,100 with 600 objects, and its copy carries the stored text. One that renders
+    and objects to one depth, so a key of 950 parts that holds 100 arrays renders nested
+    1,050 with 950 objects, and its copy carries the stored text. One that renders
     nested 999 is carried as read."""
 
     def held(parts: int, arrays: int) -> tuple[str, str]:
@@ -189,7 +189,7 @@ def test_a_version_row_counts_the_arrays_a_dotted_key_holds() -> None:
         stored = '{"' + ".".join("a" for _ in range(parts)) + '": ' + leaf + "}"
         return stored, '{"a":' * parts + leaf + "}" * parts
 
-    stored, rendering = held(600, 500)
+    stored, rendering = held(950, 100)
     head = _projected(stored, rendering)
     copy = rows.build_memory_version_row(head, version=head.version + 1)
     assert copy["value"] == stored and copy["value_json"] == stored
