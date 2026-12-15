@@ -62,7 +62,6 @@ from server.code.app.index.seed_state import (
     FINISH,
     GIVING_UP,
     HEAL,
-    RUNNING,
 )
 from server.settings import settings
 
@@ -578,7 +577,7 @@ async def _heal_phase(
             cfg.org,
             cfg.namespace,
             HEAL,
-            expect=RUNNING,
+            expect=(HEAL,),
             head=head,
             tries=tries,
             **{_UNINDEXABLE: unindexable, _RETIRED: sorted(retired)},
@@ -645,20 +644,21 @@ async def _scope(cfg: Any, head: str) -> Any:
 
 
 async def _retire_payload(repo: Any, cfg: Any, paths: list[str], *, keep_row: bool = False) -> None:
-    """Retire the branch's rows of `paths`: `ingest.tombstone_file` for the graph, the
-    facets, the served model's chunks and, unless `keep_row`, the manifest row, then the
-    chunk rows of every other model and table the copy brought (`seed_retire_chunks`). A
-    file deleted on the branch would otherwise stay searchable through a second model's
-    table, which a search that names that model reads directly."""
+    """Retire the branch's rows of `paths`: first the chunk rows of every model and table
+    the copy brought (`seed_retire_chunks`), then `ingest.tombstone_file` for the graph,
+    the facets, the served model's chunks and, unless `keep_row`, the manifest row. The
+    other models' rows go first so a retirement that stops leaves the live manifest for
+    the next heal to find the path by; a manifest tombstoned first hides a path whose
+    other-model rows are still live, which a search naming that model reads directly."""
     from server.code.app.index.ingest import tombstone_file
     from server.embedding.embedder import get_embedder
 
     model = get_embedder().model_name
+    await repo.seed_retire_chunks(cfg.org, cfg.namespace, paths)
     for path in paths:
         await tombstone_file(
             repo, cfg.org, cfg.namespace, path=path, embedding_model=model, keep_row=keep_row
         )
-    await repo.seed_retire_chunks(cfg.org, cfg.namespace, paths)
 
 
 async def _retire_error_payloads(repo: Any, cfg: Any, owed: dict[str, Any]) -> None:
@@ -711,6 +711,13 @@ async def _heal_batch(
     healed = await reconcile.heal(
         repo, cfg, head, stale[:budget], embedder=embedder, stop_after=stop_after
     )
+    healed_ok = [s.path for s in healed.file_stats if not getattr(s, "error", "")]
+    if healed_ok:
+        # A changed file re-embeds the served model only; the copy's rows in every other
+        # model's chunk table are still live with the old content. Retire them (and the
+        # copy's replaced served rows) by the copy's mark, keeping the heal's fresh rows.
+        mark = int((await seed_state.body(cfg.org, cfg.namespace)).get("copy_mark") or 0)
+        await repo.seed_retire_chunks(cfg.org, cfg.namespace, healed_ok, max_version=mark or None)
     left = budget - healed.attempted
     await reconcile.owe_dependents(repo, cfg, owed, list(missing)[: max(0, left)])
     backfilled, refused = await reconcile.backfill_missing(
@@ -815,7 +822,9 @@ async def _edges_phase(
                 rest = batch[first:] + rest[cap:]
             else:
                 through, rest = batch[-1], rest[cap:]
-            await seed_state.advance(org, ns, EDGES, expect=RUNNING, through=through, head=head)
+            await seed_state.advance(
+                org, ns, EDGES, expect=(HEAL, EDGES), through=through, head=head
+            )
             return len(rest)
         through, rest = batch[-1], rest[cap:]
     if owed:
@@ -868,7 +877,9 @@ async def _drain_phase(
     from server.code.app.index.reconcile import drain_dependents_pending
     from server.embedding.embedder import get_embedder
 
-    await seed_state.advance(cfg.org, cfg.namespace, DEPENDENTS, expect=RUNNING, head=head)
+    await seed_state.advance(
+        cfg.org, cfg.namespace, DEPENDENTS, expect=(HEAL, EDGES, DEPENDENTS), head=head
+    )
     while True:
         drained = await drain_dependents_pending(
             repo,
@@ -913,7 +924,7 @@ async def _finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any
     files = len(await repo.file_identities(cfg.org, cfg.namespace))
     # The head is written next, with the seed's own detail: a `finish` phase over a head
     # that carries it is this build publishing, not another build's finish (`publishing`).
-    await seed_state.advance(cfg.org, cfg.namespace, FINISH, expect=RUNNING, head=head)
+    await seed_state.advance(cfg.org, cfg.namespace, FINISH, expect=(DEPENDENTS, FINISH), head=head)
     stage = await finish_first_index(repo, cfg.org, cfg.namespace, head, files, seeded=True)
     await seed_state.complete(cfg.org, cfg.namespace, built_from=base_ns)
     return {"done": files, "total": files, "stage": stage}

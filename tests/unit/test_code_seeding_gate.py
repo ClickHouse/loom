@@ -842,3 +842,55 @@ async def test_a_call_that_checks_no_publication_reads_none_after_the_handler(
     payload = op.input_model.model_construct(org="o", namespace="code-feat")
     await _serve(monkeypatch, transport, op, payload)
     assert repo.reads == []
+
+
+async def test_a_namespace_with_legacy_cursor_rows_and_no_document_is_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import seed_state
+
+    _world(
+        monkeypatch,
+        {
+            "seed_cursor": {"value": "heal"},
+            "chunk_id_seed": {"value": "code-main"},
+            "seed_from": {"value": "code-main"},
+            "git_head": {"value": ""},
+        },
+    )
+
+    async def no_docs(pairs: list[tuple[str, str]]) -> list[None]:
+        return [None for _ in pairs]
+
+    monkeypatch.setattr(seed_state, "read_many", no_docs)
+    assert await common.seeding_each([("o", "code-feat")]) == [("o", "code-feat")]
+    with pytest.raises(BackendUnavailableError):
+        await gates.refuse_unpublished(_op(), _input())
+
+
+async def test_the_publication_bound_check_holds_a_legacy_seed_that_starts_during_the_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import seed_state
+
+    repo = _world(monkeypatch, {"git_head": {"value": "a" * 40}})
+
+    async def no_docs(pairs: list[tuple[str, str]]) -> list[None]:
+        return [None for _ in pairs]
+
+    monkeypatch.setattr(seed_state, "read_many", no_docs)
+
+    async def read() -> str:
+        await common.seeding_each([("o", "code-feat")])
+        repo.state.clear()
+        repo.state.update(
+            {
+                "seed_cursor": {"value": "heal"},
+                "chunk_id_seed": {"value": "code-main"},
+                "seed_from": {"value": "code-main"},
+            }
+        )
+        return "answer"
+
+    with pytest.raises(BackendUnavailableError):
+        await common.bound_to_publication(read)

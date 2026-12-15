@@ -1041,7 +1041,7 @@ async def test_an_offer_records_only_the_candidates_it_offered(seed_control: Any
     """`named` said whether the add named a base; nothing reads it, and the branch's own
     first step re-decides from the candidates it was offered."""
     await seed.offer(_ORG, "code-feat", ["code-main"])
-    assert set(_doc()) == {"phase", "candidates", "at"}
+    assert set(_doc()) == {"phase", "candidates", "epoch", "at"}
     assert _doc()["phase"] == "choose" and _doc()["candidates"] == ["code-main"]
 
 
@@ -1660,3 +1660,153 @@ async def test_the_retire_of_a_deleted_file_covers_every_chunk_table(
     assert n == 4
     assert [sql.split()[2] for sql, _ in ran] == ["loom.code_chunks", "loom.code_chunks_prefix"]
     assert all("tombstoned_at" in sql and params["paths"] == ["src/old.py"] for sql, params in ran)
+
+
+async def test_a_retire_that_stops_after_the_chunk_tables_resumes_from_the_live_manifest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import importlib
+
+    ingest = importlib.import_module("server.code.app.index.ingest")
+    embedder = importlib.import_module("server.embedding.embedder")
+    events: list[Any] = []
+
+    class _Repo:
+        def __init__(self) -> None:
+            self.chunks = {
+                ("code_chunks", "src/a.py"): 1,
+                ("code_chunks_prefix", "src/a.py"): 1,
+            }
+            self.manifest = {"src/a.py"}
+            self.fail = True
+
+        async def seed_retire_chunks(self, org: str, ns: str, paths: list[str], **kw: Any) -> int:
+            events.append(("retire_chunks", list(paths), kw.get("max_version")))
+            for k in list(self.chunks):
+                if k[1] in paths:
+                    del self.chunks[k]
+            return 1
+
+    repo = _Repo()
+
+    async def tombstone_file(
+        repo_: Any, org: str, ns: str, *, path: str, keep_row: bool = False, **kw: Any
+    ) -> None:
+        events.append(("tombstone_file", path, keep_row))
+        if repo.fail:
+            repo.fail = False
+            raise RuntimeError("stopped before the manifest went")
+        repo.manifest.discard(path)
+
+    monkeypatch.setattr(ingest, "tombstone_file", tombstone_file)
+    monkeypatch.setattr(embedder, "get_embedder", lambda: type("E", (), {"model_name": "m"})())
+    with pytest.raises(RuntimeError):
+        await seed._retire_payload(repo, _cfg(), ["src/a.py"])
+    assert repo.chunks == {}, "the other model's rows are gone before the manifest"
+    assert "src/a.py" in repo.manifest, "the live manifest still names the path"
+    assert events[0][0] == "retire_chunks" and events[1][0] == "tombstone_file"
+    await seed._retire_payload(repo, _cfg(), ["src/a.py"])
+    assert repo.manifest == set()
+
+
+async def test_a_changed_file_heal_retires_copied_other_model_rows_and_keeps_fresh_served_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import importlib
+
+    reconcile = importlib.import_module("server.code.app.index.reconcile")
+    ingest = importlib.import_module("server.code.app.index.ingest")
+    embedder = importlib.import_module("server.embedding.embedder")
+    events: list[Any] = []
+
+    class _Repo:
+        def __init__(self) -> None:
+            self.rows = {
+                ("code_chunks", "src/a.py"): (50, False),
+                ("code_chunks_prefix", "src/a.py"): (50, False),
+            }
+
+        async def seed_retire_chunks(
+            self, org: str, ns: str, paths: list[str], *, max_version: int | None = None
+        ) -> int:
+            events.append(("retire", list(paths), max_version))
+            for k, (v, _t) in list(self.rows.items()):
+                if k[1] in paths and (max_version is None or v <= max_version):
+                    self.rows[k] = (v, True)
+            return 1
+
+    repo = _Repo()
+
+    async def heal(repo_: Any, cfg: Any, head: str, paths: list[str], **kw: Any) -> Any:
+        events.append(("heal", list(paths)))
+        for p in paths:
+            repo.rows[("code_chunks", p)] = (200, False)
+        stats = [type("S", (), {"path": p, "error": ""})() for p in paths]
+        return reconcile.HealResult(attempted=len(paths), file_stats=stats)
+
+    async def owe(*a: Any, **k: Any) -> None:
+        return None
+
+    async def resolved(*a: Any, **k: Any) -> None:
+        return None
+
+    async def tombstone_file(*a: Any, **k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(reconcile, "heal", heal)
+    monkeypatch.setattr(reconcile, "owe_dependents", owe)
+    monkeypatch.setattr(reconcile, "resolve_owed_dependents", resolved)
+    monkeypatch.setattr(ingest, "tombstone_file", tombstone_file)
+    monkeypatch.setattr(embedder, "get_embedder", lambda: type("E", (), {"model_name": "m"})())
+    _hold(seed.HEAL, base="code-main", copy_mark=100)
+    await seed._heal_batch(repo, _cfg(), "c" * 40, (["src/a.py"], {}, []), {}, None, None)
+    assert events[0][0] == "heal" and events[1] == ("retire", ["src/a.py"], 100)
+    assert repo.rows[("code_chunks", "src/a.py")] == (200, False), "the fresh served row stays"
+    assert repo.rows[("code_chunks_prefix", "src/a.py")][1] is True, "the stale copy is gone"
+
+
+async def test_the_retire_can_be_bounded_to_the_copy_mark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.store.index import CodeRepo
+    from server.code.store.index.seed_copy import chunk_tables
+    from server.core.vectors import code_tables
+
+    code_tables.reset()
+    ran: list[tuple[str, dict[str, Any]]] = []
+
+    class _Ch:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+            return {"n": 1}
+
+        async def execute(self, sql: str, params: dict[str, Any]) -> None:
+            ran.append((sql, params))
+
+    n = await CodeRepo(_Ch()).seed_retire_chunks(_ORG, "code-feat", ["src/a.py"], max_version=7)
+    assert n == len(chunk_tables())
+    assert all("version <= {max_v:UInt64}" in sql and params["max_v"] == 7 for sql, params in ran)
+
+
+async def test_a_step_cannot_overwrite_a_later_running_phase(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Files(_Repo):
+        async def file_identities(self, org: str, ns: str) -> dict[str, Any]:
+            return {}
+
+    _hold(seed.EDGES, base="code-main")
+    with pytest.raises(seed_state.SeedMoved):
+        await seed._finish(_Files(), _cfg(), "c" * 40, "code-main")
+    assert _doc()["phase"] == "edges", "a stale finish does not write over edges"
+
+    _hold(seed.FINISH, base="code-main")
+    with pytest.raises(seed_state.SeedMoved):
+        await seed._drain_phase(_Repo(), _cfg(), "c" * 40, "code-main", None)
+    assert _doc()["phase"] == "finish", "a stale dependents step does not write over finish"
+
+    repo = _HealRepo(["src/a.py"])
+    await _heal_world(monkeypatch, repo)
+    _hold(seed.EDGES, base="code-main")
+    with pytest.raises(seed_state.SeedMoved):
+        await seed._heal_phase(repo, _cfg(), "c" * 40, {"base": "code-main"}, None, None)
+    assert _doc()["phase"] == "edges", "a stale heal record does not write over edges"

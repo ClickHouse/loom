@@ -28,6 +28,11 @@ _SEEDS: dict[tuple[str, str], str] = {}
 _loaded = False
 _unknown = False
 
+# A `remember` call made while a refresh is awaiting: its sequence number, key and seed,
+# applied after the refresh swaps its snapshot in so a build's seed is never lost.
+_SEQ = 0
+_REMEMBERED: list[tuple[int, tuple[str, str], str]] = []
+
 
 def unknown() -> bool:
     """True while this process has never read the seed documents and its last read failed: an
@@ -43,6 +48,11 @@ def seed_for(org: str, ns: str) -> str:
 
 def remember(org: str, ns: str, seed: str) -> None:
     """Use `seed` for `ns` in this process from now on (the build that wrote it)."""
+    global _SEQ
+    _SEQ += 1
+    _REMEMBERED.append((_SEQ, (org, ns), seed))
+    if len(_REMEMBERED) > 4096:
+        del _REMEMBERED[:-2048]
     if seed and seed != ns:
         _SEEDS[(org, ns)] = seed
     else:
@@ -76,6 +86,7 @@ async def refresh(repo: Any) -> None:
     from server.code.app.index.seed import clear, publishing
 
     global _loaded, _unknown
+    snapshot = _SEQ
     try:
         await seed_state.load_earlier(repo)
         docs = await seed_state.read_all()
@@ -101,13 +112,25 @@ async def refresh(repo: Any) -> None:
         logger.warning("chunk id seeds not read: %s", e)
         _unknown = not _loaded
         return
+    overlay: dict[tuple[str, str], str] = {}
+    for seq, key, seed in _REMEMBERED:
+        if seq > snapshot:
+            overlay[key] = seed
     _SEEDS.clear()
     _SEEDS.update(fresh)
+    for (org, ns), seed in overlay.items():
+        if seed and seed != ns:
+            _SEEDS[(org, ns)] = seed
+        else:
+            _SEEDS.pop((org, ns), None)
+    _REMEMBERED.clear()
     _loaded, _unknown = True, False
 
 
 def reset(*, loaded: bool = False) -> None:
     """Test hook: forget every loaded seed; `loaded` says a read has succeeded."""
-    global _loaded, _unknown
+    global _loaded, _unknown, _SEQ
     _SEEDS.clear()
+    _REMEMBERED.clear()
+    _SEQ = 0
     _loaded, _unknown = loaded, False

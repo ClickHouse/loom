@@ -146,17 +146,25 @@ class SeedCopyMixin(CodeRepoBase):
             total += n
         return total
 
-    async def seed_retire_chunks(self, org: str, ns: str, paths: list[str]) -> int:
+    async def seed_retire_chunks(
+        self, org: str, ns: str, paths: list[str], *, max_version: int | None = None
+    ) -> int:
         """Tombstone every live chunk row of `paths` in every chunk table, whatever its
         model: the copy brought each table's rows, and `ingest.tombstone_file` retires
-        the served model's rows of the default table alone. Returns the rows tombstoned."""
+        the served model's rows of the default table alone. With `max_version`, only rows
+        at or below it (the copy's mark): the heal's fresh rows of the same paths stay.
+        Returns the rows tombstoned."""
         total = 0
         for table in chunk_tables():
             params = {"org": org, "ns": ns, "paths": paths, "v": version_now()}
+            ceiling = ""
+            if max_version is not None:
+                ceiling = " AND version <= {max_v:UInt64}"
+                params["max_v"] = int(max_version)
             inner = (
                 f"SELECT * FROM {table} FINAL WHERE org = {{org:String}}"
                 " AND namespace = {ns:String} AND path IN {paths:Array(String)}"
-                " AND tombstoned_at IS NULL"
+                " AND tombstoned_at IS NULL" + ceiling
             )
             row = await self._ch.query_one(f"SELECT count() AS n FROM ({inner})", params)
             n = int(row["n"]) if row else 0

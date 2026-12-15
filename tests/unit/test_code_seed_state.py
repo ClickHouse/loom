@@ -166,6 +166,12 @@ async def test_the_rows_an_earlier_build_kept_become_documents_once(
         async def state_values_for_keys(self, keys: list[str]) -> Any:
             return {k: rows.get(k, {}) for k in keys}
 
+    from server.code.app.index import erasing
+
+    async def _not_erasing(org: str, ns: str) -> bool:
+        return False
+
+    monkeypatch.setattr(erasing, "being_erased", _not_erasing)
     monkeypatch.setattr(seed_state, "_loaded_earlier", False)
     await seed_state.load_earlier(_Repo())
     assert seed_control.doc(ORG, "code-pub")["phase"] == "done"
@@ -179,3 +185,143 @@ async def test_the_rows_an_earlier_build_kept_become_documents_once(
     monkeypatch.setattr(seed_state, "_loaded_earlier", False)
     await seed_state.load_earlier(_Repo())
     assert len(seed_control.writes) == writes, "a strict create over a document changes nothing"
+
+
+async def test_the_publication_generation_differs_across_erase_and_recreate(
+    seed_control: Any,
+) -> None:
+    from server.code.app import common
+
+    pair = (ORG, NS)
+    await seed_state.offer(ORG, NS, ["code-main"])
+    epoch = _body(seed_control)["epoch"]
+    rev = seed_control.rev(ORG, NS)
+    assert epoch
+    _, first = await common._publication([pair])
+    assert first[pair] == (epoch, rev)
+    await seed_state.advance(
+        ORG, NS, seed_state.COPY, expect=(seed_state.CHOOSE,), base="code-main"
+    )
+    assert _body(seed_control)["epoch"] == epoch, "the epoch is kept across advances"
+    assert seed_state.generation(await seed_state.read(ORG, NS)) == (epoch, rev + 1)
+    await seed_state.forget(ORG, NS)
+    await seed_state.offer(ORG, NS, ["code-main"])
+    again = _body(seed_control)["epoch"]
+    assert again and again != epoch
+    _, second = await common._publication([pair])
+    assert second[pair][0] == again and second[pair] != first[pair]
+
+
+async def test_forget_retries_and_raises_when_the_delete_does_not_land(
+    seed_control: Any,
+) -> None:
+    from server.core.errors import OverloadedError
+
+    await seed_state.offer(ORG, NS, ["code-main"])
+    original = seed_control.delete_if
+
+    async def refused(key: str, rev: int) -> bool:
+        return False
+
+    seed_control.delete_if = refused
+    with pytest.raises(OverloadedError):
+        await seed_state.forget(ORG, NS)
+    assert _body(seed_control), "the document is still there"
+    seed_control.delete_if = original
+    await seed_state.forget(ORG, NS)
+    assert _body(seed_control) == {}
+
+
+async def test_load_earlier_refuses_and_removes_documents_against_a_recorded_erasure(
+    seed_control: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app.index import erasing
+
+    rows = {
+        "chunk_id_seed": {
+            (ORG, "code-erased"): "code-main",
+            (ORG, "code-raced"): "code-main",
+            (ORG, "code-ok"): "code-main",
+        },
+        "seed_cursor": {},
+        "seed_from": {},
+        "git_head": {
+            (ORG, "code-erased"): "a" * 40,
+            (ORG, "code-raced"): "a" * 40,
+            (ORG, "code-ok"): "a" * 40,
+        },
+    }
+
+    class _Repo:
+        async def state_values_for_keys(self, keys: list[str]) -> Any:
+            return {k: rows.get(k, {}) for k in keys}
+
+    seen: dict[str, int] = {}
+
+    async def being_erased(org: str, ns: str) -> bool:
+        if ns == "code-erased":
+            return True
+        if ns == "code-raced":
+            seen[ns] = seen.get(ns, 0) + 1
+            return seen[ns] > 1  # false before the create, true after it
+        return False
+
+    monkeypatch.setattr(erasing, "being_erased", being_erased)
+    monkeypatch.setattr(seed_state, "_loaded_earlier", False)
+    await seed_state.load_earlier(_Repo())
+    for ns in ("code-erased", "code-raced"):
+        assert seed_state.key_for(ORG, ns) not in seed_control.docs, ns
+    assert seed_control.doc(ORG, "code-ok")["phase"] == "done"
+    assert seen.get("code-raced") == 2
+
+
+async def test_count_and_forget_org_seed_documents(seed_control: Any) -> None:
+    await seed_state.offer(ORG, "code-a", ["code-main"])
+    await seed_state.offer(ORG, "code-b", ["code-main"])
+    await seed_state.offer("other", "code-a", ["code-main"])
+    assert await seed_state.count_namespaces(ORG, ["code-a"]) == 1
+    assert await seed_state.count_namespaces(ORG, ["code-a", "code-b"]) == 2
+    assert await seed_state.count_org(ORG) == 2
+    assert await seed_state.forget_org(ORG) == 2
+    assert await seed_state.count_org(ORG) == 0
+    assert seed_control.doc("other", "code-a")
+
+
+async def test_the_erasure_census_counts_seed_documents_and_reopens_the_purge_step() -> None:
+    from server.code.app.index import seed_state as state
+    from server.erasure.store import census as erasure_census
+
+    key = erasure_census.SEED_DOCUMENTS
+    assert key in erasure_census.census_tables("namespace")
+    assert key not in erasure_census.census_tables("user_id")
+    assert key in erasure_census.step_owners("namespace")["code_index.purge"]
+    assert "code_index.purge" in erasure_census.steps_to_reopen({key: 1}, "namespace")
+    assert key == "control_state.seed_documents" and state.PREFIX == "seed/"
+
+
+async def test_the_sweep_caches_live_heads_and_bounds_head_reads(
+    seed_control: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    calls: list[str] = []
+
+    class _Repo:
+        async def get_state(self, org: str, ns: str, key: str) -> str:
+            calls.append(ns)
+            return "a" * 40
+
+    monkeypatch.setattr("server.code.store.index.CodeRepo", _Repo)
+    old = int(time.time()) - 2 * 3600
+    seed_control.seed(ORG, "code-live", phase="done", chunk_id_seed="b", at=old)
+    assert await cs.sweep_dead() == 0
+    assert calls == ["code-live"]
+    assert await cs.sweep_dead() == 0
+    assert calls == ["code-live"], "a live head is cached across sweeps"
+    for i in range(40):
+        seed_control.seed(ORG, f"code-many-{i}", phase="done", chunk_id_seed="b", at=old)
+    before = len(calls)
+    assert await cs.sweep_dead() == 0
+    fresh = calls[before:]
+    assert "code-live" not in fresh
+    assert 0 < len(fresh) <= seed_state._HEAD_QUERY_BUDGET

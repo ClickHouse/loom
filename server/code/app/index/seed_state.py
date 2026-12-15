@@ -32,10 +32,12 @@ does: published branches keep a `done` document with their seed. A namespace tha
 from __future__ import annotations
 
 import asyncio
+import secrets
 import time
 from typing import Any
 
 from server.core import control_state as cs
+from server.core.ttl_cache import TtlCache
 
 PREFIX = "seed/"
 CHOOSE, COPY, HEAL, EDGES, DEPENDENTS, FINISH = (
@@ -53,9 +55,31 @@ UNPUBLISHED = (COPY, HEAL, EDGES, DEPENDENTS, FINISH, GIVING_UP)
 # The phases a step of the build runs in: only these may be advanced.
 RUNNING = (COPY, HEAL, EDGES, DEPENDENTS, FINISH)
 # What a change of phase keeps: the facts fixed when the base was chosen or copied.
-_STABLE = ("base", "differing", "chunk_id_seed", "carried_from", "copy_mark")
+_STABLE = ("epoch", "base", "differing", "chunk_id_seed", "carried_from", "copy_mark")
 # A `done` document of a namespace with no `git_head` is swept after this long.
 _GRACE_S = 3600
+# How many namespaces' heads one sweep may read from ClickHouse before it stops checking
+# and leaves the rest for the next window; each read is a point read, and a published
+# namespace's head is cached for ten minutes so a sweep does not query every document.
+_HEAD_QUERY_BUDGET = 32
+_HEAD_QUERY_WINDOW_S = 60
+_HEAD_CHECK_TTL_S = 600.0
+_LIVE_HEADS: TtlCache[tuple[str, str], bool] = TtlCache(
+    _HEAD_CHECK_TTL_S, name="code.seed_live", maxsize=4096
+)
+_HEAD_WINDOW = 0
+_HEAD_QUERIES = 0
+
+
+def _new_epoch() -> str:
+    return secrets.token_hex(8)
+
+
+def generation(doc: cs.Versioned | None) -> tuple[str, int]:
+    """The publication generation of a seed document: its incarnation `epoch` and `rev`."""
+    if doc is None:
+        return ("", 0)
+    return (str(doc.body.get("epoch") or ""), doc.rev)
 
 
 class SeedMoved(Exception):
@@ -101,7 +125,17 @@ async def offer(org: str, ns: str, candidates: list[str]) -> None:
         return
 
     async def decide(cur: cs.Versioned | None) -> cs.Change[None]:
-        return cs.write({"phase": CHOOSE, "candidates": candidates, "at": int(time.time())}, None)
+        have = cur.body if cur else {}
+        epoch = str(have.get("epoch") or "") or _new_epoch()
+        return cs.write(
+            {
+                "phase": CHOOSE,
+                "candidates": candidates,
+                "epoch": epoch,
+                "at": int(time.time()),
+            },
+            None,
+        )
 
     await cs.mutate(cs.control_state(), key_for(org, ns), decide)
 
@@ -129,7 +163,10 @@ async def note(org: str, ns: str, **fields: Any) -> None:
 
     async def decide(cur: cs.Versioned | None) -> cs.Change[None]:
         have = cur.body if cur else {}
-        return cs.write({**have, **fields, "at": int(time.time())}, None)
+        body = {**have, **fields, "at": int(time.time())}
+        if cur is None:
+            body["epoch"] = _new_epoch()
+        return cs.write(body, None)
 
     await cs.mutate(cs.control_state(), key_for(org, ns), decide)
 
@@ -143,7 +180,7 @@ async def settle(org: str, ns: str, **fields: Any) -> None:
         if cur is None:
             return cs.keep(None)
         have = cur.body
-        kept: dict[str, Any] = {k: have[k] for k in ("base", "differing") if k in have}
+        kept: dict[str, Any] = {k: have[k] for k in ("epoch", "base", "differing") if k in have}
         ended: dict[str, Any] = {**kept, "phase": DONE, **fields}
         if all(have.get(k) == v for k, v in ended.items()) and not (
             have.get("chunk_id_seed") or have.get("carried_from") or have.get("copy_mark")
@@ -162,7 +199,7 @@ async def complete(org: str, ns: str, **fields: Any) -> None:
         if cur is None or cur.body.get("phase") not in RUNNING:
             return cs.keep(False)
         keep: dict[str, Any] = {
-            k: cur.body[k] for k in ("base", "differing", "chunk_id_seed") if k in cur.body
+            k: cur.body[k] for k in ("epoch", "base", "differing", "chunk_id_seed") if k in cur.body
         }
         return cs.write({**keep, "phase": DONE, **fields, "at": int(time.time())}, True)
 
@@ -170,22 +207,84 @@ async def complete(org: str, ns: str, **fields: Any) -> None:
         raise SeedMoved(f"{ns}: the build ended before it could complete")
 
 
+async def _delete_verified(state: cs.ControlStore, key: str, rev: int) -> None:
+    """Delete `key` at its revision, re-reading and retrying a lost race; raise when it is
+    still there after the retries, so the erasure step fails and is run again."""
+    cur_rev = rev
+    for _ in range(3):
+        if await state.delete_if(key, cur_rev):
+            return
+        cur = await state.read(key)
+        if cur is None:
+            return
+        cur_rev = cur.rev
+    if await state.read(key) is not None:
+        from server.core.errors import OverloadedError
+
+        raise OverloadedError(f"seed document {key} is still present; retry", retry_after_s=5)
+
+
 async def forget(org: str, ns: str) -> None:
-    """Delete the namespace's document."""
+    """Delete the namespace's document, verifying it is gone (raising to retry otherwise)."""
     state = cs.control_state()
     if (doc := await state.read(key_for(org, ns))) is not None:
-        await state.delete_if(doc.key, doc.rev)
+        await _delete_verified(state, doc.key, doc.rev)
+
+
+async def forget_org(org: str) -> int:
+    """Delete every seed document of `org`; the number deleted."""
+    state = cs.control_state()
+    docs = await state.read_prefix(f"{PREFIX}{org}:")
+    for doc in docs:
+        await _delete_verified(state, doc.key, doc.rev)
+    return len(docs)
+
+
+async def count_org(org: str) -> int:
+    """How many seed documents `org` still has."""
+    return len(await cs.control_state().read_prefix(f"{PREFIX}{org}:"))
+
+
+async def count_namespaces(
+    org: str, namespaces: list[str] | tuple[str, ...], *, ch: Any = None
+) -> int:
+    """How many seed documents `org` still has for `namespaces`."""
+    wanted = set(namespaces)
+    state = cs.control_state(ch)
+    docs = await state.read_prefix(f"{PREFIX}{org}:")
+    return sum(1 for doc in docs if _split(doc.key)[1] in wanted)
+
+
+def _head_query_allowed(now: float) -> bool:
+    global _HEAD_WINDOW, _HEAD_QUERIES
+    window = int(now // _HEAD_QUERY_WINDOW_S)
+    if window != _HEAD_WINDOW:
+        _HEAD_WINDOW, _HEAD_QUERIES = window, 0
+    if _HEAD_QUERIES >= _HEAD_QUERY_BUDGET:
+        return False
+    _HEAD_QUERIES += 1
+    return True
 
 
 async def _is_dead(doc: cs.Versioned) -> bool:
     """A `done` document of a namespace that holds no index head, untouched for an hour: the
-    namespace was erased or never finished its first index, and its seed names no rows."""
-    from server.code.store.index import CodeRepo
-
+    namespace was erased or never finished its first index, and its seed names no rows. A
+    live namespace's head is cached and the fresh head reads are bounded per minute, so a
+    sweep does not query ClickHouse once per done document every time."""
     if doc.body.get("phase") != DONE or time.time() - int(doc.body.get("at") or 0) < _GRACE_S:
         return False
     org, ns = _split(doc.key)
-    return not await CodeRepo().get_state(org, ns, "git_head")
+    if _LIVE_HEADS.get((org, ns)):
+        return False
+    now = time.monotonic()
+    if not _head_query_allowed(now):
+        return False
+    from server.code.store.index import CodeRepo
+
+    if await CodeRepo().get_state(org, ns, "git_head"):
+        _LIVE_HEADS.put((org, ns), True)
+        return False
+    return True
 
 
 cs.register_dead(PREFIX, _is_dead)
@@ -209,12 +308,18 @@ async def load_earlier(repo: Any) -> None:
     keys = ["chunk_id_seed", "seed_cursor", "seed_from", "seed_carried_from", "git_head"]
     rows = await repo.state_values_for_keys(keys)
     state = cs.control_state()
+    from server.code.app.index import erasing
+
     for (org, ns), seed in rows["chunk_id_seed"].items():
         if not seed or seed == ns:
             continue
         cursor = rows["seed_cursor"].get((org, ns), "")
         head = rows["git_head"].get((org, ns), "")
-        base = {"base": rows["seed_from"].get((org, ns), ""), "at": int(time.time())}
+        base = {
+            "base": rows["seed_from"].get((org, ns), ""),
+            "epoch": _new_epoch(),
+            "at": int(time.time()),
+        }
         if head and cursor in ("", FINISH):  # published (a crash before the cursor cleared)
             doc = {**base, "phase": DONE, "chunk_id_seed": seed}
         elif cursor not in ("", CHOOSE) and not head:
@@ -222,11 +327,16 @@ async def load_earlier(repo: Any) -> None:
             doc = {**base, "phase": GIVING_UP, "carried_from": carried, "full": "an earlier build"}
         else:
             continue
-        await state.create(key_for(org, ns), doc)
+        if await erasing.being_erased(org, ns):
+            continue
+        if await state.create(key_for(org, ns), doc) and await erasing.being_erased(org, ns):
+            await forget(org, ns)
     _loaded_earlier = True
 
 
 def reset() -> None:
-    """Test hook: load the earlier rows again."""
-    global _loaded_earlier
+    """Test hook: load the earlier rows again and clear the head cache."""
+    global _loaded_earlier, _HEAD_WINDOW, _HEAD_QUERIES
     _loaded_earlier = False
+    _LIVE_HEADS.clear()
+    _HEAD_WINDOW, _HEAD_QUERIES = 0, 0

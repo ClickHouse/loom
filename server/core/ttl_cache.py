@@ -134,6 +134,7 @@ CACHE_NAMES = frozenset(
         "code.repo_groups",
         "code.repo_status",
         "code.route_sites",
+        "code.seed_live",
         "code.session_timeline",
         "code.symbol_stage",
         "code.symbol_stats",
