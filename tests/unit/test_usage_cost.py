@@ -578,7 +578,7 @@ async def test_a_lanes_publish_meters_each_orgs_revisions_by_the_hour(
 ) -> None:
     from server.memory.app import pg_delivery
 
-    async def _publish(claims: list[Any], *, stub: bool = False) -> int:
+    async def _publish(claims: list[Any], *, stub: bool = False, confirm: bool = False) -> int:
         return len(claims)
 
     added: list[tuple[str, int]] = []
