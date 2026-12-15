@@ -43,6 +43,7 @@ class _World:
         self.fences: list[dict[str, Any]] = []
         self.fence_fails: set[str] = set()
         self.pg_pairs: list[list[tuple[str, str]]] = []
+        self.review_ids: list[list[str]] = []
         self.inside = False
         self.instant = False  # a mutation sent finishes before the residue reads
 
@@ -111,6 +112,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def delete_after_graph(org: str, ns: str, keys: list[str], ids: dict) -> int:
         note("after_graph")
         return 1
+
+    async def delete_reviews(org: str, ns: str, memory_ids: list[str]) -> None:
+        note("reviews")
+        w.review_ids.append(list(memory_ids))
 
     async def holds_rows(table: str, org: str, ns: str, keys: list[str], ids: dict) -> bool:
         if table == "memory_versions":
@@ -195,6 +200,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(app.pg_memory, "delete_pg_memory_keys", delete_pg)
     monkeypatch.setattr(app.pg_memory, "heads_by_keys", pg_heads)
     monkeypatch.setattr(app.pg, "enabled", lambda: True)
+    monkeypatch.setattr(app.decision_reviews, "delete_by_memory_ids", delete_reviews)
     return w
 
 
@@ -272,6 +278,7 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
         "graph_delete@fence",
         "links@fence",
         "after_graph@fence",
+        "reviews@fence",
         "versions_mutation@fence",
         "heads_delete@fence",
         "downgrade",
@@ -283,8 +290,9 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
         "edges",
         "set_edge_state",
     ]
-    # every incarnation's id reaches Postgres
+    # every incarnation's id reaches Postgres, and their review records go with them
     assert sorted(world.pg_pairs[0]) == [("team", "m1"), ("team", "m2")]
+    assert world.review_ids == [["m1", "m2"]]
     (written, kw) = world.edge_writes[0]
     assert kw == {"state": "deleted", "cause": "retention", "pass_id": "p1"}
     assert len(written) == 3

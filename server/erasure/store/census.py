@@ -595,6 +595,16 @@ _CENSUS: tuple[Substrate, ...] = (
         "stewardship.delete",
         "stewardship.scrub",
     ),
+    # A decision's review records: who confirmed, corrected or marked it wrong, with their
+    # reason and note, no decision text. A namespace erasure deletes the namespace's rows;
+    # a user's replaces the user as the reviewer and clears their reason and note, and the
+    # row stays.
+    Substrate(
+        "loom.decision_reviews",
+        user_pred=LABEL_ACTOR,
+        ns_step="decision_reviews.delete",
+        user_step="decision_reviews.scrub",
+    ),
     # A namespace's schema checks: the tables and columns its maintainers declared,
     # content hashes and principals, no memory or document text. A namespace erasure
     # deletes the namespace's rows; a user's replaces the user as the principal that

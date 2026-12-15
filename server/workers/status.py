@@ -132,7 +132,9 @@ def shown_worker_row(row: dict[str, Any]) -> dict[str, Any]:
 # beside its code, so a key here holds a number that names no org, namespace or source.
 PUBLIC_COUNTS: dict[str, frozenset[str]] = {
     "knowledge_source_retire": frozenset({"expired_silent", "expired_waiting", "silent_over_day"}),
-    "decision_cascade": frozenset({"retired", "deleted", "kept", "backfilled", "namespaces"}),
+    "decision_cascade": frozenset(
+        {"retired", "deleted", "kept", "backfilled", "namespaces", "review_records_backfilled"}
+    ),
     "knowledge_document_purge": frozenset({"purged", "deferred", "left", "records_cleared"}),
     "knowledge_source_governance": frozenset({"released", "cancelled", "held_unreadable"}),
     "audit_verifier": frozenset({"lag_seconds", "pending_windows", "windows_closed"}),

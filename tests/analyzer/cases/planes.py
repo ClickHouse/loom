@@ -2244,6 +2244,29 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await documents.head_labels(ORG, NS, ["a.md"], ch=ch)
 
 
+async def _decision_reviews(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The statements of the review record store (`server.memory.store.decision_reviews`):
+    a decision's records, the upgrade backfill's candidates and namespaces, the reconcile
+    leg's keyset pages and its stored state, the deletes of a purge and of an upgrade
+    record an erasure reached; then the versions a correction's texts are read from."""
+    from server.memory.store import decision_reviews as store
+    from server.memory.store import history
+    from server.memory.store.rows import Identity
+
+    await store.records_of(ORG, [(NS, _UUID)], ch=ch)
+    await store.attested_without_records(ORG, NS, limit=500, ch=ch)
+    await store.namespaces_with_attested_decisions(ORG, ch=ch)
+    since = _dt.datetime(2026, 1, 2, 3, 4, 5)
+    await store.reviewed_since(ORG, since, after=None, limit=500, ch=ch)
+    await store.reviewed_since(ORG, since, after=(NS, _UUID), limit=500, ch=ch)
+    await store.reviewed_orgs(refused=["x"], ch=ch)
+    await store.delete_by_review_ids(ORG, NS, _UUID, ["r1"], ch=ch)
+    await store.delete_by_memory_ids(ORG, NS, [_UUID], ch=ch)
+    await store.leg_state(ORG, ch=ch)
+    identity = Identity(org=ORG, namespace=NS, agent=AGENT, user_id="-", session_id="-")
+    await history.versions_by_hashes(identity, "k1", ["a" * 64, "b" * 64], ch=ch)
+
+
 async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A namespace's open reports: the count by kind, then the targets they are about;
     then what the reports on one of the namespace's own items state; then the open
@@ -3091,6 +3114,9 @@ def cases() -> list[Case]:
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
     out.append(
         Case("decision_sources", "server.memory.store.decision_sources", _decision_sources, {})
+    )
+    out.append(
+        Case("decision_reviews", "server.memory.store.decision_reviews", _decision_reviews, {})
     )
     out.append(Case("facts_source_status", "server.memory.app.facts", _facts_source_status, {}))
     out.append(

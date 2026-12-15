@@ -181,6 +181,8 @@ export async function getMemory(
   key: string,
   opts: {
     include_recall_breakdown?: boolean;
+    /** A decision's review records, oldest first, in `reviews`. */
+    include_reviews?: boolean;
     known_as_of?: string;
     as_of?: string;
     version?: string;
@@ -188,6 +190,7 @@ export async function getMemory(
 ): Promise<MemoryDetail> {
   const body: Record<string, unknown> = { ...id, memory_key: key };
   if (opts.include_recall_breakdown) body["include_recall_breakdown"] = true;
+  if (opts.include_reviews) body["include_reviews"] = true;
   // A read at another time: the answer carries `verdict` and `coverage`, and is today's
   // row from a server that does not read the fields, which answers without `coverage`.
   if (opts.known_as_of) body["known_as_of"] = opts.known_as_of;
@@ -198,14 +201,16 @@ export async function getMemory(
 }
 
 /** `omit_high_value`: a high row answers without its value, and no sensitive read is
- *  audited, for a view that only names the row. */
+ *  audited, for a view that only names the row. `include_reviews`: a decision's review
+ *  records, oldest first, in `reviews`. */
 export async function getMemoryById(
   org: string,
   memoryId: string,
-  opts: { omit_high_value?: boolean } & RequestOpts = {},
+  opts: { omit_high_value?: boolean; include_reviews?: boolean } & RequestOpts = {},
 ): Promise<MemoryById> {
   const body: Record<string, unknown> = { org, memory_id: memoryId };
   if (opts.omit_high_value) body["omit_high_value"] = true;
+  if (opts.include_reviews) body["include_reviews"] = true;
   return post<MemoryById>("/v1/memory.get_by_id", body, opts.signal);
 }
 

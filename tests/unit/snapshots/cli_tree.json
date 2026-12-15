@@ -34796,6 +34796,246 @@
       }
      ]
     },
+    "review": {
+     "prog": "loom review",
+     "usage": null,
+     "description": "`loom review`: read a decision with the quote it was mined from, its confirmation and\nits review history.\n\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --history\n\n`show` reads the decision with memory.get_by_id and prints it, its origin, the quote with\nits speaker, offset and UTC time, its check flags, its confirmation and the full\ncontent_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.\n`--history` adds the review records, oldest first: who confirmed, corrected, marked it\nwrong or withdrew, when, and for a correction the text before and after it. A reject's\nreason and a reviewer's note are printed to writers of the namespace only. `--json`\nprints the server's answer.\n\nExit 0 for a decision printed, 1 when no decision with that id can be read, 2 when the\nserver refused the read or could not be reached.\n",
+     "epilog": null,
+     "formatter_class": "argparse:RawDescriptionHelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "action"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "action",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": null,
+       "subcommands": {
+        "show": {
+         "prog": "loom review show",
+         "usage": null,
+         "description": "`loom review`: read a decision with the quote it was mined from, its confirmation and\nits review history.\n\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --history\n\n`show` reads the decision with memory.get_by_id and prints it, its origin, the quote with\nits speaker, offset and UTC time, its check flags, its confirmation and the full\ncontent_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.\n`--history` adds the review records, oldest first: who confirmed, corrected, marked it\nwrong or withdrew, when, and for a correction the text before and after it. A reject's\nreason and a reviewer's note are printed to writers of the namespace only. `--json`\nprints the server's answer.\n\nExit 0 for a decision printed, 1 when no decision with that id can be read, 2 when the\nserver refused the read or could not be reached.\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "memory_id"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "namespace",
+            "save",
+            "history",
+            "json",
+            "org",
+            "server",
+            "profile"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "memory_id",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the decision's memory_id",
+           "metavar": "MEMORY_ID"
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its namespace (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--save"
+           ],
+           "dest": "save",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "write the decision's memory_id, namespace and content_sha256 to FILE as JSON",
+           "metavar": "FILE"
+          },
+          {
+           "option_strings": [
+            "--history"
+           ],
+           "dest": "history",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "add the review records, oldest first",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the server's answer",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "show": "loom review show"
+       },
+       "choices_help": [
+        {
+         "dest": "show",
+         "help": "print a decision with its quote, check flags, confirmation and content_sha256",
+         "metavar": "show"
+        }
+       ]
+      }
+     ]
+    },
     "history": {
      "prog": "loom history",
      "usage": null,
@@ -59927,6 +60167,7 @@
     "skill": "loom skill",
     "copy-rule": "loom copy-rule",
     "proposals": "loom proposals",
+    "review": "loom review",
     "history": "loom history",
     "corrections": "loom corrections",
     "reports": "loom reports",
@@ -60381,6 +60622,11 @@
      "dest": "proposals",
      "help": "List a namespace's pending proposals, read one whole, accept or reject by the hash of the text that was read, and read or set the namespace's review rule (`loom proposals --help`).",
      "metavar": "proposals"
+    },
+    {
+     "dest": "review",
+     "help": "Read a meeting or chat decision with the quote it was mined from, its confirmation and its review history (`loom review --help`).",
+     "metavar": "review"
     },
     {
      "dest": "history",

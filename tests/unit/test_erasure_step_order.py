@@ -290,6 +290,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("namespace_guides.delete", ((D, "loom.namespace_guides"),)),
     ("stewardship.delete", ((D, "loom.stewardship_events"),)),
+    ("decision_reviews.delete", ((D, "loom.decision_reviews"),)),
     (
         "schema_checks.delete",
         (
@@ -513,6 +514,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _DISCUSSION_TURNS_USER,
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
+    ("decision_reviews.scrub", ((U, "loom.decision_reviews"),)),
     (
         "schema_checks.scrub",
         (

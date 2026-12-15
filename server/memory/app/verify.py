@@ -34,6 +34,11 @@ Rules, all enforced here rather than trusted from the body:
     unchanged content too: a "still true" after a PR merges clears the memory's
     out-of-date mark however often it is given. Revoking a row that has no
     attestation writes nothing.
+  * A decision's confirmation is its review records (`server.memory.app.decision_review`):
+    under the decision's review lease the call records a `confirm` (a person), a
+    `process_checked` (a service account) or, for a revoke of a standing one, `cleared`,
+    then writes the attestation the records project, which names the earliest person
+    other than the writer whose confirmation stands at this content (else the writer).
 """
 
 from __future__ import annotations
@@ -53,8 +58,11 @@ from server.core.errors import AuthInsufficientError, PreconditionFailedError
 from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryVerifyInput, MemoryVerifyOutput
+from server.memory.app import decision_review
+from server.memory.app.provenance import deciding_actor
 from server.memory.domain import trust
 from server.memory.store.rows import identity_key, version_over
+from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
 
 if TYPE_CHECKING:
@@ -161,8 +169,6 @@ def current_content_sha256(row: MemoryRow) -> str:
 
 
 async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
-    import server.memory.store as memory_repo
-
     # An attestation is a write: WRITER on the row's namespace, by the canonical
     # check (grants count; a scoped token's ns_roles entry is its ceiling).
     # Addressed by (namespace, key): refuse before the lookup, so the answer is
@@ -200,50 +206,39 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
             current_sha256="" if row.sensitivity == "high" else sha,
         )
     before = trust.verification_state(row.verified_by, row.verified_sha256, sha)
-
-    if input.revoke and before == "none":  # nothing to revoke
-        return MemoryVerifyOutput(
-            found=True,
-            changed=False,
-            memory_id=str(row.memory_id),
-            memory_key=row.memory_key,
-            namespace=row.namespace,
-            verified_by=row.verified_by,
-            verified_at=row.verified_at,
-            verification=before,
-            version=row.version,
-            content_sha256=sha,
+    # A decision's stored columns may be behind its records (a projection that failed
+    # after its record stood), so whether there is anything to revoke is the records'
+    # answer, read under the lease.
+    decision_path = row.memory_type == "decision" and await decision_review.review_fleet_ready()
+    if input.revoke and before == "none" and not decision_path:  # nothing to revoke
+        return _unchanged(row, before, sha)
+    if decision_path:
+        note_budget_shape("decision")
+        caller = (
+            trust.fold_principal(deciding_actor() or "-")
+            if input.revoke
+            else trust.fold_principal(_actor_for_caller(input.actor))
         )
-    if input.revoke:
-        actor = ""
-        verified_at: datetime | None = None
-        verified_sha = ""
+        async with decision_review.review_lease(row.org, str(row.memory_id)):
+            plan = await decision_review.on_verify(row, actor=caller, revoke=input.revoke, sha=sha)
+            if not plan.write:  # a revoke with nothing to revoke
+                return _unchanged(row, before, sha)
+            actor = plan.projection.actor
+            at = plan.projection.at
+            verified_at = to_naive_utc(at.replace(microsecond=0)) if at is not None else None
+            version = await write_attestation(row, actor=actor, verified_at=verified_at, sha=sha)
     else:
-        # A repeat by the same actor writes too: its new `verified_at` is what clears an
-        # out-of-date mark from an event after the earlier attestation.
-        actor = _actor_for_caller(input.actor)
-        verified_at = naive_utc_now()
-        verified_sha = sha
+        if input.revoke:
+            actor = ""
+            verified_at = None
+        else:
+            # A repeat by the same actor writes too: its new `verified_at` is what clears an
+            # out-of-date mark from an event after the earlier attestation.
+            actor = _actor_for_caller(input.actor)
+            verified_at = naive_utc_now()
+        version = await write_attestation(row, actor=actor, verified_at=verified_at, sha=sha)
 
-    version = version_over(row)
-    new_row = memory_repo.build_memory_version_row(
-        row,
-        version=version,
-        verified_by=actor,
-        verified_at=verified_at,
-        verified_sha256=verified_sha,
-        # Populate the stored hash on the way past so the row's own column
-        # agrees with the attestation (a row holding the DEFAULT reads '0').
-        content_sha256=sha,
-    )
-    await memory_repo.insert_versions_over_heads([new_row], [row], ch=get_client(), exact=True)
-    # The caller waits for the durable attestation, not for the ranking signal. The
-    # embeddings mirror (a FINAL read of the row's vector plus a second committed insert,
-    # best-effort by contract) runs after this answer on the request's loop, and the next
-    # embedding write covers a loss. Three chained round trips (~11 s p50) become one.
-    _schedule_mirror(row, verified=not input.revoke, version=version, content_sha256=sha)
-
-    after = trust.verification_state(actor, verified_sha, sha)
+    after = trust.verification_state(actor, sha if actor else "", sha)
     log.info(
         "memory.verify %s/%s %s by %s (%s -> %s)",
         row.namespace,
@@ -265,6 +260,51 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
         version=version,
         content_sha256=sha,
     )
+
+
+def _unchanged(row: MemoryRow, before: str, sha: str) -> MemoryVerifyOutput:
+    """The answer to a revoke with nothing to revoke: no version written."""
+    return MemoryVerifyOutput(
+        found=True,
+        changed=False,
+        memory_id=str(row.memory_id),
+        memory_key=row.memory_key,
+        namespace=row.namespace,
+        verified_by=row.verified_by,
+        verified_at=row.verified_at,
+        verification=before,
+        version=row.version,
+        content_sha256=sha,
+    )
+
+
+async def write_attestation(
+    row: MemoryRow, *, actor: str, verified_at: datetime | None, sha: str
+) -> int:
+    """Write the version that carries the attestation `actor` (none when '') at
+    `verified_at` on content `sha` over the head `row`, every other column carried
+    forward; the embeddings mirror runs after the answer. The version written. Also the
+    projection write of a decision's review records."""
+    import server.memory.store as memory_repo
+
+    version = version_over(row)
+    new_row = memory_repo.build_memory_version_row(
+        row,
+        version=version,
+        verified_by=actor,
+        verified_at=verified_at,
+        verified_sha256=sha if actor else "",
+        # Populate the stored hash on the way past so the row's own column
+        # agrees with the attestation (a row holding the DEFAULT reads '0').
+        content_sha256=sha,
+    )
+    await memory_repo.insert_versions_over_heads([new_row], [row], ch=get_client(), exact=True)
+    # The caller waits for the durable attestation, not for the ranking signal. The
+    # embeddings mirror (a FINAL read of the row's vector plus a second committed insert,
+    # best-effort by contract) runs after this answer on the request's loop, and the next
+    # embedding write covers a loss. Three chained round trips (~11 s p50) become one.
+    _schedule_mirror(row, verified=bool(actor), version=version, content_sha256=sha)
+    return version
 
 
 def _schedule_mirror(row: MemoryRow, *, verified: bool, version: int, content_sha256: str) -> None:

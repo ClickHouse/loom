@@ -2313,6 +2313,11 @@ fn memory_get_by_id() {
         "memory.get_by_id:origin"
     );
     assert_eq!(
+        encoded["confirmation"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:confirmation"
+    );
+    assert_eq!(
         encoded["check_flags"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:check_flags"
@@ -2541,6 +2546,11 @@ fn memory_get_by_id() {
         encoded["source_gone"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "memory.get_by_id:source_gone"
+    );
+    assert_eq!(
+        encoded["reviews"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:reviews"
     );
 }
 #[test]
@@ -3422,6 +3432,11 @@ fn memory_evidence() {
         encoded["origin"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.evidence:origin"
+    );
+    assert_eq!(
+        encoded["confirmation"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.evidence:confirmation"
     );
     assert_eq!(
         encoded["check_flags"],

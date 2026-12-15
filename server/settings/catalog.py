@@ -8432,15 +8432,32 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "definition": the namespace's claim around a definition's strong read and writes.
     "memory.demote": {"definition": 150},
     "memory.evidence": {"audited": 200},
-    # "decision": the row is a decision the extractor mined and its trust fields were
-    # read: the row's edges, and the cited document's facts (two statements) beside them.
-    # 200 calls against a local server, timed over HTTP after 20 warm-up calls, on a
-    # namespace of 1,000 decisions (500 mined from 50 transcripts, each with an edge
-    # holding a located quote) measured p99 53 ms for memory.get and 71 ms for
-    # memory.get_by_id. "audited_decision": both, the audit-row wait and the trust read:
-    # the "audited" figure plus what "decision" adds to the base budget. Not measured.
-    "memory.get": {"audited": 75, "decision": 60, "audited_decision": 110},
-    "memory.get_by_id": {"audited": 100, "decision": 90, "audited_decision": 140},
+    # "decision": the row is a decision and its trust fields were read: its review records
+    # and, for one the extractor mined, the row's edges and the cited document's facts
+    # (two statements), side by side. 200 calls against a local server, timed over HTTP
+    # after 20 warm-up calls, on a namespace of 1,000 decisions (500 mined from 50
+    # transcripts, each with an edge holding a located quote) measured p99 53 ms for
+    # memory.get and 71 ms for memory.get_by_id before the review read joined them.
+    # "audited_decision": both, the audit-row wait and the trust read: the "audited"
+    # figure plus what "decision" adds to the base budget. Not measured.
+    # "decision_reviews": `include_reviews` on a decision: the trust read, the caller's
+    # role on the namespace, and for a correction the versions it names and their
+    # history guards (four statements). 200 calls against a local server after 20
+    # warm-up calls, on a decision with two records, measured p99 71 ms for
+    # memory.get_by_id with it and 84 ms without; a correction's version read is not in
+    # that figure.
+    "memory.get": {
+        "audited": 75,
+        "decision": 60,
+        "audited_decision": 110,
+        "decision_reviews": 150,
+    },
+    "memory.get_by_id": {
+        "audited": 100,
+        "decision": 90,
+        "audited_decision": 140,
+        "decision_reviews": 150,
+    },
     "memory.history": {"audited": 130},
     # "past_time": a page at another time, read from the version history (measured by
     # tests/integration/test_past_time_list_scale.py).
@@ -8454,6 +8471,12 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "memory.restore": {"undo": 130, "webhook": 130},
     "memory.update": {"webhook": 220},
     "memory.update_by_id": {"webhook": 180},
+    # "decision": a decision's verify, under its review lease (take and release): the fleet
+    # check, its review records, the record insert and the attestation write. 200 repeats
+    # by one person against a local server, after 20 warm-up calls, measured p99 309 ms,
+    # where 100 verifies of a semantic row on the same server measured p99 231 ms: the
+    # decision's share is about a third over the base budget's work.
+    "memory.verify": {"decision": 180},
     # "period": the two blocks and the counts pass of memory.changes over the whole
     # window, held to that op's budget.
     "namespace.history_coverage": {"period": 1500},

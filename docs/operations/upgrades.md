@@ -1529,6 +1529,28 @@ SELECT namespace, source_uri, draft_id, published_revision FROM loom.document_dr
 WHERE org = {org:String} AND state = 'published' AND published_revision = base_revision
 ```
 
+Nothing is turned off before or after rolling back to a build without decision review
+records ([rolling upgrades](../architecture/rolling-upgrades.md), rule 318). Once the
+newer build serves alone, repeat the revokes, the `correction_requested` and
+`needs_evidence` stewardship reviews, and the confirmations a later attestation
+overwrote, that the previous build made on decisions that have review records: its audit
+log's `memory.verify` and `stewardship.review` rows since the rollback name them. Run
+`loom erasure-re-verify --completed-since <rollback start> --resume` for the namespace and
+user erasures it ran. Then delete the records of the decisions it purged. A decision keeps
+its records while any row of it is left, and a deleted one keeps its tombstoned head, so
+only the records of a decision purged whole match:
+
+```sql
+DELETE FROM loom.decision_reviews
+WHERE agent = 'loom-decisions' AND user_id = '-' AND session_id = '-'
+  AND (org, namespace, memory_id) NOT IN (
+      SELECT org, namespace, memory_id FROM loom.memory
+      WHERE agent = 'loom-decisions' AND user_id = '-' AND session_id = '-'
+      UNION ALL
+      SELECT org, namespace, memory_id FROM loom.memory_versions
+      WHERE agent = 'loom-decisions' AND user_id = '-' AND session_id = '-')
+```
+
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).
 

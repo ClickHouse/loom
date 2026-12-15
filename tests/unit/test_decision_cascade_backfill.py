@@ -19,8 +19,9 @@ from server.core import leases, namespace_write_marks, org_registry
 from server.knowledge.app import document_state
 from server.knowledge.app.document_state import HeadFacts
 from server.memory.app import decision_cascade as dc
+from server.memory.app import decision_review
 from server.memory.domain.lineage import LineageEdge, citation_prefix
-from server.memory.store import decision_sources
+from server.memory.store import decision_reviews, decision_sources
 from server.workers import pass_context
 from server.workers.status import PUBLIC_COUNTS
 
@@ -91,6 +92,10 @@ class _World:
         self.mark_reads: list[str] = []
         self.refused: list[str] | None = []
         self.deadline = 100.0
+        self.reviewed_orgs: list[str] = []
+        self.review_legs: list[str] = []
+        self.leg_answers: dict[str, Any] = {}
+        self.leg_cost = 0.0
 
         async def edge_namespaces(*, refused: Any, ch: Any = None) -> Any:
             return list(self.edge_namespaces)
@@ -163,6 +168,17 @@ class _World:
         async def work_refused() -> Any:
             return self.refused
 
+        async def reviewed_orgs(*, refused: Any, ch: Any = None) -> Any:
+            return [o for o in self.reviewed_orgs if o not in refused]
+
+        async def review_records_leg(org: str, refused: Any, *, stop_at: float) -> Any:
+            self.review_legs.append(org)
+            got = self.leg_answers.get(org, decision_review.LegCounts())
+            if isinstance(got, Exception):
+                raise got
+            self.clock.mono += self.leg_cost
+            return got
+
         for name, fake in (
             ("edge_namespaces", edge_namespaces),
             ("extractor_namespaces", extractor_namespaces),
@@ -178,6 +194,8 @@ class _World:
         monkeypatch.setattr(leases, "cluster_lease", lease)
         monkeypatch.setattr(namespace_write_marks, "last_writes", last_writes)
         monkeypatch.setattr(org_registry, "work_refused", work_refused)
+        monkeypatch.setattr(decision_reviews, "reviewed_orgs", reviewed_orgs)
+        monkeypatch.setattr(decision_review, "review_records_leg", review_records_leg)
         monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: refused is not None)
         monkeypatch.setattr(dc, "time", self.clock)
         monkeypatch.setattr(dc, "_SEEN", OrderedDict())
@@ -575,3 +593,50 @@ async def test_a_namespace_another_holder_keeps_is_left(
     await dc.sweep_namespace("o", "ns", counts, [])
     assert counts == Counter() and world.unbacked_calls == []
     assert ("o", "ns") not in dc._SEEN
+
+
+# The review leg (server.memory.app.decision_review.review_records_leg) runs per org
+# before the ring: every org with mined decisions or with review records.
+
+
+async def test_the_review_leg_visits_the_rings_orgs_and_the_orgs_with_records(
+    world: _World,
+) -> None:
+    world.edge_namespaces = [("o", "ns")]
+    world.reviewed_orgs = ["r", "o"]  # r holds recorded decisions only
+    world.leg_answers["r"] = decision_review.LegCounts(reconciled=2, backfilled=3)
+    out, ctx = await world.run()
+    assert world.review_legs == ["o", "r"]
+    assert out["review_records_backfilled"] == 3 and out["review_records_reconciled"] == 2
+    # Only the backfill count is public; a full loop drops the review cursor.
+    assert ctx.public_counts["review_records_backfilled"] == 3
+    assert "review_records_reconciled" not in ctx.public_counts
+    assert "review_after" not in json.loads(ctx.cursor)
+
+
+async def test_a_refused_org_takes_no_review_leg(world: _World) -> None:
+    world.reviewed_orgs = ["a", "b"]
+    world.refused = ["a"]
+    await world.run()
+    assert world.review_legs == ["b"]
+
+
+async def test_one_orgs_failed_review_leg_does_not_stop_the_next(world: _World) -> None:
+    world.reviewed_orgs = ["a", "b"]
+    world.leg_answers["a"] = RuntimeError("boom")
+    _out, ctx = await world.run()
+    assert world.review_legs == ["a", "b"]
+    assert [f[0] for f in ctx.failures] == ["review_leg"]
+
+
+async def test_the_review_leg_resumes_round_robin_from_its_cursor(world: _World) -> None:
+    world.reviewed_orgs = ["a", "b", "c"]
+    # Each org's leg spends a fifth of the pass: two fit in the review share (0.3).
+    world.leg_cost = 0.2 * world.deadline
+    _out, ctx = await world.run()
+    assert world.review_legs == ["a", "b"]
+    assert json.loads(ctx.cursor)["review_after"] == "b"
+    world.review_legs.clear()
+    _out, ctx = await world.run(ctx.cursor)
+    assert world.review_legs == ["c", "a"]
+    assert json.loads(ctx.cursor)["review_after"] == "a"
