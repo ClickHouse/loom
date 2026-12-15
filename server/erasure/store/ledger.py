@@ -429,11 +429,15 @@ async def open_session_sagas(
         )
 
 
+# The census time on the latest receipt of the saga marked `carried`, when it is later
+# than the saga's last `erasure.started` row: a run begun after it is not one it stands for.
 _CARRIED_RECEIPT = (
-    "SELECT argMax(JSONExtractString(subject, 'verified_at'), ts) AS verified_at "
-    "FROM loom.audit_log WHERE org = {org:String} AND namespace = {ns:String} "
-    "AND event_type = 'erasure.completed' AND request_id = {id:String} "
-    "AND JSONExtractBool(subject, 'carried')"
+    "SELECT if(maxIf(ts, carried) > maxIf(ts, event_type = 'erasure.started'), "
+    "argMaxIf(JSONExtractString(subject, 'verified_at'), ts, carried), '') AS verified_at "
+    "FROM (SELECT ts, event_type, subject, event_type = 'erasure.completed' "
+    "AND JSONExtractBool(subject, 'carried') AS carried FROM loom.audit_log "
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND event_type IN ('erasure.started', 'erasure.completed') AND request_id = {id:String})"
 )
 
 
@@ -442,10 +446,13 @@ async def carried_census(
 ) -> datetime | None:
     """The census time a session saga's receipt marked `carried` names: one `loom
     restore-carry apply` wrote with no step run (`saga.complete_session_carried`), in the
-    audit log of `namespace`, the session's. None when there is none."""
+    audit log of `namespace`, the session's, after the saga's last start. None when there
+    is none. Read with sequential consistency: the apply may have written it through
+    another replica."""
     ch = ch or _default_client()
     params = {"org": org, "ns": namespace, "id": erasure_id}
-    row = await ch.query_one(_CARRIED_RECEIPT, params=params)
+    with sequential_reads():
+        row = await ch.query_one(_CARRIED_RECEIPT, params=params)
     verified = str(row["verified_at"]) if row else ""
     return to_naive_utc(datetime.fromisoformat(verified)) if verified else None
 

@@ -797,9 +797,11 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   again, which deletes a turn written since that the copy holds. The apply
   writes its receipt and completed row in the copy, so the recovery worker resumes no
   checkpoint the backup copied, whose census would count those turns and run the steps
-  again. The receipt is marked `carried`: when the completed row is not written, the
-  apply fails the entry, and the next run of the saga, the recovery worker's or a later
-  apply's, writes the completed row and runs no step. A checkpoint after the backup's end says the store is not
+  again. When the completed row is not written, the apply fails the entry: run it again
+  before starting the deployment. The receipt is marked `carried`, so a run of the saga
+  after it from a checkpoint naming every step, with no run begun since, as the recovery
+  worker's once the deployment starts, writes the completed row and runs no step; the apply then refuses
+  that row as a checkpoint later than the point. A checkpoint after the backup's end says the store is not
   that backup's copy, and a Lite copy of a stopped directory shows none. One an apply of
   the file completed is not counted. The dry run does not run the erasures, so it lists
   an entry a carried erasure removes as it would issue it; the apply runs the erasures

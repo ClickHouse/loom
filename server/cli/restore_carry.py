@@ -57,8 +57,6 @@ WOULD = "would issue"
 ISSUED = "issued"
 # A session erasure whose last census is before the point (`_erasure`).
 _UNRUN = "no step: its last census found the session empty before the point"
-# One an earlier apply completed with no step, whose completed row was not written.
-_CARRIED = "no step: an earlier apply wrote its receipt"
 SCRUBBED_WITH = "skipped: scrubbed with an earlier entry's redaction"
 # The apply's exit code when nothing failed and it names an erasure it does not carry, or
 # the point is older than the session erasures the record holds.
@@ -1855,8 +1853,6 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     await _audit("erasure.request", org, namespace, input_obj)
     if out.status != "completed":
         return f"failed: the saga ended {out.status}: {out.failure_reason[:160]}"
-    if not out.steps:  # a run after an earlier apply's receipt (`saga._record_carried`)
-        return f"{ISSUED}, {_CARRIED}"
     return f"{ISSUED}, residue {out.residue_count}"
 
 

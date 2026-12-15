@@ -576,11 +576,12 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
         # A saga a process of the previous build registered has no Postgres ledger row,
         # and its Postgres steps would mark none (`steps_pg._mark_step`).
         await erasure_pg_ledger.record(row)
-    if input.scope_type == "session" and not run.started:
-        # `loom restore-carry apply` wrote this saga's receipt with no step run, and its
-        # completed row did not land: the copy holds the saga's deletes and the turns
-        # written to the session since its census, which a step would delete, and so
-        # would the census here, reopening the steps.
+    if input.scope_type == "session" and not run.started and _every_step(run.completed):
+        # `loom restore-carry apply` wrote this saga's receipt with no step run, in a copy
+        # whose checkpoint names every step, as this one does, and its completed row did
+        # not land: the copy holds the saga's deletes and the turns written to the session
+        # since its census, which a step would delete, and so would the census here,
+        # reopening the steps. A run that names fewer, as the apply's own does, runs them.
         namespace = audit_namespace(input.scope_type, input.scope_value)
         run.carried = await erasure_ledger.carried_census(input.org, namespace, erasure_id)
         if run.carried is not None:
@@ -881,6 +882,10 @@ async def _checkpoint_carried(row: RequestRow, verified_at: datetime) -> datetim
 
 def _carried_steps() -> list[str]:
     return sorted([name for name, _ in SESSION_STEPS] + ["verify.residue"])
+
+
+def _every_step(completed: set[str]) -> bool:
+    return {name for name, _ in SESSION_STEPS} <= completed
 
 
 async def _forget_ledger_row(org: str, erasure_id: str) -> None:

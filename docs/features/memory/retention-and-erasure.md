@@ -487,8 +487,9 @@ before its completed row, and a write that fails fails the saga, which the recov
 runs again, so a session erasure its saga completed has it. It names the time the saga's
 census found the session empty, which `loom restore-carry` carries. A run again deletes the turns
 written to the session since the last run, and writes another of each, except after a receipt
-`loom restore-carry apply` wrote in a restored copy, which it marks `carried`: that run
-writes the completed row only and keeps the turns. A build from migration
+`loom restore-carry apply` wrote in a restored copy, which it marks `carried`: a run from a
+checkpoint naming every step, with no run begun since the receipt, writes the completed row
+only and keeps the turns. A build from migration
 `205_session_erasure.sql` to 250 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 holds session erasures from the last time such a build ran, or an older build ran after
@@ -730,8 +731,8 @@ census. `census` is null when the latest ledger row holds no census that counted
 store: a run in progress, a census that could not run or left a store uncounted, a row
 written by a build that keeps no census, or a session erasure's row that
 [`loom restore-carry apply`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
-completed with no step in a restored copy, whose `verified_at` is the census its saga ran
-in the store before the backup. The receipt's fields:
+completed with no step in a restored copy, or a run of its saga after the apply's marked
+receipt, whose `verified_at` is the census its saga ran in the store before the backup. The receipt's fields:
 
 - `census`: every substrate the census counted and its count, zeros included. Keys are table
   names, `pg:<table>` for the Postgres authority, `copy:<table>` for a

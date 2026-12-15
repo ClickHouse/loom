@@ -8,7 +8,7 @@ namespace's open session saga keeps in use. CH-free but for the clickhouse-local
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -651,6 +651,18 @@ async def test_recovery_after_a_carried_receipt_writes_the_completed_row_and_run
     await recovery._resume_one(row=other, cfg=recovery.RecoveryConfig(), result=result)
     assert ran == ["raw_evidence.delete"] and result.completed == 2
     assert events == ["erasure.started", "erasure.completed"]
+    # A checkpoint naming fewer steps than the apply wanted, as a copy of an older backup
+    # that kept the receipt holds, and the apply's own run, which names none: every step.
+    ran.clear()
+    partial = {**backup, "steps_completed": STEP_NAMES[:1], "residue": ""}
+    await recovery._resume_one(row=partial, cfg=recovery.RecoveryConfig(), result=result)
+    assert ran == STEP_NAMES[1:] and result.completed == 3
+    ran.clear()
+    input, row = _request(_scope(), purge=True), {**row, "attempts": 2}
+    out = await saga.run_saga(
+        input=input, row=row, erasure_id=erasure_id, requested_at=asked, previously_completed=set()
+    )
+    assert out.status == "completed" and ran == STEP_NAMES
 
 
 @needs_clickhouse
@@ -658,8 +670,9 @@ async def test_the_carried_census_is_the_marked_receipt_s_of_the_saga(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`carried_census` reads the census time of the saga's receipt the apply marked, in
-    the session's namespace: an unmarked receipt, another saga's and one of another
-    namespace name none."""
+    the session's namespace, when no run of the saga started after it: an unmarked
+    receipt, another saga's, one of another namespace and one a later start follows name
+    none."""
     ch = KeptCH(tmp_path, ddl("audit_log"))
     monkeypatch.setattr("server.observability.audit.get_client", lambda: ch)
     asked = datetime(2026, 1, 9, 12, 0, 0)
@@ -674,10 +687,27 @@ async def test_the_carried_census_is_the_marked_receipt_s_of_the_saga(
             input, row, erasure_id, [], None, asked, verified, strict=True, carried=carried
         )
 
+    async def start(erasure_id: str, at: datetime) -> None:
+        subject = {"erasure_id": erasure_id, "scope_type": "session"}
+        await saga.audit.emit_strict(
+            "erasure.started",
+            org=ORG,
+            namespace=NS,
+            actor="a",
+            subject=subject,
+            request_id=erasure_id,
+            ts=at,
+        )
+
+    now = datetime.now(UTC)
+    await start("e-marked", now - timedelta(hours=1))
     await receipt("e-marked", carried=True)
     await receipt("e-unmarked", carried=False)
     await receipt("e-other", carried=True, namespace="other")
+    await receipt("e-restarted", carried=True)
+    await start("e-restarted", now + timedelta(minutes=1))
     assert await erasure_ledger.carried_census(ORG, NS, "e-marked", ch=ch) == verified
+    assert await erasure_ledger.carried_census(ORG, NS, "e-restarted", ch=ch) is None
     assert await erasure_ledger.carried_census(ORG, NS, "e-unmarked", ch=ch) is None
     assert await erasure_ledger.carried_census(ORG, NS, "e-other", ch=ch) is None
     assert await erasure_ledger.carried_census(ORG, "other", "e-other", ch=ch) == verified
