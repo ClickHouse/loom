@@ -137,7 +137,7 @@ def cause_summary(error: BaseException) -> str:
 
 
 # The fence admissions of the sends in a `counting_admission` block: each one's seconds,
-# and the last busy fence it met ('' for none). Process-local, for a log line.
+# and the last busy fence it met ('' for none). The fence admission bench's probe reads it.
 _admissions: ContextVar[list[tuple[float, str]] | None] = ContextVar(
     "lease_writes_admissions", default=None
 )
