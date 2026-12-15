@@ -395,10 +395,13 @@ JSONEOF
 cd "$CHECKOUT"
 CONVERT_ARGS=(--index "$WORK/index.scip" --commit "$HEAD_SHA")
 # has_config: whether the window changes a config `scip_ts_projects.py has-config`
-# counts; a check that fails, rather than answering no, fails the run.
+# counts, the configs every member reads included; a check that fails, rather than
+# answering no, fails the run.
 has_config() {
-  local rc=0
-  "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config --checkout "$CHECKOUT" "${filter_args[@]}" || rc=$?
+  local rc=0 projects=()
+  ((${#ALL_PROJECTS[@]} == 0)) || projects=(-- "${ALL_PROJECTS[@]}")
+  "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config --checkout "$CHECKOUT" "${filter_args[@]}" \
+    "${projects[@]}" || rc=$?
   ((rc <= 1)) || exit "$rc"
   return "$rc"
 }

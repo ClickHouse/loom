@@ -798,18 +798,19 @@ memory the workers process has. The full index of such a tree takes about an hou
   (`10c0`), and recomputes them otherwise. Plain scripts without a package manifest need no
   install. Dependency manifest/lockfile changes trigger a refresh before the next index; a
   failed or interrupted install is retried without advancing the compiler watermark. A
-  window that changes a `tsconfig*.json` or `jsconfig*.json`, a config one of them extends
+  window that changes a `tsconfig*.json` or `jsconfig*.json`, a config of another name that
+  a reference or `SCIP_TS_PROJECTS` names a project by, a config one of them extends
   (under any name; for a package `extends`, each file TypeScript can resolve the package's
   `exports` to under the `require`, `types`, `node` or `default` condition, or a
   `types@<range>` one, as it resolves a config, or, without `exports`, each file the
   package's `typesVersions` can map the entry to under any version range, and the entry's
   own path unless `*` maps it first), a package manifest or a lockfile converts the whole
   index of the project (of each selected member, under an umbrella root; of every member
-  when the changed config is an extended one), since a `paths` alias or a package's
-  `exports` can retarget an import in a file that did not change. A window that deletes a
-  config a tsconfig still extends runs the indexer too, which cannot load that tsconfig:
-  one project's pass fails instead of moving the watermark past the change, and under an
-  umbrella root the member that extends it fails, so its files read stale.
+  when the changed config is an extended or a referenced one), since a `paths` alias or a
+  package's `exports` can retarget an import in a file that did not change. A window that
+  deletes a config a tsconfig still extends runs the indexer too, which cannot load that
+  tsconfig: one project's pass fails instead of moving the watermark past the change, and
+  under an umbrella root the member that extends it fails, so its files read stale.
   Downloads need network access to the repository's package registry. A private package
   registry, incompatible lockfile or generated types requiring a build can still need
   project-specific configuration. `workers.status` names the failed installer and its exit

@@ -543,6 +543,44 @@ def test_the_configs_a_tracked_tsconfig_extends_skip_one_whose_extends_is_no_nam
     assert _MOD.extended_configs(tmp_path) == {"config/a.json", "config/b.json", "c.json"}
 
 
+def test_a_config_a_reference_or_a_project_names_counts_with_what_it_extends(
+    tmp_path: Path,
+) -> None:
+    """The root references `app/project.json`, which references `../lib` and extends
+    `./base.json`, and the pass also indexes `tools/proj.json`, which no tsconfig names:
+    each config the indexer reads a project through counts, as does each config it
+    extends, and so does a referenced config the checkout lacks. A referenced
+    `tsconfig.json` is a config change by its name already, which selects its member
+    alone, so it is not listed."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": ["app/project.json"]}))
+    app = {"extends": "./base.json", "references": [{"path": "../lib"}, {"path": "../gone.json"}]}
+    _write(tmp_path, "app/project.json", json.dumps(app))
+    _write(tmp_path, "app/base.json", "{}")
+    _write(tmp_path, "lib/tsconfig.json", json.dumps({"extends": "../lib.json"}))
+    _write(tmp_path, "lib.json", "{}")
+    _write(tmp_path, "tools/proj.json", json.dumps({"extends": "./tools-base.json"}))
+    _write(tmp_path, "tools/tools-base.json", "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    assert _MOD.extended_configs(tmp_path, ["tools/proj.json"]) == {
+        "app/project.json",
+        "app/base.json",
+        "gone.json",
+        "lib.json",
+        "tools/proj.json",
+        "tools/tools-base.json",
+    }
+    assert "tools/proj.json" not in _MOD.extended_configs(tmp_path)
+    listed = tmp_path / "changed.txt"
+    listed.write_bytes(b"tools/tools-base.json\0")
+    out = subprocess.run(
+        [sys.executable, str(_SCRIPT), "has-config", "--checkout", str(tmp_path)]
+        + ["--changed-file-list", str(listed), "--", "tools/proj.json"],
+        capture_output=True,
+    )
+    assert out.returncode == 0, out.stderr
+
+
 @pytest.mark.parametrize("path", ["packages/a/src/index.TS", "packages/a/src/x.Mjs"])
 def test_the_project_filter_reads_a_typescript_suffix_in_any_case(path: str) -> None:
     assert _MOD.select_projects_for_delta(["packages/a", "packages/b"], [path]) == ["packages/a"]

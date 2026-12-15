@@ -995,6 +995,48 @@ def test_a_change_to_the_config_read_past_a_link_it_cannot_stat_converts_the_ind
     assert "--changed-files" not in _convert_args(log)
 
 
+@pytest.mark.parametrize("layout", ["umbrella", "root", "named"])
+def test_a_change_to_a_config_a_project_named_by_another_file_extends_converts_the_index(
+    tmp_path: Path, layout: str
+) -> None:
+    """The indexer reads a project through `packages/app/project.json`: a reference of the
+    umbrella root or of the root project, or a project SCIP_TS_PROJECTS names. That file
+    extends `base.json`, and a window that moves only an alias there converts every
+    member, or the root project's whole index, instead of reporting no change."""
+    repo = _repo(tmp_path) if layout == "umbrella" else _root_repo(tmp_path)
+    alias = {"compilerOptions": {"baseUrl": "src", "paths": {"@x": ["one.ts"]}}}
+    if layout == "umbrella":
+        references = [{"path": "packages/app/project.json"}, {"path": "packages/lib"}]
+        (repo / "tsconfig.json").write_text(json.dumps({"files": [], "references": references}))
+    elif layout == "root":
+        root = {"include": ["src"], "references": [{"path": "./packages/app/project.json"}]}
+        (repo / "tsconfig.json").write_text(json.dumps(root))
+    for rel, text in {
+        "packages/app/project.json": json.dumps({"extends": "./base.json", "include": ["src"]}),
+        "packages/app/base.json": json.dumps(alias),
+        "packages/app/src/one.ts": "export function f() {}\n",
+        "packages/app/src/two.ts": "export function f() {}\n",
+        "packages/app/src/a.ts": 'import { f } from "@x";\nf();\n',
+    }.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    base = _commit(repo, "alias to one")
+    alias["compilerOptions"]["paths"] = {"@x": ["two.ts"]}
+    (repo / "packages/app/base.json").write_text(json.dumps(alias))
+    head = _commit(repo, "alias to two")
+    env = {"SCIP_TS_PROJECTS": "packages/app/project.json"} if layout == "named" else None
+    log = _run(tmp_path, repo, base, head, env)
+    runs = _runs(log)
+    if layout == "umbrella":
+        assert _targets(runs) == ["packages/app/project.json", "packages/lib"]
+    elif layout == "named":
+        assert _targets(runs) == ["packages/app/project.json"]
+    else:
+        assert len(runs) == 1 and _project_args(runs[0]) == []
+    assert (tmp_path / "delta.json").is_file()
+    assert "--changed-files" not in _convert_args(log)
+
+
 def test_a_non_config_change_of_one_project_writes_no_delta(tmp_path: Path) -> None:
     repo = _root_repo(tmp_path)
     base = _git(repo, "rev-parse", "HEAD")

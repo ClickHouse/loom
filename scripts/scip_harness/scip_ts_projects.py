@@ -786,16 +786,22 @@ def is_project_config_change(relpath: str) -> bool:
     return name.startswith(("tsconfig", "jsconfig")) and name.endswith(".json")
 
 
-def extended_configs(checkout: Path) -> set[str]:
-    """The checkout-relative paths of the configs a tracked `tsconfig*.json` or
-    `jsconfig*.json` extends, at any depth: a `paths` alias in one moves an import as one
-    in a tsconfig does, whatever the file is named. The files an `extends` entry can name
-    count up to the one TypeScript reads, the first that exists (`_extends_candidates`,
-    `_extended_config`), whether the checkout holds them or not: a window that adds one
-    before it, or changes or deletes it, changes the config. The one it reads is followed
-    in turn. When none exists, or the one read is unknown, each counts and each that
-    exists is followed. A config outside the checkout, or one that cannot be read, adds
-    nothing."""
+def extended_configs(checkout: Path, projects: Iterable[str] = ()) -> set[str]:
+    """The checkout-relative paths of the configs a project reads besides the ones
+    `is_project_config_change` counts by name: a `paths` alias in one moves an import as
+    one in a tsconfig does, whatever the file is named. The walk starts from each tracked
+    `tsconfig*.json` and `jsconfig*.json` and from the config of each of `projects`
+    (`_indexer_config`), and follows each config's `references` (`_referenced_configs`) and
+    `extends`. A config a reference names counts under every name it is reported by
+    (`_reported_names`), whether the checkout holds it or not, unless that name counts
+    already: the indexer indexes the project through it (`_walk_references`), and
+    TypeScript reads it to build the project that references it. The files an `extends`
+    entry can name count up to the one TypeScript reads, the first that exists
+    (`_extends_candidates`, `_extended_config`), whether the checkout holds them or not: a
+    window that adds one before it, or changes or deletes it, changes the config. The one
+    it reads is followed in turn. When none exists, or the one read is unknown, each counts
+    and each that exists is followed. A config outside the checkout, or one that cannot be
+    read, adds nothing."""
     root = checkout.resolve()
     listed = subprocess.run(
         ["git", "-C", str(checkout), "ls-files", "-z", "--"]
@@ -806,6 +812,15 @@ def extended_configs(checkout: Path) -> set[str]:
     todo = [checkout / os.fsdecode(name) for name in listed.split(b"\0") if name]
     found: set[str] = set()
     seen: set[Path] = set()
+
+    def read(config: Path) -> None:
+        names = _reported_names(config, checkout, root)
+        found.update(name for name in names if not is_project_config_change(name))
+        if os.path.isfile(config):
+            todo.append(config)
+
+    for project in projects:
+        read(_indexer_config(checkout, project))
     while todo:
         config = todo.pop()
         if config in seen:
@@ -815,6 +830,8 @@ def extended_configs(checkout: Path) -> set[str]:
             data = load_tsconfig(config)
         except (OSError, ValueError):
             continue
+        for referenced in _referenced_configs(config, data):
+            read(referenced)
         extends = data.get("extends") or []
         specs = [extends] if isinstance(extends, str) else extends
         for spec in specs if isinstance(specs, list) else []:
@@ -829,6 +846,20 @@ def extended_configs(checkout: Path) -> set[str]:
                 found |= _reported_names(manifest, checkout, root)
             todo += [path for path in candidates if os.path.isfile(path)]
     return found
+
+
+def _referenced_configs(config: Path, data: dict[str, Any]) -> list[Path]:
+    """The configs the `references` of `config` name: the one the indexer reads for each
+    (`_indexer_config`) and, where it differs, the one TypeScript reads, the path itself
+    when it ends in `.json` and its `tsconfig.json` otherwise."""
+    references = data.get("references")
+    found: list[Path] = []
+    for entry in references if isinstance(references, list) else []:
+        if rel := _reference_path(entry):
+            path = Path(os.path.normpath(os.path.join(config.parent, rel)))
+            typescript = path if path.name.endswith(".json") else path / "tsconfig.json"
+            found += [_indexer_config(config.parent, rel), typescript]
+    return list(dict.fromkeys(found))
 
 
 def _manifests_read(config: Path, spec: str) -> list[Path]:
@@ -974,11 +1005,12 @@ def main(argv: list[str] | None = None) -> int:
     config = sub.add_parser(
         "has-config",
         help="exit 0 if the window contains a package manifest, lockfile, tsconfig or "
-        "jsconfig, or a config one of them extends",
+        "jsconfig, or a config one of them, or a project, extends or references",
     )
     config.add_argument("--checkout", type=Path)
     config.add_argument("--changed-file-list", type=Path)
     config.add_argument("--deleted-file-list", type=Path)
+    config.add_argument("projects", nargs="*", help="the projects the pass indexes")
 
     args = parser.parse_args(argv)
     if args.cmd == "discover":
@@ -995,7 +1027,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "has-config":
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
         try:
-            extended = extended_configs(args.checkout) if args.checkout else set()
+            extended = extended_configs(args.checkout, args.projects) if args.checkout else set()
         except Exception as e:  # noqa: BLE001 — exit 1 would read as "no config changed"
             print(f"has-config: cannot follow the tsconfig extends chains: {e}", file=sys.stderr)
             return 2
@@ -1006,8 +1038,8 @@ def main(argv: list[str] | None = None) -> int:
         )
     else:
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
-        extended = frozenset(extended_configs(args.checkout)) if args.checkout else frozenset()
-        projects = select_projects_for_delta(list(args.projects), changed, extended)
+        extended = extended_configs(args.checkout, args.projects) if args.checkout else set()
+        projects = select_projects_for_delta(list(args.projects), changed, frozenset(extended))
     # One NUL-terminated path per record: a member directory is a path, so a space, a
     # tab or a newline in it is a byte of the name, not a record break. The shell loads
     # the list with `mapfile -t -d ''`.
