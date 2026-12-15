@@ -1,0 +1,229 @@
+Loom long-task issue-fix benchmark: what was fixed before any session ran
+
+Scenario: two groups of single-prompt issue fixes on tasks that an earlier session without Loom classified as long: that session made 15 or more model requests; in public repositories that are in the model's training data. The older group's fixes were merged before 2026-07-01, so the model may have met them in training: both arms share that, the comparison is paired, and the group is all one repository (python/mypy), which limits what it says about other repositories. The newer group's fixes were merged on or after that day, after the model's cutoff. For both: the plugin as installed with its defaults apart from the two variables named below, against a server whose settings that differ from the product's defaults are all listed below; all tasks and both arms run fresh for this stage.
+
+Arms and settings
+- N: no plugin and no Loom.
+- L: the Loom plugin of the pinned commit, installed with the product's defaults (hooks and tools) and no install
+  option beside the server's address. The product's setup command is not run.
+- Product and plugin: commit 06c59e9b4bbb3b3d46048c78537e305fb5e3566e of the main branch of the public Loom repository, the head of that branch when
+  the benchmark was built; plugin 1.2.456. The session images, the server and the code index are built from that
+  commit.
+- Arm L's agent process is given two variables: LOOM_CAPTURE_CONVERSATIONS=false and LOOM_WORKING_MEMORY=off (no chat
+  turn and no end-of-session note is stored: the next session of a repository is one of another task). Everything else
+  of the plugin is at the product's default.
+- Agent: the agent CLI 2.1.332; model claude-sonnet-5-5 in both arms, and no other model.
+- Memory of arm L, the newer group: one memory namespace a repository in a repetition, empty at the start, shared by
+  the sessions of that repository's newer tasks in the repetition. The older group: one memory namespace a task in a
+  repetition, empty at the start. Reason: tasks of one repository sit at different base commits, and a shared
+  namespace can hand a session rows that a session on a later commit stored. For the older group that matters most:
+  its fixes were merged before every fix of the newer python/mypy tasks, so a newer task's checkout, and a later older
+  task's, can already hold an older task's fix, and two newer python/mypy tasks run before all five older ones in
+  every counted repetition. With a namespace of its own, no session of the older group is handed a row that another
+  task's session stored, and the repository's namespace holds rows of newer tasks alone. This is stricter than stage
+  long1, where all nine python/mypy tasks shared one namespace in a run id: on that point the older group is not a
+  like-for-like repeat of that stage's reading. For the newer group the limitation stays: tasks of a repository sit at
+  different base commits and share a namespace, so a session can be handed rows that a session on a later commit
+  stored. The fairness audit covers the history operations, not this.
+- From the warm-up into each counted repetition only the three rows the plugin itself stores for a repository (test
+  cost, command conventions, command cost) are carried, for a task of the older group from its own namespace of the
+  warm-up into its own of the repetition; no record of a session of the warm-up or of another repetition reaches a
+  counted repetition.
+- Code index of arm L: each task's repository at the task's base commit, with no row of the code host's history.
+- Before any paid session, a stand-in dry run of a later observation pass ran once against the benchmark's server and
+  its database with the code trace log on: one scripted session, on python__mypy-21528, which is now a task of the
+  older group (a second start of it was stopped before its session began). The rows the two wrote in the code plane
+  were removed, that session's memory namespace cannot be reached by any session of the benchmark, and before every
+  batch of sessions the run counts the tables the code trace log and the answer cache feed: each must hold 0 rows, or
+  no session starts.
+
+The server's settings that differ from the product's defaults at the pinned commit (its settings catalog), all of
+them. The server is started from the pinned commit with these and with no other setting.
+Switched ON, where the product's default is off or narrower:
+- LOOM_CODE_GRAPH_STATS_ENABLED=true (default false): the graph statistics of the code index are computed (PageRank
+  and degrees over the graph of the code, the map between tests and sources). The product's standalone deployment
+  example and its development compose file set it true.
+- LOOM_CODE_SEARCH_REPORT_PROSE=true (default false): a long bug report is searched by its prose, without the code
+  blocks and the form lines it pastes. It is the product's documented option for issue prompts, and it shapes the
+  pointer block that arm L's prompt hook puts into an issue prompt.
+- LOOM_MEMORY_SEARCH_DEFAULT_NAMESPACE_SCOPE=all_mine (default this): a memory search that names no scope reads every
+  namespace the caller's credential names, not the addressed one alone. A session's credential names its own memory
+  namespace and its task's code namespace, and no other.
+Switched OFF, so that no session is served what an earlier session left in the server's caches and the index stays the
+one built before the run (code.ask still stores its answer whatever these settings say: the way out if a session calls
+it is below):
+- Caches: LOOM_CODE_SEARCH_MEMO_ENABLED=false (default true; the memo of served code searches),
+  LOOM_EMBEDDING_CACHE_SIZE=0 (default 10000) and LOOM_EMBEDDING_CACHE_SHARED=false (default true; the two tiers of
+  the query-embedding cache), LOOM_CODE_ASK_LLM_CACHE=false (default true), LOOM_CODE_ASK_NEGATIVE_CACHE_TTL_S=0
+  (default 3600) and LOOM_CODE_ASK_CACHE_THRESHOLD=1.0 (default 0.0, the product's own thresholds; at 1.0 only the
+  same question again is a hit) for code.ask, LOOM_MEMORY_ASK_LLM_CACHE_DEFAULT=false (default true) for memory.ask,
+  and LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT=0 (default 0.15; the rank term from earlier recalls).
+- Background work on the code index: LOOM_CODE_INGEST_ENABLED=false (default true; nothing polls the repositories),
+  LOOM_CODE_FETCH_STALE_AFTER_SECONDS=0 (default 3600; an index whose clone is not fetched is not called stale),
+  LOOM_CODE_SCIP_DELTA_ENABLED=false, LOOM_CODE_SCIP_TS_DELTA_ENABLED=false, LOOM_CODE_SCIP_PY_DELTA_ENABLED=false,
+  LOOM_CODE_SCIP_GO_DELTA_ENABLED=false and LOOM_CODE_SCIP_FULL_ENABLED=false (default true; no compiler-tier
+  re-index), LOOM_CODE_CROSSREF_ENABLED=false, LOOM_CODE_BACKPORT_GAPS_ENABLED=false and
+  LOOM_CODE_COVERAGE_NOTIFY_ENABLED=false (default true), LOOM_CODE_MIRROR_WARMUP=false (default true),
+  LOOM_CODE_MIRROR_FETCH_INTERVAL_S=0 (default 300) and LOOM_CODE_MIRROR_GC_INTERVAL_H=0 (default 168): no clone at
+  the server's start, no fetch loop, no collection.
+- The code trace log is off: LOOM_CODE_TRACE_LOG_ENABLED=false, where the product's default is true. Reason: with the
+  log on, the server folds what a session did with a code search's answer into a signal that boosts later code
+  searches of the same code namespace; the stage holds one code namespace a task and runs each task six times in arm
+  L, so every later session of a task would be ranked with the earlier sessions' signals of that same task.
+  Consequence: the server stores no decision of the plugin's code hook and no code call, so the product's agent-use
+  report (code.agent_use) and its session timeline (code.session_timeline) are empty for the stage, and the code
+  hook's counts come from the sessions' own records (their streams, and the harness's record of their hooks).
+- LOOM_MEMORY_EXTRACT_SESSION_CAPTURES=false (default true): no model reads a session's capture. No pick model is
+  named (the default), so none picks among a prompt's candidates. The server asks no model unless a session calls
+  code.ask: its ledger must hold no model dollar since the stage's start, and a session's dollars are its agent's.
+Other:
+- LOOM_EMBEDDING_MODEL=local:bge-small (default fake-ngram-3072, the product's stand-in that needs no model): the
+  stack embeds with a local model, whose directory a second setting names.
+- LOOM_MEMORY_EXTRACT_VERIFY_MODELS=claude-sonnet-5-5 (default claude-opus-5-5) and
+  LOOM_SESSION_BRIEF_LLM_MODEL=claude-sonnet-5-5 (default gpt-6-luna): the two settings whose default names another
+  model name the sessions' model; neither is asked.
+- LOOM_DEPLOYMENT=1 (default false) and an instance label: they mark the server's process, which refuses to start with
+  neither.
+- LOOM_BOOT_MIGRATE=false (default true): the server runs no schema migration when it starts.
+- The provider key of the sessions' model: the server of the paid sessions is given it, as the product's server needs
+  one to run its own model (the stand-in dry run's server is given none and runs the product's stand-in model). No
+  setting names a provider or a model, so the server's model is the product's default for that key, claude-sonnet-5-5;
+  the server asks it nothing (the ledger, above).
+- The token-signing secret (LOOM_JWT_SECRET): the product's default is a development secret that is checked in and
+  that a deployment refuses to start with, so the setting has no default a server can run on; the stack has its own,
+  and its value is not shown.
+- The connection: the server's own address, the address and the credentials of the stack's ClickHouse, the list of the
+  code repositories the index holds, and the label of the build.
+- Named at the start and equal to the product's default: LOOM_BACKGROUND_WORKERS=auto.
+
+The way out if a session calls code.ask. code.ask is the one operation in which the server asks its own model, and it
+stores its answer whatever the cache settings above say; the stage does not rely on that row never being read. A call
+is unlikely: none of the 270 sessions with the plugin in three earlier stages of this series made one. If a session
+makes one: the server's ledger then shows a model dollar; the stage stops before the next batch of sessions, because
+the answers table no longer holds 0 rows; that session does not count; it is set aside and run again once; the answers
+rows are removed before the next batch of sessions; and the result names the session and the ledger's dollars. A
+session that calls it again in its second run stays in place, does not count, and is named. The rule is on the call,
+which a session's own record shows, whether or not a row appeared.
+
+Why this run. In earlier stages of this series the tasks that a session without Loom had classified as long read a
+lower cost per resolved issue with Loom, with an interval that reached 0. That reading was made after the fact, and so
+was the one that splits it: over stage long1's three counted repetitions, its five tasks whose fix was merged before
+2026-07-01 (the older group here) were resolved in 12 of 15 sessions in each arm and read −12.0% dollars [−17.7, −4.8]
+and −26.7% seconds [−42.7, −16.7] with Loom, a session and per resolved issue alike (15 pairs of sessions; the
+intervals are this stage's bootstrap over the five tasks). The nine graded tasks among its other thirteen were
+resolved in 3 of 27 sessions without Loom and 4 of 27 with it, seven of the nine never: cost per resolved issue can be
+measured only where the model solves the task. So this stage runs two groups, side by side, with a rule fixed in
+advance. The older group repeats that after-the-fact reading on a new build with new sessions. The newer group tests
+whether time is saved where few sessions solve the task: in stage long1 the thirteen read −0.8% dollars and −13.2%
+seconds a session with Loom (39 pairs). 21 of the 23 tasks ran with both arms in those stages (18 in stage long1, 3 in
+stage cs1); only the two tasks of the census (lc1) are new. And in stage long1's own sessions without Loom, six of
+those thirteen tasks averaged under 15 answered requests over their three sessions, and one exactly 15: long is what
+one earlier session of a task was, not what every session of it is.
+
+Tasks (23): id, repository, source, group
+  astropy__astropy-18914  astropy/astropy  long1  newer
+  astropy__astropy-8946  astropy/astropy  cs1  newer
+  psf__black-3855  psf/black  long1  newer
+  psf__black-3926  psf/black  long1  newer
+  psf__black-4231  psf/black  long1  newer
+  pydata__xarray-10338  pydata/xarray  cs1  newer
+  pylint-dev__pylint-11295  pylint-dev/pylint  long1  newer
+  pylint-dev__pylint-9126  pylint-dev/pylint  lc1  newer
+  python__mypy-11347  python/mypy  long1  newer
+  python__mypy-12358  python/mypy  long1  newer
+  python__mypy-12776  python/mypy  long1  newer
+  python__mypy-19110  python/mypy  long1  older
+  python__mypy-20608  python/mypy  long1  older
+  python__mypy-21102  python/mypy  long1  older
+  python__mypy-21273  python/mypy  long1  older
+  python__mypy-21528  python/mypy  long1  older
+  python__mypy-21866  python/mypy  long1  newer
+  sympy__sympy-16498  sympy/sympy  long1  newer
+  sympy__sympy-23983  sympy/sympy  long1  newer
+  sympy__sympy-30268  sympy/sympy  long1  newer
+  sympy__sympy-30387  sympy/sympy  long1  newer
+  sympy__sympy-30714  sympy/sympy  cs1  newer
+  sympy__sympy-pr30601  sympy/sympy  lc1  newer
+The three sources:
+- long1 (18): the long pool of stage long1, 18 tasks that a session without Loom of an earlier, independent stage
+  classified as long; five of them are the older group.
+- cs1 (3): the tasks of stage cs1 whose session of arm N (no Loom) made 15 or more answered requests:
+  astropy__astropy-8946 (54), pydata__xarray-10338 (16), sympy__sympy-30714 (23).
+- lc1 (2): the long tasks of stage lc1's census. The census ran one session without Loom on each of 28 tasks that no
+  stage had run, and a second one where the first made 12 to 14 answered requests (29 sessions); it calls a task long
+  at 15 or more answered requests (the mean of the two where there are two): pylint-dev__pylint-9126,
+  sympy__sympy-pr30601. 25 of its tasks are not long. One has no verdict and stays out: pylint-dev__pylint-7545 (the
+  fairness audit gave a reason against its one session, which made 10 answered requests, so that session is no
+  measurement; no verdict is not long, and the task is not run again).
+An answered request is a model request of a session's result less the rows the agent CLI writes itself. The sessions
+that classified a task ran without Loom, and none of them is in a figure of this benchmark.
+Graded: 19, by each task's hidden tests: the 5 of the older group and 14 of the newer. Not gradable: 4
+(astropy__astropy-18914, python__mypy-12358, sympy__sympy-16498, sympy__sympy-23983); they are of the newer group, are
+run for dollars and seconds a session and are in no per-resolved figure.
+The two groups, by the day a task's fix was merged (the day in the task's own row). Older (5): python__mypy-19110
+(2026-05-20), python__mypy-20608 (2026-01-21), python__mypy-21102 (2026-06-24), python__mypy-21273 (2026-04-23),
+python__mypy-21528 (2026-05-22); all of python/mypy and of stage long1's pool. Newer (18): every other task; its days
+run from 2026-07-08 to 2026-11-12.
+
+Sessions and order
+- The warm-up: arm L alone on every task, once, 23 sessions. It is counted in no result: it is there so that each
+  counted repetition starts with the three rows of each repository, as a repository that has used the product starts.
+- The counted repetitions, five: arms N and L on every task, 46 sessions each, 230 in all. 253 sessions in all, at
+  most 5 at once, from one queue.
+- The stage's fixed order is the order of the counted repetitions: the tasks sorted by their ids and shuffled by
+  random.Random(seed of the counted repetitions); all five run in it. The warm-up's tasks are run in the order its own
+  seed gives them.
+- the warm-up: seed 104
+- the counted repetitions: seed 800904
+- The order of the arms alternates by task and is flipped on the even repetitions: in repetitions 1, 3 and 5 a task at
+  an even place of the fixed order (counted from 0) starts with arm N and a task at an odd place with arm L; in
+  repetitions 2 and 4 it is the other way round. The other arm of the task follows it in the queue, so every task
+  starts with one arm in three repetitions and with the other in two.
+- Every session starts with cold caches (the harness's rule: a block of its own at the start of the first request; a
+  session whose first request reads a cache is not valid).
+
+The measures, Loom against No Loom, for each group: dollars per resolved issue and wall seconds per resolved issue on
+the group's graded tasks (an arm's sum over its sessions of the graded tasks divided by the number of those sessions
+it resolved, arm L over arm N, less one); dollars and seconds a session over all the group's tasks (arm L's sum over
+arm N's, less one), the model requests a session the same way, and the resolved counts of each arm. All are on the
+five counted repetitions: no session of the warm-up is in any figure.
+A session counts when it is valid (status ok, a cold first request, no 401 from the model), the guard gives no reason
+against it and its record holds no code.ask request (the way out, above). A task's repetition is in the per-session
+measures when each arm holds a session of it that counts, and in the per-resolved measures when, beside that, the task
+is graded and both sessions hold a grade. A session's dollars are its agent's; the server asks no model unless a
+session calls code.ask.
+What a grade is. A session whose patch does not apply to the repository, is no usable patch or is empty counts as
+graded and NOT resolved: the issue is not solved. When the grader itself fails, the stage grades that session again,
+and if the grader fails again that task's repetition is left out of the per-resolved measures in BOTH arms and named
+in the result; it stays in the per-session measures. So one session cannot leave the stage without a figure. Once the
+result says the stage is complete, nothing is graded again.
+
+The intervals: a bootstrap over distinct tasks, 10000 draws, seed 20261215, at 2.5% and 97.5%. Each group is read
+alone: its draws are of its own tasks. A task's sums are over its repetitions in the measure. A draw takes as many
+distinct tasks as the reading holds, with replacement; a draw in which an arm resolves nothing gives no value for the
+per-resolved measures. This stage alone is the published reading: it is pooled with no earlier stage.
+
+The decision rule, fixed before any session:
+- Each group is read alone, with a bootstrap over the group's distinct tasks.
+- OLDER group, dollars per resolved issue: "shown" only if it is −10% or lower AND the upper end of its interval is below 0; "reads more than 10%, not resolved" if the point estimate is −10% or lower and the interval reaches 0; anything else: "not shown".
+- OLDER group, seconds per resolved issue: its own verdict the same way at −20%.
+- OLDER group, how its verdicts are read (no change to the rule): a percentile interval over five tasks is narrower than a true 95% interval (roughly 85% coverage), so "shown" for the older group is read together with its noise floor and with the count of tasks in which arm L's dollars a session are lower; the reader prints that count (k of 5) beside the verdict.
+- NEWER group, seconds a session over its 18 tasks: "shown" only if it is −10% or lower AND the upper end of its interval is below 0; "reads more than 10%, not resolved" if the point estimate is −10% or lower and the interval reaches 0; anything else: "not shown".
+- NEWER group, dollars a session: worded "lower" if the upper end of its interval is below 0, "higher" if its lower end is above 0, otherwise "level".
+- NEWER group, dollars and seconds per resolved issue: printed with their intervals and the resolved counts, with NO verdict: in stage long1 the nine graded tasks it shares with that stage were resolved in 3 and 4 of 27 sessions (No Loom, Loom), so the measure rests on a handful of resolves.
+- The resolved counts of each arm are given for each group, always.
+- an incomplete stage gives no figure.
+The lines are read on the values as computed, not as printed. An interval reaches 0 when its upper end is 0 or above;
+where no interval could be computed it counts as reaching 0 (and dollars a session is then "level"), and a measure
+with no point estimate is "not shown". For seconds per resolved issue the three wordings are "shown", "reads more than
+20%, not resolved" and "not shown". The verdicts stand side by side, a group its own: the stage has no verdict over
+both groups.
+
+Shown apart, never as the result: both groups together (all measures); each repository; the older group without the
+one task with the largest effect (for each of its two per-resolved measures, the task whose removal moves that
+measure's point estimate most); the newer group without its repository with the most tasks (sympy/sympy, 6); a
+No-Loom-against-No-Loom reading of each group as the noise floor (arm N of repetitions 3 and 4 over arm N of
+repetitions 1 and 2, the same measures and the same bootstrap; repetition 5 is not in it); and the newer group's three
+task sources (long1's pool, cs1's, lc1's). Nothing that is shown apart is given a verdict word.
+
+sha256 of the full pre-registration text (stated.txt): ca4c790aa70cc3770102347eebcab9f2ad1f2e5696ac19bb3f44c8370fd7c5ba
