@@ -357,6 +357,61 @@ async def test_impact_dispatch_missing_without_override_edges(intel, monkeypatch
     assert out.causes == ["dispatch_seeds_missing"] and out.epistemic == "lower_bound"
 
 
+@pytest.mark.parametrize(
+    ("qualified_name", "capped"),
+    [
+        # a function of a script module is no override: its scope is the module
+        ("source.core.ky::ky", False),
+        ("pkg.mod::helper", False),
+        # the TypeScript tier writes a colliding top-level function with an ordinal, as ky#2
+        ("source.core.ky::ky#2", False),
+        ("pkg.mod::helper#3", False),
+        # a method of a script class may override a base the tier cannot show
+        ("source.core.Ky::Ky::request", True),
+        ("pkg.mod::Widget::draw", True),
+        # a Java or Ruby method is `<module>::<Class>.<method>` or `<Class>#<method>`:
+        # the member part names its class, whatever kind the row carries
+        ("src.main.Widget::Widget.run", True),
+        ("src.main.Widget::Outer.Inner.run", True),
+        ("lib.widget::Widget#run", True),
+        ("lib.widget::Widget.build", True),
+        # native scopes are classes or namespaces and stay capped
+        ("DB::A::insert", True),
+        ("Foo::bar", True),
+        ("parseQuery", False),
+    ],
+)
+async def test_dispatch_cap_applies_to_method_seeds_only(
+    monkeypatch, qualified_name: str, capped: bool
+) -> None:
+    async def no_overrides(*a, **k):
+        return False
+
+    monkeypatch.setattr(dispatch, "_namespace_has_override_edges", no_overrides)
+    seeds = [{"qualified_name": qualified_name, "kind": "function"}]
+    assert await dispatch._dispatch_missing(None, "o", "n", seeds, [], attempted=True) is capped
+
+
+@pytest.mark.parametrize(
+    ("qualified_name", "path"),
+    [
+        # a Java method names its type after its one `::`, so it may override a base
+        ("src.main.java.a.Impl::Impl.run", "src/main/java/a/Impl.java"),
+        ("src.main.java.a.Outer::Outer.Inner.run", "src/main/java/a/Outer.java"),
+        ("k.Impl::Impl::run", "k/Impl.kt"),
+    ],
+)
+async def test_dispatch_cap_reads_the_dot_member_spelling(
+    monkeypatch, qualified_name: str, path: str
+) -> None:
+    async def no_overrides(*a, **k):
+        return False
+
+    monkeypatch.setattr(dispatch, "_namespace_has_override_edges", no_overrides)
+    seeds = [{"qualified_name": qualified_name, "kind": "function", "path": path}]
+    assert await dispatch._dispatch_missing(None, "o", "n", seeds, [], attempted=True) is True
+
+
 DIFF = """\
 diff --git a/src/A.cpp b/src/A.cpp
 --- a/src/A.cpp

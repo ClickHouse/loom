@@ -44,6 +44,7 @@ import {
 import { humanizeError } from "../lib/errorWords";
 import { fmtInt, listTimeTitle } from "../lib/format";
 import { useAbortableEffect } from "../lib/hooks";
+import { waitingDeletions } from "../lib/legalHolds";
 import { sendExclusion, type ExclusionAction } from "../lib/sourceExclusion";
 import { useStore } from "../lib/state";
 import { MORE_SHOWN, useShowMore } from "../lib/useShowMore";
@@ -54,6 +55,7 @@ import { HeldCases } from "../components/SuiteHoldNotice";
 import { BusyButton } from "../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, ListTime, Loading, MetaList, MetaRow, SectionHeading, Unavailable } from "../components/ui";
+import { cascadeLine } from "../lib/deletedDocuments";
 import { heldWords } from "../views/admin/ProposalChecksCell";
 import { SlackNotice } from "./SlackNotice";
 
@@ -193,6 +195,9 @@ export function SourceDetailsDialog({
   // "Show its documents" closed the dialog: the page that lists them takes the focus.
   const toLibrary = useRef(false);
   const okTurn = detail?.sync.status === "ok";
+  const navigate = useStore((s) => s.navigate);
+  // Answered to a namespace admin alone: the deletions of its documents that wait on holds.
+  const waiting = waitingDeletions(detail?.deferred_deletions, detail?.kind);
   // The server shows a connected source's details only to its verified owner, a source
   // worker's registration's to nobody, and an assigned source's to every reader of its
   // namespace.
@@ -308,7 +313,7 @@ export function SourceDetailsDialog({
             <MetaRow label="Kind">{kindLabel(detail.kind)}</MetaRow>
             {/* Answered to a namespace admin alone: the holds that name the source, and its
                 documents any hold preserves. */}
-            {detail.on_hold || detail.documents_on_hold ? (
+            {detail.on_hold || detail.documents_on_hold || waiting.total ? (
               <MetaRow label="Legal hold">
                 {detail.on_hold && detail.hold_ids?.length ? (
                   <div>
@@ -319,6 +324,15 @@ export function SourceDetailsDialog({
                   <div>
                     {detail.documents_on_hold.toLocaleString()} of its documents{" "}
                     {detail.documents_on_hold === 1 ? "is" : "are"} preserved
+                  </div>
+                ) : null}
+                {waiting.total ? (
+                  <div>
+                    {waiting.total.toLocaleString()} {waiting.total === 1 ? "deletion waits" : "deletions wait"} on
+                    legal holds ({waiting.byCause}){" "}
+                    <Button type="empty" htmlType="button" onClick={() => navigate("admin:legal_holds")}>
+                      Legal holds
+                    </Button>
                   </div>
                 ) : null}
               </MetaRow>
@@ -441,6 +455,7 @@ export function SourceDetailsDialog({
               </MetaRow>
             )}
           </MetaList>
+          {cascadeLine(detail.cascade) && <p className="text-sm text-text-muted">{cascadeLine(detail.cascade)}</p>}
           {detail.kind === "slack" && !hidden && <SlackChannelsSection detail={detail} />}
           {heldTotal > 0 && (
             <section>

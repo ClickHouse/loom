@@ -14,7 +14,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.embedding:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 60,
@@ -30,7 +31,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.insights.workers.audit_verifier:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -48,7 +50,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.insights.workers.adoption_telemetry:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -64,7 +67,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.recalibration:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -80,7 +84,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.calibration:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -96,7 +101,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.erasure.workers.recovery:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -112,23 +118,25 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.erasure.workers.org_delete:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
-   "deadline_seconds()": 900.0,
+   "deadline_seconds()": 7200.0,
    "due_scope": null,
    "first_pass_due": null,
    "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
-   "interval_seconds": 3600,
-   "max_pass_seconds": null,
+   "interval_seconds": 600,
+   "max_pass_seconds": 7200.0,
    "name": "erasure_reclaim",
    "owned_tables": [],
    "pass_callable": {
     "id": "server.erasure.workers.reclaim:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -144,7 +152,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.retention_reconcile:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -160,7 +169,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.erasure.workers.retention_recalc:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -176,7 +186,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.erasure.workers.retention_backfill:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -192,7 +203,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.erasure.workers.retention_restamp:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -208,7 +220,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.blob_gc:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -224,7 +237,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.ingest:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -240,7 +254,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.identity.workers.namespace_gc:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -256,7 +271,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.projection_repair:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 10,
@@ -272,7 +288,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.usage_fold:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -288,7 +305,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.curator:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -304,7 +322,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.namespace_reminder:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 60,
@@ -320,7 +339,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.copy_rule_runs:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -336,7 +356,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.workers.keeper_sweep:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -352,7 +373,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.cli.instance_jobs:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -368,7 +390,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.conflict_resolver:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -386,7 +409,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.graph_relink:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -402,7 +426,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.entity_redecide:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -418,7 +443,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.orphan_vector_reconcile:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -434,7 +460,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.sensitivity_sweep:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -450,7 +477,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.conversation_titler:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -466,7 +494,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.query_history:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -484,7 +513,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.knowledge_gaps:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -500,7 +530,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.profile_consolidation:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -516,7 +547,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.structured_profile:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -532,7 +564,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.reflection_distill:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -548,7 +581,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.entity_extractor:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -564,7 +598,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.code_links:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": null,
@@ -580,7 +615,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.doc_anchors:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": null,
@@ -596,7 +632,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.doc_anchors:run_reconcile_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -612,7 +649,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.expiry_sweep:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -628,7 +666,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.delete_version_check:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -644,7 +683,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.observe_extract:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -660,7 +700,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.extraction_queue:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -676,7 +717,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.ingest:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": null,
@@ -692,7 +734,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.scip_apply:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 5,
@@ -708,7 +751,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.scip_delta:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": 5,
@@ -724,7 +768,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.scip_ts_delta:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": 5,
@@ -740,7 +785,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.scip_py_delta:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": 5,
@@ -756,7 +802,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.scip_go_delta:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": 5,
@@ -772,7 +819,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.scip_full:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": null,
@@ -788,7 +836,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.crossref:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -804,7 +853,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.pr_history:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": null,
@@ -820,7 +870,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.source_sync:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -836,7 +887,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.source_requests:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -852,7 +904,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.source_retirements:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 300,
@@ -868,7 +921,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.retired_purge:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 30,
@@ -884,10 +938,28 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.document_purge:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
-   "behind_interval_seconds": null,
+   "behind_interval_seconds": 30,
+   "deadline_seconds()": 600.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 900,
+   "max_pass_seconds": 600.0,
+   "name": "knowledge_source_governance",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.knowledge.workers.source_governance:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": 30,
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
@@ -900,7 +972,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.decision_cascade:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -916,7 +989,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.vector_index:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 10,
@@ -932,7 +1006,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.chunk_terms:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -948,7 +1023,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.vector_index:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -964,7 +1040,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.source_push:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -980,7 +1057,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.embed_recovery:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 60,
@@ -996,7 +1074,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.entity_communities:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1014,7 +1093,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.graph_stats:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1035,7 +1115,8 @@
    ],
    "pass_callable": {
     "id": "server.tracker.workers.test_daily:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1051,7 +1132,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.summary:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1067,7 +1149,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.tasks.workers.lease_sweep:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1083,7 +1166,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.auth.claims:sweep"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1099,7 +1183,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.tasks.workers.session_run_sweep:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1115,7 +1200,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.tasks.workers.webhook_deliver:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1131,7 +1217,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.webhook_deliver:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1151,7 +1238,8 @@
    ],
    "pass_callable": {
     "id": "server.tracker.workers.links:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1171,7 +1259,8 @@
    ],
    "pass_callable": {
     "id": "server.tracker.workers.embed:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1187,7 +1276,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.backport_gaps:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": null,
@@ -1203,7 +1293,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.coverage_notify:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": null,
@@ -1219,7 +1310,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.coverage_import:run_pass"
-   }
+   },
+   "sharded": false
   }
  ],
  "defaults": [
@@ -1237,7 +1329,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.embedding:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 60,
@@ -1253,7 +1346,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.insights.workers.audit_verifier:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1271,7 +1365,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.insights.workers.adoption_telemetry:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1287,7 +1382,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.recalibration:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1303,7 +1399,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.erasure.workers.recovery:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1319,23 +1416,25 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.erasure.workers.org_delete:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
-   "deadline_seconds()": 900.0,
+   "deadline_seconds()": 7200.0,
    "due_scope": null,
    "first_pass_due": null,
    "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
-   "interval_seconds": 3600,
-   "max_pass_seconds": null,
+   "interval_seconds": 600,
+   "max_pass_seconds": 7200.0,
    "name": "erasure_reclaim",
    "owned_tables": [],
    "pass_callable": {
     "id": "server.erasure.workers.reclaim:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1351,7 +1450,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.retention_reconcile:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1367,7 +1467,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.erasure.workers.retention_recalc:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1383,7 +1484,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.erasure.workers.retention_backfill:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1399,7 +1501,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.erasure.workers.retention_restamp:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1415,7 +1518,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.blob_gc:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1431,7 +1535,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.ingest:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1447,7 +1552,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.identity.workers.namespace_gc:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1463,7 +1569,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.projection_repair:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 10,
@@ -1479,7 +1586,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.usage_fold:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1495,7 +1603,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.namespace_reminder:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 60,
@@ -1511,7 +1620,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.copy_rule_runs:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1527,7 +1637,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.workers.keeper_sweep:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1543,7 +1654,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.cli.instance_jobs:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1561,7 +1673,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.graph_relink:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1577,7 +1690,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.entity_redecide:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1593,7 +1707,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.orphan_vector_reconcile:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1609,7 +1724,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.sensitivity_sweep:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1625,7 +1741,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.conversation_titler:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1641,7 +1758,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.structured_profile:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1657,7 +1775,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.entity_extractor:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1673,7 +1792,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.code_links:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": null,
@@ -1689,7 +1809,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.doc_anchors:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": null,
@@ -1705,7 +1826,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.doc_anchors:run_reconcile_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1721,7 +1843,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.expiry_sweep:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1737,7 +1860,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.delete_version_check:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1753,7 +1877,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.extraction_queue:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1769,7 +1894,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.ingest:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": 5,
@@ -1785,7 +1911,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.scip_delta:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": 5,
@@ -1801,7 +1928,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.scip_ts_delta:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": 5,
@@ -1817,7 +1945,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.scip_py_delta:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": 5,
@@ -1833,7 +1962,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.scip_go_delta:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": 5,
@@ -1849,7 +1979,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.scip_full:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": null,
@@ -1865,7 +1996,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.crossref:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1881,7 +2013,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.source_retirements:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 300,
@@ -1897,7 +2030,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.retired_purge:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 30,
@@ -1913,10 +2047,28 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.document_purge:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
-   "behind_interval_seconds": null,
+   "behind_interval_seconds": 30,
+   "deadline_seconds()": 600.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 900,
+   "max_pass_seconds": 600.0,
+   "name": "knowledge_source_governance",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.knowledge.workers.source_governance:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": 30,
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
@@ -1929,7 +2081,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.decision_cascade:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1945,7 +2098,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.vector_index:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 10,
@@ -1961,7 +2115,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.chunk_terms:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1977,7 +2132,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.vector_index:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1998,7 +2154,8 @@
    ],
    "pass_callable": {
     "id": "server.tracker.workers.test_daily:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2014,7 +2171,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.tasks.workers.lease_sweep:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2030,7 +2188,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.auth.claims:sweep"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2046,7 +2205,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.tasks.workers.session_run_sweep:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2062,7 +2222,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.tasks.workers.webhook_deliver:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2078,7 +2239,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.webhook_deliver:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2098,7 +2260,8 @@
    ],
    "pass_callable": {
     "id": "server.tracker.workers.links:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2118,7 +2281,8 @@
    ],
    "pass_callable": {
     "id": "server.tracker.workers.embed:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2134,7 +2298,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.coverage_notify:run_pass"
-   }
+   },
+   "sharded": true
   }
  ],
  "postgres_cell": [
@@ -2152,7 +2317,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.embedding:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 60,
@@ -2168,7 +2334,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.insights.workers.audit_verifier:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2186,7 +2353,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.insights.workers.adoption_telemetry:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2202,7 +2370,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.recalibration:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2218,7 +2387,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.calibration:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2234,7 +2404,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.erasure.workers.recovery:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2250,23 +2421,25 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.erasure.workers.org_delete:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
-   "deadline_seconds()": 900.0,
+   "deadline_seconds()": 7200.0,
    "due_scope": null,
    "first_pass_due": null,
    "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
-   "interval_seconds": 3600,
-   "max_pass_seconds": null,
+   "interval_seconds": 600,
+   "max_pass_seconds": 7200.0,
    "name": "erasure_reclaim",
    "owned_tables": [],
    "pass_callable": {
     "id": "server.erasure.workers.reclaim:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2282,7 +2455,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.retention_reconcile:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2298,7 +2472,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.erasure.workers.retention_recalc:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2314,7 +2489,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.erasure.workers.retention_backfill:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2330,7 +2506,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.erasure.workers.retention_restamp:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2346,7 +2523,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.blob_gc:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2362,7 +2540,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.ingest:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2378,7 +2557,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.identity.workers.namespace_gc:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2394,7 +2574,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.projection_repair:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2410,7 +2591,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.pg_delivery:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2426,7 +2608,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.pg_delivery:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2442,7 +2625,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.pg_retention_sweep:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2458,7 +2642,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.pg_retention_sweep:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2474,7 +2659,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.pg_payload_clear:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2490,7 +2676,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.pg_journal_partitions:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 10,
@@ -2506,7 +2693,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.usage_fold:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2522,7 +2710,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.usage_reconcile:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2538,7 +2727,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.curator:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2554,7 +2744,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.namespace_reminder:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 60,
@@ -2570,7 +2761,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.copy_rule_runs:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2586,7 +2778,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.workers.keeper_sweep:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2602,7 +2795,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.identity.workers.org_directory_sync:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2618,7 +2812,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.identity.workers.org_backfill:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 60,
@@ -2634,7 +2829,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.identity.workers.identity_index_reconcile:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2650,7 +2846,25 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.identity.workers.org_usage_recount:run_pass"
-   }
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 900.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 600,
+   "max_pass_seconds": 900.0,
+   "name": "usage_cost_rollup",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.insights.workers.usage_cost_rollup:run_pass"
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2666,7 +2880,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.cli.instance_jobs:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2682,7 +2897,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.conflict_resolver:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2700,7 +2916,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.graph_relink:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2716,7 +2933,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.entity_redecide:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2732,7 +2950,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.orphan_vector_reconcile:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2748,7 +2967,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.sensitivity_sweep:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2764,7 +2984,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.conversation_titler:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2780,7 +3001,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.query_history:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2798,7 +3020,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.knowledge_gaps:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2814,7 +3037,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.profile_consolidation:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2830,7 +3054,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.structured_profile:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2846,7 +3071,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.reflection_distill:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2862,7 +3088,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.entity_extractor:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2878,7 +3105,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.code_links:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": null,
@@ -2894,7 +3122,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.doc_anchors:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": null,
@@ -2910,7 +3139,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.doc_anchors:run_reconcile_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2926,7 +3156,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.expiry_sweep:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2942,7 +3173,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.delete_version_check:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2958,7 +3190,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.observe_extract:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2974,7 +3207,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.extraction_queue:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2990,7 +3224,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.ingest:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": null,
@@ -3006,7 +3241,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.scip_apply:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 5,
@@ -3022,7 +3258,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.scip_delta:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": 5,
@@ -3038,7 +3275,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.scip_ts_delta:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": 5,
@@ -3054,7 +3292,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.scip_py_delta:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": 5,
@@ -3070,7 +3309,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.scip_go_delta:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": 5,
@@ -3086,7 +3326,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.scip_full:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": null,
@@ -3102,7 +3343,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.crossref:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3118,7 +3360,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.pr_history:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": null,
@@ -3134,7 +3377,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.source_sync:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3150,7 +3394,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.source_requests:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3166,7 +3411,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.source_retirements:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3182,7 +3428,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.worker_account_links:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 300,
@@ -3198,7 +3445,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.retired_purge:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 30,
@@ -3214,10 +3462,28 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.document_purge:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
-   "behind_interval_seconds": null,
+   "behind_interval_seconds": 30,
+   "deadline_seconds()": 600.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 900,
+   "max_pass_seconds": 600.0,
+   "name": "knowledge_source_governance",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.knowledge.workers.source_governance:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": 30,
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
@@ -3230,7 +3496,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.decision_cascade:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3246,7 +3513,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.vector_index:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 10,
@@ -3262,7 +3530,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.chunk_terms:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3278,7 +3547,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.vector_index:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3294,7 +3564,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.source_push:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3310,7 +3581,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.embed_recovery:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 60,
@@ -3326,7 +3598,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.entity_communities:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3344,7 +3617,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.graph_stats:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3365,7 +3639,8 @@
    ],
    "pass_callable": {
     "id": "server.tracker.workers.test_daily:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3381,7 +3656,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.summary:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3397,7 +3673,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.tasks.workers.lease_sweep:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3413,7 +3690,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.auth.claims:sweep"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3429,7 +3707,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.tasks.workers.session_run_sweep:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3445,7 +3724,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.tasks.workers.webhook_deliver:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3461,7 +3741,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.webhook_deliver:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3481,7 +3762,8 @@
    ],
    "pass_callable": {
     "id": "server.tracker.workers.links:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3501,7 +3783,8 @@
    ],
    "pass_callable": {
     "id": "server.tracker.workers.embed:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3517,7 +3800,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.backport_gaps:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": null,
@@ -3533,7 +3817,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.coverage_notify:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": null,
@@ -3549,7 +3834,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.coverage_import:run_pass"
-   }
+   },
+   "sharded": false
   }
  ],
  "production": [
@@ -3567,7 +3853,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.embedding:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 60,
@@ -3583,7 +3870,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.insights.workers.audit_verifier:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3601,7 +3889,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.insights.workers.adoption_telemetry:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3617,7 +3906,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.recalibration:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3633,7 +3923,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.erasure.workers.recovery:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3649,23 +3940,25 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.erasure.workers.org_delete:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
-   "deadline_seconds()": 900.0,
+   "deadline_seconds()": 7200.0,
    "due_scope": null,
    "first_pass_due": null,
    "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
-   "interval_seconds": 3600,
-   "max_pass_seconds": null,
+   "interval_seconds": 600,
+   "max_pass_seconds": 7200.0,
    "name": "erasure_reclaim",
    "owned_tables": [],
    "pass_callable": {
     "id": "server.erasure.workers.reclaim:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3681,7 +3974,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.retention_reconcile:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3697,7 +3991,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.erasure.workers.retention_recalc:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3713,7 +4008,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.erasure.workers.retention_backfill:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3729,7 +4025,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.erasure.workers.retention_restamp:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3745,7 +4042,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.blob_gc:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3761,7 +4059,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.ingest:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3777,7 +4076,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.identity.workers.namespace_gc:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3793,7 +4093,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.projection_repair:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 10,
@@ -3809,7 +4110,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.usage_fold:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3825,7 +4127,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.namespace_reminder:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 60,
@@ -3841,7 +4144,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.copy_rule_runs:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3857,7 +4161,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.workers.keeper_sweep:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3873,7 +4178,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.cli.instance_jobs:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3889,7 +4195,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.conflict_resolver:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3907,7 +4214,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.graph_relink:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3923,7 +4231,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.entity_redecide:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3939,7 +4248,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.orphan_vector_reconcile:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3955,7 +4265,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.sensitivity_sweep:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3971,7 +4282,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.conversation_titler:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3987,7 +4299,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.structured_profile:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -4003,7 +4316,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.reflection_distill:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -4019,7 +4333,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.entity_extractor:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -4035,7 +4350,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.code_links:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": null,
@@ -4051,7 +4367,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.doc_anchors:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": null,
@@ -4067,7 +4384,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.doc_anchors:run_reconcile_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -4083,7 +4401,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.expiry_sweep:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -4099,7 +4418,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.delete_version_check:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -4115,7 +4435,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.observe_extract:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -4131,7 +4452,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.extraction_queue:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -4147,7 +4469,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.ingest:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": null,
@@ -4163,7 +4486,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.scip_apply:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 5,
@@ -4179,7 +4503,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.scip_delta:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": 5,
@@ -4195,7 +4520,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.scip_ts_delta:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": 5,
@@ -4211,7 +4537,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.scip_py_delta:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": 5,
@@ -4227,7 +4554,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.scip_go_delta:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": 5,
@@ -4243,7 +4571,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.scip_full:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": null,
@@ -4259,7 +4588,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.crossref:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -4275,7 +4605,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.pr_history:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": null,
@@ -4291,7 +4622,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.source_retirements:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 300,
@@ -4307,7 +4639,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.retired_purge:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 30,
@@ -4323,10 +4656,28 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.document_purge:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
-   "behind_interval_seconds": null,
+   "behind_interval_seconds": 30,
+   "deadline_seconds()": 600.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 900,
+   "max_pass_seconds": 600.0,
+   "name": "knowledge_source_governance",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.knowledge.workers.source_governance:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": 30,
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
@@ -4339,7 +4690,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.decision_cascade:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -4355,7 +4707,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.vector_index:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 10,
@@ -4371,7 +4724,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.chunk_terms:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -4387,7 +4741,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.vector_index:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -4403,7 +4758,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.embed_recovery:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 60,
@@ -4419,7 +4775,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.entity_communities:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -4437,7 +4794,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.graph_stats:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -4458,7 +4816,8 @@
    ],
    "pass_callable": {
     "id": "server.tracker.workers.test_daily:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -4474,7 +4833,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.tasks.workers.lease_sweep:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -4490,7 +4850,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.auth.claims:sweep"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -4506,7 +4867,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.tasks.workers.session_run_sweep:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -4522,7 +4884,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.tasks.workers.webhook_deliver:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -4538,7 +4901,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.webhook_deliver:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -4558,7 +4922,8 @@
    ],
    "pass_callable": {
     "id": "server.tracker.workers.links:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -4578,7 +4943,8 @@
    ],
    "pass_callable": {
     "id": "server.tracker.workers.embed:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -4594,7 +4960,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.backport_gaps:run_pass"
-   }
+   },
+   "sharded": true
   },
   {
    "behind_interval_seconds": null,
@@ -4610,7 +4977,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.code.workers.coverage_notify:run_pass"
-   }
+   },
+   "sharded": true
   }
  ]
 }

@@ -165,6 +165,29 @@ async def test_a_mirror_that_cannot_say_marks_each_row_of_another_commit(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("tier", "marks"), [("clang", True), ("jvm", False)])
+async def test_a_tier_dated_by_indexed_at_ties_no_row_it_applies(
+    history: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tier: str, marks: bool
+) -> None:
+    """On a host without the entry's mirror, a C++ apply marks a file it applied whose
+    row, no newer than the watermark, is indexed at another commit. A JVM apply marks
+    none: its watermark's time is when the fast tier reached the build's commit, so a row
+    written before it holds that commit's bytes (`INDEXED_AT_TIERS`)."""
+    c, blobs = history["commits"], history["blobs"]
+    cfg = repo_config(org="o", namespace="n", git_dir=str(tmp_path / "absent.git"))
+    monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda org, ns: cfg)
+
+    class _Applied(_Marks):
+        async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, Any]:
+            return {"value": c["base"], "updated_at": datetime(2026, 1, 1)}
+
+    repo = _Applied({}, {"A.java": (c["base"], blobs[("base", "a.go")])})
+    applied = {"A.java"}
+    await scip_delta._mark_stale(repo, "o", "n", tier, c["a"], set(), applied, set(), applied)
+    assert repo.writes == ([{f"scip_stale:{tier}:A.java": f"revision:{c['a']}"}] if marks else [])
+
+
+@pytest.mark.asyncio
 async def test_a_failed_mirror_read_ties_no_row(history: dict[str, Any]) -> None:
     c, blobs = history["commits"], history["blobs"]
     revisions = {"a.go": (c["b"], blobs[("b", "a.go")])}

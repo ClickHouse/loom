@@ -3,23 +3,30 @@
 Each compiler-tier producer keeps its own watermark in `code_index_state`
 (`watermark_key_for`: scip-clang advances `scip_commit`,
 scip-typescript `scip_commit_ts`, scip-go `scip_commit_go`, scip-python
-`scip_commit_py`). Reading the C++ and Python keys by name would make a TypeScript or Go
-repository report a tier it does not run and hide the one it does. This table is the one
-place that says, per producer, which key to read, what to call it and which workers move
-it; the status handler and the UI's Health tab read it.
+`scip_commit_py`, the JVM harness's uploads `scip_commit_jvm`). Reading the C++ and
+Python keys by name would make a TypeScript or Go repository report a tier it does not
+run and hide the one it does. This table is the one place that says, per producer, which
+key to read, what to call it and which workers move it; the status handler and the UI's
+Health tab read it.
 """
 
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 from typing import Any, NamedTuple
 
 from server.code.domain.index.state import IndexState
 
+# The JVM producers: `scip-jvm` (the harness) and scip-java, alone or before a
+# version (`scip-java 0.10`, `scip-java@0.10`), never a name that only starts so
+# (`scip-javascript`).
+_JVM_PRODUCER = re.compile(r"(?:jvm|scip-jvm|scip-java)(?:[ @/]|$)")
+
 
 def watermark_key_for(producer: str) -> str:
     """scip_commit stays the C++ key (freshness gauge + delta worker read
-    it); python producers advance their own — see the comment at the call
+    it); every other producer advances its own — see the comment at the call
     site for why sharing one key regresses windows."""
     low = producer.lower()
     if "python" in low:
@@ -28,6 +35,8 @@ def watermark_key_for(producer: str) -> str:
         return "scip_commit_ts"
     if low in ("go", "scip-go") or low.startswith("scip-go"):
         return "scip_commit_go"
+    if _JVM_PRODUCER.match(low):
+        return "scip_commit_jvm"
     return "scip_commit"
 
 
@@ -74,12 +83,32 @@ TIERS: tuple[TierSpec, ...] = (
         ("code_scip_py_delta", "code_scip_apply"),
         "Per-merge delta in the tier's working tree; a first run indexes the tree.",
     ),
+    TierSpec(
+        "jvm",
+        "scip-java",
+        "Java / Scala",
+        "scip_commit_jvm",
+        ("code_scip_apply",),
+        "Uploaded through code.scip_ingest by scripts/scip_harness/run_jvm_delta.sh, one "
+        "delta a window over every Maven module; no worker of this deployment builds it.",
+    ),
 )
 WATERMARK_KEYS: tuple[str, ...] = tuple(t.watermark_key for t in TIERS)
+# Every compiler tier's producer, jvm included, which no build file infers: the loops over
+# the checkouts an entry may have (checkout_for each) walk these.
+TIER_PRODUCERS: tuple[str, ...] = tuple(t.producer for t in TIERS)
 
 # How far a watermark's stamp sits before the second its reads hold to: `created_at`
 # keeps whole seconds, and another host's clock may be up to a second behind this one.
 CLOCK_MARGIN = timedelta(seconds=2)
+
+# The tiers whose watermark's time is when the fast tier reached the commit the build
+# indexed (the delta's `indexed_at`), on the clock that stamps the fast tier's rows: a
+# row written before it holds that commit's bytes, and one indexed at that commit holds
+# them whatever its second. Their files read current by age and commit alone
+# (`scip_stale_paths`), and no build of theirs ties a row to its commit through a mirror
+# (`scip_delta.uncovered_of`). The JVM harness's delta covers every Maven module at once.
+INDEXED_AT_TIERS: frozenset[str] = frozenset({"jvm"})
 
 # The source files each producer emits documents for. An entry can run more than one
 # tier (Python and TypeScript in one repository); compiler rows carry no producer
@@ -103,6 +132,7 @@ SUFFIXES: dict[str, tuple[str, ...]] = {
     "typescript": (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"),
     "go": (".go",),
     "python": (".py", ".pyi"),
+    "jvm": (".java", ".scala"),
 }
 
 
@@ -185,8 +215,10 @@ def _value(state: IndexState, key: str) -> str:
 
 
 __all__ = [
+    "INDEXED_AT_TIERS",
     "SUFFIXES",
     "TIERS",
+    "TIER_PRODUCERS",
     "WATERMARK_KEYS",
     "TierSpec",
     "compiler_tiers",

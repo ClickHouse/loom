@@ -337,6 +337,7 @@ _NO_NOTES = {
     "cli_instructions._sync": "reads and writes local files and holds no answer",
     "cli_questions._list": "prints the answer `QuestionsClient.list` composes, which holds no notes",
     "cli_questions._show": "prints the task `TasksClient.get` returns, which holds no notes",
+    "cli_runs_active._failed_frame": "prints a poll that failed, which has no answer",
     "cli_stewardship._usage_error": "a refusal made before any request",
 }
 
@@ -681,12 +682,13 @@ def _unprinted(
     commands: Collection[str] = cli.COMMANDS,
     reads_command: bool = True,
     own: bool = False,
+    words: Collection[str] = ("session_words",),
 ) -> tuple[set[str], set[str]]:
     """The functions of `trees`, the modules of `package`, that hold the words of a
-    command of `commands` and call none of `printers`, and the functions that take
-    `session_words` of `printer`, themselves or from a function of their module, and
-    call `" ".join`. Each as `module.name`. The module `printer` is read only with
-    `own`: a printer that holds a command's words of its own."""
+    command of `commands` and call none of `printers`, and the functions that take the
+    session words from a function of `printer` named in `words`, themselves or from a
+    function of their module, and call `" ".join`. Each as `module.name`. The module
+    `printer` is read only with `own`: a printer that holds a command's words of its own."""
     functions = {
         (module, node.name)
         for module, tree in trees.items()
@@ -703,7 +705,9 @@ def _unprinted(
         edges = {
             name: _references(module, node, tree, functions, package) for name, node in held.items()
         }
-        taking = {name for name, named in edges.items() if (printer, "session_words") in named}
+        taking = {
+            name for name, named in edges.items() if any((printer, word) in named for word in words)
+        }
         takers = {(module, name) for name in taking}
         taking |= {name for name, named in edges.items() if named & takers}
         spaced |= {

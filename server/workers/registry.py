@@ -96,6 +96,11 @@ class WorkerSpec:
     # (`pass_context.mark_behind()`); None → `interval_seconds`. A worker that catches up
     # in bounded passes runs the next one soon instead of an interval later.
     behind_interval_seconds: float | None = None
+    # A code worker whose work is per entry and reads the entry's mirror: it runs on every
+    # workers pod over the code entries the pod owns, whether or not it leads, where
+    # `leader.runs_shards()` (the mirrors follow the shard); elsewhere with the leader like
+    # any worker.
+    sharded: bool = False
 
     def deadline_seconds(self, git_fetch_timeout_s: float | None = None) -> float:
         """The pass deadline. `git_fetch_timeout_s` is the timeout the budgets are
@@ -182,6 +187,8 @@ class _Worker:
     # WorkerSpec.owned_tables / due_scope from the module's OWNED_TABLES +
     # due_scope.
     owned_tables: bool = False
+    # WorkerSpec.sharded.
+    sharded: bool = False
 
     def cadence_seconds(self) -> int | float:
         if isinstance(self.interval, int):
@@ -217,6 +224,7 @@ def _spec_for(row: _Worker) -> WorkerSpec:
         behind_interval_seconds=(
             getattr(settings, row.behind_interval) if row.behind_interval is not None else None
         ),
+        sharded=row.sharded,
     )
 
 
@@ -273,11 +281,14 @@ _WORKERS: tuple[_Worker, ...] = (
         None,
         "org_delete_interval_seconds",
     ),
+    # The compaction pass: a look every 600 s; a pass starts once an
+    # `erasure_compaction_interval_hours`.
     _Worker(
         "erasure_reclaim",
         "server.erasure.workers.reclaim",
         "erasure_reclaim_enabled",
-        "erasure_reclaim_interval_seconds",
+        600,
+        max_pass_attr="MAX_PASS_SECONDS",
     ),
     _Worker(
         "retention_reconcile",
@@ -348,9 +359,10 @@ _WORKERS: tuple[_Worker, ...] = (
         idle_interval="pg_delivery_idle_interval_seconds",
         runs_under="postgres",
     ),
-    # Postgres retention: idempotency keys, deletion evidence, settled deliveries and
-    # expired ingestion jobs. Always on under the Postgres authority, whatever
-    # pg_delivery_enabled says: switching delivery off must not stop retention.
+    # Postgres retention: idempotency keys, deletion evidence, settled deliveries,
+    # delete-version check jobs and expired ingestion jobs. Always on under the Postgres
+    # authority, whatever pg_delivery_enabled says: switching delivery off must not stop
+    # retention.
     _Worker(
         "pg_retention_sweep",
         "server.memory.workers.pg_retention_sweep",
@@ -459,6 +471,16 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_headroom=420.0,
         runs_under="postgres",
     ),
+    # Always on under the Postgres authority: each org's share of the cell's ClickHouse
+    # work an hour, and of each store's bytes a day, written to the usage meter.
+    _Worker(
+        "usage_cost_rollup",
+        "server.insights.workers.usage_cost_rollup",
+        None,
+        600,
+        max_pass_attr="MAX_PASS_S",
+        runs_under="postgres",
+    ),
     # Always on: the exports and imports a platform admin queued over the API, one a pass.
     _Worker(
         "instance_transfers",
@@ -564,6 +586,9 @@ _WORKERS: tuple[_Worker, ...] = (
         "memory_code_links_interval_seconds",
         # a recheck of a big range writes as it goes and resumes; this bounds one pass
         max_pass_setting="memory_code_links_max_pass_seconds",
+        # Each repository's recheck reads its mirror, so in Postgres mode every workers pod
+        # rechecks the repositories it owns; one at a time reads the queue (its lease).
+        sharded=True,
     ),
     _Worker(
         "code_doc_anchors",
@@ -572,6 +597,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_doc_anchors_interval_seconds",
         # a follow of a big range writes as it goes and resumes from its cursors
         max_pass_setting="code_doc_anchors_max_pass_seconds",
+        # A repository's follow reads its mirror: each workers pod follows its own.
+        sharded=True,
     ),
     _Worker(
         "code_doc_anchors_reconcile",
@@ -617,6 +644,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_ingest_interval_seconds",
         # 900 s by default (p99 pass ~114 s at a 120 s interval); a setting.
         max_pass_setting="code_ingest_max_pass_seconds",
+        sharded=True,
     ),
     _Worker(
         "code_scip_apply",
@@ -630,7 +658,9 @@ _WORKERS: tuple[_Worker, ...] = (
     # first configure or install) takes far longer than the interval, and an
     # entry's harness timeout must fire before the pass is cancelled mid-apply.
     # A pass that ends before an entry whose last run would not fit its time left
-    # resumes there after the behind interval (`compiler_tier.run_tier`).
+    # resumes there after the behind interval (`compiler_tier.run_tier`). Like
+    # code_ingest, each runs on every workers pod over its own entries in Postgres mode
+    # (`sharded`).
     _Worker(
         "code_scip_delta",
         "server.code.workers.scip_delta",
@@ -639,6 +669,7 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_setting="code_scip_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
         behind_interval="code_tier_behind_interval_seconds",
+        sharded=True,
         # The checkout move's whole sequence: the fetch, the forced checkout and the
         # two submodule sync-update pairs, each run once more after a timeout. The
         # count is that list's (`compiler_tier.checkout_move_attempts`, via the
@@ -653,6 +684,7 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_setting="code_scip_ts_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
         behind_interval="code_tier_behind_interval_seconds",
+        sharded=True,
         # fetch and forced checkout
         max_pass_fetch_budgets=2,
     ),
@@ -664,6 +696,7 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_setting="code_scip_py_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
         behind_interval="code_tier_behind_interval_seconds",
+        sharded=True,
         # fetch and forced checkout
         max_pass_fetch_budgets=2,
     ),
@@ -675,6 +708,7 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_setting="code_scip_go_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
         behind_interval="code_tier_behind_interval_seconds",
+        sharded=True,
         # fetch and forced checkout
         max_pass_fetch_budgets=2,
     ),
@@ -690,6 +724,7 @@ _WORKERS: tuple[_Worker, ...] = (
         # retries, then the apply and the repack
         max_pass_headroom=6 * 3600.0,
         behind_interval="code_tier_behind_interval_seconds",
+        sharded=True,
     ),
     _Worker(
         "code_crossref",
@@ -702,6 +737,10 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.code.workers.pr_history",
         "code_pr_history_enabled",
         "code_pr_history_interval_seconds",
+        # An entry's open-PR heads and pending run links are read from its mirror: each
+        # workers pod fills its own entries', and the legs that read GitHub alone stay with
+        # the workers lease.
+        sharded=True,
     ),
     _Worker(
         "knowledge_source_sync",
@@ -762,9 +801,28 @@ _WORKERS: tuple[_Worker, ...] = (
         600,
         behind_interval="knowledge_document_purge_behind_interval_seconds",
     ),
-    # Backfills the lineage edge of each standing mined decision that has none; a
-    # namespace whose write mark has not moved costs no statement.
-    _Worker("decision_cascade", "server.memory.workers.decision_cascade", None, 300),
+    # Runs what a released legal hold let go: per namespace a page of the deferred
+    # deletions no hold covers any more. A pass that left work it could do at once is
+    # followed by the next one after the behind interval.
+    _Worker(
+        "knowledge_source_governance",
+        "server.knowledge.workers.source_governance",
+        None,
+        900,
+        # the one deadline the worker's legs share
+        max_pass_attr="MAX_PASS_SECONDS",
+        behind_interval="knowledge_source_governance_behind_interval_seconds",
+    ),
+    # Backfills the lineage edge of each standing mined decision that has none, and retires,
+    # deletes or keeps the mined decisions whose document left every read; a namespace
+    # whose write mark and documents have not moved costs no statement.
+    _Worker(
+        "decision_cascade",
+        "server.memory.workers.decision_cascade",
+        None,
+        300,
+        behind_interval="decision_cascade_behind_interval_seconds",
+    ),
     # Builds, verifies and drops the document vector index of each namespace whose
     # method is `hnsw`; one read of the state table when there is none.
     _Worker(
@@ -919,6 +977,8 @@ _WORKERS: tuple[_Worker, ...] = (
         also_requires="code_pr_history_enabled",
         # Paced and budgeted inside the pass: the setting is the ceiling, not the plan
         max_pass_setting="code_backport_gaps_max_pass_seconds",
+        # A trunk's history leg reads its mirror: each workers pod reports its own.
+        sharded=True,
     ),
     _Worker(
         "code_coverage_notify",
@@ -927,6 +987,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_coverage_notify_interval_seconds",
         also_requires="code_intel_enabled",
         idle_interval="code_coverage_notify_idle_interval_seconds",
+        # A watch is judged against its entry's mirror: each workers pod delivers its own.
+        sharded=True,
     ),
     _Worker(
         "code_coverage_import",
@@ -1101,7 +1163,6 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "adoption_telemetry": "sends the deployment's adoption counts; writes no org's rows",
     "recalibration": "probes the embedder for one deployment-wide row",
     "audit_verifier": "checks the audit log's hashes; its alarm rows are its own findings",
-    "erasure_reclaim": "rewrites parts without the rows an erasure already deleted",
     "retention_reconcile": "sets table TTLs, which delete by age",
     "retention_recalc": "recalculates the expiry parts record, so TTLs delete by age",
     "retention_backfill": "writes each row's retention stamps, so TTLs delete by age",
@@ -1124,11 +1185,15 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "knowledge_document_purge": (
         "purges documents removed for privacy, at their owner's instruction"
     ),
+    "knowledge_source_governance": (
+        "runs what a released legal hold let go: deletions their writers asked for"
+    ),
     "oauth_signin_state_sweep": "deletes expired sign-in keys",
     "org_directory_sync": "writes the org registry itself, from the router's directory",
     "org_backfill": "registers the cell's orgs in the router's directory",
     "org_delete": "erases the orgs a platform admin deleted: a deletion",
     "org_usage_recount": "corrects each org's usage counters from its live rows; no org's rows",
+    "usage_cost_rollup": "meters each org's share of the stores' work from their own records",
 }
 
 _CODE_TIER = _picks("server.code.app.index.compiler_tier.run_tier")
@@ -1138,6 +1203,11 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "identity_index_reconcile": _picks(
         "server.identity.workers.identity_index_reconcile.run_pass",
         "server.identity.workers.identity_index_reconcile._round",
+    ),
+    # Its masks are deletions; the receipts it stamps are each org's rows.
+    "erasure_reclaim": _picks(
+        "server.erasure.store.ledger.unstamped_completed",
+        "server.erasure.app.storage_clear.stamp",
     ),
     "embedding_worker": _picks(
         "server.memory.store.sweeps.find_embedding_stubs",
@@ -1178,8 +1248,12 @@ ORG_PICKS: dict[str, OrgPicks] = {
         (
             "server.memory.store.decision_sources.edge_namespaces",
             "server.memory.store.decision_sources.extractor_namespaces",
+            "server.memory.store.decision_reviews.reviewed_orgs",
         ),
-        "server.memory.app.decision_cascade.sweep_namespace",
+        (
+            "server.memory.app.decision_cascade.sweep_namespace",
+            "server.memory.app.decision_review.review_records_leg",
+        ),
     ),
     "copy_rule_runs": _picks(
         "server.memory.store.copy_rules.due", "server.memory.workers.copy_rule_runs._pass"

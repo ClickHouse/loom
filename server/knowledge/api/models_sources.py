@@ -15,6 +15,7 @@ from pydantic import (
     model_serializer,
 )
 
+from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
 from server.knowledge.domain.assigned_source import (
@@ -448,11 +449,13 @@ class KnowledgeSourceEntry(BaseModel):
     # reads for the source now; '' otherwise, and when it could not be built.
     notice: str = ""
     # Legal holds, answered to a namespace admin only: whether a hold names the source
-    # (its documents can't be deleted or moved), the holds that name it ("H-7"), and how
-    # many of its documents any hold preserves (by the source or by address).
+    # (its documents can't be deleted or moved), the holds that name it ("H-7"), how
+    # many of its documents any hold preserves (by the source or by address), and per
+    # cause the deletions of its documents that wait on a hold.
     on_hold: bool | None = None
     hold_ids: list[str] | None = None
     documents_on_hold: int | None = None
+    deferred_deletions: dict[str, int] | None = None
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -914,6 +917,13 @@ class KnowledgeSourceExclusion(BaseModel):
     title: str = ""
 
 
+class SourceDecisions(BaseModel):
+    """Decisions mined from a source's live documents, by what a removal would do."""
+
+    unfrozen: int = 0
+    frozen: int = 0
+
+
 class KnowledgeSourceInspectOutput(BaseModel):
     # The source's name.
     name: str
@@ -1004,11 +1014,20 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # reads for the source now; '' otherwise, and when it could not be built.
     notice: str = ""
     # Legal holds, answered to a namespace admin only: whether a hold names the source
-    # (its documents can't be deleted or moved), the holds that name it ("H-7"), and how
-    # many of its documents any hold preserves (by the source or by address).
+    # (its documents can't be deleted or moved), the holds that name it ("H-7"), how
+    # many of its documents any hold preserves (by the source or by address), and per
+    # cause the deletions of its documents that wait on a hold.
     on_hold: bool | None = None
     hold_ids: list[str] | None = None
     documents_on_hold: int | None = None
+    deferred_deletions: dict[str, int] | None = None
+    # Decisions mined from this source's documents that the cascade retired, deleted for
+    # good or kept after their document was removed.
+    cascade: CascadeCounts = Field(default_factory=CascadeCounts)
+    # Decisions mined from this source's live documents: those a removal would retire or
+    # delete, and those a person stands behind that would stay. Approximate: a row a
+    # person edited counts as unfrozen here; knowledge.inspect `decisions_of` is exact.
+    decisions: SourceDecisions = Field(default_factory=SourceDecisions)
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -1129,6 +1148,9 @@ class KnowledgeSourceRemoveOutput(BaseModel):
     # always zero for a mirrored source because its counts are withheld. That includes a
     # worker source in a mirror.
     documents_pending: int = 0
+    # With `delete_documents`: the source's live documents a legal hold preserves. They
+    # stay until the hold is released, then are retired. Zero without it.
+    documents_on_hold: int = 0
     copies: str = Field(default="", description=_COPIES)
 
 

@@ -253,6 +253,14 @@ the org (`inbox.principals`, admin). The page answers and dismisses questions to
 ([answering on the Tasks page](#answering-on-the-tasks-page)), and a task's `origin` that is an `http(s)` address is
 a link.
 
+From a terminal, `loom tasks list --namespace <ns> --inbox <name>` lists an inbox's unfinished tasks and
+`loom tasks show <task_id>` prints one, with `--history` its events. `loom tasks accept <task_id>` moves a task in
+triage to todo, `loom tasks complete <task_id>` finishes it as done, `loom tasks dismiss <task_id> --reason "<why>"`
+closes it as `wont_do`, and `loom tasks reassign <task_id> --to <inbox> --reason "<why>"` cancels it and posts its
+copy to another inbox; each writes at once. `loom tasks inboxes` lists the inboxes the namespace owns. Every command
+takes `--namespace <ns>`. Posting a task is `loom call task.create` and registering an inbox is
+`loom call inbox.register`.
+
 ### Settings
 
 | Setting                             | Default | Effect                                                                                                                       |
@@ -349,7 +357,7 @@ statement form is revised rather than restated by the same fields, whether they 
 `decision.outcome`, which rebuilds the statement too. A row whose value is locked refuses either with 423 `LOCKED`
 until the lock ends or is released; an attested row takes the write, and its attestation reads stale until
 `memory.verify` binds it again; a pinned row refuses `decision.record` until it is unpinned, and the pin is set again
-only through `memory.pin`, while `decision.outcome` keeps the pin. When the writer of a pinned decision decides it
+only through a pinned write (`memory.set` with `pinned: true`, or `memory.pin`), while `decision.outcome` keeps the pin. When the writer of a pinned decision decides it
 otherwise, the call is refused with 409 `PINNED_CONFLICT` and nothing is written; an admin unpins it with
 `memory.unpin` first. The pin guards only its writer's row: another identity's decision on the same scenario still
 supersedes the record. The new record holds only what the new decision states: fields it leaves out, and an earlier
@@ -519,9 +527,48 @@ recording 2 of 2" since the recording opens at its start, "Open transcript in Dr
 shows "Source gone: the document this decision was mined from was removed. A person stood behind the decision, so it
 stays."
 
+A decision is dated by when it was made. The `made_at` that `decision.precedents`, `decision.chain` and `run.get` serve
+on each decision is its `valid_at`, else the time it was recorded. A decision mined from a meeting or a chat has the
+time its outcome was said as its `valid_at` (**Said time** below), so one mined today from last week's meeting reads
+last week. The dashboard shows the date on a run's decisions and on a question's precedents as "Said Nov 3, 2026" for a
+meeting or chat decision and "Decided Nov 3, 2026" for any other, with the UTC time on hover. `memory.search` and
+`search.query` filter by the same date with `since` and `until`
+([a date window](./memory/search-and-ask.md#a-date-window)).
+
 An agent's `context.pack` decision line names where a mined decision's outcome was said, with the labels a meeting's
 knowledge line prints: `date=` and `at=` (the UTC day and time of the turn), `speaker=`, `offset=` (as `2/0:05` in the
 second of several recording files) and `link=`, each left out when unknown. A line with `date=` prints no other date.
+
+### Confirming a decision
+
+A person confirms a decision as written with `decision.review` (`action=confirm`, with the `content_sha256` they read),
+or withdraws their own confirmation (`action=withdraw`), which leaves the text as it is. A confirm of a meeting or
+Slack decision says the conversation decided it, not that the person agrees. Every read serves the decision's
+`confirmation` ([a decision's review records](./memory/history-and-provenance.md#a-decisions-review-records)).
+
+- A writer of the decision's namespace confirms any decision.
+- A person who took part confirms a meeting or Slack decision with read access: Loom matches the verified emails tied
+  to their account (an SSO account's email, or one linked through an invitation,
+  [Membership and grants](./namespaces-and-sharing.md#membership-and-grants)) against the attendee or Slack emails the
+  item recorded, case ignored, and never by display name. A person whose email is not on the list reads which email
+  Loom tried, so one signed in under another address knows to link it.
+- A service account's confirm is recorded as checked by a process, not as a confirmation, and only a person withdraws.
+
+`memory.get` and `memory.get_by_id` of a decision serve `review_actions`, and for each action closed to the caller its
+reason in `review_refusals` and its sentence in `review_refusal_text`. In the memory drawer the decision shows
+**Confirm**, with a tooltip saying what a confirm means there, or **Withdraw my confirmation**; a closed action shows
+its sentence. **Confirm** takes the place of **Verify** on every decision that offers review actions, recorded ones
+included. A [repository's trunk](./dashboard.md#a-repositorys-trunk) offers neither in its drawer. From the command
+line:
+
+```bash
+loom review show <memory_id> --namespace eng --save d.json
+loom review confirm <memory_id> --namespace eng --from d.json --apply
+loom review withdraw <memory_id> --namespace eng --apply
+```
+
+The [op's page](./memory/history-and-provenance.md#confirming-a-decision-decisionreview) has the rules and every
+surface.
 
 ### Decisions that rest on assumptions
 
@@ -789,7 +836,8 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
 - **Said time**: a decision mined from a meeting transcript or a Slack conversation is written with `valid_at` set to
   when its outcome quote's turn was said, else to the time the source gives the conversation (`source_modified_at`),
   since the decision took effect then.
-  `decision.outcome` keeps it. A decision mined from any other document has no `valid_at`.
+  `decision.outcome` keeps it, and the decision's `made_at` is that time. A decision mined from any other document has
+  no `valid_at`.
 - **Clearing `source-changed`**: when the run emits a candidate under a tagged row's key and the support check finds
   the row stated again, the run drops the tag, pinned or not, as long as the row is this document's. The retire step
   never drops it.
@@ -819,7 +867,7 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
 The quotes ground the claims: the record keeps the decision in the model's words and cites the document's section,
 and the row's lineage edge keeps the quotes ([decision lineage](../architecture/decision-lineage.md)). An extracted
 row is served as it is; nobody needs to review it. Pinning is optional: to freeze a row against re-extraction, read
-its identity with `memory.get` and call `memory.pin` under it, or attest its current value with `memory.verify`; a
+its identity with `memory.get` and write it pinned under it (`memory.set` with `pinned: true`), or attest its current value with `memory.verify`; a
 later run whose document no longer says it then tags the row `source-changed` instead of revising or deleting it.
 Before an edit,
 `memory.for_file` marks a pinned extracted row `(pinned)` and one tagged `source-changed` `(source changed)`, as it does
@@ -851,6 +899,54 @@ async with agent.run_scope(goal="Migrate the billing job") as run:
         policy = q.label
 ```
 
+The TypeScript SDK has no wait helper: a script calls `question.ask` again with `question_id`, the `inbox` the
+last answer named as `to`, and `wait_seconds`, while the status is `open`
+([waiting for the answer](#waiting-for-the-answer); `sdk/typescript/examples/question-ask-and-wait/index.ts`):
+
+```ts
+// Ask a person on a run, then wait for the answer: question.ask again with the question's id,
+// the inbox it waits in and wait_seconds, until the question is no longer open.
+// LOOM_BASE_URL=… LOOM_API_KEY=… LOOM_ORG=… npx tsx index.ts <namespace> <run_id>
+import { LoomClient } from "@clickhouse/loom";
+
+const [namespace, runId] = process.argv.slice(2);
+if (!namespace || !runId) {
+  console.error("usage: npx tsx index.ts <namespace> <run_id>");
+  process.exit(2);
+}
+const org = process.env.LOOM_ORG ?? "dev";
+const client = new LoomClient(); // LOOM_BASE_URL and LOOM_API_KEY from the environment
+
+let q = await client.question.ask({
+  org,
+  namespace,
+  run_id: runId,
+  question: "Which retry policy should the billing job use?",
+  options: [
+    { id: "a", label: "Exponential backoff", why: "Fewer duplicate charges" },
+    { id: "b", label: "Fixed 30 s", why: "Simpler to reason about" },
+  ],
+  recommended: "a",
+  recommended_reason: "The upstream rate-limits bursts.",
+});
+while (q.status === "open") {
+  // Each call holds up to 30 s; `to` sends the read to the one inbox the question waits in.
+  q = await client.question.ask({
+    org,
+    namespace,
+    question_id: q.question_id,
+    to: q.inbox,
+    wait_seconds: 30,
+  });
+}
+if (q.status === "answered" || q.status === "settled_by_precedent") {
+  console.log(`policy: ${q.answer?.label}`);
+} else {
+  // `expired`: the deadline passed and the question still takes an answer; `dismissed`.
+  console.log(`${q.status}: ${q.next}`);
+}
+```
+
 ### Before you start
 
 - **A run asks.** A question names an active run (`run_id`, or the run the call is inside). A person's run, begun with
@@ -868,6 +964,15 @@ async with agent.run_scope(goal="Migrate the billing job") as run:
 - **Who may post.** The inbox's posters and policy rows apply as for `task.create`. A row that denies the kind
   `question` refuses the ask (403 `TASK_POSTER_DENIED`). In every other mode, `review` and `auto` alike, the question
   waits for a person: it never lands in triage.
+- **Across people: overlaps with a teammate's run in a namespace you do not read.** Needs the other run begun with
+  `presence: on`, its repository in the code index, a token that reads the repository's code namespace (admin on it
+  to see who), and `LOOM_RUN_PRESENCE_SCOPE` not `off`. Without them, `run.intent` and `run.active` answer only the
+  runs of namespaces you read; any other run is left out and not counted ([who sees a run](runs.md#who-sees-a-run)).
+- **Across people: a teammate's run in full (goal, summary, decisions, commands).** Needs read on the namespace the
+  run was recorded in: a shared team namespace (the plugin's namespace setting) or a grant. Without it, a question's
+  panel names its asking run by id alone, and `run.get` answers as for a missing run. A maintainer of the repository
+  sees a run linked to its pull requests as presence: its person, client, checks and requirement coverage, with
+  "Details hidden" ([linked-run presence](runs.md#linked-run-presence)).
 
 ### Asking
 
@@ -974,6 +1079,7 @@ call a minute that the header's task bell and the Tasks page share.
 - **The panel.** A question's panel shows the question and its context, whom it is for, the options with the
   recommendation, its links, up to three precedents like it and the run that asked. The precedents and the run are
   read with the person's own grants, in the question's namespace and the run's namespace when the person reads it.
+  With the run read, the linked pull request's number opens its review brief in the asking run's repository.
   A closed question shows the option chosen and, when the person can read the decision, its own words, its
   reasoning and who answered.
 - **Answer.** **Answer** opens a dialog with the whole question that starts on the recommended option: **Accept
@@ -1019,6 +1125,39 @@ loom questions dismiss 1a2b3c4d --reason "Settled in the design review."
 
 `--json` prints each operation's answer. The [CLI reference](../reference/cli.md) lists the command.
 
+### Client coverage
+
+Which clients begin a run and report its live state is in the runs page's
+[client coverage](runs.md#client-coverage). For questions, two things differ: a question is asked on an active run,
+and an open question makes its run read `waiting_on_person` whatever its client reports ([states](runs.md#states)).
+
+- **Claude Code plugin.** Where the memory plane runs, the session start tells the person how many open questions for
+  them wait in the namespace's question inbox, with where to answer them, the dashboard and `loom questions`, at most
+  once a day; the agent's task-inbox line leaves the question inboxes out. An answer the person gives to the agent's
+  own question in the session (AskUserQuestion) is recorded as a decision with `answered_via: in_session` and the
+  session's run, unless `capture_asked_decisions` is off. Every reader of the namespace sees it, also while
+  conversation logging is off, and the person's user erasure leaves it, as it leaves any answer. While the
+  namespace's logging is off, nothing is recorded until a session start told the person once
+  ([data handling](integrations/claude-code.md#data-handling)). It is a [precedent](#asking) like an answer in the
+  dashboard, keyed by the question's text alone: the next answer to the same text in the namespace, from any session,
+  revises it, and a later question of that text from one of the person's runs that offers the chosen label is settled
+  by it unless the ask passes `force`. A short question such as "How should I proceed?" can therefore meet an
+  unrelated one; `capture_asked_decisions=false` keeps in-session answers out of the precedents. The agent calls
+  `question.ask` through `loom_op` with no `run_id`: the `coding` toolset does not list it, and the plugin's MCP
+  connection names the session's run.
+- **Codex plugin.** The same count, which the agent relays naming the dashboard alone. Codex has no question tool of
+  its own, so no answer is captured. The session start tells the agent its run id, to ask a person who attends the
+  conversation there, and to use `question.ask` only in a headless run; where `CI` or agent mode says no person
+  attends, to ask with `question.ask`. Codex mounts the `coding` toolset, which does not list `question.ask`: the
+  agent calls it by name through `loom_op`, passing that run id.
+- **The `loom-code` skill.** It tells an agent whose person is in the conversation to ask there, and to use
+  `question.ask` only when no person attends or the person asks to queue the question.
+- **Other clients.** An agent asks with `question.ask` over MCP or the SDKs, on the run its call names: a Python SDK
+  run scope names its own, and an agent in GitHub Copilot, Cursor or another client that reaches Loom only through MCP
+  tools or the code hook begins one with `run.begin` first, since its MCP session's `mcp-` run takes no question. The
+  person answers on the Tasks page or with `loom questions`. A `decision.record` body that claims `in_session` is
+  stored as such only as [how a decision was answered](#how-a-decision-was-answered) says.
+
 ### The question as a task
 
 A question is a task of kind `question`: `task.get`, `task.list`, `task.history` and the Tasks board read it, and
@@ -1027,7 +1166,7 @@ A question is a task of kind `question`: `task.get`, `task.list`, `task.history`
 - **Only these ops write it.** `task.create` refuses the kind (422), and `task.update`, `task.unblock`, `task.reopen` and
   `task.reassign` refuse a question (422), so its brief, poster and inbox stay as the ask wrote them.
 - **No answer on the task.** Its `outcome` holds the choice and where the decision is, never the answer's text, its
-  note or who answered. The answer's `done` event and the task's `last_actor` name `process:question_answer`: who
+  note or who answered. The answer's `done` event and the task's `last_actor` name `system:question_answer`: who
   answered is in the decision alone.
 - **For you.** `task.list` with `for_me` leaves out the questions for another person. `task.counts` answers `for_me` on
   each row, and with `question_namespaces` (up to 20) it also counts the open questions of those namespaces in
@@ -1040,6 +1179,21 @@ A question is a task of kind `question`: `task.get`, `task.list`, `task.history`
 - **Erasure.** A user erasure deletes the questions for that user and those the user's token asked. The decision an
   answer recorded is a row of the namespace: a namespace erasure removes it, and the answerer's user erasure does
   not.
+
+### Every action on every surface
+
+One row an action, one column a surface. A cell that names no way to take the action says why.
+
+| Action                                 | Op and fields                                                                                                                                                                                                                 | MCP                                                                                                                                                                                                        | Python SDK                                                                                         | TypeScript SDK                                                                                                    | CLI                                                                                                                                                                | Dashboard                                                                                                                                                                                                                                                                                                                        | Claude Code plugin                                                                                                                                                                               | Codex plugin                                                                                                                                                                                          |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Ask a person, and wait                 | `question.ask` with `question`, `context`, `options`, `recommended`, `recommended_reason`, `links`, `to`, `deadline`, `force`, `idempotency_key`, `run_id`; again with `question_id`, `to` and `wait_seconds` to wait         | `loom_question_ask` on the `tasks` toolset; `loom_op` with `op="question.ask"`, which takes the run from the `X-Loom-Run-Id` header when the call names none                                               | `RunScope.ask(...)`, `QuestionsClient.ask(...)`; `Question.wait(...)`, `QuestionsClient.wait(...)` | `client.question.ask(...)`, called again with `question_id`, `to` and `wait_seconds` while the question is `open` | `loom call question.ask`                                                                                                                                           | None: an agent asks; a person answers on the Tasks page.                                                                                                                                                                                                                                                                         | The agent calls it through `loom_op` with no `run_id`, since the plugin's MCP connection names the session's run; the `loom-code` skill says to ask in the conversation while the person attends | The agent calls it through `loom_op` with the run id the session start gives, since the `coding` toolset Codex mounts does not list it; the session start says to use it only where no person attends |
+| Answer a question                      | `question.answer` with `question_id`, `choice`, `text`, `note`                                                                                                                                                                | `loom_op` with `op="question.answer"`, for an orchestrator that answers its own workers' questions                                                                                                         | `QuestionsClient.answer(...)`                                                                      | `client.question.answer(...)`                                                                                     | `loom questions answer <id> <choice> --note <note>`, `loom questions answer <id> other --text <text>`; `loom call question.answer`                                 | **Answer** on a question's panel on the Tasks page: a dialog that starts on the recommended option, whose button reads **Accept recommendation** or **Answer**; on the Runs page, a run's open-question count on the Active board (**Answer the open question** on your run) and **Answer in Tasks** in its replay open it there | None: the session start's notice sends the person to the dashboard and `loom questions`.                                                                                                         | None: the notice the agent relays names the dashboard alone.                                                                                                                                          |
+| Dismiss a question                     | `task.cancel` with the question's id as `task_id`, and `reason`                                                                                                                                                               | `loom_op` with `op="task.cancel"`                                                                                                                                                                          | `QuestionsClient.dismiss(...)`, `Question.dismiss(...)`                                            | `client.task.cancel(...)`                                                                                         | `loom questions dismiss <id> --reason <reason>`; `loom call task.cancel`                                                                                           | **Dismiss…** on a question's panel, with a reason; **Dismiss** beside "Asking run ended", in one click                                                                                                                                                                                                                           | None: the plugin dismisses no question.                                                                                                                                                          | None: the plugin dismisses no question.                                                                                                                                                               |
+| List the questions for you             | `task.list` with `kinds: ["question"]` and `for_me`; `task.counts` with `question_namespaces`; `namespace.worklist` with `kinds: ["question"]`                                                                                | `loom_task_list` on the `tasks` toolset; `loom_op` with `op="task.list"`; `task.counts` and `namespace.worklist` through `loom_op` too, and `namespace.worklist` is also listed on the `assistant` toolset | `QuestionsClient.list(...)`, `QuestionsClient.get(...)`                                            | `client.task.list(...)`, `client.task.counts(...)`                                                                | `loom questions`, `loom questions list --all`, `loom questions show <id>`; `loom worklist --namespace <ns> --kind question`; `loom call task.list`                 | The Tasks page's **Questions for you** tile and the task bell, across the namespaces you read; a question inbox's list, **For you** or **All questions in this inbox**; on the Runs page, a run's open-question count on the Active board, which opens its oldest question you read, and the questions in the run's replay       | Where the memory plane runs, the session start tells the person how many open questions for them wait, at most once a day                                                                        | The same count, which the agent relays naming the dashboard alone                                                                                                                                     |
+| Find precedents across namespaces      | `decision.precedents` with `query`, `category`, `namespaces`, `top_k`, `with_outcome_only`                                                                                                                                    | `loom_op` with `op="decision.precedents"`                                                                                                                                                                  | `DecisionClient.precedents(...)`                                                                   | `client.decision.precedents(...)`                                                                                 | `loom call decision.precedents`; `loom questions show <id>` prints the precedents the ask found                                                                    | A question's panel on the Tasks page: up to three precedents like it, from the question's namespace and from the asking run's when you read it                                                                                                                                                                                   | None: no hook reads precedents; `question.ask` searches them itself.                                                                                                                             | None: no hook reads precedents; `question.ask` searches them itself.                                                                                                                                  |
+| Record a decision asked in the session | `decision.record` with `answered_via: "in_session"` and `run_id`                                                                                                                                                              | `loom_decision_record` on the `coding` toolset; `loom_op` with `op="decision.record"`; either stores `answered_via: mcp` whatever the body says                                                            | `DecisionClient.record(...)`                                                                       | `client.decision.record(...)`                                                                                     | `loom call decision.record`                                                                                                                                        | None: an agent records it; a run's replay on the Runs page lists the run's decisions.                                                                                                                                                                                                                                            | After the person answers an AskUserQuestion, records one decision a question with `answered_via: in_session` and the session's run, unless `capture_asked_decisions` is off                      | None: Codex has no question tool of its own.                                                                                                                                                          |
+| Post a task's result to its issue      | None: Loom holds no credential that writes to an issue. A receiver your team runs reads each finished task with `task.get` and comments on the issue its `origin` names ([post task results](../guides/post-task-results.md)) | None: a receiver is a program your team runs, not an agent's call.                                                                                                                                         | The example receiver, `examples/task_result_receiver.py`, reads tasks with the Python SDK          | None: the example receiver is Python; a receiver of your own reads the task with `client.task.get(...)`.          | None: no `loom` command posts a result; run the example receiver with `--poll` or `--listen`.                                                                      | None: the dashboard posts nothing; a task's panel shows an `http(s)` `origin` as a link to the issue.                                                                                                                                                                                                                            | None: the plugin posts nothing to an issue.                                                                                                                                                      | None: the plugin posts nothing to an issue.                                                                                                                                                           |
+| Change the question settings           | `/v1/admin/settings.set` with `question_precedent_min_similarity` or `question_precedent_from_agents`, as a platform admin                                                                                                    | None: MCP serves no admin route.                                                                                                                                                                           | `DeploymentClient.set_setting(...)`                                                                | None: the TypeScript SDK sends no admin route.                                                                    | `loom settings set question_precedent_min_similarity <similarity>`, `loom settings set question_precedent_from_agents true`, run with the deployment's environment | Deployment settings (`/admin/settings`), for a platform admin                                                                                                                                                                                                                                                                    | None: the plugin changes no setting.                                                                                                                                                             | None: the plugin changes no setting.                                                                                                                                                                  |
 
 ## History policies
 

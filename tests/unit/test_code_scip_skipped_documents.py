@@ -269,7 +269,7 @@ async def test_an_upload_that_skipped_a_document_waits_for_a_worker_that_marks_i
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
     monkeypatch.setattr(scip_delta, "_apply_files", AsyncMock())
     if older:
-        monkeypatch.setattr(scip_delta, "DELTA_VERSIONS", (1,))
+        monkeypatch.setattr(scip_delta, "UPLOAD_DELTA_VERSIONS", (1,))
     await scip_apply._run(scip_apply.CodeScipApplyResult())
     if older:
         assert repo.statuses == ["failed: VALIDATION_FAILED: unsupported delta_version 2"]
@@ -283,9 +283,5 @@ async def test_an_upload_that_skipped_a_document_waits_for_a_worker_that_marks_i
 def test_an_upload_applies_for_the_tier_whose_watermark_it_moves() -> None:
     from server.code.workers.scip_apply import tier_for
 
-    assert [tier_for(p) for p in ("scip_harness@ci", "scip-python", "scip-typescript", "go")] == [
-        "clang",
-        "python",
-        "typescript",
-        "go",
-    ]
+    producers = ("scip_harness@ci", "scip-python", "scip-typescript", "go", "scip-jvm")
+    assert [tier_for(p) for p in producers] == ["clang", "python", "typescript", "go", "jvm"]

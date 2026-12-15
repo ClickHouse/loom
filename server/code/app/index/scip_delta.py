@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field
 
 from server.code.app.index.entry_lock import check_held, claim_tier_rows
 from server.code.domain.extract.treesitter import symbol_id
-from server.code.domain.index.compiler_tiers import CLOCK_MARGIN, SUFFIXES, TIERS
+from server.code.domain.index.compiler_tiers import CLOCK_MARGIN, INDEXED_AT_TIERS, SUFFIXES, TIERS
 from server.code.domain.index.state import MARKS_PAGE, REVISION_MARK, SCIP_STALE_PREFIX
 from server.code.store.index import CodeRepo, build_row
 from server.core.ch import own_write_reads
@@ -42,9 +42,18 @@ _WATERMARKS = {t.producer: t.watermark_key for t in TIERS}
 
 
 DELTA_VERSION = 1
-# The delta versions this build applies. A version-2 delta lists skipped files, whose
-# stale marks a build that applies version 1 only does not write, so that build refuses it.
+# The delta versions this build applies from a harness's delta file, which the worker
+# or CLI reading it applies as its own tier. A version-2 delta lists skipped files,
+# whose stale marks a build that applies version 1 only does not write, so that build
+# refuses it.
 DELTA_VERSIONS = (1, 2)
+# An upload's versions add the JVM tier's (`scip_commit_jvm`, skipped files or not): a
+# build that applies versions 1 and 2 only would apply it as the C++ tier's
+# (`watermark_key_for` reads an unknown producer as scip-clang), so it refuses it. Only
+# an upload, whose producer names its tier, carries it.
+UPLOAD_DELTA_VERSIONS = (*DELTA_VERSIONS, 3)
+# not a setting: the last second a ClickHouse DateTime holds (2106-02-07 06:28:15 UTC).
+INDEXED_AT_MAX = 2**32 - 1
 
 
 class ScipSymbol(BaseModel):
@@ -107,6 +116,14 @@ class ScipDelta(BaseModel):
     delta_version: int = DELTA_VERSION
     # a commit is a sha (40 or 64 hex); the header stays small for the whole apply
     commit: str = Field(max_length=64)
+    # Unix seconds when the fast tier reached `commit`, on the clock of the server
+    # process that wrote the fast tier's rows, the one that also stamps
+    # `code_files.created_at` (the JVM harness reads it with git_head); 0 for none.
+    # The apply writes it as the watermark's time: a fast-tier file rewritten for a
+    # later commit while the build ran reads as stale against it (`scip_stale_paths`).
+    # Bounded by the DateTime column that holds it, so a value it cannot hold fails
+    # the parse, before a row.
+    indexed_at: int = Field(default=0, ge=0, le=INDEXED_AT_MAX)
     base: str = Field(default="", max_length=64)
     files: list[ScipFile] = Field(default_factory=list)
     deleted_files: list[str] = Field(default_factory=list)
@@ -691,8 +708,9 @@ async def _mark_stale(
     once by the caller (`apply_delta`), before the rounds ran. Another tier's marks are
     never read or written, so tiers applying side by side keep both."""
     # the rows newer than the watermark this build moves are read when it moves
-    # (`mark_uncovered`), up to the stamp it writes: past it they read stale by age
-    applied = applied - skipped
+    # (`mark_uncovered`), up to the stamp it writes: past it they read stale by age. A
+    # tier dated by indexed_at ties none: its stamp reads them (`INDEXED_AT_TIERS`)
+    applied = set() if tier in INDEXED_AT_TIERS else applied - skipped
     held_to = await watermark_stamp(repo, org, ns, tier) if applied else None
     uncovered = await uncovered_of(repo, org, ns, commit, sorted(applied), held_to=held_to)
     refreshed -= skipped | uncovered

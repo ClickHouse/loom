@@ -30,7 +30,8 @@ within that bound.
 
 `pg_knowledge.delete` does the same for knowledge documents: it removes the scope's
 heads, deliveries, ingestion jobs and dataset catalog rows, and a namespace's source
-worker metadata (`_PG_WORKER_METADATA`), under the namespaces' document lock, keeps the
+worker metadata (`_PG_WORKER_METADATA`) and its sources' sync states (`loom.cursors`,
+`loom.cursor_entries`), under the namespaces' document lock, keeps the
 document ids of every version of the scope's documents as evidence that refuses a
 write built from them (`loom.erased_documents`), and waits out the removed deliveries'
 publishers.
@@ -45,10 +46,11 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from server.core import jobs, org_quota, pg, usage_counts
+from server.core import jobs, org_quota, pg, pg_cursors, usage_counts
 from server.core.datetimes import to_naive_utc
 from server.erasure.domain.scopes import ERASED
 from server.erasure.store.predicates import PERSON_COLUMNS, PRINCIPAL_KINDS
+from server.knowledge.domain.sources import SYNC_STATE_CONSUMER, SYNC_STATE_COPY
 from server.knowledge.domain.suites import PG_TABLES
 from server.memory.domain.content_keys import key_sql, open_row
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
@@ -398,7 +400,8 @@ async def _capture_history(
     """Keep payload fingerprints and dependent keys before native history is removed.
 
     Delivered revisions may retain only typed metadata. Their plaintext is captured
-    from ClickHouse history by the refusal step; their keys still find raw dependents.
+    from `loom.memory_versions` by `memory.refusals.delivered`, after this step's wait;
+    their keys still find raw dependents.
     Each batch's refusals also go to the refusal twin before the page commits.
     """
     from server.erasure.store.refusals import capture_native_chunks, record_with_twin
@@ -552,6 +555,13 @@ async def _erase_knowledge_once(
         async for page in documents_in_clickhouse(org, scoped, user_id):
             await _keep_evidence(conn, org, page, quiet_s)
         worker_metadata = 0 if scoped is None else await _delete_worker_metadata(conn, org, scoped)
+        # The scope's sources' sync states, mirrors' included: a source added again
+        # under a name resumes none of an erased one's listing.
+        states = (
+            0
+            if scoped is None
+            else await pg_cursors.delete_namespaces(conn, org, SYNC_STATE_CONSUMER, scoped)
+        )
         # Last, so their row locks are held only to the commit (a take skips a locked job,
         # `pg_jobs.take`); a run's next read or save of a deleted job finds no row and
         # stops (`JobGone`).
@@ -571,7 +581,7 @@ async def _erase_knowledge_once(
         # Last: the counter row is held only to the commit, never across the reads above.
         live = sum(1 for r in heads if r["live"])
         await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -live, key=org)
-    count = len(heads) + len(leases) + int(jobs) + int(catalog) + worker_metadata
+    count = len(heads) + len(leases) + int(jobs) + int(catalog) + worker_metadata + states
     return count, [*left, *earlier]
 
 
@@ -703,6 +713,9 @@ async def _lock_user_knowledge(conn: Any, org: str, user_id: str) -> None:
 
 
 async def delete_pg_knowledge_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    # Before the sync states are copied, a delete here would have the rows it deleted
+    # copied back from ClickHouse: the step fails and runs again after the copy.
+    await pg_cursors.require_done(SYNC_STATE_COPY)
     names = [
         n
         for n in ([namespace] if isinstance(namespace, str) else namespace)
@@ -1060,6 +1073,17 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "the memories whose content a job's payload carries, by namespace, id and user; no "
         "content; deleted with its job (ON DELETE CASCADE) or by the namespace's or the "
         "user's erasure that scrubs them (`pg_cell_jobs.delete`)."
+    ),
+    "loom.cursors": (
+        "a document source's sync state: stamps, statuses, counters, upstream ids and "
+        "addresses, revisions and reason codes, and the boot copy's record under org ''; "
+        "no memory or document content; deleted by the namespace erasure "
+        "(`pg_knowledge.delete`) and with the org."
+    ),
+    "loom.cursor_entries": (
+        "the entries of a loom.cursors row's maps keyed by document (upstream addresses, "
+        "revisions, tries, reason codes); no memory or document content; deleted with its "
+        "row by the namespace erasure (`pg_knowledge.delete`) and with the org."
     ),
 }
 

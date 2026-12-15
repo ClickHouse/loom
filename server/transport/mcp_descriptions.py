@@ -698,8 +698,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "'this must not be deleted / forgotten', 'protect this fact', "
         "'keep this exactly as is'.\n"
         "WHEN NOT: Keeping a fact ahead of later conflicting writes is "
-        "memory.pin; sharing it is memory.promote. Never lock on inferred "
-        "intent.\n"
+        "memory.set with pinned=true; sharing it is memory.promote. Never "
+        "lock on inferred intent.\n"
         "ARGS: memory_key, mode (read_only | no_delete), reason (required), "
         "optional until / ttl_seconds. Server fills identity."
     ),
@@ -2086,7 +2086,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "number, title, author, labels, and what reviewers said about that "
         "file — up to `reviews_per_pr` (default 3, 0 = none) human review "
         "comments per PR plus `review_count` — who knows this code and why "
-        "it last changed."
+        "it last changed; code.why answers why given lines exist, with the runs "
+        "and decisions behind them."
     ),
     "code.bisect_candidates": (
         "What introduced this? For a crash or wrong result with a known good and "
@@ -2759,6 +2760,20 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
         "`verdict` and `paths_seen` classifies touched paths. Pass `pr_number` for an open PR. "
         "`repo_group` adds `cross_repo`, the group's repositories that consume it. "
         "For a rename, call code.rename_plan."
+    ),
+    # A coding session records its choices under its run; the edge and precedent detail
+    # stays on `all`. A connection without the run header (Codex) is given its run id at
+    # session start. Settling an upstream note waits for the user, as in the core text:
+    # depends_on stays in the schema here.
+    "decision.record": (
+        "Record a choice between options: the outcome, why, and each rejected option as "
+        "'<option>, because <why it was rejected>', with the files it is about. A team "
+        "decision goes in the repository's trunk code namespace; if that write is refused, "
+        "in this session's namespace. Name a run_id only when your session start gives you "
+        "one; otherwise the session's run is used. Recording a flagged decision again, or "
+        "naming a depends_on key again, settles its note: do that only on the user's "
+        "answer; if notes_settled is not empty and the user did not ask you to settle, "
+        "tell the user which upstream changes it cleared."
     ),
     # Every save / don't-save / revision / TTL sentence is the core text; the
     # chat confirmation habit goes: the coding client shows the tool result

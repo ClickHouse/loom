@@ -74,6 +74,10 @@ DECISION_PURGE_TABLES: Final = {
         "ALTER TABLE ... DELETE (projection by_key); never awaited; residue-checked before"
         " the edges"
     ),
+    "loom.decision_reviews": (
+        "review records of the purged decisions, by memory_id"
+        " (decision_reviews.delete_by_memory_ids)"
+    ),
     "loom.memory": "lightweight delete by identity and key, last",
     "loom.decision_sources": (
         "every edge of the key, in any state (refused included), written deleted with no"

@@ -41,7 +41,7 @@ from server.cli._client import (
     AGENT_SOURCE,
     CONFIG_SOURCE,
     DEFAULT_BASE_URL,
-    SERVER_PLACEHOLDER,
+    REASON_NOT_SHOWN,
     TOKEN_PLACEHOLDER,
     agent_mode,
     jwt_claims,
@@ -51,6 +51,7 @@ from server.cli._client import (
     resolve_server_url,
     resolve_token,
     server_shown,
+    server_stored,
 )
 from server.cli.install import printed_server, printed_token
 from server.cli.install_hooks import (
@@ -67,6 +68,7 @@ from server.cli.install_hooks import (
     written_entries,
 )
 from server.code.domain.clients import HOOK_CLIENTS, HOOK_INSTALL_CLIENTS
+from server.code.domain.index.remote import without_user_info
 from server.code.domain.units import LARGE_REPLY_TOOLS
 from server.identity.app.token_clients import CODEX_OUTPUT_TOKEN_LIMIT
 
@@ -106,12 +108,6 @@ class Carried:
 
 # What a check called on its own carries: its fixes name no option.
 _NOTHING = Carried()
-
-
-def _stored(base_url: str) -> str:
-    """The address as a line another program stores names it: whole, or
-    `SERVER_PLACEHOLDER` for one that cannot be shown whole."""
-    return base_url if server_shown(base_url) == base_url else SERVER_PLACEHOLDER
 
 
 def _exchange_call(base_url: str) -> str:
@@ -172,8 +168,7 @@ def server_check(base_url: str, source: str, get_json: GetJson) -> tuple[Check, 
     if status == 0:
         detail = body.get("detail") if isinstance(body, dict) else ""
         if shown != base_url:
-            # A transport's reason quotes the address it was given.
-            detail = "the address holds a credential, a query or a fragment, which is not shown"
+            detail = REASON_NOT_SHOWN
         return (
             (
                 name,
@@ -618,7 +613,7 @@ def claude_code_checks(
 ) -> list[Check]:
     if not claude_dir(home, env).is_dir():
         return []
-    shown, endpoint = server_shown(base_url), plugin_endpoint(_stored(base_url))
+    shown, endpoint = server_shown(base_url), plugin_endpoint(server_stored(base_url))
     out: list[Check] = []
     servers: dict[str, Any] = {}
     claude_json, claude_json_label = _claude_config_file(home, env, ".claude.json")
@@ -798,7 +793,8 @@ def duplicate_registration_check(name: str, entry: dict[str, Any]) -> Check:
 
 
 def _checkout_slug(cwd: Path) -> str:
-    """owner/name of the checkout's origin remote, "" outside a git repo."""
+    """owner/name of the checkout's origin remote, read without the user info of its
+    URL; "" outside a git repo."""
     try:
         url = subprocess.run(
             ["git", "-C", str(cwd), "config", "--get", "remote.origin.url"],
@@ -809,7 +805,7 @@ def _checkout_slug(cwd: Path) -> str:
         ).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return ""
-    m = re.search(r"[:/]([^/:]+)/([^/]+?)(?:\.git)?/?$", url)
+    m = re.search(r"[:/]([^/:]+)/([^/]+?)(?:\.git)?/?$", without_user_info(url))
     return f"{m.group(1)}/{m.group(2)}" if m else ""
 
 

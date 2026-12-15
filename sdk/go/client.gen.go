@@ -236,6 +236,9 @@ type CalibrationGetOutput = wire.CalibrationGetOutput
 // CarriedEdge is a model used by Loom operations.
 type CarriedEdge = wire.CarriedEdge
 
+// CascadeCounts is a model used by Loom operations.
+type CascadeCounts = wire.CascadeCounts
+
 // CatalogColumn is a model used by Loom operations.
 type CatalogColumn = wire.CatalogColumn
 
@@ -899,6 +902,12 @@ type ConfirmResultOut = wire.ConfirmResultOut
 // ConfirmShares is a model used by Loom operations.
 type ConfirmShares = wire.ConfirmShares
 
+// Confirmation is a model used by Loom operations.
+type Confirmation = wire.Confirmation
+
+// ConfirmedBy is a model used by Loom operations.
+type ConfirmedBy = wire.ConfirmedBy
+
 // ConflictBacklog is a model used by Loom operations.
 type ConflictBacklog = wire.ConflictBacklog
 
@@ -1385,6 +1394,12 @@ type DecisionRecordInput = wire.DecisionRecordInput
 // DecisionRecordOutput is the response from decision.record.
 type DecisionRecordOutput = wire.DecisionRecordOutput
 
+// DecisionReviewInput is the request to decision.review.
+type DecisionReviewInput = wire.DecisionReviewInput
+
+// DecisionReviewOutput is the response from decision.review.
+type DecisionReviewOutput = wire.DecisionReviewOutput
+
 // DecisionRow is a model used by Loom operations.
 type DecisionRow = wire.DecisionRow
 
@@ -1396,6 +1411,9 @@ type DecisionTotals = wire.DecisionTotals
 
 // DecisionView is a model used by Loom operations.
 type DecisionView = wire.DecisionView
+
+// DecisionsNotRestored is a model used by Loom operations.
+type DecisionsNotRestored = wire.DecisionsNotRestored
 
 // DedupCluster is a model used by Loom operations.
 type DedupCluster = wire.DedupCluster
@@ -2764,6 +2782,9 @@ type MarkRef = wire.MarkRef
 
 // MarkTrendDay is a model used by Loom operations.
 type MarkTrendDay = wire.MarkTrendDay
+
+// MarkedWrong is a model used by Loom operations.
+type MarkedWrong = wire.MarkedWrong
 
 // MemoryAgentsListInput is the request to memory.agents_list.
 type MemoryAgentsListInput = wire.MemoryAgentsListInput
@@ -4343,6 +4364,9 @@ type RelatedEntity = wire.RelatedEntity
 // RelatedGrepEvidence is a model used by Loom operations.
 type RelatedGrepEvidence = wire.RelatedGrepEvidence
 
+// RemovalEffect is a model used by Loom operations.
+type RemovalEffect = wire.RemovalEffect
+
 // RenameCandidate is a model used by Loom operations.
 type RenameCandidate = wire.RenameCandidate
 
@@ -4390,6 +4414,9 @@ type RequirementView = wire.RequirementView
 
 // ResourceIdentity is a model used by Loom operations.
 type ResourceIdentity = wire.ResourceIdentity
+
+// ReviewEntry is a model used by Loom operations.
+type ReviewEntry = wire.ReviewEntry
 
 // RunActiveInput is the request to run.active.
 type RunActiveInput = wire.RunActiveInput
@@ -4804,6 +4831,9 @@ type SnapshotMemoryRow = wire.SnapshotMemoryRow
 
 // SnapshotTypeRow is a model used by Loom operations.
 type SnapshotTypeRow = wire.SnapshotTypeRow
+
+// SourceDecisions is a model used by Loom operations.
+type SourceDecisions = wire.SourceDecisions
 
 // SourceJobs is a model used by Loom operations.
 type SourceJobs = wire.SourceJobs
@@ -5234,6 +5264,21 @@ type UpstreamChange = wire.UpstreamChange
 // UpstreamFlag is a model used by Loom operations.
 type UpstreamFlag = wire.UpstreamFlag
 
+// UsageLaw is a model used by Loom operations.
+type UsageLaw = wire.UsageLaw
+
+// UsageLines is a model used by Loom operations.
+type UsageLines = wire.UsageLines
+
+// UsageMonthInput is the request to usage.month.
+type UsageMonthInput = wire.UsageMonthInput
+
+// UsageMonthOutput is the response from usage.month.
+type UsageMonthOutput = wire.UsageMonthOutput
+
+// UsageOrg is a model used by Loom operations.
+type UsageOrg = wire.UsageOrg
+
 // UsageRung is a model used by Loom operations.
 type UsageRung = wire.UsageRung
 
@@ -5542,6 +5587,7 @@ type Client struct {
 	Task             TaskService
 	Tracker          TrackerService
 	UI               UIService
+	Usage            UsageService
 	Webhook          WebhookService
 	WorkingMemory    WorkingMemoryService
 
@@ -5596,6 +5642,7 @@ func (c *Client) initServices() {
 	c.Task = TaskService{client: c.clientTransport}
 	c.Tracker = TrackerService{client: c.clientTransport}
 	c.UI = UIService{client: c.clientTransport}
+	c.Usage = UsageService{client: c.clientTransport}
 	c.Webhook = WebhookService{client: c.clientTransport}
 	c.WorkingMemory = WorkingMemoryService{client: c.clientTransport}
 }
@@ -5740,6 +5787,9 @@ type TrackerService struct{ client *clientTransport }
 
 // UIService provides the operations on Client.UI.
 type UIService struct{ client *clientTransport }
+
+// UsageService provides the operations on Client.Usage.
+type UsageService struct{ client *clientTransport }
 
 // WebhookService provides the operations on Client.Webhook.
 type WebhookService struct{ client *clientTransport }
@@ -7550,6 +7600,17 @@ func (s DecisionService) Record(ctx context.Context, in DecisionRecordInput) (*D
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[DecisionRecordOutput](s.client, ctx, "decision.record", in)
+}
+
+// Review calls decision.review.
+func (s DecisionService) Review(ctx context.Context, in DecisionReviewInput) (*DecisionReviewOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[DecisionReviewOutput](s.client, ctx, "decision.review", in)
 }
 
 // Decide calls entity.decide.
@@ -12720,6 +12781,14 @@ func (s UIService) Vitals(ctx context.Context, route string, opts ...Option[UIVi
 	return callOperation[UIVitalsOutput](s.client, ctx, "ui.vitals", in)
 }
 
+// Month calls usage.month.
+// Use WithInput to supply additional request fields.
+func (s UsageService) Month(ctx context.Context, month string, opts ...Option[UsageMonthInput]) (*UsageMonthOutput, error) {
+	in := applyOptions(opts)
+	in.Month = month
+	return callOperation[UsageMonthOutput](s.client, ctx, "usage.month", in)
+}
+
 // Deliveries calls webhook.deliveries.
 // Use WithInput to supply additional request fields.
 func (s WebhookService) Deliveries(ctx context.Context, opts ...Option[WebhookDeliveriesInput]) (*WebhookDeliveriesOutput, error) {
@@ -13008,6 +13077,7 @@ var operationPolicies = map[string]operationPolicy{
 	"decision.outcome":                       {idempotent: false, readOnly: false},
 	"decision.precedents":                    {idempotent: true, readOnly: true},
 	"decision.record":                        {idempotent: true, readOnly: false},
+	"decision.review":                        {idempotent: true, readOnly: false},
 	"entity.decide":                          {idempotent: true, readOnly: false},
 	"entity.history":                         {idempotent: true, readOnly: true},
 	"erasure.export":                         {idempotent: true, readOnly: false},
@@ -13401,6 +13471,7 @@ var operationPolicies = map[string]operationPolicy{
 	"tracker.source.set_mapping":             {idempotent: true, readOnly: false},
 	"tracker.test_signal":                    {idempotent: true, readOnly: true},
 	"ui.vitals":                              {idempotent: true, readOnly: false},
+	"usage.month":                            {idempotent: true, readOnly: false},
 	"webhook.deliveries":                     {idempotent: true, readOnly: false},
 	"webhook.list":                           {idempotent: true, readOnly: false},
 	"webhook.register":                       {idempotent: true, readOnly: false},

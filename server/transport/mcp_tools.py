@@ -50,6 +50,7 @@ from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
     ASSISTANT_NAMED_AGENT_OPS,
+    PLUGIN_HOOK_OPS,
     SYNTHETIC_TOOL_OPS,
     assistant_ops,
     capped_list_properties,
@@ -57,7 +58,6 @@ from server.operations.toolsets import (
     hidden_from_mcp,
     is_assistant,
     is_curated,
-    plugin_hook_ops,
     resolve_toolset,
     toolset_parts,
 )
@@ -162,7 +162,17 @@ def _synthetic_tool_descriptors(
                 d["description"] = _CODING_TOOL_DESCRIPTIONS[d["name"]]
             elif d["name"] == _LOOM_SEARCH_TOOL_NAME:
                 d["description"] = coding_search_description(d["description"])
+                # The coding listing sits at its end-state ceiling: the date window is
+                # not listed there, and a call that sends it is still served.
+                props = d["inputSchema"]["properties"]
+                d["inputSchema"]["properties"] = {
+                    k: v for k, v in props.items() if k not in _UNLISTED_CODING_SEARCH_FIELDS
+                }
     return out
+
+
+# The loom_search fields the coding tier's listing leaves out.
+_UNLISTED_CODING_SEARCH_FIELDS = frozenset({"since", "until"})
 
 
 # search.query names no body budget: its memory leg spends memory.search's default.
@@ -283,6 +293,20 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                     "as_of": {
                         "type": "string",
                         "description": "ISO date: answer about what held on that date.",
+                    },
+                    "since": {
+                        "type": "string",
+                        "description": (
+                            "ISO time with an offset (2026-11-02T00:00:00Z): only memory and "
+                            "documents dated at or after it (a decision by when it was said)."
+                        ),
+                    },
+                    "until": {
+                        "type": "string",
+                        "description": (
+                            "ISO time with an offset: only memory and documents dated at or "
+                            "before it."
+                        ),
                     },
                     "bodies": {
                         "type": "string",
@@ -533,10 +557,9 @@ def _listing(resolved: str, *, plane: str, plugin: bool) -> tuple[list[Operation
     """The registry ops a `tools/list` on a resolved toolset describes, and every
     tool name it shows. ``plane`` is the connection's `listing_plane`: `code` lists
     the code tools alone, `memory` every tool but those. ``plugin`` is its
-    `plugin_listing`: the `coding` roster without the ops the plugin's hooks run
-    where it lists that plane, and no `loom_activate`, whose profile the
-    `initialize` instructions carry."""
-    ops = listed_ops(resolved, hook_ops=plugin_hook_ops(plane) if plugin else frozenset())
+    `plugin_listing`: the `coding` roster without the ops the plugin's hooks run, and
+    no `loom_activate`, whose profile the `initialize` instructions carry."""
+    ops = listed_ops(resolved, hook_ops=PLUGIN_HOOK_OPS if plugin else frozenset())
     if plane == "code":
         ops = [op for op in ops if op.name.startswith("code.")]
         return ops, {op.mcp_tool_name for op in ops}
@@ -551,7 +574,7 @@ def listed_ops(toolset: str | None, *, hook_ops: frozenset[str] = frozenset()) -
     ``?toolset=`` value, resolved against the deployment's) lists, in registry
     order. The listing and the primer both read it, so the primer never names
     a tool the connection does not list. ``hook_ops`` are the ops a coding-agent
-    plugin's hooks run (`plugin_hook_ops`), which its `coding` roster leaves out."""
+    plugin's hooks run (`PLUGIN_HOOK_OPS`), which its `coding` roster leaves out."""
     from server.operations.toolsets import listed_under_all
     from server.settings import settings
 
@@ -875,25 +898,36 @@ def _emit_mcp_event(
     request_id: str,
     result: Any = None,
     error: BaseException | None = None,
+    connection: bool = False,
 ) -> None:
     """Mirror the HTTP transport's agent_events emission so MCP calls are
-    visible in cost / fleet dashboards alongside HTTP calls."""
+    visible in cost / fleet dashboards alongside HTTP calls. `connection` marks a row
+    filed for a connection and not for a call to an op: `raw_args` are then the
+    connection's resolved defaults (`connection_identity`), never a caller's arguments.
+    They are the row's identity and nothing else, so the row is built from no argument."""
 
     # Shared with the HTTP transport. MCP passes no memory_key /
     # impersonated_by; they default to "" — preserves the MCP event shape.
     from server.auth.fail_closed import answered_unverified
     from server.observability.ledger import emit_agent_event
-    from server.transport._common import ledger_arguments, ledger_identity, sli_columns
+    from server.transport._common import (
+        connection_identity,
+        ledger_arguments,
+        ledger_identity,
+        sli_columns,
+    )
 
     emit_agent_event(
         op_name=op_name,
-        identity=ledger_identity(raw_args, failed=not success),
+        identity=connection_identity(raw_args)
+        if connection
+        else ledger_identity(op_name, raw_args, failed=not success),
         request_id=request_id,
         latency_ms=latency_ms,
         success=success,
         error_code=error_code,
         # What the row holds of the call beside its identity (`ledger_arguments`).
-        raw_args=ledger_arguments(raw_args, failed=not success),
+        raw_args={} if connection else ledger_arguments(op_name, raw_args, failed=not success),
         result=result,
         error=error,
         server_fault=answered_unverified(),

@@ -9,6 +9,7 @@ import { listTimeTitle } from "./format";
 import { parseChTime } from "./chTime";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
+import type { CascadeCounts } from "../api/assistant";
 
 /** A file whose write a required regression suite holds, as a source's status lists it. */
 export interface HeldDocument {
@@ -125,11 +126,13 @@ export interface KnowledgeSourceChannel {
 }
 
 export interface KnowledgeSource {
-  /** Whether an active legal hold names the source, the holds that do, and the source's
-   *  documents any hold preserves: answered to a namespace admin alone. */
+  /** Whether an active legal hold names the source, the holds that do, the source's
+   *  documents any hold preserves, and per cause the deletions of its documents that wait
+   *  on a hold: answered to a namespace admin alone. */
   on_hold?: boolean;
   hold_ids?: string[];
   documents_on_hold?: number;
+  deferred_deletions?: Record<string, number> | null;
   name: string;
   kind: string;
   /** "shared", "connected", "crawl" or "worker"; a later build may write another, which
@@ -266,6 +269,13 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  excluded; [] for a source with no list and for a list the server cannot read.
    *  Absent from an older server. */
   exclusions?: KnowledgeSourceExclusion[];
+  /** Decisions mined from its documents that the cascade retired, deleted for good or kept
+   *  after their document was removed. Absent from an older server. */
+  cascade?: CascadeCounts;
+  /** Decisions mined from its live documents: those a removal would retire and those a
+   *  person stands behind (approximate: an edit by a person is not read). Absent from an
+   *  older server. */
+  decisions?: { unfrozen: number; frozen: number };
 }
 
 export interface KnowledgeSourceList {
@@ -388,6 +398,9 @@ export interface KnowledgeSourceRemoveResult extends Pick<SourceCopies, "copies"
   name: string;
   /** Live documents the recorded delete request covers; 0 when they are kept. */
   documents_pending: number;
+  /** Of the source's live documents, those a legal hold preserves: they stay until the
+   *  hold is released. 0 without the delete request; absent from an older server. */
+  documents_on_hold?: number;
 }
 
 export interface KnowledgeSourceSyncNowResult extends Pick<SourceCopies, "copies"> {

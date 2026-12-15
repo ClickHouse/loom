@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shlex
+import socket
 import subprocess
 import sys
 import time
@@ -1452,6 +1453,53 @@ def test_a_window_carries_the_plugins_project_and_repo_tags(
     }
 
 
+def test_the_import_reads_a_checkouts_remote_without_the_user_info_of_its_url(
+    tmp_path: Path,
+) -> None:
+    """Fails when the URL the import takes a checkout's `repo:<id>` from holds the user
+    info of a URL with a scheme (a user name that holds `@`, a URL behind a remote-helper
+    prefix), read from `LOOM_REPO_REMOTE` or from the checkout's remote, or when a remote
+    with none is not returned as git prints it."""
+    from server.cli import native_memory
+
+    named = "https://git.example/acme/api.git"
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True)
+    for url, read in (
+        ("https://ci@corp.example:made-up@git.example/acme/api.git", named),
+        (
+            "helper::https://ci:made-up@git.example/acme/api",
+            "helper::https://git.example/acme/api",
+        ),
+        (named, named),
+        ("git@git.example:acme/api.git", "git@git.example:acme/api.git"),
+    ):
+        assert native_memory.checkout_remote(tmp_path, {"LOOM_REPO_REMOTE": url}) == read
+        for argv in (["remote", "remove", "origin"], ["remote", "add", "origin", url]):
+            subprocess.run(["git", *argv], cwd=tmp_path, check=False, capture_output=True)
+        assert native_memory.checkout_remote(tmp_path, {}) == read
+
+
+def test_a_window_from_a_checkout_whose_remote_holds_user_info_carries_the_repositorys_tag(
+    home: Path, srv: Server, tmp_path: Path
+) -> None:
+    """Fails when an imported window's `repo:<id>` is derived from the checkout's remote
+    with its user info: for a user name that holds `@` that is another id than the one
+    the plugins stamp on a capture from the same checkout
+    (integrations/claude-code-plugin/tests/repo-identity.test.mjs holds the same id)."""
+    from server.code.domain.index.remote import repo_tag
+
+    checkout = tmp_path / "api"
+    checkout.mkdir()
+    remote = "https://ci@corp.example:made-up@git.example/acme/api.git"
+    for argv in (["init", "-q"], ["remote", "add", "origin", remote]):
+        subprocess.run(["git", *argv], cwd=checkout, check=True, capture_output=True)
+    write_claude_session(home, "s1", _said(4), cwd=str(checkout))
+    assert _run("--discover", *EXTRACT) == 0
+    tags = {b["session_id"]: b["extra_tags"][1:3] for b in _queued(srv)}
+    assert repo_tag("https://git.example/acme/api.git") == "repo:f838eeb29e"
+    assert tags == {"s1": ["project:api", "repo:f838eeb29e"]}
+
+
 def test_the_shells_project_name_and_repo_remote_name_the_checkout_the_run_started_in_alone(
     home: Path, srv: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2794,6 +2842,56 @@ def _session_send(sender: str, base: str, headers: dict[str, str]) -> tuple[int,
     return _ingest_http.post_turn(
         base, headers, {"content": "hi"}, use_import=True, thread_id="t", index=0, written=0
     )
+
+
+def test_a_call_that_fails_names_the_server_without_a_credential(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the line of a call that got no answer, or of a server that lacks an
+    op, holds the `user:password@`, the query or the fragment of the server's address."""
+    base = "https://robot:s3cret@loom.example/base?key=word#frag"
+    headers = {"Content-Type": "application/json"}
+
+    def urlopen(req: Any, timeout: float = 0) -> Any:
+        if not req.full_url.endswith("/ops.capabilities"):
+            raise TimeoutError("timed out")
+        reply = io.BytesIO(b'{"ops": []}')
+        reply.status = 200  # type: ignore[attr-defined]
+        return reply
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    reply = _ingest_http.post_op(base, headers, "run.list", {}, timeout=1)
+    assert reply.error == "no answer from https://loom.example/base within 1 s (TimeoutError)"
+    assert _session_send("post_turn", base, headers) == (1, {})
+    assert _ingest_http.checked_ops(base, headers, "run.list", "listing runs") == (4, {})
+    assert capsys.readouterr().err.splitlines() == [
+        "ERROR: thread t turn 0: no answer from https://loom.example/base "
+        "(TimeoutError: timed out); 0 turn(s) were written before it",
+        "ERROR: server at https://loom.example/base does not support run.list; upgrade the "
+        "server before listing runs",
+    ]
+
+
+def test_a_call_no_request_is_built_for_names_its_reason_by_class_alone(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a call to an address the standard library builds no request from ends
+    in its exception, or in a line that holds the exception's text, which quotes part
+    of the address. The call goes through the real transport, which opens no
+    connection for such an address."""
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the call opened a connection")
+
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    base = "https://robot:s3cret@loom.example"
+    headers = {"Content-Type": "application/json"}
+    reason = "no request can be sent to this address (InvalidURL)"
+    reply = _ingest_http.post_op(base, headers, "run.list", {}, timeout=1)
+    assert (reply.status, reply.body, reply.error, reply.rc) == (0, {}, reason, 7)
+    assert _session_send("post_turn", base, headers) == (7, {})
+    assert capsys.readouterr().err == f"ERROR: thread t turn 0: {reason}\n"
 
 
 @pytest.mark.parametrize("sender", ["post_op", "post_turn"])

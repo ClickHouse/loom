@@ -39,11 +39,18 @@
   "helm/mychart/templates/deployment.yaml | calls | function": 4,
   "helm/mychart/templates/service.yaml | calls | function": 4,
   "hosts/Jenkinsfile | includes | file": 1,
+  "java/src/main/java/com/acme/repo/AccountCrud.java | includes | file": 1,
+  "java/src/main/java/com/acme/repo/AuditedRepository.java | includes | file": 1,
+  "java/src/main/java/com/acme/repo/AuditedRepository.java | inherits | class": 1,
+  "java/src/main/java/com/acme/repo/AuditedRepository.java | inherits | interface": 1,
   "java/src/main/java/com/acme/repo/CachedRepository.java | calls | function": 1,
+  "java/src/main/java/com/acme/repo/CachedRepository.java | inherits | interface": 1,
+  "java/src/main/java/com/acme/repo/UserCrud.java | includes | file": 1,
   "java/src/main/java/com/acme/repo/UserRepository.java | calls | column": 4,
   "java/src/main/java/com/acme/repo/UserRepository.java | calls | model": 1,
   "java/src/main/java/com/acme/repo/UserRepository.java | calls | table": 1,
   "java/src/main/java/com/acme/repo/UserRepository.java | includes | file": 1,
+  "java/src/main/java/com/acme/web/UserRoutes.java | calls | field": 1,
   "js/constructs/src/cjs.js | calls | function": 1,
   "js/constructs/src/iife.js | calls | function": 1,
   "js/synthetic/lib/reply.js | calls | function": 3,
@@ -56,6 +63,7 @@
   "kotlin/inventory/src/main/kotlin/com/acme/inventory/model/Item.kt | inherits | class": 3,
   "kotlin/inventory/src/test/kotlin/com/acme/inventory/WarehouseTest.kt | calls | class": 4,
   "kotlin/inventory/src/test/kotlin/com/acme/inventory/WarehouseTest.kt | calls | function": 3,
+  "kotlin/inventory/src/test/kotlin/com/acme/inventory/WarehouseTest.kt | includes | file": 2,
   "kotlin/inventory/src/test/kotlin/com/acme/inventory/WarehouseTest.kt | inherits | interface": 1,
   "lua/game/lib/vec.lua | calls | function": 1,
   "lua/game/scenes/menu.lua | calls | function": 4,
@@ -599,12 +607,51 @@
     "target": 4
    }
   },
+  "java/src/main/java/com/acme/audit/AuditTagged.java": {
+   "facets": {},
+   "includes": [],
+   "lang": "java",
+   "symbols": {
+    "function": 1,
+    "interface": 1
+   }
+  },
+  "java/src/main/java/com/acme/legacy/CrudRepository.java": {
+   "facets": {},
+   "includes": [],
+   "lang": "java",
+   "symbols": {
+    "function": 1,
+    "interface": 1
+   }
+  },
   "java/src/main/java/com/acme/model/User.java": {
    "facets": {},
    "includes": [],
    "lang": "java",
    "symbols": {
     "record": 1
+   }
+  },
+  "java/src/main/java/com/acme/repo/AccountCrud.java": {
+   "facets": {},
+   "includes": [
+    "java/src/main/java/com/acme/model/User.java"
+   ],
+   "lang": "java",
+   "symbols": {
+    "interface": 1
+   }
+  },
+  "java/src/main/java/com/acme/repo/AuditedRepository.java": {
+   "facets": {},
+   "includes": [
+    "java/src/main/java/com/acme/audit/AuditTagged.java"
+   ],
+   "lang": "java",
+   "symbols": {
+    "class": 1,
+    "function": 2
    }
   },
   "java/src/main/java/com/acme/repo/CachedRepository.java": {
@@ -625,6 +672,16 @@
     "interface": 1
    }
   },
+  "java/src/main/java/com/acme/repo/UserCrud.java": {
+   "facets": {},
+   "includes": [
+    "java/src/main/java/com/acme/model/User.java"
+   ],
+   "lang": "java",
+   "symbols": {
+    "interface": 1
+   }
+  },
   "java/src/main/java/com/acme/repo/UserRepository.java": {
    "facets": {
     "column_read": 2,
@@ -635,7 +692,9 @@
     "table_read": 3,
     "table_write": 2
    },
-   "includes": [],
+   "includes": [
+    "java/src/main/java/com/acme/model/User.java"
+   ],
    "lang": "java",
    "symbols": {
     "class": 1,
@@ -643,6 +702,50 @@
     "function": 6,
     "statement": 7,
     "table": 1
+   }
+  },
+  "java/src/main/java/com/acme/web/BookController.java": {
+   "facets": {
+    "http_route": 2
+   },
+   "includes": [],
+   "lang": "java",
+   "symbols": {
+    "class": 1,
+    "function": 2
+   }
+  },
+  "java/src/main/java/com/acme/web/OrderResource.java": {
+   "facets": {
+    "http_route": 2
+   },
+   "includes": [],
+   "lang": "java",
+   "symbols": {
+    "class": 1,
+    "function": 3
+   }
+  },
+  "java/src/main/java/com/acme/web/UserController.java": {
+   "facets": {
+    "http_route": 6
+   },
+   "includes": [],
+   "lang": "java",
+   "symbols": {
+    "class": 1,
+    "function": 4
+   }
+  },
+  "java/src/main/java/com/acme/web/UserRoutes.java": {
+   "facets": {
+    "http_route": 2
+   },
+   "includes": [],
+   "lang": "java",
+   "symbols": {
+    "class": 1,
+    "function": 1
    }
   },
   "js/constructs/src/cjs.js": {
@@ -725,7 +828,10 @@
   },
   "kotlin/inventory/src/test/kotlin/com/acme/inventory/WarehouseTest.kt": {
    "facets": {},
-   "includes": [],
+   "includes": [
+    "kotlin/inventory/src/main/java/com/acme/inventory/legacy/LegacyLedger.java",
+    "kotlin/inventory/src/main/kotlin/com/acme/inventory/model/Item.kt"
+   ],
    "lang": "kotlin",
    "symbols": {
     "class": 2,
@@ -2486,6 +2592,7 @@
   "go/sqlc/authors/postgresql/query.sql.go": 4,
   "java/src/main/java/com/acme/repo/CachedRepository.java": 1,
   "java/src/main/java/com/acme/repo/UserRepository.java": 6,
+  "java/src/main/java/com/acme/web/UserRoutes.java": 5,
   "kotlin/inventory/src/main/java/com/acme/inventory/legacy/LegacyLedger.java": 1,
   "python/app/repository.py": 6,
   "python/imports/app/main.py": 4,

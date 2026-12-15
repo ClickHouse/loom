@@ -22,6 +22,11 @@ vi.mock("../../api/tasks", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api/tasks")>();
   return { ...actual, cancelTask: vi.fn(), answerQuestion: vi.fn() };
 });
+// The review brief drawer reads on its own (its own tests cover it): here, what it is opened with.
+vi.mock("../code/ReviewBriefDrawer", () => ({
+  ReviewBriefDrawer: (p: { open: boolean; prNumber: number; target: { repo: string } }) =>
+    p.open ? <p>{`Brief of PR #${p.prNumber} in ${p.target.repo}`}</p> : null,
+}));
 import { getRun } from "../../api";
 import { listPrecedents, readDecision } from "../../api/decisions";
 import { answerQuestion, cancelTask } from "../../api/tasks";
@@ -156,6 +161,21 @@ describe("QuestionPanel", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  // The PR is the asking run's repository's: the run read names it, and without the run the
+  // number names no repository.
+  it("opens the linked PR's review brief in the asking run's repository", async () => {
+    const user = userEvent.setup();
+    const withPr = brief({ links: { files: [], pr_number: 830, urls: [] } });
+    vi.mocked(getRun).mockResolvedValue({ ...run("active"), state: { repo: "acme/importer" } } as RunGetResponse);
+    mount(question({ brief: withPr }));
+    await user.click(await screen.findByRole("button", { name: "PR #830" }));
+    expect(await screen.findByText("Brief of PR #830 in acme/importer")).toBeInTheDocument();
+    cleanup();
+    mount(question({ brief: withPr }), ["team"]);
+    expect(screen.getByText("PR #830")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "PR #830" })).toBeNull();
+  });
+
   it("reads the precedents and the run only in namespaces the viewer reads", async () => {
     mount(question());
     await screen.findByText("No precedent");
@@ -272,6 +292,27 @@ describe("QuestionPanel", () => {
     expect(await within(precedents).findByText("8 tries")).toBeInTheDocument();
     expect(within(precedents).getAllByRole("listitem")).toHaveLength(3);
     expect(vi.mocked(listPrecedents).mock.calls[0][1].topK).toBe(4);
+  });
+
+  it("dates a meeting precedent by when it was said and a recorded one by when it was decided", async () => {
+    vi.mocked(listPrecedents).mockResolvedValue({
+      precedents: [
+        {
+          ...DECISION,
+          memory_key: "decision/meeting",
+          outcome: "Ship the export on Friday",
+          origin: "meeting",
+          made_at: "2026-11-03T14:12:34Z",
+          similarity: 0.9,
+        },
+        { ...DECISION, memory_key: "decision/recorded", origin: "recorded", similarity: 0.8 },
+      ],
+      ignoredArgs: [],
+    });
+    mount(question());
+    const precedents = sectionOf("Precedents");
+    expect(await within(precedents).findByText("Said Nov 3, 2026")).toBeInTheDocument();
+    expect(within(precedents).getByText("Decided Sep 20, 2026")).toBeInTheDocument();
   });
 
   it("an agent's answer names its maker once, and none when the decision can't be read", async () => {

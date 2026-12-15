@@ -13,7 +13,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from pydantic import BaseModel, ValidationError
 
@@ -38,11 +38,13 @@ from server.core.errors import ValidationError as LoomValidationError
 from server.core.logging_config import log_value
 from server.core.naming import named, present
 from server.core.nesting import MAX_NESTING, nests_past
+from server.core.ttl_cache import TtlCache
 from server.identity.app.caller_home import home_namespace, search_home
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.budgets import request_time_left_s
 from server.observability.consumer import ASSISTANT_CONSUMER, bind_current_consumer
 from server.observability.ledger import required_call_exit, run_id_of
+from server.observability.run_context import claimed_run
 from server.operations.base import Operation
 from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
@@ -51,6 +53,7 @@ from server.operations.toolsets import (
     MCP_ASSISTANT_OPS,
     cap_assistant_lists,
 )
+from server.tasks.app.run_resolve import claimed_active_run
 from server.transport import access_refusal as ar
 from server.transport import gates
 from server.transport import mcp_runs as _mcp_runs
@@ -63,7 +66,13 @@ from server.transport._common import (
     validation_note,
 )
 from server.transport._common import validation_errors as _validation_errors
-from server.transport.arg_check import asks_namespace, named_argument_error, served_cut
+from server.transport.arg_check import (
+    asks_namespace,
+    named_argument_error,
+    quoted_name,
+    served_cut,
+    shown_name,
+)
 from server.transport.arg_feedback import (
     feedback,
     filled_identity_keys,
@@ -385,12 +394,13 @@ async def _call_tool(
     stamp the session run's id → argument refusal + validation → authorization → the
     org's slot for a call whose token names no org → admission (traffic class,
     namespace rate tier, audit row and registration, read scope, policy) → the session
-    run begins → stamp admitted trace identity → idempotency replay (only for an
-    admitted caller) → capture consent (so a replay skips its lookup) → the handler →
-    success telemetry → the response. The early rate charge and an org token's
-    in-flight slot come before all of these (`mcp._charged_call`). Every phase that can
-    end the call returns its response and this function returns it at once, so no gate
-    runs after a refusal and none runs after the handler."""
+    run begins → a decision takes the caller's claimed run in its place → stamp
+    admitted trace identity → idempotency replay (only for an admitted caller) →
+    capture consent (so a replay skips its lookup) → the handler → success telemetry →
+    the response. The early rate charge and an org token's in-flight slot come before
+    all of these (`mcp._charged_call`). Every phase that can end the call returns its
+    response and this function returns it at once, so no gate runs after a refusal and
+    none runs after the handler."""
     name, arguments = params.get("name"), params.get("arguments") or {}
 
     if not name or not isinstance(name, str):
@@ -479,9 +489,7 @@ async def _call_tool(
             # POLICY_FORBIDDEN
             return refused
 
-        await _bind_session_run(op, defaults, mcp_session_id, run_caller)
-        # Names the user a scoped read binds, and a stamped run its handler can read.
-        input_obj = await _input_with_readable_run(call)
+        input_obj = await _input_with_session_run(call, defaults, run_caller)
 
         # Set before the replay gate and the handler: a replay's span needs the
         # tenant's tags for erasure, and the handler's provider spans read this identity.
@@ -515,9 +523,11 @@ async def _call_tool(
         with required_call_exit(
             op_name=op.name,
             # Read only for the `REQUEST_INTERRUPTED` row, a call that did not succeed.
-            identity=ledger_identity(arguments, failed=True),
+            identity=ledger_identity(op.name, arguments, failed=True),
             request_id=request_id,
-            run_id=run_id_of(ledger_arguments(arguments, failed=True), op.input_model.model_fields),
+            run_id=run_id_of(
+                ledger_arguments(op.name, arguments, failed=True), op.input_model.model_fields
+            ),
             **sli_columns(op.name, "mcp"),
         ):
             # Timed from the request's start, so the gates before the handler count.
@@ -637,6 +647,18 @@ def _stamp_session_run(
         return None, False
 
 
+async def _input_with_session_run(
+    call: _AdmittedCall, defaults: dict[str, str] | None, run_caller: _mcp_runs.Caller | None
+) -> BaseModel:
+    """The input the handler gets, with the run it carries. The session run begins for
+    the admitted call (`_bind_session_run`); a stamped run the handler reads stays only
+    once the run's row is written (`_input_with_readable_run`); a decision takes the
+    caller's claimed run in place of the session's (`_input_with_claimed_run`)."""
+    await _bind_session_run(call.op, defaults, call.mcp_session_id, run_caller)
+    call.input_obj = await _input_with_readable_run(call)
+    return await _input_with_claimed_run(call, defaults)
+
+
 async def _input_with_readable_run(call: _AdmittedCall) -> BaseModel:
     """The admitted input, after `_bind_session_run`. An op whose handler reads its run
     (`_mcp_runs.reads_run`) keeps the session run stamped into it only once the run's
@@ -649,6 +671,53 @@ async def _input_with_readable_run(call: _AdmittedCall) -> BaseModel:
     if not await _mcp_runs.row_written(run_id, request_time_left_s(call.op.name)):
         call.arguments.pop("run_id", None)
         call.input_obj = call.input_obj.model_copy(update={"run_id": ""})
+    return call.input_obj
+
+
+# Ops that take the run the X-Loom-Run-Id header claims in place of the session's: a
+# decision is listed with the plugin's run (run.get, the runs linked to its PR) only
+# under that run's id (decisions_for_runs matches run ids exactly). Every other op keeps
+# the session run.
+CLAIM_FIRST_OPS: Final = frozenset({"decision.record"})
+# (MCP session, token subject, org, namespace, claimed run) → the run was the caller's
+# active run when checked. A session id is the client's choice, so the subject is part
+# of the key: another token sending the same id is checked on its own.
+_CLAIMED: TtlCache[tuple[str, str, str, str, str], bool] = TtlCache(
+    _mcp_runs.CHECK_INTERVAL_S, name="transport.mcp_claimed_runs", maxsize=_mcp_runs.SESSION_RUN_CAP
+)
+
+
+async def _input_with_claimed_run(
+    call: _AdmittedCall, defaults: dict[str, str] | None
+) -> BaseModel:
+    """The admitted input of a CLAIM_FIRST_OPS call that named no run: it takes the run
+    the header claims, in place of the session run stamped into it or of none, when that
+    run is an active run of the caller in the connection's default namespace. A positive
+    check is kept CHECK_INTERVAL_S per MCP session and token; a negative one is never
+    kept, so a run begun a moment later is found on the next call."""
+    if call.op.name not in CLAIM_FIRST_OPS or not defaults:
+        return call.input_obj
+    # A run the caller named is kept. The session stamp may have left none: a begin that
+    # failed a moment ago, or a request with no Mcp-Session-Id.
+    if not call.stamped_run and named(str(call.arguments.get("run_id") or "")):
+        return call.input_obj
+    claimed = claimed_run()
+    if not claimed:
+        return call.input_obj
+    org, ns = defaults.get("org", ""), defaults.get("namespace", "")
+    key = (call.mcp_session_id, _mcp_runs.subject_of(call.auth), org, ns, claimed)
+    if key not in _CLAIMED:
+        try:
+            if not await claimed_active_run(org, ns, claimed):
+                return call.input_obj
+        except Exception as e:  # noqa: BLE001 — a failed check keeps the session run, never fails the call
+            log.debug("claimed run check failed for %s: %s", call.op.name, e)
+            return call.input_obj
+        _CLAIMED.put(key, True)
+    call.arguments["run_id"] = claimed
+    call.input_obj = call.input_obj.model_copy(update={"run_id": claimed})
+    # Not the caller's argument: the replay hash leaves it out, as a session stamp.
+    call.stamped_run = True
     return call.input_obj
 
 
@@ -693,8 +762,10 @@ def _assistant_refusal(req_id: Any, name: str, auth: Any) -> dict[str, Any] | No
         # A registry op the toolset leaves out is ledgered by its name; an unknown name,
         # chosen by the client, is not written to the ledger at all.
         emit_token_refusal(op.name, auth, error_code=UNKNOWN_OP, consumer=ASSISTANT_CONSUMER)
-    msg = f"Tool {name!r} is not available on the assistant toolset."
-    body = {"error": msg, "code": UNKNOWN_OP, "tool": name}
+    msg = f"Tool {quoted_name(name)} is not available on the assistant toolset."
+    body = {"error": msg, "code": UNKNOWN_OP}
+    if shown_name(name) is not None:
+        body["tool"] = name
     return _ok(
         req_id,
         {"content": [{"type": "text", "text": msg}], "isError": True, "structuredContent": body},
@@ -775,9 +846,11 @@ async def _resolve_tool(
         # Return a result-with-isError, not a JSON-RPC error frame: some
         # clients drop conversation state on JSON-RPC errors (surfaces as
         # "Tool result could not be submitted"). Both are spec-legal.
-        msg = f"Tool {name!r} is not available."
+        msg = f"Tool {quoted_name(name)} is not available."
         # The code loom_op answers for a name no op answers to.
-        body: dict[str, Any] = {"error": msg, "code": UNKNOWN_OP, "tool": name}
+        body: dict[str, Any] = {"error": msg, "code": UNKNOWN_OP}
+        if shown_name(name) is not None:
+            body["tool"] = name
         if op is not None:  # A hidden op says why and what instead
             body = {**(hidden_refusal(op.name, toolset, schema_profile) or {}), "tool": name}
             emit_token_refusal(op.name, auth, error_code="OP_NOT_ON_MCP")
@@ -1126,7 +1199,12 @@ def _validated_input(
             request_id=request_id,
             error=validation_note(errors),
         ):
-            schedule_code_trace_validation_failure(op.name, arguments, errors)
+            schedule_code_trace_validation_failure(
+                op.name,
+                ledger_arguments(op.name, arguments, failed=True),
+                errors,
+                ledger_identity(op.name, arguments, failed=True),
+            )
         return _ok(
             req_id, tool_error(*feedback(op, arguments, errors, include_example=include_example))
         )
@@ -1227,7 +1305,7 @@ def _emit_refused(
     from server.transport._common import ledger_identity
 
     # The org the row is filed under, which is not the call's when the row does not take it.
-    org = ledger_identity(arguments, failed=True)["org"]
+    org = ledger_identity(op_name, arguments, failed=True)["org"]
     status = row_status(False, error_code, error, server_fault=answered_unverified())
     first = batch_allows_row(op_name, error_code, org, status)
     if first:
@@ -1259,7 +1337,8 @@ class _AdmittedCall:
     rl_ns: str
     rl_org: str
     target: gates.Target
-    # The session's implicit run was stamped into `run_id` (not the caller's).
+    # The server stamped `run_id` (the session's run, or the run a decision claims), not
+    # the caller.
     stamped_run: bool = False
 
 

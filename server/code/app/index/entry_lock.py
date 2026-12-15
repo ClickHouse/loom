@@ -32,10 +32,11 @@ The wrapper hands its command the lease's holder (`HOLDER_ENV`); an upload that 
 (`code.scip_ingest`'s `entry_lease_holder`) is refused once another holder has the
 entry, so a batch completes only while its pass held the lease.
 
-In Postgres mode the leader's other code passes hold an entry's lease the same way,
-without the host's file (`tier_lease`, `fenced`): the Python, TypeScript and Go tiers
-take `code_tier:<tier>:<org>/<namespace>`, and the ingest pass the lease `code.refresh`
-takes, `code_refresh:<org>/<namespace>`.
+In Postgres mode the other code passes hold an entry's lease the same way,
+without the host's file (`pass_lease`, `fenced`): the Python, TypeScript and Go tiers
+take `code_tier:<tier>:<org>/<namespace>`, the PR history pass
+`code_pr_history:<org>/<namespace>`, and the ingest pass the lease `code.refresh` takes,
+`code_refresh:<org>/<namespace>`.
 
 A tier's native pass and an uploaded batch of the tier in one process never write the
 entry's compiler rows at once: the pass claims them from its first apply to the end of
@@ -121,7 +122,7 @@ def current_holder() -> str:
 
 def check_held() -> None:
     """Raise `EntryLockLost` when the entry lease of the enclosing fenced block
-    (`entry_lock`, `tier_lease`, `fenced`) was lost. No store call; outside a block,
+    (`entry_lock`, `pass_lease`, `fenced`) was lost. No store call; outside a block,
     nothing."""
     if lease_lost():
         raise EntryLockLost("entry lease lost")
@@ -241,11 +242,11 @@ async def _holding(lease: leases.Lease) -> AsyncIterator[None]:
 
 
 @contextlib.asynccontextmanager
-async def tier_lease(tier: str, org: str, namespace: str) -> AsyncIterator[None]:
-    """Hold the entry's `code_tier:<tier>:` lease for the block, the lease a compiler tier
-    that takes no entry lock holds in Postgres mode: without waiting and without the
-    host's file, `EntryLockHeld` at once when another process holds it."""
-    name = f"code_tier:{tier}:{_part(org)}/{_part(namespace)}"
+async def pass_lease(kind: str, org: str, namespace: str) -> AsyncIterator[None]:
+    """Hold the entry's `<kind>:<org>/<namespace>` lease for the block, renewed and fencing
+    the code store's writes: without waiting and without the host's file, `EntryLockHeld`
+    at once when another process holds it."""
+    name = f"{kind}:{_part(org)}/{_part(namespace)}"
     lease = await _take_lease(org, namespace, wait=False, name=name)
     async with _holding(lease):
         yield

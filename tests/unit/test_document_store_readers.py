@@ -77,6 +77,7 @@ READS: dict[str, frozenset[str]] = {
             "head_facts",
             "holds_protected",
             "known_uris",
+            "list_deleted",
             "list_rows_at",
             "list_with_chunk_counts",
             "live_versions",
@@ -250,6 +251,7 @@ APPLIES = frozenset(
         "knowledge.app.datasets.handle_knowledge_dataset_approve",
         "knowledge.app.datasets.handle_knowledge_dataset_get",
         "knowledge.app.dedup.handle_knowledge_dedup_list",
+        "knowledge.app.deleted_documents.list_deleted",
         "knowledge.app.document_reads._ordinary_get_row",
         "knowledge.app.document_reads.document_heads",
         "knowledge.app.document_reads.handle_knowledge_outline",
@@ -351,6 +353,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the lineage of a mined decision records its document's head as stored
     "knowledge.app.document_state.head_facts": "writer",
     "knowledge.app.grep.served": ("inner", "knowledge.app.grep.run_grep"),
+    "knowledge.app.hold_release._retire": "retirement and sync",
     "knowledge.app.ingest._recheck": "writer",
     "knowledge.app.ingest.handle_knowledge_ingest": "writer",
     "knowledge.app.ingest_run._finish_published": "writer",
@@ -535,6 +538,10 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/workers/chunk_terms.py": "text",
     "server/knowledge/workers/retired_purge.py": "text",
     "server/memory/store/curator.py": "count",
+    # The decision cascade reads whether each edge's document is stored live, a withheld
+    # copy included: a copy withheld is not removed, so the decisions mined from it stay.
+    # The fingerprints and the orphan check are figures over the namespace.
+    "server/memory/store/decision_sources.py": "retirement and sync, count",
     "server/memory/store/learnings.py": "count",
     "server/memory/store/term_freq.py": "count",
     "server/observability/integrity_census.py": "count",

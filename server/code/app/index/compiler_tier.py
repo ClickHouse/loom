@@ -24,7 +24,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, TypedDict, Unpack
 
-from server.code.app.index import erasing, tier_health
+from server.code.app.index import erasing, shards, tier_health
 from server.code.app.index.entry_lock import (
     BuildSuperseded,
     EntryLockHeld,
@@ -32,7 +32,7 @@ from server.code.app.index.entry_lock import (
     built_from,
     check_held,
     entry_lock,
-    tier_lease,
+    pass_lease,
     tier_rows,
 )
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
@@ -42,6 +42,7 @@ from server.code.app.index.pass_budget import cut_key, rotate_to
 from server.code.app.index.producer_inference import worker_owns
 from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, set_repo_dir_mode
 from server.code.app.index.sandbox import JobOptions, run_job, sandbox_available
+from server.code.app.index.scip_delta import DELTA_VERSIONS
 from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index import tier_health as tier_health_rules
 from server.code.domain.index.compiler_tiers import CLOCK_MARGIN, SUFFIXES, watermark_key_for
@@ -117,7 +118,8 @@ async def run_tier[R: TierResult](
     extras: Callable[[R], dict[str, Any]] | None = None,
     health_tier: str = "",
 ) -> R:
-    """One pass of a compiler tier over every configured entry it owns.
+    """One pass of a compiler tier over every configured entry it owns, of those this
+    process runs: on a workers pod in Postgres mode, its shard's (`shards.owned`).
 
     The pass starts at the entry the last one left as its cursor, and ends, marked behind,
     before an entry whose last run would not fit the time it has left, the cursor on that
@@ -181,10 +183,13 @@ async def run_tier[R: TierResult](
     # stalled tier is diagnosable.
     with record_pass(worker) as rec:
         repo = CodeRepo()
-        # A repo whose org is not active on this cell waits.
-        entries = list(
-            org_registry.taken(
-                configured_repos(), await org_registry.work_refused(), lambda c: c.org
+        # A repo whose org is not active on this cell waits, and a workers pod in Postgres
+        # mode runs only the entries its shard owns.
+        entries = await shards.owned(
+            list(
+                org_registry.taken(
+                    configured_repos(), await org_registry.work_refused(), lambda c: c.org
+                )
             )
         )
         _keep_runs(tier, entries)
@@ -246,7 +251,7 @@ def _entry_held(
     if entry_locked:
         return entry_lock(cfg.org, cfg.namespace, wait=False)
     if pg.enabled():
-        return tier_lease(tier, cfg.org, cfg.namespace)
+        return pass_lease(f"code_tier:{tier}", cfg.org, cfg.namespace)
     return contextlib.nullcontext()
 
 
@@ -262,11 +267,13 @@ async def _visit[R: TierResult](
 ) -> None:
     """Run one entry under what it holds (`_entry_held`): a held entry is a skip, any
     other failure the entry's error. A run that applied a delta or failed is noted with
-    how long it took (`_note_run`)."""
+    how long it took (`_note_run`). The mirror sweep keeps the entry's mirror and checkout
+    while it runs (`shards.running`)."""
     applied, failed, started = result.deltas_applied, len(result.errors), time.monotonic()
     try:
-        async with _entry_held(tier, cfg, entry_locked=entry_locked):
-            await run_entry(repo, cfg)
+        with shards.running([cfg]):
+            async with _entry_held(tier, cfg, entry_locked=entry_locked):
+                await run_entry(repo, cfg)
     except EntryLockHeld as held:
         reason = (
             f"{cfg.namespace}: entry lock held (full pass running)"
@@ -717,18 +724,21 @@ async def open_tier_delta(
     target: str,
     path: Path,
     shape: Mapping[str, object],
+    *,
+    versions: tuple[int, ...] = DELTA_VERSIONS,
 ) -> DeltaFile:
-    """`open_delta` for the tier's run from `base` to `target` under `shape`. A refusal
-    the same run would meet again (over a cap, a link, not a regular file) holds the
-    tier (`refusal_held`) under the caps that open read, not the ones in effect once it
-    failed; a delta that changed while it was read holds nothing."""
+    """`open_delta` for the tier's run from `base` to `target` under `shape`, applying
+    the delta `versions` the tier reads. A refusal the same run would meet again (over a
+    cap, a link, not a regular file) holds the tier (`refusal_held`) under the caps that
+    open read, not the ones in effect once it failed; a delta that changed while it was
+    read holds nothing."""
     import asyncio
 
     from server.code.app.index.delta_file import delta_caps, open_delta
 
     caps = delta_caps()
     try:
-        return await asyncio.to_thread(open_delta, path, caps)
+        return await asyncio.to_thread(open_delta, path, caps, versions=versions)
     except FileRefused as e:
         if not e.changed:
             check_held()
@@ -757,7 +767,7 @@ async def read_watermark(repo: CodeRepo, cfg: RepoConfig, watermark: str) -> Wat
     a batch that publishes while the pass builds writes past that, so it keeps the
     watermark and the next pass builds from the batch's (the previous build's batch takes
     the move's version when ClickHouse's clock is not past the row: rolling-upgrades rule
-    315). The pass's first apply finds that batch's row and applies nothing
+    327). The pass's first apply finds that batch's row and applies nothing
     (`entry_lock.built_from`, `claim_tier_rows`)."""
     from server.core.ch import own_write_reads
 
@@ -821,7 +831,7 @@ async def restamp_current(
     (`_landed_by`), and leaves the stamp to a later pass until then: the previous build's
     apply worker records its batch applied before it moves the watermark, so the batch
     holds no restamp, and its move takes that version when ClickHouse's clock is not past
-    the row (rolling-upgrades rule 315)."""
+    the row (rolling-upgrades rule 327)."""
     from server.core.ch import own_write_reads
 
     org, ns = cfg.org, cfg.namespace

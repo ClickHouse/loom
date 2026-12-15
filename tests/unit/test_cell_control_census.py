@@ -297,6 +297,10 @@ GENERIC_SQL_EXCLUSIONS = {
         ("delete_links", "DELETE FROM", "{table}"): 1,
         ("delete_after_graph", "DELETE FROM", "{table}"): 1,
     },
+    # The older versions of a hold released scrubbed, by literal (hold number, version).
+    "server/knowledge/store/legal_holds.py": {
+        ("delete_older_versions", "DELETE FROM", "{TABLE}"): 1
+    },
     # A user erasure's alias map rows: a mention whose canonical name the erasure removes
     # is mapped as itself first (`_KEEP_MEMBERS`, a module constant).
     "server/erasure/store/steps_memory.py": {

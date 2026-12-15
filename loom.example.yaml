@@ -116,11 +116,12 @@ settings:
   # no-op on single-node MergeTree. [restart]
   # ch_read_your_writes: true
 
-  # Seconds a namespace counts as just written: searches of it (both storage modes), any
-  # read admitted at the Postgres barrier and facts.traverse read it with
-  # select_sequential_consistency. 0 turns the window off; the empty-pool retry and,
-  # under Postgres, the barrier's wait for an owed delivery and the sequential read
-  # after it stay. See docs/architecture/clickhouse.md#read-your-writes. [restart]
+  # Seconds a namespace counts as just written: on ClickHouse alone, searches of it read
+  # with select_sequential_consistency and a hit this recent re-reads; in both storage
+  # modes, facts.traverse and identity decisions read that way. Under Postgres a search
+  # reads no window: its barrier decides from the owed deliveries and unconfirmed
+  # markers. 0 turns the window off; the empty-pool retry stays. See
+  # docs/architecture/clickhouse.md#read-your-writes. [restart]
   # ch_read_your_writes_window_s: 20.0
 
   # Deadline, seconds, for read statements, applied as `max_execution_time` and as a
@@ -1425,7 +1426,7 @@ settings:
 
   # Seconds between this host's fetches of its mirrors and sweeps of the mirrors,
   # checkouts and lock files no active entry names. A round fetches only the branch
-  # tips, open PR heads and ledger merges the leader's pass recorded in ClickHouse that
+  # tips, open PR heads and ledger merges the ingest pass recorded in ClickHouse that
   # the mirror lacks: nothing when it is current. 0 = no fetch loop and no sweep.
   # [restart]
   # code_mirror_fetch_interval_s: 300.0
@@ -1839,6 +1840,22 @@ settings:
   # [restart]
   # code_tier_behind_interval_seconds: 5
 
+  # Postgres mode, with workers pods: seconds a workers pod stays a member of the code
+  # entry shards after its last presence renewal, longer than a restart, so a restart
+  # moves no entry; a pod gone longer owns nothing and its entries move to the others,
+  # and a pod removes a mirror it has neither kept nor run for this long (60 to 3600).
+  # [restart]
+  # code_shard_grace_s: 600
+
+  # Postgres mode, with workers pods: seconds after the first workers pod of a cell with
+  # no shard member joins (a stop longer than code_shard_grace_s, a restore, a scale
+  # from zero) during which the pods starting with it join before their mirror warm-up
+  # and wait, running no entry, so each clones only its share; set it above the pods'
+  # start spread (scheduling, image pulls, added nodes). A pod starting later warms up
+  # first. 0 = every pod warms up before it joins, as a single workers pod should; the
+  # chart sets 0 with workers.replicaCount 1 (0 to 3600). [restart]
+  # code_shard_forming_s: 300
+
   # TypeScript compiler-tier deltas: scip-typescript over an entry with `scip_producer`
   # "typescript" when git_head outruns scip_commit_ts. The worker prepares dependencies
   # with lifecycle scripts disabled; needs Node 22+ and the toolchain from
@@ -2142,8 +2159,9 @@ settings:
   # anchors, then their owed baselines and catch-up. [restart]
   # code_doc_anchors_max_pass_seconds: 120.0
 
-  # Repositories the follow pass checks at once, in the deployment's one worker process;
-  # raise it when workers.status shows repositories trailing for lack of time. [restart]
+  # Repositories the follow pass checks at once in the process that runs it (in Postgres
+  # mode, each workers pod over the repositories it owns); raise it when workers.status
+  # shows repositories trailing for lack of time. [restart]
   # code_doc_anchors_follow_concurrency: 4
 
   # Documents the reconcile pass re-parses at once (index reads overlap; parsing shares
@@ -2925,21 +2943,14 @@ settings:
   # Seconds between passes of the erasure recovery worker. [restart]
   # erasure_recovery_interval_seconds: 60
 
-  # Physically remove purged rows: a purge of a wide table only masks its rows
-  # (lightweight DELETE), and large settled parts rarely merge, so the bytes stay. The
-  # erasure reclaim worker gives the purge table with the most dead bytes one `APPLY
-  # DELETED MASK` per pass. False = the masked rows wait for merges. [restart]
+  # The compaction pass (the erasure_reclaim worker): a lightweight delete only masks
+  # its rows, and their bytes stay in the part until a rewrite. False = the masked rows
+  # wait for merges, and no erasure receipt gets `storage_clear_at`. [restart]
   # erasure_reclaim_enabled: true
 
-  # Seconds between passes of the erasure reclaim worker. [restart]
-  # erasure_reclaim_interval_seconds: 3600
-
-  # A table is reclaimed once this share of its rows on disk are purged rows. [restart]
-  # erasure_reclaim_min_dead_fraction: 0.3
-
-  # Least bytes the deleted rows must hold before the erasure reclaim compacts a table
-  # (default 1 GiB). [restart]
-  # erasure_reclaim_min_dead_bytes: 1073741824
+  # Hours from the start of one compaction pass to the start of the next; each pass
+  # applies the deleted mask of every table with masked parts. [live]
+  # erasure_compaction_interval_hours: 24
 
   # Seconds one erasure step waits for its mutation (submitted with mutations_sync=0,
   # polled in system.mutations); past it the saga fails naming the mutation. [restart]
@@ -3312,6 +3323,21 @@ settings:
   # namespace keeps its index until it holds fewer than half as many. [live]
   # memory_vector_index_min_rows: 600000
 
+  # --- decision lineage ---
+
+  # Runs the cascade of decision_cascade: decisions mined from a document that left
+  # every read are retired (a restorable removal), deleted (a privacy removal) or kept
+  # (a person stood behind them). False stops it in an incident: no row is retired,
+  # deleted or kept while off, edges stay as they are, and the next pass after it is
+  # turned on resumes. [live]
+  # decision_cascade_enabled: true
+
+  # Seconds decision_cascade waits, instead of its 300, after a pass that left work it
+  # can do at once: a namespace's candidate page cut at 2,000 rows, or the pass stopped
+  # at 80% of its deadline. A pass whose only leftovers are purges waiting on a mutation
+  # waits 300. [restart]
+  # decision_cascade_behind_interval_seconds: 30
+
   # --- knowledge gaps ---
 
   # Record searches that found nothing and group them daily into knowledge.gaps.list
@@ -3679,6 +3705,11 @@ settings:
   # three quarters of it. At least 180: 90 for the sync, then 60 of read time for one
   # document's extraction and 30 for its writes before the deadline. [restart]
   # knowledge_source_sync_max_pass_seconds: 600
+
+  # Seconds the source governance worker waits after a pass that left work it could do
+  # at once (what a released legal hold let go beyond one pass's share); a pass with
+  # nothing left waits the worker's 900 s interval. [restart]
+  # knowledge_source_governance_behind_interval_seconds: 30
 
   # Documents one pass fetches, writes, retires or mines for decisions across the
   # namespace sources; the rest wait for the next pass. Also the documents the turns a
@@ -5828,6 +5859,21 @@ settings:
   # Seconds between a process's usage-meter flushes (`loom.usage_meter`, the billing
   # record): a crash loses at most this much metering; read at each pass. [live]
   # usage_meter_flush_interval_s: 60.0
+
+  # ClickHouse server CPU, µs, that no query_log or part_log row records, charged to an
+  # org per read statement when `usage.month` splits the cell's ClickHouse compute
+  # (Postgres authority). Fitted on one test deployment with `usage_cost_ch_read_mib_us`
+  # and `usage_cost_ch_insert_us`: fit all three again on the deployment that bills from
+  # them (docs/operations/billing.md). [live]
+  # usage_cost_ch_read_statement_us: 1252.0
+
+  # ClickHouse server CPU, µs, charged to an org per MiB its read statements read,
+  # beside `usage_cost_ch_read_statement_us`. [live]
+  # usage_cost_ch_read_mib_us: 462.0
+
+  # ClickHouse server CPU, µs, charged to an org per insert, beside
+  # `usage_cost_ch_read_statement_us`. [live]
+  # usage_cost_ch_insert_us: 2927.0
 
   # Metric export cadence, seconds. Spans keep their own 3 s batch delay, which bounds
   # span loss at SIGTERM. [restart]

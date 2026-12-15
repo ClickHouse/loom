@@ -1,7 +1,7 @@
 """A staleness read for a round of long paths stays inside one ClickHouse form field.
 
 `scip_stale_paths` binds the asked paths, each path's watermark key and, per path, a
-mark under each of the four tiers: 1,200 strings for a 200-path round. ClickHouse
+mark under each of the five tiers: 1,400 strings for a 200-path round. ClickHouse
 refuses a bound HTTP form field over `http_max_field_value_size` (128 KiB by default),
 and the driver sends every parameter longer than 4 KiB as such a field, so an unbounded
 read fails the whole statement — and what answers it falls open to "every asked path is
@@ -28,7 +28,7 @@ FIELD_BUDGET = 64 * 1024
 ROUND = 200
 PATH_BYTES = 192
 # a suffix of each tier in turn, so the paths of one statement read different watermarks
-ONE_SUFFIX_PER_TIER = (".cpp", ".ts", ".go", ".py")
+ONE_SUFFIX_PER_TIER = (".cpp", ".ts", ".go", ".py", ".java")
 
 
 def _path(i: int, width: int = PATH_BYTES) -> str:

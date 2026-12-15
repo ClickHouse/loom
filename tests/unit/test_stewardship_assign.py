@@ -695,7 +695,7 @@ class Postgres:
         return {k: self.heads[k] for k in keys if k in self.heads}
 
     async def _nothing_behind(self, *_: Any, **__: Any) -> pg_memory.Barrier:
-        return pg_memory.Barrier({}, False)
+        return pg_memory.Barrier({})
 
     async def _live_revisions(self, org: str, ns: str, **kw: Any) -> list[dict[str, Any]]:
         return await live_revisions(org, ns, ch=self.ch, **kw)  # type: ignore[arg-type]

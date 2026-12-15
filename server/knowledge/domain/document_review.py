@@ -1,7 +1,8 @@
 """Who may change a document, and what an act on one becomes: published, held as a draft
-for a person under Agent drafts, or refused because the document's text is mirrored from a
-repository file, because a person protected it (one by one or under a protected address
-prefix), or because agent changes there need a person's review.
+for a person under Agent drafts or whenever Loom drafted it from code, or refused because
+the document's text is mirrored from a repository file, because a person protected it
+(one by one or under a protected address prefix), or because agent changes there need a
+person's review.
 
 `ROUTES` classifies every route that writes or removes a document (`knowledge.*` ops and
 the internal writers named `internal:<name>`), and `NO_DOCUMENT_CHANGE` every other
@@ -33,10 +34,10 @@ PREFIX_CHARS_MAX = 1024  # not a setting: a document address bound
 # `refuse` routes change or remove a document without new text: `decide` publishes them
 # on every owner, and refuses an agent's on a protected document or under Agent drafts
 RouteOutcome = Literal[
-    "text_write", "create", "per_entry", "refuse", "job", "person_only", "exempt"
+    "text_write", "create", "per_entry", "refuse", "job", "person_only", "exempt", "always_draft"
 ]
 # the outcomes that store new text: refused on a repository's document
-TEXT_OUTCOMES = frozenset({"text_write", "create", "per_entry", "job"})
+TEXT_OUTCOMES = frozenset({"text_write", "create", "per_entry", "job", "always_draft"})
 # the outcomes whose text an agent's write under Agent drafts holds as a draft
 DRAFT_OUTCOMES = frozenset({"text_write", "per_entry"})
 # the outcomes whose act over a live document needs a person under Agent drafts: a draft
@@ -99,6 +100,11 @@ ROUTES: tuple[Route, ...] = (
         "whose next mirror pass writes its file's text again; an agent's call on a protected "
         "document answers 423 (bulk_delete and move refuse the whole call); under "
         "agent_drafts an agent's call answers 403 review_required",
+    ),
+    Route(
+        "always_draft",
+        ("internal:code_draft",),
+        "stores text as a draft for any caller, the first version too; publishing needs a person",
     ),
     Route(
         "person_only",
@@ -324,9 +330,10 @@ def decide(
     """The verdict on `actor`'s act through `route_name` on the document at `uri`, whose
     text `owner_kind` owns, which is live when `exists`, and which `protected_by` protected
     ('' for none): an exempt route or actor publishes; new text on a repository's document
-    by anyone but the mirror is `mirrored`; a person publishes; an agent's act on a
-    protected document, or on any address under a protected prefix of `rules`, is
-    `locked`. Under Agent drafts an agent's text write to a live document, or one whose
+    by anyone but the mirror is `mirrored`; an agent's act on a protected document, or on
+    any address under a protected prefix of `rules`, is `locked`; the code drafter's
+    route (`always_draft`) holds every other write as a draft, a person's too; a person
+    publishes. Under Agent drafts an agent's text write to a live document, or one whose
     `replaces` newly names a live document (`replaces_existing`), is a `draft`; its other
     changes to a document, and a job or a promotion over a live one, are
     `review_required`. Anything else publishes."""
@@ -335,6 +342,13 @@ def decide(
         return Verdict("publish")
     if owner_kind == "repository" and r.outcome in TEXT_OUTCOMES:
         return Verdict("mirrored")
+    if r.outcome == "always_draft":
+        # Every document drafted from code waits for a person, whoever asks and whatever
+        # the policy; a protection still refuses an agent, as it does any agent's write.
+        verdict = protection(
+            actor=actor, uri=uri, protected_by=protected_by, protected_at=protected_at, rules=rules
+        )
+        return verdict if verdict.decision == "locked" else Verdict("draft")
     if is_person(actor):
         return Verdict("publish")
     if r.outcome == "person_only":

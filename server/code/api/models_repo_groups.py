@@ -153,8 +153,9 @@ class CrossRepoBlock(BaseModel):
     # cross_repo_not_searched:<group> (a call without repo_group whose namespace the
     # group holds).
     causes: list[str]
-    # The contract keys the targets carry; 0 = the targets serve no route, define no IDL
-    # type or method and are in no published package, so nothing could match.
+    # The contract keys the targets carry; 0 = the index holds no route, IDL type or method
+    # or published package for the targets, so nothing could match; the index does not see
+    # a route it skipped.
     keys: int = 0
     # What the block means in words, and the next call when one would show more.
     note: str = ""

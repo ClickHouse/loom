@@ -13,12 +13,16 @@ import contextlib
 import hashlib
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pydantic
 
-from server.code.domain.index.compiler_tiers import CLOCK_MARGIN, watermark_key_for
+from server.code.domain.index.compiler_tiers import (
+    CLOCK_MARGIN,
+    INDEXED_AT_TIERS,
+    watermark_key_for,
+)
 from server.code.domain.index.state import MARKS_PAGE
 from server.core import org_registry
 from server.core.ch import LateSendError
@@ -51,6 +55,19 @@ class CodeScipApplyResult:
     errors: list[str] = field(default_factory=list)
 
 
+def watermark_time(indexed_at: int) -> datetime | None:
+    """The watermark's time a delta names: its indexed_at (the JVM harness: when the
+    fast tier reached the commit the build indexed), not the apply time, so a
+    fast-tier file rewritten for a later commit while the build ran reads as stale
+    against it (`scip_stale_paths`). Never later than now: a watermark dated ahead
+    would read every fast-tier write until then as current. None for a delta without
+    one, which only a tier other than the JVM's applies: the time the move's reads hold
+    to stands (`_publish`). Read before the apply writes a row."""
+    if not indexed_at:
+        return None
+    return min(datetime.fromtimestamp(indexed_at, tz=UTC).replace(tzinfo=None), naive_utc_now())
+
+
 def tier_for(producer: str) -> str:
     """The compiler tier an upload's producer applies for: the one whose watermark it
     moves (`watermark_key_for`)."""
@@ -76,7 +93,7 @@ async def run_pass() -> CodeScipApplyResult:
 
 
 async def _run(result: CodeScipApplyResult) -> None:
-    from server.code.app.index.scip_delta import DELTA_VERSIONS, ScipDelta
+    from server.code.app.index.scip_delta import UPLOAD_DELTA_VERSIONS, ScipDelta
     from server.code.store.index import CodeRepo
 
     repo = CodeRepo()
@@ -114,9 +131,17 @@ async def _run(result: CodeScipApplyResult) -> None:
                 # The uploader reads `code.scip_status`: the first bad field, not its value.
                 where = ".".join(str(x) for x in e.errors()[0]["loc"]) or "the top"
                 raise ValidationError(f"the batch is not a SCIP delta (at {where})") from e
-            if delta.delta_version not in DELTA_VERSIONS:
+            if delta.delta_version not in UPLOAD_DELTA_VERSIONS:
                 raise ValidationError(f"unsupported delta_version {delta.delta_version}")
-            stats = await _apply_held(repo, batch, delta, tier=tier_for(producer))
+            if watermark[2] == "scip_commit_jvm" and not delta.indexed_at:
+                # Dated at the apply, the JVM watermark would read a file the fast tier
+                # rewrote while the build ran as current against the older commit's rows.
+                raise ValidationError(
+                    "a JVM upload without indexed_at (when the fast tier reached its commit)"
+                )
+            stats = await _apply_held(
+                repo, batch, delta, tier=tier_for(producer), at=watermark_time(delta.indexed_at)
+            )
             if stats is None:
                 held.add(watermark)
                 result.batches_held += 1
@@ -150,12 +175,12 @@ async def _run(result: CodeScipApplyResult) -> None:
 
 
 async def _apply_held(
-    repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *, tier: str
+    repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *, tier: str, at: datetime | None
 ) -> ScipApplyStats | None:
-    """Apply the batch's delta and move its watermark (`_publish`) under its tier's hold
-    (`batch_held`), so no native pass of the tier writes the entry's compiler rows between
-    the two. None, the batch left pending, when a pass holds the entry or the move is
-    held."""
+    """Apply the batch's delta and move its watermark (`_publish`, no later than `at`)
+    under its tier's hold (`batch_held`), so no native pass of the tier writes the entry's
+    compiler rows between the two. None, the batch left pending, when a pass holds the
+    entry or the move is held."""
     from server.code.app.index.entry_lock import EntryLockHeld, batch_held
     from server.code.app.index.scip_delta import apply_delta, watermark_stamp
 
@@ -166,7 +191,7 @@ async def _apply_held(
             # move (`watermark_stamp`)
             held_to = await watermark_stamp(repo, org, ns, tier)
             stats = await apply_delta(repo, org, ns, delta, tier=tier)
-            if await _publish(repo, batch, delta, tier=tier, held_to=held_to):
+            if await _publish(repo, batch, delta, tier=tier, held_to=held_to, at=at):
                 return stats
     except EntryLockHeld as e:
         logger.info("code_scip_apply: batch %s waits for its tier: %s", batch["batch_id"], e)
@@ -180,6 +205,7 @@ async def _publish(
     *,
     tier: str,
     held_to: datetime | None,
+    at: datetime | None = None,
 ) -> bool:
     """Move the batch's producer's watermark and record the batch applied. The batch first
     takes and releases its namespace's file-rows fence (`file_rows_fence`), after which
@@ -187,7 +213,10 @@ async def _publish(
     the fast tier inserts after it is stamped after it (`insert_rows`). Before it moves,
     the files whose fast-tier row the move reads as current and that hold bytes the
     batch's commit lacks are marked (`mark_uncovered`), and it is stamped `CLOCK_MARGIN`
-    before the second it took the fence in. A Go batch marks those files and the ones it
+    before the second it took the fence in, or at `at`, the delta's indexed_at
+    (`watermark_time`), when that is earlier. A tier dated by indexed_at
+    (`INDEXED_AT_TIERS`) marks none: its stamp alone reads a row the fast tier wrote
+    for a later commit as stale. A Go batch marks those files and the ones it
     does not hold (`_mark_unlisted`); then, inside the fence again, it marks both of the
     rows stamped since it first took the fence, which the first read may not have seen,
     and stamps the watermark `CLOCK_MARGIN` before the second it took the fence in again.
@@ -217,13 +246,13 @@ async def _publish(
             except (FenceUnavailableError, LeaseUnavailable) as e:
                 logger.warning("code_scip_apply: batch %s waits for its fence: %s", batch_id, e)
                 return False
+            holds_to = naive_utc_now_seconds() - CLOCK_MARGIN if tier == "go" else settled
+            holds_to = min(holds_to, at or holds_to)
             if tier == "go":
-                holds_to = naive_utc_now_seconds() - CLOCK_MARGIN
                 # a file row the first read missed was inserted after the fence was first
                 # released, and so stamped at `settled` or later
                 await _mark_unlisted(repo, org, ns, delta, since=settled, held_to=held_to)
-            else:
-                holds_to = settled
+            elif tier not in INDEXED_AT_TIERS:
                 await mark_uncovered(repo, org, ns, tier, commit, until=holds_to, held_to=held_to)
             # Each producer moves its own tier's watermark: a shared key would let one
             # tier's batch at an older commit move another's back. It moves first, so a

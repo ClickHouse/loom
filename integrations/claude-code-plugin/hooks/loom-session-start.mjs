@@ -12,7 +12,10 @@
 // line where the toolset lists the conversation tools, the switches line where
 // the client applies them, first-session notices,
 // and last the "needs attention" section with at most one notice for the
-// person (lib/attention.mjs). Each part is one plane's (`planeEnabled`): the code
+// person (lib/attention.mjs), among them the agents' questions that wait for
+// the person, which the task inbox read counts (lib/task-inbox.mjs), and the
+// once notice that answers given in a session become team decisions
+// (lib/asked-decisions.mjs). Each part is one plane's (`planeEnabled`): the code
 // namespace and the repo map are code, every other part memory, so an install
 // in one mode asks for and prints that plane's parts alone; the health probe
 // and the notices run in every mode. Where the code plane runs, a checkout
@@ -61,6 +64,7 @@ import {
   resolveToken,
   runHookMain,
   scheduleExit,
+  tokenId,
 } from "../lib/loom-client.mjs";
 import {
   clientProcess,
@@ -82,6 +86,7 @@ import { localFirstOn } from "../lib/code-shunt.mjs";
 import { promptHookWired, runLedgerEnabled, sessionRunId } from "../lib/run-hook.mjs";
 import { writeRunFlags } from "../lib/run-flags.mjs";
 import { presenceNotice } from "../lib/run-presence.mjs";
+import { askedDecisionsNotice } from "../lib/asked-decisions.mjs";
 import { codexRunLine } from "../lib/run-progress.mjs";
 import { readCache } from "../lib/repo-due.mjs";
 import { startStoreWrites } from "../lib/store-writes.mjs";
@@ -133,7 +138,7 @@ import {
   serverGaps,
 } from "../lib/attention.mjs";
 import { outOfDateItems, outOfDateShown } from "../lib/out-of-date.mjs";
-import { captureReviewItems, captureReviewShown, entryKey } from "../lib/capture-review.mjs";
+import { captureReviewItems, captureReviewShown, entryKey, interactive } from "../lib/capture-review.mjs";
 import { teamRulesLine } from "../lib/file-context.mjs";
 import { userCorrectionsAttention, userCorrectionsReply } from "../lib/user-corrections.mjs";
 import {
@@ -144,10 +149,18 @@ import {
   projectContextOn,
   saveInstall,
 } from "../lib/plugin-options.mjs";
-import { cacheIsFresh, countsBody, renderTaskLine, summarizeCounts } from "../lib/task-inbox.mjs";
+import {
+  cacheIsFresh,
+  countsBody,
+  questionsNotice,
+  questionsWaiting,
+  renderTaskLine,
+  summarizeCounts,
+} from "../lib/task-inbox.mjs";
 import { listBody, listsCollections, renderCollectionsLine } from "../lib/collections-line.mjs";
 import { briefPrimerEnabled, primerLine } from "../lib/session-brief.mjs";
 import { startFlags } from "../lib/command-flags.mjs";
+import { exportRunId } from "../lib/session-env.mjs";
 import { startReport } from "../lib/test-report.mjs";
 import { readJsonFile, sweepStaleStateFiles, tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import {
@@ -214,6 +227,9 @@ async function main() {
   // An invalid endpoint has stopped the hook at saveInstall, so neither this
   // nor loom-record's digest and end runs: nothing is left half set up.
   startReport(payload);
+  // The session's run id in its shell, which the commit trailer hook reads
+  // (lib/session-env.mjs); none for a session that starts off the record.
+  exportRunId(payload, { view });
   // A session is counted for the repository's command conventions only from
   // the state this writes (lib/command-flags.mjs): for a new session whose
   // shell commands are noted, and not for a resumed one, which knows what its
@@ -315,7 +331,7 @@ async function main() {
     { versionLine, body: healthBody },
     result,
     codeIndex,
-    taskLine,
+    tasks,
     briefsLine,
     nsState,
     collectionsText,
@@ -332,7 +348,7 @@ async function main() {
     // Code-plane orientation for an indexed checkout (the map's budget is
     // additive to the primer's).
     codeLookup ? buildCodeBlock(scope, token, codeLookup, endpoint, headerMay(payload) ? project : null) : null,
-    memory && envSwitch("LOOM_TASK_INBOX_LINE", true) ? taskInboxLine(scope, token) : "",
+    memory && envSwitch("LOOM_TASK_INBOX_LINE", true) ? taskInbox(scope, token) : NO_TASKS,
     memory && briefPrimerEnabled() ? savedBriefsLine(scope, token) : "",
     // Read whenever memory runs, not only where the recording line is
     // printed: the notices read it too. `record_sessions` may turn recording
@@ -393,9 +409,21 @@ async function main() {
           plugin: ownsMcpEntry(),
         })
       : null;
+  // The agents' questions that wait for the person, and that the answers the
+  // person gives in a session become team decisions, told while recording is off.
+  const questions = questionsNotice(tasks.questions, { systemMessage: ownsMcpEntry() });
+  const asked = askedDecisionsNotice({
+    recording: nsState?.on ?? readRecording(serverUrl, scope.org, scope.namespace),
+    namespace: scope.namespace,
+    client,
+    memory,
+    ledger,
+    plugin: ownsMcpEntry(),
+  });
   const attention = attentionFor(scope, serverUrl, scopeKey, {
     codeNotices: codeIndex?.notices || [],
     presence,
+    personNotices: [questions, asked],
     memory,
     healthBody,
     nsState,
@@ -425,7 +453,7 @@ async function main() {
   // Codex's MCP connection names no session: the agent is told its run's id.
   const runLine =
     client === "codex" && planeEnabled("ledger") && runLedgerEnabled() && payload.session_id
-      ? codexRunLine(sessionRunId(payload.session_id))
+      ? codexRunLine(sessionRunId(payload.session_id), { unattended: !interactive() })
       : "";
   const primer = renderPrimer({
     notices: [firstSessionNotice, versionLine, dup, optionNotice, modeNotice, setup],
@@ -436,7 +464,7 @@ async function main() {
     rendered: result && typeof result.rendered === "string" ? result.rendered : "",
     codeBlock: codeIndex?.text || "",
     bundle: codeIndex?.bundle || "",
-    lines: [taskLine, briefsLine, collectionsText, memory && switches ? SWITCHES_LINE : "", runLine],
+    lines: [tasks.line, briefsLine, collectionsText, memory && switches ? SWITCHES_LINE : "", runLine],
     // Without a namespace.get answer, the flusher's last append verdict. A
     // toolset without the conversation tools still hears how to stop
     // recording in an own namespace: no toolset lists the call.
@@ -458,8 +486,10 @@ async function main() {
  *  person's user-correction offers and the notice that Loom counts them
  *  (lib/user-corrections.mjs), native memory beside Loom
  *  (lib/native-memory.mjs), the namespace's notices, who sees the presence of
- *  the person's runs (`presence`, lib/run-presence.mjs), what the providers
- *  found, the session and branch memories that ended (`ended`), a start that
+ *  the person's runs (`presence`, lib/run-presence.mjs), the questions that
+ *  wait for the person and the capture of their answers in a session
+ *  (`personNotices`, first among the notices of their priority), what the
+ *  providers found, the session and branch memories that ended (`ended`), a start that
  *  could not keep an off or copied session's record (`startWriteLost`), once
  *  the switches where the client's wiring applies them (`switches`), and the
  *  user's out-of-date memories with the out-of-date checks' gap (`outOfDate`,
@@ -475,6 +505,7 @@ function attentionFor(
   {
     codeNotices,
     presence,
+    personNotices,
     memory,
     healthBody,
     nsState,
@@ -508,6 +539,7 @@ function attentionFor(
       ...startNotices(scope, nsState, startWriteLost),
       ...(presence ? [presence] : []),
       ...offers.notices,
+      ...personNotices.filter(Boolean),
       ...conflicts.notices,
       ...(switches ? [SWITCHES_NOTICE] : []),
       ...native.notices,
@@ -660,25 +692,31 @@ async function conflictCount(scope, token, serverUrl) {
   return counts ? counts.total : null;
 }
 
-/** Where the task inbox line for a scope is cached: one file per (server, org, namespace). */
-function taskLineCachePath(scope) {
-  return tmpStatePath("taskq", `${resolveServerUrl()}|${scope.org}|${scope.namespace}`);
+/** Where the task inbox line and the questions for a scope are cached: one file
+ *  per server, org, namespace and token (`tokenId`, the token itself for one
+ *  without a jti), since which questions are the caller's depends on who calls. */
+function taskLineCachePath(scope, token) {
+  return tmpStatePath("taskq", `${resolveServerUrl()}|${scope.org}|${scope.namespace}|${tokenId(token) || token}`);
 }
 
-/** The task inbox line for this scope: the cached one when
- *  younger than a minute, else one bounded `task.counts`. "" on any error, an
- *  op the deployment does not serve (404), a token without the read (403), or
- *  an empty board — the result is cached too, so a failing call is repeated
- *  once a minute at most. */
-async function taskInboxLine(scope, token) {
-  if (!scope || !scope.org || !scope.namespace) return "";
-  const cp = taskLineCachePath(scope);
+/** No task inbox line and no question waiting. */
+const NO_TASKS = { line: "", questions: { n: 0, inbox: "", inboxes: 0 } };
+
+/** The task inbox line for this scope and the questions that wait for the
+ *  person (lib/task-inbox.mjs): the cached ones when younger than a minute,
+ *  else from one bounded `task.counts`. Neither on any error, an op the
+ *  deployment does not serve (404), a token without the read (403), or an
+ *  empty board — the result is cached too, so a failing call is repeated once
+ *  a minute at most. */
+async function taskInbox(scope, token) {
+  if (!scope || !scope.org || !scope.namespace) return NO_TASKS;
+  const cp = taskLineCachePath(scope, token);
   const cached = readJsonFile(cp, null);
-  if (cacheIsFresh(cached)) return cached.line;
+  if (cacheIsFresh(cached)) return { line: cached.line, questions: cached.questions };
   const result = await postBounded("task.counts", countsBody(scope), { token, serverUrl: resolveServerUrl() });
-  const line = renderTaskLine(summarizeCounts(result));
-  writeJsonFile(cp, { ts: Date.now(), line });
-  return line;
+  const tasks = { line: renderTaskLine(summarizeCounts(result)), questions: questionsWaiting(result) };
+  writeJsonFile(cp, { ts: Date.now(), ...tasks });
+  return tasks;
 }
 
 /** Ask the server each session so the line reflects the caller's current collection access. */

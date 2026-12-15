@@ -9,6 +9,7 @@ from typing import Any
 
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.instruction_hide import count_stated, drop_stated
+from server.memory.app.search import date_window
 from server.memory.app.search.anchor_pool import _enforce_agent_scope
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.digest_descent import (
@@ -72,8 +73,8 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     the request's repository already carries (`drop_stated`, after the exchange, so a
     seated canonical is judged too), then the hard tag belt — last, because the canonical
     a duplicate is exchanged for entered the pool through no leg's WHERE and is the row
-    the belt exists to judge — then the agent-scope drop, the review check under
-    `reviewed_only` and the code-removed note.
+    the belt exists to judge — then the date check under `since` or `until`, the
+    agent-scope drop, the review check under `reviewed_only` and the code-removed note.
     On the whole fused pool, so a dropped row leaves no hole in top_k and a parked page's
     tail is as clean as the first page."""
     _drop_excluded_keys(ctx)
@@ -96,6 +97,11 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     ctx.all_hits = await _enforce_hard_tag_filter(
         ctx.all_hits, ctx.input, ctx.actual_work, list(ctx.namespaces)
     )
+    if date_window.asked(ctx.input):
+        # On the whole pool, so the window is cut from rows dated inside it.
+        ctx.all_hits = await date_window.enforce_date_window(
+            ctx.all_hits, ctx.input, ctx.actual_work
+        )
     # No anchor row of another agent's private scope either.
     ctx.all_hits = _enforce_agent_scope(ctx.all_hits, ctx.input, ctx.actual_work)
     if getattr(ctx.input, "reviewed_only", False):

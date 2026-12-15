@@ -1,9 +1,27 @@
 import { cleanup, render, screen } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DecisionOrigin, DecisionQuote } from "../api";
+import type { DecisionConfirmation, DecisionOrigin, DecisionQuote, DecisionReview, MemoryById } from "../api";
 import { axeViolations } from "../test/axe";
-import { OriginBadge, QuoteLink, SaidBy, SourceGoneBanner } from "./DecisionTrust";
+import {
+  ACTIONS_UNREAD_LINE,
+  ConfirmationLabel,
+  DecisionDate,
+  OriginBadge,
+  QuoteLink,
+  REVIEWS_OVER_CAP_LINE,
+  REVIEWS_UNREAD_LINE,
+  ReviewHistory,
+  reviewNotice,
+  SaidBy,
+  SourceGoneBanner,
+} from "./DecisionTrust";
+
+vi.mock("../api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api")>()),
+  getMemoryById: vi.fn(),
+}));
+import { getMemoryById } from "../api";
 
 // Where a decision came from, who said its outcome and when, the link to the words, and the
 // banner of a decision whose source document was removed.
@@ -205,5 +223,222 @@ describe("SourceGoneBanner", () => {
       "Source gone: the document this decision was mined from was removed. A person stood behind the decision, so it stays.",
     );
     expect(await axeViolations(container)).toEqual([]);
+  });
+});
+
+describe("DecisionDate", () => {
+  // Fails when a meeting or chat decision reads as decided on the day it was mined, or a
+  // recorded one reads as said.
+  it.each<[DecisionOrigin | undefined, string]>([
+    ["meeting", "Said Nov 3, 2026"],
+    ["chat", "Said Nov 3, 2026"],
+    ["document", "Decided Nov 3, 2026"],
+    ["recorded", "Decided Nov 3, 2026"],
+    // A server that predates origin: the date it serves is when the decision was recorded.
+    [undefined, "Decided Nov 3, 2026"],
+  ])("dates a %s decision as %s", (origin, text) => {
+    render(<DecisionDate madeAt="2026-11-03T14:12:00Z" origin={origin} />);
+    const time = screen.getByText(text);
+    expect(time.tagName).toBe("TIME");
+    expect(time).toHaveAttribute("dateTime", "2026-11-03T14:12:00.000Z");
+  });
+
+  it("takes the day in UTC, with the UTC time in its tooltip", async () => {
+    render(<DecisionDate madeAt="2026-11-03T23:30:00Z" origin="meeting" />);
+    await userEvent.hover(screen.getByText("Said Nov 3, 2026"));
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Nov 3, 2026, 23:30 UTC");
+  });
+
+  it("renders nothing for a time that does not parse", () => {
+    const { container } = render(<DecisionDate madeAt="" origin="meeting" />);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("passes axe", async () => {
+    const { container } = render(<DecisionDate madeAt="2026-11-03T14:12:00Z" origin="meeting" />);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+});
+
+const NOBODY: DecisionConfirmation = {
+  state: "unconfirmed",
+  by: [],
+  process_checked: false,
+  stale_review: false,
+  needs_evidence: false,
+  marked_wrong: null,
+};
+const confirmation = (over: Partial<DecisionConfirmation>): DecisionConfirmation => ({ ...NOBODY, ...over });
+const ANA = { actor: "human:ana@acme.com", at: "2026-11-03T15:00:00Z", participant: true };
+const BEN = { actor: "human:ben@acme.com", at: "2026-11-03T14:30:00Z", participant: false };
+
+describe("ConfirmationLabel", () => {
+  it.each<[DecisionOrigin, DecisionConfirmation, string]>([
+    ["meeting", NOBODY, "Unconfirmed · from a meeting"],
+    ["chat", NOBODY, "Unconfirmed · from Slack"],
+    [
+      "meeting",
+      confirmation({ state: "confirmed", by: [ANA, BEN] }),
+      "Confirmed by ana@acme.com (participant) and 1 other",
+    ],
+    ["chat", confirmation({ state: "confirmed", by: [ANA] }), "Confirmed by ana@acme.com (participant)"],
+    ["meeting", confirmation({ state: "corrected", by: [BEN] }), "Edited by ben@acme.com"],
+    ["chat", confirmation({ state: "corrected", by: [ANA, BEN] }), "Edited by ben@acme.com and 1 other"],
+    ["meeting", confirmation({ process_checked: true }), "Checked by a process"],
+    ["chat", confirmation({ process_checked: true }), "Checked by a process"],
+    [
+      "meeting",
+      confirmation({ marked_wrong: { actor: "human:cy@acme.com", at: "2026-11-04T08:00:00Z" } }),
+      "Marked wrong by cy@acme.com",
+    ],
+    ["chat", confirmation({ needs_evidence: true }), "Unconfirmed · from Slack · A steward asked for evidence"],
+  ])("labels a %s decision", (origin, c, words) => {
+    render(<ConfirmationLabel origin={origin} confirmation={c} status="active" />);
+    expect(screen.getByText(words)).toBeInTheDocument();
+  });
+
+  it("labels no rejected row, no document or recorded decision, and nothing a server a release behind sends", () => {
+    const confirmed = confirmation({ state: "confirmed", by: [ANA] });
+    for (const [origin, c, status] of [
+      ["meeting", confirmed, "rejected"],
+      ["document", confirmed, "active"],
+      ["recorded", confirmed, "active"],
+      ["meeting", undefined, "active"],
+    ] as const) {
+      const { container } = render(<ConfirmationLabel origin={origin} confirmation={c} status={status} />);
+      expect(container).toBeEmptyDOMElement();
+      cleanup();
+    }
+  });
+
+  it.each(["review_records_unread (TimeoutError)", "review_records_over_cap"])(
+    "says the reviews went unread rather than unconfirmed when the read names %s",
+    (effect) => {
+      render(
+        <ConfirmationLabel
+          origin="meeting"
+          confirmation={NOBODY}
+          status="active"
+          degraded={["decision_trust: roles_unread", `decision_trust: ${effect}`]}
+        />,
+      );
+      expect(screen.getByText("Reviews could not be read")).toBeInTheDocument();
+      expect(screen.queryByText(/Unconfirmed/)).toBeNull();
+    },
+  );
+});
+
+describe("reviewNotice", () => {
+  it("puts the unread reviews in place of the label and the actions, and unread rights in place of the actions", () => {
+    expect(reviewNotice(["decision_trust: review_records_unread (TimeoutError)"])).toEqual({
+      line: REVIEWS_UNREAD_LINE,
+      labelKept: false,
+    });
+    expect(reviewNotice(["decision_trust: roles_unread", "decision_trust: review_records_over_cap"])).toEqual({
+      line: REVIEWS_OVER_CAP_LINE,
+      labelKept: false,
+    });
+    expect(reviewNotice(["decision_trust: item_facts_unread (TimeoutError)"])).toEqual({
+      line: ACTIONS_UNREAD_LINE,
+      labelKept: true,
+    });
+    expect(REVIEWS_UNREAD_LINE).not.toMatch(/Unconfirmed/);
+  });
+
+  it("says nothing for a whole read, or for a note of another read", () => {
+    expect(reviewNotice(undefined)).toBeNull();
+    expect(reviewNotice([])).toBeNull();
+    expect(reviewNotice(["memory.get: recall_breakdown_unread"])).toBeNull();
+  });
+});
+
+const review = (over: Partial<DecisionReview>): DecisionReview => ({
+  review_id: "r1",
+  action: "confirm",
+  via: "decision.review",
+  actor: "human:ana@acme.com",
+  at: "2026-03-04T14:02:00Z",
+  participant: false,
+  fields: [],
+  before: null,
+  after: null,
+  reason: "",
+  note: "",
+  withdraws: "",
+  ...over,
+});
+
+describe("ReviewHistory", () => {
+  it("reads the records when opened and words each one", async () => {
+    const reviews = [
+      review({ review_id: "r1", participant: true }),
+      review({
+        review_id: "r2",
+        action: "correct",
+        actor: "human:ben@acme.com",
+        fields: ["outcome", "alternatives"],
+        before: "Keep the in-process cache at 64 MB",
+        after: null,
+      }),
+      review({ review_id: "r3", action: "reject", actor: "human:cy@acme.com", reason: "Not decided here" }),
+      review({
+        review_id: "r4",
+        action: "withdraw",
+        actor: "human:dee@acme.com",
+        withdraws: "r3",
+        fields: ["as_admin"],
+      }),
+      review({ review_id: "r5", action: "process_checked", actor: "process:ci-bot", note: "Linted." }),
+    ];
+    vi.mocked(getMemoryById).mockResolvedValue({ found: true, reviews } as MemoryById);
+    const { container } = render(<ReviewHistory org="acme" memoryId="m-1" />);
+    expect(getMemoryById).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Review history" }));
+    expect(getMemoryById).toHaveBeenCalledWith("acme", "m-1", { include_reviews: true, omit_high_value: true });
+    const items = await screen.findAllByRole("listitem");
+    expect(items.map((li) => li.textContent)).toEqual([
+      "Confirmed · ana@acme.com (participant) · Mar 4, 2026, 14:02 UTC",
+      "Corrected · ben@acme.com · Mar 4, 2026, 14:02 UTCChanged: outcome, alternativesBefore: Keep the in-process cache at 64 MBAfter: Text no longer kept",
+      "Marked wrong · cy@acme.com · Mar 4, 2026, 14:02 UTCReason: Not decided here",
+      "Reopened · dee@acme.com (namespace admin) · Mar 4, 2026, 14:02 UTC",
+      "Checked · ci-bot · Mar 4, 2026, 14:02 UTCNote: Linted.",
+    ]);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("says when no one reviewed the decision, and when the read failed", async () => {
+    vi.mocked(getMemoryById).mockResolvedValue({ found: true, reviews: [] } as unknown as MemoryById);
+    render(<ReviewHistory org="acme" memoryId="m-1" />);
+    await userEvent.click(screen.getByRole("button", { name: "Review history" }));
+    expect(await screen.findByText("No one has reviewed this decision.")).toBeInTheDocument();
+    cleanup();
+    vi.mocked(getMemoryById).mockRejectedValue(new Error("down"));
+    render(<ReviewHistory org="acme" memoryId="m-2" />);
+    await userEvent.click(screen.getByRole("button", { name: "Review history" }));
+    expect(await screen.findByText("The review history could not be read.")).toBeInTheDocument();
+  });
+
+  it.each<[string, Record<string, string[]>]>([
+    ["records went unread", { degraded: ["decision_trust: review_records_unread (TimeoutError)"] }],
+    ["a server a release behind ignored the option", { ignored_args: ["include_reviews"] }],
+  ])("reads no reviews as a failed read when %s", async (_why, answer) => {
+    vi.mocked(getMemoryById).mockResolvedValue({ found: true, ...answer } as unknown as MemoryById);
+    render(<ReviewHistory org="acme" memoryId="m-3" />);
+    await userEvent.click(screen.getByRole("button", { name: "Review history" }));
+    expect(await screen.findByText("The review history could not be read.")).toBeInTheDocument();
+    expect(screen.queryByText("No one has reviewed this decision.")).toBeNull();
+  });
+
+  it("reads again when reopened after a failed read", async () => {
+    vi.mocked(getMemoryById)
+      .mockRejectedValueOnce(new Error("down"))
+      .mockResolvedValueOnce({ found: true, reviews: [] } as unknown as MemoryById);
+    render(<ReviewHistory org="acme" memoryId="m-4" />);
+    const toggle = screen.getByRole("button", { name: "Review history" });
+    await userEvent.click(toggle);
+    expect(await screen.findByText("The review history could not be read.")).toBeInTheDocument();
+    await userEvent.click(toggle);
+    await userEvent.click(toggle);
+    expect(await screen.findByText("No one has reviewed this decision.")).toBeInTheDocument();
   });
 });

@@ -47,7 +47,8 @@ CODE_REPOS_ALWAYS: frozenset[str] = frozenset(
 def repo_slug(value: str) -> str:
     """`owner/name`, lowercased, from a repository name or URL — the same reduction the
     plugin's shunt applies to `git remote get-url origin` (`repoSlug` in lib/code-shunt.mjs), so
-    the two sides agree on the key. '' when the value has no owner/name."""
+    the two sides agree on the key; the plugin applies it to the remote without its user
+    info. '' when the value has no owner/name."""
     v = str(value or "").strip().rstrip("/")
     if v.endswith(".git"):
         v = v[:-4]

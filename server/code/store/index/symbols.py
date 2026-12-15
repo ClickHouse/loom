@@ -12,7 +12,7 @@ from typing import Any
 
 from clickhouse_connect.driver.binding import format_bind_value
 
-from server.code.domain.index.compiler_tiers import TIERS, path_watermark_key
+from server.code.domain.index.compiler_tiers import INDEXED_AT_TIERS, TIERS, path_watermark_key
 from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 from server.code.store.index.base import CodeRepoBase
@@ -37,6 +37,17 @@ FUNCTION_KINDS: tuple[str, ...] = ("function", "method", "fixture")
 # note can tell whether there are others.
 STALE_SHOWN = 3
 STALE_SAMPLE = STALE_SHOWN + 1
+# The watermarks of the tiers dated by indexed_at, which `scip_stale_paths` reads by age
+# and commit (`INDEXED_AT_TIERS`)
+_DATED_KEYS = [t.watermark_key for t in TIERS if t.producer in INDEXED_AT_TIERS]
+# Paths whose rows spell a member after a `.` (Java's `<scope>::Type.member`)
+_DOT_MEMBER_PATH = r"\.java$"
+# The kinds of a `.` member there, the Java lane's: the objects and columns a Java file's
+# SQL creates are named under the file's scope too (`<scope>::Analytics.events`). A SQL
+# `CREATE FUNCTION` is a `function` too, but its signature is `function <name>`, where a
+# Java method's is its parameter list, or its JVM descriptor on the compiler tier, which
+# reads no SQL
+_DOT_MEMBER_KINDS = ("class", "interface", "enum", "record", "function")
 
 
 def _marks_in_force(keys: str) -> str:
@@ -59,10 +70,10 @@ def _marks_in_force(keys: str) -> str:
 def _stale_read_groups(paths: list[str]) -> Iterator[list[str]]:
     """`paths` grouped so one statement's three list parameters each render within
     `FIELD_BYTES`: the paths, each path's watermark key, and every path's mark under each
-    tier. The marks list is the larger — four marks a path, each prefixed — and it is the
-    one a round of long paths pushes past the field's bound. All are cut together because
-    a key and a mark answer for their own path: a mark bound in another statement reads
-    that path fresh here."""
+    tier. The marks list is the larger — a mark a path for each tier, each prefixed — and
+    it is the one a round of long paths pushes past the field's bound. All are cut together
+    because a key and a mark answer for their own path: a mark bound in another statement
+    reads that path fresh here."""
     return chunks_multi(
         paths,
         widths=lambda p: (
@@ -625,7 +636,13 @@ class SymbolsMixin(CodeRepoBase):
         of its earlier state, until this build applies the file again or builds its Go
         module from the base it was marked at (`_marks_in_force`).
         The lists travel in statements that each fit one HTTP form field, `paths` with its
-        watermark keys and its four marks a path cut together (`_stale_read_groups`)."""
+        watermark keys and its marks under every tier cut together (`_stale_read_groups`).
+
+        The watermark of a tier dated by indexed_at (`INDEXED_AT_TIERS`, the JVM's) holds
+        to the second the fast tier reached the commit the build indexed, and a row of its
+        file is current when written before that second or at that commit
+        (`indexed_commit`): a row the fast tier wrote for a later commit while the build
+        ran, in that same second too, is stale."""
         if not paths:
             return set()
         asked = list(dict.fromkeys(paths))
@@ -639,14 +656,22 @@ class SymbolsMixin(CodeRepoBase):
                     (SELECT mapFromArrays(groupArray(state_key), groupArray(updated_at))
                      FROM loom.code_index_state FINAL
                      WHERE org = {org:String} AND namespace = {ns:String}
-                       AND state_key IN {watermarks:Array(String)} AND state_value != '') AS ran_at
+                       AND state_key IN {watermarks:Array(String)} AND state_value != '') AS ran_at,
+                    (SELECT mapFromArrays(groupArray(state_key), groupArray(state_value))
+                     FROM loom.code_index_state FINAL
+                     WHERE org = {org:String} AND namespace = {ns:String}
+                       AND state_key IN {dated:Array(String)} AND state_value != '') AS ran_on
                 SELECT path
                 FROM loom.code_files FINAL
                 WHERE org = {org:String} AND namespace = {ns:String}
                   AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
                   -- a key with no row, or one a full-run reset cleared, reads 1970
-                  AND created_at <= ran_at[
-                      transform(path, {paths:Array(String)}, {watermarks:Array(String)}, '')]
+                  AND if(has({dated:Array(String)},
+                             transform(path, {paths:Array(String)}, {watermarks:Array(String)},
+                                       '') AS watermark),
+                         created_at < ran_at[watermark]
+                             OR (ran_on[watermark] != '' AND indexed_commit = ran_on[watermark]),
+                         created_at <= ran_at[watermark])
                   AND path NOT IN ("""
                 + _marks_in_force("state_key IN {marks:Array(String)}")
                 + """)
@@ -656,6 +681,7 @@ class SymbolsMixin(CodeRepoBase):
                     "ns": ns,
                     "paths": group,
                     "watermarks": [path_watermark_key(p) for p in group],
+                    "dated": _DATED_KEYS,
                     "marks": marks,
                 },
             )
@@ -1078,25 +1104,50 @@ class SymbolsMixin(CodeRepoBase):
     async def members_of(
         self, org: str, ns: str, qualified_names: list[str], limit: int = 64
     ) -> list[dict[str, Any]]:
-        """Direct members of container symbols: rows whose
-        qualified name extends a seed's by exactly one `::` segment. The key
-        starts `(org, namespace, tier, qualified_name)`, so each seed is a
-        range read per tier, never a namespace scan."""
+        """Direct members of container symbols: rows whose qualified name extends a
+        seed's by exactly one `::` segment, or for a Java row one `.` member (a nested
+        type `m::Outer.Inner` is a member of `m::Outer`, its method `m::Outer.Inner.run`
+        is not). A `.` member is a type or a method the Java lane or the compiler tier
+        wrote, never an object or a column of the file's SQL (`_DOT_MEMBER_KINDS`). The
+        key starts `(org, namespace, tier, qualified_name)`, and the key analysis reads no
+        bound inside `arrayExists`: `lo` and `hi` hold every seed's members (`q::…` and
+        `q.…` sort from `q` to below `q;`), so the read is one range per tier, from the
+        least seed to the greatest. Each arm tests the prefix first and the path pattern
+        last. The pattern is bound, never interpolated (ClickHouse string literals eat
+        backslashes)."""
         if not qualified_names:
             return []
+        seeds = qualified_names[:8]
         rows = await self._ch.query_all(
             """
             SELECT symbol_id, qualified_name, name, kind, path, tier, start_line
             FROM loom.code_symbols FINAL
             WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+              AND qualified_name >= {lo:String} AND qualified_name < {hi:String}
               AND arrayExists(
-                    q -> startsWith(qualified_name, concat(q, '::'))
-                         AND position(substring(qualified_name, length(q) + 3), '::') = 0,
+                    q -> (startsWith(qualified_name, concat(q, '::'))
+                          AND position(substring(qualified_name, length(q) + 3), '::') = 0)
+                         OR (startsWith(qualified_name, concat(q, '.'))
+                             AND position(substring(qualified_name, length(q) + 2), '.') = 0
+                             AND has({dot_member_kinds:Array(String)}, kind)
+                             AND (kind != 'function' OR tier = 'scip'
+                                  OR startsWith(signature, '('))
+                             AND match(path, {dot_member_path:String})),
                     {qns:Array(String)})
             ORDER BY qualified_name
             LIMIT {limit:UInt32}
             """,
-            {"org": org, "ns": ns, "qns": qualified_names[:8], "limit": int(limit)},
+            {
+                "org": org,
+                "ns": ns,
+                "qns": seeds,
+                "lo": min(seeds),
+                # `;` sorts after both `:` and `.`, in bytes as in code points
+                "hi": max(f"{q};" for q in seeds),
+                "limit": int(limit),
+                "dot_member_path": _DOT_MEMBER_PATH,
+                "dot_member_kinds": list(_DOT_MEMBER_KINDS),
+            },
         )
         return _prefer_scip(rows)
 

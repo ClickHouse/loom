@@ -2,7 +2,8 @@
 only as text, from the stored rows: a Python and a C# file are read at the fast tier, and
 the Elixir and Dart files the index read as text are listed in `text_languages` by the
 `text_exts` count published with the coverage row, which a second reader takes from that
-row."""
+row. A text language whose files a JVM upload gave compiler-tier symbols (Scala) is at
+tier `compiler`."""
 
 from __future__ import annotations
 
@@ -13,11 +14,13 @@ import pytest
 from server.code.api.models_status import CodeCoverageInput
 from server.code.app import index_status
 from server.code.app.index.ingest import ingest_file
+from server.code.app.index.scip_delta import ScipDelta, ScipFile, ScipSymbol, apply_delta
 from server.code.store.index import CodeRepo
 from server.core.ch import get_client
 from server.embedding.fake import FakeNGramEmbedder
 from server.settings import settings
 from tests.integration._resources import unique_org
+from tests.unit.code_fixtures import repo_config
 
 _FILES = {
     "src/app.py": b"def handler():\n    return 1\n",
@@ -73,3 +76,54 @@ async def test_coverage_names_tiers_and_text_languages(
     monkeypatch.setattr(CodeRepo, "coverage", _no_scan)
     again = await index_status.handle_code_coverage(CodeCoverageInput(org=org, namespace=ns))
     assert again.text_languages == out.text_languages
+
+
+@pytest.mark.asyncio
+async def test_a_text_language_a_jvm_upload_read_is_at_tier_compiler(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Scala and a Dart file are text rows. A JVM upload gives the Scala file a live
+    compiler-tier symbol, so the symbols scan names `.scala` on the text row's compiler
+    tier: Scala reads `compiler`, Dart, which no upload read, stays text search only, and
+    the text row itself is no compiler tier."""
+    org, ns = unique_org("coverage-jvm"), "source"
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(
+        "server.code.domain.index.repos.repo_for_namespace",
+        lambda o, n: repo_config(org=org, namespace=ns),
+    )
+    embedder = FakeNGramEmbedder(dim=settings.embedding_dim)
+    monkeypatch.setattr(settings, "embedding_model", embedder.model_name)
+    index_status.reset_repo_status_cache()
+    await get_client().connect()
+    repo = CodeRepo()
+    sources = {
+        "src/App.scala": b"object App {\n  def run(): Int = 1\n}\n",
+        "lib/cache.dart": b"int cache() => 1;\n",
+    }
+    for path, source in sources.items():
+        await ingest_file(
+            repo,
+            org,
+            ns,
+            path=path,
+            source=source,
+            commit_sha="a" * 40,
+            embedding_model=embedder.model_name,
+            embedder=embedder,
+        )
+    run = ScipSymbol(qualified_name="src.App::App.run", kind="function", line_start=2)
+    delta = ScipDelta(
+        delta_version=3, commit="a" * 40, files=[ScipFile(path="src/App.scala", symbols=[run])]
+    )
+    await apply_delta(repo, org, ns, delta, tier="jvm")
+    await repo.set_state(org, ns, "scip_commit_jvm", "a" * 40)  # as the apply worker does
+
+    out = await index_status.handle_code_coverage(CodeCoverageInput(org=org, namespace=ns))
+    got = [(t.name, t.extensions, t.files, t.tier) for t in out.text_languages]
+    assert got == [
+        ("Dart", [".dart"], 1, "text_search_only"),
+        ("Scala", [".scala"], 1, "compiler"),
+    ]
+    text = next(row for row in out.languages if row.lang == "text")
+    assert (text.symbols_scip, text.tier) == (1, "text_search_only")

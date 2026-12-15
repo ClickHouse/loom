@@ -45,7 +45,6 @@ from typing import Any
 from urllib.parse import urljoin
 
 from server.cli._client import (
-    SDK_OPTIONS,
     UNDECLARED_HINT,
     add_client_options,
     connect,
@@ -58,6 +57,8 @@ from server.cli._client import (
     print_notes,
     printed_command,
     refused_for_agent,
+    sdk_words,
+    server_shown,
     session_words,
     typed_command,
 )
@@ -774,13 +775,13 @@ def _held_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
 
 
 def _record_results(args: argparse.Namespace) -> str:
-    """The command that records results for a held file, in the run's namespace and with
-    the options the run was given: a `loom call` that names no namespace writes to the
+    """The command that records results for a held file, in the run's namespace and on
+    the run's server (`sdk_words`): a `loom call` that names no namespace writes to the
     token's first."""
     call = ["loom", "call", "knowledge.suites.submit_results"]
     command = printed_command(
         [*call, *option("--namespace", args.namespace)],
-        session_words(args, SDK_OPTIONS),
+        sdk_words(args),
         ["--data", "@results.json"],
     )
     return (
@@ -1366,8 +1367,9 @@ def _cmd_worker_disconnect(args: argparse.Namespace) -> int:
 def _show_connect(args: argparse.Namespace, out: dict[str, Any]) -> None:
     """One line on standard output for each profile of the page a person authorizes: the
     worker id, the profile digest, `connected` or `not connected`, and where to connect,
-    a relative address joined to the server URL, each kept on its line (`_one_line`);
-    then, on standard error, how to read on."""
+    a relative address joined to the server URL as a line shows it (`server_shown`), each
+    kept on its line (`_one_line`); then, on standard error, how to read on. A server URL
+    that cannot be shown leaves the relative address as answered."""
     if out.get("status") != "ok":
         return
     profiles = [
@@ -1380,7 +1382,10 @@ def _show_connect(args: argparse.Namespace, out: dict[str, Any]) -> None:
             profile.get("worker_id"),
             profile.get("profile_digest"),
             "connected" if profile.get("account_linked") is True else "not connected",
-            urljoin(args.server_url.rstrip("/") + "/", str(profile.get("connect_url") or "")),
+            urljoin(
+                server_shown(args.server_url).rstrip("/") + "/",
+                str(profile.get("connect_url") or ""),
+            ),
         )
         print("\t".join(_one_line(str(field)) for field in fields))
     if not profiles:

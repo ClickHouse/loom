@@ -1,7 +1,8 @@
 """The run coordination pages against the code: each page's table of every action on
 every surface names operations or admin routes, MCP tools, SDK methods, commands and
-dashboard controls that exist; its "Before you start" table lists its capabilities; every
-run setting the pages name exists."""
+dashboard controls that exist; its "Before you start" list names its capabilities, both
+"Across people" ones included; every run setting the pages name exists; the TypeScript
+wait loop the questions section shows is the example `npm run check` compiles."""
 
 from __future__ import annotations
 
@@ -34,10 +35,12 @@ ROOT = Path(__file__).resolve().parents[2]
 DOCS = ROOT / "docs"
 PAGES = {
     "runs": DOCS / "features" / "runs.md",
+    "tasks": DOCS / "features" / "tasks-and-decisions.md",
     "history": DOCS / "features" / "code-index" / "history-and-prs.md",
 }
 SURFACES = {
     "runs": "## Every action on every surface",
+    "tasks": "### Every action on every surface",
     "history": "## Every action on every surface",
 }
 COLUMNS = [
@@ -65,6 +68,18 @@ ACTIONS: dict[str, list[str]] = {
         "Close a run with a summary, checks and commits",
         "Fill a run's summary from a saved brief",
         "Choose who sees a run's presence",
+        "Compare runs",
+        "Add a Loom-Run trailer to commits",
+    ],
+    "tasks": [
+        "Ask a person, and wait",
+        "Answer a question",
+        "Dismiss a question",
+        "List the questions for you",
+        "Find precedents across namespaces",
+        "Record a decision asked in the session",
+        "Post a task's result to its issue",
+        "Change the question settings",
     ],
     "history": [
         "Read a review brief in call order",
@@ -75,23 +90,30 @@ ACTIONS: dict[str, list[str]] = {
         "Mark an area as caught up",
     ],
 }
-BEFORE = {"runs": "## Before you start", "history": "## Before you start"}
+BEFORE = {
+    "runs": "## Before you start",
+    "tasks": "### Before you start",
+    "history": "## Before you start",
+}
 BEFORE_COLUMNS = ["Capability", "Needs", "Without it"]
-# The row both pages hold for reading another person's run in full.
+# The two capabilities every page's list names, which reach another person's run.
+OVERLAPS_ROW = "Across people: overlaps with a teammate's run in a namespace you do not read"
 FULL_RUN_ROW = "Across people: a teammate's run in full (goal, summary, decisions, commands)"
+# The pages whose list is a table, by its first cells. The questions list is bullets.
 BEFORE_ROWS: dict[str, list[str]] = {
     "runs": [
         "Live state of a run",
         "Radius overlaps and `changed_on_trunk`",
         "Commits and PRs linked to merged pull requests",
         "Runs of a PR by number",
-        "Across people: overlaps with a teammate's run in a namespace you do not read",
+        OVERLAPS_ROW,
         FULL_RUN_ROW,
     ],
     "history": [
         "Reading order of a review brief",
         "Why a line exists",
         "Catch up on an area",
+        OVERLAPS_ROW,
         FULL_RUN_ROW,
     ],
 }
@@ -101,6 +123,10 @@ PY_CLASSES = {
     "RunScope": "loom.run",
     "DeploymentClient": "loom.deployment",
     "CodeClient": "loom.code",
+    "BriefsClient": "loom.briefs",
+    "QuestionsClient": "loom.questions",
+    "Question": "loom.questions",
+    "DecisionClient": "loom.decision",
 }
 # The sentences the pages quote, each printed by a surface as one literal.
 SURFACE_SENTENCES = (
@@ -113,6 +139,7 @@ SURFACE_SENTENCES = (
     "Couldn't read this run's checks, or which requirements they cover.",
     "Edited paths are kept for 30 days.",
     "It waits on a question in an inbox you do not read.",
+    "PR history is off on this deployment: an operator sets LOOM_CODE_PR_HISTORY_ENABLED=true.",
 )
 # Where a surface prints them: the Python SDK's commands, the dashboard and the plugin.
 _SURFACE_SOURCES = (
@@ -121,10 +148,14 @@ _SURFACE_SOURCES = (
     ROOT / "integrations" / "claude-code-plugin",
 )
 _ARCHITECTURE = DOCS / "architecture" / "run-coordination.md"
+_QUESTION_EXAMPLE = ROOT / "sdk" / "typescript" / "examples" / "question-ask-and-wait" / "index.ts"
 _HOOKS = ROOT / "integrations" / "claude-code-plugin" / "hooks" / "HOOKS.md"
 # The dashboard's sidebar, which names each admin page, and the client of its admin routes.
 _SIDEBAR = ROOT / "frontend" / "src" / "layout" / "Sidebar.tsx"
 _ADMIN_API = ROOT / "frontend" / "src" / "api" / "admin.ts"
+# The use-case page, which links each feature page's table, and the loop example it holds.
+USE_CASE = DOCS / "use-cases" / "parallel-coding-agents.md"
+_LOOP_EXAMPLE = ROOT / "examples" / "run_coordination_loop.py"
 
 
 def _rows(page: str) -> list[dict[str, str]]:
@@ -313,6 +344,17 @@ def test_before_you_start_rows() -> None:
         assert [row["Capability"] for row in rows] == first_cells, page
 
 
+def test_the_questions_list_names_the_rows_across_people() -> None:
+    listed = section(PAGES["tasks"], BEFORE["tasks"])
+    for row in (OVERLAPS_ROW, FULL_RUN_ROW):
+        assert f"- **{row}.**" in listed, row
+
+
+def test_the_questions_section_embeds_the_typescript_example() -> None:
+    blocks = re.findall(r"```ts\n(.*?)```", section(PAGES["tasks"], "## Questions"), re.S)
+    assert blocks == [_QUESTION_EXAMPLE.read_text()]
+
+
 def test_settings_the_pages_name_exist() -> None:
     # A client variable such as LOOM_RUN_ID is documented as a non-setting name, and a
     # coding plugin's (LOOM_RUN_LEDGER) in the first cell of a row of its hooks reference.
@@ -323,8 +365,8 @@ def test_settings_the_pages_name_exist() -> None:
         for name in re.findall(r"`(LOOM_[A-Z_]+)`", line.split("|")[1])
     }
     known = {f"LOOM_{name.upper()}" for name in Settings.model_fields} | NON_SETTINGS_ENV | plugin
-    for page in [*PAGES.values(), _ARCHITECTURE]:
-        named = set(re.findall(r"LOOM_RUN_[A-Z_]+", page.read_text()))
+    for page in [*PAGES.values(), _ARCHITECTURE, USE_CASE]:
+        named = set(re.findall(r"LOOM_(?:RUN|QUESTION)_[A-Z_]+", page.read_text()))
         assert named <= known, f"{page.name}: {sorted(named - known)}"
 
 
@@ -366,8 +408,44 @@ def _surface_literals() -> str:
 
 def test_quoted_sentences_are_printed_by_a_surface() -> None:
     printed = _surface_literals()
-    for page in PAGES.values():
+    for page in [*PAGES.values(), USE_CASE]:
         text = " ".join(page.read_text(encoding="utf-8").split())
         for sentence in SURFACE_SENTENCES:
             if sentence in text:
                 assert sentence in printed, f"{page.name}: no surface prints {sentence!r}"
+
+
+def test_the_runs_page_names_both_presence_switches() -> None:
+    """Who sees a run names the deployment's scope with its values, and the run's own
+    choice with the plugin's option and variable that turn it off."""
+    text = section(PAGES["runs"], "## Who sees a run")
+    for word in (
+        "LOOM_RUN_PRESENCE_SCOPE",
+        "`maintainers`",
+        "`readers`",
+        "`off`",
+        "`presence: on`",
+    ):
+        assert word in text, word
+    assert re.search(r"`run_presence\b", text) and re.search(r"`LOOM_RUN_PRESENCE=", text)
+
+
+def test_the_use_case_page_links_each_table_and_copies_none() -> None:
+    """The use-case page links each feature page's section that lists its surfaces and
+    holds no table of actions of its own."""
+    text = USE_CASE.read_text()
+    for target in (
+        "../features/runs.md#every-action-on-every-surface",
+        "../features/tasks-and-decisions.md#every-action-on-every-surface",
+        "../features/code-index/history-and-prs.md#every-action-on-every-surface",
+        "../features/runs.md#client-coverage",
+    ):
+        assert f"]({target})" in text, target
+    assert not [line for line in text.splitlines() if line.startswith("| Action")]
+
+
+def test_the_use_case_page_holds_the_loop_example_whole() -> None:
+    """The page's python block is the example file, byte for byte, so the loop the page
+    shows is the one the smoke test runs."""
+    blocks = re.findall(r"^```python\n(.*?)^```$", USE_CASE.read_text(), re.DOTALL | re.MULTILINE)
+    assert blocks == [_LOOP_EXAMPLE.read_text()]

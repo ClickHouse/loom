@@ -71,8 +71,9 @@ class RepoConfig:
     # they can and should share the bare clone (`git_dir`).
     scip_checkout_dir: str = ""
     # Which compiler-tier producer indexes this entry's checkout: "clang", "typescript",
-    # "go" or "python". One per entry, like the checkout. '' reads it from the tree's
-    # build manifests (producer_inference).
+    # "go", "python" or "jvm". One per entry, like the checkout. '' reads it from the
+    # tree's build manifests (producer_inference), which never infer "jvm": that tier is
+    # only named, and fed by uploads (`run_jvm_delta.sh`).
     scip_producer: str = ""
     # Further compiler tiers over the same tree, each in its own checkout
     # (`checkout_for`) so two producers never move one working tree under each other:
@@ -251,13 +252,19 @@ def sibling_checkout(base: str, producer: str) -> str:
     return f"{base.rstrip('/')}.{producer}"
 
 
+def default_checkout_dir(scalar_checkout: str, namespace: str) -> str:
+    """An operator entry's default checkout: `checkout-<namespace>` beside the scalar
+    checkout (code_scip_checkout_dir)."""
+    parent = os.path.dirname(scalar_checkout.rstrip("/")) or "."
+    return os.path.join(parent, f"checkout-{namespace}")
+
+
 def _default_checkout_dir(base: RepoConfig, ns: str) -> str:
-    """The scalar checkout for the scalar namespace; a sibling directory
-    named after the namespace for every other entry."""
+    """The scalar checkout for the scalar namespace; default_checkout_dir for every
+    other entry."""
     if ns == base.namespace:
         return base.scip_checkout_dir
-    parent = os.path.dirname(base.scip_checkout_dir.rstrip("/")) or "."
-    return os.path.join(parent, f"checkout-{ns}")
+    return default_checkout_dir(base.scip_checkout_dir, ns)
 
 
 # A configuration error is a STATE, not an event. Every code worker calls

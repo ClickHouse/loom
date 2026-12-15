@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { tokenReadScope } from "./tokenScope";
+import { tokenReadScope } from "./readScope";
 
 function jwt(payload: Record<string, unknown>): string {
   const b64 = (s: string) => btoa(s).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");

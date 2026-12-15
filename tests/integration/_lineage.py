@@ -13,13 +13,14 @@ from __future__ import annotations
 import contextlib
 import time
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from server.memory.domain.lineage import EXTRACTOR_AGENT, Quote
 
 if TYPE_CHECKING:
+    from server.knowledge.domain.discussion import Participant
     from server.memory.app.decision_extract import ExtractReport
 
 # Two sections of two sentences each: the fake model mines one decision from each.
@@ -32,6 +33,9 @@ DOC = (
     "Writes retry three times with backoff. "
     "A fourth failure is returned to the caller so it can decide.\n"
 )
+
+ANA = "ana@example.com"
+PERSON = f"human:{ANA}"
 
 # A Zoom meeting of one section: Ben's turn starts 12:34 into its one recording file, and
 # the fake model mines his line as the outcome and Ana's as the reason.
@@ -89,9 +93,12 @@ async def add(org: str, namespace: str, uri: str, content: str = DOC) -> int:
     return int(out.revision)
 
 
-async def add_meeting(org: str, namespace: str) -> str:
+async def add_meeting(
+    org: str, namespace: str, participants: Sequence[Participant] = (), topic: str = ""
+) -> str:
     """Write the meeting's transcript as a recording source's sync pass writes it, with
-    its turn map and recording link; its address."""
+    its turn map, recording link, `topic` and the `participants` its store listed; its
+    address."""
     from server.knowledge.app import discussion_writes
     from server.knowledge.app.source_sync_recording import listing_meta
     from server.knowledge.domain.discussion import DiscussionItem
@@ -115,7 +122,9 @@ async def add_meeting(org: str, namespace: str) -> str:
         entries,
         recording_start=MEETING_START,
         item_time=MEETING_START,
+        participants=participants,
         recording_link=RECORDING_LINK,
+        topic=topic,
     )
     src = KnowledgeSource(
         org=org, namespace=namespace, name="calls", kind="recording", source_id=str(uuid.uuid4())
@@ -124,6 +133,71 @@ async def add_meeting(org: str, namespace: str) -> str:
     with pipeline_actor(SYNC_WORKER_ACTOR):
         assert await discussion_writes.write_item(src, f, item, ingested_format="transcript")
     return str(f["uri"])
+
+
+async def add_thread(org: str, namespace: str, participants: Sequence[Participant] = ()) -> str:
+    """Write a Slack thread as a Slack source writes a chat item: Ben's message, then
+    Ana's, with its turn map and the `participants` the workspace listed; its address."""
+    from server.knowledge.app import discussion_writes
+    from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, Turn, TurnMap
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
+    from server.memory.domain.provenance import pipeline_actor
+
+    thread = uuid.uuid4().hex[:10]
+    uri = f"https://acme.slack.com/archives/C0EXPORT/p{thread}"
+    text, turns = "", []
+    for n, words in enumerate((MEETING_OUTCOME, "Ana Ruiz: The customer demo is on Monday."), 1):
+        turns.append(
+            Turn(
+                turn_id=n,
+                speaker=words.partition(":")[0],
+                speaker_ref=-1,
+                offset_start_ms=None,
+                offset_end_ms=None,
+                said_at=MEETING_START + timedelta(minutes=n),
+                char_start=len(text),
+                char_end=len(text) + len(words),
+                permalink=f"{uri}?m={n}",
+                asr_confidence=None,
+            )
+        )
+        text += f"{words}\n\n"
+    turn_map = TurnMap(
+        kind="chat",
+        item_type="slack_thread",
+        item_time=MEETING_START,
+        time_precision="turn",
+        recording_start=None,
+        recording_link="",
+        topic="",
+        participants=tuple(participants),
+        turns=tuple(turns),
+        low_confidence=(),
+        confidence_available=False,
+    )
+    f = {"id": f"thread-{thread}", "name": "#export thread", "modifiedTime": "2026-11-03T14:00:00Z"}
+    meta = ItemMeta(f["id"], uri, "slack_thread", MEETING_START, f["name"])
+    item = DiscussionItem(meta, f["name"], text, turn_map, {"source_item_type": "slack_thread"})
+    src = KnowledgeSource(
+        org=org, namespace=namespace, name="slack", kind="slack", source_id=str(uuid.uuid4())
+    )
+    with pipeline_actor(SYNC_WORKER_ACTOR):
+        assert await discussion_writes.write_item(src, f, item, ingested_format="markdown")
+    return uri
+
+
+async def thread_decision(org: str, namespace: str, uri: str) -> str:
+    """The memory id of the decision the extractor holds from the thread `uri` in
+    `namespace`, with its edge: a scenario of its own per thread, so one thread's
+    decision is not another's."""
+    section = "Export: We ship the export on Friday."
+    scenario = f"export ship date in {uri.rsplit('/', 1)[-1]}"
+    key = await record_as_extractor(
+        org, namespace, f"knowledge:{namespace}/{uri}#{section}", scenario, MEETING_OUTCOME
+    )
+    slack = {"source_kind": "slack", "source_item_type": "slack_thread"}
+    await record_mined(org, namespace, key, namespace, uri, section, MEETING_OUTCOME, slack)
+    return str((await rows(org, namespace))[key]["memory_id"])
 
 
 async def delete(org: str, namespace: str, uri: str) -> None:
@@ -254,13 +328,14 @@ async def backfill(org: str, namespace: str) -> int:
 
 
 async def rows(org: str, namespace: str) -> dict[str, dict[str, Any]]:
-    """key -> the extractor's head row of each decision key in the namespace."""
+    """key -> the extractor's head row of each decision key in the namespace, a
+    tombstone included."""
     from server.core.ch import get_client
 
     await projected(org, namespace)
     got = await get_client().query_all(
         """SELECT memory_key, toString(memory_id) AS memory_id, version, pinned, tombstoned_at,
-            source_resource_id
+            status, source_resource_id
         FROM loom.memory FINAL
         WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String}
           AND user_id = '-' AND session_id = '-' AND memory_type = 'decision'""",
@@ -292,7 +367,7 @@ async def pin(org: str, namespace: str, key: str) -> None:
 
     ident = (org, namespace, EXTRACTOR_AGENT, "-", "-", key)
     row = (await memory_rows_by_identity_keys([ident], sequential=True))[ident]
-    with as_person(org, [namespace], "ana@example.com"):
+    with as_person(org, [namespace], ANA):
         await handle_memory_pin(
             MemorySetInput(
                 org=org,
@@ -307,3 +382,101 @@ async def pin(org: str, namespace: str, key: str) -> None:
                 source_resource_id=row.source_resource_id,
             )
         )
+
+
+async def older_build_write(org: str, namespace: str, uri: str, *, deleted: bool) -> None:
+    """The document's tombstone, or its row live again, as a build without the cascade
+    writes it: one version over the head it read, with no audit row."""
+    from server.knowledge.store import documents
+    from tests.unit.document_admission import admitting
+
+    doc = await documents.get_one(org, namespace, uri, include_superseded=True)
+    assert doc is not None
+    gone_at = datetime.now(UTC).replace(tzinfo=None, microsecond=0) if deleted else None
+    row = documents.build_document_row(
+        doc, version=documents.version_past(doc.version), superseded_at=gone_at
+    )
+    await documents.insert_one(row, admission=admitting(row), over=doc.version)
+
+
+async def privacy_remove(org: str, namespace: str, uri: str, *, held: bool = False) -> None:
+    """A retention pass removes the document for privacy; `held`: a legal hold covers it,
+    so its record is `deferred` and the document stays."""
+    from server.knowledge.app import document_removals
+    from server.knowledge.domain.removals import NoHolds
+
+    class _Held:
+        def covers(self, source_names: Any, source_uri: str) -> tuple[int, ...]:
+            return (1,)
+
+    await document_removals.privacy_remove(
+        org,
+        namespace,
+        [uri],
+        cause="retention",
+        source=None,
+        pass_id=f"p_{uuid.uuid4().hex[:8]}",
+        actor="worker:knowledge-retention",
+        held=_Held() if held else NoHolds(),
+    )
+
+
+async def release_privacy(org: str, namespace: str, uri: str) -> None:
+    """The legal hold over the document's deferred privacy record is released: the record
+    is `removed`, so the deletion it deferred is a privacy removal."""
+    await _end_deferral(org, namespace, uri, "removed")
+
+
+async def cancel_privacy(org: str, namespace: str, uri: str) -> None:
+    """The document's deferred privacy record is cancelled: no privacy removal follows."""
+    await _end_deferral(org, namespace, uri, "cancelled")
+
+
+async def _end_deferral(org: str, namespace: str, uri: str, state: str) -> None:
+    from server.knowledge.app import document_removals
+
+    record = await document_removals.removal_of(org, namespace, uri)
+    assert record is not None and record.state == "deferred", record
+    assert await document_removals.set_state(org, namespace, [record], state)
+
+
+async def freeze(
+    org: str, namespace: str, key: str, memory_id: str, how: str, *, actor: str = PERSON
+) -> None:
+    """Freeze the extractor's row of `key` as `actor` (a person by default): `pinned`,
+    `attested` (`memory.verify`), `edited` (`memory.update_by_id`) or `outcome`
+    (`decision.outcome`). A recorded outcome rewrites the decision's text, so the frozen
+    rule reads a person's outcome as `edited`; recorded under an extractor's actor, only
+    its tag freezes the row."""
+    from server.memory.api.models_crud import MemoryUpdateByIdInput, MemoryVerifyInput
+    from server.memory.api.models_decision import DecisionOutcomeInput
+    from server.memory.app.decision import handle_decision_outcome
+    from server.memory.app.update import handle_memory_update_by_id
+    from server.memory.app.verify import handle_memory_verify
+    from server.memory.domain.provenance import pipeline_actor
+
+    if how == "pinned":
+        await pin(org, namespace, key)
+    elif how == "attested":
+        with as_person(org, [namespace], actor.removeprefix("human:")):
+            out = await handle_memory_verify(MemoryVerifyInput(org=org, memory_id=memory_id))
+        assert out.changed, out
+    elif how == "edited":
+        with pipeline_actor(actor):
+            await handle_memory_update_by_id(
+                MemoryUpdateByIdInput(org=org, memory_id=memory_id, value="Kept for an hour.")
+            )
+    elif how == "outcome":
+        with pipeline_actor(actor):
+            out = await handle_decision_outcome(
+                DecisionOutcomeInput(
+                    org=org,
+                    namespace=namespace,
+                    memory_key=key,
+                    realized_outcome="Prices stayed fresh through the sale.",
+                    agent=EXTRACTOR_AGENT,
+                )
+            )
+        assert out.updated, out
+    else:
+        raise ValueError(how)

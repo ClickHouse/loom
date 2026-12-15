@@ -926,6 +926,43 @@ async def scrub_stewardship_by_user(
     )
 
 
+async def delete_decision_reviews_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every review record of the namespace's decisions."""
+    return await delete_scoped(
+        "loom.decision_reviews", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
+# The user leaves the review records that name them as the reviewer, with their reason and
+# note; the records stay, so a decision's confirmation still folds. `ALTER ... UPDATE`
+# evaluates every expression on the old row, so reason and note clear exactly where the
+# actor matched.
+DECISION_REVIEWS_SCRUB = (
+    f"UPDATE actor = if({LABEL_ACTOR}, '{ERASED}', actor), "
+    f"reason = if({LABEL_ACTOR}, '', reason), "
+    f"note = if({LABEL_ACTOR}, '', note)"
+)
+
+
+async def scrub_decision_reviews_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The review records whose reviewer is the user under any of their spellings, in
+    every namespace of the org."""
+    where = f"org = {{org:String}} AND {LABEL_ACTOR}"
+    return await erasure_mutations.count_then_mutate(
+        "loom.decision_reviews",
+        count_where=where,
+        mutation=DECISION_REVIEWS_SCRUB,
+        mutation_where=where,
+        params={"org": org, "label_actors": label_actors(spellings)},
+        final=False,
+        ch=ch,
+    )
+
+
 async def delete_schema_checks_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:

@@ -26,8 +26,8 @@ import { Modal } from "../components/ui/Modal";
 import { docsText } from "../lib/docsText";
 import { errorLine } from "../lib/errorWords";
 import { useAbortableEffect } from "../lib/hooks";
-import { useWriterReason } from "../lib/namespaceRole";
 import { mergeChecks, trustWord } from "../lib/trust";
+import { useTrunkWriterReason } from "../lib/trunkRepository";
 import { RepoStaleByCommit } from "./RepoStaleByCommit";
 
 const DocumentPanels = lazy(() =>
@@ -50,6 +50,7 @@ function FileDialog({
   namespace,
   entry,
   checks,
+  writerReason,
   onClose,
   onChanged,
 }: {
@@ -57,13 +58,14 @@ function FileDialog({
   namespace: string;
   entry: KnowledgeEntry;
   checks: readonly CheckStateOut[];
+  writerReason: (namespace: string) => string | null;
   onClose: () => void;
   onChanged: () => void;
 }) {
   const [doc, setDoc] = useState<KnowledgeDocument | { error: unknown } | null>(null);
   const [nonce, setNonce] = useState(0);
   const templateOf = useLinkTemplates(org, checks);
-  const writeReason = useWriterReason()(namespace);
+  const writeReason = writerReason(namespace);
   const place = { org, namespace };
   useAbortableEffect(
     async (signal, live) => {
@@ -124,7 +126,18 @@ function FileDialog({
 
 type Files = { rows: KnowledgeEntry[]; cursor: string | null; checked: CheckStateOut[] } | { error: unknown } | null;
 
-export function RepoDocumentsPanel({ org, namespace }: { org: string; namespace: string }) {
+/** The repository's Markdown files as documents, on its trunk code namespace `namespace`;
+ *  `repository` is its `owner/name`. */
+export function RepoDocumentsPanel({
+  org,
+  namespace,
+  repository,
+}: {
+  org: string;
+  namespace: string;
+  repository: string;
+}) {
+  const trunkWhy = useTrunkWriterReason(namespace, repository);
   const [files, setFiles] = useState<Files>(null);
   const [repo, setRepo] = useState<RepoAnchorTotals | null>(null);
   const [more, setMore] = useState(false);
@@ -211,13 +224,14 @@ export function RepoDocumentsPanel({ org, namespace }: { org: string; namespace:
           {docsText("ui.dialog.load_more")}
         </BusyButton>
       )}
-      {repo && <RepoStaleByCommit org={org} namespace={namespace} repoId={repo.repo} />}
+      {repo && <RepoStaleByCommit org={org} namespace={namespace} repoId={repo.repo} writerReason={trunkWhy} />}
       {open && (
         <FileDialog
           org={org}
           namespace={namespace}
           entry={open}
           checks={checks}
+          writerReason={trunkWhy}
           onClose={() => setOpen(null)}
           onChanged={() => setNonce((n) => n + 1)}
         />

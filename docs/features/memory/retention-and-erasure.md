@@ -111,6 +111,12 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   `user_id="*"` with an `agent` that agent's rows for every user. A scope that names nobody
   but `'-'` is refused, as a namespace-wide clear is. Locked rows stay and are counted in
   `locked_skipped`. Cleared values receive the same permanent refusal as a point deletion.
+- A decision the extractor mined only from documents that have all been deleted, moved
+  or retired is tombstoned by the decision cascade with no refusal. Restoring its
+  document within 14 days brings it back; `memory.restore` brings it back alone, and it
+  then stays while its document is gone. A decision whose document was removed for
+  privacy is purged, every version and copy, and cannot be restored
+  ([decision lineage](../../architecture/decision-lineage.md#the-cascade)).
 
 To remove the bytes, use an [erasure](#erasure). To strip one value but keep the row and
 audit trail, use [`memory.redact`](./history-and-provenance.md#scrubbing-history-memoryredact).
@@ -528,19 +534,18 @@ flowchart TD
   tombstone would keep the content in its part, in every merge and backup. On a table that
   is wide or holds large rows (`loom.memory`, `loom.documents`, `loom.conversations`,
   `loom.context_blobs`, and the tables of vectors and chunks), and on the large
-  `loom.read_receipts`, the delete is a lightweight `DELETE FROM`: the rows leave every read
-  at once, and their bytes stay in the part, and in every backup taken meanwhile, until a
-  merge rewrites the part or the reclaim worker applies the mask, which it does on a table
-  once its masked rows pass `LOOM_ERASURE_RECLAIM_MIN_DEAD_FRACTION` (0.3) and
-  `LOOM_ERASURE_RECLAIM_MIN_DEAD_BYTES` (1 GiB). A part no merge picks keeps them until
-  then. Every other table is narrow and takes an `ALTER TABLE … DELETE`: its rewrite is
-  cheap, and the bytes leave when it finishes. A user erasure finds what the user's memories
-  fed through their keys, so its `loom.memory` rows, and the consolidated summaries built
-  from them, are tombstoned first, so no read serves them, and deleted in `memory.retire`,
-  after every step that reads those keys. Refusal fingerprints are recorded before this
-  content is removed and survive the erasure. An erasure an older build completed may have
-  tombstoned its rows instead: `loom erasure-re-verify --purge` counts the rows of each
-  one's scope stamped at or before its census and, with `--resume`, deletes them
+  `loom.read_receipts` and `loom.memory_exposures`, the delete is a lightweight
+  `DELETE FROM`: the rows leave every read at once, and their bytes stay in the part, and in
+  every backup taken meanwhile, until a merge rewrites the part or the next [compaction
+  pass](#the-compaction-pass) does. Every other table is narrow and takes an
+  `ALTER TABLE … DELETE`: its rewrite is cheap, and the bytes leave when it finishes. A user
+  erasure finds what the user's memories fed through their keys, so its `loom.memory` rows,
+  and the consolidated summaries built from them, are tombstoned first, so no read serves
+  them, and deleted in `memory.retire`, after every step that reads those keys. Refusal
+  fingerprints are recorded before this content is removed and survive the erasure. An
+  erasure an older build completed may have tombstoned its rows instead:
+  `loom erasure-re-verify --purge` counts the rows of each one's scope stamped at or before
+  its census and, with `--resume`, deletes them
   ([maintenance](../../operations/maintenance.md#erasure)).
 - **The history of shared copies** (`loom.shared_versions`, every row written to
   `loom.shared`): a namespace erasure deletes the namespace's rows, and a user erasure
@@ -725,10 +730,14 @@ written by a build that keeps no census. The receipt's fields:
   rules](../../architecture/memory-architecture.md#erasure-saga)).
   `objects.document_originals` counts a first listing page, so it reads as "at least".
 - `purge`: true, as every saga deletes its scope's rows; a lightweight delete's bytes stay
-  on disk until a merge or the reclaim worker removes them (see "Deleted, never tombstoned"
+  on disk until a merge or the compaction pass removes them (see "Deleted, never tombstoned"
   above). False on a row an older build wrote, whose saga may have tombstoned them.
-- The subject and the time are the status's `org`, `scope_type`, `scope_value` and
-  `verified_at`.
+- `storage_clear_at`: when the rows the saga deleted had left every active ClickHouse part:
+  the first time the [compaction pass](#the-compaction-pass) found every table the saga
+  deletes rewritten since the saga completed. Null until then, and always null where
+  `purge` is false. Backups taken before it may still hold the rows, until they expire.
+- The subject is the status's `org`, `scope_type` and `scope_value`; the times are its
+  `completed_at`, `verified_at` and `storage_clear_at`.
 
 The receipt is Loom's count. Keep the answer: `erasure.status` serves the ledger row for 89
 days after the request, and the `erasure.completed` audit row, which carries the census too,
@@ -827,6 +836,55 @@ default trace level; and Postgres statement logs with `log_statement` or
 `log_min_duration_statement` on). The bundled ClickHouse and the Helm chart's dev
 ClickHouse keep `system.query_log` and `system.text_log` for 30 days, `system.text_log`
 from Information up ([log retention](../../operations/deployment.md#log-retention)).
+
+### The compaction pass
+
+A lightweight delete masks its rows, and a part keeps the masked rows until it is rewritten;
+a large, settled part is rarely picked for a merge. The `erasure_reclaim` worker rewrites
+them, in both storage modes and on Loom Lite alike. A pass starts
+`LOOM_ERASURE_COMPACTION_INTERVAL_HOURS` (24; 12 in the cell overlay) after the start of the
+last one. It lists the tables with masked parts, and on each in turn, the fewest masked
+bytes first, waits out any mutation running there, runs `ALTER TABLE … APPLY DELETED MASK`
+and waits for it; the tables with a mutation running when the pass starts go last. A table
+with no masked part when its turn comes gets no statement. A table whose mask fails or is
+killed is left masked for the next pass, and the pass goes on to the next table. 90 minutes
+into the pass it stops waiting: a table whose mask still runs is left masked, and so is each
+table it has not masked yet, which gets its mask at once, behind any mutation running there,
+to run after the pass. So a slow mask holds back no other table's rewrite past the pass. A
+mask that runs on after the pass is not a failure. Neither is an earlier mask still running
+when a table's turn comes, such as one a pass cut by a restart sent, which leaves the table
+masked with no mask of its own, unless that mask was sent before the last pass started: it
+has then not finished in an interval. A pass cut before the end of its tables starts again
+ten minutes later from the tables still masked. On a cluster the pass reads every server's
+parts and mutations, and a mask has finished once every server lists it finished: on a
+self-hosted replicated cluster, every replica its Replicated database lists, whatever
+`LOOM_CH_CLUSTER` names; elsewhere, every server `LOOM_CH_CLUSTER` lists, such as ClickHouse
+Cloud's `default`. A server that does not answer, such as one restarting, is asked again
+every five seconds; one that still does not answer 90 minutes into the pass leaves its table
+masked, as a failed mask does.
+
+Once it has gone through its tables, the pass stamps `storage_clear_at` on the receipt of
+each erasure completed before it started whose rows have left every table the erasure's saga
+deletes: a census table of its scope, or another table of one of its steps, such as a
+transfer bundle's parts. A table holds none of them once the pass rewrote it, or, for a
+table the pass left masked, once a mask created after the erasure completed has finished
+there, such as the pass's own mask that ran on after it. Until the next pass, the worker
+looks for such a mask every ten minutes on each table the pass left and stamps the receipts
+it clears, while `system.mutations` still lists it: it keeps a table's last
+`finished_mutations_to_keep` (100 by default) finished mutations. The process that ran the
+pass keeps the tables in memory: after it restarts or hands over the workers' lease, the
+receipts wait for the next pass, which counts a mask still listed. A mask that finished and
+left the list between two looks clears nothing either, and its receipts wait for a later
+pass. A stamp that fails is tried again at each look until one succeeds. The receipt of an
+org that takes no work (suspended on its cell) waits too. A saga an older build may have
+tombstoned (`purge` false) never gets one: its tombstones are live rows, which no rewrite
+removes. A backup taken after the stamp holds none of the saga's rows; ClickHouse deletes
+the parts the pass replaced after their `old_parts_lifetime` (8 minutes by default). The
+pass also removes the rows the retired-version purge masked.
+
+`loom.erasure.compaction_overdue_seconds` reports the seconds past the interval since the
+start of the last pass in which no table's mask failed, and `LoomErasureCompactionBehind`
+fires past two hours ([alerts](../../operations/alerts.md#loomerasurecompactionbehind)).
 
 ### Abandoned sagas
 
@@ -957,13 +1015,13 @@ coverage it would have. Placing one answers 409 `PRECONDITION_FAILED`, `detail.r
 `detail.reason` `holds_not_ready`, until every server runs it, and `placement` reads
 `rolling_out`.
 
-| Op                             | Does                                                                                                                                         |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `knowledge.legal_hold.place`   | Place a hold with a `reason` (the matter) and `targets`. `dry_run` answers its coverage and writes nothing.                                  |
-| `knowledge.legal_hold.update`  | Add or remove targets, or rewrite the matter. `dry_run` answers what the change lets run (`would_run`).                                      |
-| `knowledge.legal_hold.release` | End the hold. `dry_run` answers `would_run`; a second release answers `released: false`.                                                     |
-| `knowledge.legal_hold.list`    | The namespace's holds with their coverage, `include_released` for the released ones; `namespaces: ["*"]` for every namespace (an org admin). |
-| `knowledge.legal_hold.get`     | One hold by `hold_id` (`H-7`); `documents: true` pages the documents it covers.                                                              |
+| Op                             | Does                                                                                                                                                                    |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `knowledge.legal_hold.place`   | Place a hold with a `reason` (the matter) and `targets`. `dry_run` answers its coverage and writes nothing.                                                             |
+| `knowledge.legal_hold.update`  | Add or remove targets, or rewrite the matter. `dry_run` answers what the change lets run (`would_run`).                                                                 |
+| `knowledge.legal_hold.release` | End the hold. `dry_run` answers `would_run`; a second release answers `released: false`.                                                                                |
+| `knowledge.legal_hold.list`    | The namespace's holds with their coverage, `include_released` for the released ones; `namespaces: ["*"]` for every namespace (an org admin).                            |
+| `knowledge.legal_hold.get`     | One hold by `hold_id` (`H-7`); `documents: true` pages the documents it covers, `waiting_only` those whose deletion waits, `if_removed` those removing targets lets go. |
 
 Every op needs the admin role on the hold's namespace. A hold's id is `H-<number>`, and
 numbers restart in each namespace, so a hold is addressed by its namespace and id.
@@ -979,6 +1037,21 @@ numbers restart in each namespace, so a hold is addressed by its namespace and i
 | TypeScript | `client.call("knowledge.legal_hold.place", ...)`                                    | `client.call("knowledge.legal_hold.release", ...)` |
 | CLI        | `loom holds place`, `loom holds list`, `loom holds show`                            | `loom holds update`, `loom holds release`          |
 | Dashboard  | Admin, Legal holds                                                                  | the hold's panel, **Release…**                     |
+
+**What waits on a hold.** A background deletion that meets a held document (a sync's
+retirement of a document gone from its store, a removed source's documents, an assigned
+source's retired copies, a privacy purge) leaves it live and waits on the hold. A hold's
+`deferred_deletions` counts what waits by cause, and a source's counts those of its
+documents; `get` with `waiting_only` lists the documents, each with its `deferred_cause`
+and `also_held_by`, the other holds that keep it. The retired-version purge, the
+old-tombstone purge and the original-blob GC leave a held namespace's rows too. A release
+or a removed target lets them run: `would_run.deferred_deletions` counts them,
+`still_held` counts those another hold keeps. Within 15 minutes the
+`knowledge_source_governance` worker starts running them by their cause, up to 1,000 a
+namespace every 30 seconds: a retirement deletes a document still as its source wrote it,
+restorable for 89 days, and leaves one a person rewrote during the hold; a cause with no
+rule to run it keeps waiting
+([the release leg](../../architecture/legal-holds.md#the-release-leg)).
 
 **Confirming a change.** When something waits on the hold, a dry run of `update` or
 `release` answers `would_run.preview_sha256`, and the change applies only with `confirm`
@@ -999,6 +1072,7 @@ admin preserves the document, and nothing more.
 ```bash
 loom holds list --namespace legal
 loom holds show H-7 --namespace legal --documents
+loom holds show H-7 --namespace legal --waiting
 loom holds release H-7 --namespace legal --dry-run
 ```
 

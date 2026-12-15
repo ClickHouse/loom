@@ -19,10 +19,10 @@ computed, how checks are summed up and cover requirements, how one read lists th
 of several namespaces, how commits are linked to pull requests and a pull request's runs
 are found, how `code.why` reads a line back to the runs behind it, how `code.catch_up`
 lists what merged in an area with those runs, how a decision records the way its answer
-came and whom it was for, how intents meet, who sees a run, the erasure of the rows and
-how two builds serve the tables side by side. What a caller sends and reads is in
-[live state](../features/runs.md#live-state), [checks](../features/runs.md#checks),
-[active runs](../features/runs.md#active-runs),
+came and whom it was for, how intents meet, who sees a run, the statements that measure
+use, the erasure of the rows and how two builds serve the tables side by side. What a
+caller sends and reads is in [live state](../features/runs.md#live-state),
+[checks](../features/runs.md#checks), [active runs](../features/runs.md#active-runs),
 [intents and overlaps](../features/runs.md#intents-and-overlaps),
 [who sees a run](../features/runs.md#who-sees-a-run) and
 [commits and pull requests](../features/runs.md#commits-and-pull-requests).
@@ -422,7 +422,7 @@ which reads `loom.agent_events`:
    `FLEET_ROWS` (5,000) rows and one more that sets `truncated`. It filters no run id:
    the server's own runs, an MCP session's and a curator's, have no row
    ([live state](#live-state)).
-   Status, close time, task, client, actor and repository are mutable, so their
+   Status, close time, task, client, actor, repository and branch are mutable, so their
    predicates sit in `WHERE`, after `FINAL`: a run closed over an older active row is
    not read as active, and one begun again is, and the read covers the closed rows the
    table keeps for 30 days as well as the active ones. Over 100,000 rows of 20
@@ -883,7 +883,7 @@ closes the task. The handlers are in `server/tasks/app/questions.py`, the pure r
 
 - **The inbox.** A question asked without `to` waits in `default_inbox(run namespace)`,
   which the first ask registers with the run's namespace as its owner and
-  `process:question_inbox` as its creator. The inbox's owner namespace decides who
+  `system:question_inbox` as its creator. The inbox's owner namespace decides who
   answers: its writers. `inbox.register` refuses a new name starting with `questions-`
   other than the caller namespace's own default (`reserved_for_questions`), so no
   namespace takes another's before its first question. An ask names the inbox in its
@@ -1258,6 +1258,147 @@ the request then counts as the server's failure (`hides_answer`), as with
 `row_in_scope`: an outage of the grant reads does not leave the service levels green.
 A caller outside the audience gets the answer a pull request with no linked run gets.
 
+## Measuring use
+
+The statements below count how a deployment's people use runs, overlaps, questions and
+catch-up. An operator runs them as a ClickHouse user that reads `loom.*`, not with a
+Loom token, so each reads every namespace of the org `{org:String}` names; the third
+reads one repository's code namespace, `{code_ns:String}`. Each is one `SELECT` that
+filters the org first and reads a versioned table with `FINAL` where it counts a row's
+newest version; whether a run reported a check holds for any version of the check. They
+count the rows the tables hold now: a live-state row expires 30 days after its run last
+reported, and the request ledger keeps what the deployment's retention keeps.
+
+| Measure                                                                                                       | Source                                                                                                                                    |
+| ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Active plugin runs that report a repository and branch, and those with no live signal                         | the first statement                                                                                                                       |
+| Merged pull requests with a linked run, of all merged pull requests, per repository                           | the second statement over the third                                                                                                       |
+| Pull requests linked by branch name alone, the links to check by hand                                         | `linked_by_branch` in the second statement                                                                                                |
+| Merged pull requests whose runs reported a check                                                              | `with_a_check` in the second statement                                                                                                    |
+| People who read the runs board or list, of the people who run a coding plugin                                 | the fourth statement over the fifth                                                                                                       |
+| Questions settled by precedent, open over a day, answered over MCP to a person, and the median time to answer | the sixth statement                                                                                                                       |
+| People who caught up on two days or more, of the people who caught up                                         | the seventh statement                                                                                                                     |
+| `code.why` verdicts, and the overlaps `run.intent` answered                                                   | the metrics `loom.code_why.verdict` and `loom.run.intent.overlaps` ([telemetry](../features/observability/telemetry.md#run-coordination)) |
+| Time from a `stuck` or `waiting_on_person` state to the run's next prompt                                     | not stored: a run keeps its latest state only                                                                                             |
+
+The runs of the Claude Code and Codex plugins that their run row holds active
+([status comes from the run row](#status-comes-from-the-run-row)), those that report a
+repository and a branch, and those with no live signal, which read `unknown`. The
+subquery reads the run rows of the runs with a live-state row only, since `agent_runs`
+also keeps every closed run and its rows do not expire:
+
+```sql
+SELECT count() AS active_plugin_runs,
+       countIf(repo_id != '' AND branch != '') AS with_repo_and_branch,
+       countIf(live_signal_at IS NULL) AS without_live_signal
+FROM loom.run_state FINAL
+PREWHERE org = {org:String}
+WHERE client IN ('claude-code', 'codex')
+  AND (namespace, run_id) IN (
+      SELECT namespace, run_id FROM loom.agent_runs FINAL
+      PREWHERE org = {org:String}
+        AND (namespace, run_id) IN (
+            SELECT namespace, run_id FROM loom.run_state PREWHERE org = {org:String})
+      WHERE status = 'active')
+```
+
+The pull requests merged in the last 30 days that have a linked run, per repository; of
+those, the ones a link by branch name alone resolved, and the ones whose linked runs
+reported a check. `repo_name` is the repository's `owner/name`, as its runs reported it:
+
+```sql
+SELECT repo_id,
+       any(repo_name) AS repo_name,
+       uniqExact(pr_number) AS merged_prs_with_a_run,
+       uniqExactIf(pr_number, source = 'branch') AS linked_by_branch,
+       uniqExactIf(pr_number, (namespace, run_id) IN (
+           SELECT namespace, run_id FROM loom.run_checks PREWHERE org = {org:String})) AS with_a_check
+FROM loom.code_run_links FINAL
+PREWHERE org = {org:String}
+WHERE state = 'linked' AND merged AND merged_at >= now64(3) - toIntervalDay(30)
+GROUP BY repo_id
+ORDER BY repo_id
+```
+
+The pull requests merged in the last 30 days in the PR history of one repository's code
+namespace, every one whether or not a run made it:
+
+```sql
+SELECT count() AS merged_prs
+FROM loom.code_pr_history FINAL
+PREWHERE org = {org:String} AND namespace = {code_ns:String}
+WHERE merged_at >= now() - toIntervalDay(30) AND tombstoned_at IS NULL
+```
+
+The people who read the board in the last 7 days: those who opened the dashboard's Runs
+page, from the `ui.vitals` row the dashboard posts for each page view, and those whose
+own token called `run.active` over HTTP naming no consumer, as `loom runs` does. A
+person's own script that names none is counted with them; the dashboard's other calls,
+such as its Runs badge, name `loom-ui` and are not. An agent's call over MCP under its
+person's token records the same consumer and is left out. A browser that showed text of
+a private source posts no `ui.vitals` row:
+
+```sql
+SELECT uniqExactIf(subject, operation = 'ui.vitals') AS runs_page_viewers,
+       uniqExactIf(subject, operation = 'run.active') AS run_list_readers,
+       uniqExact(subject) AS fleet_viewers
+FROM loom.agent_events
+PREWHERE org = {org:String} AND ts >= now64(3) - toIntervalDay(7)
+WHERE success AND subject != '' AND transport = 'http'
+  AND ((operation = 'ui.vitals' AND args['route'] = 'runs')
+       OR (operation = 'run.active' AND consumer = 'user'))
+```
+
+The people whose Claude Code or Codex runs were active in the last 7 days. A run under a
+service account's token, such as a worker an orchestrator starts, carries a `process:`
+actor and is not counted:
+
+```sql
+SELECT uniqExact(actor) AS plugin_people
+FROM loom.run_state FINAL
+PREWHERE org = {org:String}
+WHERE client IN ('claude-code', 'codex') AND startsWith(actor, 'human:')
+  AND last_activity_at >= now64(3) - toIntervalDay(7)
+```
+
+The questions asked in the last 30 days: those a precedent settled, those still open
+after a day, those for a person that an agent answered over MCP, and the median seconds
+from the ask to a person's or an agent's answer. Who answered is in the decision the
+answer recorded, not in the task:
+
+```sql
+SELECT count() AS asked,
+       countIf(status = 'done' AND JSONExtractBool(outcome, 'settled_by_precedent')) AS settled_by_precedent,
+       countIf(status = 'blocked' AND created_at < now() - toIntervalHour(24)) AS open_over_a_day,
+       countIf(status = 'done' AND NOT JSONExtractBool(outcome, 'settled_by_precedent')
+               AND JSONExtractString(outcome, 'answered_via') = 'mcp' AND q_addressed_to != '') AS mcp_answers_to_a_person,
+       quantileExactIf(0.5)(dateDiff('second', created_at, updated_at),
+           status = 'done' AND NOT JSONExtractBool(outcome, 'settled_by_precedent')) AS median_seconds_to_answer
+FROM loom.tasks FINAL
+PREWHERE org = {org:String} AND inbox LIKE 'questions-%' AND kind = 'question'
+WHERE is_deleted = 0 AND created_at >= now() - toIntervalDay(30)
+```
+
+The people who caught up in the last 30 days on the dashboard or with `loom catch-up`,
+and those who did on two days or more. Both call over HTTP. The dashboard names
+`loom-ui`; `loom catch-up` names no consumer, so its calls with a person's own token
+record `user`, and a person's own script that names none is counted with them. A
+service account's call, one that names another consumer, and an agent's call over MCP
+under its person's token, which records `user` too, are not. A day counts once, since one
+visit to the **Catch up** tab and its **Mark as caught up** are two calls:
+
+```sql
+SELECT countIf(days >= 2) AS repeat_people, count() AS people
+FROM (
+    SELECT subject, uniqExact(toDate(ts)) AS days
+    FROM loom.agent_events
+    PREWHERE org = {org:String} AND ts >= now64(3) - toIntervalDay(30)
+    WHERE operation = 'code.catch_up' AND success AND subject != '' AND transport = 'http'
+      AND consumer IN ('loom-ui', 'user')
+    GROUP BY subject
+)
+```
+
 ## Erasure
 
 The rows carry the run's identity tuple, copied from its `agent_runs` row. A live-state
@@ -1423,8 +1564,11 @@ by answerer would need a user predicate over decision records that no step has y
 - `server/code/store/run_links.py` — `link_set`, `for_run`, `for_prs`, `direct_for_shas`,
   `markers_for_runs`, `markers_for_prs`, `pending`, `insert_links`.
 - `server/code/app/run_links.py` — `record`, `for_run`, `for_prs`, `direct_for_shas`,
-  `linked_runs`, `linked_runs_in` (the runs a code answer lists), `record_trailers`,
-  `mirror_trailers`, `resolve_pending`.
+  `linked_runs`, `linked_runs_in` (the runs a code answer lists), `prs_of_runs` (a run's
+  PRs in the order it linked them), `record_trailers`, `mirror_trailers`,
+  `resolve_pending`.
+- `server/tasks/app/branch_runs.py` — `runs_on_branch`, the caller's own recent runs on
+  one repository's branch.
 - `server/tasks/app/linked_runs.py` — `views_for_links`, the one builder of a
   `LinkedRun`, and `link_tiers`, its tiers by link, which `run.active` with `pr_number`
   also calls;

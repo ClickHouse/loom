@@ -14,7 +14,14 @@ from server.embedding import get_embedder
 from server.identity.domain.read_scope import pin_read_filters
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
 from server.memory.app import scan_ceiling, serve_line
-from server.memory.app.search import past_time, pg_validation, review_filter, taken_up, term_leg
+from server.memory.app.search import (
+    date_window,
+    past_time,
+    pg_validation,
+    review_filter,
+    taken_up,
+    term_leg,
+)
 from server.memory.app.search.anchor_pool import _run_anchor_pool
 from server.memory.app.search.assemble import _assemble_final_hits
 from server.memory.app.search.budget import SearchBudget
@@ -210,6 +217,7 @@ async def handle_memory_search(input: MemorySearchInput) -> MemorySearchOutput:
 
 async def _memory_search(input: MemorySearchInput) -> MemorySearchOutput:
     review_filter.refuse_combinations(input)
+    date_window.refuse_combinations(input)
     # A time field reads the version history by its own short path: nothing below
     # serves a request that carries one.
     instants = past_time.asked("memory.search", input)
@@ -415,10 +423,10 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
             final_hits,
             _namespaces_searched,
             _unit_bodies,
-            # No computed leg runs under the filter (`_floor_and_computed_evidence`). The
-            # last guard for the aggregate, as `keep_stamped` is for the hits: one a stage
-            # returns anyway is computed over rows the review check did not read.
-            None if input.reviewed_only else derived_aggregate,
+            # No computed leg runs under either filter (`_floor_and_computed_evidence`). The
+            # last guard, as `keep_stamped` is for the hits: an aggregate a stage returns
+            # anyway is over rows the review or date check did not read.
+            None if input.reviewed_only or date_window.asked(input) else derived_aggregate,
             calibration,
             abstain_verdict,
         )
@@ -440,12 +448,14 @@ async def _verdict(
     # again; the tiers, guidance, tags and bodies read after this are each page's own.
     ctx.pool_degraded = degradations.current()
     final_hits, guidance_dropped = await _select_served_hits(ctx, final_hits)
+    # Last of the steps that settle the served rows: a row a stage added after the review
+    # check or the date check is not served or parked.
+    served = len(final_hits)
     if ctx.input.reviewed_only:
-        # Last of the steps that settle the served rows: a row a stage added after the
-        # review check is not served or parked.
-        served = len(final_hits)
         final_hits = review_filter.keep_stamped(ctx, final_hits)
-        guidance_dropped = guidance_dropped or len(final_hits) < served
+    if date_window.asked(ctx.input):
+        final_hits = date_window.keep_stamped(ctx, final_hits)
+    guidance_dropped = guidance_dropped or len(final_hits) < served
     if guidance_dropped:
         calibration, abstain_verdict = await _verdict_after_guidance(
             ctx, run, verdict_hits, final_hits, evidence_support_count
@@ -463,8 +473,8 @@ async def _admit(
     """The Postgres barrier (`pg_validation.admit`), then the term leg's launch. A
     re-entrant pass (a fallback, a re-read) waits no longer than its parent's time left, a
     first pass the barrier's own bound. The rest of the pass reads sequentially when the
-    barrier's statement found a delivery owed or a write stamp within the window; a parked
-    delivery it found is named in `degraded`."""
+    barrier's statement found a delivery owed or an unconfirmed marker; a parked delivery
+    it found is named in `degraded`."""
     cap_s = search_budget.wall_left_s() if getattr(input, "_pass_depth", 0) else None
     if await pg_validation.admit(input.org, run.namespaces, cap_s, parked="heads"):
         run.sequential_scope.enter_context(sequential_reads())

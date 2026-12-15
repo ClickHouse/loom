@@ -27,6 +27,7 @@ from server.code.store.index.rows import (
     VERSION_INVARIANT_COLS,
     _mirror_row,
 )
+from server.core import pg
 from server.core.ch import checked_attempts, own_write_reads
 from server.core.ch_errors import (
     clickhouse_answers,
@@ -39,6 +40,19 @@ from server.core.datetimes import naive_utc_now as _now
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, caller_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
+from server.knowledge.domain.sources import STATE_KEY_PREFIX
+
+
+def _frozen_sync_rows() -> str:
+    """In Postgres mode, the term that leaves out the document sources' sync rows: they
+    live in loom.cursors there, and the rows here are the frozen copies its boot copy
+    read (`knowledge.source.*` serve the state). ClickHouse-only keeps them."""
+    return " AND NOT startsWith(state_key, {sync:String})" if pg.enabled() else ""
+
+
+def _frozen_sync_params() -> dict[str, str]:
+    return {"sync": STATE_KEY_PREFIX} if pg.enabled() else {}
+
 
 logger = logging.getLogger(__name__)
 
@@ -330,14 +344,14 @@ class CodeRepoBase:
 
     async def all_state(self, org: str, ns: str) -> IndexState:
         rows = await self._ch.query_all(
-            """
+            f"""
             SELECT state_key, state_value, detail, updated_at
             FROM loom.code_index_state FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND NOT startsWith(state_key, {stale:String})
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND NOT startsWith(state_key, {{stale:String}}){_frozen_sync_rows()}
             ORDER BY state_key
             """,
-            {"org": org, "ns": ns, "stale": SCIP_STALE_PREFIX},
+            {"org": org, "ns": ns, "stale": SCIP_STALE_PREFIX, **_frozen_sync_params()},
         )
         return {
             str(r["state_key"]): StateEntry(
@@ -355,14 +369,18 @@ class CodeRepoBase:
         if not pairs:
             return {}
         rows = await self._ch.query_all(
-            """
+            f"""
             SELECT org, namespace, state_key, state_value, detail, updated_at
             FROM loom.code_index_state FINAL
-            WHERE (org, namespace) IN {pairs:Array(Tuple(String, String))}
-              AND NOT startsWith(state_key, {stale:String})
+            WHERE (org, namespace) IN {{pairs:Array(Tuple(String, String))}}
+              AND NOT startsWith(state_key, {{stale:String}}){_frozen_sync_rows()}
             ORDER BY org, namespace, state_key
             """,
-            {"pairs": [(str(o), str(n)) for o, n in pairs], "stale": SCIP_STALE_PREFIX},
+            {
+                "pairs": [(str(o), str(n)) for o, n in pairs],
+                "stale": SCIP_STALE_PREFIX,
+                **_frozen_sync_params(),
+            },
         )
         out: dict[tuple[str, str], IndexState] = {(str(o), str(n)): {} for o, n in pairs}
         for r in rows:
