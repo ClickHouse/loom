@@ -352,6 +352,14 @@ function filesUnder(dir) {
     .map((p) => fs.readFileSync(p, "utf8"));
 }
 
+/** Whether the detached flusher under `tmp` finished (up to 10 s): it removes its job
+ *  file last, after its claim. */
+async function flusherDone(tmp) {
+  const running = () => fs.readdirSync(tmp).some((n) => /^loom-code-events-job-\d+-\d+\.json$/.test(n));
+  for (let i = 0; i < 100 && running(); i++) await new Promise((r) => setTimeout(r, 100));
+  return !running();
+}
+
 test("the email address Cursor puts in every payload is neither printed, recorded, kept nor sent", async () => {
   const session = await indexedSession({
     "/v1/code.symbol": () => ({ definitions: [H_SYMBOL] }),
@@ -384,6 +392,7 @@ test("the email address Cursor puts in every payload is neither printed, recorde
     runs.push(await session.run(["SessionEnd", "cursor"], payload("cursor", "session-end", dir)));
     const [post] = await posted(session, "/v1/code.hook_events");
     assert.equal(post.body.events.length, events.length);
+    assert.ok(await flusherDone(tmp), "the flusher finished, so no file under tmp is going away");
     for (const r of runs) assert.equal(r.status, 0);
     const seen = [
       ...runs.flatMap((r) => [r.stdout, r.stderr]),
