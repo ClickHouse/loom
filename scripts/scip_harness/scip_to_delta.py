@@ -976,14 +976,22 @@ class _OverloadsIncomplete(Exception):
     document may declare the type's only constructor, so the call's edge is unknown."""
 
 
+# What `str.splitlines` ends a line at besides LF (`read_text` makes CR and CRLF one
+# LF): javac ends a line at none of them and no producer at all of them, so below one
+# the split list can number lines apart from the producer.
+_NON_LF_BREAK_RE = re.compile("[\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
+
+
 class _SourceLines:
     """Lines of the checkout's files, read on demand — the factory test needs
     the text before the type token on its line. `None` for a file the root
-    does not hold (the converter then emits what it emitted before)."""
+    does not hold (the converter then emits what it emitted before).
+    `non_lf_breaks`: the paths read whose text holds a `_NON_LF_BREAK_RE` break."""
 
     def __init__(self, root: Path | None) -> None:
         self.root = root
         self._cache: dict[str, list[str] | None] = {}
+        self.non_lf_breaks: set[str] = set()
 
     @property
     def available(self) -> bool:
@@ -997,11 +1005,13 @@ class _SourceLines:
                 self._cache.clear()
             try:
                 assert self.root is not None
-                self._cache[rel] = (
-                    (self.root / rel).read_text("utf-8", errors="replace").splitlines()
-                )
+                text = (self.root / rel).read_text("utf-8", errors="replace")
             except OSError:
                 self._cache[rel] = None
+            else:
+                if _NON_LF_BREAK_RE.search(text):
+                    self.non_lf_breaks.add(rel)
+                self._cache[rel] = text.splitlines()
         return self._cache[rel]
 
 
@@ -1523,7 +1533,9 @@ def _factory_ends(doc, lines: list[str] | None, wanted: bool) -> list:
 _BODY_END_RE = re.compile(r"[;}]")
 
 
-def _jvm_in_body(lines: list[str] | None, d_line: int, d_col: int, line: int, col: int) -> bool:
+def _jvm_in_body(
+    lines: list[str] | None, d_line: int, d_col: int, line: int, col: int, ends: dict[int, int]
+) -> bool:
     """Is the reference at (`line`, `col`) inside the body of the callable defined at
     (`d_line`, `d_col`), 1-based lines? A JVM index carries no body spans, so the
     source bounds the body: on the definition's line it ends at the first `;` or `}`
@@ -1531,17 +1543,26 @@ def _jvm_in_body(lines: list[str] | None, d_line: int, d_col: int, line: int, co
     does not extend the definition line's (a closing `}`, the next statement of a class
     or object body, a `static {` block). In code laid out by its nesting the bound ends
     a body early, which loses an edge, and never late. Without the source, no
-    reference is inside."""
+    reference is inside. `ends` holds the document's bounds below a definition line,
+    each found once."""
     if lines is None or not 0 < d_line <= line <= len(lines):
         return False
     head = lines[d_line - 1]
     if _BODY_END_RE.search(head, d_col, col if line == d_line else len(head)):
         return False
-    indent = head[: len(head) - len(head.lstrip())]
-    return all(
-        not text.strip() or (text.startswith(indent) and text[len(indent)].isspace())
-        for text in lines[d_line:line]
-    )
+    end = ends.get(d_line)
+    if end is None:
+        indent = head[: len(head) - len(head.lstrip())]
+        end = ends[d_line] = next(
+            (
+                n
+                for n in range(d_line + 1, len(lines) + 1)
+                if (text := lines[n - 1]).strip()
+                and not (text.startswith(indent) and text[len(indent)].isspace())
+            ),
+            len(lines) + 1,
+        )
+    return line < end
 
 
 def _convert_document(doc, run: _Run) -> dict | None:
@@ -1666,6 +1687,10 @@ def _convert_document(doc, run: _Run) -> dict | None:
     # innermost-first when spans exist: sort widest-first per start so a
     # later (narrower) containing span overwrites a wider one
     fn_spans.sort(key=lambda t: (t[0], -t[1]))
+    # the source the JVM fallback bounds bodies by: none where the split list's line
+    # numbers are not the producer's
+    body_lines = None if rel in run.src.non_lf_breaks else lines
+    body_ends: dict[int, int] = {}
 
     def _jvm_fallback(d_line: int, d_col: int, line: int, col: int) -> bool:
         """The JVM fallback binds a reference only inside the preceding callable's
@@ -1676,7 +1701,8 @@ def _convert_document(doc, run: _Run) -> dict | None:
         positions whatever order the producer wrote them in, means it is not inside.
         A callable defined where another definition is (a constructor at its
         class's name) has no body of its own in the source. Otherwise the source
-        bounds the body (`_jvm_in_body`)."""
+        bounds the body (`_jvm_in_body`); a document holding a line break javac
+        does not count has no source to bound it by."""
         if fn_spans:
             return False
         lo = bisect.bisect_left(all_defs, (d_line, d_col))
@@ -1684,7 +1710,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
         return (
             hi - lo == 1
             and not (hi < len(all_defs) and all_defs[hi] < (line, col))
-            and _jvm_in_body(lines, d_line, d_col, line, col)
+            and _jvm_in_body(body_lines, d_line, d_col, line, col, body_ends)
         )
 
     def _enclosing(line: int, col: int) -> tuple[str, str] | None:

@@ -174,7 +174,7 @@ _JAVA_MOD = str(Path(__file__).resolve().parents[1] / "fixtures/scip_jvm/reactor
 def _source(root: Path, rel: str, text: str) -> str:
     """`text` written as `rel` under `root`, the source root a conversion reads."""
     (root / rel).parent.mkdir(parents=True, exist_ok=True)
-    (root / rel).write_text(text)
+    (root / rel).write_text(text, encoding="utf-8")
     return str(root)
 
 
@@ -657,6 +657,58 @@ def test_without_the_source_a_jvm_reference_binds_no_call_edge(tmp_path: Path):
     assert _edges(rel, occs, str(tmp_path)) == []  # the root holds no such file
     (edge,) = _edges(rel, occs, _source(tmp_path, rel, src))
     assert edge["from_qualified_name"].endswith("::Main.helper")
+
+
+@pytest.mark.parametrize("brk", ["\f", "\v", "\x1c", "\x1d", "\x1e", "\x85", " ", " "])
+def test_a_document_holding_a_break_javac_does_not_count_binds_no_call_edge(
+    tmp_path: Path, brk: str
+):
+    """`str.splitlines` also breaks at FF, VT, U+001C to U+001E, U+0085, U+2028 and
+    U+2029, which javac counts as no line end: a split list numbers every line below
+    one apart from the producer, and the body check reads the wrong lines. The
+    FF after `class Main {` would make `helper`'s line an empty one, and the static
+    block's `run()` would bind to `helper`. Such a document binds no fallback edge."""
+    rel = "src/main/java/example/Main.java"
+    src = (
+        f"class Main {{{brk}\n    void helper() {{\n    }}\n    static {{\n        run();\n    }}\n"
+        "    static void run() {}\n}\n"
+    )
+    occs = [
+        _occ(_JAVA + "example/Main#helper().", *_at(src, "helper"), 1),
+        _occ(_JAVA + "example/Main#run().", *_at(src, "run"), 0),
+        _occ(_JAVA + "example/Main#run().", *_at(src, "run", 1), 1),
+    ]
+    assert _edges(rel, occs, _source(tmp_path, rel, src)) == []
+    # the same break inside a body this document's lines bound: still no edge
+    inside = _INSIDE_A_BODY.replace("run();", f"run();{brk}")
+    occs = [
+        _occ(_JAVA + "example/Main#helper().", *_at(inside, "helper"), 1),
+        _occ(_JAVA + "example/Main#run().", *_at(inside, "run"), 0),
+        _occ(_JAVA + "example/Main#run().", *_at(inside, "run", 1), 1),
+    ]
+    assert _edges(rel, occs, _source(tmp_path, rel, inside)) == []
+
+
+class _ReadCount(list):
+    """A document's lines that count how many lines its readers take."""
+
+    taken = 0
+
+    def __getitem__(self, i):
+        got = super().__getitem__(i)
+        self.taken += len(got) if isinstance(i, slice) else 1
+        return got
+
+
+def test_a_body_s_lines_are_read_once_however_many_references_it_holds():
+    """The bound below a definition depends on its line alone, so a document finds it
+    once: 400 references in one body read each of its lines once, not once a
+    reference below it."""
+    lines = _ReadCount(["    void run() {", *["        step();"] * 400, "    }"])
+    ends: dict[int, int] = {}
+    assert all(c._jvm_in_body(lines, 1, 9, n, 8, ends) for n in range(2, 402))
+    assert not c._jvm_in_body(lines, 1, 9, 402, 4, ends)
+    assert lines.taken < 3 * len(lines)
 
 
 def test_a_document_with_body_spans_binds_no_jvm_reference_outside_them(tmp_path: Path):
