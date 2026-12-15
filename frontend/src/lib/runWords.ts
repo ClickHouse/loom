@@ -1,7 +1,8 @@
 // The words of a run: its state, its checks, how its commits and decisions came, who sees
-// it, and the run detail's section lines. The answered-via, link-source, pending-cause and
-// unread-question sentences are those of tests/fixtures/run_words.json, which the CLI
-// prints too; runWords.test.ts holds each to the fixture.
+// it, and the run detail's section lines. The answered-via, link-source, pending-cause,
+// unread-question and empty-summary sentences, and the plugin clients, are those of
+// tests/fixtures/run_words.json, which the CLI prints too; runWords.test.ts holds each to
+// the fixture.
 import type { BadgeState } from "@clickhouse/click-ui/Badge";
 import type {
   CheckResult,
@@ -60,9 +61,9 @@ export interface StateText {
 // How long a run with no live signal yet reads "Starting" before "No live status".
 const STARTING_MS = 60_000;
 
-// The clients a Loom plugin runs in: their runs report live state (an older plugin is the
-// cause when one does not) and have their summary filled from the session's briefs.
-const PLUGIN_CLIENTS = new Set(["claude-code", "codex"]);
+/** The clients a Loom plugin runs in: their runs report live state (an older plugin is the
+ *  cause when one does not) and have their summary filled from the session's briefs. */
+export const PLUGIN_CLIENTS: ReadonlySet<string> = new Set(["claude-code", "codex"]);
 
 const WAITING_DETAIL: Record<string, string> = {
   question: "question, asked",
@@ -155,6 +156,12 @@ export const LINK_SOURCE_WORDS: Record<Exclude<LinkSource, "">, string> = {
   direct: "pushed to trunk",
 };
 
+/** How a commit or pull request was linked to the run ("by branch"); "" for none, or for a
+ *  source this build has no words for: the server's `source` is open. */
+export function linkSourceWords(source: string): string {
+  return (LINK_SOURCE_WORDS as Partial<Record<string, string>>)[source] ?? "";
+}
+
 export const PENDING_CAUSE_WORDS: Record<PendingCause, string> = {
   pr_history_off: "Waiting for PR history: an operator turns it on",
   repo_not_indexed: "Waiting for this repository to be indexed",
@@ -243,9 +250,9 @@ export function requirementWords(covered: boolean): string {
   return covered ? "covered" : "no passing check";
 }
 
-/** The Summary section of a run with none. A coding plugin's run (`client`, from its live
- *  state) has it filled from the session's briefs as it goes; any other run holds one only
- *  when its caller sent one. */
+/** The Summary section of a run with none. A coding plugin's run (`client`, its live state's
+ *  or else the run's environment) has it filled from the session's briefs as it goes; any
+ *  other run holds one only when its caller sent one. */
 export function summaryEmpty(status: string, client: string): string {
   if (!PLUGIN_CLIENTS.has(client)) return "No summary recorded.";
   return status === "active"
@@ -274,9 +281,10 @@ export const NO_CODE = "No commits linked yet";
 export const prLabel = (n: number) => `PR #${n}`;
 export const PR_OPEN = "open";
 export const MERGED = "merged";
-/** A commit linked to its pull request: "PR #812 · by branch". */
-export function linkedTo(pr: number, source: LinkSource): string {
-  return source ? `${prLabel(pr)} · ${LINK_SOURCE_WORDS[source]}` : prLabel(pr);
+/** A commit linked to its pull request: "PR #812 · by branch", or "PR #812" alone. */
+export function linkedTo(pr: number, source: string): string {
+  const how = linkSourceWords(source);
+  return how ? `${prLabel(pr)} · ${how}` : prLabel(pr);
 }
 export const COPY_SHA = "Copy commit sha";
 export const NO_INTENTS = "No edited or declared paths";

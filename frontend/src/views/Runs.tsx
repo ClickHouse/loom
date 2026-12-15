@@ -1374,6 +1374,9 @@ export function Runs() {
         <div className="flex items-center gap-2 min-w-0">
           <div className="text-xs text-text-muted font-mono truncate min-w-0">{open?.run_id}</div>
           {open?.run_id && <CopyButton text={open.run_id} label="Copy run id" className="shrink-0" />}
+          {/* The header behind names the page's namespace: a run of another, which its grade
+              and memories go to, names its own. */}
+          {open && elsewhere && <ScopeBadge kind="namespace" value={runScope.namespace} />}
         </div>
         {detail && <RunDetailHead detail={detail} />}
         {open && (

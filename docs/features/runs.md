@@ -2061,8 +2061,8 @@ read.
 In the dashboard, `/runs?namespace=<namespace>&run=<run_id>` opens that run's replay. The
 address holds the namespace and the run id, and nothing the run recorded. A run of
 another namespace than the page's adds `run_namespace=<namespace>`: the page reads the
-run, what it read, its grade and its memories in that namespace, and shows the page's
-namespace's list under it. The run's recall history and **Search as of this run**, which
+run, what it read, its grade and its memories in that namespace, names that namespace
+beside the run's id, and shows the page's namespace's list under it. The run's recall history and **Search as of this run**, which
 read the page's namespace, are not offered for it.
 
 The Runs page keeps the open run in its address: opening a run writes `run`, closing it
@@ -2072,11 +2072,14 @@ opened from it. Switching namespace removes `run` and `run_namespace`.
 
 The replay shows what `run.get` answers of the run, under the run's id:
 
-- **The head**, for a run with [live state](#live-state): its [state](#states) in words,
-  with the time the state names ("Waiting on you: question, asked 12m ago"), whose run it is,
-  its client and its branch. A run waiting on a question you can read has **Answer in
-  Tasks** beside its state, which opens the oldest such question. A run whose live state
-  `run.get` could not read says "Couldn't read this run's live state." in its place.
+- **The head**, for every run but an `mcp-`, `cur-` or `curq-` one, which have no [live
+  state](#live-state): its [state](#states) in words, with the time the state names
+  ("Waiting on you: question, asked 12m ago"), whose run it is, its client and its branch.
+  A run with no live-state row, which expires 30 days after the run's last report, takes
+  its state and client from its run row and names nobody. A run waiting on a question you
+  can read has **Answer in Tasks** beside its state, which opens the oldest such question.
+  A run whose live state `run.get` could not read says "Couldn't read this run's live
+  state." in its place.
 - **Summary**: what it did and the items it dropped. The Claude Code and Codex plugins
   fill it from the session's briefs ([a summary from a session
   brief](#change-summary-and-requirements)), so with none their active run reads "Written

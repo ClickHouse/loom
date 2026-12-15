@@ -222,13 +222,14 @@ describe("Runs keeps the open run in its address", () => {
     expect(screen.queryByText(MISSING)).toBeNull();
   });
 
-  // Fails when a run of another namespace is read in the page's, or keeps its namespace in
-  // the address after it closes.
+  // Fails when a run of another namespace is read in the page's, goes unnamed under the
+  // page's header, or keeps its namespace in the address after it closes.
   it("opens a run of the namespace the address names, and closing drops both keys", async () => {
     show(`${HOME}&run=r-linked&run_namespace=other`);
     const dialog = await screen.findByRole("dialog", { name: "restore the backup" });
     expect(getRun).toHaveBeenCalledTimes(1);
     expect(getRun).toHaveBeenCalledWith({ org: "dev", namespace: "other" }, "r-linked");
+    expect(within(dialog).getByText("other")).toBeInTheDocument();
     // What it was served is read in the run's namespace too.
     await waitFor(() => expect(vi.mocked(getRunReliance)).toHaveBeenCalled());
     expect(vi.mocked(getRunReliance).mock.calls[0][0]).toEqual({ org: "dev", namespace: "other" });
@@ -262,9 +263,10 @@ describe("Runs keeps the open run in its address", () => {
   it("a run opened from the list names no other namespace", async () => {
     show(`${HOME}&run_namespace=other`);
     await userEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
-    await screen.findByRole("dialog", { name: "fix the thing" });
+    const dialog = await screen.findByRole("dialog", { name: "fix the thing" });
     expect(address()).toBe(`${HOME}&run=r-listed`);
     expect(getRun).toHaveBeenCalledWith(SCOPE, "r-listed");
+    expect(within(dialog).queryByText("other")).toBeNull();
   });
 
   // Fails when the entry a navigation leaves does not name the open run, or when arriving

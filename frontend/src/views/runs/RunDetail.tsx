@@ -74,7 +74,9 @@ function AnswerInTasks({ question }: { question: QuestionSummary }) {
 
 /** The head of a run's detail: its state, and whose run it is where. Nothing for a run with
  *  no live state (an MCP session's, a curator's, or a server a release behind); a line that
- *  says so for one whose live state run.get could not read. */
+ *  says so for one whose live state run.get could not read. A run whose state names no actor
+ *  (it reported none, or its state row expired and run.get read the run row alone) names no
+ *  person rather than calling it a service's. */
 export function RunDetailHead({ detail }: { detail: RunGetResponse }) {
   const state = detail.state;
   if (!state) {
@@ -82,7 +84,8 @@ export function RunDetailHead({ detail }: { detail: RunGetResponse }) {
       <p className="mb-3 text-xs text-text-muted">{words.UNREAD_STATE}</p>
     ) : null;
   }
-  const who = words.whoOf(state.actor, detail.own === true);
+  const own = detail.own === true;
+  const who = words.whoOf(state.actor, own);
   // A run waiting on a question links its oldest, unless every one waits where the viewer
   // cannot read (run.get leaves those out): then the chip stands alone.
   const oldest = state.reason === "question" ? oldestWaiting(detail.questions ?? []) : undefined;
@@ -99,7 +102,7 @@ export function RunDetailHead({ detail }: { detail: RunGetResponse }) {
         checks={detail.checks ?? []}
       />
       {oldest && <AnswerInTasks question={oldest} />}
-      <span>{words.whoName(who)}</span>
+      {(own || !!state.actor) && <span>{words.whoName(who)}</span>}
       {state.client && <Badge size="sm" text={state.client} state="neutral" />}
       {state.branch && <span className="font-mono">{state.branch}</span>}
       {detail.cwd && <span className="font-mono break-all">{words.shortHome(detail.cwd)}</span>}
@@ -275,19 +278,22 @@ function CodeSection({ code }: { code: RunCode }) {
     <Section title={words.SECTION.code}>
       {code.prs.length > 0 && (
         <ul className="space-y-1 text-sm">
-          {code.prs.map((p) => (
-            <li key={`${p.repo_id}\n${p.pr_number}`} className="flex flex-wrap items-center gap-2">
-              <span>{words.prLabel(p.pr_number)}</span>
-              {p.merged ? (
-                <span className="text-text-muted">
-                  {words.MERGED} <ListTime time={p.merged_at} />
-                </span>
-              ) : (
-                <span className="text-text-muted">{words.PR_OPEN}</span>
-              )}
-              {p.source && <span className="text-text-muted">{words.LINK_SOURCE_WORDS[p.source]}</span>}
-            </li>
-          ))}
+          {code.prs.map((p) => {
+            const how = words.linkSourceWords(p.source);
+            return (
+              <li key={`${p.repo_id}\n${p.pr_number}`} className="flex flex-wrap items-center gap-2">
+                <span>{words.prLabel(p.pr_number)}</span>
+                {p.merged ? (
+                  <span className="text-text-muted">
+                    {words.MERGED} <ListTime time={p.merged_at} />
+                  </span>
+                ) : (
+                  <span className="text-text-muted">{words.PR_OPEN}</span>
+                )}
+                {how && <span className="text-text-muted">{how}</span>}
+              </li>
+            );
+          })}
         </ul>
       )}
       {code.commits.length > 0 && (
@@ -509,8 +515,13 @@ export function RunDetailSections({
     unread.has(part) ? <UnreadSection part={part} /> : section;
   return (
     <>
+      {/* A run whose live state run.get could not read is still a plugin's by its environment. */}
       {detail.summary !== undefined && (
-        <SummarySection summary={detail.summary} status={status} client={detail.state?.client ?? ""} />
+        <SummarySection
+          summary={detail.summary}
+          status={status}
+          client={detail.state?.client || detail.run?.environment || ""}
+        />
       )}
       {/* The requirements' coverage is read from the checks: unread with them. */}
       {detail.checks !== undefined &&

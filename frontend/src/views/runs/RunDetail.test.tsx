@@ -284,6 +284,20 @@ describe("RunDetailSections", () => {
     expect(screen.queryByText("Not recorded: conversation recording is off for this session.")).toBeNull();
   });
 
+  // Fails when an active plugin run whose live state could not be read is said to have no
+  // summary coming: its environment still names its client.
+  it("words a missing summary by the run's environment when its live state is unread", () => {
+    sections({
+      ...base,
+      run: { ...run, environment: "claude-code" },
+      state: null,
+      summary: null,
+      degraded: ["run_get: state_failed"],
+    });
+    expect(screen.getByText("Written when the run ends.")).toBeInTheDocument();
+    expect(screen.queryByText("No summary recorded.")).toBeNull();
+  });
+
   // Fails when a part run.get could not read, which it answers empty, is drawn as a run that
   // has none: no checks, uncovered requirements, no code, no paths, no decisions, or a
   // question waiting in an inbox the viewer does not read.
@@ -501,6 +515,15 @@ describe("RunDetailHead", () => {
     expect(screen.getByText("Visible to: you")).toBeInTheDocument();
     expect(screen.getByText("you")).toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails when a run whose state names no actor, such as one whose state row expired and
+  // run.get read from the run row alone, is called a service's run beside a plugin's client.
+  it("names nobody for a run whose state names no actor", () => {
+    render(<RunDetailHead detail={{ ...full, state: state({ state: "completed", actor: "" }) }} />);
+    expect(screen.getByText("Completed")).toBeInTheDocument();
+    expect(screen.getByText("claude-code")).toBeInTheDocument();
+    expect(screen.queryByText("a service run")).toBeNull();
   });
 
   it("links the oldest waiting question beside a question chip", () => {

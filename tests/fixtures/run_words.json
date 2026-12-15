@@ -25,5 +25,11 @@
     "other": "Your answer unblocks <person>'s agent. It is not reused for later questions.",
     "final": "An answer can't be changed once it is sent."
   },
-  "unread_question": "It waits on a question in an inbox you do not read."
+  "unread_question": "It waits on a question in an inbox you do not read.",
+  "plugin_clients": ["claude-code", "codex"],
+  "summary_empty": {
+    "plugin_active": "Written when the run ends.",
+    "plugin_closed": "Not recorded: conversation recording is off for this session.",
+    "other": "No summary recorded."
+  }
 }

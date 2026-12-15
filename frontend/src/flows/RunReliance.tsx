@@ -152,8 +152,8 @@ export function RunReliance({
   const navigate = useStore((s) => s.navigate);
   // The instant as the search page's address takes it; none for a time that does not parse,
   // or for a run of another namespace than the page's, which the search page does not read.
-  const page = useStore((s) => s.identity?.namespace);
-  const searchAt = namespace === page ? (parseChTime(ranAt)?.toISOString() ?? null) : null;
+  const pageNamespace = useStore((s) => s.identity?.namespace);
+  const searchAt = namespace === pageNamespace ? (parseChTime(ranAt)?.toISOString() ?? null) : null;
   useEffect(() => {
     let live = true;
     setLoad({ at: "loading" });
@@ -532,7 +532,7 @@ function ItemChip({ item, back }: { item: Placed; back: string }) {
   const inspect = useStore((s) => s.inspect);
   const openDocument = useStore((s) => s.openDocument);
   const navigate = useStore((s) => s.navigate);
-  const page = useStore((s) => s.identity?.namespace);
+  const pageNamespace = useStore((s) => s.identity?.namespace);
   return (
     <div className="flex min-w-0 items-center gap-2" data-reliance-item={itemId(item)}>
       {item.kind === "memory" ? (
@@ -542,7 +542,7 @@ function ItemChip({ item, back }: { item: Placed; back: string }) {
           tip="Open this memory"
           onClick={() => inspect(item.key, { agent: "*", namespace: item.namespace })}
         />
-      ) : item.kind === "document" && item.namespace !== page ? (
+      ) : item.kind === "document" && item.namespace !== pageNamespace ? (
         <Chip label={item.key} mono />
       ) : item.kind === "document" ? (
         <Chip label={item.key} mono tip="Open this document in the Library" onClick={() => openDocument(item.key)} />

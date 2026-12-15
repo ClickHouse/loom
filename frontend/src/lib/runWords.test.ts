@@ -11,7 +11,9 @@ import {
   isMyActor,
   LINK_SOURCE_WORDS,
   linkedTo,
+  linkSourceWords,
   PENDING_CAUSE_WORDS,
+  PLUGIN_CLIENTS,
   questionFor,
   requirementWords,
   shortHome,
@@ -31,6 +33,8 @@ type Fixture = {
   link_source: Record<string, string>;
   pending_cause: Record<string, string>;
   unread_question: string;
+  plugin_clients: string[];
+  summary_empty: { plugin_active: string; plugin_closed: string; other: string };
 };
 // null in a frontend-only checkout, which has no tests tree.
 const text = await repositoryText("tests/fixtures", "run_words.json");
@@ -251,6 +255,19 @@ describe("the fixture's sentences", () => {
     expect(UNREAD_QUESTION).toBe(fixture.unread_question);
   });
 
+  // Fails when the dashboard and the CLI disagree on which runs a plugin fills the summary
+  // of, or on the words for a missing one.
+  it("plugin clients and empty-summary words equal the fixture", () => {
+    if (fixture === null) return;
+    expect([...PLUGIN_CLIENTS]).toEqual(fixture.plugin_clients);
+    const words = fixture.summary_empty;
+    for (const client of fixture.plugin_clients) {
+      expect(summaryEmpty("active", client)).toBe(words.plugin_active);
+      expect(summaryEmpty("completed", client)).toBe(words.plugin_closed);
+    }
+    expect(summaryEmpty("active", "my-agent")).toBe(words.other);
+  });
+
   // Fails when the maker's actor prefix (`human:`, `process:`) is printed: an answer records
   // its maker as the answering token's actor label.
   it("fills the maker an agent's answer names, with its run", () => {
@@ -277,5 +294,12 @@ describe("the detail's lines", () => {
     expect(requirementWords(false)).toBe("no passing check");
     expect(linkedTo(812, "branch")).toBe("PR #812 · by branch");
     expect(linkedTo(812, "")).toBe("PR #812");
+  });
+
+  // Fails when a link source a newer server sends prints "undefined".
+  it("words a link source this build does not know as none", () => {
+    expect(linkSourceWords("trailer")).toBe("by trailer");
+    expect(linkSourceWords("carrier_pigeon")).toBe("");
+    expect(linkedTo(812, "carrier_pigeon")).toBe("PR #812");
   });
 });
