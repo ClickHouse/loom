@@ -144,13 +144,18 @@ Coding connections describe implicit code and memory scopes as defaults in
 sessions with different default bindings. When a call needs a namespace
 argument, the instructions name the available namespaces. Authored profiles
 remain in the instructions, except on a plugin connection in code mode. Usage
-hints are available in tool results and through `mentor.brief`. On the `core`,
-`atomic`, `readonly` and `all` toolsets, the instructions of a verified caller end
-with up to five of the default namespace's pinned and newest memories: a
-`loom_context_pack` call made as the caller's own, with its rate charge, tenant slot,
-read scope and history policy, and recorded with the consumer `loom-startup-recall`.
-The section is left out when that call is refused or has not finished within about a
-second. `server/discover` does not run it.
+hints are available in tool results and through `mentor.brief`.
+
+On the `core`, `atomic`, `readonly` and `all` toolsets, the `initialize` instructions
+of a verified caller with a default namespace end with up to five of that namespace's
+pinned and newest memories. They come from a `loom_context_pack` call made as the
+caller's own: it takes the caller's rate charge, tenant slot, read scope and history
+policy, and its ledger row carries the consumer `loom-startup-recall`, or the token's
+consumer claim when it has one. It opens no session run. The section is left out when
+the call is refused or fails, or has not finished 1.5 seconds after it started. A
+connection that names its client in `X-Loom-Client`, as the coding plugins' do, gets
+no section, since the plugin's session-start hook prints its own; `server/discover`
+runs no recall.
 
 Methods served: `initialize`, `notifications/initialized`,
 `notifications/cancelled`, `ping`, `tools/list`, `tools/call`, `prompts/list`,

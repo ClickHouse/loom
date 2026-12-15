@@ -154,6 +154,7 @@ __all__ = [
     "SOURCE_CLAIMED",
     "SOURCE_CLASS",
     "SOURCE_SELF_REPORTED",
+    "STARTUP_RECALL_CONSUMER",
     "UI_CONSUMER",
     "bind_current_consumer",
     "claim_consumer",

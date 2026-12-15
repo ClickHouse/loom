@@ -92,6 +92,7 @@ from server.transport.mcp_config import (
 )
 from server.transport.mcp_identity import (
     _MCP_AGENT_BY_SESSION,
+    _caller_defaults,
     _client_name_to_agent,
     _remember_client_for_session,
     _resolve_client_name,
@@ -620,8 +621,8 @@ _STARTUP_RECALL_CALL: dict[str, Any] = {
             "top_k": 5,
             "token_budget": 800,
             "only_sections": ["memories"],
-            # From the call's start: a pack still listing at three quarters of a second
-            # leaves the section out rather than hold the handshake.
+            # From the pack's start: still listing at three quarters of a second, it
+            # renders what it has.
             "deadline_ms": 1000,
             "consumer": STARTUP_RECALL_CONSUMER,
         },
@@ -631,6 +632,8 @@ _STARTUP_RECALL_CALL: dict[str, Any] = {
 # instructions and a plugin's hook prints its own recall; a tracker or task inbox entry,
 # often registered beside a coding one, reads no memory.
 _RECALL_TOOLSETS = frozenset({"core", "atomic", "readonly", "all"})
+# What the recall may add to the handshake, its gates included.
+_RECALL_WAIT_S = 1.5
 
 
 async def _with_startup_recall(
@@ -645,19 +648,33 @@ async def _with_startup_recall(
     with no session-start hook starts its first turn from what earlier sessions saved.
     ``call`` runs `_STARTUP_RECALL_CALL` through the charge, gates and ledger of the
     client's own `tools/call`, in a copy of this context so nothing it binds outlives it:
-    the token reads only what it may, and a refusal or a failure leaves the instructions
-    as they were."""
+    the token reads only what it may. A refusal, an error or a recall still running after
+    `_RECALL_WAIT_S` leaves the instructions as they were."""
+    from server.memory.domain.request_repo import current_request_client
     from server.settings import settings
 
     result = (answer or {}).get("result")
-    if method != "initialize" or auth is None or not isinstance(result, dict):
+    # A plugin's connection names its client (`X-Loom-Client`), and its hook prints the recall.
+    if method != "initialize" or auth is None or current_request_client():
         return answer
-    if not result.get("instructions"):
+    if not isinstance(result, dict) or not result.get("instructions"):
         return answer
     parts = set(toolset_parts(resolve_toolset(toolset, settings.mcp_toolset)))
     if "coding" in parts or not parts & _RECALL_TOOLSETS:
         return answer
-    reply = await asyncio.create_task(call(copy.deepcopy(_STARTUP_RECALL_CALL)))
+
+    async def recall() -> dict[str, Any] | None:
+        request_work.restart_request_clock()  # its row times the recall, not the primer
+        return await call(copy.deepcopy(_STARTUP_RECALL_CALL))
+
+    try:
+        defaults = await _caller_defaults(auth)
+        if not (defaults or {}).get("namespace"):
+            return answer  # a pack would be refused for naming no namespace
+        reply = await asyncio.wait_for(asyncio.create_task(recall()), _RECALL_WAIT_S)
+    except Exception as e:  # noqa: BLE001 — the handshake never fails on its recall
+        log.info("startup recall left out: %s", type(e).__name__)
+        return answer
     recalled = (reply or {}).get("result") or {}
     content = {} if recalled.get("isError") else recalled.get("structuredContent") or {}
     rendered = content.get("rendered") if isinstance(content, dict) else None

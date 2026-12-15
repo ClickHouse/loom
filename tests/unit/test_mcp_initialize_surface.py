@@ -19,6 +19,7 @@ import asyncio
 import dataclasses
 import re
 from typing import Any
+from unittest import mock
 
 import pytest
 
@@ -611,6 +612,7 @@ RECALLED = "<memories>\n- [memory:ns/db/units] amounts are in cents\n</memories>
 CALLER = AuthInfo(
     subject="sa:bot", org="acme", namespaces=("n",), roles=(), is_service_account=True
 )
+DEFAULTS = {"org": "acme", "namespace": "n", "agent": "bot"}
 
 
 def _recall(
@@ -620,6 +622,9 @@ def _recall(
     auth: Any = CALLER,
     reply: dict[str, Any] | None = None,
     instructions: str = "RULES",
+    defaults: dict[str, Any] | None = DEFAULTS,
+    client: str = "",
+    call: Any = None,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     """`_with_startup_recall` over an `initialize` answer whose recall call answers
     ``reply`` (a pack that rendered RECALLED by default); the answer and the calls made."""
@@ -627,24 +632,30 @@ def _recall(
     if reply is None:
         reply = {"result": {"isError": False, "structuredContent": {"rendered": RECALLED}}}
 
-    async def call(req: dict[str, Any]) -> dict[str, Any] | None:
+    async def answering(req: dict[str, Any]) -> dict[str, Any] | None:
         from server.auth.context import set_current_auth
 
         calls.append(req)
         set_current_auth(None)  # what the call binds stays inside it
         return reply
 
+    async def caller_defaults(_auth: Any) -> dict[str, Any] | None:
+        return defaults
+
     answer = {"jsonrpc": "2.0", "id": 1, "result": {"instructions": instructions}}
 
     async def run() -> dict[str, Any] | None:
         from server.auth.context import current_auth, set_current_auth
+        from server.memory.domain.request_repo import set_request_client
 
         set_current_auth(auth)
-        out = await mcp._with_startup_recall(method, answer, auth, toolset, call)
+        set_request_client(client)
+        out = await mcp._with_startup_recall(method, answer, auth, toolset, call or answering)
         assert current_auth() is auth
         return out
 
-    return asyncio.run(run()), calls
+    with mock.patch.object(mcp, "_caller_defaults", caller_defaults):
+        return asyncio.run(run()), calls
 
 
 def test_initialize_on_a_memory_toolset_ends_with_the_startup_recall() -> None:
@@ -675,11 +686,15 @@ def test_initialize_on_a_memory_toolset_ends_with_the_startup_recall() -> None:
         ("core", {"auth": None}),
         ("core", {"instructions": ""}),
         ("core", {"method": "server/discover"}),
+        ("all", {"client": "claude-code"}),
+        ("core", {"defaults": {"org": "acme", "namespace": ""}}),
+        ("core", {"defaults": None}),
     ],
 )
 def test_no_recall_runs_where_it_does_not_belong(toolset: str, case: dict[str, Any]) -> None:
     """A coding, tracker or task-inbox connection, an anonymous caller, an answer with
-    no instructions and a method other than `initialize` run no recall call."""
+    no instructions, a method other than `initialize`, a plugin's connection (it names
+    its client) and a caller with no default namespace run no recall call."""
     answer, calls = _recall(toolset, **case)
     assert calls == [] and "Recalled" not in str(answer)
 
@@ -698,6 +713,25 @@ def test_a_refused_or_empty_recall_leaves_the_instructions_as_they_were(reply: A
     assert len(calls) == 1 and answer["result"]["instructions"] == "RULES"
 
 
+def test_a_raising_or_slow_recall_leaves_the_handshake_as_it_was(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A gate's 503 inside the call, or a call still running past the wait, answers the
+    handshake without the section."""
+    from server.core.errors import LoomServerError
+
+    async def raising(_req: Any) -> Any:
+        raise LoomServerError("grants unreadable")
+
+    async def slow(_req: Any) -> Any:
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(mcp, "_RECALL_WAIT_S", 0.01)
+    for call in (raising, slow):
+        answer, _ = _recall("core", call=call)
+        assert answer["result"]["instructions"] == "RULES"
+
+
 def test_the_endpoint_hands_initialize_and_discover_to_the_recall(
     _mcp_client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -714,3 +748,103 @@ def test_the_endpoint_hands_initialize_and_discover_to_the_recall(
         )
         assert resp.status_code == 200, resp.text
     assert seen == ["initialize", "server/discover"]
+
+
+@pytest.fixture
+def _recall_world(monkeypatch: pytest.MonkeyPatch, settings_override: Any) -> dict[str, Any]:
+    """POST /mcp with a verified bearer, `loom_context_pack` answering RECALLED from a
+    stub handler; everything between the endpoint and the handler is the real path."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import server.auth.bearer as bearer_mod
+    import server.code.app.member_writes as member_writes
+    from server.memory.api.models_context import ContextPackOutput
+    from server.settings import settings
+    from server.transport import mcp_runs
+
+    settings_override(ratelimit_shared="off", replica_count=1, web_workers=1)
+    seen: dict[str, list[Any]] = {"ran": [], "rows": [], "runs": []}
+    real = mcp_call.TOOLS_BY_NAME["loom_context_pack"]
+
+    async def handler(inp: Any) -> ContextPackOutput:
+        seen["ran"].append(inp)
+        return ContextPackOutput(rendered=RECALLED, sections={}, section_count=0, token_budget=800)
+
+    async def authorize(auth: Any, op: Any, **_k: Any) -> None:
+        if auth.subject == "intruder":
+            raise PermissionError("not a member")
+
+    async def noop(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def ensure(*a: Any, **_k: Any) -> None:
+        seen["runs"].append(a)
+
+    async def defaults(auth: Any, client_name: str | None = None) -> dict[str, Any]:
+        return {**DEFAULTS, "agent": client_name or "bot"}
+
+    async def instructions(*_a: Any, **_k: Any) -> str:
+        return "RULES"
+
+    def row(name: str, args: dict[str, Any], *_a: Any, **k: Any) -> None:
+        seen["rows"].append((name, dict(args), k.get("error_code", "")))
+
+    async def verify(token: str) -> AuthInfo:
+        return dataclasses.replace(CALLER, subject=token)
+
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME, "loom_context_pack", dataclasses.replace(real, handler=handler)
+    )
+    monkeypatch.setattr(member_writes, "authorize_op", authorize)
+    monkeypatch.setattr(mcp, "_screen_tool_call", noop)
+    monkeypatch.setattr(mcp, "_initialize_instructions", instructions)
+    monkeypatch.setattr(mcp, "_caller_defaults", defaults)
+    monkeypatch.setattr(mcp_call, "_caller_defaults", defaults)
+    monkeypatch.setattr(mcp_runs, "ensure", ensure)
+    monkeypatch.setattr("server.identity.app.restricted_access.note_restricted_access", noop)
+    monkeypatch.setattr("server.identity.app.namespace_autoregister.maybe_autoregister", noop)
+    monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", noop)
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(bearer_mod, "authenticate_token", mock.AsyncMock(side_effect=verify))
+    monkeypatch.setattr("server.auth.jwt.authenticate_token", mock.AsyncMock(side_effect=verify))
+    for mod in (mcp_call, mcp_outcome):
+        monkeypatch.setattr(mod, "_emit_mcp_event", row)
+    app = FastAPI()
+    mcp.attach(app)
+    return {"seen": seen, "client": TestClient(app)}
+
+
+def _initialize(world: dict[str, Any], who: str, **headers: str) -> str:
+    resp = world["client"].post(
+        "/mcp?toolset=core",
+        json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        headers={"Authorization": f"Bearer {who}", **headers},
+    )
+    assert resp.status_code == 200, resp.text
+    text: str = resp.json()["result"]["instructions"]
+    return text
+
+
+def test_the_recall_runs_as_the_callers_own_pack_call(_recall_world: dict[str, Any]) -> None:
+    """Through the real call path: the arguments validate, the caller's pack answers the
+    section, its ledger row carries the recall's consumer, and no session run opens."""
+    seen = _recall_world["seen"]
+    assert _initialize(_recall_world, "sa:bot").endswith(f"```\n{RECALLED}\n```")
+    (inp,) = seen["ran"]
+    assert (inp.mode, inp.namespace, inp.only_sections) == ("startup", "n", ["memories"])
+    ((name, args, error),) = seen["rows"]
+    assert (name, args["consumer"], error) == ("context.pack", "loom-startup-recall", "")
+    assert seen["runs"] == []
+
+
+def test_a_refused_recall_or_a_plugin_connection_gets_no_section(
+    _recall_world: dict[str, Any],
+) -> None:
+    seen = _recall_world["seen"]
+    assert _initialize(_recall_world, "intruder") == "RULES"
+    assert seen["ran"] == [] and [r[2] for r in seen["rows"]] != [""]
+    seen["rows"].clear()
+    assert _initialize(_recall_world, "sa:bot", **{"X-Loom-Client": "claude-code"}) == "RULES"
+    assert seen["ran"] == [] and seen["rows"] == []
