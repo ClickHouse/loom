@@ -679,6 +679,32 @@ def test_the_cursor_question_carries_the_observed_read(
     assert "checked with Cursor (Grok Build) 3.34.14; Read is observed, never refused" in asked[0]
 
 
+@pytest.mark.parametrize("terminal", [True, False], ids=["terminal", "no-terminal"])
+def test_auto_detect_offers_the_code_hook_to_a_cursor_with_only_transcript_capture(
+    home: Path,
+    terminal: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Capture's wrapper names the bundle but is not the code hook, so auto-detect still
+    asks about the hook, or prints the command that adds it."""
+    path = home / ".cursor" / "hooks.json"
+    path.parent.mkdir()
+    wrapper = _bundle(home) / "cursor" / "loom-session-hook.sh"
+    capture = {"sessionEnd": [{"command": f"'{wrapper}'", "timeout": 150}]}
+    path.write_text(json.dumps({"version": 1, "hooks": capture}))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: terminal, raising=False)
+    asked: list[str] = []
+    monkeypatch.setattr("builtins.input", lambda prompt: asked.append(prompt) or "n")
+    assert _install() == 0
+    out = capsys.readouterr().out
+    assert [p.startswith("Add the Loom code hook for Cursor (Grok Build)?") for p in asked] == (
+        [True] if terminal else []
+    )
+    assert ("To add the code hook: loom install --client cursor\n" in out) is not terminal
+    assert json.loads(path.read_text())["hooks"] == capture
+
+
 def test_hook_on_a_plugin_client_says_the_plugin_ships_it(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

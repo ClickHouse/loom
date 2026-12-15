@@ -1927,15 +1927,14 @@ Cursor blocks a call whose hook output does not match its schema, so
 `HookClient.allow_verified` (`server/code/domain/clients.py`) gates a client's entries:
 install writes none for a client whose allow output no recorded session has confirmed.
 For Cursor a recorded Grok Build 3.34.14 session did: Cursor ran `Shell`, `Grep` and `Read`
-calls whose `preToolUse` hook printed `CURSOR_ALLOW` (`{}`), and its payloads gave the
-fields the adapter reads, a `Grep`'s path among them as `file_path`. The session did not
-show a refusal reaching the model or a call of a Loom MCP tool, so Cursor's
-`refusal_verified` and `tool_follow_verified` stay false. `{}` names no permission, so it
-grants none, while `{"permission":"allow"}` would grant one. Before it writes `hooks.json`,
-install runs the installed hook on an allowed `Shell` payload with the recorded fields, and
-writes the file only when the hook exits 0 printing exactly the bundle's `CURSOR_ALLOW`.
-Every Cursor payload also carries the person's `user_email`, which the adapter never reads,
-so the hook neither records nor sends it.
+calls whose `preToolUse` hook printed `CURSOR_ALLOW` (`{}`), and its payloads carried a
+`Grep`'s path as `file_path`. The session did not show a refusal reaching the model or a
+call of a Loom MCP tool, so Cursor's `refusal_verified` and `tool_follow_verified` are
+false. Before it writes `hooks.json`, install runs the installed hook on an allowed
+`Shell` payload with the recorded fields, and writes the file only when the hook exits 0
+printing exactly the bundle's `CURSOR_ALLOW`. Every Cursor payload also carries the
+person's `user_email`, which the adapter never reads, so the hook neither records nor
+sends it.
 
 The repository-root packages (`.cursor-plugin/`, `plugin.json`, `gemini-extension.json`)
 carry no hooks. A root `hooks/hooks.json` would be the default hooks path of a Cursor

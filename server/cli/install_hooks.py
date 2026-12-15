@@ -781,9 +781,10 @@ def chosen_clients(
 ) -> list[str]:
     """The clients whose code hook this run installs. A client named with --client gets it
     unless --no-hook. Auto-detect writes MCP entries only: `--hook` installs every detected
-    client's hook without asking; otherwise, for each detected client without one, it asks
-    on a terminal and else prints the command that adds it. On Windows, none: the entries
-    are shell command lines."""
+    client's hook without asking; otherwise, for each detected client whose configuration
+    names no code hook (`hook_state`; Cursor's capture wrapper is not one), it asks on a
+    terminal and else prints the command that adds it. On Windows, none: the entries are
+    shell command lines."""
     if sys.platform == "win32":
         if hook is not False:
             for client in clients:
@@ -812,7 +813,7 @@ def chosen_clients(
             if client not in offered:
                 print(not_verified_line(client))
         return offered
-    new = [c for c in offered if not _installed(c)]
+    new = [c for c in offered if hook_state(c).bundle is None]
     if dry_run or not sys.stdin.isatty():
         for client in new:
             print(f"To add the code hook: loom install --client {client}")
