@@ -18,7 +18,9 @@ from server.knowledge.domain.anchor_grammar import (
     EXPLICIT_ANCHORS_MAX,
     INLINE_COVERS,
     AnchorRules,
+    Declared,
     parse_document,
+    parse_entry,
 )
 from server.knowledge.domain.frontmatter import read_frontmatter
 from server.knowledge.domain.section_split import frontmatter_block
@@ -70,10 +72,47 @@ def test_normalize_path(raw: str, want: str) -> None:
     assert dd.normalize_path(raw) == want
 
 
-@pytest.mark.parametrize("raw", ["a/../b", "a/./b", "a\x00", "a\x7fb", "a" * 1025])
+@pytest.mark.parametrize(
+    "raw", ["a/../b", "a/./b", "a\x00", "a\x7fb", "a" * 1025, "a" * 198, "[" * 66]
+)
 def test_normalize_path_refuses_segments_controls_and_length(raw: str) -> None:
+    """A path whose directory `paths` glob would pass the grammar's 200 characters is
+    refused, its escapes counted: 198 characters, or 66 brackets written `[[]`."""
     with pytest.raises(ValueError):
         dd.normalize_path(raw)
+    assert dd.normalize_path("a" * 197) == "a" * 197
+
+
+@pytest.mark.parametrize(
+    ("raw", "is_dir"),
+    [
+        ("bindings/c#", True),
+        ("bindings/c#/Program.cs", False),
+        ("a\\b", True),
+        ("a\\b.py", False),
+        ("!x", True),
+        ("!x.py", False),
+        ("/ lead", True),
+        ("'q'", False),
+        ("a /", False),
+        ("app/[slug]/*?{x}", True),
+        ("a" * 197, True),
+    ],
+)
+def test_the_paths_glob_is_read_as_written_and_covers_its_literal_path(
+    raw: str, is_dir: bool
+) -> None:
+    """The `paths` entry, as the frontmatter reader strips it, is a declaration the anchor
+    grammar reads, matching the scope's file or a file under its directory."""
+    scope = dd.Scope(dd.normalize_path(raw), is_dir)
+    (key, entries), *_ = read_frontmatter(dd.render(_doc(scope=scope))[1]).anchors
+    declared = parse_entry(entries[0])
+    assert key == "paths" and isinstance(declared, Declared)
+    path = f"{scope.path}/x.py" if is_dir else scope.path
+    if declared.glob is None:
+        assert (declared.kind, declared.path) == ("file", path)
+    else:
+        assert matches(declared.glob, path)
 
 
 def test_a_scope_covers_its_files_only() -> None:
@@ -348,6 +387,22 @@ def test_render_writes_frontmatter_anchors_and_decisions() -> None:
         assert _frontmatter(dd.render(_doc(scope=scope))[1])["paths"] == [glob]
 
 
+def test_frontmatter_reads_back_a_character_past_u_ffff() -> None:
+    """YAML reads JSON's surrogate pair as two lone surrogates; the frontmatter writes
+    such a character as YAML's `\\U` escape, and a path's own `\\ud83d` text stays text."""
+    scope = dd.Scope("docs/\U0001f600 \u00e9", is_dir=True)
+    repo_ref = "h/\U0001f600/r\\ud83d\\ude00"
+    _, content = dd.render(_doc(scope=scope, repo_ref=repo_ref))
+    fm = read_frontmatter(content)
+    assert fm.repo == repo_ref
+    (_, (entry,)), *_ = fm.anchors
+    assert entry == "docs/\U0001f600 \u00e9/**"
+    declared = parse_entry(entry)
+    assert isinstance(declared, Declared) and declared.glob is not None
+    assert matches(declared.glob, f"{scope.path}/a.md")
+    assert content.split("\n---\n", 1)[0].isascii()
+
+
 def test_render_anchors_only_what_the_grammar_reads() -> None:
     """A path holding a glob metacharacter, a '#' or a backslash draws no covers line,
     and the `paths` glob matches the scope's literal directory."""
@@ -390,6 +445,35 @@ def test_render_escapes_code_text() -> None:
     assert line == r"- `` a`b `` (function): see \]( \<!-- \*x\* \_y\_, a.py:2"
     assert dd.escape_inline("a `b` c` d") == r"a `b` c\` d"
     assert dd.escape_inline("[x](y)") == r"\[x\](y)"
+
+
+def test_render_keeps_each_fact_on_its_line() -> None:
+    """A git path, a facet name or a test method may hold a line break; each is written
+    '?', so none opens an inline anchor, a heading or an HTML block. A joiner stays."""
+    hostile = "tests/t\n<!-- loom:covers secret.py -->\rx\u2028.py"
+    tests = dd.test_facts(
+        [{"src_path": "a.py", "test_path": hostile, "methods": ["path\n## Owned"]}], {}
+    )
+    entries = dd.entry_point_facts(
+        [{"facet_kind": "command", "name": "sync\n## Owned\x85", "path": hostile, "line": 2}]
+    )
+    _, content = dd.render(_doc(cut=dd.cut([*tests, *entries])))
+    assert not [line for line in content.splitlines() if INLINE_COVERS.match(line)]
+    assert re.findall(r"^## (.+)$", content, flags=re.M) == [
+        "Purpose",
+        "Entry points",
+        "Public symbols",
+        "Called by",
+        "Calls into",
+        "Tests",
+        "Decisions",
+    ]
+    assert "- `sync?## Owned?` (command), tests/t?\\<!-- loom:covers secret.py --\\>?x?.py:2\n" in (
+        content
+    )
+    assert dd.escape_inline("\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645") == (
+        "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"
+    )
 
 
 def test_digest_ignores_commit_links_and_rank() -> None:

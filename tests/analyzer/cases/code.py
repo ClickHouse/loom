@@ -324,10 +324,11 @@ async def _prs(ch: RecordingCH, c: dict[str, Any]) -> None:
         bot_suffixes=["[bot]"],
     )
     await repo.test_map_for(ORG, NS, ["src/a.py"])
-    # A module document's scope reads: its files, entry points, tests, and the
-    # index page's module groups
+    # A module document's scope reads: its files, entry points, tests, the index
+    # page's module groups, and the names closest to a path the index does not hold
     await repo.test_map_in_scope(ORG, NS, prefix="src/", exact="src")
     await repo.files_in_scope(ORG, NS, prefix="src/", exact="src", limit=5001)
+    await repo.live_paths_at_depth(ORG, NS, "src/", depth=2, limit=2000)
     await repo.facets_in_scope(
         ORG, NS, prefix="src/", exact="src", kinds=["entry_point", "http_route", "command"]
     )

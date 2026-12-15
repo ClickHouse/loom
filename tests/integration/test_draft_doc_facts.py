@@ -234,7 +234,7 @@ async def test_a_go_purpose_is_the_directory_own_package_comment(env: _Env) -> N
     assert await _verdicts(env, list(facts.purpose)) == {("resolved", "")}
 
 
-async def test_resolve_scope_and_closest_paths(env: _Env) -> None:
+async def test_resolve_scope_and_closest_paths(env: _Env, monkeypatch: pytest.MonkeyPatch) -> None:
     from server.code.app import draft_doc_facts
 
     sf = await draft_doc_facts.resolve_scope(env.repo, ORG, env.ns, "services/upload")
@@ -248,6 +248,11 @@ async def test_resolve_scope_and_closest_paths(env: _Env) -> None:
     assert await draft_doc_facts.resolve_scope(env.repo, ORG, env.ns, "services/uplod") is None
     near = await draft_doc_facts.closest_paths(env.repo, ORG, env.ns, "services/uplod")
     assert near[:2] == ["services/upload", "services/uploads_legacy"]
+    # The cap's worth of files (jobs/queue.go, jobs/retry/retry.go) sort ahead of
+    # services: each name is one candidate, so a misspelt top-level directory finds it.
+    monkeypatch.setattr(draft_doc_facts, "CLOSEST_READ_MAX", 2)
+    near = await draft_doc_facts.closest_paths(env.repo, ORG, env.ns, "servics")
+    assert near == ["services"]
 
 
 async def test_scope_groups_group_by_module(env: _Env) -> None:
@@ -282,12 +287,8 @@ async def test_a_failed_callers_read_leaves_its_section_unread(
 ) -> None:
     from server.code.domain import draft_doc as dd
 
-    read = env.repo.edges_for_symbols
-
     async def callers_down(*args: Any, **kw: Any) -> Any:
-        if kw["direction"] == "callers":
-            raise ConnectionError("the edge table did not answer")
-        return await read(*args, **kw)
+        raise ConnectionError("the edge table did not answer")
 
     monkeypatch.setattr(env.repo, "edges_for_symbols", callers_down)
     facts = await _gather(env, "services/upload")
@@ -313,3 +314,19 @@ async def test_a_failed_callers_read_leaves_its_section_unread(
         )
     )
     assert f"## Called by\n\n{dd.UNREAD}\n" in content
+
+
+async def test_the_root_reads_no_callers_or_callees(
+    env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The root has no outside: neither edge read runs, so neither section is unread."""
+
+    async def no_read(*args: Any, **kw: Any) -> Any:
+        raise AssertionError("the root read call edges")
+
+    monkeypatch.setattr(env.repo, "edges_for_symbols", no_read)
+    monkeypatch.setattr(env.repo, "callee_site_counts", no_read)
+    facts = await _gather(env, "")
+    assert (facts.scope.path, facts.unread) == ("", frozenset())
+    assert not [f for f in facts.facts if f.section in ("called_by", "calls_into")]
+    assert [f for f in facts.facts if f.section == "public"]

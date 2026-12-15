@@ -170,6 +170,28 @@ class FilesMixin(CodeRepoBase):
         )
         return [str(r["path"]) for r in rows]
 
+    async def live_paths_at_depth(
+        self, org: str, ns: str, prefix: str, *, depth: int, limit: int
+    ) -> list[str]:
+        """The distinct live paths under a directory prefix cut to their first `depth`
+        segments (a directory, or a file that ends sooner), sorted, at most `limit`:
+        every name once, however many files sort ahead of it. One range of the (org,
+        namespace, path) key."""
+        rows = await self._ch.query_all(
+            """
+            SELECT DISTINCT
+                   arrayStringConcat(arraySlice(splitByChar('/', path), 1, {depth:UInt32}), '/')
+                       AS head
+            FROM loom.code_files FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND startsWith(path, {prefix:String}) AND tombstoned_at IS NULL
+            ORDER BY head
+            LIMIT {limit:UInt32}
+            """,
+            {"org": org, "ns": ns, "prefix": prefix, "depth": int(depth), "limit": int(limit)},
+        )
+        return [str(r["head"]) for r in rows]
+
     async def files_in_scope(
         self, org: str, ns: str, *, prefix: str, exact: str, limit: int
     ) -> list[dict[str, Any]]:

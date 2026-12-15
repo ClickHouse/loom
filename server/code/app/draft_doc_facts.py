@@ -26,7 +26,7 @@ CALLER_TARGETS_MAX = 200  # not a setting: the public symbols whose callers are 
 CALLER_SITES_PER_TARGET = 5  # not a setting: the outside call sites read for each target
 CALLEE_TARGETS_READ_MAX = 5_000  # not a setting: one batch's most called targets
 CALLEE_SPANS_MAX = 500  # not a setting: the targets one spans read takes
-CLOSEST_READ_MAX = 2_000  # not a setting: the paths a refusal's suggestions rank
+CLOSEST_READ_MAX = 2_000  # not a setting: the names a refusal's suggestions rank
 # Parser call edges below this bind a name repository-wide by a guess; a document lists
 # what the index knows.
 EDGE_CONFIDENCE_MIN = 0.8
@@ -59,19 +59,17 @@ async def closest_paths(
     repo: CodeRepo, org: str, ns: str, path: str, *, limit: int = 3
 ) -> list[str]:
     """For a path the index does not hold: the indexed files and directories at its
-    depth most like it, under its longest parent that holds any."""
+    depth most like it, under its longest parent that holds any. Each name is read once,
+    however many files sort ahead of it."""
     parts = path.split("/") if path else []
-    for depth in range(len(parts) - 1, -1, -1):
-        parent = "/".join(parts[:depth])
-        live = await repo.live_paths_under(
-            org, ns, f"{parent}/" if parent else "", limit=CLOSEST_READ_MAX
+    for i in range(len(parts) - 1, -1, -1):
+        parent = "/".join(parts[:i])
+        names = await repo.live_paths_at_depth(
+            org, ns, f"{parent}/" if parent else "", depth=len(parts), limit=CLOSEST_READ_MAX
         )
-        if live:
-            break
-    else:
-        return []
-    candidates = sorted({"/".join(p.split("/")[: len(parts)]) for p in live})
-    return difflib.get_close_matches(path, candidates, n=limit, cutoff=0.6)
+        if names:
+            return difflib.get_close_matches(path, names, n=limit, cutoff=0.6)
+    return []
 
 
 async def gather(repo: CodeRepo, org: str, ns: str, sf: ScopeFiles, *, commit: str) -> dd.Facts:
@@ -97,7 +95,7 @@ async def gather(repo: CodeRepo, org: str, ns: str, sf: ScopeFiles, *, commit: s
     unread: set[dd.Section] = set()
     callers, callees, first_tests, (purpose, purpose_from) = await asyncio.gather(
         _leg("called_by", unread, _callers(repo, org, ns, targets[:CALLER_TARGETS_MAX], scope)),
-        _leg("calls_into", unread, _callees(repo, org, ns, symbols)),
+        _leg("calls_into", unread, _callees(repo, org, ns, symbols, scope)),
         _leg("tests", unread, _first_tests(repo, org, ns, test_paths[: dd.SECTION_CAPS["tests"]])),
         _purpose(repo, org, ns, scope, langs, symbols),
     )
@@ -154,12 +152,14 @@ async def _callers(
 
 
 async def _callees(
-    repo: CodeRepo, org: str, ns: str, symbols: Symbols
+    repo: CodeRepo, org: str, ns: str, symbols: Symbols, scope: dd.Scope
 ) -> tuple[Counter[str], dict[str, dict[str, Any]]]:
     """The call sites per target of the scope's functions outside tests, counted in the
     statement, and the spans of the most called definitions they reach outside the
     scope's own symbols. A batch past CALLEE_TARGETS_READ_MAX targets loses its least
-    called ones."""
+    called ones. The root has no outside."""
+    if not scope.path:
+        return Counter(), {}
     inside = {str(s["symbol_id"]) for rows in symbols.values() for s in rows}
     sources = sorted(
         str(s["symbol_id"])
@@ -192,7 +192,7 @@ async def _first_tests(
 ) -> dict[str, tuple[int, int]]:
     """A function span of each test file, the earliest the read returns, which its line
     in Tests cites."""
-    rows = await repo.functions_for_paths(org, ns, test_paths, limit=400)
+    rows = await repo.functions_for_paths(org, ns, test_paths)
     out: dict[str, tuple[int, int]] = {}
     for r in sorted(rows, key=lambda r: (str(r["path"]), int(r["start_line"] or 0))):
         start = int(r["start_line"] or 0)

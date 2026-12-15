@@ -20,6 +20,7 @@ from typing import Any, Literal
 from urllib.parse import urlencode
 
 from server.code.domain.anchor import bare_name
+from server.code.domain.anchor_globs import GLOB_CHARS_MAX
 from server.code.domain.index import repo_documents
 from server.code.domain.index.remote import host_owner_name
 from server.knowledge.domain.anchor_grammar import Declared, parse_entry
@@ -102,11 +103,18 @@ REPLACES_EDITS = " It replaces text edited after the last draft."
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 _PARAGRAPH_END = re.compile(r"\n[ \t]*\n")
 _TICKS = re.compile(r"`+")
-# A glob metacharacter of a literal path, written as the one-character class that
-# `search_scope.glob_to_re2` matches literally.
-_GLOB_META = re.compile(r"[\[*?{]")
+# A character of a literal path that a `paths` glob would misread: a glob metacharacter,
+# and what the anchor grammar reads as syntax (a '#' or a backslash anywhere; a leading
+# '!'; a quote or white space at an end, which it strips).
+_GLOB_LITERAL = re.compile(r"""[\[*?{#\\]|^[!"'`\s]|["'`\s]\Z""")
+# A character that can end a Markdown line: a control character or a Unicode line or
+# paragraph separator. A format character (a joiner in Persian text) stays.
+_LINE_BREAKING = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 # CommonMark punctuation that opens a link, an HTML tag or comment, or emphasis.
 _MARKUP = re.compile(r"([\\\[\]<>*_])")
+# JSON's escape of a character past U+FFFF (a UTF-16 surrogate pair), matched after any
+# escaped backslash so a path's own text `\ud83d` is never taken for one.
+_JSON_PAIR = re.compile(r"\\\\|\\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})")
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,8 +208,9 @@ class IndexEntry:
 def normalize_path(raw: str) -> str:
     """The scope path as code_files stores paths: '.', '/' and '' are the root (''); a
     leading './' or '/' and a trailing '/' are dropped and '//' collapsed. ValueError
-    for a '.' or '..' segment elsewhere, a control character or more than
-    PATH_CHARS_MAX characters."""
+    for a '.' or '..' segment elsewhere, a control character, more than PATH_CHARS_MAX
+    characters, or a directory `paths` glob past the anchor grammar's GLOB_CHARS_MAX
+    (a file's is never longer)."""
     p = raw.strip()
     if len(p) > PATH_CHARS_MAX:
         raise ValueError(f"path is longer than {PATH_CHARS_MAX:,} characters.")
@@ -212,7 +221,13 @@ def normalize_path(raw: str) -> str:
         parts = parts[1:]
     if "." in parts or ".." in parts:
         raise ValueError("path holds a '.' or '..' segment; name it from the repository root.")
-    return "/".join(parts)
+    path = "/".join(parts)
+    if len(_glob(Scope(path, is_dir=True))) > GLOB_CHARS_MAX:
+        raise ValueError(
+            f"path is too long: a document's paths glob holds at most {GLOB_CHARS_MAX} "
+            "characters, each '[', '*', '?' and '{' counting three."
+        )
+    return path
 
 
 def scope_of(path: str, file_at_path: bool) -> Scope:
@@ -446,7 +461,9 @@ def code(text: str) -> str:
 def escape_inline(text: str) -> str:
     """`text` with its code spans kept and every other `\\ [ ] < > * _` and unmatched
     backtick escaped, so text read from the repository never opens a link, an HTML
-    comment or emphasis."""
+    comment or emphasis; and kept on one line, a character that can end a line written
+    '?' (a git path may hold a line feed)."""
+    text = _LINE_BREAKING.sub("?", text)
     out: list[str] = []
     i = 0
     while (tick := _TICKS.search(text, i)) is not None:
@@ -483,8 +500,8 @@ def without(cut: Cut, dropped: Collection[Fact]) -> Cut:
 
 
 def render(d: DocText) -> tuple[str, str]:
-    """(title, content). The frontmatter's values are JSON strings, which YAML reads as
-    double-quoted scalars, so no path or scenario can break it; each listed decision's
+    """(title, content). The frontmatter's values are double-quoted YAML scalars in
+    ASCII (`_yaml_str`), so no path or scenario can break it; each listed decision's
     scenario follows its key as a comment. Then the title, the header, the Purpose,
     the five sections (an inline anchor for each listed public symbol after its list)
     and the Decisions. Every fact line ends in its citation, linked to the indexed
@@ -492,15 +509,15 @@ def render(d: DocText) -> tuple[str, str]:
     title = d.scope.path or d.repo_label
     out = [
         "---",
-        f"loom-repo: {json.dumps(d.repo_ref)}",
+        f"loom-repo: {_yaml_str(d.repo_ref)}",
         "paths:",
-        f"  - {json.dumps(_glob(d.scope))}",
+        f"  - {_yaml_str(_glob(d.scope))}",
     ]
     if d.decisions:
         out.append("decisions:")
         for x in d.decisions:
             comment = "".join(c for c in _one_line(x.scenario) if c.isprintable())
-            out.append(f"  - {json.dumps(x.ref)}" + (f"  # {comment}" if comment else ""))
+            out.append(f"  - {_yaml_str(x.ref)}" + (f"  # {comment}" if comment else ""))
     out += ["---", f"# {escape_inline(title)}", "", HEADER.format(commit=d.commit[:12]), ""]
     heading = MODEL_HEADING if d.purpose_from == "model" and d.purpose else "Purpose"
     out += [f"## {heading}", "", _paragraph(d.purpose, d.link) if d.purpose else NO_PURPOSE, ""]
@@ -688,12 +705,33 @@ def _sentences(doc: str) -> list[str]:
 
 
 def _glob(scope: Scope) -> str:
-    """The `paths` glob of the scope: its literal path, so `app/[slug]` covers that
-    directory, not `app/s`."""
-    literal = _GLOB_META.sub(r"[\g<0>]", scope.path)
+    """The `paths` glob of the scope, which the anchor grammar reads as written and which
+    matches the scope's literal path: a glob metacharacter is written as the
+    one-character class `search_scope.glob_to_re2` matches literally (`app/[slug]`
+    covers that directory, not `app/s`), a character the grammar reads as syntax as `?`
+    (`bindings/c#` covers `bindings/c#` and any sibling differing in that character)."""
+    literal = _GLOB_LITERAL.sub(_glob_char, scope.path)
     if not scope.is_dir:
         return literal
     return f"{literal}/**" if literal else "**"
+
+
+def _glob_char(m: re.Match[str]) -> str:
+    return f"[{m[0]}]" if m[0] in "[*?{" else "?"
+
+
+def _yaml_str(value: str) -> str:
+    """`value` as a double-quoted YAML scalar in ASCII: its JSON string, whose escapes
+    YAML reads, with a character past U+FFFF written as YAML's `\\U` escape, since YAML
+    reads JSON's surrogate pair as two lone surrogates."""
+    return _JSON_PAIR.sub(_astral, json.dumps(value))
+
+
+def _astral(m: re.Match[str]) -> str:
+    if m[1] is None:
+        return m[0]  # an escaped backslash
+    point = 0x10000 + ((int(m[1], 16) - 0xD800) << 10) + int(m[2], 16) - 0xDC00
+    return f"\\U{point:08x}"
 
 
 def _citation(f: Fact, link: Callable[[str, int, int], str | None]) -> str:

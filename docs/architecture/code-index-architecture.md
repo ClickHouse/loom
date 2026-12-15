@@ -1815,16 +1815,20 @@ A module document is drafted from facts the index already holds, each with the
 `path:line` that proves it (`server/code/app/draft_doc_facts.py`; the pure ranking and
 rendering are in `server/code/domain/draft_doc.py`). The scope is one file or every
 file under a path prefix. Four reads take a range of their table's
-`(org, namespace, path)` key: `files_in_scope` (at most 5,000 files, plus one row to
-detect a cut), `scope_groups` (a tree's module groups, leaving out a group with no
-code file), `facets_in_scope` (entry points, HTTP routes, commands) and
-`test_map_in_scope` (in `test_map_for`'s order). Public symbols and their non-test
-fan-in reuse the symbol and stats reads. Call edges count at confidence 0.8 or above.
-The callers read (`edges_for_symbols` with `outside`) leaves out the call sites inside
-the scope before it keeps five a symbol, so the scope's own calls never crowd out a
-caller from outside. The callees read (`callee_site_counts`) counts the call sites per
-target in the statement, so its limit drops the least called targets, never the calls
-of the files read last.
+`(org, namespace, path)` key (`src_path` for the test map): `files_in_scope` (at most
+5,000 files, plus one row to detect a cut), `scope_groups` (a tree's module groups,
+leaving out a group with no code file), `facets_in_scope` (entry points, HTTP routes,
+commands) and `test_map_in_scope` (in `test_map_for`'s order). A path the index does
+not hold is answered with the indexed names at its depth most like it, ranked from the
+distinct names under its longest parent that holds any (`live_paths_at_depth`), so a
+misspelt directory finds its sibling however many files sort ahead of it. Public
+symbols and their non-test fan-in reuse the symbol and stats reads. Call edges count at
+confidence 0.8 or above. The callers read (`edges_for_symbols` with `outside`) leaves
+out the call sites inside the scope before it keeps five a symbol, so the scope's own
+calls never crowd out a caller from outside. The callees read (`callee_site_counts`)
+counts the call sites per target in the statement, so its limit drops the least called
+targets, never the calls of the files read last. The repository root has no outside, so
+it reads neither.
 The purpose comes from the scope's `__init__.py` docstring, else the package comment
 of a Go file directly in the directory (a subpackage's describes the subpackage), else
 the directory's README. A failed callers, callees or tests read leaves that section
