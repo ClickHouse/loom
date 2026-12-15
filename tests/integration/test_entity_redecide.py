@@ -8,11 +8,13 @@ a flipped and a lazily healed one included, and none written after it; the resid
 counts a key by its served head, whichever of its versions is still stored. A link
 written without its row's key is judged by its value, read by id. A value a
 later value of a single-valued relation superseded stays superseded under the name the
-repair gives it."""
+repair gives it, also when that close is still queued as the pass reads, and a value the
+settle stated again after its close stays current under it."""
 
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
 from datetime import datetime
 from typing import Any
 
@@ -29,6 +31,8 @@ from server.memory.store import entity_repair as repair
 from server.memory.store import entity_type_rows
 from tests.integration._resources import unique_org
 from tests.integration.same_key._rows import NS, _mentions, _mutations_done, _row, _stated
+from tests.integration.test_graph_relations_support import _delete, _related, _set, _until
+from tests.integration.test_graph_single_valued_settle import _homes, _settled
 
 VALUE = "Alpha met gamma at the fair"
 
@@ -357,25 +361,92 @@ async def _facts_of(ch: Any, org: str, obj: str) -> list[tuple[Any, ...]]:
     return [tuple(r.values()) for r in rows]
 
 
+async def _closes_queued(ch: Any, org: str) -> int:
+    """How many of the org's triple closes are still queued."""
+    (row,) = await ch.query_all(
+        "SELECT count() AS n FROM system.mutations WHERE database = 'loom'"
+        " AND table = 'entity_triples' AND NOT is_done AND position(command, {org:String}) > 0",
+        params={"org": org},
+    )
+    return int(row["n"])
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("queued", [False, True], ids=["landed", "queued"])
 async def test_a_superseded_value_stays_superseded_under_its_rederived_name(
-    ch: Any, monkeypatch
+    ch: Any, monkeypatch, queued: bool
 ) -> None:
+    # Fails when the re-derived row comes out open: with `queued`, the later value's
+    # close is still a queued mutation when the pass reads the old rows.
     monkeypatch.setattr(app.graph_support, "applies", _keyed)
     org = unique_org("redecide-closed")
     await names.insert_map_rows(ch, [names.map_row(org, NS, "porto", "oporto", strategy="fuzzy")])
     # An older build stored the join's canonical; a later value of the single-valued
     # relation closed it.
     await _stated(ch, org, "s1", "Alice lives in Porto", ("alice", "lives_in", "oporto"))
-    await _stated(ch, org, "s2", "Alice lives in London", ("alice", "lives_in", "london"))
+    if queued:
+        await ch.execute("SYSTEM STOP MERGES loom.entity_triples")  # holds the close
+    try:
+        await _stated(ch, org, "s2", "Alice lives in London", ("alice", "lives_in", "london"))
+        if queued:
+            assert await _closes_queued(ch, org)
+        else:
+            await _mutations_done(ch, org)
+        work = _pass(ch, org, await repair.clock_ns(ch))
+        await work._repair(org, NS)
+    finally:
+        if queued:
+            await ch.execute("SYSTEM START MERGES loom.entity_triples")
+    assert work.cursor.counts[0] == 1
+    await work.end("")
     await _mutations_done(ch, org)
     old = await _facts_of(ch, org, "oporto")
     assert old and all(valid_to is not None for _, valid_to, *_ in old)
-
-    work = _pass(ch, org, await repair.clock_ns(ch))
-    await work._repair(org, NS)
-    assert work.cursor.counts[0] == 1
-    await work.end("")
     assert {o for _, _, o in await _triples(ch, org)} == {"porto", "london"}
     # Closed as the old row was, and seen when it was: London is still the value seen last.
     assert await _facts_of(ch, org, "porto") == old
+
+
+@pytest.fixture
+def supported(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The relink worker's cursor as this process reads it: one finished sweep that
+    keyed links, so the relation reads apply the support test and the repair runs."""
+    from server.memory.app import facts, graph_write_marks
+    from server.memory.domain.graph_relink import Cursor as RelinkCursor
+    from server.workers import status_store
+
+    async def cursor_rows(worker: str, **_: Any) -> list[str]:
+        return [RelinkCursor(1, keyed=1).text()] if worker == "graph_relink" else []
+
+    monkeypatch.setattr(status_store, "read_resume_cursors", cursor_rows)
+    monkeypatch.setattr(app.graph_support, "_REFRESH_SECONDS", 0.0)
+    app.graph_support.forget()
+    graph_write_marks._reset_for_tests()
+    facts.reset_traverse_cache()
+    yield
+    app.graph_support.forget()
+    facts.reset_traverse_cache()
+
+
+@pytest.mark.asyncio
+async def test_a_value_stated_again_after_its_close_stays_current_under_its_rederived_name(
+    ch: Any, supported: None
+) -> None:
+    # Fails when the repair leaves the value's re-derived fact closed and the settle's
+    # marker that made the fact current again under the old name, which no row links
+    # once the old link is deleted: the relation then has no current value.
+    org = unique_org("redecide-restated")
+    await names.insert_map_rows(ch, [names.map_row(org, NS, "porto", "oporto", strategy="fuzzy")])
+    await _set(org, "home-a", "I live in Porto", ("user", "lives_in", "oporto"))
+    await _set(org, "home-b", "I live in London", ("user", "lives_in", "london"))
+    # The closing value is deleted: the settle states Porto again with a marker row.
+    await _delete(org, "home-b")
+    await _settled()
+    assert await _homes(org) == {"oporto"}
+    await _mutations_done(ch, org)
+
+    work = _pass(ch, org, await repair.clock_ns(ch))
+    await work._repair(org, NS)
+    await work.end("")
+    assert await _until(lambda: _homes(org), lambda got: got == {"porto"}) == {"porto"}
+    assert await _related(org, "user") == {"porto"}

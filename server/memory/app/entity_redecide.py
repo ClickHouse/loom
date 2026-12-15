@@ -495,9 +495,13 @@ class _Pass:
             scope = (org, namespace)
             if not batch.fits(scope, page.ends):
                 raise _End("")  # the flush runs; the next pass starts at this page
-            old = sorted({_link_names(table, r) for r, _link, _value in page.rederived})
+            # The old facts' rows, and the new facts' for the markers they already hold.
+            facts = sorted(
+                {_link_names(table, r) for old, new, _value in page.rederived for r in (old, new)}
+            )
             seen = await self._read(
-                repair.observations(self.ch, table, org=org, namespace=namespace, facts=old), end
+                repair.observations(self.ch, table, org=org, namespace=namespace, facts=facts),
+                end,
             )
             _add_rows(page, table, org, namespace, seen)
             await self._insert(table, org, namespace, ids, page, end)
@@ -959,23 +963,40 @@ def _add_rows(
     namespace: str,
     seen: Mapping[tuple[str, ...], Sequence[dict[str, Any]]],
 ) -> None:
-    """The page's re-derived link rows with their aggregate rows, each aggregate standing
-    as the old link's did for the same value (`_observation`, from the old facts' rows
-    `seen`)."""
+    """The page's re-derived link rows with their aggregate rows, from the stored rows
+    `seen` of their old and new facts. Each aggregate stands as the old link's did for
+    the same value (`_observation`). A fact stated again after its close (an Undo, a
+    restore, the single-valued settle: `graph_undo.restate_facts`) gets a marker row of
+    its own (`restore_id`), and the value's row stays closed: each marker of the old
+    fact seen from the second the value's row was seen goes to the new fact too, as
+    stored, so the value stays current under its new name. A fact holds one marker per
+    restore, as `restate_facts` writes them, so a restore the new fact already holds a
+    marker of, stored or carried, adds none."""
     now = naive_utc_now()
+    restores: dict[tuple[str, ...], set[str]] = {}
     for old, link, value in page.rederived:
-        observed = _observation(table, seen.get(_link_names(table, old), ()), value)
+        rows = seen.get(_link_names(table, old), ())
+        observed = _observation(table, [o for o in rows if not o["restore_id"]], value)
         _add_link(page, table, org, namespace, link, value, observed, now)
+        new = _link_names(table, link)
+        held = restores.setdefault(new, {str(o["restore_id"]) for o in seen.get(new, ())})
+        for marker in rows:
+            restore = str(marker["restore_id"])
+            # To the second: the settle dates its marker at the close's second, which can
+            # be the second the value's row was seen in.
+            if restore and restore not in held and marker["seen"] >= observed["last_seen"]:
+                held.add(restore)
+                page.facts.append(_fact_row(table, org, namespace, link, value, marker))
 
 
 def _observation(
     table: LinkTable, old: Sequence[dict[str, Any]], value: dict[str, Any]
 ) -> dict[str, Any]:
-    """How the old link's fact stands for `value`: of the old fact's rows `old`, the one
-    the value's write stored, with the start the writer gave it and seen nearest the
-    value's first version; else the row the writer would store at that version. Its
-    interval, close and times carry over, so a value a later one superseded stays
-    superseded under its new name."""
+    """How the old link's fact stands for `value`: of the old fact's write rows `old`
+    (no marker), the one the value's write stored, with the start the writer gave it and
+    seen nearest the value's first version; else the row the writer would store at that
+    version. Its interval, close, times and weight carry over, so a value a later one
+    superseded stays superseded under its new name."""
     written = version_time(int(value["version"]))
     start = value.get("valid_at")
     if table is TRIPLES and start is None:
@@ -990,6 +1011,8 @@ def _observation(
         "closed_by": "",
         "seen": written,
         "last_seen": written.replace(microsecond=0),
+        "co_occur": 1,
+        "restore_id": "",
     }
 
 
@@ -1004,19 +1027,15 @@ def _add_link(
     now: datetime,
 ) -> None:
     """A re-derived link row `r` with its aggregate rows, as the projection writes them,
-    the aggregate dated and closed as `observed` is. Its key link is seen `now`, when it
-    lands, as a replay's is: the relink worker reads the key links seen since its last
-    sweep."""
+    the aggregate standing as `observed` does (`_fact_row`). Its key link is seen `now`,
+    when it lands, as a replay's is: the relink worker reads the key links seen since its
+    last sweep."""
     mid, sha = str(r["id"]), str(r["sha"])
     key = SortKey(str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
-    interval = {"valid_from": observed["valid_from"], "valid_to": observed["valid_to"]}
+    page.facts.append(_fact_row(table, org, namespace, r, value, observed))
     if table is EDGES:
         pair = (str(r["entity_a"]), str(r["entity_b"]))
         page.links.append(edge_row_link(org, namespace, mid, sha, pair, key=key))
-        fact = entity_edge_row(org, namespace, *pair, last_seen=observed["last_seen"], **interval)
-        page.facts.append(
-            {**fact, "invalid_at": observed["invalid_at"], "closed_by": observed["closed_by"]}
-        )
         page.memories.append(
             {
                 "org": org,
@@ -1029,24 +1048,9 @@ def _add_link(
         )
         return
     s, v, o = str(r["subject"]), str(r["relation"]), str(r["object"])
-    confidence = float(value.get("confidence") or 1.0)
     page.links.append(
         triple_row_link(org, namespace, mid, sha, (s, v, o), key=key, inferred=bool(r["inferred"]))
     )
-    fact = entity_triple_row(
-        org,
-        namespace,
-        s,
-        v,
-        o,
-        provenance=classify(s, o, normalize(claim_text(str(value["value"])))),
-        confidence=confidence,
-        adapter_name=_ADAPTER,
-        last_seen=observed["last_seen"],
-        seen_at=observed["seen"],
-        **interval,
-    )
-    page.facts.append({**fact, "invalid_at": observed["invalid_at"]})
     page.memories.append(
         {
             "org": org,
@@ -1056,10 +1060,47 @@ def _add_link(
             "object": o,
             "memory_key": key.memory_key,
             "seen_at": now.replace(microsecond=0),
-            "confidence": confidence,
+            "confidence": float(value.get("confidence") or 1.0),
             "adapter_name": _ADAPTER,
         }
     )
+
+
+def _fact_row(
+    table: LinkTable,
+    org: str,
+    namespace: str,
+    r: dict[str, Any],
+    value: dict[str, Any],
+    observed: Mapping[str, Any],
+) -> dict[str, Any]:
+    """The aggregate row of the re-derived link `r`, dated, closed, seen and weighed as
+    the stored row `observed` is, and a marker when that row is one."""
+    stood = {
+        "valid_from": observed["valid_from"],
+        "valid_to": observed["valid_to"],
+        "co_occur": int(observed["co_occur"]),
+        "restore_id": str(observed["restore_id"]),
+    }
+    if table is EDGES:
+        pair = (str(r["entity_a"]), str(r["entity_b"]))
+        fact = entity_edge_row(org, namespace, *pair, last_seen=observed["last_seen"], **stood)
+        return {**fact, "invalid_at": observed["invalid_at"], "closed_by": observed["closed_by"]}
+    s, v, o = str(r["subject"]), str(r["relation"]), str(r["object"])
+    fact = entity_triple_row(
+        org,
+        namespace,
+        s,
+        v,
+        o,
+        provenance=classify(s, o, normalize(claim_text(str(value["value"])))),
+        confidence=float(value.get("confidence") or 1.0),
+        adapter_name=_ADAPTER,
+        last_seen=observed["last_seen"],
+        seen_at=observed["seen"],
+        **stood,
+    )
+    return {**fact, "invalid_at": observed["invalid_at"]}
 
 
 def _link_names(table: LinkTable, row: dict[str, Any]) -> tuple[str, ...]:

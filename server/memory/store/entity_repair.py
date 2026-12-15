@@ -190,8 +190,9 @@ async def observations(
     ch: _CHClient, table: LinkTable, *, org: str, namespace: str, facts: Sequence[tuple[str, ...]]
 ) -> dict[tuple[str, ...], list[dict[str, Any]]]:
     """Each aggregate row of the `facts` (a link's names: (entity_a, entity_b), or
-    (subject, relation, object)): its interval, the close that ended it and when it was
-    seen (`seen`, to the microsecond for a triple). A close still queued reads as made."""
+    (subject, relation, object)): its interval, the close that ended it, when it was
+    seen (`seen`, to the microsecond for a triple), its weight and the restore whose
+    marker it is ('' for none). A close still queued reads as made."""
     names, types = ", ".join(table.fact), ", ".join(["String"] * len(table.fact))
     closed_by, seen = (
         ("closed_by", "last_seen") if table is EDGES else ("'' AS closed_by", "seen_at")
@@ -201,7 +202,7 @@ async def observations(
         rows = await ch.query_all(
             f"""
             SELECT {names}, valid_from, valid_to, invalid_at, {closed_by}, last_seen,
-                   {seen} AS seen
+                   {seen} AS seen, co_occur, restore_id
             FROM {table.facts}
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND ({names}) IN {{facts:Array(Tuple({types}))}}

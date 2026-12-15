@@ -268,20 +268,22 @@ def test_a_link_whose_value_no_stored_version_holds_is_counted_and_left() -> Non
     assert page.ends == [kept["end_a"]]
 
 
+def _stored(start: Any, seen: datetime, end: Any = None, **more: Any) -> dict[str, Any]:
+    """A stored aggregate row as `observations` reads it."""
+    last = seen.replace(microsecond=0)
+    stood = {"invalid_at": None, "closed_by": "", "co_occur": 1, "restore_id": "", **more}
+    return {"valid_from": start, "valid_to": end, "seen": seen, "last_seen": last, **stood}
+
+
 def test_a_rederived_fact_stands_as_the_old_one_did_for_its_value() -> None:
     by_name = groups([("acme labs", "acme corp")])
     text = {("1", "s"): _text("Alice works at Acme Labs")}
     closed = datetime(2026, 4, 1)
 
-    def row(start: Any, seen: datetime, end: Any = None, **close: Any) -> dict[str, Any]:
-        last = seen.replace(microsecond=0)
-        shut = {"invalid_at": None, "closed_by": "", **close}
-        return {"valid_from": start, "valid_to": end, "seen": seen, "last_seen": last, **shut}
-
-    own = row(None, WRITTEN + timedelta(milliseconds=3), closed, invalid_at=closed)
+    own = _stored(None, WRITTEN + timedelta(milliseconds=3), closed, invalid_at=closed)
     triples = [
-        row(datetime(2025, 1, 1), WRITTEN),  # another start: another value's
-        row(None, WRITTEN + timedelta(days=60)),  # stated again later, still open
+        _stored(datetime(2025, 1, 1), WRITTEN),  # another start: another value's
+        _stored(None, WRITTEN + timedelta(days=60)),  # stated again later, still open
         own,  # this value's, closed when a later value superseded it
     ]
     links = [_link("1", "alice", "acme corp", relation="works_at")]
@@ -291,7 +293,7 @@ def test_a_rederived_fact_stands_as_the_old_one_did_for_its_value() -> None:
     assert (fact["valid_from"], fact["valid_to"], fact["invalid_at"]) == (None, closed, closed)
     assert (fact["seen_at"], fact["last_seen"]) == (own["seen"], own["last_seen"])
 
-    edge = row(None, WRITTEN.replace(microsecond=0), closed, closed_by="c1")
+    edge = _stored(None, WRITTEN.replace(microsecond=0), closed, closed_by="c1")
     pairs = {("acme corp", "alice"): [edge]}
     page = _judged(EDGES, [_link("1", "acme corp", "alice")], text, by_name, pairs)
     (fact,) = page.facts
@@ -307,6 +309,57 @@ def test_a_rederived_fact_stands_as_the_old_one_did_for_its_value() -> None:
         None,
     )
     assert (fact["seen_at"], fact["last_seen"]) == (WRITTEN, WRITTEN.replace(microsecond=0))
+
+
+def test_a_marker_of_the_old_fact_goes_to_the_new_fact_once_per_restore() -> None:
+    # Fails when a value whose fact was stated again after its close (a marker row) is
+    # left closed under its new name, or when one restore's marker is carried twice.
+    by_name = groups([("acme labs", "acme corp")])
+    restored, ended = datetime(2026, 4, 2), datetime(2026, 5, 1)
+    texts = {(mid, "s"): _text("Alice works at Acme Labs") for mid in ("1", "2")}
+    before = WRITTEN - timedelta(days=1)
+    # Closed in the second the values were written. The settle dates its marker at that
+    # close, to the second: microseconds before the values' own row.
+    closed = WRITTEN.replace(microsecond=0)
+    marker = _stored(closed, closed, restore_id="r2")
+    triples = [
+        _stored(before, before, closed, invalid_at=closed, restore_id="r0"),  # before the value
+        _stored(None, WRITTEN, closed, invalid_at=closed),  # the values' own, closed
+        marker,  # the settle stated it again: open from then
+        _stored(restored, restored, co_occur=0, restore_id="r3"),  # the new fact holds r3
+    ]
+    seen = {
+        ("alice", "works_at", "acme corp"): triples,
+        ("alice", "works_at", "acme labs"): [_stored(restored, restored, restore_id="r3")],
+    }
+    # Two values of the old fact on one page.
+    links = [_link(mid, "alice", "acme corp", relation="works_at") for mid in ("1", "2")]
+    page = _judged(TRIPLES, links, texts, by_name, seen)
+    assert len(page.links) == len(page.memories) == 2
+    assert {f["object"] for f in page.facts} == {"acme labs"}
+    assert [
+        (f["valid_from"], f["valid_to"], f["seen_at"], f["co_occur"], f["restore_id"])
+        for f in page.facts
+    ] == [
+        (None, closed, WRITTEN, 1, ""),
+        (closed, None, marker["seen"], 1, "r2"),
+        (None, closed, WRITTEN, 1, ""),
+    ]
+
+    # An edge's marker goes the same way, with the close that later ended it.
+    pairs = {
+        ("acme corp", "alice"): [
+            _stored(None, WRITTEN, closed, closed_by="c1"),
+            _stored(restored, restored, ended, closed_by="c2", restore_id="r2"),
+        ]
+    }
+    page = _judged(EDGES, [_link("1", "acme corp", "alice")], texts, by_name, pairs)
+    assert [
+        (f["entity_a"], f["valid_to"], f["closed_by"], f["restore_id"]) for f in page.facts
+    ] == [
+        ("acme labs", closed, "c1", ""),
+        ("acme labs", ended, "c2", "r2"),
+    ]
 
 
 def test_residue_is_a_served_head_whose_text_names_another_name_of_its_group() -> None:
