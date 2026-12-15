@@ -94,6 +94,10 @@ class Hold(BaseModel):
     coverage: list[TargetCoverage]
     # The distinct documents the hold covers now.
     documents: int
+    # Per cause, the documents whose deletion waits on the hold: those of its source
+    # targets and of its document targets. Empty on a released hold; null on a place dry
+    # run, and when the count could not be read.
+    deferred_deletions: dict[str, int] | None = None
 
 
 class StillHeld(BaseModel):
@@ -147,6 +151,9 @@ class HeldDocument(BaseModel):
     target: str
     # Why its deletion waits on the hold; null when nothing waits.
     deferred_cause: str | None = None
+    # Other active holds that preserve this document, lowest first; empty when releasing
+    # this hold lets it go.
+    also_held_by: list[str] = Field(default_factory=list)
 
 
 class KnowledgeLegalHoldPlaceInput(BaseModel):
@@ -282,9 +289,16 @@ class KnowledgeLegalHoldGetInput(BaseModel):
     hold_id: HoldId
     # List the documents the hold covers. Default false.
     documents: bool = False
+    # Only documents whose deletion waits on a legal hold; implies documents. Default
+    # false.
+    waiting_only: bool = False
+    # List the documents these targets of the hold cover and no other target of it
+    # covers, what removing them lets go, in place of the hold's documents; implies
+    # documents. At most 500.
+    if_removed: list[HoldTargetInput] = Field(default_factory=list, max_length=500)
     # Documents per page, 1-500. Default 100.
     limit: int = Field(default=100, ge=1, le=500)
-    # The previous page's next_cursor.
+    # The previous page's next_cursor, sent with the same filters.
     cursor: str | None = None
 
 

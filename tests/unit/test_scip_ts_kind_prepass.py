@@ -305,7 +305,7 @@ def test_held_edges_dedupe_without_comparing_against_every_kept_edge(monkeypatch
     make = mod._edge
     monkeypatch.setattr(mod, "_edge", lambda *a: _Counted(make(*a)))
     monkeypatch.setattr(mod, "_parse_symbol", lambda symbol: ("b::f", "const", ""))
-    held = [("calls", n, _F) for n in range(1, 51)] + [("calls", 1, _F)]
-    edges = mod._held_edges(held, lambda line: ("a::run", "()"))
+    held = [("calls", n, 0, _F) for n in range(1, 51)] + [("calls", 1, 0, _F)]
+    edges = mod._held_edges(held, lambda line, col: ("a::run", "()"))
     assert [e["line"] for e in edges] == list(range(1, 51))
     assert compared[0] == 0

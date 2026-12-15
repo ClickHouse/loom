@@ -4,8 +4,10 @@ import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { IconButton } from "../components/IconButton";
 import { Tip } from "../components/ui/Tooltip";
 import { useStore, viewHref, type AdminBadges, type View } from "../lib/state";
-import { countNewAgents, type MyNamespaceEntry, type WhoAmI } from "../api";
+import { countNewAgents, storedToken, type MyNamespaceEntry, type WhoAmI } from "../api";
+import { memoryReadLimits } from "../lib/readScope";
 import { countDocumentDrafts } from "../api/documentDraftCount";
+import { runsBadgeLabel } from "../api/runsNeedYou";
 import { readSession, useAfterPaint, writeSession } from "../lib/afterPaint";
 import {
   sharedBudgetStatus,
@@ -20,6 +22,7 @@ import { canCall } from "../lib/canCall";
 import { DOCS_URL } from "../lib/docsLinks";
 import { isMemoryNamespace } from "../lib/namespace";
 import { LoomBrand } from "./LoomBrand";
+import { useRunsBadge } from "./useRunsBadge";
 
 // How long a remembered badge answer is shown before the idle refresh replaces it — one
 // poll interval.
@@ -45,6 +48,8 @@ export interface NavItem {
   // differently from a neutral count (review queue). Number >= 999
   // collapses to a dot rather than a numeric label.
   badgeTone?: "default" | "warn";
+  /** The badge's accessible name, where the count alone does not say what it counts. */
+  badgeLabel?: string;
   /** A dot beside the label, its accessible name: something waits that has no count. */
   dot?: string;
 }
@@ -83,7 +88,13 @@ export const RAIL_GROUPS: NavGroup[] = [
     label: "Agent activity",
     items: [
       { id: "sessions", label: "Conversations", icon: "chat", scope: "namespace" },
-      { id: "runs", label: "Runs", icon: "list-numbered", scope: "namespace" },
+      {
+        id: "runs",
+        label: "Runs",
+        icon: "list-numbered",
+        scope: "namespace",
+        hint: "your runs in every namespace you read; History lists the namespace picked above",
+      },
       { id: "tasks", label: "Tasks", icon: "email", scope: "org" },
     ],
   },
@@ -115,15 +126,22 @@ export function reviewEntry(
 
 /** The rail's groups for a caller: `RAIL_GROUPS` with Review queue left out, listed, or
  *  listed with its badge. The badge counts the review items waiting: open conflicts,
- *  pending proposals, skill drafts and document drafts. A count that is not known adds nothing. The sidebar
- *  and the phone's More sheet both list these. */
-export function railGroups(entry: ReviewEntry, badges: AdminBadges | null): NavGroup[] {
-  if (entry === "listed") return RAIL_GROUPS;
+ *  pending proposals, skill drafts and document drafts. A count that is not known adds nothing. Runs
+ *  counts the viewer's runs that need them (`runsNeedYou`). The sidebar and the phone's More
+ *  sheet both list these. */
+export function railGroups(
+  entry: ReviewEntry,
+  badges: AdminBadges | null,
+  runsNeedYou: number | null = null,
+): NavGroup[] {
+  if (entry === "listed" && !runsNeedYou) return RAIL_GROUPS;
   const conflicts = badges?.conflicts;
   return RAIL_GROUPS.map((g) => ({
     label: g.label,
     items: g.items.flatMap((item): NavItem[] => {
-      if (item.id !== "admin:review_queue") return [item];
+      if (item.id === "runs" && runsNeedYou)
+        return [{ ...item, badge: runsNeedYou, badgeLabel: runsBadgeLabel(runsNeedYou) }];
+      if (item.id !== "admin:review_queue" || entry === "listed") return [item];
       if (entry === "hidden") return [];
       // Open conflicts warn; otherwise the entry keeps the Auto-resolved tab's icon.
       const icon = conflicts ? "warning" : item.icon;
@@ -297,8 +315,16 @@ export function Sidebar() {
   // index or a tracker namespace has none, so no role is polled for them there.
   const review = reviewEntry(whoami, roleRead, namespaceHere, roleRead.rows);
   const pollsBadges = review === "counted";
+  // Drafts, agents and health require the whole namespace. The server can scope
+  // conflicts and retirements to a pinned user. The sidebar has no IDs to supply.
+  const { readScope, pinned } = memoryReadLimits(storedToken(), whoami);
+  const wholeNamespace = !readScope;
+  const canCountRows = wholeNamespace || (readScope === "own_user" && pinned);
 
-  const rail = railGroups(review, badges);
+  // How many of the viewer's runs need them, across the namespaces they read.
+  useRunsBadge();
+  const runsNeedYou = useStore((s) => s.runsNeedYou);
+  const rail = railGroups(review, badges, runsNeedYou);
   const visibleAdmin = adminItems(whoami, myNamespaces, namespaceHere, badges);
 
   // Fetch the conflict and proposal counts + recent auto-resolutions + budget + agents activity
@@ -315,10 +341,11 @@ export function Sidebar() {
   // answer or nothing — never the previous namespace's numbers — and make its first read
   // ask agents.connected, so no tick carries the old count into the new cache key.
   useEffect(() => {
-    if (!badgeKey) return;
     agentsTick.current = 0;
-    useStore.setState({ adminBadges: readSession<AdminBadges>(badgeKey, BADGE_SESSION_TTL_MS) });
-  }, [badgeKey]);
+    useStore.setState({
+      adminBadges: wholeNamespace && badgeKey ? readSession<AdminBadges>(badgeKey, BADGE_SESSION_TTL_MS) : null,
+    });
+  }, [badgeKey, wholeNamespace]);
   useAfterPaint(() => {
     if (!identity || !pollsBadges) return;
     let cancelled = false;
@@ -327,7 +354,7 @@ export function Sidebar() {
       const next: AdminBadges = { conflicts: null, autoResolved: false, overCap: false, newAgents: 0 };
       // The first read after a decision counts again, where a minute's poll takes what is held.
       const fresh = decisionsCounted.current !== decisions;
-      if (canCall("conflicts.list", roleHere, whoami)) {
+      if (canCountRows && canCall("conflicts.list", roleHere, whoami)) {
         tasks.push(
           // The badge asks for the numbers, not 100 rows with their values (33 MB per tick
           // on a large namespace). The same read counts the pending proposals. A decision drops
@@ -345,7 +372,7 @@ export function Sidebar() {
       }
       // The skill drafts that wait, counted only for a role that decides on them. A read
       // that fails or answers no count leaves the number unknown, which adds nothing.
-      if (canCall("skill.decide", roleHere, whoami)) {
+      if (wholeNamespace && canCall("skill.decide", roleHere, whoami)) {
         tasks.push(
           // Shared with the Review queue page, whose first tab asks for the same number.
           sharedSkillDraftCount({ org: identity.org, namespace: identity.namespace }, fresh)
@@ -359,7 +386,7 @@ export function Sidebar() {
       }
       // The document drafts that wait, counted for a role that publishes them (a writer):
       // the badge alone asks, and each tick counts again.
-      if (canCall("knowledge.draft_decide", roleHere, whoami)) {
+      if (wholeNamespace && canCall("knowledge.draft_decide", roleHere, whoami)) {
         tasks.push(
           countDocumentDrafts({ org: identity.org, namespace: identity.namespace })
             .then((count) => {
@@ -374,7 +401,12 @@ export function Sidebar() {
       // them too, and a viewer has no entry that would show their answers.
       const drawer = roleHere === "admin";
       // The Review queue shows the Auto-resolved tab only to a role that reaches both.
-      if (drawer && canCall("memory.auto_retirements", roleHere, whoami) && canCall("audit.list", roleHere, whoami)) {
+      if (
+        drawer &&
+        canCountRows &&
+        canCall("memory.auto_retirements", roleHere, whoami) &&
+        canCall("audit.list", roleHere, whoami)
+      ) {
         tasks.push(
           // Whether the Auto-resolved tab has a row (`hasAutoResolved` says what it reads).
           // Shared with the Review queue page, which asks the same question.
@@ -402,7 +434,12 @@ export function Sidebar() {
       // for the count (one aggregate, no rows) and only every fifth tick — five minutes —
       // where every other badge keeps the minute. 16,528 row listings in seven days for
       // it.
-      if (drawer && canCall("agents.connected", roleHere, whoami) && agentsTick.current % AGENTS_EVERY_N_TICKS === 0) {
+      if (
+        drawer &&
+        wholeNamespace &&
+        canCall("agents.connected", roleHere, whoami) &&
+        agentsTick.current % AGENTS_EVERY_N_TICKS === 0
+      ) {
         tasks.push(
           // namespace in the body: a scoped token is refused without one
           countNewAgents({ org: identity.org, namespace: identity.namespace, window_hours: 24 })
@@ -419,7 +456,11 @@ export function Sidebar() {
       // Whether upstream notes wait, for every role that reads the queue, on the agents
       // badge's ticks. A count cut at 0, or none, keeps the dot as it was.
       next.upstreamFlagged = useStore.getState().adminBadges?.upstreamFlagged;
-      if (canCall("memory.health", roleHere, whoami) && agentsTick.current % AGENTS_EVERY_N_TICKS === 0) {
+      if (
+        wholeNamespace &&
+        canCall("memory.health", roleHere, whoami) &&
+        agentsTick.current % AGENTS_EVERY_N_TICKS === 0
+      ) {
         tasks.push(
           // Shared with the Review queue page, whose Upstream changes tab asks the same.
           sharedUpstreamProbe({ org: identity.org, namespace: identity.namespace })
@@ -438,7 +479,7 @@ export function Sidebar() {
       // Counted once a count is shown: a read cut off by a re-run or refused leaves the next one fresh.
       if (next.conflicts !== null) decisionsCounted.current = decisions;
       useStore.setState({ adminBadges: next });
-      writeSession(badgeKey, next);
+      if (wholeNamespace) writeSession(badgeKey, next);
     };
     void fetch_();
     // 60 s and only while the tab is visible (hidden tabs read nothing).
@@ -463,7 +504,7 @@ export function Sidebar() {
       clearInterval(id);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [identity, pollsBadges, roleHere, whoami, badgeKey, decisions]);
+  }, [identity, pollsBadges, roleHere, whoami, badgeKey, decisions, wholeNamespace, canCountRows]);
 
   return (
     <aside
@@ -677,7 +718,7 @@ function NavBtn({
       </span>
       {external && !collapsed && <Icon name="popout" size="xs" aria-hidden="true" className={NAV_ICON} />}
       {item.badge != null && item.badge > 0 && (
-        <NavBadge count={item.badge} tone={item.badgeTone ?? "default"} collapsed={collapsed} />
+        <NavBadge count={item.badge} tone={item.badgeTone ?? "default"} collapsed={collapsed} label={item.badgeLabel} />
       )}
       {item.dot && <NavDot label={item.dot} collapsed={collapsed} />}
     </a>
@@ -690,11 +731,12 @@ function NavBtn({
   );
 }
 
-/** A collapsed item's name: its label, and its badge's count, which the name would
+/** A collapsed item's name: its label, and its badge's count or name, which the name would
  *  otherwise hide. */
 function collapsedName(item: NavItem | NavLink): string {
   const dot = item.dot ? `, ${item.dot}` : "";
   if (!item.badge) return `${item.label}${dot}`;
+  if (item.badgeLabel) return `${item.label}, ${item.badgeLabel}${dot}`;
   return item.badge >= 999 ? `${item.label}, attention required${dot}` : `${item.label}, ${item.badge}${dot}`;
 }
 
@@ -709,8 +751,19 @@ export function NavDot({ label, collapsed }: { label: string; collapsed: boolean
   );
 }
 
-/** A nav entry's count (Click UI's small solid badge), or a dot at 999+ for "attention". */
-export function NavBadge({ count, tone, collapsed }: { count: number; tone: "default" | "warn"; collapsed: boolean }) {
+/** A nav entry's count (Click UI's small solid badge), or a dot at 999+ for "attention".
+ *  With `label`, the count is an image of that name ("2 runs need you"). */
+export function NavBadge({
+  count,
+  tone,
+  collapsed,
+  label,
+}: {
+  count: number;
+  tone: "default" | "warn";
+  collapsed: boolean;
+  label?: string;
+}) {
   const pin = collapsed ? "absolute -top-0.5 -right-0.5" : "";
   if (count >= 999) {
     return (
@@ -721,13 +774,19 @@ export function NavBadge({ count, tone, collapsed }: { count: number; tone: "def
       />
     );
   }
-  return (
+  const badge = (
     <Badge
       text={String(count)}
       type="solid"
       size="sm"
       state={tone === "warn" ? "warning" : "neutral"}
-      className={`shrink-0 tabular ${pin}`}
+      className={label ? "tabular" : `shrink-0 tabular ${pin}`}
     />
+  );
+  if (!label) return badge;
+  return (
+    <span role="img" aria-label={label} className={`inline-flex shrink-0 ${pin}`}>
+      {badge}
+    </span>
   );
 }

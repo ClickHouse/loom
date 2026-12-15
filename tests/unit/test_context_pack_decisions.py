@@ -723,9 +723,19 @@ def test_a_recorded_decision_line_is_unchanged(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search_stub([_DECISION]))
 
     async def _records(ch: Any, org: str, ns: str, keys: list[str]) -> dict[str, Any]:
-        return {"d1": {"scenario": "pick a store", "outcome": "ClickHouse", "stage": "decided"}}
+        # `made_at` is when the decision took effect (its valid_at), else when it was recorded.
+        return {
+            "d1": {
+                "scenario": "pick a store",
+                "outcome": "ClickHouse",
+                "stage": "decided",
+                "made_at": "2026-11-03T14:12:00",
+            }
+        }
 
     monkeypatch.setattr("server.memory.app.decision._decision_records", _records)
     dec = _pack().sections["decisions"]
-    assert "- [ns/d1 by=unknown] " in dec
+    # A line with no said day in its bracket keeps the record's date after it.
+    assert "- [ns/d1 by=unknown] 2026-11-03 " in dec
+    assert "date=" not in dec
     assert "speaker=" not in dec and served_label.SPEAKER_PART not in dec

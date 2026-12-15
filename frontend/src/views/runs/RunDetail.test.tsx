@@ -229,6 +229,23 @@ describe("RunDetailSections", () => {
     expect(other.getAttribute("aria-controls")).not.toBe(all.getAttribute("aria-controls"));
   });
 
+  // Fails when a meeting decision reads the day it was mined, or a recorded one reads as said.
+  it("dates a meeting decision by when it was said and a recorded one by when it was decided", async () => {
+    const decision = full.decisions?.[0];
+    if (!decision) throw new Error("the full answer holds a decision");
+    const { container } = sections({
+      ...base,
+      decisions: [
+        // Said in last week's meeting and mined today: made_at is the said time.
+        { ...decision, memory_key: "decision/said", origin: "meeting", made_at: "2026-11-03T14:12:00Z" },
+        { ...decision, memory_key: "decision/recorded", origin: "recorded", made_at: "2026-11-10T09:00:00Z" },
+      ],
+    });
+    expect(screen.getByText("Said Nov 3, 2026")).toBeInTheDocument();
+    expect(screen.getByText("Decided Nov 10, 2026")).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
   // Fails when an empty field draws nothing, which reads as a server that did not send it.
   it("says what each empty section holds", () => {
     sections(

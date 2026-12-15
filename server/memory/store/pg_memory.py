@@ -633,12 +633,11 @@ async def parked_heads(
 @dataclass(frozen=True)
 class Barrier:
     """What a search's barrier saw: each namespace holding a revision that still owes
-    ClickHouse a target, with its current generation, whether one it reads has a write
-    stamp within the read-your-writes window, whether one holds a parked delivery, and
-    the newest unconfirmed marker one holds (`server.core.unconfirmed`), 0 for none."""
+    ClickHouse a target, with its current generation, whether one holds a parked
+    delivery, and the newest unconfirmed marker one holds (`server.core.unconfirmed`), 0
+    for none."""
 
     behind: dict[str, int]
-    fresh: bool
     parked: bool = False
     marked: int = 0
 
@@ -667,27 +666,23 @@ async def barrier(
     org: str,
     namespaces: Sequence[str] | None,
     owed: int,
-    window_s: float,
     *,
     parked: Parked | None = None,
     marked: bool = False,
 ) -> Barrier:
     """One statement, so one snapshot: the namespaces (any of the org's when None) holding
     a revision that owes ClickHouse one of the `owed` targets, each with its current
-    generation (a later commit numbers its revision above it), and whether one of them has
-    a write stamp within `window_s` on Postgres's clock. A stamp may trail its write by
-    `write_stamps.SLACK_S`, so the window is widened by that; `window_s` <= 0 reads no
-    stamps. With `parked`, also whether one of them holds a parked delivery owing one of
-    `owed` (`Parked`), which no watermark covers; with `marked`, the id of the newest
-    unconfirmed marker they hold, which bounds the markers a wait confirms."""
+    generation (a later commit numbers its revision above it). With `parked`, also whether
+    one of them holds a parked delivery owing one of `owed` (`Parked`), which no watermark
+    covers; with `marked`, the id of the newest unconfirmed marker they hold, which bounds
+    the markers a wait confirms."""
     if pg.unstorable(org):
-        return Barrier({}, False)  # Postgres holds no such org, so nothing of it is owed
+        return Barrier({})  # Postgres holds no such org, so nothing of it is owed
     args: list[Any] = [org, owed]
-    scoped = stamped = ""
+    scoped = ""
     if namespaces is not None:
         args.append([n for n in namespaces if not pg.unstorable(n)])
         scoped = " AND g.scope = ANY($3::text[])"
-        stamped = " AND s.namespace = ANY($3::text[])"
     # The namespace list filters scope_generations, so each listed namespace is one probe
     # of memory_deliveries_owed that stops at its first row owing one of `owed`.
     sql = (
@@ -697,13 +692,6 @@ async def barrier(
         "  WHERE d.org = g.org AND d.namespace = g.scope "
         f"  AND {_OWED_DELIVERY} AND d.targets & $2 <> 0)"
     )
-    if window_s > 0:
-        args.append(float(window_s + write_stamps.SLACK_S))
-        sql += (
-            " UNION ALL SELECT 'fresh', NULL, NULL WHERE EXISTS ("
-            f"  SELECT 1 FROM {write_stamps.TABLE} s WHERE s.org = $1{stamped}"
-            f"  AND s.stamp >= statement_timestamp() - make_interval(secs => ${len(args)}))"
-        )
     if parked is not None:
         exists = _parked_exists(parked, scoped=namespaces is not None)
         sql += f" UNION ALL SELECT 'parked', NULL, NULL WHERE {exists}"
@@ -723,12 +711,7 @@ async def barrier(
     rows = await pg.fetch(sql, *args)
     behind = {r["scope"]: int(r["generation"]) for r in rows if r["kind"] == "behind"}
     kinds = {r["kind"]: r["generation"] for r in rows}
-    return Barrier(
-        behind,
-        fresh="fresh" in kinds,
-        parked="parked" in kinds,
-        marked=int(kinds.get("marked") or 0),
-    )
+    return Barrier(behind, parked="parked" in kinds, marked=int(kinds.get("marked") or 0))
 
 
 async def parked_in(org: str, namespaces: Sequence[str], owed: int, kind: Parked) -> bool:
@@ -1728,7 +1711,8 @@ async def _complete_in(
         done,
         LATE_DELIVERY_S,
     )
-    # A searched target cleared: the namespace's write stamp is raised before the commit.
+    # A searched target cleared: the namespace's write stamp is raised before the commit,
+    # for the publication lanes' evidence rule (`write_stamps.newest_age`).
     cleared = {(r["org"], r["namespace"]) for r in locked if int(r["targets"]) & done & SEARCHED}
     if cleared and not write_stamps.note(cleared):
         raise RuntimeError("a searched delivery was cleared outside pg.transaction()")

@@ -545,12 +545,16 @@ export interface CodeLanguageCoverage {
   symbols_scip_last_at: string;
 }
 
-/** A source language the index holds only as text: search and grep find it, no symbol or caller does. */
+/**
+ * A source language no parser reads: search and grep find it, and no symbol or caller does
+ * unless a compiler tier's upload gave it some (`tier` compiler: Scala, through the JVM tier).
+ */
 export interface CodeTextLanguage {
   // "Dart", or "C# (not re-read yet)" for the rows a language the server now parses still holds as text.
   name: string;
   extensions: string[];
   files: number;
+  // text_search_only | compiler
   tier: string;
   // The operator command that re-reads a language not re-read yet; "" otherwise.
   next_step: string;

@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -231,3 +232,40 @@ async def test_a_review_brief_in_call_order_from_an_older_server_raises(
     assert str(err) == (
         "code.review_brief: this server does not support order; it answered without it"
     )
+
+
+async def test_a_search_an_older_server_answered_without_its_window_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `memory.search` takes an answer that names a sent `since` or `until` in
+    `ignored_args` as a windowed one: that server answered hits of any date. A search
+    with no window sends neither field and passes."""
+    sent: list[dict[str, Any]] = []
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        sent.append(body)
+        ignored = [f for f in ("since", "until") if f in body]
+        return httpx.Response(200, json={"results": [], "ignored_args": ignored})
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
+    )
+    async with Agent(
+        "acme", "docs", "a", base_url="http://loom.test", api_key="k", auto_run=False
+    ) as a:
+        await a.memory.search("what did we decide")
+        with pytest.raises(NotAppliedError) as raised:
+            await a.memory.search(
+                "what did we decide",
+                since=datetime(2026, 11, 2, tzinfo=UTC),
+                until=datetime(2026, 11, 11, tzinfo=UTC),
+            )
+    assert [("since" in body, "until" in body) for body in sent] == [
+        (False, False),
+        (True, True),
+    ]
+    err = raised.value
+    assert (err.fields, err.stored, err.code) == (("since", "until"), False, "NOT_APPLIED")

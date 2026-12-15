@@ -228,6 +228,26 @@ def reads_checkout(checkout: Checkout, repo: str, namespace: str | None) -> bool
     return owner_name(repo) == owner_name(checkout.remote)
 
 
+def repo_reference(repo: str) -> str:
+    """The repository a command's `--repo` names, as the command sends it: the
+    `host/owner/name` of a remote URL or a host/owner/name reference, else the value
+    itself (an owner/name or a code namespace); '' for none. ValueError for a URL that
+    names no repository, which is never sent: its user info can be a credential."""
+    if full := canonical_remote(repo):
+        return full
+    if "://" in repo or "@" in repo:
+        raise ValueError("--repo names no repository: owner/name, host/owner/name or a URL")
+    return repo
+
+
+def no_repository(checkout: Checkout | None) -> str:
+    """What a command that reads one repository says when it names none and `checkout`,
+    the checkout it runs in (None outside one), has no origin to take it from."""
+    if checkout is None:
+        return "pass --repo; this directory is not a checkout of a repository"
+    return "pass --repo; this checkout has no origin that names a repository"
+
+
 def owner_name(url: str) -> str:
     """`owner/name`, lowercased, of a remote URL or a repository name; '' for one that names
     no owner and name."""

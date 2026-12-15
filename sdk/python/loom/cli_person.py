@@ -43,7 +43,7 @@ TEXT: Mapping[str, str] = {
     "not_served": "loom {cmd}: the server does not serve {op}",
 }
 # How an answer reached Loom, in the words the dashboard prints, and what an answer to a
-# question does. tests/fixtures/run_words.json holds both; the installed SDK cannot read
+# question does. tests/fixtures/run_words.json holds them; the installed SDK cannot read
 # it, so tests/unit/test_cli_person.py keeps these equal to it. `<maker>` stands for the
 # agent that answered and `<person>` for the person a question is for.
 ANSWERED_VIA_WORDS: Mapping[str, str] = {
@@ -64,6 +64,38 @@ ANSWER_NOTES: Mapping[str, str] = {
     ),
     "other": "Your answer unblocks <person>'s agent. It is not reused for later questions.",
     "final": "An answer can't be changed once it is sent.",
+}
+# How a run's commit or pull request was linked to it, why a commit is not linked yet,
+# what a run's page says when it waits on questions none of which the reader can read,
+# the clients whose runs a Loom plugin begins, what a run with no summary says, and what
+# each other section of a run says when it holds nothing. The fixture holds these too.
+LINK_SOURCE_WORDS: Mapping[str, str] = {
+    "explicit": "by PR number",
+    "branch": "by branch",
+    "trailer": "by trailer",
+    "sha": "by commit",
+    "direct": "pushed to trunk",
+}
+PENDING_CAUSE_WORDS: Mapping[str, str] = {
+    "pr_history_off": "Waiting for PR history: an operator turns it on",
+    "repo_not_indexed": "Waiting for this repository to be indexed",
+    "not_merged": "Not merged yet",
+}
+UNREAD_QUESTION = "It waits on a question in an inbox you do not read."
+PLUGIN_CLIENTS: tuple[str, ...] = ("claude-code", "codex")
+SUMMARY_EMPTY: Mapping[str, str] = {
+    "plugin_active": "Written when the run ends.",
+    "plugin_closed": "Not recorded: conversation recording is off for this session.",
+    "other": "No summary recorded.",
+}
+SECTION_EMPTY: Mapping[str, str] = {
+    "checks": "No checks reported",
+    "requirements": "No requirements declared for this run.",
+    "code": "No commits linked yet",
+    "intents": "No edited or declared paths",
+    "intents_expired": "Edited paths are kept for 30 days.",
+    "decisions": "No decisions recorded under this run",
+    "questions": "No questions asked",
 }
 # The consumer a command's calls carry: a person at a terminal, or an agent's shell, which
 # speaks for the agent. The server records a question's answer as given in a terminal
@@ -105,12 +137,17 @@ async def require_op(agent: Agent, cmd: str, *ops: str) -> int | None:
     return None
 
 
-def refused(cmd: str, err: LoomError) -> int:
-    """Print a refusal of the server, or why it could not be reached, with its reason (the
-    error code when it names none); exit 2."""
+def refusal(cmd: str, err: LoomError) -> str:
+    """A refusal of the server, or why it could not be reached, on one line with its
+    reason (the error code when it names none)."""
     message = err.detail.get("message") or str(err)
     reason = err.detail.get("reason") or err.code
-    print(_escaped(f"loom {cmd}: {message} ({reason})"), file=sys.stderr)
+    return _escaped(f"loom {cmd}: {message} ({reason})")
+
+
+def refused(cmd: str, err: LoomError) -> int:
+    """Print the `refusal`; exit 2."""
+    print(refusal(cmd, err), file=sys.stderr)
     return EXIT_FAILED
 
 

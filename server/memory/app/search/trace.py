@@ -59,6 +59,10 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
     if input.reviewed_only:
         # The trace scores the vector leg alone and runs no review check.
         raise ValidationError("reviewed_only is not served by memory.search_trace")
+    if input.since is not None or input.until is not None:
+        # Nor the date check, which dates a row by its head: the copies the leg reads would
+        # trace rows memory.search drops, and leave out rows it serves.
+        raise ValidationError("since and until are not served by memory.search_trace")
     if len(input.entity_filter) > SEARCH_ENTITY_FILTER_MAX:
         raise VectorInputTooLargeError("entity_filter accepts at most 64 raw names")
     input, _ = pin_read_filters(input, current_auth())

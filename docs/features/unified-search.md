@@ -47,7 +47,7 @@ A leg that fails returns `{"error": ...}` under its own key; the other sections 
 | `bodies`        | `excerpt` (default, 200 characters; a decision or constraint row as stored), `full`, `unit`, `none`.                                                                        |
 | `page`          | A `memory.next_page` handle from an earlier response.                                                                                                                       |
 | `explain`       | A `why:` note per memory hit; nothing withheld.                                                                                                                             |
-| `live`          | Default false. Add ephemeral hits from the asker's connected sources on an untagged first-page search.                                                                      |
+| `live`          | Default false. Add ephemeral hits from the asker's connected sources on an untagged, undated first-page search.                                                             |
 | `reviewed_only` | Default false. Keep only the memory rows a person other than their writer verified; the other sections are not searched ([below](#reviewed-rows-only)).                     |
 
 ### Live connected sources
@@ -61,7 +61,8 @@ never used for this leg.
 The optional `live` section contains at most ten hits marked `live=true`, with
 their provider, identifier, title and URL. Results are returned to the caller and
 never ingested or stored. It has one five-second budget across at most three
-registrations; queries over 1,000 characters, tags and later pages do not run it.
+registrations; queries over 1,000 characters, tags, `since` or `until`, and later pages
+do not run it.
 Timeout or unavailability leaves the indexed sections unchanged. An attempted
 private read still marks the whole response for protected-client handling.
 
@@ -302,6 +303,29 @@ read at another time, and says what is today's (the ranking, the vectors and the
 check). The text of the result starts with that block's sentence. `namespace_scope:
 "all_mine"`, `page`, `live` and `bodies: "unit"` are refused beside a time field
 ([past-time reads](./memory/past-time-reads.md#search-and-ask)).
+
+### A date window
+
+`since` and `until` make `loom_search` and `search.query` answer what is dated inside
+them, both ends included: memory rows by when what they state happened, else when they
+were written ([the rule](./memory/search-and-ask.md#a-date-window)), which dates a
+decision mined from a meeting by when its outcome was said, and documents by their
+source's date ([filtering by date](./knowledge.md#filtering-by-date)). The memory leg,
+the scoped repository's decisions and documents, and the knowledge leg take both bounds;
+profile sections, conversations and tracker records are not filtered, and live sources
+are not searched. `until` earlier than `since` answers 422 `DATE_RANGE_EMPTY` before any
+leg runs, and a window beside `known_as_of` or `as_of` answers 422
+`PAST_TIME_UNSUPPORTED`. A search that finds nothing inside a window records no
+[knowledge gap](../architecture/knowledge-gaps.md). The coding tier's `loom_search`
+schema does not list the fields; a call that sends them is served. A server that does
+not know them answers every section unfiltered and names them in `ignored_args`, and the
+Python and TypeScript SDKs raise `NotAppliedError` on such an answer.
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "acme", "namespace": "team-a", "query": "export schedule", "since": "2026-11-02T00:00:00Z"}'
+```
 
 ### Reviewed rows only
 
@@ -579,11 +603,13 @@ The SDK's `Session.offload` / `Session.fetch` wrap the pair for one session.
 - **Memory fan-out excludes code and tracker namespaces.** The scoped repository's decisions and documents join
   under a code scope; a separate tracker leg searches authorized tracker records. For code, use the code tools, or
   `memory.search` with that namespace.
-- **A decision written moments ago may be missing.** The repository's decision search keeps only the up-front
-  read-your-writes check (a namespace marked as just written is read with sequential consistency). It runs no re-read
-  of its own, and the home search re-reads only the home namespaces, so a decision written through another replica can
-  be missed until replication catches up. Decisions are written rarely; an extra pass on every scoped search would
-  cost more than it saves.
+- **A decision written moments ago may be missing on ClickHouse alone.** The repository's decision search keeps only
+  the up-front read-your-writes check (a namespace marked as just written is read with sequential consistency). It runs
+  no re-read of its own, and the home search re-reads only the home namespaces, so a decision written through another
+  replica can be missed until replication catches up. Decisions are written rarely; an extra pass on every scoped
+  search would cost more than it saves. Under the Postgres authority the decision search waits at the barrier for the
+  repository namespace's owed deliveries and reads sequentially after one or while an unconfirmed marker of it stands,
+  so its legs find a decision whose writer answered ([storage authority](../architecture/storage-authority.md#search)).
 - **One call per question.** Repeating the same question repeats the ranking; call again only with `page`.
 - **Paging handles expire** (`abstain_code="page_expired"`); search again.
 - **Offloaded blobs expire.** A pointer in an old transcript can outlive its blob (`found: false`).

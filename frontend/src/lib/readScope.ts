@@ -1,4 +1,5 @@
-import { tokenPayload } from "../../lib/boot";
+import type { WhoAmI } from "../api";
+import { tokenPayload } from "./boot";
 
 /** The read scope a token's claims pin it to. */
 export interface TokenReadScope {
@@ -33,4 +34,14 @@ export function tokenReadScope(jwt: string | null | undefined): TokenReadScope |
  *  user's: it refuses such a token every op that cannot keep inside that scope. */
 export function narrowedToken(jwt: string | null | undefined): boolean {
   return endUserToken(jwt) || !!tokenReadScope(jwt)?.readScope;
+}
+
+/** A proxy can hide the token. Keep an explicit pin when it is visible so that
+ *  switching users under the same subject also changes the list identity. */
+export function memoryReadLimits(token: string | null, whoami: WhoAmI | null) {
+  const claims = tokenReadScope(token);
+  const readUserId = claims?.readUserId;
+  const pinned = !!readUserId || !!whoami?.read_user_pinned || endUserToken(token);
+  const readScope = whoami?.read_scope ?? claims?.readScope ?? (pinned ? "own_user" : null);
+  return { readScope, readUserId, pinned };
 }

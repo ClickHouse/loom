@@ -9683,11 +9683,9 @@ async def test_a_commit_only_write_is_stamped_once_its_delivery_clears(
     assert await pg_conn.fetchval(_STAMP_SQL, org, ns) >= before
 
 
-async def test_a_direct_record_write_has_its_stamp_committed_before_its_answer(
-    call: Any, pg_conn: Any, org: str
-) -> None:
-    """loom.memory_records has no delivery and no transaction around its insert: the
-    stamp is raised in a transaction of its own before the op answers."""
+async def test_a_direct_record_write_raises_no_stamp(call: Any, pg_conn: Any, org: str) -> None:
+    """loom.memory_records has no delivery: on one ClickHouse server its insert is visible
+    at its acknowledgement, so it raises no stamp and leaves no marker."""
     ns = f"stamp-{uuid.uuid4().hex[:8]}"
     schema = {
         "namespace": ns,
@@ -9696,7 +9694,6 @@ async def test_a_direct_record_write_has_its_stamp_committed_before_its_answer(
         "created_by": "stamp-test",
     }
     assert (await call("memory_schema.register", schema)).status_code == 200
-    before = await pg_conn.fetchval("SELECT statement_timestamp()")
     body = {
         "namespace": ns,
         "agent": "a",
@@ -9707,58 +9704,9 @@ async def test_a_direct_record_write_has_its_stamp_committed_before_its_answer(
     }
     written = await call("memory.record.write", body)
     assert written.status_code == 200, written.text
-    after = await pg_conn.fetchval("SELECT statement_timestamp()")
-    stamp = await pg_conn.fetchval(_STAMP_SQL, org, ns)
-    assert stamp is not None and before <= stamp <= after
-
-
-async def test_a_chunked_set_answers_only_once_its_stamp_committed(
-    call: Any, pg_conn: Any, org: str
-) -> None:
-    """The chunk insert's stamp is raised before the set answers. While another session
-    holds the stamp's row, the set waits; held past `pg_commit_lock_timeout_ms`, the raise
-    fails and the set answers with no chunks."""
-    old = datetime.now(UTC) - timedelta(hours=1)  # past the slack, so it is raised
-
-    async def hold_row(ns: str) -> Any:
-        await pg_conn.execute(
-            "INSERT INTO loom.namespace_write_stamps VALUES ($1, $2, $3)", org, ns, old
-        )
-        hold = pg_conn.transaction()
-        await hold.start()
-        await pg_conn.execute(
-            "SELECT 1 FROM loom.namespace_write_stamps WHERE org = $1 AND namespace = $2 "
-            "FOR UPDATE",
-            org,
-            ns,
-        )
-        return hold
-
-    def chunked(ns: str) -> Awaitable[httpx.Response]:
-        return call("memory.set", _set(ns, "long", "a long value " * 200, classify=False))
-
-    refused = f"stamp-{uuid.uuid4().hex[:8]}"
-    hold = await hold_row(refused)
-    try:
-        failed = await asyncio.wait_for(chunked(refused), timeout=60)
-    finally:
-        await hold.rollback()
-    assert failed.status_code == 200 and failed.json()["chunks_written"] == 0, failed.text
-
-    ns = f"stamp-{uuid.uuid4().hex[:8]}"
-    hold = await hold_row(ns)
-    try:
-        started = await pg_conn.fetchval("SELECT clock_timestamp()")
-        written = asyncio.create_task(chunked(ns))
-        await _until_lock_waited(pg_conn, written)
-        await asyncio.sleep(0.5)  # well within the lock timeout
-        assert not written.done()
-    finally:
-        await hold.rollback()
-    made = await written
-    assert made.status_code == 200 and made.json()["chunks_written"] > 0, made.text
-    # The raise's statement time: it started before the hold ended, and waited.
-    assert await pg_conn.fetchval(_STAMP_SQL, org, ns) >= started
+    assert await pg_conn.fetchval(_STAMP_SQL, org, ns) is None
+    marked = "SELECT count(*) FROM loom.memory_unconfirmed WHERE org = $1 AND namespace = $2"
+    assert await pg_conn.fetchval(marked, org, ns) == 0
 
 
 async def test_a_parked_delivery_leaves_the_stamp_and_a_stubs_publication_raises_it(

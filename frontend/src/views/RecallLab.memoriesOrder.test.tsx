@@ -49,7 +49,7 @@ vi.mock("../api", async (importOriginal) => {
     listMemories: vi.fn(async (_id: unknown, _limit?: number, opts?: { contains?: string }) =>
       opts?.contains
         ? {
-            entries: [entry("newer_azure"), entry("older_azure")],
+            entries: [{ ...entry("newer_azure"), session_id: "s1" }, entry("older_azure")],
             total: 2,
             today: 0,
             truncated: false,
@@ -119,15 +119,36 @@ describe("Recall Lab and the Memories list", () => {
     await userEvent.type(screen.getByLabelText("Search memories"), "Azure");
     await waitFor(() => expect(shownKeys()).toEqual(["newer_azure", "older_azure", "blob_storage"]));
     const memories = shownKeys();
+    await waitFor(() =>
+      expect(vi.mocked(listMemories).mock.calls.some(([, , opts]) => opts?.contains === "Azure")).toBe(true),
+    );
+    const request = vi.mocked(listMemories).mock.calls.find(([, , opts]) => opts?.contains)?.[0];
+    expect(request).toMatchObject({ user_id: "*", session_id: "*" });
+    vi.mocked(listMemories).mockClear();
     cleanup();
 
     useStore.setState({ view: "recall" });
     render(<RecallLab />);
     await userEvent.type(screen.getByLabelText("Recall query"), "Azure");
     await waitFor(() => expect(shownKeys()).toEqual(memories));
+    expect(vi.mocked(listMemories).mock.calls[0]?.[0]).toEqual(request);
     // The keyword rows say why they lead; the ranked one says what ranked it.
     expect(screen.getAllByText("keyword match")).toHaveLength(2);
     expect(screen.getAllByText("semantic +0.60")).toHaveLength(2);
+  });
+
+  it("keeps both reads in the session a proxy token requires", async () => {
+    useStore.setState({ view: "recall", whoami: { ...admin, read_scope: "own_session", read_user_pinned: true } });
+    render(<RecallLab />);
+    await userEvent.type(screen.getByLabelText("Session id"), "s1{Enter}");
+    await userEvent.type(screen.getByLabelText("Recall query"), "Azure");
+    await waitFor(() => expect(listMemories).toHaveBeenCalled());
+    const keyword = vi.mocked(listMemories).mock.calls[0]?.[0];
+    const ranked = vi.mocked(searchMemory).mock.calls[0]?.[2];
+    expect(keyword?.session_id).toBe("s1");
+    expect(keyword?.user_id).toBeUndefined();
+    expect(ranked?.session_id).toBe("s1");
+    expect(ranked?.user_id).toBeUndefined();
   });
 
   it("shows one row for a memory the keyword read and a legacy ranked hit both hold", async () => {
