@@ -44,6 +44,9 @@ make it a literal-search request.
 | a bundle for a task (symbols, callers, tests, history) | `loom_code_context_pack` |
 | callers, a change or modules as a Mermaid diagram | `code.diagram` through `loom_op` (`kind`); paste `mermaid` unchanged |
 | rename a symbol | `loom_code_rename_plan` (`name`, `new_name`); apply it by running its `patch_command` |
+| why this line or code exists | `code.why` via `loom_op` (`path`, `start_line`, `end_line`); `no_readable_run`: say no run you can read is linked, not that none exists |
+| review PR N or its evidence | `code.review_brief` via `loom_op` (`pr_number`; `open: true` while open) |
+| catch me up on an area | `code.catch_up` via `loom_op` (`prefix`, `path` or `symbol`); `remember: true` only if the person asks to mark it read |
 
 Pass `namespace` when the session primer names it. The MCP code tools infer
 `org` from the token. Grep UNCOMMITTED or unindexed files; abstention permits local fallback.

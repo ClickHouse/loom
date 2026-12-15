@@ -37,9 +37,10 @@ test("the loom-code skill stays short and names the MCP tools; the tables live i
   // Codex loads a skill by reading SKILL.md whole (`sed -n 1,240p`): a
   // definition question pays for the whole file before the one
   // loom_code_symbol call, and Claude Code pays it on invocation too. The file
-  // is about 4,900 chars and 84 lines (about 1,230 tokens), of which the section
-  // on other runs is about 1,130 chars. Keep the short form short.
-  assert.ok(skill.length <= 5200, `SKILL.md is ${skill.length} chars`);
+  // is about 5,300 chars and 87 lines (about 1,330 tokens), of which the section
+  // on other runs is about 1,130 chars and the rows for code.why, review briefs
+  // and catch-up about 420. Keep the short form short.
+  assert.ok(skill.length <= 5300, `SKILL.md is ${skill.length} chars`);
   assert.ok(skill.split("\n").length <= 88, "SKILL.md is over 88 lines");
   for (const tool of [
     "loom_code_symbol",
@@ -58,11 +59,25 @@ test("the loom-code skill stays short and names the MCP tools; the tables live i
   assert.match(skill, /^---\nname: loom-code\n/, "frontmatter first");
 });
 
+test("the loom-code skill routes why a line exists, PR review evidence and catch-up through loom_op", () => {
+  const row = (op) => skill.split("\n").find((line) => line.includes(`| \`${op}\` via \`loom_op\``)) ?? "";
+  assert.match(row("code.why"), /`path`, `start_line`, `end_line`/);
+  // An answer with no run names none the caller can read, not that none exists.
+  assert.match(row("code.why"), /no run you can read is linked, not that none exists/);
+  assert.match(row("code.review_brief"), /`pr_number`; `open: true` while open/);
+  // An agent's catch-up must not move the person's position.
+  assert.match(row("code.catch_up"), /`remember: true` only if the person asks/);
+  const reference = fs.readFileSync(path.join(here, "..", "skills", "loom-code", "reference.md"), "utf8");
+  for (const op of ["code.why", "code.review_brief", "code.catch_up"]) {
+    assert.ok(reference.includes(`| \`${op}\` with`), `reference.md has a row for ${op}`);
+  }
+});
+
 test("every plugin skill's SKILL.md stays under the size a host reads whole; long ones carry a reference.md", () => {
   // Codex loads a skill by reading SKILL.md in full: a long loom-mentor skill
   // costs ~4,000 tokens on a single duplicate-check question.
   const caps = {
-    "loom-code": 5200,
+    "loom-code": 5300,
     "loom-mentor": 4800,
     "loom-memory": 5900,
     "loom-status": 4400,
