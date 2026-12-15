@@ -877,7 +877,11 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    directory database (`LOOM_ROUTER_PG_DSN`)
    ([backup and recovery](./backup-and-recovery.md)). A rollback restores them.
 6. Start the new build. Under the Postgres authority, first run the lock check of step 3 of
-   the upgrade procedure until it lists no holder. A router runs `loom router migrate` and
+   the upgrade procedure until it lists no holder, then the new build's `loom migrate`: it
+   also copies the document sources' sync states into Postgres, which a boot would do under
+   the startup probe's budget, and no sync state is read before that copy ends
+   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 303, gives the
+   query that sizes it). A router runs `loom router migrate` and
    starts on the new build before the cells ([the org registry](#the-org-registry)). Then,
    before any process of a cell with `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the
    new build's fingerprint of its unchanged configuration, which no longer lists its

@@ -534,8 +534,20 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
 - after a ClickHouse restore, in the cleanup step: removes again each source worker
   registration whose account Postgres does not hold
   ([above](#connected-account-authority-after-a-restore));
+- after a Postgres restore, first (step `source_states`, right after the lease rows are
+  emptied): runs the copy of the document sources' sync states from ClickHouse, which reads
+  only its record when the restored Postgres holds its end, and after a restore to a point
+  before the copy ended copies the frozen ClickHouse rows again; nothing reads or erases a
+  sync state before it has ended;
 - after a Postgres restore, in the cleanup step: deletes again the worker accounts,
   enrollment challenges and reader links of each owner the identity provider deleted;
+- after a Postgres restore, after the cleanup step (step `source_requests`): records a
+  full sync request, under each source's lock, for every active native or assigned
+  source whose registry row, exclusion list or ClickHouse sync row was written after the
+  point (less the same margin): an update's new items or an exclusion's removal survive in
+  ClickHouse while the full request recorded with them was lost, so its documents' older
+  files would otherwise wait for the next full listing. A request that already waits is
+  kept. The dry run prints the count;
 - after a Postgres restore, before any erasure runs again: copies back into Postgres the
   refusal rows the captures of each erasure it lists recorded, and of each abandoned since
   the point or left pending by a replay, from ClickHouse's `loom.memory_refusals`, where

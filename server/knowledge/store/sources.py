@@ -1,9 +1,12 @@
 """Statements of the document-source registry (`loom.knowledge_sources`) and of
-each source's sync state (a `loom.code_index_state` row under
-`knowledge_source:<name>`).
+each source's sync state: a `loom.code_index_state` row under `knowledge_source:<name>`
+on ClickHouse, and in Postgres mode a head of `loom.cursors` with its maps' entries in
+`loom.cursor_entries` (`server/core/pg_cursors.py`), beside the `knowledge_heads` it
+feeds. There each head names the registry source id it was written for, and every read
+passes the id of the source it reads, so no source reads another's state.
 
-Both tables are ReplacingMergeTree(version): every write is a full version row and every
-read uses FINAL. A registry row changes only on add, a worker source's registration or
+The ClickHouse tables are ReplacingMergeTree(version): every write is a full version row
+and every read uses FINAL. A registry row changes only on add, a worker source's registration or
 assignment, update, rotate, remove and the retirement when its namespace goes (`code.repo.remove`,
 `namespace.delete`, `collection.delete`, the erasure step `knowledge_sources.retire`),
 all under the namespace's lease, and on `loom secrets reseal`. The reseal also takes the
@@ -23,15 +26,16 @@ Which documents are a source's: see `SYNC_WORKER_ACTOR`.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
-from server.core import ch_params, leases
+from server.core import ch_params, leases, pg, pg_cursors
 from server.core.ch import own_write_reads, sequential_reads
-from server.core.datetimes import as_aware_utc, naive_utc_now_seconds
+from server.core.datetimes import as_aware_utc, naive_utc_now_seconds, to_naive_utc
 from server.core.grant_sql import LIVE_GRANT
 from server.core.hashing import hash_text
 from server.core.naming import not_reserved_sql
@@ -55,10 +59,14 @@ from server.knowledge.domain.source_bindings import (
     worker_owner_rows,
 )
 from server.knowledge.domain.source_crawl import Options
+from server.knowledge.domain.source_exclusions import STATE_KEY_PREFIX as EXCLUSIONS_PREFIX
 from server.knowledge.domain.sources import (
+    DOCUMENT_MAPS,
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
     STATE_KEY_PREFIX,
+    SYNC_STATE_CONSUMER,
+    SYNC_STATE_COPY,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
     WorkerSourceHistory,
@@ -773,12 +781,13 @@ SUBJECT_SOURCES_MAX = 2000  # not a setting: a bound on one statement
 
 class SubjectSource(NamedTuple):
     """An active source assigned to a worker subject as that subject's poll reads it:
-    its key, its row version and its registration, without its items."""
+    its key, its row version, its registration without its items, and its id."""
 
     namespace: str
     name: str
     version: int
     config_json: str
+    source_id: str
 
 
 async def assigned_across(
@@ -789,7 +798,8 @@ async def assigned_across(
     a subject with no namespace of its own. One read on the sorting key prefix `org`
     that answers only rows naming `subject`, and never their items."""
     rows = await (ch or _default_client()).query_all(
-        f"SELECT namespace, name, version, config_json FROM {TABLE} FINAL "
+        "SELECT namespace, name, version, config_json, toString(source_id) AS source_id "
+        f"FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND active "
         f"AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
         "AND worker_subject = {subject:String} AND worker_subject != '' "
@@ -798,7 +808,11 @@ async def assigned_across(
     )
     return [
         SubjectSource(
-            str(r["namespace"]), str(r["name"]), int(r["version"]), str(r["config_json"] or "")
+            str(r["namespace"]),
+            str(r["name"]),
+            int(r["version"]),
+            str(r["config_json"] or ""),
+            str(r["source_id"]),
         )
         for r in rows
     ]
@@ -896,12 +910,30 @@ async def _insert(src: KnowledgeSource, raw: dict[str, str], *, ch: _CHClient | 
 
 
 async def read_states(
-    org: str, namespace: str, names: list[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    sources: Mapping[str, str],
+    *,
+    maps: bool = False,
+    entries: Mapping[str, Mapping[str, Collection[str]]] | None = None,
+    ch: _CHClient | None = None,
 ) -> dict[str, dict[str, str]]:
-    """{name: {state_value, detail}} of the sources that have a sync state."""
-    if not names:
+    """{name: {state_value, detail}} of the sources that have a sync state, `sources`
+    being {name: source id}. In Postgres mode a state written for another source id is
+    none, and `detail` holds the maps keyed by document (`DOCUMENT_MAPS`) only with
+    `maps`, or the entries `entries` names ({name: {map: keys}}); a read that feeds a
+    write of the state passes `maps`, or the write would drop them. ClickHouse-only
+    ignores the ids, `maps` and `entries`: its rows carry every field."""
+    if not sources:
         return {}
-    keys = {state_key(n): n for n in names}
+    if pg.enabled():
+        states = await _pg_states(
+            [(org, namespace, name, source_id) for name, source_id in sources.items()],
+            maps=maps,
+            entries=entries,
+        )
+        return {name: state for (_, _, name), state in states.items()}
+    keys = {state_key(n): n for n in sources}
     rows = await (ch or _default_client()).query_all(
         f"SELECT state_key, state_value, detail FROM {STATE_TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
@@ -918,14 +950,24 @@ async def read_states(
 
 
 async def read_states_of(
-    org: str, sources: list[tuple[str, str]], *, ch: _CHClient | None = None
+    org: str,
+    sources: Mapping[tuple[str, str], str],
+    *,
+    maps: bool = False,
+    ch: _CHClient | None = None,
 ) -> dict[tuple[str, str], dict[str, str]]:
-    """{(namespace, name): {state_value, detail}} of the `(namespace, name)` sources of
-    `org` that have a sync state: one statement for sources that span namespaces, on
-    the sorting key `(org, namespace, state_key)`, and one more for each further list
-    of keys one parameter carries (`ch_params`)."""
+    """{(namespace, name): {state_value, detail}} of the sources of `org` that have a sync
+    state, `sources` being {(namespace, name): source id}, as `read_states` reads them:
+    one statement for sources that span namespaces. On ClickHouse it reads the sorting
+    key `(org, namespace, state_key)`, one more statement for each further list of keys
+    one parameter carries (`ch_params`)."""
     if not sources:
         return {}
+    if pg.enabled():
+        states = await _pg_states(
+            [(org, ns, name, source_id) for (ns, name), source_id in sources.items()], maps=maps
+        )
+        return {(ns, name): state for (_, ns, name), state in states.items()}
     keys = {(namespace, state_key(name)): (namespace, name) for namespace, name in sources}
     client = ch or _default_client()
     rows: list[dict[str, Any]] = []
@@ -945,6 +987,138 @@ async def read_states_of(
     }
 
 
+# Keys one Postgres read of the sync pass binds.
+STATES_PAGE = 10_000  # not a setting: a bound on one statement
+
+
+async def read_states_across(
+    sources: Mapping[tuple[str, str, str], str], *, maps: bool = False
+) -> dict[tuple[str, str, str], dict[str, str]]:
+    """{(org, namespace, name): {state_value, detail}} of sources of any org, `sources`
+    being {(org, namespace, name): source id}, as `read_states` reads them: the sync
+    pass's read. In Postgres mode one statement each STATES_PAGE keys; on ClickHouse one
+    `read_states` a namespace, in turn."""
+    out: dict[tuple[str, str, str], dict[str, str]] = {}
+    if pg.enabled():
+        keys = [(org, ns, name, source_id) for (org, ns, name), source_id in sources.items()]
+        for start in range(0, len(keys), STATES_PAGE):
+            out |= await _pg_states(keys[start : start + STATES_PAGE], maps=maps)
+        return out
+    by_namespace: dict[tuple[str, str], dict[str, str]] = {}
+    for (org, ns, name), source_id in sources.items():
+        by_namespace.setdefault((org, ns), {})[name] = source_id
+    for (org, ns), names in sorted(by_namespace.items()):
+        for name, state in (await read_states(org, ns, names)).items():
+            out[(org, ns, name)] = state
+    return out
+
+
+async def _pg_states(
+    keys: list[tuple[str, str, str, str]],
+    *,
+    maps: bool,
+    entries: Mapping[str, Mapping[str, Collection[str]]] | None = None,
+) -> dict[tuple[str, str, str], dict[str, str]]:
+    """The heads of `keys` ((org, namespace, scope, source id)) with the members the read
+    asks for spliced into their detail, by (org, namespace, scope)."""
+    await pg_cursors.require_done(SYNC_STATE_COPY)
+    # No Postgres row holds a key it cannot store.
+    heads = await pg_cursors.get_many(
+        SYNC_STATE_CONSUMER, [k for k in keys if not pg.unstorable(k)]
+    )
+    held: dict[tuple[str, str, str], list[tuple[str, str]]] = {}
+    if maps:
+        for h in heads:
+            key = (h.org, h.namespace, h.scope)
+            held[key] = await pg_cursors.members(SYNC_STATE_CONSUMER, *key)
+    elif entries:
+        wanted = [
+            (h.org, h.namespace, h.scope, name, member_entry(k))
+            for h in heads
+            for name, named in (entries.get(h.scope) or {}).items()
+            for k in named
+        ]
+        for m in await pg_cursors.entries(SYNC_STATE_CONSUMER, wanted):
+            held.setdefault((m.org, m.namespace, m.scope), []).append((m.map, m.member))
+    return {
+        (h.org, h.namespace, h.scope): {
+            "state_value": h.value,
+            "detail": spliced(h.detail, held.get((h.org, h.namespace, h.scope), [])),
+        }
+        for h in heads
+    }
+
+
+def member_entry(key: Any) -> str:
+    """The `entry` of a map's entry in loom.cursor_entries: the hex SHA-256 of its JSON key
+    text, a fixed 64 bytes whatever the length of the address it names."""
+    return hashlib.sha256(_key_text(key).encode()).hexdigest()
+
+
+def _key_text(key: Any) -> str:
+    # A key json.dumps would write as text: a str as it is, anything else as its JSON.
+    return json.dumps(key if isinstance(key, str) else json.dumps(key))
+
+
+def state_row(source_id: str, state_value: str, detail: dict[str, Any]) -> pg_cursors.Row:
+    """A sync state as a loom.cursors row: each map keyed by document (`DOCUMENT_MAPS`)
+    that holds an object goes to the members, one an entry, and the rest to `detail` as
+    the ASCII JSON text ClickHouse stores; the typed columns are read from `detail` here,
+    so Postgres parses no JSON. An empty map writes no member and reads back absent."""
+    members: dict[str, dict[str, str]] = {}
+    rest: dict[str, Any] = {}
+    for name, value in detail.items():
+        if name in DOCUMENT_MAPS and isinstance(value, dict):
+            members[name] = {
+                member_entry(k): f"{_key_text(k)}:{json.dumps(v, sort_keys=True)}"
+                for k, v in value.items()
+            }
+        else:
+            rest[name] = value
+    status = detail.get("status")
+    return pg_cursors.Row(
+        source_id=source_id,
+        # A stamp is an RFC 3339 time or ''; one Postgres cannot store lists in full next.
+        value="" if pg.unstorable(state_value) else state_value,
+        detail=json.dumps(rest, sort_keys=True),
+        status=status if isinstance(status, str) and not pg.unstorable(status) else "",
+        last_synced_at=_synced_at(detail.get("last_synced_at")),
+        verified_gap_s=_gap(detail.get("verified_gap_s")),
+        members={name: held for name, held in members.items() if held},
+    )
+
+
+def _synced_at(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        at = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return as_aware_utc(at)
+
+
+def _gap(value: Any) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 2**63:
+        return value
+    return None
+
+
+def spliced(detail: str, members: list[tuple[str, str]]) -> str:
+    """`detail` with `members` ((map, member text)) as its maps, one JSON object text
+    built with no parse; `detail` as stored when there are none."""
+    if not members:
+        return detail
+    maps: dict[str, list[str]] = {}
+    for name, text in members:
+        maps.setdefault(name, []).append(text)
+    parts = ", ".join(f"{json.dumps(name)}: {{{', '.join(texts)}}}" for name, texts in maps.items())
+    body = detail.strip()
+    if body in ("", "{}"):
+        return "{" + parts + "}"
+    return f"{body[:-1]}, {parts}}}"
+
+
 class GapSource(NamedTuple):
     """An active assigned source and the seconds between its last two verified turns."""
 
@@ -954,16 +1128,39 @@ class GapSource(NamedTuple):
     gap_seconds: int
 
 
+# The active sources assigned to a worker subject, of every org.
+_ASSIGNED_WHERE = (
+    f"active AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
+    "AND worker_subject != ''"
+)
+
+
 async def sources_with_gap_above(
     bound: int, *, limit: int, ch: _CHClient | None = None
 ) -> tuple[int, list[GapSource]]:
     """How many active sources assigned to a worker subject, of every org, hold a gap
     between their last two verified turns (`verified_gap_s` of the sync state) above
-    `bound` seconds, and `limit` of them in the order of org, namespace and name. One
-    statement: the registry's active assignments select their state rows by the state
-    table's sorting key `(org, namespace, state_key)`, so what it reads follows the
-    assigned sources and not the rows the state table holds. A source whose state holds
-    no gap is left out."""
+    `bound` seconds, and `limit` of them in the order of org, namespace and name. On
+    ClickHouse one statement: the registry's active assignments select their state rows
+    by the state table's sorting key `(org, namespace, state_key)`, so what it reads
+    follows the assigned sources and not the rows the state table holds. In Postgres mode
+    the registry's statement, then one read of those keys' heads. A source whose state
+    holds no gap is left out."""
+    if pg.enabled():
+        await pg_cursors.require_done(SYNC_STATE_COPY)
+        with sequential_reads():
+            assigned = await (ch or _default_client()).query_all(
+                "SELECT org, namespace, name, toString(source_id) AS source_id "
+                f"FROM {TABLE} FINAL WHERE {_ASSIGNED_WHERE}"
+            )
+        keys = [
+            (str(r["org"]), str(r["namespace"]), str(r["name"]), str(r["source_id"]))
+            for r in assigned
+        ]
+        found, gaps = await pg_cursors.gap_above(
+            SYNC_STATE_CONSUMER, [k for k in keys if not pg.unstorable(k)], bound, limit=limit
+        )
+        return found, [GapSource(*gap) for gap in gaps]
     rows = await (ch or _default_client()).query_all(
         "SELECT org, namespace, substring(state_key, {start:UInt64}) AS source_name, "
         "JSONExtractUInt(detail, 'verified_gap_s') AS gap, count() OVER () AS found "
@@ -971,8 +1168,7 @@ async def sources_with_gap_above(
         "WHERE (org, namespace, state_key) IN ("
         "SELECT org, namespace, concat({prefix:String}, name) "
         f"FROM {TABLE} FINAL "
-        f"WHERE active AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
-        "AND worker_subject != '') "
+        f"WHERE {_ASSIGNED_WHERE}) "
         "AND JSONExtractUInt(detail, 'verified_gap_s') > {bound:UInt64} "
         "ORDER BY org, namespace, state_key LIMIT {limit:UInt64}",
         params={
@@ -1022,6 +1218,23 @@ LIMIT {{limit:UInt64}}
 """
 
 
+# The registry rows of the sources `_failing_sources_sql` counts, for the Postgres read of
+# their heads: the same filters, on the registry's namespace.
+def _served_sources_sql(scope: str) -> str:
+    return f"""
+SELECT namespace, name, toString(source_id) AS source_id
+FROM {TABLE} FINAL
+WHERE org = {{org:String}} AND active
+  AND access = '{NAMESPACE_ACCESS}' AND credential_mode = 'shared'
+  AND NOT {WORKER_HISTORY}
+  AND {not_reserved_sql()}{scope}
+  AND namespace NOT IN (
+      SELECT namespace FROM loom.namespaces FINAL
+      WHERE org = {{org:String}} AND active = false
+  )
+"""
+
+
 async def failing_sources(
     org: str,
     *,
@@ -1034,7 +1247,10 @@ async def failing_sources(
     turn failing, and `sample` of them ({namespace, name, status}), the latest first.
     `scope` is a WHERE fragment on `namespace` with its `scope_params`: the collections
     the caller cannot read (`collection_clause`), `""` only for a caller that reads
-    every one."""
+    every one. In Postgres mode the registry's statement, then one read of those keys'
+    heads."""
+    if pg.enabled():
+        return await _pg_failing_sources(org, sample, scope, scope_params, ch)
     rows = await (ch or _default_client()).query_all(
         _failing_sources_sql(scope),
         params={
@@ -1056,19 +1272,45 @@ async def failing_sources(
     ]
 
 
+async def _pg_failing_sources(
+    org: str, sample: int, scope: str, scope_params: dict[str, Any], ch: _CHClient | None
+) -> tuple[int, list[dict[str, str]]]:
+    await pg_cursors.require_done(SYNC_STATE_COPY)
+    if pg.unstorable(org):
+        return 0, []
+    with sequential_reads():
+        served_rows = await (ch or _default_client()).query_all(
+            _served_sources_sql(scope), params={**scope_params, "org": org}
+        )
+    keys = [(str(r["namespace"]), str(r["name"]), str(r["source_id"])) for r in served_rows]
+    failing, rows = await pg_cursors.failing(
+        SYNC_STATE_CONSUMER, org, [k for k in keys if not pg.unstorable(k)], limit=sample
+    )
+    return failing, [{"namespace": ns, "name": name, "status": s} for ns, name, s in rows]
+
+
 async def write_state(
     org: str,
     namespace: str,
     name: str,
     *,
+    source_id: str,
     state_value: str,
     detail: dict[str, Any],
     ch: _CHClient | None = None,
 ) -> None:
-    """Write the source's sync state as a new full version row. Its version is the
-    column's DEFAULT, the ClickHouse servers' clocks, like the registry's; every
-    writer of the `knowledge_source:*` keys leaves it out, and their rows stay
-    ordered while those clocks differ by less than the lease's handoff between writes."""
+    """Write the source's sync state; `source_id` is the registry source it is written
+    for, held by the caller under the namespace's sources lease. On ClickHouse a new full
+    version row, its version the column's DEFAULT, the ClickHouse servers' clocks, like the
+    registry's; every writer of the `knowledge_source:*` keys leaves it out, and their rows
+    stay ordered while those clocks differ by less than the lease's handoff between writes.
+    In Postgres mode the head and its members (`state_row`), the last commit under the lease
+    being the latest."""
+    if pg.enabled():
+        await pg_cursors.require_done(SYNC_STATE_COPY)
+        row = state_row(source_id, state_value, detail)
+        await pg_cursors.put(org, SYNC_STATE_CONSUMER, namespace, name, row)
+        return
     await (ch or _default_client()).insert(
         STATE_TABLE,
         [
@@ -1082,6 +1324,35 @@ async def write_state(
             }
         ],
     )
+
+
+async def sources_changed_since(
+    after: datetime, *, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """The active sources whose registry row, exclusion list or sync row (under its name,
+    or under its mirror and id) ClickHouse wrote at or after `after`, by org, namespace and
+    name: what a Postgres restore to before then may have lost the full request of."""
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE active AND ("
+            "updated_at >= {after:DateTime} "
+            "OR (org, namespace, concat({lists:String}, name)) IN ("
+            f"SELECT org, namespace, state_key FROM {STATE_TABLE} FINAL "
+            "WHERE startsWith(state_key, {lists:String}) AND updated_at >= {after:DateTime}) "
+            "OR (org, namespace, concat({states:String}, name)) IN ("
+            f"SELECT org, namespace, state_key FROM {STATE_TABLE} FINAL "
+            "WHERE startsWith(state_key, {states:String}) AND updated_at >= {after:DateTime}) "
+            "OR (org, concat({states:String}, toString(source_id))) IN ("
+            f"SELECT org, state_key FROM {STATE_TABLE} FINAL "
+            "WHERE startsWith(state_key, {states:String}) AND updated_at >= {after:DateTime})"
+            ") ORDER BY org, namespace, name",
+            params={
+                "after": to_naive_utc(after),
+                "lists": EXCLUSIONS_PREFIX,
+                "states": STATE_KEY_PREFIX,
+            },
+        )
+    return [_source(r) for r in rows]
 
 
 async def source_documents(
@@ -1559,6 +1830,7 @@ __all__ = [
     "DirectoryRow",
     "GapSource",
     "REVISIONS_PAGE",
+    "STATES_PAGE",
     "SUBJECT_SOURCES_MAX",
     "SubjectSource",
     "TABLE",
@@ -1587,13 +1859,18 @@ __all__ = [
     "latest_source",
     "lent_by",
     "list_sources",
+    "member_entry",
     "pending_delete_sources",
     "read_states",
+    "read_states_across",
     "read_states_of",
     "source_documents",
     "source_revisions",
+    "sources_changed_since",
     "sources_in",
     "sources_with_gap_above",
+    "spliced",
+    "state_row",
     "trust_made",
     "worker_history_owners",
     "write_state",

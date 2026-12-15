@@ -100,7 +100,7 @@ class _Store:
         return [c for c in self.copies if (c["namespace"], c["source_uri"]) in addresses]
 
     async def read_states(
-        self, org: str, namespace: str, names: list[str]
+        self, org: str, namespace: str, names: dict[str, str], **_: Any
     ) -> dict[str, dict[str, str]]:
         self.state_reads.append((org, namespace, sorted(names)))
         return {n: s for n, s in self.states.get(namespace, {}).items() if n in names}

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import logging
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -24,6 +26,7 @@ from server.erasure.app.saga_steps import (
 from server.erasure.store.ledger import trusted_row as _trusted_row
 from server.knowledge.app import restore_reconcile as knowledge_reconcile
 from server.knowledge.domain.restore import RestoreRefused
+from server.knowledge.domain.sources import KnowledgeSource
 from server.memory.store import pg_memory
 from server.settings import settings
 from tests.unit import clickhouse_local
@@ -81,6 +84,9 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(connected_restore, "restore_all", no_private_sources)
     monkeypatch.setattr(crawl_restore, "restore_all", no_private_sources)
     monkeypatch.setattr(worker_accounts, "owner_identities", no_owners)
+    # Nor any document source sync row to copy, or source changed past the point.
+    monkeypatch.setattr(knowledge_reconcile, "copy_source_states", _zero_knowledge)
+    monkeypatch.setattr(knowledge_reconcile, "request_full_listings", _zero_knowledge)
 
 
 @pytest.fixture(autouse=True)
@@ -578,7 +584,14 @@ def test_refusals_not_copied_back_run_no_erasure(
     )
     assert rc == 1
     assert "erase" not in order and "requeue" not in order
-    assert [step.step for step in steps] == ["leases", "list", "source_cleanup", "refusals"]
+    assert [step.step for step in steps] == [
+        "leases",
+        "source_states",
+        "list",
+        "source_cleanup",
+        "source_requests",
+        "refusals",
+    ]
     assert "refusals not copied back; run again" in capsys.readouterr().err
 
 
@@ -740,8 +753,10 @@ def test_a_step_time_keeps_its_width_on_a_whole_second(monkeypatch: pytest.Monke
             True,
             [
                 "leases",
+                "source_states",
                 "list",
                 "source_cleanup",
+                "source_requests",
                 "refusals",
                 "erasures",
                 "open_erasures",
@@ -749,7 +764,7 @@ def test_a_step_time_keeps_its_width_on_a_whole_second(monkeypatch: pytest.Monke
             ],
         ),
         ("clickhouse", False, ["list", "source_cleanup"]),
-        ("postgres", False, ["list", "source_cleanup"]),
+        ("postgres", False, ["list", "source_cleanup", "source_requests"]),
     ],
 )
 def test_each_step_that_runs_is_timed(
@@ -778,8 +793,110 @@ def test_a_step_that_stops_the_run_is_still_timed(
         cli_restore.reconcile("postgres", _now(), apply=True, live=True, ch=_CH(), steps=steps)
     )
     assert rc == 1
-    assert [step.step for step in steps] == ["leases", "list", "source_cleanup"]
+    assert [step.step for step in steps] == ["leases", "source_states", "list", "source_cleanup"]
     assert "  source_cleanup: 0.000 s" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "restored, apply, calls",
+    [
+        ("postgres", True, ["copy", ("listings", True), "replay"]),
+        ("postgres", False, [("listings", False)]),
+        ("clickhouse", True, ["replay"]),
+        ("clickhouse", False, []),
+    ],
+)
+def test_a_postgres_restore_copies_the_sync_states_before_any_replay(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    restored: str,
+    apply: bool,
+    calls: list[Any],
+) -> None:
+    """After a Postgres restore the sync states are copied before an erasure runs again,
+    and the sources changed past the point get a full listing; the dry run counts them,
+    and a ClickHouse restore runs neither."""
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    seen: list[Any] = []
+
+    async def copy(ch: Any) -> int:
+        seen.append("copy")
+        return 2
+
+    async def listings(after: datetime, *, apply: bool, ch: Any) -> int:
+        seen.append(("listings", apply))
+        return 1
+
+    async def replayed(*a: Any, **k: Any) -> str:
+        seen.append("replay")
+        return "completed"
+
+    monkeypatch.setattr(knowledge_reconcile, "copy_source_states", copy)
+    monkeypatch.setattr(knowledge_reconcile, "request_full_listings", listings)
+    monkeypatch.setattr(replay, "replay", replayed)
+    rc = asyncio.run(
+        cli_restore.reconcile(restored, _now(), apply=apply, live=True, ch=_CH(), steps=[])
+    )
+    assert rc == 0 and seen == calls
+    out = capsys.readouterr().out
+    if restored == "postgres" and not apply:
+        assert "full listings to request: 1" in out
+
+
+# The step itself, which `_restored_reads` stubs for every other case.
+_request_full_listings = knowledge_reconcile.request_full_listings
+
+
+def _source(name: str, source_id: str = "", **kw: Any) -> KnowledgeSource:
+    return KnowledgeSource(
+        org="acme",
+        namespace="docs",
+        name=name,
+        kind="gdrive",
+        source_id=source_id or f"id-{name}",
+        **kw,
+    )
+
+
+@pytest.mark.parametrize("apply", [True, False])
+def test_a_full_listing_goes_to_each_native_or_assigned_source_still_registered(
+    monkeypatch: pytest.MonkeyPatch, apply: bool
+) -> None:
+    """A worker's own source lists from its worker, and a source removed and added again
+    since ClickHouse wrote the row is another source: neither gets the request."""
+    from server.knowledge.app import sources as source_ops
+    from server.knowledge.store import sources as source_store
+
+    native = _source("drive")
+    assigned = _source("notes", credential_mode="worker", worker_subject="svc")
+    owned = _source("mine", credential_mode="worker", access="mirrored")
+    again = _source("wiki")
+    current = {s.name: s for s in (native, assigned, owned)}
+    current["wiki"] = _source("wiki", source_id="id-new")
+    asked: list[str] = []
+    point = _now()
+
+    async def changed(after: datetime, *, ch: Any) -> list[KnowledgeSource]:
+        assert after == point
+        return [native, assigned, owned, again]
+
+    async def get_source(org: str, namespace: str, name: str, *, ch: Any) -> Any:
+        return current[name]
+
+    @contextlib.asynccontextmanager
+    async def lease(org: str, namespace: str, *, ch: Any) -> AsyncIterator[None]:
+        yield
+
+    async def request(src: KnowledgeSource) -> None:
+        asked.append(src.name)
+
+    monkeypatch.setattr(source_store, "sources_changed_since", changed)
+    monkeypatch.setattr(source_store, "get_source", get_source)
+    monkeypatch.setattr(source_ops, "sources_lease", lease)
+    monkeypatch.setattr(source_ops, "request_full_turn", request)
+    found = asyncio.run(_request_full_listings(point, apply=apply, ch=None))
+    assert found == 3
+    assert asked == (["drive", "notes"] if apply else [])
 
 
 def _reconcile_json(monkeypatch: pytest.MonkeyPatch, *, apply: bool) -> int:

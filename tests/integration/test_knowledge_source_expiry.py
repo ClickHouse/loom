@@ -26,6 +26,7 @@ import pytest
 
 from tests.integration._eventually import within_cache_life
 from tests.integration._resources import unique_org
+from tests.integration._source_states import rewrite_detail
 from tests.integration.test_assigned_source_ch import _aged, _row
 from tests.integration.test_source_worker_turn_ch import (
     DIGEST,
@@ -314,19 +315,19 @@ def _imported(base: str, worker: str, org: str, names: set[str]) -> dict[str, st
 def _left(ch_client: Any, org: str, name: str, status: str, ago: timedelta, **more: Any) -> None:
     """The sync state of the source `name` as a worker left it whose last turn ended
     `status` and that last verified the source `ago` ago."""
-    key = f"knowledge_source:{name}"
-    rows = ch_client.query(
-        "SELECT state_value, detail FROM loom.code_index_state FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND state_key = {key:String}",
-        parameters={"org": org, "ns": HOME, "key": key},
-    ).result_rows
-    value, stored = (rows[0][0], json.loads(rows[0][1])) if rows else ("", {})
     at = (datetime.now(UTC) - ago).replace(microsecond=0).isoformat()
-    detail = {**stored, "status": status, "verified_at": at, "turn_ended_at": at, **more}
-    ch_client.insert(
-        "loom.code_index_state",
-        [[org, HOME, key, value, json.dumps(detail)]],
-        column_names=["org", "namespace", "state_key", "state_value", "detail"],
+    rewrite_detail(
+        ch_client,
+        org,
+        HOME,
+        name,
+        lambda stored: {
+            **stored,
+            "status": status,
+            "verified_at": at,
+            "turn_ended_at": at,
+            **more,
+        },
     )
 
 

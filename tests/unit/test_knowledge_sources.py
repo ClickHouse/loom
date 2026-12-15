@@ -118,10 +118,14 @@ class _Store:
     async def insert_source(self, src: KnowledgeSource) -> None:
         self.rows[(src.org, src.namespace, src.name)] = src
 
-    async def read_states(self, org: str, ns: str, names: list[str]) -> dict[str, Any]:
+    async def read_states(
+        self, org: str, ns: str, names: dict[str, str], **_: Any
+    ) -> dict[str, Any]:
         return {n: self.states[n] for n in names if n in self.states}
 
-    async def write_state(self, org: str, ns: str, name: str, *, state_value: str, detail: Any):
+    async def write_state(
+        self, org: str, ns: str, name: str, *, source_id: str, state_value: str, detail: Any
+    ):
         self.states[name] = {"state_value": state_value, "detail": json.dumps(detail)}
 
     async def source_documents(self, org: str, ns: str, tag: str) -> list[dict[str, Any]]:
@@ -932,7 +936,11 @@ def test_a_sync_state_write_leaves_the_version_to_the_server(
 ) -> None:
     ch = RecordingCH()
     ch.install(monkeypatch)
-    asyncio.run(store.write_state(ORG, NS, "d", state_value="", detail={"requested_at": "t"}))
+    asyncio.run(
+        store.write_state(
+            ORG, NS, "d", source_id="sid", state_value="", detail={"requested_at": "t"}
+        )
+    )
     [row] = ch.inserted("code_index_state")
     assert set(row) | {"version"} == set(column_names("code_index_state"))
     assert "version" not in row and row["state_key"] == "knowledge_source:d"
