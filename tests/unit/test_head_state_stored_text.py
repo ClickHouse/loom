@@ -138,6 +138,31 @@ def test_a_read_serves_a_text_nested_past_the_parser_as_the_text() -> None:
     assert served_row_value({"value": key, "value_json": rendered}) == rendered
 
 
+def test_a_decoded_json_column_nested_past_the_encoder_is_read_as_the_text() -> None:
+    """Fails when a row whose JSON column the client decoded raises where the column
+    nests deeper than the encoder writes: the row serves its stored text, a column with
+    no text beside it serves nothing, and a version row carries the text."""
+    from server.core.hashing import served_row_value
+    from server.memory.store import refusals
+
+    parts = 20_000
+    text = json.dumps({".".join("a" for _ in range(parts)): 1})
+    column: object = 1
+    for _ in range(parts):
+        column = {"a": column}
+    with pytest.raises(RecursionError):
+        json.dumps(column)
+    assert served_row_value({"value": text, "value_json": column}) == text
+    assert served_row_value({"value_json": column}) is None
+    assert refusals._readings({"value": text, "value_json": column}) == [text]
+    head = _selected(text, value_json=column)
+    assert head.value_json == text
+    copy = rows.build_memory_version_row(head, version=head.version + 1)
+    assert copy["value"] == text and copy["value_json"] == text
+    # A column the encoder writes is carried as its JSON text.
+    assert _selected('{"a": {"b": 1}}', value_json={"a": {"b": 1}}).value_json == '{"a": {"b": 1}}'
+
+
 def _rendered(parts: int) -> str:
     return '{"a":' * parts + "1" + "}" * parts
 

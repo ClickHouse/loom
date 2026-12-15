@@ -80,9 +80,13 @@ def served_row_value(row: Mapping[str, Any]) -> Any:
     display excerpt or stored hash. `value` is the stored text or the served projection. A
     row built for a new value, whose column is its text, reads as the value sent."""
     encoded = row.get("value_json") or "{}"
-    if isinstance(encoded, dict):
-        encoded = json.dumps(encoded)
     text = row.get("value")
+    if isinstance(encoded, dict):
+        try:
+            encoded = json.dumps(encoded)
+        except RecursionError:
+            # A decoded column nested deeper than the encoder writes: served as the text.
+            return text or None
     # The native JSON column holds objects, while strings and other scalar values live
     # in the text column.
     column = len(str(encoded)) > 2

@@ -965,12 +965,17 @@ def _bound_capture(row: Mapping[str, Any]) -> dict[str, str]:
     return {"capture_origin": "", "capture_sha256": ""}
 
 
-def _json_column_text(column: Any) -> str:
+def _json_column_text(column: Any, text: str = "") -> str:
     """A `value_json` cell as the JSON text an insert parses. A statement that selects
     the column as `toString(value_json)` hands the text; the client decodes the bare JSON
-    column into a dict, whose `str()` is no JSON."""
+    column into a dict, whose `str()` is no JSON. A dict nested deeper than the encoder
+    writes is given as `text`, the stored text of the object it holds, which the column
+    read when the row was written."""
     if isinstance(column, dict):
-        return json.dumps(column, default=str)
+        try:
+            return json.dumps(column, default=str)
+        except RecursionError:
+            return text if text.lstrip().startswith("{") else "{}"
     return str(column or "{}")
 
 
@@ -1027,7 +1032,7 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         entities=list(row.get("entities") or []),
         recall_count=int(row.get("recall_count") or 0),
         last_recalled_at=row.get("last_recalled_at"),
-        value_json=_json_column_text(row.get("value_json")),
+        value_json=_json_column_text(row.get("value_json"), value_text),
         redacted_at=row.get("redacted_at"),
         redaction_reason=row.get("redaction_reason", "") or "",
         conflict_with=[str(x) for x in (row.get("conflict_with") or [])],
