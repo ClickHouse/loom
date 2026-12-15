@@ -657,7 +657,7 @@ def _cell_url(server: str, org: str, host: Any) -> str:
         url = httpx.URL(f"https://{host}")  # the parser the sign-in itself uses
     except (ValueError, httpx.InvalidURL):
         raise refused from None
-    bare = parts.hostname and not (parts.username or parts.password or parts.path)
+    bare = parts.hostname and not parts.path
     # The whole of `host` is its netloc: no path, query or fragment, not even an empty `?`.
     if not bare or parts.netloc != host or url.host != parts.hostname:
         raise refused
