@@ -7,9 +7,9 @@ repository sent again) is not judged. The protected prefixes `namespace.register
 sets are added only by a person, once every replica runs the migration that adds them.
 
 A defect these fail on: a setter that stores its change before it judges it, or never
-judges it, one that refuses a person, one that judges a change closing nothing, a
-refusal over a namespace the caller cannot read that names it, or a prefix stored
-before the fleet enforces it."""
+judges it, one that refuses a person, one that judges a change closing nothing, one that
+passes an agent's change under Agent drafts, a refusal over a namespace the caller cannot
+read that names it, or a prefix stored before the fleet enforces it."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
 from server.knowledge.app import anchor_reconcile, document_rules, sources
 from server.knowledge.domain import document_review
 from server.knowledge.domain.sources import KnowledgeSource, items_from_config
-from server.knowledge.store.document_rules import RulesRow
+from server.knowledge.store.document_rules import RulesRow, rules_row
 from server.knowledge.store.documents import ProtectedDoc
 from tests.unit.test_knowledge_sources import FOLDER, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
@@ -245,6 +245,27 @@ async def test_every_scope_setter_judges_before_it_stores(
     await case.reopen()
     assert case.setting(world) == reopened
     assert world.judged == [[NS]], "a change that closes nothing is not judged"
+
+
+@pytest.mark.parametrize("act", list(_CASES))
+@pytest.mark.parametrize(("reach", "reason"), [(True, "review_required"), (False, "person_only")])
+async def test_every_scope_setter_refuses_an_agent_under_agent_drafts(
+    world: _World, act: document_review.ScopeAct, reach: bool, reason: str
+) -> None:
+    """Agent drafts hold the namespace's documents for a person: an agent's change that
+    would close their marks is refused 403 `review_required` before it is stored, and 403
+    `person_only`, naming nothing, to a caller who cannot read the namespace."""
+    world.rules[NS] = rules_row(ORG, NS, None, document_review="agent_drafts", updated_at=AT)
+    world.reach = reach
+    stored = world.stored()
+    with pytest.raises(AuthInsufficientError) as refused:
+        await _CASES[act].close()
+    expected = {"reason": reason, "refused_action": act}
+    if not reach and act == "source_repo":
+        expected = {}  # the source's admin check refuses a caller who cannot read it first
+    assert refused.value.extra == expected
+    assert NS not in refused.value.message or reach
+    assert world.stored() == stored, "a refused change stores nothing"
 
 
 async def test_a_repository_switch_over_a_namespace_the_caller_cannot_read_names_nothing(

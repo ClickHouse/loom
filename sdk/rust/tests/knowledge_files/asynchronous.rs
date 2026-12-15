@@ -380,6 +380,31 @@ async fn all_file_methods_preserve_defaults_options_and_generated_identity() {
 }
 
 #[tokio::test]
+async fn an_older_servers_ignored_fields_reach_the_submission_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = file(&dir, "notes.pdf");
+    let mut submitted = job("job", URI, "ns");
+    submitted["ignored_args"] = json!(["source_link", "source_modified_at"]);
+    let server = Server::new(vec![
+        response(201, upload("up", "ns"), ""),
+        response(200, submitted, ECHO),
+    ]);
+    let started = server
+        .client()
+        .knowledge_start_file_ingest_with_options(&path, configured_file())
+        .await
+        .unwrap();
+    assert_eq!(started.data.ingestion_id, "job");
+    assert_eq!(
+        started.metadata.ignored_args,
+        ["source_link", "source_modified_at"]
+    );
+    assert!(started.metadata.degraded.is_empty());
+    server.request().await;
+    assert_configured(&server.request().await, URI, "Title");
+}
+
+#[tokio::test]
 async fn raw_path_defaults_keep_special_characters_dotfiles_and_input_stem() {
     let dir = tempfile::tempdir().unwrap();
     for name in [

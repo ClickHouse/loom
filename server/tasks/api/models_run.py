@@ -7,7 +7,8 @@ session's run, since a body `run_id` on a read filters. `run.complete` closes it
 terminal status, the memories the agent RELIED on (`memories_used` → a `used`
 usage event, distinct from `recall` = returned) and an outcome that feeds the
 evidence counters. `run.get` / `run.list` render the story: goal → recalled →
-used → written → cost → outcome. `run.reliance` lists what a run was served beside
+used → written → cost → outcome. `run.active` lists the active runs of several
+namespaces, each with its state. `run.reliance` lists what a run was served beside
 what its client reported. `run.retract_credit` cancels a run's labels with
 compensating events.
 """
@@ -34,6 +35,18 @@ from server.memory.api.models_decision import DecisionRow
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 from server.tasks.domain.budgets import BudgetKind
+from server.tasks.domain.intents import (
+    INTENT_DIFF_CHARS,
+    INTENT_PATH_CHARS,
+    INTENT_PATHS,
+    INTENT_SUBAGENT_CHARS,
+    INTENT_SUMMARY_CHARS,
+    INTENT_SYMBOL_CHARS,
+    INTENT_SYMBOLS,
+    IntentSource,
+    OverlapDirection,
+    OverlapKind,
+)
 from server.tasks.domain.reliance import RelianceState
 from server.tasks.domain.repo_ref import REF_MAX
 from server.tasks.domain.run_states import (
@@ -42,6 +55,7 @@ from server.tasks.domain.run_states import (
     CHECK_NAME_CHARS,
     CHECK_TEXT_CHARS,
     CHECKS_PER_CALL,
+    CLOSED_WITHIN_TASK,
     DOING_CHARS,
     LAST_ACTION_CHARS,
     REQUIREMENT_ID_CHARS,
@@ -492,6 +506,135 @@ class RunProgressOutput(BaseModel):
     skipped: list[str] = Field(default_factory=list)
 
 
+class RunIntentInput(BaseModel):
+    """Record what a run is changing (files, symbols, a diff) and hear of the other active
+    runs on the same code: the same file, the same symbol, or a caller of a changed
+    symbol."""
+
+    org: str
+    namespace: str
+    agent: str = Field(default="", max_length=128)
+    user_id: IdentityName = Field(default=SENTINEL)
+    session_id: IdentityName = Field(default=SENTINEL)
+    # The run; "" names the run the X-Loom-Run-Id header names (the coding plugins send
+    # it), which must be active in this namespace.
+    run_id: str = Field(default="", max_length=128)
+    # The repository: owner/name, a remote URL or `repo:<id>`; "" is the run's.
+    repo: str = Field(default="", max_length=REF_MAX)
+    # The branch the change is on; "" is the run's.
+    branch: str = Field(default="", max_length=BRANCH_CHARS)
+    # Repository-relative paths of the files being changed. Lockfiles, generated and
+    # vendored files are left out.
+    paths: list[Annotated[str, Field(max_length=INTENT_PATH_CHARS)]] = Field(
+        default_factory=list, max_length=INTENT_PATHS
+    )
+    # Qualified names of the symbols the run plans to change.
+    symbols: list[Annotated[str, Field(max_length=INTENT_SYMBOL_CHARS)]] = Field(
+        default_factory=list, max_length=INTENT_SYMBOLS
+    )
+    # A unified diff of the change, as code.impact takes it: the definitions its hunks
+    # touch and their callers are recorded too.
+    diff: str = Field(default="", max_length=INTENT_DIFF_CHARS)
+    # What the run plans to change, one sentence; stored on declared intents only.
+    summary: str = Field(default="", max_length=INTENT_SUMMARY_CHARS)
+    # `declared` for what the run plans (the answer then also lists `changed_on_trunk`),
+    # `edited` for what it has changed.
+    source: IntentSource = "edited"
+    # The host's id of the subagent that made the change; "" for the main agent.
+    subagent: str = Field(
+        default="", max_length=INTENT_SUBAGENT_CHARS, json_schema_extra=MCP_HIDDEN
+    )
+
+
+class Overlap(BaseModel):
+    """Another active run working on the same code."""
+
+    # `same_path`: the same file; `same_symbol`: the same symbol; `radius`: one side
+    # changes a symbol the other side's file calls.
+    kind: OverlapKind
+    # On `radius`: `calls` when your file calls the symbol the other run changes,
+    # `called_by` when the other run's file calls the symbol you change; "" otherwise.
+    direction: OverlapDirection = ""
+    # Your file the overlap is on: the file both runs change, or on `calls` your file that
+    # calls the symbol; "" on `called_by` and for a symbol no code index places in a file.
+    path: str = ""
+    # The symbol the overlap is on; "" for a file.
+    symbol: str = ""
+    # True when the other run is not shown to you: no id, person, branch or other path.
+    hidden: bool = False
+    # True when only the other run's presence is shown to you.
+    presence_only: bool = False
+    # The other run: its id, namespace, agent, client, principal and branch, and when it
+    # was last active, ISO UTC. Absent on a hidden overlap.
+    run_id: str | None = None
+    namespace: str | None = None
+    agent: str | None = None
+    client: str | None = None
+    actor: str | None = None
+    branch: str | None = None
+    last_activity_at: str | None = None
+    # The other run's files that meet yours, at most 5. Absent on a hidden overlap.
+    their_paths: list[str] | None = None
+    # What the other run declared it plans to change. Absent on a hidden or presence
+    # overlap.
+    summary: str | None = None
+    # True when the other run is your own (another checkout of yours). Absent on a hidden
+    # overlap.
+    own: bool | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unshown(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # What is not shown is absent, not null.
+        data: dict[str, Any] = handler(self)
+        return {k: v for k, v in data.items() if v is not None}
+
+
+class TrunkChange(BaseModel):
+    # One of your files that changed on trunk since the run's base commit.
+    path: str
+    # The PR that changed it; 0 when it is known from the repository's history alone.
+    pr_number: int = 0
+    # When that PR merged, ISO UTC; "" with no PR.
+    merged_at: str = ""
+
+
+class RunIntentOutput(BaseModel):
+    # The intent rows written: one per file, symbol and caller.
+    recorded: int = 0
+    # The run the intents were recorded under.
+    run_id: str
+    # The other active runs on the same code, the closest first, at most 20.
+    overlaps: list[Overlap] = Field(default_factory=list)
+    # On a `declared` call, your files that changed on trunk since the run's base commit,
+    # at most 20.
+    changed_on_trunk: list[TrunkChange] = Field(default_factory=list)
+    # Why less was done: `off_record` (the run records nothing), `run_not_active`,
+    # `no_repository` (neither the call nor the run names a repository): nothing
+    # recorded; `repo_not_indexed`: files and named symbols recorded; no diff, caller or
+    # trunk read.
+    cause: Literal["", "repo_not_indexed", "no_repository", "run_not_active", "off_record"] = ""
+    # True when an overlap read reached its row limit: the least recently seen intents of
+    # other runs were left out.
+    truncated: bool = False
+
+
+class IntentView(BaseModel):
+    # The 10-hex id of the file's repository: the run's, or for a caller of a symbol it
+    # changes, another repository of its group.
+    repo_id: str
+    # The file, repository-relative; "" for a symbol the code index does not place.
+    path: str
+    # The symbol; "" for a file.
+    symbol: str = ""
+    # `edited` or `declared`.
+    source: str
+    # `path`, `symbol` or `radius` (a file that calls a symbol the run changes).
+    kind: str
+    # When the run first and last reported it, ISO UTC.
+    first_seen: str
+    last_seen: str
+
+
 class RunRetractCreditInput(BaseModel):
     """Cancel the usage credit of one run, or of the caller's labels over at most 30 days.
 
@@ -743,6 +886,126 @@ class RunGetOutput(BaseModel):
     checks: list[CheckSummaryView] = Field(default_factory=list)
     # The run's newest checks, at most 200, newest first.
     check_runs: list[CheckRowView] = Field(default_factory=list)
+    # What the run reported changing in its repository (run.intent), the most recently
+    # reported first, at most 500. Its rows from the code index (a file that calls a
+    # symbol it changes, a symbol at its file) are listed only when you read the code
+    # index of their repository.
+    intents: list[IntentView] = Field(default_factory=list)
+    # True when the run began more than 30 days ago, longer than intents are kept, and it
+    # lists none: any it reported have expired.
+    intents_expired: bool = False
+
+
+class RunActiveInput(BaseModel):
+    org: str
+    namespace: str
+    # Other namespaces whose runs are listed beside `namespace`'s, at most 20 (`@me` is
+    # the end user's personal collection). One the caller may not read is left out and
+    # missing from `namespaces_read`, never refused.
+    namespaces: Annotated[NamedNamespaces, Field(max_length=20)] = Field(default_factory=list)
+    # Only the runs in these repositories, at most 10: `host/owner/name`, a remote URL,
+    # `repo:<id>`, the 10-hex id, or an `owner/name` or code namespace the code index
+    # holds. A reference that names no repository id matches no run.
+    repos: list[Annotated[str, Field(min_length=1, max_length=REF_MAX)]] = Field(
+        default_factory=list, max_length=10
+    )
+    # Only the runs in these states; empty lists every state.
+    states: list[StateLabel] = Field(default_factory=list, max_length=7)
+    # Only the caller's own runs: those whose `actor` is one of the caller's spellings.
+    mine: bool = False
+    # Only the runs whose `actor` is one of these principals (`human:<subject>`,
+    # `process:<subject>`), compared in any case.
+    actors: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(
+        default_factory=list, max_length=20
+    )
+    # Only the runs of these clients (`claude-code`, `codex`, `sdk-python`, ...).
+    clients: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(
+        default_factory=list, max_length=10
+    )
+    # Only the runs working on this task; "" is no filter.
+    task_id: str = Field(default="", max_length=TASK_ID_CHARS)
+    # Also list the runs closed in this many seconds; 0 lists active runs only. Above
+    # 86,400 (a day) it needs `task_id`.
+    closed_within_seconds: int = Field(default=0, ge=0, le=CLOSED_WITHIN_TASK)
+    # Seconds with an open turn and no report after which a run reads `stuck` (`idle`),
+    # for this call; null reads `LOOM_RUN_STUCK_IDLE_SECONDS`.
+    stuck_idle_seconds: int | None = Field(default=None, ge=60, le=86_400)
+    # At most this many runs.
+    limit: int = Field(default=100, ge=1, le=500)
+
+
+class ActiveRun(BaseModel):
+    """One run `run.active` lists. Keys that are null are left off the wire."""
+
+    @model_serializer(mode="wrap")
+    def _drop_none(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return {k: v for k, v in handler(self).items() if v is not None}
+
+    # The run's id.
+    run_id: str
+    # The namespace that holds the run.
+    namespace: str
+    # The agent the run was begun for.
+    agent: str
+    # The run's client (`claude-code`, `codex`, `sdk-python`, ...).
+    client: str
+    # The principal whose run it is: the first to begin it.
+    actor: str
+    # The repository as owner/name; "" when none was reported.
+    repo: str
+    # The repository's 10-hex id; "" when the reference named none Loom can identify.
+    repo_id: str
+    # The branch the run reported; "" when none.
+    branch: str
+    # `working`, `waiting_on_person`, `stuck`, `unknown` (no live state reported yet), or
+    # the closed status.
+    state: StateLabel
+    # Why, as `run.get` answers it; "" while working.
+    reason: str
+    # Since when the state holds, ISO UTC.
+    state_since: str
+    # When the run last reported anything, ISO UTC.
+    last_activity_at: str
+    # When the run began, ISO UTC.
+    started_at: str
+    # Each check name the run reported, by name, with its newest result and streak; empty
+    # for an active run that has reported no live state.
+    checks: list[CheckSummaryView]
+    # The run's user, as run.begin took it.
+    user_id: str | None = None
+    # The run's conversation, as run.begin took it.
+    session_id: str | None = None
+    # The commit the run's checkout is at, hex; "" when not reported.
+    head_sha: str | None = None
+    # The task the run works on; "" when none.
+    task_id: str | None = None
+    # The run's goal, its first 200 characters.
+    goal: str | None = None
+    # What the run said it is doing, one sentence.
+    doing: str | None = None
+    # The run's last action, a few words.
+    last_action: str | None = None
+    # When the run closed, ISO UTC; "" while it is active.
+    closed_at: str | None = None
+    # True when the run is the caller's own: its principal is one of the caller's
+    # spellings.
+    own: bool | None = None
+    # The run's working directory, as its client recorded it (`metadata.cwd`); only on
+    # the caller's own runs, and absent when the client recorded none.
+    cwd: str | None = None
+
+
+class RunActiveOutput(BaseModel):
+    # The runs: the caller's own first, then waiting on a person, stuck, working,
+    # unknown and closed, each by last activity, newest first; at most `limit`.
+    runs: list[ActiveRun] = Field(default_factory=list)
+    # True when more runs match than `runs` holds: past `limit`, or past the 5,000 runs
+    # one call reads.
+    truncated: bool = False
+    # The namespaces read: `namespace` and each of `namespaces` the caller may read.
+    namespaces_read: list[str] = Field(default_factory=list)
+    # When the answer was computed, ISO UTC; each run's state holds at this time.
+    generated_at: str = ""
 
 
 class RunRelianceInput(BaseModel):

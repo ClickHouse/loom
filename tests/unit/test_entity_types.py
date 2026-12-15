@@ -480,7 +480,7 @@ async def test_a_failed_type_read_leaves_the_facts_read_standing(
                 raise RuntimeError("SCHEMA_PENDING")
             return await super().query_all(sql, *a, **kw)
 
-    types = await facts._types_of(
+    types = await facts.cluster_types(
         Refusing(), SCOPE, ["billing api"], EntityIdentity("o", "n"), op="facts.list"
     )
     assert (types, noted) == ({}, [("facts.list", "entity_types_unread")])
@@ -507,7 +507,7 @@ async def test_a_failed_ontology_read_is_said_and_read_again(
 
     monkeypatch.setattr(namespace_ontology, "get_client", lambda: Down())
     namespace_ontology._ontology_cache.pop(("o", "n"), None)
-    types = await facts._types_of(
+    types = await facts.cluster_types(
         RecordingCH(), SCOPE, ["billing api"], EntityIdentity("o", "n"), op="facts.related"
     )
     assert (types, noted) == ({}, [("facts.related", "entity_types_unread")])
@@ -557,7 +557,7 @@ async def test_facts_related_takes_no_type_from_another_spelling(
     ) -> dict[str, str]:
         return {"mar": "defect"}
 
-    monkeypatch.setattr(facts, "_types_of", types_of)
+    monkeypatch.setattr(facts, "cluster_types", types_of)
     monkeypatch.setattr(facts, "get_client", lambda: RecordingCH(strict=False))
     out = await facts.handle_facts_related(FactsRelatedInput(org="o", namespace="n", entity="Mars"))
     assert (out.entity, out.entity_type) == ("mars", "")

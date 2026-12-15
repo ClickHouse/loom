@@ -368,8 +368,14 @@ What an agent framework holds between turns:
   reports one check the run ran, which counts as the run's activity; `loom.run.check(...)`
   builds the same dict for the `checks` of `bot.run.progress(...)` and
   `bot.run.complete(...)`, with a new `check_id` unless given, so a resent dict is stored
-  once ([checks](../features/runs.md#checks)). In a `SyncAgent` scope, the scope's
-  `progress`, `check`, `note`, `append_note` and `trace` block.
+  once ([checks](../features/runs.md#checks)). The scope's
+  `intent(paths=..., symbols=..., diff=...)` records what the run is changing and answers
+  the other active runs on the same code (`RunClient.intent`, with `source="declared"` by
+  default, where you pass a one-sentence `summary`, or `source="edited"`); unlike
+  `progress`, a failure raises
+  ([intents and overlaps](../features/runs.md#intents-and-overlaps)). In a `SyncAgent`
+  scope, the scope's `progress`, `check`, `intent`, `note`, `append_note` and `trace`
+  block.
   `bot.run.complete(run_id, memories_used=[...], used_versions=[...])` sends the same
   list for a run closed by hand: one entry for each key, 0 for unknown
   ([the version a report names](../features/runs.md#the-version-a-report-names)). A run id that is not a
@@ -380,6 +386,11 @@ What an agent framework holds between turns:
   (or `since=`, `until=` for the caller's own labels in a window, `dry_run=True` to only
   count) cancels credit already posted. See [Runs](../features/runs.md) and
   [taking back a run's credit](../features/runs.md#taking-back-a-runs-credit).
+- `await bot.run.active(states=["waiting_on_person", "stuck"])` lists the active runs
+  of the agent's namespace and of the `namespaces` named, each with its `state`,
+  `reason` and checks, the caller's own first; `mine`, `repos`, `actors`, `clients`,
+  `task_id` and `closed_within_seconds` narrow it, and each is sent only when set
+  ([active runs](../features/runs.md#active-runs)).
 
 ```python
 async with bot.session("thread-42", user_id="u1") as s:

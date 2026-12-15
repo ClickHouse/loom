@@ -3,7 +3,7 @@
 // still import from `api.ts`.
 import { post } from "../api";
 import type { BudgetStatus, ClaimReleaseResponse, ConnectedAgentRow, Identity, RequestOpts } from "../api";
-import type { DocumentRulesOut } from "./knowledge";
+import type { DocumentReview, DocumentRulesOut } from "./knowledge";
 
 /** One row of the coding agent's own spend (`server/insights/api/models_cost.py`). */
 export interface AgentSpendRow {
@@ -313,9 +313,12 @@ export interface NamespaceInfo {
   kind?: "memory" | "code" | "qa" | "bench";
   /** "restricted": only a named-namespace ADMIN token with a direct grant may update it. */
   classification?: "standard" | "restricted" | null;
-  /** The repository its documents describe when they name none, and whether their names
-   *  written as code become anchors; absent from a server without them. */
+  /** Its rules for its documents: the repository they describe when they name none,
+   *  whether their names written as code become anchors, the protected prefixes and Agent
+   *  drafts; absent from a server without them. */
   document_rules?: DocumentRulesOut | null;
+  /** What a person's token is told where protection or Agent drafts do not hold its writes. */
+  document_rules_note?: string;
   created_at: string;
   updated_at: string;
 }
@@ -380,6 +383,10 @@ export interface NamespaceRegisterFields {
   document_repo?: string;
   /** Whether names written as code in its documents become anchors. Omit to keep it. */
   document_auto_anchors?: boolean;
+  /** Agent drafts for documents; omit to keep the stored value. */
+  document_review?: DocumentReview;
+  /** The whole list of protected prefixes; omit to keep the stored list. */
+  protected_prefixes?: string[];
 }
 
 export type RegisterResult = {
@@ -455,6 +462,12 @@ export async function registerNamespace(
   }
   if (opts.document_auto_anchors !== undefined) {
     body["document_auto_anchors"] = opts.document_auto_anchors;
+  }
+  if (opts.document_review !== undefined) {
+    body["document_review"] = opts.document_review;
+  }
+  if (opts.protected_prefixes !== undefined) {
+    body["protected_prefixes"] = opts.protected_prefixes;
   }
   return post("/v1/namespace.register", body);
 }

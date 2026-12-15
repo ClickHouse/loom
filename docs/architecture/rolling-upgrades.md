@@ -5678,6 +5678,61 @@ full stop covers it.
      can re-point a map row the pass healed, and the pass, which runs once, does not heal
      it again.
 
+291. **Agent drafts and the change note** (`loom.document_rules.document_review`,
+     `review_set_by`, `review_set_at` and `review_channel`;
+     `loom.documents.change_note` and `published_by`; `loom.document_drafts`; migrations
+     `241_document_review_policy.sql` and `242_document_drafts.sql`): turning Agent
+     drafts on is gated. N's `namespace.register` `document_review: "agent_drafts"`
+     answers 503 `rollout_incomplete` until every live replica runs migration 241
+     (`machines.fleet_at`), since N-1 publishes an agent's write; turning it off is not
+     gated. N-1 names `document_review`, `change_note`, `expected_draft_sha256`, the
+     `knowledge.get` `draft` and `draft_id` and the `knowledge.list` `has_open_draft`
+     and `my_drafts` in `ignored_args` and drops a bulk entry's; `APPLIED_FIELDS` names
+     them, so the SDKs raise `NotAppliedError`. `knowledge.draft_decide` is unknown to
+     N-1 (404). N-1 writes no drafts effect: the drafts a revision it publishes
+     overtakes read `outdated` everywhere, since every reader derives a draft's state
+     from the live head, and the next claimed act on the document stores it. A text
+     write by N-1 carries the previous revision's `change_note` and `published_by`
+     through `rmt_carry` until N's next text write. N's write answers carry `draft_id`,
+     `content_sha256` and `last_decision`, its `knowledge.get` `your_draft`, `draft`,
+     `drafts`, `change_note` and `published_by`, its `knowledge.list` `drafts`; N-1
+     serves none of them. A rollback leaves the drafts stored and serves none of them,
+     and N-1 publishes agents' writes again, so list the namespaces with Agent drafts on
+     before rolling back ([upgrades](../operations/upgrades.md)).
+
+292. **The fleet read is served by N only** (`run.active`, no migration): N-1 answers
+     404 to it, which a client reads as a server that predates the op. N reads the
+     status of each run from its run row, so a run N-1 closed, whose live state still
+     says active, lists as closed. Nothing is written, so a rollback leaves nothing
+     behind. The mixed-version gate does not check this rule.
+
+293. **A collection's document rules are copied to a new child** (`loom.document_rules`;
+     no migration): N's `collection.create` copies the parent collection's rules row to
+     the child before its directory row; N-1 copies none, so a child N-1 creates starts
+     without rules, as every collection did before. A copy only repeats rules that were
+     set through the fleet gate of rule 285 or 291, so no N-1 replica serves by then.
+     `collection.document_rules_set` is unknown to N-1 (404), and the dashboard that calls
+     it ships with N. N-1 names `knowledge.list` `protected` and `namespace.list_mine`
+     `include_review_counts` in `ignored_args`; `APPLIED_FIELDS` names them, so the SDKs
+     raise `NotAppliedError`. N's `collection.list` rows carry `document_rules` and its
+     `namespace.list_mine` rows `open_document_drafts` and `open_marks`; N-1 serves none
+     of them. A rollback leaves the copied rows, which N-1 enforces as rules 285 and 291
+     say.
+
+294. **Intents are recorded by N only, and the plugins call `run.intent` only when health
+     advertises it** (`loom.run_intents`, migration `243_run_intents.sql`): N-1 serves no
+     `run.intent` and answers it 404, reads no `X-Loom-Run-Id` claim, and answers
+     `run.get` with no `intents`. A coding plugin calls `run.intent` only while
+     `GET /v1/health` answers `run_intent_hook: true` and reads a missing key (an N-1
+     answer) as off, and any client treats a 404 from a call that reached N-1 as no
+     overlap: an intent is advisory, and the next call on N records it again. N-1's
+     erasure has no step for `loom.run_intents`:
+     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes the rows
+     in its scope. A rollback leaves the rows, which N-1 neither reads nor writes and
+     which expire 30 days after a key was last reported. `tests/unit/test_run_intent.py`
+     checks the answer of a run with no live-state row; the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

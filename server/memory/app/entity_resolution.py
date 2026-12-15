@@ -561,6 +561,14 @@ async def _map_new_names(reads: _Reads, names: list[str]) -> None:
     await store.insert_map_rows(reads.ch, rows)
 
 
+async def sharing_a_key(ch: Any, org: str, namespace: str, name: str) -> set[str]:
+    """The stored names that share a blocking key with `name` at a length its key
+    allows, read as the resolver reads a new name's candidates."""
+    keys = query_keys(name)
+    filed, _cut = await _Reads(ch, org, namespace).filed({name: keys})
+    return matched(keys, filed)
+
+
 async def _joins(reads: _Reads, plain: list[str]) -> dict[str, EntityResolutionDecision]:
     """The new names that join a head, and how: the heads of the stored names sharing a
     blocking key with each, less a candidate a `different` cut from its head, a hidden

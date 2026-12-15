@@ -78,9 +78,10 @@ def shared_host(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         },
     }
 
-    async def lookup(email: str) -> list[dict[str, Any]]:
+    async def lookup(email: str) -> identity_index.Reach:
         state["events"].append("lookup")
-        return list(state["rows"].get(index_email(email), []))
+        # A domain org is no org of the person's: the mail lists none.
+        return identity_index.Reach(list(state["rows"].get(index_email(email), [])), _row("corp"))
 
     def send(msg: EmailMessage) -> None:
         state["events"].append("mail")
@@ -221,7 +222,7 @@ def test_nothing_is_mailed_to_an_email_with_no_org(shared_host: dict[str, Any]) 
 def test_a_lookup_that_fails_mails_nothing_and_logs_no_address(
     shared_host: dict[str, Any], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    async def away(email: str) -> list[dict[str, Any]]:
+    async def away(email: str) -> identity_index.Reach:
         raise BackendUnavailableError("the router is away")
 
     monkeypatch.setattr(identity_index, "lookup", away)

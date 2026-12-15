@@ -9,7 +9,7 @@ from typing import Any
 from server.core.ch import get_client
 from server.core.vectors.private_first import each
 from server.core.vectors.search_settings import vector_search_settings
-from server.memory.app.search.embed import _bounded_embed
+from server.embedding.bound import bounded_embed
 from server.observability import degradations
 from server.observability.otel import traced
 
@@ -103,7 +103,7 @@ async def _ann_entity_boosts(
         # The boost runs as a task beside the vector legs, so it is charged to no `stage_ms`
         # stage; this span is the only place its wall is attributable.
         try:
-            emb = await _bounded_embed(embedder, entity, actual_work)
+            emb = await bounded_embed(embedder, entity, actual_work)
             with traced(
                 "ch.query.entity_vectors",
                 op="entity_boost",

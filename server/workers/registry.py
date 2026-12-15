@@ -27,7 +27,8 @@ this build does not know) stops by two calls a pass makes:
 
 A leg that only deletes, and a worker that deletes by age or at its writer's request,
 are not checked: a deletion leaves nothing behind. Every worker is in `ORG_PICKS` or
-`ORG_FREE_WORKERS` below (tests/unit/test_worker_org_picks.py).
+`ORG_FREE_WORKERS` below, and the publication lanes, which every serving process runs
+outside the supervisor, are in `LANE_PICKS` (tests/unit/test_worker_org_picks.py).
 """
 
 from __future__ import annotations
@@ -328,7 +329,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "projection_repair_enabled",
         "projection_repair_interval_seconds",
     ),
-    # The Postgres authority's revisions a request did not publish.
+    # The Postgres authority's audit outbox; the revisions a request did not publish are
+    # the publication lanes' (`server.memory.app.pg_lanes`).
     _Worker(
         "pg_delivery",
         "server.memory.workers.pg_delivery",
@@ -1124,11 +1126,8 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.memory.workers.projection_repair.run_pass",
     ),
     "pg_delivery": _picks(
-        ("server.memory.store.pg_memory.claim_due", "server.memory.store.pg_memory.claim_outbox"),
-        (
-            "server.memory.app.pg_delivery.publish_claims",
-            "server.memory.app.pg_delivery.publish_audit_outbox",
-        ),
+        "server.memory.store.pg_memory.claim_outbox",
+        "server.memory.app.pg_delivery.publish_audit_outbox",
     ),
     "knowledge_pg_delivery": _picks(
         "server.knowledge.store.pg_documents.claim_due",
@@ -1270,6 +1269,12 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "code_coverage_import": _picks("server.code.workers.coverage_import.run_pass"),
 }
 
+# The publication lanes (server/memory/app/pg_lanes.py) follow the same rule: their claim
+# leaves out the refused orgs and each pass step checks its claims (`_Pass.takes`).
+LANE_PICKS = _picks(
+    "server.memory.store.pg_memory.claim_due", "server.memory.app.pg_delivery._Pass"
+)
+
 # Every other server function or statement constant that holds SKIP LOCKED, and why it
 # is no pick: a new Postgres claim cannot go unlisted.
 NOT_PICKS: dict[str, str] = {
@@ -1287,4 +1292,5 @@ NOT_PICKS: dict[str, str] = {
     "server.memory.store.pg_memory.clear_payloads": "drops payloads ClickHouse holds",
     "server.memory.store.pg_memory.sweep_erasure_evidence": "deletes old evidence",
     "server.memory.store.pg_memory.sweep_settled": "deletes settled deliveries",
+    "server.memory.store.pg_memory.sweep_staged": "deletes staged vectors no delivery owes",
 }

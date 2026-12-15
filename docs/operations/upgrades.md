@@ -306,6 +306,15 @@ prefix on only once every live replica runs the migration: until then the call a
 Protection also needs sign-in, or a single-user server: on a server that requires no
 sign-in, turning it on answers 422 `signed_out`.
 
+## Agent drafts
+
+Migrations 241 and 242 add a namespace's Agent drafts setting, the drafts table and a
+revision's change note ([Agent drafts](../features/living-documents.md#agent-drafts)).
+A build without them publishes agents' writes, so a person can turn Agent drafts on only
+once every live replica runs migration 241: until then the call answers 503
+`rollout_incomplete`. A revision an older replica writes keeps the previous revision's
+change note until the next write by the newer build.
+
 ## Upgrade procedure
 
 Upgrading to the first release after 1.4 does not roll: it is
@@ -1483,6 +1492,20 @@ and the protected documents:
 ```sql
 SELECT namespace, source_uri FROM loom.documents FINAL
 WHERE org = {org:String} AND protected_by != ''
+```
+
+A build without [Agent drafts](#agent-drafts) publishes agents' writes again and serves
+none of the stored drafts. Before rolling back to one, list the namespaces with Agent
+drafts on, and the drafts waiting for review:
+
+```sql
+SELECT namespace FROM loom.document_rules FINAL
+WHERE org = {org:String} AND document_review != 'off'
+```
+
+```sql
+SELECT namespace, source_uri, draft_id, actor FROM loom.document_drafts FINAL
+WHERE org = {org:String} AND state = 'open'
 ```
 
 There are no down-migrations. To return to an earlier schema, restore a backup taken

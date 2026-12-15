@@ -24,12 +24,15 @@ REVISION_MAX = 2_147_483_647
 # What one document write did: a new revision is live (`published`), the call stored
 # nothing because the document already held it (`unchanged`) or because the live
 # revision was not the one it named (`conflict`), a live document was deleted
-# (`deleted`), or its title, description or tags changed or it was re-indexed
-# (`updated`).
-Outcome = Literal["published", "unchanged", "conflict", "deleted", "updated"]
+# (`deleted`), its title, description or tags changed or it was re-indexed (`updated`),
+# or an agent's add or upsert was held as a draft for a person under Agent drafts
+# (`draft`).
+Outcome = Literal["published", "unchanged", "conflict", "deleted", "updated", "draft"]
+# What a delete or a metadata change did: as `Outcome`, never `draft`.
+ChangeOutcome = Literal["published", "unchanged", "conflict", "deleted", "updated"]
 # What one `knowledge.bulk_add` entry did: as `Outcome`, or `refused`, an entry another
 # check kept from being written while the others were.
-BulkOutcome = Literal["published", "unchanged", "conflict", "refused"]
+BulkOutcome = Literal["published", "unchanged", "conflict", "refused", "draft"]
 WRITTEN: frozenset[str] = frozenset({"published", "deleted", "updated"})
 
 
@@ -208,3 +211,12 @@ def settle(expected_revision: int | None, live: Live, *, unchanged: bool) -> Set
         return Settled("unchanged", live, None)
     current = guard(expected_revision, live)
     return Settled("conflict", live, current) if current is not None else None
+
+
+def draft_guard(expected_draft_sha256: str | None, open_draft_sha256: str | None) -> bool:
+    """Whether an agent's write may store its draft: True only when it names no draft and
+    holds none open, or names the content_sha256 of the open draft it holds. A hash of a
+    draft that was decided or outdated is a conflict, never a fresh draft."""
+    if expected_draft_sha256 is None:
+        return open_draft_sha256 is None
+    return open_draft_sha256 is not None and expected_draft_sha256 == open_draft_sha256

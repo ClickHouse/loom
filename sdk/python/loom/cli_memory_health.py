@@ -57,11 +57,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import shlex
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
+from loom import cli_output
 from loom.cli_curator import _count, _line, _plural, _session, _session_options
 from loom.cli_fields import FieldError, with_flags
 from loom.cli_output import _entries, notes
@@ -265,25 +265,27 @@ def _not_listed(answer: Mapping[str, Any]) -> str:
     return UNREAD if any(unread) else ""
 
 
-def _read_where(args: argparse.Namespace, body: Mapping[str, Any]) -> str:
-    """The flags that make a printed command read where the list was read: the org the
+def _read_where(args: argparse.Namespace, body: Mapping[str, Any]) -> list[str]:
+    """The options that make a printed command read where the list was read: the org the
     body names, and the server and the profile when the person gave one."""
-    named = (("--org", body.get("org")), ("--server", args.server), ("--profile", args.profile))
-    return "".join(f" {flag} {shlex.quote(str(value))}" for flag, value in named if value)
+    org = body.get("org")
+    return cli_output.session_words(args, org=str(org) if org else None)
 
 
-def _stale_lines(row: Mapping[str, Any], where: str) -> list[str]:
+def _stale_lines(row: Mapping[str, Any], where: Sequence[str]) -> list[str]:
     """One out-of-date memory: its key, the event and its writer, then the command that
-    reads it and the one that attests it. The hash is a placeholder: an attestation names
-    the content of a read the person made."""
+    reads it and the one that attests it, each ending with the options of `where`. The
+    hash is a placeholder: an attestation names the content of a read the person made."""
     named = f"memory_id={row.get('memory_id', '')}"
-    read = shlex.join(["loom", "call", "memory.get_by_id", named])
-    sign = shlex.join(["loom", "call", "memory.verify", named])
+    read = cli_output.shell_command(["loom", "call", "memory.get_by_id", named], where)
+    # Text after the command's words: a shell quote would change the placeholder.
+    sign = cli_output.shell_command(["loom", "call", "memory.verify", named], ())
+    sign += f" if_match_sha256=<content_sha256>{cli_output.session_tail(where)}"
     return [
         f"{_line(row.get('memory_key', ''))}  {_line(row.get('phrase', ''))}  "
         f"by {_line(row.get('by') or '-')}",
-        _line(f"  read it:     {read}{where}"),
-        _line(f"  still true:  {sign} if_match_sha256=<content_sha256>{where}"),
+        _line(f"  read it:     {read}"),
+        _line(f"  still true:  {sign}"),
     ]
 
 

@@ -8,6 +8,34 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 <!-- prettier-ignore-start -->
 
+## `run.active`
+
+WHAT: The active runs (coding sessions and SDK runs) of `namespace` and the `namespaces` you name, each with its state (working, waiting_on_person, stuck or unknown), the reason and since when…
+
+`POST /v1/run.active` · MCP `loom_run_active` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `namespaces` | `list[str]` | *(computed)* | Other namespaces whose runs are listed beside `namespace`'s, at most 20 (`@me` is the end user's personal collection). |
+| `repos` | `list[str]` | *(computed)* | Only the runs in these repositories, at most 10: `host/owner/name`, a remote URL, `repo:<id>`, the 10-hex id, or an `owner/name` or code namespace the code index holds. |
+| `states` | `list[Literal['working', 'waiting_on_person', 'stuck', 'unknown', 'completed', 'failed', 'cancelled']]` | *(computed)* | Only the runs in these states; empty lists every state. |
+| `mine` | `bool` | `False` | Only the caller's own runs: those whose `actor` is one of the caller's spellings. |
+| `actors` | `list[str]` | *(computed)* | Only the runs whose `actor` is one of these principals (`human:<subject>`, `process:<subject>`), compared in any case. |
+| `clients` | `list[str]` | *(computed)* | Only the runs of these clients (`claude-code`, `codex`, `sdk-python`, ...). |
+| `task_id` | `str` | `''` | Only the runs working on this task; "" is no filter. |
+| `closed_within_seconds` | `int` | `0` | Also list the runs closed in this many seconds; 0 lists active runs only. |
+| `stuck_idle_seconds` | `int \| None` | `None` | Seconds with an open turn and no report after which a run reads `stuck` (`idle`), for this call; null reads `LOOM_RUN_STUCK_IDLE_SECONDS`. |
+| `limit` | `int` | `100` | At most this many runs. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `runs` | `list[ActiveRun]` | The runs: the caller's own first, then waiting on a person, stuck, working, unknown and closed, each by last activity, newest first; at most `limit`. |
+| `truncated` | `bool` | True when more runs match than `runs` holds: past `limit`, or past the 5,000 runs one call reads. |
+| `namespaces_read` | `list[str]` | The namespaces read: `namespace` and each of `namespaces` the caller may read. |
+| `generated_at` | `str` | When the answer was computed, ISO UTC; each run's state holds at this time. |
+
 ## `run.begin`
 
 Open a RUN — one execution of a task — BEFORE you start working on it.
@@ -169,6 +197,8 @@ Replay one run: goal, status, final response, the memories it relied on, the mem
 | `own` | `bool` | True when the run is the caller's own: its principal is one of the caller's spellings. |
 | `checks` | `list[CheckSummaryView]` | Each check name the run reported, by name, with its newest result and streak; empty when the checks cannot be read (`run_get: checks_failed` in `degraded`). |
 | `check_runs` | `list[CheckRowView]` | The run's newest checks, at most 200, newest first. |
+| `intents` | `list[IntentView]` | What the run reported changing in its repository (run.intent), the most recently reported first, at most 500. |
+| `intents_expired` | `bool` | True when the run began more than 30 days ago, longer than intents are kept, and it lists none: any it reported have expired. |
 
 ## `run.grade`
 
@@ -195,6 +225,38 @@ A verdict on a CLOSED run, usually days after it — a maintainer confirmed the 
 | `unchanged` | `int` | Closed runs that already carried this grade, source, reason and ref. |
 | `memories_counted` | `int` | Distinct memories the graded runs relied on (memories_used). |
 | `proposals_decided` | `list[RunGradeProposal]` | Proposals the owner-set `auto` policy rejected on this grade, each at `reject_after_fails` failed graded runs; no policy accepts a proposal. |
+
+## `run.intent`
+
+Record what a run is changing (files, symbols, a diff) and hear of the other active runs on the same code: the same file, the same symbol, or a caller of a changed symbol.
+
+`POST /v1/run.intent` · MCP `loom_run_intent` · role `writer` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `agent` | `str` | `''` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
+| `run_id` | `str` | `''` | The run; "" names the run the X-Loom-Run-Id header names (the coding plugins send it), which must be active in this namespace. |
+| `repo` | `str` | `''` | The repository: owner/name, a remote URL or `repo:<id>`; "" is the run's. |
+| `branch` | `str` | `''` | The branch the change is on; "" is the run's. |
+| `paths` | `list[str]` | *(computed)* | Repository-relative paths of the files being changed. |
+| `symbols` | `list[str]` | *(computed)* | Qualified names of the symbols the run plans to change. |
+| `diff` | `str` | `''` | A unified diff of the change, as code.impact takes it: the definitions its hunks touch and their callers are recorded too. |
+| `summary` | `str` | `''` | What the run plans to change, one sentence; stored on declared intents only. |
+| `source` | `Literal['edited', 'declared']` | `'edited'` | `declared` for what the run plans (the answer then also lists `changed_on_trunk`), `edited` for what it has changed. |
+| `subagent` | `str` | `''` | The host's id of the subagent that made the change; "" for the main agent. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `recorded` | `int` | The intent rows written: one per file, symbol and caller. |
+| `run_id` | `str` | The run the intents were recorded under. |
+| `overlaps` | `list[Overlap]` | The other active runs on the same code, the closest first, at most 20. |
+| `changed_on_trunk` | `list[TrunkChange]` | On a `declared` call, your files that changed on trunk since the run's base commit, at most 20. |
+| `cause` | `Literal['', 'repo_not_indexed', 'no_repository', 'run_not_active', 'off_record']` | Why less was done: `off_record` (the run records nothing), `run_not_active`, `no_repository` (neither the call nor the run names a repository): nothing recorded; `repo_not_indexed`: files and named symbols recorded; no diff, caller or… |
+| `truncated` | `bool` | True when an overlap read reached its row limit: the least recently seen intents of other runs were left out. |
 
 ## `run.list`
 

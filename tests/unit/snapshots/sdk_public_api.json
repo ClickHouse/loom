@@ -589,6 +589,10 @@
               "body",
               "options"
             ],
+            "document_rules_set": [
+              "body",
+              "options"
+            ],
             "list": [
               "body",
               "options"
@@ -1063,6 +1067,10 @@
               "options"
             ],
             "delete": [
+              "body",
+              "options"
+            ],
+            "draft_decide": [
               "body",
               "options"
             ],
@@ -1974,6 +1982,22 @@
               "body",
               "options"
             ],
+            "domain_add": [
+              "body",
+              "options"
+            ],
+            "domain_list": [
+              "body",
+              "options"
+            ],
+            "domain_remove": [
+              "body",
+              "options"
+            ],
+            "domain_verify": [
+              "body",
+              "options"
+            ],
             "get": [
               "body",
               "options"
@@ -2139,6 +2163,10 @@
         "run": {
           "class": "RunOps",
           "methods": {
+            "active": [
+              "body",
+              "options"
+            ],
             "begin": [
               "body",
               "options"
@@ -2156,6 +2184,10 @@
               "options"
             ],
             "grade": [
+              "body",
+              "options"
+            ],
+            "intent": [
               "body",
               "options"
             ],
@@ -3308,7 +3340,9 @@
           "source_modified_at",
           "expected_revision",
           "derived_from",
-          "replaces"
+          "replaces",
+          "change_note",
+          "expected_draft_sha256"
         ],
         "bulk_add": [
           "entries",
@@ -3400,7 +3434,10 @@
           "mine",
           "holds_hidden_text",
           "hidden_not_checked",
-          "exclude_replaced"
+          "exclude_replaced",
+          "has_open_draft",
+          "my_drafts",
+          "protected"
         ],
         "outline": [
           "source_uri",
@@ -3468,7 +3505,9 @@
           "source_modified_at",
           "expected_revision",
           "derived_from",
-          "replaces"
+          "replaces",
+          "change_note",
+          "expected_draft_sha256"
         ],
         "wait_for_ingest": [
           "ingestion_id",
@@ -4278,6 +4317,18 @@
     "run": {
       "class": "RunClient",
       "methods": {
+        "active": [
+          "namespaces",
+          "repos",
+          "states",
+          "mine",
+          "actors",
+          "clients",
+          "task_id",
+          "closed_within_seconds",
+          "stuck_idle_seconds",
+          "limit"
+        ],
         "begin": [
           "goal",
           "user_request",
@@ -4338,6 +4389,17 @@
           "source",
           "reason",
           "ref"
+        ],
+        "intent": [
+          "run_id",
+          "paths",
+          "symbols",
+          "diff",
+          "summary",
+          "source",
+          "repo",
+          "branch",
+          "subagent"
         ],
         "list": [
           "agent",

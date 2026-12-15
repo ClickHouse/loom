@@ -65,7 +65,6 @@ from loom.cli_docs import (
     add_command,
     address,
     client_channel,
-    command_line,
     confirm_on_terminal,
     knowledge_address,
     line,
@@ -80,6 +79,7 @@ from loom.cli_docs import (
     text_out,
     warn,
 )
+from loom.cli_output import notes, print_note_lines, print_notes, session_words, shell_command
 from loom.errors import LoomError, NotAppliedError, ValidationError
 
 if TYPE_CHECKING:
@@ -147,6 +147,8 @@ class Listed:
     rows: list[dict[str, Any]]
     checked: list[dict[str, Any]]
     mine_note: str = ""
+    # What the pages read say the server did not apply or could not read, as lines.
+    notes: tuple[str, ...] = ()
 
     def unknown(self, repo: str) -> list[dict[str, Any]]:
         """The check of `repo` when the server does not know it or the caller cannot read
@@ -304,11 +306,13 @@ async def run_stale(args: argparse.Namespace, agent: Agent) -> int:
         _forget_listing()  # its rows are not numbered, so `--row` must not read an older one
         whole = {"rows": listed.rows, "checked": listed.checked, "mine_note": listed.mine_note}
         print(json.dumps(whole, indent=2, default=str))
+        print_note_lines(listed.notes)  # the object is built here and holds neither key
         return EXIT_FAILED if repo and listed.unknown(repo) else EXIT_OK
     roles, listed = await asyncio.gather(known_roles(agent, row), listing)
     here = _Here.read()
     _print_checked(listed.checked, row, here)
     if repo and listed.unknown(repo):
+        print_note_lines(listed.notes)
         return EXIT_FAILED
     marks = [(r, m) for r in listed.rows for m in r.get("marks") or []]
     if marks:
@@ -316,7 +320,8 @@ async def run_stale(args: argparse.Namespace, agent: Agent) -> int:
     elif listed.mine_note:
         print(line(listed.mine_note))
     copies = here.copies(listed.checked)
-    rows = _print_rows(_grouped(marks) if args.by_commit else [("", marks)], roles, copies)
+    groups = _grouped(marks) if args.by_commit else [("", marks)]
+    rows = _print_rows(groups, roles, copies, session_words(args))
     _save_listing(
         StaleListing(
             server=agent.transport.base_url,
@@ -325,6 +330,7 @@ async def run_stale(args: argparse.Namespace, agent: Agent) -> int:
             rows=rows,
         )
     )
+    print_note_lines(listed.notes)
     return EXIT_OK
 
 
@@ -364,6 +370,7 @@ async def stale_listing(agent: Agent, *, repo: str, mine: bool, limit: int) -> L
     up to `limit`; a server that does not support the listing ends the command."""
     rows: list[dict[str, Any]] = []
     checked: dict[str, dict[str, Any]] = {}
+    said: list[str] = []
     note, cursor = "", None
     while len(rows) < limit:
         body: dict[str, Any] = {
@@ -383,13 +390,14 @@ async def stale_listing(agent: Agent, *, repo: str, mine: bool, limit: int) -> L
                 raise Stop(refuse_not_applied(["order"], what="listed")) from e
             raise
         rows += page.get("rows") or []
+        said += notes(page)
         for c in page.get("checked") or []:
             checked.setdefault(c["repo"], c)
         note = note or page.get("mine_note") or ""
         cursor = page.get("next_cursor")
         if not cursor:
             break
-    return Listed(rows, list(checked.values()), note)
+    return Listed(rows, list(checked.values()), note, tuple(dict.fromkeys(said)))
 
 
 def _names_field(err: ValidationError, field: str) -> bool:
@@ -493,10 +501,12 @@ def _print_rows(
     groups: Sequence[tuple[str, Sequence[Marked]]],
     roles: Mapping[str, str],
     copies: _Copies,
+    session: Sequence[str],
 ) -> list[StaleListingRow]:
     """Each mark as a numbered block: its location and class, the server's note, the
     commit's author, what this checkout's copy of the section means for it, and the line
-    to act on it; the rows as printed."""
+    to act on it; the rows as printed. `session` holds the session options the run was
+    given, which a confirm command carries."""
     listed: list[StaleListingRow] = []
     for header, pairs in groups:
         if header:
@@ -518,7 +528,7 @@ def _print_rows(
             act = (
                 CLI_TEXT["cli.stale_fixed_confirm"]
                 if verdict == "changes"
-                else _act_line(row, mark, roles)
+                else _act_line(row, mark, roles, session)
             )
             if act:
                 print(line(INDENT + act))
@@ -618,17 +628,24 @@ def _gone_name(part: Mapping[str, Any]) -> str:
     return str(was["name"]) if part.get("state") in ("moved", "changed") and renamed else ""
 
 
-def _act_line(row: Mapping[str, Any], mark: Mapping[str, Any], roles: Mapping[str, str]) -> str:
+def _act_line(
+    row: Mapping[str, Any],
+    mark: Mapping[str, Any],
+    roles: Mapping[str, str],
+    session: Sequence[str],
+) -> str:
     """What the reader can do about the mark: who can check a change they cannot read,
-    who can confirm when they cannot write the document, else the confirm line."""
+    who can confirm when they cannot write the document, else the confirm line, whose
+    command ends with `session`. Each word is quoted for a shell: a heading or an address
+    holding a backtick, `$`, a quote or a space reaches the command as written."""
     if not mark.get("change_readable", True):
         return str(mark.get("cannot_check_note") or "")
     if roles.get(row["namespace"]) == "viewer":
         return CLI_TEXT["cli.stale_needs_writer"].format(namespace=row["namespace"])
     if mark.get("cause") == "source":
-        cmd = command_line(source_confirm_argv(row, mark))
+        cmd = shell_command(source_confirm_argv(row, mark), session)
         return CLI_TEXT["cli.stale_confirm_source"].format(cmd=cmd)
-    return CLI_TEXT["cli.stale_confirm"].format(cmd=command_line(confirm_argv(row, mark)))
+    return CLI_TEXT["cli.stale_confirm"].format(cmd=shell_command(confirm_argv(row, mark), session))
 
 
 def confirm_argv(row: Mapping[str, Any], mark: Mapping[str, Any]) -> list[str]:
@@ -870,6 +887,7 @@ async def _confirm_commit(args: argparse.Namespace, agent: Agent) -> int:
     )
     if unknown := listed.unknown(repo):
         print(line(unknown[0].get("note") or ""), file=text_out(args))
+        print_note_lines(listed.notes)
         return EXIT_FAILED
     kept: dict[tuple[str, str], list[Marked]] = {}
     for row in listed.rows:
@@ -882,6 +900,8 @@ async def _confirm_commit(args: argparse.Namespace, agent: Agent) -> int:
     for pairs in kept.values():
         for row, mark in pairs:
             print(line(_where(row, mark)), file=text_out(args))
+    # --json prints the confirms' answers, which do not hold the listing's notes.
+    print_note_lines(listed.notes)
     left = False
     writable: list[tuple[str, str]] = []
     for key in kept:
@@ -1010,8 +1030,9 @@ def _report(
     """Print what the confirm did, unless --json printed the answer: each mark it cleared
     and each section it found no open mark on, or on a conflict the server's note (a
     conflict of the revision has none: each section is left, the document having changed
-    since it was read), each location once (a page's sources share the document level);
-    1 unless every section was confirmed."""
+    since it was read), each location once (a page's sources share the document level),
+    then what the answer says the server did not apply or could not read; 1 unless every
+    section was confirmed."""
     conflict = bool(answer.get("conflict"))
     note = str(answer.get("note") or "") if conflict else ""
     cleared: list[str] = []
@@ -1031,6 +1052,7 @@ def _report(
         ):
             for section in dict.fromkeys(sections):
                 say(key, location=doc.where(section))
+        print_notes(answer)
     return EXIT_NEGATIVE if conflict or not_open else EXIT_OK
 
 

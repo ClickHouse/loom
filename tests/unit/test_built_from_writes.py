@@ -7,13 +7,14 @@ A defect these fail on: an unguarded replacing load that rebuilds a page whose o
 was erased answering 409 on every retry (the claim judged it by another rule than the
 read before it); a write that adds or drops `derived_from` over the same text keeping
 the old class; an unguarded rebuild over a head another write moved storing nothing and
-answering success; `sources_linked` counting an entry that stored nothing."""
+answering success, or, in a batch, applying its list to that head; `sources_linked`
+counting an entry that stored nothing."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -155,13 +156,13 @@ def test_the_class_follows_the_sent_list_over_the_same_text(world: _World) -> No
 
 
 def _moved_before_the_claim(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Another write stores other text at the page once this one has read it."""
-    real = source_claims.holding_source
+    """Another write stores other text at the page once this one has read it, before a
+    single write's claim or a batch's."""
+    one, many = source_claims.holding_source, source_claims.holding_sources
 
-    @contextlib.asynccontextmanager
-    async def moved_first(org: str, ns: str, uri: str, **kw: Any) -> AsyncIterator[None]:
-        held = world.documents[uri]
-        world.documents[uri] = held.model_copy(
+    def move() -> None:
+        held = world.documents[PAGE]
+        world.documents[PAGE] = held.model_copy(
             update={
                 "content": "other text",
                 "content_sha256": "other",
@@ -169,14 +170,40 @@ def _moved_before_the_claim(world: _World, monkeypatch: pytest.MonkeyPatch) -> N
                 "revision": held.revision + 1,
             }
         )
-        async with real(org, ns, uri, **kw):
+
+    @contextlib.asynccontextmanager
+    async def moved_first(org: str, ns: str, uri: str, **kw: Any) -> AsyncIterator[None]:
+        move()
+        async with one(org, ns, uri, **kw):
+            yield
+
+    @contextlib.asynccontextmanager
+    async def moved_first_of_many(
+        org: str, ns: str, uris: Sequence[str], **kw: Any
+    ) -> AsyncIterator[None]:
+        move()
+        async with many(org, ns, uris, **kw):
             yield
 
     monkeypatch.setattr(source_claims, "holding_source", moved_first)
+    monkeypatch.setattr(source_claims, "holding_sources", moved_first_of_many)
 
 
+def _rebuild_one(**over: Any) -> Any:
+    return _upsert(derived_from=BUILT, **over)
+
+
+def _rebuild_in_a_batch(**over: Any) -> Any:
+    (outcome,) = _load(_entry(derived_from=BUILT, **over)).outcomes
+    return outcome
+
+
+REBUILDS = pytest.mark.parametrize("rebuild", [_rebuild_one, _rebuild_in_a_batch])
+
+
+@REBUILDS
 def test_an_unguarded_rebuild_over_a_head_another_write_moved_is_retried(
-    world: _World, monkeypatch: pytest.MonkeyPatch
+    world: _World, monkeypatch: pytest.MonkeyPatch, rebuild: Callable[..., Any]
 ) -> None:
     """The text was never embedded, so there is nothing to store over the new head: the
     call answers 409 for the caller to send it again, and applies no list."""
@@ -184,16 +211,17 @@ def test_an_unguarded_rebuild_over_a_head_another_write_moved_is_retried(
     world.effects = []
     _moved_before_the_claim(world, monkeypatch)
     with pytest.raises(HeadMoved):
-        _upsert(derived_from=BUILT)
+        rebuild()
     assert world.effects == []
 
 
+@REBUILDS
 def test_a_guarded_rebuild_over_a_head_another_write_moved_is_a_conflict(
-    world: _World, monkeypatch: pytest.MonkeyPatch
+    world: _World, monkeypatch: pytest.MonkeyPatch, rebuild: Callable[..., Any]
 ) -> None:
     _upsert(derived_from=BUILT)
     world.effects = []
     _moved_before_the_claim(world, monkeypatch)
-    out = _upsert(derived_from=BUILT, expected_revision=1)
+    out = rebuild(expected_revision=1)
     assert (out.outcome, out.revision) == ("conflict", 2)
     assert world.effects == []

@@ -1,10 +1,9 @@
-"""Postgres delivery worker: publishes committed revisions a request did not.
-
-Each pass takes the deliveries whose writer's lease ran out before it published
-them (`server.memory.app.pg_delivery`), then publishes the audit rows waiting in the
-outbox (rows an erasure moved there, or those a claim deferred because the holder it
-replaced may still insert them). What has served its time is the retention worker's
-(`server.memory.workers.pg_retention_sweep`). Runs only under the Postgres authority.
+"""Postgres delivery worker: publishes the audit outbox and reads the backlogs for the
+pipeline gauges. The outbox holds the audit rows an erasure moved there, and those a claim
+deferred because the holder it replaced may still insert them. The revisions a request did
+not publish are the publication lanes' (`server.memory.app.pg_lanes`); what has served its
+time is the retention worker's (`server.memory.workers.pg_retention_sweep`). Runs only
+under the Postgres authority.
 """
 
 from __future__ import annotations
@@ -12,7 +11,6 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from server.core import org_registry
 from server.core.error_summary import error_summary
 from server.settings import settings
 from server.workers import pass_context
@@ -23,44 +21,22 @@ log = logging.getLogger(__name__)
 
 @dataclass
 class DeliveryResult:
-    claimed: int = 0
-    published: int = 0
-    # Failed publish attempts counted on their deliveries.
-    failed: int = 0
-    # Audit rows published from the outbox (rows an erasure moved there, or those a
-    # claim deferred because the holder it replaced may still insert them).
+    # Audit rows published from the outbox.
     published_audits: int = 0
 
 
 async def run_pass() -> DeliveryResult:
-    from server.memory.app.pg_delivery import publish_audit_outbox, publish_claims
-    from server.memory.store import pg_memory
+    from server.memory.app.pg_delivery import publish_audit_outbox
 
     result = DeliveryResult()
     with record_pass("pg_delivery") as rec:
         await _read_backlog()
-        refused = await org_registry.work_refused()
-        claims = []
-        if refused is not None:  # a shut cell gate: nothing may be taken
-            claims = await pg_memory.claim_due(settings.pg_delivery_batch_rows, refused=refused)
-            if claims:
-                result.published, result.failed = await publish_claims(claims, refused=refused)
-        result.claimed = len(claims)
         result.published_audits = await publish_audit_outbox(settings.pg_delivery_batch_rows)
-        rec.outcome = {
-            "claimed": result.claimed,
-            "published": result.published,
-            "failed": result.failed,
-            "published_audits": result.published_audits,
-        }
-        if not claims and not result.published_audits:
+        rec.outcome = {"published_audits": result.published_audits}
+        if not result.published_audits:
             pass_context.mark_idle()
-        elif result.published or result.published_audits:
-            log.info(
-                "pg_delivery: published %d revisions, %d outbox audit rows",
-                result.published,
-                result.published_audits,
-            )
+        else:
+            log.info("pg_delivery: published %d outbox audit rows", result.published_audits)
     return result
 
 

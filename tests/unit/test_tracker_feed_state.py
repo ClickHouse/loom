@@ -16,6 +16,7 @@ import pytest
 import server.tracker.store.source.qa_intel as qi
 from server.auth.context import current_auth_var
 from server.cli import tracker_feed as cli
+from server.clients import linear, linear_feed
 from server.clients.github_feed import FeedProviderError, FeedTokenRefused
 from server.core.github_values import FeedInputError
 from server.core.lease_writes import FenceUnavailableError
@@ -148,15 +149,41 @@ def test_each_failure_maps_to_its_code(failure: Exception, code: str) -> None:
     assert code in sources.FEED_ERROR_CODES
 
 
-async def test_a_key_linear_refuses_reports_provider(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Only a 401 from GitHub is told apart as `credential`: the Linear client wraps a
-    refused key as the provider failure, and the report takes no code from its text."""
-    from server.clients import linear, linear_feed
+async def test_a_key_linear_refuses_reports_credential(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The class decides the code: the Linear feed client raises the refused-credential
+    class for a key the Linear client refuses, and the report takes no code from text."""
 
     async def refuse(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
         raise linear.CredentialRefused("tracker feed", "credential_refused", status=401)
 
     monkeypatch.setattr(linear_feed.linear, "graphql", refuse)
+    with pytest.raises(FeedTokenRefused) as caught:
+        await linear_feed._query("key", "query", {})
+
+    assert cli._error_code(caught.value) == "credential"
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        linear.LinearError("tracker feed", "http_403", status=403),
+        linear.RateLimited("tracker feed", "rate_limited", status=429, kind="ratelimited"),
+        linear.NotFound("tracker feed", "not_found", status=200),
+        linear.TooLarge("tracker feed", "too_large"),
+        TimeoutError(),
+    ],
+    ids=lambda v: type(v).__name__,
+)
+async def test_another_linear_failure_reports_provider(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    """Only the refused key is `credential`: a 403, a rate limit, Linear's not-found
+    error, an oversized answer and the request's time limit stay the provider failure."""
+
+    async def fail(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        raise failure
+
+    monkeypatch.setattr(linear_feed.linear, "graphql", fail)
     with pytest.raises(FeedProviderError) as caught:
         await linear_feed._query("key", "query", {})
 
