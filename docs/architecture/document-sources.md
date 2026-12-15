@@ -246,15 +246,15 @@ counted on scripted upstreams: it measures no store's latency.
 | `notion`, one page and one database of two pages               | 3                        | 74                     | covers the 8 shared and crawl sources a namespace may hold      |
 | `linear`, two projects with one document each                  | 2                        | 100                    | covers the 8 shared and crawl sources a namespace may hold      |
 | `recording`, one meeting with one recording                    | 2                        | 150                    | covers the 8 shared and crawl sources a namespace may hold      |
-| `slack`, one channel the app is in                             | 2                        | 68                     | covers the 8 shared and crawl sources a namespace may hold      |
+| `slack`, one channel the app is in                             | 3                        | 45                     | covers the 8 shared and crawl sources a namespace may hold      |
 | `crawl`, one person with one document                          | 15                       | 5                      | below the 8 shared and crawl sources a namespace may hold       |
 | `snapshot`, a registered worker source with two copies         | 2                        | 75                     | covers the 64 connected and worker sources a namespace may hold |
 | `selected_refresh`, a registered worker source with two copies | 3                        | 50                     | below the 64 connected and worker sources a namespace may hold  |
 | `assigned`, one listed document its worker does not upload     | 3, and 5 Loom operations | 8 turns in one run     | covers the 8 sources one claim reads                            |
 
 A crawl source's count holds its directory and delegation calls as well as the store's.
-A `slack` source's count is its token check and one page of the app's channels; the
-token check keeps no pace.
+A `slack` source's count is its token check, one page of the app's channels and one page
+of the channel's last three UTC days (leg 1); the token check keeps no pace.
 A `selected_refresh` source's count holds the one call that asks its source worker which
 resources the server named as changed
 ([change notices](mcp-source-worker-boundary.md#change-notices)).
@@ -2660,8 +2660,9 @@ recorded statement came over HTTP; the audit row records it with the SHA-256 of 
 notice, never the text. A confirmed call whose notice cannot be built, because the
 namespace's title was not read, answers 503 `BACKEND_UNAVAILABLE` before it writes.
 
-The sync turn (`server/knowledge/app/source_sync_slack.py`) checks the token and
-each channel and reads no message. A channel's status moves as follows:
+The sync turn (`server/knowledge/app/source_sync_slack.py`) checks the token, its
+workspace, the legal holds, the exclusion list and each channel before it reads a
+message. A channel's status moves as follows:
 
 | Stored status                                                                | Slack answers                                      | New status                                                 |
 | ---------------------------------------------------------------------------- | -------------------------------------------------- | ---------------------------------------------------------- |
@@ -2683,6 +2684,82 @@ that an older build's rewrite of the row leaves in place (`slack_sources.config_
 With no `team_id` in either, a turn takes the workspace of the documents stored, and the
 token's only when none is stored, so another workspace's token is never recorded as the
 source's.
+
+### Reading and following a channel
+
+A readable channel has two legs, each listing whole UTC days of `conversations.history`
+(999 messages a call, at most 20 pages a listing), newest first:
+
+- **Leg 1** lists today and the two UTC days before on every turn. A thread parent whose
+  reply count or last reply changed is fetched (`conversations.replies`) and written as a
+  thread; the day's unthreaded messages are written as one channel-day. A listing whose
+  messages, edits and reply counts hash as the stored copy's (`listing_sha256`) writes
+  nothing. An item that only grew is rewritten at most once an hour (`REWRITE_MIN_S`), so
+  a busy thread costs one write an hour.
+- **The walk** lists every day before today down to the read floor (`read_from` less
+  `backfill_days`, or the oldest stored day after a Read again moved `read_from` up) once
+  every `knowledge_source_sync_full_interval_seconds`, resumable at a day boundary across
+  turns (`since`, `before`, `walk_started_at`). A finished walk stamps its start as the
+  channel's `walked_at`, and the oldest of those over the readable channels is the
+  source's served `slack_changes_reflected_at`.
+
+Both legs compare each completed day with the stored copies of that day: a stored thread
+or channel-day the listing no longer shows is looked up once more (`conversations.replies`
+for a thread, the day's history for a day), and removed as `store_deleted` through
+`privacy_remove` only when that second answer agrees. A rewrite that lost a message
+queues `slack_purge_below` (the address and the revision written), and a later turn,
+once the entry is an hour old, purges the older versions with `purge_documents(...,
+below_revision=..., vectors="window")`, so no version or restorable copy keeps a message
+Slack deleted. A reply to an unthreaded message moves it into a thread, with no removal
+record: a day that keeps other messages is rewritten without it and its older versions
+are purged the same way; a day whose messages all moved is retired through `sync.retire`
+and queued in `slack_purge_whole`, purged whole an hour later (`removed_doc_ids` the
+retired head, `vectors="window"`). Each queue holds at most 500 entries and a turn purges
+at most 100.
+
+Reply edits do not change a channel's history, so two rounds read the stored threads with
+replies again (`_recheck`, at most 60 a turn): the recent round (a last message in the
+last 7 days) every 20 hours and the older round at least 5 a turn, every 7 days. Each
+turn's quota is the round's threads left over the turns left in its target, measured from
+the turns' own spacing (`_quota`). Each round keeps marks of its progress, from which it
+serves the time before which every reply edit of its threads is reflected
+(`slack_reply_edits_reflected_at`, `slack_old_reply_edits_reflected_at`).
+
+A stopped channel's documents (private, shared or deleted) are handed to `privacy_remove`
+500 a turn, unheld first, with cause `channel_change` (or `store_deleted` for a deleted
+one); the entry's `removal` reads `done` once a turn finds none left. Held documents are
+deferred, and at a hold's release the `channel_change` evaluator
+(`server/knowledge/app/slack_release.py`) cancels a removal whose channel was read again
+after it stopped, and removes the rest; a `store_deleted` removal is always removed.
+Without readable holds nothing is removed and the next turn finds the same documents
+again. A channel removed from the source has its documents retired, restorable.
+
+A turn's Slack calls use at most `SLACK_TURN_SHARE` (a quarter) of the pass's start
+window: the channel checks and leg 1 stop with half the share left, the reply rounds
+with a quarter left, and the walks take the rest. Writes count against
+`knowledge_source_sync_documents_per_pass` like any source's. One channel's failure ends
+its legs, not the turn's, and the turn's state (cursors, rounds, purge queues) is written
+however the turn ends. Names come from `users.info` through a per-process cache (6 hours,
+10,000 members), never stored beside the token.
+
+### Token lanes
+
+A pass turns its sources in the rotation's order. Each run of consecutive Slack sources
+in that order turns in lanes, one per app token (`lane_of`, the token's digest, which the
+client's pacing keys too): a lane turns its sources one after another, and up to
+`SLACK_TOKEN_LANES` (16) lanes run side by side. Every lane finishes before the next
+source of another kind starts. A lane waits up to `SLACK_LANE_LEASE_WAIT_S` (30 s) for the
+namespace's sources lease, since up to 16 lanes reach it at a block's start and at the
+window's end. Once a bound stops the pass, the cursor names the first source of the order
+that did not start, Slack or not, so every source turns once per sweep of the rotation.
+
+At the defaults this covers about 5 typical sources per token and 80 in all. Past that a
+source's turns come once per sweep of the rotation rather than once per pass, its follow
+times stop advancing, and `LoomSlackFollowBehind` fires; the remedies are more Slack apps,
+a longer `knowledge_source_sync_max_pass_seconds`, or a shorter
+`knowledge_source_sync_full_interval_seconds` ([sizing](../guides/slack-channels.md#sizing)).
+The gauge `loom.knowledge.slack_follow_lag_seconds` (`check`: `walk` or `recent_replies`)
+reads the oldest follow time of the active Slack sources from their sync state.
 
 Rejected: the Events API, which needs a public signed endpoint; the MCP source worker,
 which lists no thread as JSON and is never mined; `conversations.list`, which names every

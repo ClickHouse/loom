@@ -239,6 +239,39 @@ invariants](monitoring.md#integrity-invariants)).
 First step: the gauge that reads above 0, then its repair in the
 [integrity table](monitoring.md#integrity-invariants).
 
+## LoomSlackFollowBehind
+
+An active Slack source has not followed Slack's deletions and edits for more than 26
+hours, for an hour (gauge `loom.knowledge.slack_follow_lag_seconds`, by `check`: `walk`
+reads `slack_changes_reflected_at`, the oldest finished daily walk of the source's
+channels; `recent_replies` reads `slack_reply_edits_reflected_at`, the recent reply
+round's served time). Messages of today and the two UTC days before still leave at the
+next sync; older deletions and edits wait for the walk.
+
+First step: `loom knowledge source list` (`knowledge.source.list`) prints a line per Slack
+source with its follow times, and names the one past 26 hours. Its `status` and `error`
+say whether its turns fail or are rate limited.
+
+Causes and remedies:
+
+- **A turn larger than its share.** A Slack turn spends at most 25% of the pass's start
+  window; a source with many busy channels needs more turns for one walk. Raise
+  `knowledge_source_sync_max_pass_seconds`, or lower
+  `knowledge_source_sync_full_interval_seconds` so each walk starts sooner (every source
+  then lists in full more often). A spent `knowledge_source_sync_documents_per_pass`
+  holds writes back too.
+- **More Slack sources than one pass turns.** One Slack app token's sources turn one
+  after another, and up to 16 tokens turn side by side: about 5 typical sources per token
+  and 80 in all at the defaults. Past that, each pass starts the sources it has time for
+  and the next pass resumes at the first that did not start, so `last_synced_at` of the
+  Slack sources falls further behind than one pass plus the sync interval. Split a
+  token's sources over more Slack apps (each app is its own lane and its own Slack
+  limits), or raise `knowledge_source_sync_max_pass_seconds`: each 600 s more turns about
+  5 more sources per token.
+- **A walk that grows with the source's age.** The walk lists every message since each
+  channel was added, so an old, busy source's walk needs more turns each month
+  ([sizing](../guides/slack-channels.md#sizing)).
+
 ## LoomCodeTiersFailing
 
 Many entries of one code-index tier fail for a cause the operator owns or may own, across

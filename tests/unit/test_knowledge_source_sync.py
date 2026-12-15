@@ -11,6 +11,7 @@ import contextlib
 import dataclasses
 import json
 import re
+import time
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -22,12 +23,19 @@ import pytest
 
 from server.clients import gdrive
 from server.code.app.index import repo_registry
+from server.code.app.index.pass_budget import PassBudget
 from server.core import leases
 from server.core.ch import sequential_reads_active
 from server.core.errors import ValidationError
 from server.core.hashing import sha256_text
 from server.core.secrets_at_rest import seal
-from server.knowledge.app import extractors, source_gdrive_items, source_sync, writes
+from server.knowledge.app import (
+    extractors,
+    source_gdrive_items,
+    source_sync,
+    source_sync_slack,
+    writes,
+)
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import access_list, convert
 from server.knowledge.domain.extract.artifact import Artifact, Block, Coverage
@@ -4123,6 +4131,7 @@ def test_every_sync_kind_holds_a_checks_refusal() -> None:
         "source_sync_linear.py": 1,
         "source_sync_notion.py": 1,
         "source_sync_recording.py": 1,
+        "source_sync_slack.py": 1,
         "source_sync_worker.py": 1,
     }
     # Every call of `write_document` or `write_item` sits in one of those `try` blocks.
@@ -4216,3 +4225,140 @@ def test_a_released_file_listed_with_no_address_drops_its_record(
     assert "checks_held" not in detail and _uri("doc2") not in world.docs
     asyncio.run(source_sync.run_sync())
     assert "modifiedTime >" in _listings(world)[-1]
+
+
+# ---- shared helpers a slack turn uses, and its token lanes -------------------------------
+
+
+def test_sync_item_takes_a_slack_address_only_when_its_turn_names_the_prefix() -> None:
+    src = KnowledgeSource(ORG, NS, "chat", "slack", "id-chat")
+    start = time.monotonic()
+    run = source_sync.Pass(budget=PassBudget(start, start + 60.0), left=5)
+    f = {"id": "C1/1.000001", "modifiedTime": "2026-01-01T00:00:00.000Z"}
+    uri = "slack://T1/C1/1.000001"
+    turn = source_sync.TurnResult()
+    prior = {"source_revision": f["modifiedTime"], "source_uri": uri}
+
+    async def _fetch() -> str:
+        raise AssertionError("an unchanged item is not fetched")
+
+    assert asyncio.run(source_sync.sync_item(src, f, uri, None, run, turn, _fetch))
+    assert turn.reasons == {"no_address": 1}
+    again = source_sync.TurnResult()
+    ok = source_sync.sync_item(src, f, uri, prior, run, again, _fetch, address_prefix="slack://")
+    assert asyncio.run(ok) and again.reasons == {} and run.left == 5
+
+
+def test_grant_retries_moves_only_spent_entries_it_accepts() -> None:
+    turn = source_sync.TurnResult()
+    spent = source_sync._WAIT_PASSES
+    turn.waits = {"a": ["r", spent, "http_503"], "b": ["r", 1, "http_503"], "c": ["r", spent, "x"]}
+    granted = source_sync.grant_retries(turn, lambda file_id, reason: reason == "http_503")
+    assert granted == 1
+    assert turn.waits == {
+        "a": ["r", spent - 1, "http_503"],
+        "b": ["r", 1, "http_503"],
+        "c": ["r", spent, "x"],
+    }
+
+
+def test_a_slack_document_is_mined_once_its_last_message_is_six_hours_old() -> None:
+    now = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
+    young = {"source_uri": "u1", "source_revision": "2026-12-14T07:00:00.000Z"}
+    old = {"source_uri": "u2", "source_revision": "2026-12-14T05:00:00.000Z"}
+    slack_src = KnowledgeSource(ORG, NS, "chat", "slack", "id-chat")
+    ripe = source_sync._ripe_of(slack_src, now)
+    assert [d["source_uri"] for d in source_sync._unmined([young, old], {}, ripe=ripe)] == ["u2"]
+    assert len(source_sync._unmined([young, old], {})) == 2
+    gdrive = KnowledgeSource(ORG, NS, "docs", "gdrive", "id-docs")
+    assert source_sync._ripe_of(gdrive, now) is None
+
+
+def _slack_sources(n: int, kind: str = "slack") -> list[KnowledgeSource]:
+    return [KnowledgeSource(ORG, NS, f"{kind}-{i:02d}", kind, f"id-{kind}-{i}") for i in range(n)]
+
+
+class _Lanes:
+    """`_sync_one` as a turn that sleeps, recording what ran at once."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, lane: Callable[[KnowledgeSource], str]):
+        self.running: set[str] = set()
+        self.most = 0
+        self.order: list[str] = []
+        self.overlaps: list[tuple[str, frozenset[str]]] = []
+        self.waits: dict[str, float] = {}
+        monkeypatch.setattr(source_sync_slack, "lane_of", lane)
+        monkeypatch.setattr(source_sync, "_sync_one", self.turn)
+
+    async def turn(
+        self, src: KnowledgeSource, run: Any, result: Any, *, lease_wait_s: float = 5.0
+    ) -> None:
+        self.order.append(src.name)
+        self.waits[src.name] = lease_wait_s
+        self.overlaps.append((src.name, frozenset(self.running)))
+        self.running.add(src.name)
+        self.most = max(self.most, len(self.running))
+        await asyncio.sleep(0.01)
+        self.running.discard(src.name)
+
+
+def test_slack_sources_of_the_rest_turn_in_lanes_one_per_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lanes = _Lanes(monkeypatch, lambda s: s.name)
+    order = _slack_sources(20)
+    start = time.monotonic()
+    run = source_sync.Pass(budget=PassBudget(start, start + 60.0), left=40)
+    result = source_sync.PassResult()
+    asyncio.run(source_sync._sync_order(order, 0, order, run, result))
+    assert sorted(lanes.order) == sorted(s.name for s in order)
+    assert 1 < lanes.most <= source_sync.SLACK_TOKEN_LANES
+    assert set(lanes.waits.values()) == {source_sync.SLACK_LANE_LEASE_WAIT_S}
+
+
+def test_sources_of_one_token_turn_one_after_another(monkeypatch: pytest.MonkeyPatch) -> None:
+    lanes = _Lanes(monkeypatch, lambda s: "one-token")
+    order = _slack_sources(3)
+    start = time.monotonic()
+    run = source_sync.Pass(budget=PassBudget(start, start + 60.0), left=40)
+    asyncio.run(source_sync._sync_order(order, 0, order, run, source_sync.PassResult()))
+    assert lanes.most == 1 and lanes.order == [s.name for s in order]
+
+
+def test_another_kind_between_slack_sources_never_runs_beside_a_lane(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lanes = _Lanes(monkeypatch, lambda s: s.name)
+    slack, docs = _slack_sources(4), _slack_sources(1, "gdrive")
+    order = slack[:2] + docs + slack[2:]
+    asked = [KnowledgeSource(ORG, NS, "asked", "slack", "id-asked")]
+    start = time.monotonic()
+    run = source_sync.Pass(budget=PassBudget(start, start + 60.0), left=40)
+    asyncio.run(source_sync._sync_order(asked + order, 1, order, run, source_sync.PassResult()))
+    beside = dict(lanes.overlaps)
+    assert beside["gdrive-00"] == frozenset() and beside["asked"] == frozenset()
+    assert lanes.order.index("gdrive-00") == 3  # after the first block's two lanes
+    assert lanes.waits["gdrive-00"] == lanes.waits["asked"] == 5.0
+
+
+def test_a_pass_out_of_time_starts_nothing_more_and_resumes_at_the_first_not_started(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lanes = _Lanes(monkeypatch, lambda s: "one-token")
+    order = _slack_sources(3) + _slack_sources(1, "gdrive")
+    start = time.monotonic()
+    run = source_sync.Pass(budget=PassBudget(start, start + 60.0), left=40)
+    cursors: list[str] = []
+    monkeypatch.setattr(source_sync.pass_context, "set_cursor", cursors.append)
+    real = lanes.turn
+
+    async def _spend(src: KnowledgeSource, *a: Any, **kw: Any) -> None:
+        await real(src, *a, **kw)
+        if src.name == "slack-00":
+            run.left = 0  # the document bound is spent by the first turn
+
+    monkeypatch.setattr(source_sync, "_sync_one", _spend)
+    result = source_sync.PassResult()
+    asyncio.run(source_sync._sync_order(order, 0, order, run, result))
+    assert lanes.order == ["slack-00"] and result.cut
+    assert cursors[-1] == source_sync._cursor_of(order[1])

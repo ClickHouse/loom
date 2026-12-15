@@ -146,7 +146,13 @@ records that no active hold covers any more:
 
 1. Each `(source, cause)` group goes to the evaluator registered for the source's kind and
    cause, which answers remove, cancel or keep. A cause with no evaluator is kept, never
-   deleted.
+   deleted. The registered evaluators:
+
+   | Kind, cause               | Verdict                                                                                                                                                                                                                                                                                                     |
+   | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `slack`, `store_deleted`  | remove: Slack answered twice that the message, thread or day is gone.                                                                                                                                                                                                                                       |
+   | `slack`, `channel_change` | cancel when the channel was read again after it stopped (its `read_from` is later than the channel's `stopped_at`) and the head is still live; remove when the channel is still stopped, was removed from the source, or the source is gone; keep when the source's sync state or the heads cannot be read. |
+
 2. A restorable remove retires only what the sync worker wrote: a head that carries the
    source's tag, was written by the sync and is older than the deferral. A head a person
    rewrote, a deleted head, or one the sync wrote again after the deferral is cancelled. The retirement is a

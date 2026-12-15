@@ -6,14 +6,17 @@ starts, confirms and ends the change notifications a source's provider sends; it
 commands are in `server.cli.knowledge_source_push`. Items are
 given as pasted links (`--link`) or as JSON objects (`--item-json`);
 a credential is read from a file, never from the command line. A `slack` add or an
-update that adds channels needs `--members-notified`: without it the command prints the
-notice to post in each channel and the command that confirms it, and writes nothing; a
-field an older server did not apply ends the command with 1. `update --pause` and
+update that adds channels or reads one again (`--read-again`) needs `--members-notified`:
+without it the command prints the notice to post in each channel and the command that
+confirms it, and writes nothing; a field an older server did not apply ends the command
+with 1. `update --pause` and
 `--resume` pause and resume a worker source. `sync-now` records a sync request and
 prints when its sync pass starts; `list` names on stderr each source whose sync pass held
-a retirement, which `sync-now --accept-absent` accepts. `assign` names the worker subject
-that syncs a source and takes no credential; with `--dry-run` it previews the assignment
-in words and writes nothing. `exclude` keeps documents out of a source by their
+a retirement, which `sync-now --accept-absent` accepts, and for a Slack source how far it
+follows Slack's deletions and edits, until when Slack limited it, and each channel it
+stopped reading with the command that reads it again or removes it. `assign` names the
+worker subject that syncs a source and takes no credential; with `--dry-run` it previews
+the assignment in words and writes nothing. `exclude` keeps documents out of a source by their
 addresses, and with `--remove` lets them back in. `remove` retires a source of any kind and sends
 nothing unless the name is typed again. A pause, a resume, a refresh and a removal of a
 worker source say what becomes of its stored copies (`_copies_sentence`). The `worker-*`
@@ -252,15 +255,23 @@ def _register_add(ssub: Any) -> None:
 def _register_update(ssub: Any) -> None:
     p_update = ssub.add_parser(
         "update",
-        help="Add and remove a source's items, change its file kinds or turn its decision "
-        "mining on or off, the added items probed with the stored credential; or pause or "
-        "resume a worker source (knowledge.source.update).",
+        help="Add and remove a source's items, read a Slack channel again, change its file "
+        "kinds or turn its decision mining on or off, the added items probed with the stored "
+        "credential; or pause or resume a worker source (knowledge.source.update).",
     )
     _common(p_update)
     p_update.add_argument("--name", required=True, help="The source's name in the namespace")
     _items(p_update)
     _include(p_update)
     _items(p_update, prefix="remove-", verb="remove")
+    p_update.add_argument(
+        "--read-again",
+        action="append",
+        default=[],
+        metavar="CHANNEL_ID",
+        help="slack: a channel to read again from now, once it is public again or the app "
+        "was invited back, with the threads of its backfill days; repeatable",
+    )
     _mining(p_update)
     _pausing(p_update)
     _attesting(p_update)
@@ -821,9 +832,106 @@ def _suite_held_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str
     return [*lines, _record_results(args)] if lines else []
 
 
+# How long a Slack source's follow times may trail before `list` calls it behind: the
+# bound a source keeps while every pass turns it (`LoomSlackFollowBehind`).
+SLACK_BEHIND_S = 26 * 3600
+# What `list` says of a channel a Slack source stopped reading, by its status; `{c}` is
+# the channel, `{again}` the command that reads it again, `{remove}` the one that
+# removes it. `ok` says nothing.
+_STOPPED = {
+    "channel_private": (
+        "{c} became private. Loom removes the threads it read from it and reads it no "
+        "more. Once it is public, post the notice (the same command without "
+        "--members-notified prints it) and run: {again}"
+    ),
+    "channel_external": (
+        "{c} is now shared with another organisation. Loom removes the threads it read "
+        "from it and reads it no more. Once it is no longer shared, post the notice (the "
+        "same command without --members-notified prints it) and run: {again}"
+    ),
+    "not_in_channel": "The app was removed from {c}. Invite it back, then run: {again}",
+    "channel_not_found": "{c} was deleted in Slack. Remove it: {remove}",
+    "archived": "{c} is archived; nothing new is read.",
+}
+
+
+def _when(value: object) -> datetime | None:
+    """An answer's ISO time with its offset, or None for an empty or unreadable one."""
+    try:
+        at = datetime.fromisoformat(str(value or ""))
+    except ValueError:
+        return None
+    return at if at.tzinfo is not None else None
+
+
+def _follow_line(name: str, sync: dict[str, Any], now: datetime) -> str:
+    """How far a Slack source follows Slack's deletions and edits: the older of its walk's
+    and its recent reply round's times, a warning past `SLACK_BEHIND_S`; '' while either
+    is empty."""
+    times: list[tuple[datetime, str]] = []
+    for key in ("slack_changes_reflected_at", "slack_reply_edits_reflected_at"):
+        at = _when(sync.get(key))
+        if at is None:
+            return ""
+        times.append((at, str(sync[key])))
+    at, shown = min(times)
+    if (now - at).total_seconds() > SLACK_BEHIND_S:
+        return f"{name}: Behind: Slack deletions and edits since {shown} may still show in Loom"
+    return f"{name}: Slack deletions and edits reflected up to {shown}"
+
+
+def _channel_lines(args: argparse.Namespace, name: str, source: dict[str, Any]) -> list[str]:
+    """A line for each channel the source stopped reading, with the command that reads it
+    again or removes it, with the options the run was given."""
+    session = session_words(args)
+    words = ["loom", "knowledge", "source", "update"]
+    words += [*option("--namespace", args.namespace), *option("--name", name)]
+    lines = []
+    for channel in source.get("channels") or []:
+        if not isinstance(channel, dict):
+            continue
+        said = _STOPPED.get(str(channel.get("status") or ""))
+        if said is None:
+            continue
+        cid = _one_line(str(channel.get("id") or ""))
+        label = _one_line(str(channel.get("name") or ""))
+        again = printed_command(
+            [*words, *option("--read-again", cid), "--members-notified"], session
+        )
+        item = json.dumps({"type": "channel", "id": cid})
+        remove = printed_command([*words, *option("--remove-item-json", item)], session)
+        c = f"#{label}" if label else cid
+        lines.append(f"{_one_line(name)}: {said.format(c=c, again=again, remove=remove)}")
+    return lines
+
+
+def _slack_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
+    """For each listed Slack source: how far it follows Slack's deletions and edits, when
+    its requests continue after Slack limited them, and each channel it stopped reading.
+    An answer without the fields, an older server's, names none."""
+    now = datetime.now(UTC)
+    lines = []
+    for source in out.get("sources") or []:
+        if not isinstance(source, dict) or source.get("kind") != "slack":
+            continue
+        name = str(source.get("name") or "")
+        found = source.get("sync")
+        sync: dict[str, Any] = found if isinstance(found, dict) else {}
+        if follow := _follow_line(_one_line(name), sync, now):
+            lines.append(follow)
+        due = _when(sync.get("next_due_at"))
+        if sync.get("status") == "rate_limited" and due is not None and due > now:
+            lines.append(
+                f"{_one_line(name)}: Slack limited the requests; continues at "
+                f"{sync.get('next_due_at')}."
+            )
+        lines += _channel_lines(args, name, source)
+    return lines
+
+
 def _cmd_list(args: argparse.Namespace) -> int:
     def notes(out: dict[str, Any]) -> list[str]:
-        return _held_lines(args, out) + _suite_held_lines(args, out)
+        return _held_lines(args, out) + _suite_held_lines(args, out) + _slack_lines(args, out)
 
     return _call(args, "knowledge.source.list", {}, notes=notes)
 
@@ -873,7 +981,7 @@ _NOT_APPLIED = (
     "retry once the rollout is done."
 )
 # The fields a Slack add or update sends that an older server may not apply.
-_CHECKED_FIELDS = ("members_notified", "backfill_days")
+_CHECKED_FIELDS = ("members_notified", "backfill_days", "read_again")
 
 
 def _again(
@@ -1146,7 +1254,12 @@ def _show_removed(out: dict[str, Any]) -> None:
 def _pause(args: argparse.Namespace) -> int:
     """`update --pause` or `--resume`: the flag alone, and one line for the answer."""
     other = (args.item_json, args.link, args.remove_item_json, args.remove_link, args.include)
-    if any(other) or args.mining is not None or getattr(args, "members_notified", False):
+    if (
+        any(other)
+        or args.read_again
+        or args.mining is not None
+        or getattr(args, "members_notified", False)
+    ):
         print("--pause and --resume are given alone, with no other change", file=sys.stderr)
         return 2
 
@@ -1177,6 +1290,8 @@ def _cmd_update(args: argparse.Namespace) -> int:
         body["include"] = args.include
     if args.mining is not None:
         body["mine_decisions"] = args.mining
+    if args.read_again:
+        body["read_again"] = args.read_again
     if getattr(args, "members_notified", False):
         body["members_notified"] = True
     check = _AppliedCheck(body)
@@ -1187,12 +1302,14 @@ def _cmd_update(args: argparse.Namespace) -> int:
 
 
 def _update_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
-    """A Slack update that names channels to add without `--members-notified` is answered
-    with the notice to post: it, and the command that confirms it, with the options the
-    run was given. Any other refusal as it is."""
+    """A Slack update that names channels to add or read again without
+    `--members-notified` is answered with the notice to post: it, and the command that
+    confirms it, with the options the run was given. Any other refusal as it is."""
     if detail.get("reason") != "members_not_notified":
         return [line]
     flags = ["--name", args.name, *_item_flags(args), *_item_flags(args, "remove-")]
+    for channel in args.read_again:
+        flags += ["--read-again", channel]
     if args.mining is not None:
         flags.append("--mining" if args.mining else "--no-mining")
     notice = str(detail.get("notice") or "")

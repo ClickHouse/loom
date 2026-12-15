@@ -7570,7 +7570,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "namespace.list_mine": {"include_review_counts": ""},
     "knowledge.source.add": {"repo": "", "members_notified": "", "backfill_days": ""},
-    "knowledge.source.update": {"repo": "", "members_notified": ""},
+    "knowledge.source.update": {"repo": "", "members_notified": "", "read_again": ""},
     "knowledge.add": {
         "change_note": "",
         "derived_from": "",
@@ -19824,6 +19824,9 @@ class KnowledgeSourceSync(TypedDict, total=False):
     verified_gap_seconds: NotRequired[int]
     outside_bound: NotRequired[str]
     next_due_at: NotRequired[str]
+    slack_changes_reflected_at: NotRequired[str]
+    slack_reply_edits_reflected_at: NotRequired[str]
+    slack_old_reply_edits_reflected_at: NotRequired[str]
     documents_seen: NotRequired[int]
     changed: NotRequired[int]
     removed: NotRequired[int]
@@ -20199,6 +20202,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     paused: NotRequired[Optional[bool]]
     repo: NotRequired[Optional[str]]
     members_notified: NotRequired[Optional[bool]]
+    read_again: NotRequired[list[str]]
 
 
 class KnowledgeSourceUpdateBody(TypedDict, total=False):
@@ -20217,6 +20221,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     paused: NotRequired[Optional[bool]]
     repo: NotRequired[Optional[str]]
     members_notified: NotRequired[Optional[bool]]
+    read_again: NotRequired[list[str]]
 
 
 class KnowledgeSourceUpdateOutput(TypedDict, total=False):

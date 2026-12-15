@@ -2235,11 +2235,71 @@ and a confirmed call answers 503 `BACKEND_UNAVAILABLE` without writing. MCP refu
 never confirm for a person.
 
 `add` and `update` of a `slack` source answer 503 `OVERLOADED` (`retry_after_s` 30)
-until every live Loom process runs the build that knows the kind. A sync turn checks the
-token and each channel: a channel turned private, shared with another organisation or
-deleted is stopped and not asked again, and one the app left fails the turn with
-`not_in_channel: #<name>`. A `Retry-After` ends the turn `rate_limited`, and the next
-turn sends nothing before it passes.
+until every live Loom process runs the build that knows the kind.
+
+**Documents.** A thread with replies is one document, at
+`slack://<team>/<channel>/<thread ts>`, titled `#design · thread started 14:02 UTC · 3 Dec
+2026`. A day's messages that started no thread are one channel-day document, at
+`slack://<team>/<channel>/day/<YYYY-MM-DD>` (UTC), titled `#design · messages of 3 Dec
+2026`. A title never holds message text. The text has one section per UTC day
+(`# 3 Dec 2026 UTC`) and one paragraph per message, `Ana Lima (14:02 UTC): …`: a mention
+reads as the member's name, a link as its label and address, a file as `[file: name]`.
+A bot's message is written under the bot's name. Joins, channel events, hidden messages
+and Slackbot's are left out. Each document carries a turn map (`discussion_turns`): one
+turn per message with its speaker, time and permalink, and the speakers with their
+emails when the token holds `users:read.email`. Without `users:read` a speaker is their
+member id. A turn's `char_start` and `char_end` locate its paragraph, so a search hit
+or a mined decision cites the message, and the permalink opens it in Slack.
+
+**When documents appear.** New messages and threads appear at the next sync. A reply to a
+thread started more than two days ago appears at the channel's next daily read, within
+about a day. A thread that keeps growing is rewritten at most once an hour. A document is
+mined for decisions (origin `chat`) only once it has been quiet for six hours, so a
+discussion still under way is not mined half-way.
+
+**Following Slack.** Every turn lists today and the two UTC days before again, so a
+message, thread or day of the last two days that is deleted or edited in Slack leaves
+Loom or is rewritten at the next sync. Older ones follow at the channel's next daily read
+(the walk), which lists every day down to the read floor. Edits of replies do not show in
+a channel's history, so two rounds read the stored threads with replies again: those with
+a message in the last 7 days within about 20 hours, the older ones within 7 days. A
+document is removed as `store_deleted` only when Slack answers twice that it is gone. A
+rewrite that drops a message purges the document's older versions within the hour, so
+no older version keeps a message Slack deleted. A reply to an unthreaded message moves it
+into its thread: the day is rewritten without it, or retired and purged when every
+message of the day moved. An item over 5,000 messages is given up (`too_large`). Other
+given-up items are tried again at each daily read.
+
+`knowledge.source.list` and `inspect` answer how far a source follows Slack in its
+`sync` block: `slack_changes_reflected_at` (every deletion and edit history shows made
+before it is reflected; it moves about once a day), `slack_reply_edits_reflected_at`
+(reply edits in recent threads; usually about 20 hours behind) and
+`slack_old_reply_edits_reflected_at` (reply edits in threads quiet for more than 7
+days). The dashboard's Sources row warns once either of the first two is more than 26
+hours old, the gauge `loom.knowledge.slack_follow_lag_seconds` reports the oldest, and
+the alert [`LoomSlackFollowBehind`](../operations/alerts.md#loomslackfollowbehind) fires
+past 26 hours.
+
+**Channel statuses.** A turn checks each channel: a channel turned private
+(`channel_private`), shared with another organisation (`channel_external`) or deleted
+(`channel_not_found`) is stopped and never asked again, and Loom removes the documents
+it read from it (cause `channel_change`, or `store_deleted` for a deleted channel), up to
+500 a turn; a document under a legal hold waits for the hold's end. A channel the app
+left (`not_in_channel`) is stopped too and fails the turn with `not_in_channel:
+#<name>`, but nothing is removed. An `archived` channel keeps its documents and nothing
+new is read. **Read again** (`read_again: [C…]` on `update`, with `members_notified: true`
+as for an added channel) reads a channel that is public again, or that has the app back,
+from now, with the threads of the source's `backfill_days`; the call checks the channel
+first and refuses one still private, shared, deleted, archived or without the app. A
+removed channel's documents are retired, restorable.
+
+**Rate limits and bounds.** A `Retry-After` ends the turn `rate_limited` and sets
+`next_due_at` to the time the next request may go out; the next turn sends nothing before
+it. A Slack turn's calls take at most a quarter of the pass's 450-second start window,
+and each source on one app token turns after the other, so a deployment past about 5
+sources per token, or 80 in all, falls behind ([sizing](../guides/slack-channels.md#sizing)).
+Documents are written as the sync worker (`user_id` `-`), so erasing one user's data does
+not reach them.
 
 ### Syncing a project's documents
 

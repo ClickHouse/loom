@@ -148,6 +148,14 @@ CodeSeries = dict[str, list[tuple[float, dict[str, str]]]]
 # (`loom.view`). Each row names the threshold an operator DROP step waits on.
 _STORAGE_GAUGES: tuple[tuple[str, str, str, str], ...] = (
     (
+        "loom.knowledge.slack_follow_lag_seconds",
+        "slack_follow_lag_s",
+        "Seconds since the oldest follow-the-store time of the active Slack sources, by "
+        "check (walk: slack_changes_reflected_at; recent_replies: "
+        "slack_reply_edits_reflected_at); nothing while source sync is off",
+        "s",
+    ),
+    (
         "loom.ch.table.rows_per_mark",
         "storage_rows_per_mark",
         "sum(rows) / sum(marks) over the active parts of a table ("

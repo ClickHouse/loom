@@ -1,6 +1,6 @@
 """knowledge.source.* for a `slack` source: its add options and attestation, the probe
 of its channels, the notice to their members, its config and channel answers, and
-`update`, which adds and removes channels.
+`update`, which adds, removes and reads again channels.
 
 A slack source reads named public channels through an internal app's bot token. Each
 channel is read from when it was added (`read_from`, stamped here, never a caller's),
@@ -222,8 +222,13 @@ async def add_answer(
 def stamp(items: list[dict[str, Any]], now: datetime) -> list[dict[str, Any]]:
     """Channel items as stored: each read from `now`, ISO UTC to the second. A caller's
     `read_from` is never kept."""
-    at = now.astimezone(UTC).replace(microsecond=0).isoformat()
+    at = _read_from(now)
     return [{"type": "channel", "id": i["id"], "read_from": at} for i in items]
+
+
+def _read_from(now: datetime) -> str:
+    """When a channel added or read again at `now` reads from: ISO UTC to the second."""
+    return now.astimezone(UTC).replace(microsecond=0).isoformat()
 
 
 def initial_state(
@@ -247,6 +252,23 @@ def _entries(items: list[dict[str, Any]], found: source_probes.Probe) -> dict[st
         )
         for i in items
     }
+
+
+def _read_again(
+    items: list[dict[str, Any]], found: source_probes.Probe, prior: dict[str, Any]
+) -> dict[str, Any]:
+    """The entries of channels read again: started over from their new `read_from`, as
+    the next turn would start them, keeping when each was last seen stopped."""
+    out = {}
+    for i in items:
+        prev = prior.get(i["id"])
+        entry = slack_domain.channel_entry(prev if isinstance(prev, dict) else None)
+        out[i["id"]] = slack_domain.channel_entry(
+            read_from=i["read_from"],
+            name=found.names.get(i["id"], "") or entry["name"],
+            stopped_at=entry["stopped_at"],
+        )
+    return out
 
 
 def _backfill(value: Any) -> int | None:
@@ -343,12 +365,14 @@ async def listed(
 
 
 class _Change(NamedTuple):
-    """An update's change of a slack source, checked and its new channels probed before
-    the lease."""
+    """An update's change of a slack source, checked and its new and read-again channels
+    probed before the lease."""
 
     new: list[dict[str, Any]]
-    # Whether it names a channel to add, held or not: without the attestation it is the
-    # update's check, which writes nothing.
+    # The held channels to read again from now.
+    again: list[str]
+    # Whether it names a channel to add, held or not, or to read again: without the
+    # attestation it is the update's check, which writes nothing.
     adds: bool
     removed: list[dict[str, Any]]
     kept: list[dict[str, Any]]
@@ -373,10 +397,15 @@ async def _change(src: KnowledgeSource, input: KnowledgeSourceUpdateInput) -> _C
     absent = [i["id"] for i in removed if i["id"] not in held]
     if absent:
         raise BadConfigError(f"not a channel of the source: {absent[0]}")
+    again = list(dict.fromkeys(i.strip().upper() for i in input.read_again))
+    if unknown := [i for i in again if i not in held]:
+        raise BadConfigError(f"read_again: {unknown[0]} is not a channel of this source")
+    if both := [i for i in again if i in gone]:
+        raise BadConfigError(f"read_again: {both[0]} is also removed by this call")
     # A held channel sent again changes nothing.
     new = [i for i in added if i["id"] not in held]
-    if not new and not removed and input.mine_decisions is None and input.repo is None:
-        raise BadConfigError("name a channel to add or remove, mine_decisions or repo")
+    if not (new or removed or again) and input.mine_decisions is None and input.repo is None:
+        raise BadConfigError("name a channel to add, remove or read again, mine_decisions or repo")
     await source_ops._require_source_namespace(src.org, src.namespace)
     await source_ops._require_no_erasure(src.org, src.namespace)
     repo = await source_ops._source_repo(src.org, input.repo) if input.repo is not None else None
@@ -388,22 +417,24 @@ async def _change(src: KnowledgeSource, input: KnowledgeSourceUpdateInput) -> _C
     read = await source_ops._read_state(src)
     config = config_of(src, domain.json_object(read.get("detail", "")))
     dropped = [held[i["id"]] for i in removed]
-    if not new:
-        return _Change(new, bool(added), dropped, kept, repo, config, None, KnowledgeSourceProbe())
+    if not new and not again:
+        empty = KnowledgeSourceProbe()
+        return _Change(new, again, bool(added), dropped, kept, repo, config, None, empty)
+    probed = new + [{"type": "channel", "id": i} for i in again]
     credential = source_ops._stored_credential(src)
     with source_ops._store_refusals():
-        found = await source_probes.probe("slack", config, credential, items=new)
-    require_channels_readable(found, [i["id"] for i in new])
-    probe = source_ops._probe_answer(found, len(new), len(new))
-    return _Change(new, True, dropped, kept, repo, config, found, probe)
+        found = await source_probes.probe("slack", config, credential, items=probed)
+    require_channels_readable(found, [i["id"] for i in probed])
+    probe = source_ops._probe_answer(found, len(probed), len(probed))
+    return _Change(new, again, True, dropped, kept, repo, config, found, probe)
 
 
 async def _require_attested_update(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput, change: _Change
 ) -> None:
-    """An update naming channels to add needs `members_notified` true: without it,
-    BAD_CONFIG `members_not_notified` with the notice to post and each new channel as
-    probed. One whose channels are all held is refused alike, so the check never writes
+    """An update naming channels to add or read again needs `members_notified` true:
+    without it, BAD_CONFIG `members_not_notified` with the notice to post and each such
+    channel as probed. One whose channels are all held is refused alike, so the check never writes
     the removals or switches sent with it."""
     if not change.adds or input.members_notified is True:
         return
@@ -423,10 +454,13 @@ async def _write(
     src: KnowledgeSource,
     input: KnowledgeSourceUpdateInput,
     change: _Change,
+    items: list[dict[str, Any]],
     stamped: list[dict[str, Any]],
 ) -> tuple[KnowledgeSource, dict[str, Any]]:
     """Store the change under the sources lease; the source as updated and its sync
-    state's detail. Added channels start with their entries and a sync request."""
+    state's detail. Added channels start with their entries and a sync request; a
+    channel read again keeps its entry, which its new `read_from` makes the next turn
+    start over (keeping when it was last seen stopped)."""
     async with source_ops.sources_lease(src.org, src.namespace):
         # The probe ran outside the lease: what it checked holds only for the source as
         # it was read, so a source another change moved meanwhile is retried.
@@ -442,9 +476,7 @@ async def _write(
         if source_ops._moved(fresh, src):
             raise OverloadedError("the source changed during the probe; retry", retry_after_s=1)
         # The config is written back whole: a row an older build rewrote lost it.
-        updated = dataclasses.replace(
-            fresh, items=change.kept + stamped, config={**fresh.config, **change.config}
-        )
+        updated = dataclasses.replace(fresh, items=items, config={**fresh.config, **change.config})
         if input.mine_decisions is not None:
             updated = dataclasses.replace(updated, mine_decisions=input.mine_decisions)
         if change.repo is not None:
@@ -457,9 +489,12 @@ async def _write(
         detail = domain.json_object(state.get("detail", ""))
         if change.found is not None:
             stored = detail.get("slack_channels")
+            prior = stored if isinstance(stored, dict) else {}
+            again = [i for i in items if i["id"] in change.again]
             entries = {
-                **(stored if isinstance(stored, dict) else {}),
+                **prior,
                 **_entries(stamped, change.found),
+                **_read_again(again, change.found, prior),
             }
             detail["slack_channels"] = entries
             await source_ops._update_state(
@@ -472,16 +507,20 @@ async def _write(
 async def update(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
-    """Add and remove a slack source's channels, and set its switches. Every refusal
-    runs and every added channel is found readable before the attestation is asked:
-    without `members_notified` true, an update naming channels to add answers the notice
-    and writes nothing."""
+    """Add, remove and read again a slack source's channels, and set its switches. Every
+    refusal runs and every added or read-again channel is found readable before the
+    attestation is asked: without `members_notified` true, an update naming channels to
+    add or read again answers the notice and writes nothing."""
     await require_fleet()
     change = await _change(src, input)
     await _require_attested_update(src, input, change)
     title = await _attested_title(src.org, src.namespace, input.members_notified is True)
-    stamped = stamp(change.new, utc_now())
-    updated, detail = await _write(src, input, change, stamped)
+    now = utc_now()
+    stamped = stamp(change.new, now)
+    at = _read_from(now)
+    items = [{**i, "read_from": at} if i["id"] in change.again else i for i in change.kept]
+    items += stamped
+    updated, detail = await _write(src, input, change, items, stamped)
     notice = _notice(
         title, backfill_days=change.config["backfill_days"], mining=domain.mines(updated)
     )

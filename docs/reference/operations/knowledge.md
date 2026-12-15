@@ -1669,7 +1669,8 @@ Add items to a registered document source or remove them, change a gdrive source
 | `mine_decisions` | `bool \| None` | `None` | Shared source only: whether the sync worker mines the source's documents for decisions; default unchanged. false stops mining from the next document and leaves the decisions already mined; true is refused (BAD_CONFIG) for a mirrored source… |
 | `paused` | `bool \| None` | `None` | Worker source only: true pauses it and false resumes it; default unchanged. |
 | `repo` | `str \| None` | `None` | Shared source only: the repository its documents describe, as add takes it; '' clears it and None keeps it. |
-| `members_notified` | `bool \| None` | `None` | slack only: true says the caller posted the notice in each channel added; required with add_items or add_links on a slack source (without it the call checks the channels and answers the notice, writing nothing), recorded in the audit log… |
+| `members_notified` | `bool \| None` | `None` | slack only: true says the caller posted the notice in each channel added or read again; required with add_items, add_links or read_again on a slack source (without it the call checks the channels and answers the notice, writing nothing)… |
+| `read_again` | `list[str]` | *(computed)* | slack only: channel ids the source holds to check and read again from now, each with its backfill_days before; after a channel turned private, was shared, deleted, archived or the app was removed. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

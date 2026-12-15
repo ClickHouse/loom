@@ -2791,3 +2791,109 @@ describe("a source's excluded documents", () => {
     expect(screen.getByRole("dialog", { name: "design-docs" })).toBeInTheDocument();
   });
 });
+
+describe("a slack source's row", () => {
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    useStore.setState({ whoami: null, sessionExpired: false });
+  });
+
+  const channel = (id: string, name: string, status = "ok") => ({ id, name, status, read_from: "" });
+  const SLACK: KnowledgeSource = {
+    ...LISTED.sources[0]!,
+    name: "eng-slack",
+    kind: "slack",
+    config: {},
+    items: [
+      { type: "channel", id: "C0123ABCD" },
+      { type: "channel", id: "C0456EFGH" },
+    ],
+    channels: [channel("C0123ABCD", "design"), channel("C0456EFGH", "leadership")],
+  };
+  const row = async () => {
+    const button = await screen.findByRole("button", { name: "eng-slack" });
+    return button.closest("li") as HTMLElement;
+  };
+
+  it("a healthy source shows its channel count and no channel line", async () => {
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [SLACK] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const li = await row();
+    expect(within(li).getByText("2 channels")).toBeInTheDocument();
+    expect(li.textContent).not.toMatch(/became private|Slack limited|Behind:/);
+  });
+
+  it("names the first stopped channel, and no raw not_in_channel error beside it", async () => {
+    const stopped: KnowledgeSource = {
+      ...SLACK,
+      channels: [
+        channel("C0123ABCD", "design", "not_in_channel"),
+        channel("C0456EFGH", "leadership", "channel_private"),
+      ],
+      sync: { ...SLACK.sync, status: "failed", error: "not_in_channel: #design" },
+    };
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [stopped] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const li = await row();
+    expect(
+      within(li).getByText(
+        "The app was removed from #design. Nothing was deleted. Invite it back, then read the channel again. +1 more",
+      ),
+    ).toBeInTheDocument();
+    expect(within(li).queryByText("not_in_channel: #design")).toBeNull();
+  });
+
+  it("shows when a rate-limited source continues, and a warning past 26 hours behind", async () => {
+    const due = new Date(Date.now() + 12 * 60_000).toISOString();
+    const behind = new Date(Date.now() - 30 * 3600_000).toISOString();
+    const limited: KnowledgeSource = {
+      ...SLACK,
+      sync: {
+        ...SLACK.sync,
+        status: "rate_limited",
+        error: "rate_limited",
+        next_due_at: due,
+        slack_changes_reflected_at: behind,
+        slack_reply_edits_reflected_at: new Date().toISOString(),
+      },
+    };
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [limited] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const li = await row();
+    expect(
+      within(li).getByText(new RegExp(`^Slack limited the requests; continues at ${listTimeTitle(due)}`)),
+    ).toBeInTheDocument();
+    expect(
+      within(li).getByText(
+        `Behind: messages deleted or edited in Slack since ${listTimeTitle(behind)} may still show in Loom.`,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("opens the source's details on its Channels heading from Read a channel again…", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    const stopped: KnowledgeSource = {
+      ...SLACK,
+      channels: [channel("C0123ABCD", "design"), channel("C0456EFGH", "leadership", "channel_private")],
+    };
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [stopped] });
+    sources.inspectKnowledgeSource.mockResolvedValue({ ...stopped, documents: [] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for eng-slack" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for eng-slack" });
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Read a channel again…" }));
+    await screen.findByRole("dialog", { name: "eng-slack" });
+    await waitFor(() => expect(document.activeElement).toHaveTextContent(/^Channels/));
+    expect(screen.getByRole("button", { name: "Read #leadership again" })).toBeInTheDocument();
+  });
+
+  it("offers no Read a channel again… while every channel is readable", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [SLACK] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for eng-slack" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for eng-slack" });
+    expect(within(menu).queryByRole("menuitem", { name: "Read a channel again…" })).toBeNull();
+  });
+});

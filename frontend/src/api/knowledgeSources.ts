@@ -43,6 +43,9 @@ export interface KnowledgeSourceUpdateChanges {
   /** A slack source adding channels: the person posted the notice in each. Without it the
    *  server checks the channels and answers the notice, writing nothing. */
   members_notified?: boolean;
+  /** A slack source: channels to read again from now, once public again or with the app
+   *  back in them; needs `members_notified` as an added channel does. */
+  read_again?: string[];
 }
 
 export interface KnowledgeSourceUpdateResult {

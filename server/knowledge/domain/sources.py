@@ -908,6 +908,12 @@ SYNC_FIELDS: dict[str, type] = {
     "extract_error": str,
     "checks_held": list,
     "checks_held_total": int,
+    # A Slack source's: when its next request may go out after Slack limited it, and
+    # up to when its follow-the-store legs reflect Slack's changes.
+    "next_due_at": str,
+    "slack_changes_reflected_at": str,
+    "slack_reply_edits_reflected_at": str,
+    "slack_old_reply_edits_reflected_at": str,
 }
 
 
