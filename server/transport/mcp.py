@@ -683,7 +683,7 @@ async def _with_startup_recall(
 
     async def recall() -> str:
         """The rendered pack, or "" when there is none to add."""
-        request_work.restart_request_clock()  # its row times the recall, not the primer
+        request_work.restart_request_clock()  # its budget event times the recall alone
         mark_startup_recall()  # opens no session run, writes no ledger row, gets no hint
         namespace = str(((await _caller_defaults(auth)) or {}).get("namespace") or "")
         key = (
@@ -702,6 +702,7 @@ async def _with_startup_recall(
             reply = await call(_startup_recall_call())
             got = (reply or {}).get("result")
             if not isinstance(got, dict) or got.get("isError"):
+                log.info("startup recall left out: the pack call was refused or failed")
                 return ""
             answered = True
             content = got.get("structuredContent")

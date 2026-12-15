@@ -151,8 +151,8 @@ a verified caller with a default namespace end with up to five of that namespace
 pinned and newest memories. They come from a `loom_context_pack` call made as the
 caller's own: it takes the caller's rate charge, tenant slot, read scope and history
 policy, and its read receipts record what it served. It is not a call the client made,
-so it writes no row to the request ledger, which bills it, counts it toward a policy
-rule or grades it as the agent's use of Loom; it opens no session run either. The
+so it writes no row to the request ledger, and nothing bills it, counts it toward a
+policy rule or grades it as the agent's use of Loom; it opens no session run either. The
 section is left out when the call is refused or fails, or has not finished 1.5 seconds
 after it started. It is also left out while the same server process holds a recall for
 the same token, client and default namespace from the last five minutes: one still

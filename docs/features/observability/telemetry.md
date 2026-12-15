@@ -227,7 +227,8 @@ builds and retries. Self-hosted reports measure activity after installation.
 `latency_ms`, `success`, `error_code`, the token counts, `upstream_cost_usd`, `model`,
 `llm_calls`, `consumer`, `traffic_class`, `subject`, `build_commit`, `instance`,
 `instance_label`, and an `args` map of bounded, redacted request and output fields. Worker
-passes write rows with `kind='worker'`. [Cost and usage](./cost-and-usage.md) is built on
+passes write rows with `kind='worker'`. The startup recall an MCP `initialize` runs writes
+none ([MCP](../../reference/mcp.md)). [Cost and usage](./cost-and-usage.md) is built on
 this table.
 
 A string in a row that UTF-8 cannot encode is stored with `?` in place of what cannot be
