@@ -94,3 +94,18 @@ def test_a_served_row_answers_the_trace_without_the_marker() -> None:
     out = row_output(row, sha="a" * 64, canonical_key=None, duplicate_of="", superseded_by="")
     assert out.source_trace == "observed://runbook"
     assert dm.caller_trace(out.source_trace) == "observed://runbook"
+
+
+def test_the_cascade_traces_are_reserved_and_not_carried() -> None:
+    assert dm.cascade_trace("deleted") == "decision_cascade:deleted"
+    assert dm.cascade_privacy_trace("retention") == "decision_cascade:privacy:retention"
+    assert dm.is_cascade("decision_cascade:deleted") and not dm.is_cascade_privacy(
+        "decision_cascade:deleted"
+    )
+    assert dm.is_cascade_privacy("decision_cascade:privacy:retention")
+    assert not dm.is_cascade("conversation:t1")
+    with pytest.raises(ValueError, match="decision_cascade:"):
+        dm.caller_trace("decision_cascade:anything")
+    # A new version of a row the cascade tombstoned (a restore) carries no cascade trace.
+    assert dm.carried_trace("decision_cascade:privacy:retention") == ""
+    assert dm.carried_trace("decision_cascade:moved") == ""

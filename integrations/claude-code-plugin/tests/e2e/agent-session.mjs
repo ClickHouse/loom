@@ -49,9 +49,10 @@
 // Exit 0 when the helper sent the token, each event's own Loom call arrived
 // with it, and (Claude Code, which reports them) every hook exited 0 with
 // nothing on stderr and each shell command ran after the PreToolUse hooks
-// SHELL_TURN names; with --no-node, when every hook failed on the missing
-// node, none with exit 2, and the turn's commands ran; with --switch, when
-// the helper sent the token and each of those turns went as described.
+// SHELL_TURN names, the first printing the session's run id outside Windows;
+// with --no-node, when every hook failed on the missing node, none with exit
+// 2, and the turn's commands ran; with --switch, when the helper sent the
+// token and each of those turns went as described.
 // Otherwise exit 1 naming what is missing.
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -123,11 +124,16 @@ let calls = 0;
 // Claude Code's shell commands, in the scratch checkout that holds e2e.txt,
 // and the PreToolUse hooks each starts: one code hook handler for each listed
 // program it runs (hooks/hooks.json), so none for the echo, one for the grep
-// and two for the pipe. No PreToolUse hook matches PowerShell, the shell tool
-// without Git Bash, whose turn runs the echo alone.
+// and two for the pipe. The first prints the run id the SessionStart hook set
+// in the session's shell (lib/session-env.mjs) with printenv: Claude Code
+// starts every PreToolUse hook whose `if` names a program for a command that
+// expands a variable, so `echo "$LOOM_RUN_ID"` would start them all. No
+// PreToolUse hook matches PowerShell, the shell tool without Git Bash, whose
+// turn runs the echo alone.
+const RUN_ID_ECHO = "printenv LOOM_RUN_ID; echo e2e-ok";
 const SHELL_TURN = {
   Bash: [
-    ["echo e2e-ok", 0],
+    [RUN_ID_ECHO, 0],
     ["grep -n e2e-ok e2e.txt", 1],
     ["cat e2e.txt | grep e2e-ok", 2],
   ],
@@ -504,7 +510,10 @@ async function claudeSession(opts, box, url) {
       if (c.type === "tool_use")
         calls.push({ id: c.id, tool: c.name, command: c.input?.command, hooks: 0, ran: false });
       const call = calls.find((k) => k.id === c.tool_use_id);
-      if (c.type === "tool_result" && call) call.ran = !c.is_error && String(c.content).includes("e2e-ok");
+      if (c.type === "tool_result" && call) {
+        call.output = String(c.content);
+        call.ran = !c.is_error && call.output.includes("e2e-ok");
+      }
     }
     if (e.type === "system" && e.subtype === "hook_response" && e.hook_event === "PreToolUse" && calls.length)
       calls.at(-1).hooks++;
@@ -539,6 +548,13 @@ async function claudeSession(opts, box, url) {
   const grep = calls.find((c) => c.command?.startsWith("grep "));
   if (grep && !fs.existsSync(tmpStatePath("code-call", `${sid}|${grep.id}`, { ext: ".claim", tmp: env.TMPDIR })))
     problems.push(`the code hook did not judge \`${grep.command}\``);
+  // The session's shell holds its run id, for the commit trailer hook; on
+  // Windows the plugin sets none.
+  const echo = calls.find((c) => c.command === RUN_ID_ECHO && c.ran);
+  const runId = process.platform === "win32" ? "" : `cc-${sid}`;
+  const printed = echo?.output.replace(/e2e-ok\s*$/, "").trim();
+  if (echo && printed !== runId)
+    problems.push(`the session's shell held LOOM_RUN_ID ${JSON.stringify(printed)}, not ${JSON.stringify(runId)}`);
   // A hook's stdout reaches the agent: the primer is SessionStart's.
   if (!hooks.some((h) => h.hook_event === "SessionStart" && String(h.output || "").includes("# Loom"))) {
     problems.push("SessionStart's primer never reached Claude Code");

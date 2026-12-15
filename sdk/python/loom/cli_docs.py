@@ -16,6 +16,7 @@
   loom docs check --changed
   loom docs drafts
   loom docs publish --row 1
+  loom docs deleted docs/
 
 Every command acts in `--namespace` (default: the first namespace of your token, as
 `loom call` reads it). `--repo` names a repository by its code namespace, owner/name,
@@ -428,6 +429,25 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.check.text_warning": "  {code}  {where}  {text}{status}",
     "cli.check.text_link": "  {code}  {where}  link to `{link}`: no Loom document there{status}",
     "cli.check.text_note": "{code}: {note}",
+    # `loom docs deleted`: why each document was deleted (`deleted_reason`; `person` for
+    # "" too), what a restore brings back, and the lines under it.
+    "cli.deleted.person": "deleted{who}",
+    "cli.deleted.moved": "moved to another namespace{who}",
+    "cli.deleted.source_retired": "deleted{who}; {cause}: {source} was removed",
+    "cli.deleted.store_retired": "deleted; {cause}: {source} no longer lists it",
+    "cli.deleted.copy_expired": "deleted; {cause}: {source}'s connection expired or lost access",
+    "cli.deleted.excluded": "excluded from {source}{who}",
+    "cli.deleted.decisions": "  {n} decisions come back if restored by {until}",
+    "cli.deleted.decisions_one": "  1 decision comes back if restored by {until}",
+    "cli.deleted.decisions_gone": "  its decisions won't come back",
+    "cli.deleted.note_store": "  note: {source}'s next sync may delete it again",
+    "cli.deleted.note_copy": (
+        "  note: {source}'s next sync imports a fresh copy once its access is verified, and "
+        "may delete this one"
+    ),
+    "cli.deleted.restore": "  restore: {command}",
+    "cli.deleted.let_in": "  let back in: {command}",
+    "cli.deleted.more": "more: {command}",
 }
 # The address form that names a document's namespace: namespace names never hold '/'.
 KNOWLEDGE_ADDRESS = "knowledge:"
@@ -458,6 +478,7 @@ def add_parser(sub: Any) -> None:
     from loom import (
         cli_docs_check,
         cli_docs_covering,
+        cli_docs_deleted,
         cli_docs_files,
         cli_docs_hidden,
         cli_docs_marks,
@@ -497,6 +518,7 @@ def add_parser(sub: Any) -> None:
     _add_enable_parser(actions, common)
     cli_docs_hidden.add_parser(actions, common)
     cli_docs_review.add_parsers(actions, common)
+    cli_docs_deleted.add_parser(actions, common)
 
 
 def add_command(
@@ -599,6 +621,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     from loom import (
         cli_docs_check,
         cli_docs_covering,
+        cli_docs_deleted,
         cli_docs_files,
         cli_docs_hidden,
         cli_docs_marks,
@@ -624,6 +647,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         "protect": (cli_docs_review.run_protect, "changed"),
         "unprotect": (cli_docs_review.run_unprotect, "changed"),
         "review-policy": (cli_docs_review.run_review_policy, "changed"),
+        "deleted": (cli_docs_deleted.run_deleted, "listed"),
     }
     runner, done = commands[args.action]
 

@@ -48,6 +48,7 @@ from server.knowledge.app import sources as app
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as store
+from server.observability import degradations
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
@@ -548,6 +549,48 @@ def test_a_mirrored_source_is_refused(fake: _Store, call: Any) -> None:
     key = (ORG, NS, "design-decks")
     fake.rows[key] = dataclasses.replace(fake.rows[key], access=domain.MIRRORED_ACCESS)
     assert _code(call()) == "SOURCE_NOT_SERVED"
+
+
+def test_inspect_counts_the_decisions_mined_from_the_source_s_documents(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the counts are read for another source or namespace, or when a failed
+    read fails the source's inspect instead of leaving zero counts and a note."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    reads: list[tuple[str, ...]] = []
+
+    async def cascade_by_source(org: str, ns: str, name: str) -> Any:
+        reads.append(("cascade", org, ns, name))
+        return app.decision_lineage.CascadeTally(retired=4, deleted=1, kept=2)
+
+    async def source_decisions(org: str, ns: str, name: str) -> Any:
+        reads.append(("decisions", org, ns, name))
+        return app.decision_lineage.SourceTally(unfrozen=5, frozen=3)
+
+    monkeypatch.setattr(app.decision_lineage, "cascade_by_source", cascade_by_source)
+    monkeypatch.setattr(app.decision_lineage, "source_decisions", source_decisions)
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+    seen = asyncio.run(app.handle_knowledge_source_inspect(body))
+    assert seen.cascade.model_dump() == {"retired": 4, "deleted": 1, "kept": 2}
+    assert seen.decisions.model_dump() == {"unfrozen": 5, "frozen": 3}
+    assert reads == [
+        ("cascade", ORG, NS, "design-decks"),
+        ("decisions", ORG, NS, "design-decks"),
+    ]
+
+    async def down(*_: Any) -> Any:
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(app.decision_lineage, "source_decisions", down)
+
+    async def inspect_noted() -> tuple[Any, list[str]]:
+        degradations.begin()
+        return await app.handle_knowledge_source_inspect(body), degradations.current()
+
+    seen, noted = asyncio.run(inspect_noted())
+    assert seen.cascade.model_dump() == {"retired": 0, "deleted": 0, "kept": 0}
+    assert seen.decisions.model_dump() == {"unfrozen": 0, "frozen": 0}
+    assert any(n.startswith("knowledge.source.inspect: decision_counts_unread") for n in noted)
 
 
 def test_list_and_inspect_answer_a_mirrored_source_without_its_config(fake: _Store) -> None:
