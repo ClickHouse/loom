@@ -127,6 +127,7 @@ test("a command of the exit-status table is a check that takes the call's status
   // subcommand `-v` is the runner's own flag.
   for (const command of [
     "npx tsc --version",
+    "tsc --version 2>&1",
     "jest --help",
     "eslint -v",
     "vitest -h",
@@ -138,12 +139,21 @@ test("a command of the exit-status table is a check that takes the call's status
   }
   assert.deepEqual(ran(shell("go test -v")), [["go test", "pass", ""]]);
   // make's status is every target's it is given: a second target leaves no
-  // check, while an option, its value or a variable is no target.
-  for (const command of ["make lint typecheck", "make test lint", "make lint -j lint"]) {
+  // check, while an option, its value, a variable or a redirect is no target.
+  for (const command of ["make lint typecheck", "make test lint", "make lint -j lint", "make test 2> err.log lint"]) {
     assert.deepEqual(ran(shell(command)), [], command);
   }
-  for (const command of ["make test -j 4", "make test -k V=1", "make test -C pkg --jobs=2"]) {
-    assert.deepEqual(ran(shell(command)), [["make test", "pass", ""]], command);
+  for (const [command, name] of [
+    ["make test -j 4", "make test"],
+    ["make test -k V=1", "make test"],
+    ["make test -C pkg --jobs=2", "make test"],
+    ["make test -l 2.5", "make test"],
+    ["make test 2>&1", "make test"],
+    ["make lint > lint.log", "make lint"],
+    ["make test &>out", "make test"],
+    ["2>/dev/null make check", "make check"],
+  ]) {
+    assert.deepEqual(ran(shell(command)), [[name, "pass", ""]], command);
   }
 });
 

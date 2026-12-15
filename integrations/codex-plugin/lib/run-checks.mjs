@@ -166,18 +166,25 @@ const EXIT_CHECKS = [
 // `-v` may be another flag (`go test -v` is verbose).
 const NO_CHECK_ARGS = new Set(["--version", "-v", "--help", "-h", "--init"]);
 // make's options whose value is the next word (`-C pkg`), and those whose
-// next word is their value where it is a number (`-j 4`).
+// next word is their value where it reads as a number, as make reads it: a
+// job count's word all digits (`-j 4`), a load's one that starts with a digit
+// or `.` (`-l 2.5`).
 const MAKE_VALUE =
   /^(?:-[CEfIoW]|--(?:directory|eval|file|makefile|include-dir|old-file|assume-old|new-file|assume-new|what-if))$/;
-const MAKE_COUNT = /^(?:-[jl]|--(?:jobs|load-average|max-load))$/;
+const MAKE_NUMBER = [
+  [/^(?:-j|--jobs)$/, /^\d+$/],
+  [/^(?:-l|--load-average|--max-load)$/, /^[\d.]/],
+];
 
 /** Whether make's words after its target name no other target, whose
  *  status the call's would also be: each is an option, an option's value or
- *  a variable (`V=1`). */
+ *  a variable (`V=1`); a redirect is none of make's words (`programWords`). */
 function oneMakeTarget(args) {
   for (let i = 0; i < args.length; i += 1) {
-    if (MAKE_VALUE.test(args[i]) || (MAKE_COUNT.test(args[i]) && /^\d+$/.test(args[i + 1] ?? ""))) i += 1;
-    else if (!args[i].startsWith("-") && !args[i].includes("=")) return false;
+    const next = args[i + 1] ?? "";
+    if (MAKE_VALUE.test(args[i]) || MAKE_NUMBER.some(([option, value]) => option.test(args[i]) && value.test(next))) {
+      i += 1;
+    } else if (!args[i].startsWith("-") && !args[i].includes("=")) return false;
   }
   return true;
 }
@@ -255,11 +262,11 @@ function statusPart(parts) {
   return OTHER_STATUS.test(last.replace(/"[^"]*"|'[^']*'/g, "")) ? "" : last;
 }
 
-/** Whether the call's status is that of its last list part, which then ran:
- *  a failure is not where a part joined to it by `&&` may be what failed
- *  (`npm ci && npm test`), unless each such part only sets up; a pass is not
- *  after `||`, which runs the last part only where the part before it failed
- *  (`git diff --quiet || make lint`). */
+/** Whether the call's status is that of its last list part, which then ran.
+ *  A failure after `&&` is only where the parts `&&` joins before it only
+ *  set up: in `npm ci && npm test`, `npm ci` may be what failed. A pass after
+ *  `||` is not: `git diff --quiet || make lint` passes without running
+ *  `make lint` when the tree is clean. */
 function statusIsLastPart(parts, failed) {
   if (!failed) return parts.at(-1)?.sep !== "||";
   for (let i = parts.length - 1; i > 0 && parts[i].sep === "&&"; i -= 1) {

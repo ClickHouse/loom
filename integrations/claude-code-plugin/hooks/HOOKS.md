@@ -1890,18 +1890,20 @@ they had already run; none had the flag on its first <program> run.` The
   1 to 80 characters each). The command and a prefix are both read past a
   leading `VAR=value`, `time`, `npx`, `bunx`, `pnpm exec`, `uv run` or
   `poetry run`, so the prefix `npx playwright test` names the check
-  `playwright test`, which `playwright test` runs too. A program named alone
-  and asked only its version or help or `--init` (`tsc --version`) runs no
-  check, and neither does `make` given a second target
-  (`make lint typecheck`), whose status is both targets'. The status is the
-  command's last list part's, so the table is read there alone, and only
-  where no pipe or `&` takes the status (`go test ./... | tee log` and
-  `go test ./... &` are none) and the host tells a pass from a failure. It
-  is that part's status only where the part ran: after a part joined to it
-  by `&&` that may be what failed (`npm ci && npm test`) a failure names no
-  check, while a `cd`, `export` or `source` there is taken to have passed,
-  and after `||` a pass names none (`git diff --quiet || make lint` passes
-  where `make lint` never ran). Claude Code runs PostToolUseFailure for a
+  `playwright test`, which `playwright test` runs too. A redirect
+  (`2>&1`, `> lint.log`) is skipped anywhere in the command. A program
+  named alone and asked only its version or help or `--init`
+  (`tsc --version`) runs no check, and neither does `make` given a second
+  target (`make lint typecheck`), whose status is both targets'; an
+  option, its value or a variable (`-j 4`, `V=1`) is no target. The status
+  is the command's last list part's, so the table is read there alone, and
+  only where no pipe or `&` takes the status (`go test ./... | tee log` and
+  `go test ./... &` are none) and the host tells a pass from a failure. A
+  failure after `&&` is recorded only where the parts `&&` joins before it
+  only set up (`cd`, `export`, `source`): when `npm ci && npm test` fails,
+  `npm ci` may be what failed. A pass after `||` is not recorded:
+  `git diff --quiet || make lint` passes without running `make lint` when
+  the tree is clean. Claude Code runs PostToolUseFailure for a
   non-zero status, so its PostToolUse is a pass; another host's call counts
   only where its result carries an exit code, since a failure event alone
   (the generic wiring's) would record a run's failures and never the pass

@@ -611,25 +611,45 @@ export function unquotedText(command) {
   return quote ? null : out;
 }
 
+/** The words of `part` as written, its quotes kept. */
+const rawWords = (part) => splitOutsideQuotes(part, [" ", "\t"]).filter(Boolean);
+
+/** A word as the shell joins its quoted and bare pieces. */
+const joinedWord = (word) => word.replace(/'([^']*)'|"([^"]*)"/g, "$1$2");
+
 /** The words of `part`, one simple command or one stage of a pipeline: a word
  *  is what the shell joins of its quoted and bare pieces. */
-export const shellWords = (part) =>
-  splitOutsideQuotes(part, [" ", "\t"])
-    .filter(Boolean)
-    .map((word) => word.replace(/'([^']*)'|"([^"]*)"/g, "$1$2"));
+export const shellWords = (part) => rawWords(part).map(joinedWord);
 
 // A variable assignment before a program sets its environment (`CI=1 jest`).
 const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 // What only starts the program named after it, by its words.
 const STARTERS = new Set(["time", "npx", "bunx"]);
 const LAUNCHERS = new Set(["pnpm exec", "uv run", "poetry run"]);
+// A redirect's word: a descriptor (`2`) or `&` maybe, then `<` or `>`
+// (`2>&1`, `>log`, `&>out`). One that is its operator alone (`>`, `2>>`,
+// `&>`, `<<`) takes the next word as its file.
+const REDIRECT_RE = /^(?:\d+|&)?[<>]/;
+const BARE_REDIRECT_RE = /^(?:\d+|&)?(?:[<>]{1,3}|[<>]&|>\||<<-)$/;
 
-/** The words of one command part from its program on: variable assignments
- *  and what only starts the program (`time`, `npx`, `uv run`, …) left out.
- *  A starter followed by an option of its own is the program
- *  (`uv run --with rich pytest`). */
+/** The words of `part` (`shellWords`) without its redirects and their
+ *  files: a quoted `">"` is an argument. */
+function unredirectedWords(part) {
+  const words = rawWords(part);
+  const kept = [];
+  for (let i = 0; i < words.length; i += 1) {
+    if (!REDIRECT_RE.test(words[i])) kept.push(joinedWord(words[i]));
+    else if (BARE_REDIRECT_RE.test(words[i])) i += 1;
+  }
+  return kept;
+}
+
+/** The words of one command part from its program on: redirects
+ *  (`2>&1`, `> log`), variable assignments and what only starts the program
+ *  (`time`, `npx`, `uv run`, …) left out. A starter followed by an option of
+ *  its own is the program (`uv run --with rich pytest`). */
 export function programWords(part) {
-  let words = shellWords(String(part).trim());
+  let words = unredirectedWords(String(part).trim());
   for (;;) {
     if (ASSIGNMENT_RE.test(words[0] || "")) {
       words = words.slice(1);

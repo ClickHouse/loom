@@ -367,23 +367,25 @@ result: `go test`, `cargo test`, `npm test`, `pnpm test`, `yarn test`, `bun test
 `vitest`, `jest`, `tsc`, `eslint`, `biome check`, `biome ci`, `biome lint`, `make test`,
 `make lint`, `make check`, or a prefix the client's `LOOM_CHECK_COMMANDS` names. A
 leading `npx`, `uv run`, `time` or `VAR=value` is skipped in the command and in the
-prefix alike. `tsc --version` or `jest --help` is no check, and neither is `make` given
-a second target (`make lint typecheck`), whose status is both targets'. The exit status
-is read only from the last part of the shell command, and only where no pipe or `&`
-follows it: in `go test ./... | tee log` the status is `tee`'s. It is that part's only
-where the part ran. A failure is not where something before it joined by `&&` may have
-failed, except a `cd`, `export` or `source`: when `npm ci && npm test` fails, `npm ci`
-may be what failed, so no check is recorded. A pass is not after `||`: when
-`git diff --quiet || make lint` passes, `make lint` may not have run. A call that did
-not end in the foreground (sent to the background, moved there or ended at its timeout,
-or interrupted) has no exit status, and a command that only reads, such as `tail` of a
-saved log, adds no check whatever it prints. A check's name is the tool or the command
-without its arguments, so one name sums up every run of it. Codex tells its hooks no
-exit status, so a Codex session reports summary-line checks only. A client wired through
-`hooks/hooks.generic.json` ([other clients](integrations/claude-code.md#other-clients))
-reports a command's exit status only where the call's result carries it. A report or
-close that the run's limit of check ids refuses is sent again without its checks, so the
-run's state and its close still land. What the plugins send of a check is listed in
+prefix alike, and so is a redirect (`2>&1`, `> lint.log`) anywhere in the command.
+`tsc --version` or `jest --help` is no check, and neither is `make` given a second
+target (`make lint typecheck`), whose status is both targets'; an option, its value or a
+variable (`-j 4`, `V=1`) is no target. The exit status is read only from the last part
+of the shell command, and only where no pipe or `&` follows it: in
+`go test ./... | tee log` the status is `tee`'s. A failure after `&&` is recorded only
+where the parts `&&` joins before it only set up (`cd`, `export`, `source`): when
+`npm ci && npm test` fails, `npm ci` may be what failed. A pass after `||` is not
+recorded: `git diff --quiet || make lint` passes without running `make lint` when the
+tree is clean. A call that did not end in the foreground (sent to the background, moved
+there or ended at its timeout, or interrupted) has no exit status, and a command that
+only reads, such as `tail` of a saved log, adds no check whatever it prints. A check's
+name is the tool or the command without its arguments, so one name sums up every run of
+it. Codex tells its hooks no exit status, so a Codex session reports summary-line checks
+only. A client wired through `hooks/hooks.generic.json`
+([other clients](integrations/claude-code.md#other-clients)) reports a command's exit
+status only where the call's result carries it. A report or close that the run's limit
+of check ids refuses is sent again without its checks, so the run's state and its close
+still land. What the plugins send of a check is listed in
 [data handling](integrations/claude-code.md#data-handling).
 
 `run.get` answers the run's checks twice. `checks` holds one entry a check name, by
