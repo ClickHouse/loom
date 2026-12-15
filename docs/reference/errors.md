@@ -51,7 +51,8 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
     under the Postgres memory authority (503 `ADMISSION_CONTENDED`), and a
     `memory.update` whose row, or under the Postgres memory authority a policy its
     blacklist check ran at, changed between its read and its write (503
-    `ADMISSION_CONTENDED`). The rule covers the op endpoints (`POST /v1/<op>` and MCP).
+    `ADMISSION_CONTENDED`), or whose own revision's commit the recheck rollout check
+    refused (503 `OVERLOADED`, `reason: "rollout_incomplete"`). The rule covers the op endpoints (`POST /v1/<op>` and MCP).
     A route outside the registry (sign-in, an admin route, SCIM) is classed by code and
     status alone, so treat a 5xx from a write there as possibly applied.
   - An access refusal whose check could not run (a grant or a history policy's trace

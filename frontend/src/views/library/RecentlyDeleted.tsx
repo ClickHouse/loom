@@ -32,6 +32,7 @@ export function RecentlyDeleted({
   place,
   placeName,
   writeReason,
+  restores = true,
   onBack,
   onRestore,
 }: {
@@ -40,6 +41,8 @@ export function RecentlyDeleted({
   placeName: string;
   /** Why the person may not restore or let back in here; null when they may. */
   writeReason: string | null;
+  /** False on a repository's trunk, whose review restores nothing: the rows alone. */
+  restores?: boolean;
   onBack: () => void;
   /** Restores the document and says what came back; resolves once the notice is up. */
   onRestore: (place: Place, sourceUri: string, title: string) => Promise<void>;
@@ -156,16 +159,18 @@ export function RecentlyDeleted({
                 <ListRow
                   deleted
                   trailing={
-                    <Unavailable reason={writeReason}>
-                      <Button
-                        type="secondary"
-                        htmlType="button"
-                        aria-label={`${letIn ? LET_BACK_IN : "Restore"} ${labelOf(r)}`}
-                        onClick={() => void act(r)}
-                      >
-                        {letIn ? `${LET_BACK_IN}…` : action.kind === "confirm" ? "Restore…" : "Restore"}
-                      </Button>
-                    </Unavailable>
+                    restores && (
+                      <Unavailable reason={writeReason}>
+                        <Button
+                          type="secondary"
+                          htmlType="button"
+                          aria-label={`${letIn ? LET_BACK_IN : "Restore"} ${labelOf(r)}`}
+                          onClick={() => void act(r)}
+                        >
+                          {letIn ? `${LET_BACK_IN}…` : action.kind === "confirm" ? "Restore…" : "Restore"}
+                        </Button>
+                      </Unavailable>
+                    )
                   }
                 >
                   <div className="truncate text-sm font-medium">{labelOf(r)}</div>

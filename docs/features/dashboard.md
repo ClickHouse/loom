@@ -829,8 +829,10 @@ settings, its budget cap, a repository's Access tab and Refresh now; its other c
 follow the role, and the server refuses a token that gate does not admit. The header's New
 menu (below 768 px the **New** group at the top of the phone's **More** sheet, so the top
 bar stays one row) follows the role the dashboard knows, and the server decides the rest;
-with no namespace selected it is unavailable, with the reason. On a repository's
-namespace, a member's memory writes (add, and edit or delete a row) stay available
+with no namespace selected it is unavailable, with the reason, and on a code or tracker
+namespace it is not shown: neither takes a memory from the dashboard, a repository's
+documents are added from its card in Repositories, and a tracker namespace holds none.
+On a repository's namespace, a member's edit or delete of a row it wrote stays available
 whatever its role, and the server checks that the row is the member's. Only what is for
 the org or the platform rather than a namespace is left out: the platform pages, Health's
 Workers, Operation mix and Projection failures tabs, Settings › Models & keys and the
@@ -871,6 +873,72 @@ Both write the tags `memory.get` serves as `kept_tags`, so the memory reads deci
 or not it is pinned. Adding a tag or changing the expiry writes the memory's own tags and
 decides nothing; removing `decision:proposed` or `source_role:assistant` in the drawer
 changes the stage the server reads from the tags.
+
+### A repository's trunk
+
+A repository's trunk code namespace, the one that indexes its default branch, opens on
+Memories and in the Library for its review: list, open, decide, publish or reject. A
+branch namespace, and every other memory page on a trunk, keep saying the namespace is a
+repository index. A page knows a trunk once `code.repos` answers and shows its loading
+state until then. On a repository a reader is a member (viewer on the trunk) and a
+maintainer is its admin.
+
+Memories on a trunk is titled with the repository (**Memories in acme/shop**) and keeps
+search, the **Status** and **Agent** selects, the tag filter and the drawer. For a
+reader and a maintainer alike it leaves out **Add memory**, **Expire by filter**,
+**Insights**, the namespace guide, the getting-started checklist, row selection,
+**Restore** under recently deleted rows, the **Recall** and **Copy rules** tabs, and the
+top bar's **New**. A trunk with no memory says "No memories in acme/shop yet" and that
+its rows are the file rules and team decisions agents save for the repository and, with
+**Read decisions from merged PR descriptions** on, the decisions those pull requests
+state.
+
+In the drawer a reader reads the value, provenance, evidence, links and history, the
+upstream changes of the rows it rests on (with **Open upstream** and **Compare**), and
+copies the memory. **Edit** and **Delete** are available on a row the reader wrote (its
+`actor` is the reader's), as
+[a repository's members write its team rows](../guides/tokens-and-grants.md#namespace-access).
+On another member's row, and for **Pin and decide** (**Unpin**), **This helped** and
+**This misled**, they read "Needs maintainer on acme/shop. A maintainer of it can grant
+that." A maintainer has all of them. **Verify**, **Still true**, **Stewardship…**,
+**Apply everywhere**, **Copy to…**, **Lock…**, sharing, **Rename**, **Runs that read
+this**, **Report a problem…**, **Mark as wrong…**, **Amend**, **Redact**, a version's
+**Bring back**, **Restore**, **Schema check**, settling an upstream change and adding,
+removing or re-pointing a link are not offered there. Deciding a trunk row says it "is
+served before an edit of its files and in searches from a checkout, not at session
+start." A decision read from a pull request's description cites it as
+`pr:<host>/<owner>/<name>#<number>`: the drawer's **Cited source** links to the pull
+request (`/pull/<number>` on GitHub, `/pulls/<number>` on another host) and shows the
+decision's quote under it.
+
+Two address keys set the list on any Memories page. `stage=proposed` selects **Status →
+Undecided**, and `tag=<tag>` puts `tag:<tag>` in the search, as in
+`/memories?namespace=code-shop&stage=proposed&tag=source-kind:pr_description`. `stage`
+leaves the address when another status is picked, and `tag` when its token leaves the
+search, so a reload shows what the page shows. Back and Forward set the list from the
+address they reach: without `stage` an **Undecided** status returns to **Live**, and
+without the link's `tag` its token leaves the search.
+
+The Library on a trunk is titled **Documents in acme/shop** and lists the trunk's
+documents with Preview, **Copy URI**, download, the document view with its callouts and
+panels, and the [draft review](#draft-review). For a reader and a maintainer alike it
+leaves out **Add document** and the top bar's **New**, file drop and upload,
+**Sources**, **New collection**, row selection and every row write (**Replace
+content**, **Edit details**, **Move to…**, **Add to collection…**, **Stewardship…**,
+**Place legal hold…**, **Delete**), **Restore** and **Let back in…** in **Recently
+deleted**, and in the preview **Edit content**, **Re-upload**, the replaced documents,
+**Leave out of checks**, **Schema check** and **Report a problem…**. All documents keeps
+to memory namespaces and collections.
+**Publish**, **Reject** and the review's note, and **Still accurate** on a callout and
+the Possibly stale list's group confirms (also in the repository card's documents), need
+the maintainer: a reader reads "Needs maintainer on acme/shop. A maintainer of it can
+grant that." A group confirm that leaves documents out names them under that line, and
+documents of another namespace under the writer it needs. The server serves a draft
+only to the namespace's writers and its author, so the Library lists no draft to a
+reader, and a reader's link to one reads "This draft is gone, or only maintainers of
+acme/shop can review it." A trunk with no document says "No documents in acme/shop yet"
+and where its documents come from: the repository's Markdown files when **Markdown files
+as documents** is on, documents drafted from its code, and what agents write there.
 
 ### Out-of-date memories
 
@@ -924,11 +992,11 @@ recheck since {day}: check it at its source, then mark it still true or edit it.
 memory, says "This signs the memory as checked by you now.", and verifies the text the
 drawer shows without revoking a verification it already has, which confirms the recheck
 time; the drawer then reads "Marked still true; it is no longer due for a recheck."
-**Verify** under **More actions** confirms the recheck time too, and the drawer then reads
-the memory again to show it: a cadence moves on, and a one-off date that passed goes. A
-memory an event also makes out of date shows the recheck line in its **Out of date** row,
-whose one **Still true** settles both. The worklist's **Due for a recheck** group opens
-these memories.
+**Verify** (or **Re-verify**) under **More actions** confirms the recheck time too, and the
+drawer then reads the memory again to show it: a cadence moves on, and a one-off date that
+passed goes. A memory an event also makes out of date shows the recheck line in its
+**Out of date** row, whose one **Still true** settles both. The worklist's
+**Due for a recheck** group opens these memories.
 
 ### Upstream changes
 

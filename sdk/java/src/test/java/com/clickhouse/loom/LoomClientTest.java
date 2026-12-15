@@ -20,6 +20,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -87,10 +89,11 @@ class LoomClientTest {
     return "http://127.0.0.1:" + server.getAddress().getPort();
   }
 
+  /** A client with {@code token}, or with none: an empty option never reads LOOM_API_KEY. */
   private LoomClient client(String token) {
     return LoomClient.builder()
         .baseUrl(url() + "/")
-        .token(token)
+        .token(token == null ? "" : token)
         .org("dev")
         .namespace("local")
         .agent("java-test")
@@ -133,6 +136,86 @@ class LoomClientTest {
     answer(200, "{\"found\":false}");
     client(null).get("k");
     assertNull(seen.get(0).header("Authorization"));
+    // A token of whitespace alone is no token.
+    client(" \n").get("k");
+    assertNull(last().header("Authorization"));
+    assertEquals(2, seen.size());
+  }
+
+  @Test
+  void aTokenIsSentWithItsEndsTrimmed() {
+    answer(200, "{\"found\":false}");
+    client("sk-madeup-key\n").get("k");
+    assertEquals("Bearer sk-madeup-key", last().header("Authorization"));
+    // A copy carries the built client's token.
+    client(" \tsk-madeup-key\r\n").withRun("run-1").get("k");
+    assertEquals("Bearer sk-madeup-key", last().header("Authorization"));
+    assertEquals(2, seen.size());
+  }
+
+  @Test
+  void aTokenWithASpaceInsideIsSentAsGiven() {
+    answer(200, "{\"found\":false}");
+    client("word-a word-b").get("k");
+    assertEquals("Bearer word-a word-b", seen.get(0).header("Authorization"));
+  }
+
+  @Test
+  void aTokenOfEveryPrintableCharacterIsSentAsGiven() {
+    answer(200, "{\"found\":false}");
+    // U+0021 to U+007E in order, with one space inside: every character the client's rule passes.
+    StringBuilder visible = new StringBuilder();
+    for (char c = 0x21; c <= 0x7e; c++) {
+      visible.append(c);
+    }
+    String token = visible.substring(0, 47) + " " + visible.substring(47);
+    assertEquals(95, token.length());
+
+    client(token).get("k");
+
+    // The JDK's HTTP client sends it whole, as one value.
+    assertEquals(List.of("Bearer " + token), authorizationValues(seen.get(0)));
+  }
+
+  private static List<String> authorizationValues(Seen request) {
+    return request.headers().entrySet().stream()
+        .filter(e -> e.getKey().equalsIgnoreCase("Authorization"))
+        .flatMap(e -> e.getValue().stream())
+        .toList();
+  }
+
+  @Test
+  void aTokenAHeaderCannotCarryIsRefusedWhenTheClientIsBuilt() {
+    List<String> tokens =
+        List.of(
+            "sk-made\nup-key",
+            "sk-made\rup-key",
+            "sk-made\0up-key",
+            "sk-made\tup-key",
+            "sk-made\u0001up-key",
+            "sk-made\u007fup-key",
+            "sk-made\u00e9up-key",
+            "sk-made\u20acup-key",
+            "sk-madeup-key\0",
+            // A byte order mark, which the trim leaves.
+            "\ufeffsk-madeup-key");
+    for (String token : tokens) {
+      String which = "token " + tokens.indexOf(token);
+      IllegalArgumentException e =
+          assertThrows(IllegalArgumentException.class, () -> client(token), which);
+      assertEquals(
+          "token (or LOOM_API_KEY) must be printable ASCII: it holds a line break or another"
+              + " character a header cannot carry",
+          e.getMessage(),
+          which);
+      assertNull(e.getCause(), which);
+      assertEquals(0, e.getSuppressed().length, which);
+      // The printed trace, which lists causes and suppressed exceptions, holds no part of it.
+      StringWriter trace = new StringWriter();
+      e.printStackTrace(new PrintWriter(trace));
+      assertFalse(trace.toString().contains("sk-made"), which);
+      assertFalse(trace.toString().contains("up-key"), which);
+    }
   }
 
   @Test

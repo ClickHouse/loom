@@ -29,6 +29,10 @@ For a team server, set `Token` and your org and namespace, or call
 `LoomClient.FromEnvironment(org, ns, agent)` to read `LOOM_BASE_URL` and `LOOM_API_KEY`. A
 `BaseUrl` or `Token` left unset falls back to its variable.
 
+The token is trimmed with `Trim()`. A token that then holds a character outside printable
+ASCII, such as a line break inside it, is refused: the constructor throws `ArgumentException`,
+whose message names the option and holds no part of the token.
+
 A key that holds nothing is not an error: `GetAsync` returns a result whose `Found` is false.
 
 `GetAsync(key, knownAsOf, asOf)` reads what the key held at another time: `knownAsOf` is

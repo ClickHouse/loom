@@ -6271,7 +6271,19 @@ full stop covers it.
      `tests/integration/test_source_states_postgres.py` all of them on a live ClickHouse and
      Postgres; the mixed-version gate does not check this rule.
 
-323. **A recheck time on a memory** (migration `252_memory_recheck.sql`: `recheck_at` and
+323. **A delete's owed check is a Postgres job** (Postgres migration
+     `053_jobs_delete_checks_open.sql`, the index `jobs_delete_checks_open`): under the
+     Postgres authority N records the check a memory.delete_version owes after its tombstone
+     as a `loom.jobs` row of kind `delete_version_check` that the tombstone's commit
+     inserts, and its delete and worker neither write nor read `loom.delete_version_checks`,
+     where erasure still deletes rows an earlier build left; N-1 records and reads every
+     check there. Neither build would run the other's checks. N is the first release after
+     1.4, whose upgrade is a full stop, so no N-1 process serves beside N and the full stop
+     covers the move. Under the ClickHouse authority nothing changes. A rollback is the full
+     stop's restore: the checks N left owed are in Postgres jobs alone, which N-1 does not
+     read. The mixed-version gate does not check this rule.
+
+324. **A recheck time on a memory** (migration `252_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
@@ -6347,7 +6359,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
 - a recheck time this build set survives a tags write by a base build without the
-  recheck columns (rule 323);
+  recheck columns (rule 324);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);

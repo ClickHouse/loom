@@ -21,7 +21,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
-from server.core import instances, pg, pg_lease, rmt_carry
+from server.core import instances, jobs, pg, pg_lease, rmt_carry
 from server.core.ch_writes import (
     Partition,
     batched_insert_settings,
@@ -137,7 +137,7 @@ class RecheckRefusedFirstWrite(RecheckRolloutRefused):
 
 
 # Set once this process read every live process keeping recheck times; one below that
-# afterwards is a rollback, which rule 323 says loses the times.
+# afterwards is a rollback, which rule 324 says loses the times.
 _recheck_kept_everywhere = False
 
 
@@ -155,7 +155,7 @@ async def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> No
     a head that holds one. While a live process of any deployment sharing this ClickHouse
     runs such a build, a commit of a row with a recheck time is refused (503, retry in
     30 s), whichever write it is: a set, an update, a restore, an import, a copy, a
-    worker's version (docs/architecture/rolling-upgrades.md, rule 323). The live processes
+    worker's version (docs/architecture/rolling-upgrades.md, rule 324). The live processes
     are read here, whatever this process's own `LOOM_DEPLOYMENT` (a CLI run from a host
     `.env` has none); a read that fails, or finds no live process because none runs,
     refuses too. A process of such a build that beat within `older_build_margin_s` may
@@ -204,11 +204,13 @@ async def commit(
     idempotent: bool = False,
     publisher_lease: bool = True,
     refuse_values: bool = False,
+    caused: Sequence[jobs.Spec] = (),
 ) -> Committed:
     """The commit alone; `publish` sends it. `idempotent`: these are the op's own rows,
     which the request's idempotency key records as committed (another write the request
     makes is not the op's answer).
     `publisher_lease` False: nobody publishes it here, so the delivery worker may at once.
+    `caused`: the jobs the rows cause, enqueued in the commit.
 
     A batch the namespace review rule judges holds its organisation's policy generations
     from before the read of the rule to the commit. A rule turned on in between moves
@@ -247,6 +249,7 @@ async def commit(
             idempotency=idempotency.bound_key() if idempotent else None,
             publisher_lease=publisher_lease,
             refuse_values=refuse_values,
+            caused=caused,
         )
     except AdmissionMoved as moved:
         # Generations the caller captured are the caller's to capture again.

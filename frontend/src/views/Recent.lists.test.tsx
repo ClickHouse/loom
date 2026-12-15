@@ -113,6 +113,8 @@ describe("Memories list chrome", () => {
   afterEach(() => {
     cleanup();
     useStore.setState({ whoami: null, myNamespaces: null, identity: null });
+    // The page keeps an Undecided Status in the address (`stage`): the next case starts clean.
+    history.replaceState(null, "", "/");
   });
 
   it("explains a page of user profiles and reaches the memory after it", async () => {
@@ -826,6 +828,8 @@ describe("Memories status filters over the whole namespace", () => {
   afterEach(() => {
     cleanup();
     useStore.setState({ whoami: null, myNamespaces: null, identity: null });
+    // The page keeps an Undecided Status in the address (`stage`): the next case starts clean.
+    history.replaceState(null, "", "/");
   });
 
   it("asks the server for pinned rows and counts them from its total", async () => {
@@ -1002,6 +1006,8 @@ describe("Memories instruction-file statuses", () => {
   afterEach(() => {
     cleanup();
     useStore.setState({ whoami: null, myNamespaces: null, identity: null });
+    // The page keeps an Undecided Status in the address (`stage`): the next case starts clean.
+    history.replaceState(null, "", "/");
   });
 
   it("asks the server for the memories an instruction file carries, kept lines included", async () => {
@@ -1064,6 +1070,8 @@ describe("Memories list under Verified by another person", () => {
   afterEach(() => {
     cleanup();
     useStore.setState({ whoami: null, myNamespaces: null, identity: null });
+    // The page keeps an Undecided Status in the address (`stage`): the next case starts clean.
+    history.replaceState(null, "", "/");
   });
 
   it("with no query the choice asks for a search and shows no row", async () => {

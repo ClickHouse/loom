@@ -563,9 +563,10 @@ does. On a row with a one-off `recheck_at` and no cadence, a confirmation clears
 that has passed and keeps one still ahead. If the limit changed, write the new value: it
 supersedes the old one as any revision does, and the cadence starts again from it. A
 touch, a lock, a status change and a tags-only update leave the time as it is, and so
-does the review leg's rewrite of a decision's attestation from its review records: a
-`memory.verify` of a decision that answers an error may have recorded the confirmation
-before it failed, so send it again to move the time. A `read_only` lock refuses a recheck field that would change the row's time: `memory.set`
+does the rewrite of a decision's attestation that Loom makes from the decision's review
+records when the two disagree: a `memory.verify` of a decision that answers an error may
+have recorded the confirmation before it failed, so send it again to move the time. A
+`read_only` lock refuses a recheck field that would change the row's time: `memory.set`
 and `memory.pin` answer 423 with `refused_action` `expire`, as for an expiry, and
 `memory.update` refuses every revision of such a row.
 

@@ -222,19 +222,19 @@ Nothing else is a call, and each of these reports nothing: another head, a mappi
 | `.claude/skills/loom-debug`                                       | 2              | 0             | 0      | 0          |
 | `.claude/skills/loom-file-issue`                                  | 3              | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/improve-loom-for-my-repo` | 4              | 1             | 0      | 0          |
-| `integrations/claude-code-plugin/skills/loom-code`                | 29             | 0             | 0      | 0          |
+| `integrations/claude-code-plugin/skills/loom-code`                | 32             | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-memory`              | 46             | 1             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-mentor`              | 84             | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-optimize`            | 14             | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-setup`               | 2              | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-status`              | 1              | 0             | 0      | 0          |
-| `server/transport/served_skills/loom-code`                        | 30             | 0             | 0      | 0          |
+| `server/transport/served_skills/loom-code`                        | 33             | 0             | 0      | 0          |
 | `server/transport/served_skills/loom-memory`                      | 45             | 1             | 0      | 0          |
 | `skills/loom`                                                     | 134            | 0             | 0      | 0          |
-| `skills/loom-code`                                                | 31             | 0             | 0      | 0          |
+| `skills/loom-code`                                                | 34             | 0             | 0      | 0          |
 | `skills/loom-memory`                                              | 47             | 1             | 0      | 0          |
 | `skills/loom-status`                                              | 5              | 0             | 0      | 0          |
-| Total                                                             | 478            | 4             | 0      | 0          |
+| Total                                                             | 487            | 4             | 0      | 0          |
 
 29 skill texts are measured; 13 of them name no operation and have no row. 10 more folders are copies that answer the same names as a text above and are counted once.
 

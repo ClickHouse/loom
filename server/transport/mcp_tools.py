@@ -914,25 +914,36 @@ def _emit_mcp_event(
     request_id: str,
     result: Any = None,
     error: BaseException | None = None,
+    connection: bool = False,
 ) -> None:
     """Mirror the HTTP transport's agent_events emission so MCP calls are
-    visible in cost / fleet dashboards alongside HTTP calls."""
+    visible in cost / fleet dashboards alongside HTTP calls. `connection` marks a row
+    filed for a connection and not for a call to an op: `raw_args` are then the
+    connection's resolved defaults (`connection_identity`), never a caller's arguments.
+    They are the row's identity and nothing else, so the row is built from no argument."""
 
     # Shared with the HTTP transport. MCP passes no memory_key /
     # impersonated_by; they default to "" — preserves the MCP event shape.
     from server.auth.fail_closed import answered_unverified
     from server.observability.ledger import emit_agent_event
-    from server.transport._common import ledger_arguments, ledger_identity, sli_columns
+    from server.transport._common import (
+        connection_identity,
+        ledger_arguments,
+        ledger_identity,
+        sli_columns,
+    )
 
     emit_agent_event(
         op_name=op_name,
-        identity=ledger_identity(raw_args, failed=not success),
+        identity=connection_identity(raw_args)
+        if connection
+        else ledger_identity(op_name, raw_args, failed=not success),
         request_id=request_id,
         latency_ms=latency_ms,
         success=success,
         error_code=error_code,
         # What the row holds of the call beside its identity (`ledger_arguments`).
-        raw_args=ledger_arguments(raw_args, failed=not success),
+        raw_args={} if connection else ledger_arguments(op_name, raw_args, failed=not success),
         result=result,
         error=error,
         server_fault=answered_unverified(),
