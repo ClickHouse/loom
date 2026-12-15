@@ -1905,17 +1905,22 @@ On an entry that both the native Go worker and Go uploads feed, a batch moves
 `scip_commit_go` for the modules it holds, and a file of another module that the fast tier
 writes after the batch reads stale by its row's age. No window from the batch's commit
 lists that file, so the next native pass indexes every module, as a first run does, once a
-file was written after the batch, the branch moved past it or a module is owed a retry, and
-retires the Go files the branch deleted since the batch's commit; until then it leaves the
-batch's watermark as it is. In such a full run a module this host cannot build, such as one
-whose private dependency only the uploading producer can fetch, has every file with
-compiler rows marked stale until its next batch applies. A batch that publishes while a
-native pass builds keeps the watermark, so the next native pass runs every module again,
-and uploads that land more often than a full build takes keep the native tier building in
-full. Feed one entry's Go tier from one source to avoid all three: when a producer uploads
-it, name the entry's tiers in `scip_producer`
-and `scip_extra_producers` without `go`, since an entry that names none runs the Go tier
-for its `go.mod`.
+file was written after the batch, the branch moved past it or a module is owed a retry,
+and retires the Go files the branch deleted since the batch's commit; until then it leaves
+the batch's watermark as it is. In such a full run a module this host cannot build, such
+as one whose private dependency only the uploading producer can fetch, has every file with
+compiler rows marked stale until its next batch applies. A batch waits while a native pass
+of its tier runs the entry, and the pass skips the entry while a batch applies, so neither
+writes the entry's compiler rows between the other's apply and its watermark's move
+(`code_scip_apply` takes the lease the tier's pass takes: the entry's `scip_entry:` lease
+for C++, the `code_tier:` lease in Postgres mode, and in every mode the claim of the
+process that runs the workers). A batch that a previous build's `code_scip_apply`
+publishes while a native pass builds keeps the watermark, so the next native pass runs
+every module again, and uploads that land more often than a full build takes keep the
+native tier building in full. Feed one entry's Go tier from one source to avoid all three:
+when a producer uploads it, name the entry's tiers in `scip_producer` and
+`scip_extra_producers` without `go`, since an entry that names none runs the Go tier for
+its `go.mod`.
 
 A Go producer that uploads (`run_go_monorepo_delta.sh` in upload mode, under `entry-lock
 --tier go`) sends a batch per module it builds, and each batch moves `scip_commit_go`.

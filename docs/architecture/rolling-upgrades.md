@@ -6022,12 +6022,20 @@ full stop covers it.
      native passes, a batch can be written over by a native pass's move: a batch at a
      later commit goes back to the build's commit until the next move, and a Go batch at
      the target loses its batch id, so the next N pass reads it as a native one and does
-     not run every module. A rollback leaves the marks, which read stale as above until
-     an apply of the file. `tests/integration/test_code_scip_tier_watermark.py` checks
-     N's marks, the fence, the version an N batch takes past a pass's write and the stamp
-     a restamp leaves on a row ahead of ClickHouse's clock, and
-     `tests/unit/test_code_file_rows_fence.py` the rows it stamps; the mixed-version gate
-     does not check this rule.
+     not run every module. N's `code_scip_apply` holds a batch's entry from its apply
+     through its move with the lease the tier's native pass takes, the entry's
+     `scip_entry:` lease for C++ and the `code_tier:` lease in Postgres mode, which N-1's
+     passes take too, and N's passes and batches share the claim of the process that runs
+     the workers; a batch that finds the entry held waits for a later pass. N-1's apply
+     takes none, so while N-1 applies the batches a native pass can still write its older
+     rows between a batch's apply and its move, and they read current under the batch's
+     watermark until an apply of the file. A rollback leaves the marks, which read stale
+     as above until an apply of the file.
+     `tests/integration/test_code_scip_tier_watermark.py` checks N's marks, the fence,
+     the version an N batch takes past a pass's write and the stamp a restamp leaves on a
+     row ahead of ClickHouse's clock, `tests/unit/test_code_file_rows_fence.py` the rows
+     it stamps, and `tests/unit/test_code_tier_round_robin.py` the lease a batch holds;
+     the mixed-version gate does not check this rule.
 
 ## What checks them
 

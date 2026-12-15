@@ -41,8 +41,9 @@ logger = logging.getLogger("loom.workers.code_scip_apply")
 class CodeScipApplyResult:
     batches_applied: int = 0
     batches_failed: int = 0
-    # a batch left pending: it could not take its fence, or its work in the fence ran
-    # past the fence's deadline (`_publish`)
+    # a batch left pending: a native pass of its tier held the entry (`batch_held`), it
+    # could not take its fence, or its work in the fence ran past the fence's deadline
+    # (`_publish`)
     batches_held: int = 0
     files: int = 0
     symbols_new: int = 0
@@ -75,6 +76,12 @@ async def run_pass() -> CodeScipApplyResult:
 
 
 async def _run(result: CodeScipApplyResult) -> None:
+    from server.code.app.index.compiler_tier import batch_held
+    from server.code.app.index.entry_lock import (
+        EntryLockHeld,
+        EntryLockLost,
+        EntryLockUnavailable,
+    )
     from server.code.app.index.scip_delta import (
         DELTA_VERSIONS,
         ScipDelta,
@@ -121,11 +128,19 @@ async def _run(result: CodeScipApplyResult) -> None:
             if delta.delta_version not in DELTA_VERSIONS:
                 raise ValidationError(f"unsupported delta_version {delta.delta_version}")
             tier = tier_for(producer)
-            # the move reads the rows from this stamp, though a pass moves it before the
-            # move (`watermark_stamp`)
-            held_to = await watermark_stamp(repo, org, ns, tier)
-            stats = await apply_delta(repo, org, ns, delta, tier=tier)
-            if not await _publish(repo, batch, delta, tier=tier, held_to=held_to):
+            try:
+                # a native pass of the tier writes none of the entry's compiler rows from
+                # the apply to the move (`batch_held`)
+                async with batch_held(tier, org, ns):
+                    # the move reads the rows from this stamp, though a pass moves it
+                    # before the move (`watermark_stamp`)
+                    held_to = await watermark_stamp(repo, org, ns, tier)
+                    stats = await apply_delta(repo, org, ns, delta, tier=tier)
+                    published = await _publish(repo, batch, delta, tier=tier, held_to=held_to)
+            except (EntryLockHeld, EntryLockUnavailable, EntryLockLost) as e:
+                logger.warning("code_scip_apply: batch %s waits for its tier: %s", batch_id, e)
+                published = False
+            if not published:
                 held.add(watermark)
                 result.batches_held += 1
                 continue  # pending: the next pass applies it again

@@ -260,6 +260,27 @@ def _no_file_rows_fence(request: pytest.FixtureRequest) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_batch_entry_lease(request: pytest.FixtureRequest) -> Iterator[None]:
+    """An uploaded C++ batch holds the entry's `scip_entry:` lease from its apply through
+    its move (`compiler_tier.batch_held`). The unit fakes hold no lease store, so the
+    lease is taken at once and fences nothing unless a test is marked `batch_entry_lease`
+    or replaces it. No `monkeypatch`: requesting it would set it up ahead of the settings
+    guard."""
+    from server.code.app.index import compiler_tier
+
+    before = compiler_tier.entry_lease
+    if not request.node.get_closest_marker("batch_entry_lease"):
+
+        @asynccontextmanager
+        async def _open(*_: Any, **__: Any) -> AsyncIterator[None]:
+            yield
+
+        compiler_tier.entry_lease = _open  # type: ignore[assignment]
+    yield
+    compiler_tier.entry_lease = before  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_page_documents(request: pytest.FixtureRequest) -> Iterator[None]:
     """A `knowledge.search` page reads its hits' documents for their title, link and
     date (`hit_documents`). The unit fakes rank chunks and hold no document rows, so

@@ -19,7 +19,7 @@ import math
 import os
 import subprocess
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, TypedDict, Unpack
@@ -28,9 +28,12 @@ from server.code.app.index import erasing, tier_health
 from server.code.app.index.entry_lock import (
     EntryLockHeld,
     EntryLockLost,
+    WrittenHere,
     check_held,
+    entry_lease,
     entry_lock,
     tier_lease,
+    writing_here,
 )
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
 from server.code.app.index.gitrepo import is_local_remote, upload_pack_args
@@ -210,7 +213,16 @@ async def run_tier[R: TierResult](
             result.repos_checked += 1
             pass_context.set_namespace(cfg.namespace)  # Where a cut pass stopped
             pass_context.check_stop()
-            await _visit(worker, tier, repo, cfg, result, run_entry, entry_locked=entry_locked)
+            await _visit(
+                worker,
+                tier,
+                repo,
+                cfg,
+                result,
+                run_entry,
+                entry_locked=entry_locked,
+                watermark=watermark,
+            )
         else:
             if entries:  # a full sweep: the next pass starts where this one did
                 pass_context.set_cursor(cut_key(entries[0]))
@@ -232,16 +244,41 @@ def _will_not_fit(tier: str, cfg: RepoConfig) -> str:
     )
 
 
-def _entry_held(
-    tier: str, cfg: RepoConfig, *, entry_locked: bool
-) -> contextlib.AbstractAsyncContextManager[object]:
+@contextlib.asynccontextmanager
+async def _entry_held(
+    tier: str, watermark: str, org: str, ns: str, *, entry_locked: bool
+) -> AsyncIterator[None]:
     """What one entry's run holds: its lock with `entry_locked`, else in Postgres mode its
-    `code_tier:` lease; ClickHouse-only nothing."""
+    `code_tier:` lease, ClickHouse-only, where one process runs every worker, no lease;
+    and in every mode this process's claim on `watermark` (`writing_here`)."""
+    held: contextlib.AbstractAsyncContextManager[object] = contextlib.nullcontext()
     if entry_locked:
-        return entry_lock(cfg.org, cfg.namespace, wait=False)
-    if pg.enabled():
-        return tier_lease(tier, cfg.org, cfg.namespace)
-    return contextlib.nullcontext()
+        held = entry_lock(org, ns, wait=False)
+    elif pg.enabled():
+        held = tier_lease(tier, org, ns)
+    async with held:
+        with writing_here(watermark, org, ns):
+            yield
+
+
+def batch_held(tier: str, org: str, ns: str) -> contextlib.AbstractAsyncContextManager[None]:
+    """What an uploaded batch of `tier` holds from its apply through its watermark's move
+    (`scip_apply`), so no native pass of the tier writes the entry's compiler rows in
+    between and leaves its older rows under the batch's watermark: what the tier's native
+    pass holds (`_entry_held`), the entry's lease for the C++ tier, whose passes take the
+    entry's lock (`entry_lease`), without the host's file. `EntryLockHeld` at once when a
+    pass holds it."""
+    watermark = watermark_key_for(tier)
+    if tier == "clang":
+        return _with_entry_lease(watermark, org, ns)
+    return _entry_held(tier, watermark, org, ns, entry_locked=False)
+
+
+@contextlib.asynccontextmanager
+async def _with_entry_lease(watermark: str, org: str, ns: str) -> AsyncIterator[None]:
+    async with entry_lease(org, ns):
+        with writing_here(watermark, org, ns):
+            yield
 
 
 async def _visit[R: TierResult](
@@ -253,20 +290,23 @@ async def _visit[R: TierResult](
     run_entry: Callable[[CodeRepo, RepoConfig], Awaitable[None]],
     *,
     entry_locked: bool,
+    watermark: str,
 ) -> None:
     """Run one entry under what it holds (`_entry_held`): a held entry is a skip, any
     other failure the entry's error. A run that applied a delta or failed is noted with
     how long it took (`_note_run`)."""
     applied, failed, started = result.deltas_applied, len(result.errors), time.monotonic()
+    holds = _entry_held(tier, watermark, cfg.org, cfg.namespace, entry_locked=entry_locked)
     try:
-        async with _entry_held(tier, cfg, entry_locked=entry_locked):
+        async with holds:
             await run_entry(repo, cfg)
     except EntryLockHeld as held:
-        reason = (
-            f"{cfg.namespace}: entry lock held (full pass running)"
-            if entry_locked
-            else f"{cfg.namespace}: entry lease held (another process runs it)"
-        )
+        if isinstance(held, WrittenHere):
+            reason = f"{cfg.namespace}: an uploaded batch of the tier is applying"
+        elif entry_locked:
+            reason = f"{cfg.namespace}: entry lock held (full pass running)"
+        else:
+            reason = f"{cfg.namespace}: entry lease held (another process runs it)"
         logger.warning("%s: %s — skipped (%s)", worker, reason, held.path)
         result.skipped.append(reason)
     except Exception as e:

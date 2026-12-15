@@ -85,6 +85,10 @@ class EntryLockHeld(Exception):
         self.path = path
 
 
+class WrittenHere(EntryLockHeld):
+    """This process writes the entry's compiler rows and watermark now (`writing_here`)."""
+
+
 class EntryLockUnavailable(Exception):
     """The deployment-wide lock could not be taken (ClickHouse or Keeper
     unreachable, a refused statement): not known to be held, so the pass is an
@@ -238,6 +242,37 @@ async def tier_lease(tier: str, org: str, namespace: str) -> AsyncIterator[None]
     lease = await _take_lease(org, namespace, wait=False, name=name)
     async with _holding(lease):
         yield
+
+
+@contextlib.asynccontextmanager
+async def entry_lease(org: str, namespace: str) -> AsyncIterator[None]:
+    """Hold the entry's `scip_entry:` lease for the block, without the host's file and
+    without waiting: `EntryLockHeld` at once when a pass holds the entry's lock."""
+    lease = await _take_lease(org, namespace, wait=False)
+    async with _holding(lease):
+        yield
+
+
+# The (watermark key, org, namespace) whose compiler rows and watermark a pass or an
+# uploaded batch of this process writes now (`writing_here`).
+_writing: set[tuple[str, str, str]] = set()
+
+
+@contextlib.contextmanager
+def writing_here(watermark: str, org: str, namespace: str) -> Iterator[None]:
+    """Claim, for the block, this process's writes of the entry's compiler rows and
+    `watermark`: a native pass of the tier and an uploaded batch's apply and move take
+    it, so neither writes between the other's apply and move. `EntryLockHeld` at once
+    when this process holds it. Another process is kept apart by the lease its pass
+    takes (`entry_lock`, `tier_lease`)."""
+    key = (watermark, org, namespace)
+    if key in _writing:
+        raise WrittenHere(org, namespace, f"{watermark} written in this process")
+    _writing.add(key)
+    try:
+        yield
+    finally:
+        _writing.discard(key)
 
 
 @contextlib.asynccontextmanager

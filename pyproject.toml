@@ -251,6 +251,7 @@ markers = [
   "document_anchors: a unit test that runs a document write's record of its sections and anchors, or a read of them (off by default in unit)",
   "revision_marks: a unit test that runs a compiler-tier build's check of the fast tier's rows against its commit (off by default in unit)",
   "file_rows_fence: a unit test that takes the file-rows fence of a code_files insert or a watermark move (off by default in unit)",
+  "batch_entry_lease: a unit test that takes the entry lease an uploaded C++ batch holds from its apply through its move (off by default in unit)",
 ]
 
 [tool.mypy]

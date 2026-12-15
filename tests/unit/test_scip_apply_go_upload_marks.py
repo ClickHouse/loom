@@ -13,9 +13,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.code.app.index import scip_delta
+from server.code.app.index import entry_lock, scip_delta
 from server.code.app.index.scip_delta import ScipDelta, ScipFile
-from server.code.domain.index.compiler_tiers import SUFFIXES
+from server.code.domain.index.compiler_tiers import SUFFIXES, watermark_key_for
 from server.code.store.index import base as store_base
 from server.code.workers import scip_apply
 from server.core.ch import LateSendError, sequential_reads_active
@@ -589,3 +589,55 @@ async def test_a_go_batch_reads_the_files_to_mark_a_page_at_a_time(
         ["a/2.go", "a/3.go"],
         ["a/4.go"],
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("producer", ["go", "scip-clang"])
+async def test_a_batch_stays_pending_while_a_native_pass_of_its_tier_writes_the_entry(
+    monkeypatch: pytest.MonkeyPatch, producer: str
+) -> None:
+    """A native pass of the batch's tier holds the entry, as a tier's pass does around its
+    run (`compiler_tier._entry_held`): the batch applies nothing and moves no watermark,
+    and the namespace's next batch of the tier waits behind it."""
+    repo = _Uploads([_module_b(), _module_b()], producer, rows={"a/x.go", "b/y.go"})
+    with entry_lock.writing_here(watermark_key_for(producer), "o", "n"):
+        result = await _run(monkeypatch, repo)
+    assert (result.batches_applied, result.batches_held, result.errors) == (0, 1, [])
+    assert scip_delta._apply_files.await_count == 0  # type: ignore[attr-defined]
+    assert repo.writes == [] and repo.statuses == []
+
+
+@pytest.mark.asyncio
+async def test_a_batch_holds_its_tier_from_its_apply_through_its_move(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A native pass that reached the entry between the batch's apply and its move would
+    leave its older compiler rows under the batch's watermark: the tier's pass finds the
+    entry held at both, and takes it again once the batch is done."""
+    repo = _Uploads([_module_b()], rows={"b/y.go"})
+    held: list[str] = []
+
+    def native_pass(step: str) -> None:
+        with pytest.raises(entry_lock.WrittenHere):
+            with entry_lock.writing_here("scip_commit_go", "o", "n"):
+                pass
+        held.append(step)
+
+    async def applied(*_: Any) -> None:
+        native_pass("apply")
+
+    set_state = repo.set_state
+
+    async def moved(org: str, ns: str, key: str, value: str, *a: Any, **kw: Any) -> None:
+        if key == "scip_commit_go":
+            native_pass("move")
+        await set_state(org, ns, key, value, *a, **kw)
+
+    monkeypatch.setattr(repo, "set_state", moved)
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
+    monkeypatch.setattr(scip_delta, "_apply_files", applied)
+    result = scip_apply.CodeScipApplyResult()
+    await scip_apply._run(result)
+    assert result.batches_applied == 1 and held == ["apply", "move"]
+    with entry_lock.writing_here("scip_commit_go", "o", "n"):
+        pass
