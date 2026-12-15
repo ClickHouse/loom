@@ -976,18 +976,19 @@ class _OverloadsIncomplete(Exception):
     document may declare the type's only constructor, so the call's edge is unknown."""
 
 
-# What can place a JVM producer's (line, column) elsewhere in the text read here. Lines:
-# the line ends `str.splitlines` and every JVM producer agree on are LF and CRLF. Below
-# any other character one of them ends a line at, the split list can number lines apart
-# from the producer: javac and scalameta from 4.9 (semanticdb-scalac's line index) end
-# one at a lone CR and earlier scalameta does not, Scala 3 also ends one at FF and SU,
-# and `splitlines` at a lone CR, VT, FF, U+001C to U+001E, U+0085, U+2028 and U+2029.
-# Columns: both producers count UTF-16 units and a line here is sliced by code point,
-# so after a character above U+FFFF (two units) or a U+FFFD (an undecodable byte, which
-# the compiler decoded in the source's declared encoding) the two count apart.
-_UNALIGNED_RE = re.compile(
-    "\r(?!\n)|[\x0b\x0c\x1a\x1c\x1d\x1e\x85\u2028\u2029\ufffd\U00010000-\U0010ffff]"
-)
+# What leaves no line of a document read here the JVM producer's, by number or by
+# column. Line ends: the ones `str.splitlines` and every JVM producer agree on are LF and
+# CRLF. Below any other character one of them ends a line at, the split list can number
+# lines apart from the producer: javac and scalameta from 4.9 (semanticdb-scalac's line
+# index) end one at a lone CR and earlier scalameta does not, Scala 3 also ends one at
+# FF and SU, and `splitlines` at a lone CR, VT, FF, U+001C to U+001E, U+0085, U+2028 and
+# U+2029. Encodings: any other C0 control but tab, which the text read as UTF-8 holds
+# when the compiler decodes its bytes in an encoding that is not ASCII-compatible, UTF-16
+# or UTF-32 (NUL) or a stateful 7-bit one such as ISO-2022-JP (ESC, SO, SI): there an
+# ASCII line is not one character a byte, and a UTF-16 character can hold a line end's
+# byte. A character other than ASCII misplaces the columns of its own line alone, which
+# `_jvm_in_body` refuses.
+_UNALIGNED_RE = re.compile("\r(?!\n)|[\x00-\x08\x0b\x0c\x0e-\x1f\x85\u2028\u2029]")
 
 
 class _SourceLines:
@@ -996,8 +997,8 @@ class _SourceLines:
     call edge (`_jvm_in_body`). `None` for a file the root does not hold, and for every
     file without a readable root: the converter then emits no factory constructor
     edge, and a JVM document no fallback call edge. `unaligned`: the paths read whose
-    text holds an `_UNALIGNED_RE` character, a line end or a column a JVM producer may
-    count apart (read with `newline=""`, so a lone CR stays visible)."""
+    text holds an `_UNALIGNED_RE` character, which leaves none of its lines a JVM
+    producer's (read with `newline=""`, so a lone CR stays visible)."""
 
     def __init__(self, root: Path | None) -> None:
         self.root = root
@@ -1563,11 +1564,16 @@ def _jvm_in_body(
     the first non-blank line whose indentation does not extend it (a closing `}`, the
     next statement of a class or object body, a `static {` block). In code laid out by
     its nesting the bound ends a body early, which loses an edge, and never late.
-    Without the source, no reference is inside. `ends` holds the document's bounds
-    below a definition line, each found once."""
+    Without the source, or on a definition line holding a character other than ASCII,
+    no reference is inside: the producer counts that line's columns in UTF-16 units of
+    the text its compiler decoded in the source's declared encoding, and this read
+    slices it by code point of its UTF-8 reading, which agree on an ASCII line alone.
+    `ends` holds the document's bounds below a definition line, each found once."""
     if lines is None or not 0 < d_line <= line <= len(lines):
         return False
     head = lines[d_line - 1]
+    if not head.isascii():
+        return False
     if line == d_line:
         return not _BODY_END_RE.search(head, d_col, col)
     if _BODY_END_RE.search(head, d_col) or _BLOCK_MARK_RE.search(head, 0, d_col):
@@ -1711,8 +1717,8 @@ def _convert_document(doc, run: _Run) -> dict | None:
     # innermost-first when spans exist: sort widest-first per start so a
     # later (narrower) containing span overwrites a wider one
     fn_spans.sort(key=lambda t: (t[0], -t[1]))
-    # the source the JVM fallback bounds bodies by: none where the split list's lines or
-    # columns may not be the producer's
+    # the source the JVM fallback bounds bodies by: none where the split list's lines may
+    # not be the producer's
     body_lines = None if rel in run.src.unaligned else lines
     body_ends: dict[int, int] = {}
 
@@ -1725,9 +1731,9 @@ def _convert_document(doc, run: _Run) -> dict | None:
         positions whatever order the producer wrote them in, means it is not inside.
         A callable defined where another definition is (a constructor at its
         class's name) has no body of its own in the source. Otherwise the source
-        bounds the body (`_jvm_in_body`); a document holding a line end or a column the
-        producer and this read may count apart (`_UNALIGNED_RE`) has no source to bound
-        it by."""
+        bounds the body (`_jvm_in_body`), which a definition line holding a character
+        other than ASCII does not; a document none of whose lines may be the
+        producer's (`_UNALIGNED_RE`) has no source to bound it by."""
         if fn_spans:
             return False
         lo = bisect.bisect_left(all_defs, (d_line, d_col))

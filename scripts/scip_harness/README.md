@@ -357,16 +357,20 @@ spelling, one branch for both:
   holding a line end other than LF and CRLF that Python's `splitlines` or a
   producer honours (a lone CR, which scalameta before 4.9 does not count; FF
   and SU, which Scala 3 counts; VT, U+001C to U+001E, U+0085, U+2028,
-  U+2029), whose line numbers can differ from the producer's, nor in one
-  holding a character above U+FFFF or a U+FFFD (a byte the source's encoding
-  decodes and UTF-8 does not), after which the producer's UTF-16 columns and
-  the line's characters count apart. Every doubt loses the edge rather than
-  guessing one; targets the pass index defines nowhere (the JDK, a
-  dependency) emit no edge. Two common layouts lose every such edge: Allman
-  braces put a method's `{` on its own line at the method's indent, and
-  scalafmt's default dangling `)` puts a multi-line signature's `): T = {` at
-  the def's indent, so in both the next line ends the body before any
-  statement.
+  U+2029), whose line numbers can differ from the producer's, or any other
+  C0 control but tab (NUL from a UTF-16 or UTF-32 source, ESC from an
+  ISO-2022-JP one, encodings that do not read an ASCII line one character a
+  byte), nor for a definition whose line holds a character other than ASCII:
+  the producer counts that line's columns in UTF-16 units of the text its
+  compiler decoded in the declared encoding (`project.build.sourceEncoding`
+  or a plugin's `-encoding`), which need not be the UTF-8 the converter
+  reads, and only an ASCII line reads the same in every ASCII-compatible
+  encoding. Every doubt loses the edge rather than guessing one; targets the
+  pass index defines nowhere (the JDK, a dependency) emit no edge. Two common
+  layouts lose every such edge: Allman braces put a method's `{` on its own
+  line at the method's indent, and scalafmt's default dangling `)` puts a
+  multi-line signature's `): T = {` at the def's indent, so in both the next
+  line ends the body before any statement.
 
 ```bash
 # scip-java: the release jar on PATH as a launcher, or SCIP_JAVA=<command>

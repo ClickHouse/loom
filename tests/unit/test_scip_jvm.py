@@ -790,21 +790,41 @@ def test_a_scala_document_holding_a_line_end_producers_disagree_on_binds_no_call
     assert _edges(rel, occs, _source(tmp_path, rel, src)) == []
 
 
-def _at_utf16(text: str, token: str, nth: int = 0) -> list[int]:
-    """`_at` in UTF-16 code units, the columns SemanticDB and scip-java write."""
+def _utf16(prefix: str) -> int:
+    """The UTF-16 code units in `prefix`: the columns SemanticDB and scip-java write."""
+    return len(prefix.encode("utf-16-le")) // 2
+
+
+def _latin1(prefix: str) -> int:
+    """The characters a compiler reading `prefix`'s UTF-8 bytes as ISO-8859-1 counts."""
+    return len(prefix.encode("utf-8"))
+
+
+def _at_cols(text: str, token: str, nth: int = 0, width=_utf16) -> list[int]:
+    """`_at` in the columns a producer whose compiler counts a line's characters by
+    `width` writes."""
     line, col, end = _at(text, token, nth)
     head = text.splitlines()[line]
-    return [line, *(len(head[:i].encode("utf-16-le")) // 2 for i in (col, end))]
+    return [line, width(head[:col]), width(head[:end])]
 
 
 # Scala documents whose code points before a definition count apart from the producer's
-# UTF-16 columns, each with the encoding its bytes are in on disk
+# columns, each with the encoding its bytes are in on disk and the producer's width
 _SCALA_COLUMNS = {
     # a character above U+FFFF is two UTF-16 units and one code point
-    "outside-bmp": ('object Main { val s = "🚀🚀🚀🚀🚀🚀"; def a = 1; run()\n', "utf-8"),
+    "outside-bmp": ('object Main { val s = "🚀🚀🚀🚀🚀🚀"; def a = 1; run()\n', "utf-8", _utf16),
     # scalac `-encoding GBK` reads each 中 as one char; Python reads its two bytes as
     # two U+FFFD
-    "undecodable": ('object Main { val s = "中中中"; def a = 1; run()\n', "gbk"),
+    "undecodable": ('object Main { val s = "中中中"; def a = 1; run()\n', "gbk", _utf16),
+    # a module whose `project.build.sourceEncoding` is ISO-8859-1 compiles UTF-8 bytes,
+    # which Python decodes without a U+FFFD, as two chars for each é
+    "misdeclared": ('object Main { val s = "éééééé"; def a = 1; run()\n', "utf-8", _latin1),
+    # scalac `-encoding UTF-16LE` reads one char from two bytes, and Python an ASCII
+    # line of characters and NULs twice as long
+    "utf-16": ('object Main { val s = "xxxxxx"; def a = 1; run()\n', "utf-16-le", _utf16),
+    # scalac `-encoding ISO-2022-JP` reads each kana from two ASCII bytes between two
+    # three-byte escapes, which Python reads as nine ASCII characters
+    "iso-2022-jp": ("object Main { /* テスト */ def a = 1; run()\n", "iso-2022-jp", _utf16),
 }
 
 
@@ -812,23 +832,48 @@ _SCALA_COLUMNS = {
 def test_a_scala_document_whose_columns_count_apart_from_its_code_points_binds_no_call_edge(
     tmp_path: Path, case: str
 ):
-    """Both JVM producers count columns in UTF-16 code units, and the body check slices
-    the line by code point. Six emoji before `a` move its window right by six, past the
-    `;` that ends `a`'s body; six U+FFFD for three GBK characters move it left by three,
-    short of that `;`. Either way `run()` in the object body would bind to `a`. Such a
-    document binds no fallback edge."""
+    """The producer counts a line's columns in UTF-16 units of the text its compiler
+    decoded in the source's declared encoding, and the body check slices the line read
+    as UTF-8 by code point. Six emoji, or six é the compiler reads as ISO-8859-1, move
+    `a`'s window right by six, past the `;` that ends `a`'s body; six U+FFFD for three
+    GBK characters move it left by three, short of that `;`; a UTF-16 line or an
+    ISO-2022-JP one reads as ASCII and still counts apart. Either way `run()` in the
+    object body would bind to `a`. Such a line, and a document holding a NUL or an ESC,
+    binds no fallback edge."""
     rel = "src/main/scala/example/Main.scala"
-    head, encoding = _SCALA_COLUMNS[case]
+    head, encoding, width = _SCALA_COLUMNS[case]
     src = head + "  def run(): Unit = ()\n}\n"
     (tmp_path / rel).parent.mkdir(parents=True)
     (tmp_path / rel).write_bytes(src.encode(encoding))
-    line, col, _ = _at_utf16(src, "a =")
+    line, col, _ = _at_cols(src, "a =", width=width)
     occs = [
         _occ(_SCALA + "example/Main#a().", line, col, col + 1, 1),
-        _occ(_SCALA + "example/Main#run().", *_at_utf16(src, "run"), 0),
-        _occ(_SCALA + "example/Main#run().", *_at_utf16(src, "run", 1), 1),
+        _occ(_SCALA + "example/Main#run().", *_at_cols(src, "run", width=width), 0),
+        _occ(_SCALA + "example/Main#run().", *_at_cols(src, "run", 1, width=width), 1),
     ]
     assert _edges(rel, occs, str(tmp_path)) == []
+
+
+@pytest.mark.parametrize(("comment", "encoding"), [("\U0001f680", "utf-8"), ("中中中", "gbk")])
+def test_a_character_other_than_ascii_on_another_line_keeps_the_call_edge(
+    tmp_path: Path, comment: str, encoding: str
+):
+    """Only the definition's line is sliced by the producer's columns, and an
+    ASCII-compatible encoding reads an ASCII line one character a byte: an emoji, or
+    GBK characters Python reads as U+FFFD, in a comment above `helper` leave its call
+    edge bound."""
+    rel = "src/main/scala/example/Main.scala"
+    src = f"object Main {{\n  // {comment}\n  def helper(): Int = run()\n  def run(): Int = 1\n}}\n"
+    (tmp_path / rel).parent.mkdir(parents=True)
+    (tmp_path / rel).write_bytes(src.encode(encoding))
+    occs = [
+        _occ(_SCALA + "example/Main#helper().", *_at(src, "helper"), 1),
+        _occ(_SCALA + "example/Main#run().", *_at(src, "run"), 0),
+        _occ(_SCALA + "example/Main#run().", *_at(src, "run", 1), 1),
+    ]
+    (edge,) = _edges(rel, occs, str(tmp_path))
+    assert edge["from_qualified_name"].endswith("::Main.helper")
+    assert edge["to_qualified_name"].endswith("::Main.run")
 
 
 class _ReadCount(list):
