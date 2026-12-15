@@ -121,7 +121,18 @@ export function ConfirmViewport() {
       layer="confirm"
       onOpenAutoFocus={(e) => {
         e.preventDefault();
+        // A closing menu can still consume Escape when Cancel takes focus.
+        if (e.currentTarget instanceof HTMLElement) {
+          e.currentTarget.onkeydown = (event) => {
+            if (event.key !== "Escape") return;
+            event.preventDefault();
+            close(false);
+          };
+        }
         cancelRef.current?.focus();
+      }}
+      onCloseAutoFocus={(e) => {
+        if (e.currentTarget instanceof HTMLElement) e.currentTarget.onkeydown = null;
       }}
     >
       <ModalFooter>
