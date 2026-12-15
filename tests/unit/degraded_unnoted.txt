@@ -447,10 +447,14 @@ server/memory/app/period_digest.py::_write_period::5                            
 server/memory/app/period_digest.py::_write_period::6                                   logged_only_nonanswer
 server/memory/app/period_digest.py::_write_period::7                                   logged_only_nonanswer
 server/memory/app/period_digest.py::run_period_digest::1                               logged_only_nonanswer
+server/memory/app/pg_admission.py::wait_confirmed::1                                   answer  # no fallback: a failed or cut confirm keeps its markers; the wait asks again, then answers 503 PROJECTION_BEHIND at its deadline
 server/memory/app/pg_delivery.py::_beside::1                                           logged_only_nonanswer
+server/memory/app/pg_delivery.py::_confirmed::1                                        logged_only_nonanswer  # a lane's send: what no confirm saw is cleared with markers, which a sweep or a search's wait deletes
+server/memory/app/pg_delivery.py::_confirmed::timeout::1                               deadline  # the lane's LOOM_PG_PUBLISH_CONFIRM_BUDGET_MS: what no confirm saw is cleared with markers
 server/memory/app/pg_delivery.py::_last_attempt::1                                     write
 server/memory/app/pg_delivery.py::_publish_audits::1                                   write
 server/memory/app/pg_delivery.py::_retire_old_vectors::1                               write
+server/memory/app/pg_delivery.py::_sweep::1                                            logged_only_nonanswer  # a lane pass: the markers wait for the next pass or a search's wait
 server/memory/app/pg_delivery.py::_try::1                                              write
 server/memory/app/pg_delivery.py::deliver_namespace::1                                 write
 server/memory/app/pg_lanes.py::Lanes.run::1                                            logged_only_nonanswer

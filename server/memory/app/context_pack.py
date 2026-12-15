@@ -36,6 +36,7 @@ from server.knowledge.domain.session_refs import (
 )
 from server.memory.api.models_context import (
     ContextBlock,
+    ContextDiscussion,
     ContextPackInput,
     ContextPackOutput,
     ContextUseGuidance,
@@ -108,6 +109,7 @@ from server.memory.domain.use_guidance import UseGuidance
 from server.observability import degradations
 
 if TYPE_CHECKING:
+    from server.knowledge.api.models_discussion import DiscussionHit
     from server.knowledge.api.models_knowledge import _SearchHit
     from server.knowledge.app.knowledge_search import SearchRequest
     from server.knowledge.app.source_access import ReadPlan
@@ -278,6 +280,8 @@ class _PackState:
     item_receipts: dict[str, list[Item | None]] = field(default_factory=dict)
     # Beside `item_rows`, the use guidance of each item line that has one.
     item_guidance: dict[str, list[ContextUseGuidance | None]] = field(default_factory=dict)
+    # Beside `item_rows`, who said each item line cited from a meeting or chat.
+    item_discussion: dict[str, list[ContextDiscussion | None]] = field(default_factory=dict)
     # The sections the request's `deadline_ms` stopped (`ContextPackOutput.partial`).
     cut: list[str] = field(default_factory=list)
     # The read behind `taken_up_others`, started by the first section that asks.
@@ -328,11 +332,13 @@ class _PackState:
         rows: list[tuple[str, str] | None] | None = None,
         receipts: list[Item | None] | None = None,
         guidance: list[UseGuidance | None] | None = None,
+        discussion: list[DiscussionHit | None] | None = None,
     ) -> None:
         """`receipts` names what a read receipt records for each item line, in line
         order: a row of `rows` at the version its line was printed from, or the document
         passage a line holds. A section that passes none names its rows by key, for the
-        notes of its read."""
+        notes of its read. `discussion` names, in line order, who said each line cited
+        from a meeting or chat."""
         input = self.input
         default_section_tokens = self.default_section_tokens
         if not body:
@@ -357,6 +363,13 @@ class _PackState:
                 for index, (citation, item) in enumerate(
                     zip(citations or [], guidance, strict=True)
                 )
+            ]
+        if discussion is not None:
+            self.item_discussion[name] = [
+                ContextDiscussion(section=name, citation=citation, item_index=index, discussion=d)
+                if d is not None
+                else None
+                for index, (citation, d) in enumerate(zip(citations or [], discussion, strict=True))
             ]
         if name in RECALLED_SECTIONS:
             body = escape_data(body)
@@ -1729,29 +1742,40 @@ async def _pack_knowledge(
     return await collect(request, plan, st.input.agent, keep=not_noise())
 
 
+def _knowledge_item(
+    input: ContextPackInput, h: _SearchHit, place: int, results: int
+) -> EvidenceItem:
+    """A passage's line: cited by its section, not just its document, when the chunk knows
+    where it sits (`knowledge:ns/uri#A > B > C`); a passage of a meeting or chat dated by
+    when it was said and labelled with who said it (`discussion_hits.evidence_labels`)."""
+    from server.knowledge.app import discussion_hits
+
+    said = h.discussion
+    return EvidenceItem(
+        citation=(
+            f"knowledge:{h.namespace or input.namespace}/{h.source_uri}"
+            + (f"#{h.section}" if getattr(h, "section", "") else "")
+        ),
+        # a section an open mark ranks lower is led by the note a hit carries
+        text=f"{h.stale_note.strip()}\n{h.content}" if h._lowered_by is not None else h.content,
+        source="knowledge",
+        group=h.source_uri,
+        # The passages come in served order, a stale one already moved below its fresh
+        # peers: the pack sorts by score, so each scores by its place, not its rank score.
+        score=float(results - place),
+        temporal_anchor=discussion_hits.said_day(said) if said is not None else "",
+        use_guidance=getattr(h, "use_guidance", None),
+        discussion_labels=discussion_hits.evidence_labels(said, source_link=h.source_link)
+        if said is not None
+        else "",
+    )
+
+
 def _put_knowledge(st: _PackState, results: list[_SearchHit]) -> None:
     input, default_section_tokens = st.input, st.default_section_tokens
     if results:
-        # The passages come in served order, a stale one already moved below its fresh
-        # peers: the pack sorts by score, so each scores by its place, not its rank score.
         evidence = [
-            EvidenceItem(
-                # Cite the section, not just the document, when the chunk
-                # knows where it sits: knowledge:ns/uri#A > B > C.
-                citation=(
-                    f"knowledge:{h.namespace or input.namespace}/{h.source_uri}"
-                    + (f"#{h.section}" if getattr(h, "section", "") else "")
-                ),
-                # a section an open mark ranks lower is led by the note a hit carries
-                text=f"{h.stale_note.strip()}\n{h.content}"
-                if h._lowered_by is not None
-                else h.content,
-                source="knowledge",
-                group=h.source_uri,
-                score=float(len(results) - place),
-                use_guidance=getattr(h, "use_guidance", None),
-            )
-            for place, h in enumerate(results)
+            _knowledge_item(input, h, place, len(results)) for place, h in enumerate(results)
         ]
         packed = pack_evidence(
             evidence,
@@ -1770,6 +1794,7 @@ def _put_knowledge(st: _PackState, results: list[_SearchHit]) -> None:
             citations=packed.citations,
             receipts=[document_item(hit_behind[id(item)], input.namespace) for item in packed.kept],
             guidance=[item.use_guidance for item in packed.kept],
+            discussion=[hit_behind[id(item)].discussion for item in packed.kept],
             source_count=packed.source_count,
             extra_meta={
                 "evidence_groups": packed.groups,
@@ -2104,6 +2129,7 @@ def _clone_pack(prefix: _PackState) -> _PackState:
         item_rows={name: list(rows) for name, rows in prefix.item_rows.items()},
         item_receipts={name: list(items) for name, items in prefix.item_receipts.items()},
         item_guidance={name: list(items) for name, items in prefix.item_guidance.items()},
+        item_discussion={name: list(items) for name, items in prefix.item_discussion.items()},
         cut=list(prefix.cut),
         scoped_ended=prefix.scoped_ended,
         # the resolved value only: no render waits for the read
@@ -2179,6 +2205,12 @@ def _render_checked_pack(
             item
             for name, lines in guided.items()
             for item in st.item_guidance.get(name, [])[:lines]
+            if item is not None
+        ],
+        discussion=[
+            item
+            for name, lines in guided.items()
+            for item in st.item_discussion.get(name, [])[:lines]
             if item is not None
         ],
         section_meta=section_meta,
