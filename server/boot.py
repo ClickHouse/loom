@@ -453,12 +453,13 @@ async def carry_clickhouse_only_rows(ch: Any) -> None:
     ClickHouse-only each returns before any statement. Runs before
     `require_session_protection`, whose `ensure` reads the Postgres latch alone."""
     from server.identity.app import transfers_boot
-    from server.knowledge.app import latch_boot, source_states_boot, suites_boot
+    from server.knowledge.app import latch_boot, source_states_boot, suites_boot, vector_state_boot
 
     await suites_boot.copy_at_boot(ch)
     await transfers_boot.carry_at_boot(ch)
     await source_states_boot.copy_at_boot(ch)
     await latch_boot.copy_at_boot(ch)
+    await vector_state_boot.copy_at_boot(ch)
     await carry_moved_queues(ch)
 
 
