@@ -944,8 +944,9 @@ export function MemoryInspector({
       }
       toast(live ? "Verification removed" : `Verified as ${r.verified_by}`, "ok");
       // A person's attestation decides a row that reads undecided, and a revoke can undo
-      // that: a row with a stage is read again to show it.
-      if (detail.stage) {
+      // that; an attestation also confirms a recheck time, which moves on or goes. Such a
+      // row is read again to show it.
+      if (detail.stage || (!live && detail.recheck_at)) {
         await reread();
         return;
       }

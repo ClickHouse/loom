@@ -315,6 +315,22 @@ describe("MemoryInspector recheck due", () => {
     await waitFor(() => expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull());
   });
 
+  it("reads an unverified due memory again after More actions → Verify, so the banner goes", async () => {
+    const unverified: MemoryDetail = { ...DUE, verification: "none", verified_by: "", verified_at: null };
+    vi.mocked(api.verifyMemory).mockResolvedValue(ATTESTED);
+    await openDrawer(unverified);
+    expect(due()).toBeVisible();
+    vi.mocked(api.getMemory).mockResolvedValue({ ...DUE, recheck_at: "2026-12-17 08:00:00", recheck_due: false });
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    const menu = await screen.findByRole("menu", { name: "More actions" });
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Verify" }));
+    await waitFor(() =>
+      expect(api.verifyMemory).toHaveBeenCalledWith(row, "release/blocker", { revoke: false, ifMatchSha256: "abc" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull());
+    expect(api.getMemory).toHaveBeenCalledTimes(2);
+  });
+
   it("says it in the Out of date row of a memory an event also marks, with one Still true", async () => {
     const events = await open({ ...DUE, events: [{ ...MERGED, marks: true }] });
     expect(

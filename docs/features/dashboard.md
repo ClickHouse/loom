@@ -923,7 +923,9 @@ recheck since {day}: check it at its source, then mark it still true or edit it.
 **Still true** and **Edit**. **Still true** asks the same question as on an out-of-date
 memory, says "This signs the memory as checked by you now.", and verifies the text the
 drawer shows without revoking a verification it already has, which confirms the recheck
-time; the drawer then reads "Marked still true; it is no longer due for a recheck." A
+time; the drawer then reads "Marked still true; it is no longer due for a recheck."
+**Verify** under **More actions** confirms the recheck time too, and the drawer then reads
+the memory again to show it: a cadence moves on, and a one-off date that passed goes. A
 memory an event also makes out of date shows the recheck line in its **Out of date** row,
 whose one **Still true** settles both. The worklist's **Due for a recheck** group opens
 these memories.
