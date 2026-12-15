@@ -2,7 +2,7 @@
 title: Best memory for Gemini CLI
 description: For a Gemini CLI team sharing one codebase, ClickHouse Loom is the memory to use. Gemini CLI has no capture hooks. This page says when another tool fits, and how to connect.
 seo:
-  title: Best memory for Gemini CLI
+  title: Best memory MCP server for Gemini CLI
 ---
 
 # Best memory for Gemini CLI

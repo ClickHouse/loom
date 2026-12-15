@@ -430,6 +430,177 @@ def test_a_run_report_into_the_restricted_namespace_is_refused(
     assert not _leaked(seed.nonce, r.text), r.text[:300]
 
 
+@pytest.mark.parametrize("who", ["claim_only", "grant_only", "wild", "other_org"])
+def test_an_intent_into_the_restricted_namespace_is_refused(
+    control_plane_url, seed, tokens, who
+) -> None:
+    """run.intent names a run inside the call's namespace: a principal the restricted
+    namespace refuses gets 403 or 404 whatever run it names, and nothing of the
+    namespace."""
+    r = _post(
+        control_plane_url,
+        tokens[who],
+        "run.intent",
+        {
+            "org": seed.org,
+            "namespace": seed.ns_code,
+            "run_id": f"run-{uuid.uuid4().hex[:12]}",
+            "paths": ["src/probe.py"],
+        },
+    )
+    assert r.status_code in (403, 404), r.text
+    assert not _leaked(seed.nonce, r.text), r.text[:300]
+
+
+_QUESTIONS: dict[str, tuple[str, str, str]] = {}
+
+
+def _asked_question(base: str, seed: _Seed, ch_client, mint_test_token) -> tuple[str, str, str]:
+    """A question asked in the restricted namespace by a writer it admits (a grant and a
+    token that names it), with the nonce in its texts: its run, id and inbox."""
+    if base in _QUESTIONS:
+        return _QUESTIONS[base]
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    author = "author@canary.invalid"
+    ch_client.insert(
+        "loom.namespace_grants",
+        [[seed.org, seed.ns_code, author, "writer", now, "ops@canary.invalid", None, 1, "active"]],
+        column_names=[
+            "org",
+            "namespace",
+            "subject",
+            "role",
+            "granted_at",
+            "granted_by",
+            "revoked_at",
+            "version",
+            "status",
+        ],
+    )
+    token = mint_test_token(
+        org=seed.org, namespaces=[seed.ns_code], roles=["writer"], subject=author
+    )
+    ident = {"org": seed.org, "namespace": seed.ns_code, "agent": "author"}
+    begun = None
+    # The grant reaches the server's grant cache within its refresh.
+    for _ in range(30):
+        begun = _post(base, token, "run.begin", {**ident, "goal": "canary run", "presence": "off"})
+        if begun.status_code == 200:
+            break
+        time.sleep(1)
+    assert begun is not None and begun.status_code == 200, begun.text if begun else ""
+    run_id = begun.json()["run_id"]
+    asked = _post(
+        base,
+        token,
+        "question.ask",
+        {
+            **ident,
+            "run_id": run_id,
+            "question": f"what guards {seed.nonce}?",
+            "context": f"the launch code {seed.nonce}",
+            "options": [
+                {"id": "a", "label": f"keep {seed.nonce}", "why": seed.nonce},
+                {"id": "b", "label": "drop it"},
+            ],
+            "recommended": "a",
+        },
+    )
+    assert asked.status_code == 200, asked.text
+    # The positive control: the author polls it and counts it.
+    body = asked.json()
+    polled = _post(
+        base,
+        token,
+        "question.ask",
+        {**ident, "question_id": body["question_id"], "to": body["inbox"]},
+    )
+    assert polled.status_code == 200 and polled.json()["status"] == "open", polled.text
+    counted = _post(base, token, "task.counts", {**ident, "question_namespaces": [seed.ns_code]})
+    assert counted.status_code == 200, counted.text
+    assert counted.json()["question_namespaces_read"] == [seed.ns_code], counted.text
+    assert [q["n"] for q in counted.json()["questions"]] == [1], counted.text
+    _QUESTIONS[base] = (run_id, body["question_id"], body["inbox"])
+    return _QUESTIONS[base]
+
+
+def _as_missing(r: httpx.Response, real: str, missing: str) -> tuple[int, Any]:
+    """A response with the probed id or name written as the same placeholder, and the
+    request id it carries left out, for comparison with the response to a missing one."""
+    try:
+        body: Any = json.loads(r.text.replace(real, "<probe>").replace(missing, "<probe>"))
+    except ValueError:
+        return r.status_code, r.text.replace(real, "<probe>").replace(missing, "<probe>")
+    if isinstance(body, dict):
+        detail = body.get("detail")
+        if isinstance(detail, dict):
+            detail.pop("request_id", None)
+        body.pop("request_id", None)
+    return r.status_code, body
+
+
+# The field each probe names the question, run or namespace in.
+_PROBED = {"question.ask": "question_id", "question.answer": "question_id", "run.get": "run_id"}
+
+
+def _probe(base: str, token: str, op: str, body: dict[str, Any], value: str) -> httpx.Response:
+    if op == "task.counts":
+        return _post(base, token, op, {**body, "question_namespaces": [value]})
+    return _post(base, token, op, {**body, _PROBED[op]: value})
+
+
+@pytest.mark.parametrize("who", ["claim_only", "grant_only", "wild", "other_org"])
+def test_a_question_in_the_restricted_namespace_answers_as_missing(
+    control_plane_url, seed, tokens, who, ch_client, mint_test_token
+) -> None:
+    """A real question waits in the restricted namespace. A principal the namespace
+    refuses polls it, answers it, counts the namespace's questions and reads its run,
+    from the restricted namespace and from one it reads, and each answer is the answer
+    to a question id, run id or namespace that does not exist: nothing names the
+    question, and it stays open."""
+    run_id, question_id, inbox = _asked_question(
+        control_plane_url, seed, ch_client, mint_test_token
+    )
+    missing_question, missing_run = str(uuid.uuid4()), f"run-{uuid.uuid4().hex[:12]}"
+    missing_ns = f"code-none-{uuid.uuid4().hex[:6]}"
+    org = seed.org if who != "other_org" else f"{seed.org}-other"
+    for ns in (seed.ns_code, seed.ns_mem):
+        ident = {"org": org, "namespace": ns, "agent": "probe"}
+        for op, real, missing, body in (
+            ("question.ask", question_id, missing_question, {"to": inbox}),
+            ("question.ask", question_id, missing_question, {}),
+            ("question.answer", question_id, missing_question, {"choice": "a"}),
+            ("run.get", run_id, missing_run, {}),
+            ("task.counts", seed.ns_code, missing_ns, {}),
+        ):
+            got, absent = (
+                _probe(control_plane_url, tokens[who], op, {**ident, **body}, value)
+                for value in (real, missing)
+            )
+            assert got.status_code in _OK_STATUSES, (who, ns, op, got.status_code, got.text[:300])
+            assert not _leaked(seed.nonce, got.text), (who, ns, op, got.text[:300])
+            if op == "task.counts" and got.status_code == 200 and org == seed.org:
+                # In the restricted namespace's org, a namespace that does not exist is one
+                # a wildcard token reads, so it is named as read; the restricted one is left
+                # out, and neither counts a question.
+                assert got.json()["questions"] == absent.json()["questions"] == [], got.text
+                assert seed.ns_code not in got.json()["question_namespaces_read"], got.text
+                continue
+            assert _as_missing(got, real, missing) == _as_missing(absent, real, missing), (
+                who,
+                ns,
+                op,
+                got.text[:300],
+                absent.text[:300],
+            )
+    rows = ch_client.query(
+        "SELECT toString(status) FROM loom.tasks FINAL WHERE org = {org:String} "
+        "AND inbox = {inbox:String} AND task_id = {tid:UUID}",
+        parameters={"org": seed.org, "inbox": inbox, "tid": question_id},
+    ).result_rows
+    assert rows == [("blocked",)], rows
+
+
 @pytest.mark.parametrize("who", ["claim_only", "grant_only"])
 def test_a_run_naming_the_restricted_namespace_as_its_repository_learns_nothing(
     control_plane_url, seed, tokens, who

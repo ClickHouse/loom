@@ -1,7 +1,7 @@
 // Import a folder: the browser reads a picked folder, the server checks it, the dialog names
 // the revision a save would replace, and only then can the folder be saved, as a draft and
-// with its files as they were read. A folder names no evidence: the dialog says so when
-// the revision it replaces names some.
+// with its files as they were read, and with the note typed under the check. A folder names
+// no evidence: the dialog says so when the revision it replaces names some.
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { checkSkill, getLatestSkill, saveSkill, savedAt, type SkillCheckResponse, type SkillFile } from "../../api";
@@ -13,9 +13,11 @@ import { callReason } from "../../lib/callReason";
 import { humanizeError } from "../../lib/errorWords";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { isOpAbsent } from "../../lib/opAbsent";
+import { NOTE_ON_SAVE } from "../../lib/skillWords";
 import { useIdentity, useStore } from "../../lib/state";
 import { accepts, canPickFolder, CheckLists, LeftOut, readFolder, Stopped } from "./CheckFolder";
 import { entriesCount } from "./EvidencePanel";
+import { checkNote, NoteField } from "./NoteField";
 import { NotServed } from "./NotServed";
 import { lowerFirst, reviewLine, revisionLine } from "./revision";
 
@@ -49,6 +51,8 @@ export function ImportFolder({ onSaved }: { onSaved: () => void }) {
   const [flow, setFlow] = useState<Import | null>(null);
   const [busy, setBusy] = useState(false);
   const [notSaved, setNotSaved] = useState<string | null>(null);
+  // What the person says of the draft: kept until the dialog closes.
+  const [note, setNote] = useState("");
   // The run in flight: closing the dialog, or picking again, drops its answers.
   const run = useRef<AbortController | null>(null);
   useEffect(() => () => run.current?.abort(), []);
@@ -109,10 +113,12 @@ export function ImportFolder({ onSaved }: { onSaved: () => void }) {
     run.current?.abort();
     setFlow(null);
     setNotSaved(null);
+    setNote("");
   };
 
   const checked = flow?.phase === "checked" ? flow : null;
   const replaces = checked?.replaces ?? null;
+  const noted = checkNote(note);
   const saveReason = !checked
     ? "The folder is not checked yet."
     : !accepts(checked.report)
@@ -121,7 +127,7 @@ export function ImportFolder({ onSaved }: { onSaved: () => void }) {
         ? "What a save would replace could not be read."
         : replaces?.phase !== "read"
           ? "Still reading what a save would replace."
-          : null;
+          : noted.reason;
 
   const save = async () => {
     const mine = run.current;
@@ -129,7 +135,9 @@ export function ImportFolder({ onSaved }: { onSaved: () => void }) {
     setBusy(true);
     setNotSaved(null);
     try {
-      const answer = await saveSkill(id, checked.files, replaces.revision);
+      const answer = noted.note
+        ? await saveSkill(id, checked.files, replaces.revision, { note: noted.note })
+        : await saveSkill(id, checked.files, replaces.revision);
       if (run.current !== mine) return;
       if (answer.conflict) {
         // Someone saved since the dialog read the skill: nothing was stored, and the
@@ -149,6 +157,7 @@ export function ImportFolder({ onSaved }: { onSaved: () => void }) {
       );
       run.current?.abort();
       setFlow(null);
+      setNote("");
       // An answer at a revision the dialog did not read is a skill the list has not read.
       if (answer.written || answer.revision !== replaces.revision) onSaved();
     } catch (e) {
@@ -214,7 +223,10 @@ export function ImportFolder({ onSaved }: { onSaved: () => void }) {
               )}
               <CheckLists report={checked.report} refused="Blocks saving" />
               {accepts(checked.report) && (
-                <p className="m-0 text-xs text-text-muted wrap-anywhere">{reviewLine(whoami, id.namespace)}</p>
+                <>
+                  <NoteField id="skill-import-note" value={note} onChange={setNote} helper={NOTE_ON_SAVE} busy={busy} />
+                  <p className="m-0 text-xs text-text-muted wrap-anywhere">{reviewLine(whoami, id.namespace)}</p>
+                </>
               )}
             </>
           )}

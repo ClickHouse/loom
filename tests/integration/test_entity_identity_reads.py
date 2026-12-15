@@ -362,3 +362,60 @@ async def test_every_aggregate_counts_a_cluster_once(agent: Any, ch: Any) -> Non
     assert set(nodes) == {"thomas", "acme", "nyc"}
     assert [a["label"] for a in nodes["thomas"]["owl:sameAs"]] == ["tom"]
     assert [d["entity"] for d in doc["loom:decisions"]] == ["misc"]
+
+
+async def test_a_new_spelling_joins_and_every_row_keeps_its_name_as_written(
+    agent: Any, ch: Any
+) -> None:
+    """`billing_service`, set first, maps to itself; `billing service`, bulk-set after,
+    joins it, and both are filed under their blocking keys. Each row's edges keep the name
+    it was written with, and a read of either spelling answers for both. Fails when a write
+    stores the canonical name or a name the map holds is mapped again."""
+    org, ns = "test-org", agent.namespace
+    scope = {"org": org, "ns": ns}
+    await agent.memory.set(
+        "one", "billing_service bills acme", entities=["billing_service", "acme"]
+    )
+    await _write(agent, ("two", ["billing service", "ledger"], []))
+    await _write(agent, ("three", ["billing_service", "ledger"], []))
+
+    async def mapped() -> dict[str, str]:
+        rows = await ch.query_all(
+            "SELECT mention_text, canonical_text FROM loom.entity_canonical_map FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "SETTINGS select_sequential_consistency = 1",
+            params=scope,
+        )
+        return {r["mention_text"]: r["canonical_text"] for r in rows}
+
+    joined = await eventually(
+        lambda: _holds(mapped, "billing service"), description="the new spelling mapped"
+    )
+    assert joined["billing service"] == "billing_service"
+    assert joined["billing_service"] == "billing_service"
+    keyed = await ch.query_all(
+        "SELECT DISTINCT name FROM loom.entity_name_keys "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "SETTINGS select_sequential_consistency = 1",
+        params=scope,
+    )
+    assert {r["name"] for r in keyed} >= {"billing_service", "billing service", "ledger"}
+    edges = await ch.query_all(
+        "SELECT DISTINCT arrayJoin([entity_a, entity_b]) AS name FROM loom.entity_edges "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "SETTINGS select_sequential_consistency = 1",
+        params=scope,
+    )
+    assert {r["name"] for r in edges} == {
+        "billing_service",
+        "billing service",
+        "acme",
+        "ledger",
+    }
+    timeline = await agent.call("memory.timeline", entity="billing service")
+    assert {e["memory_key"] for e in timeline["events"]} == {"one", "two", "three"}
+
+
+async def _holds(read: Any, name: str) -> dict[str, str] | None:
+    got: dict[str, str] = await read()
+    return got if name in got else None

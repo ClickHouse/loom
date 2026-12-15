@@ -1953,6 +1953,12 @@ textarea[aria-invalid="true"]:focus-visible {
   .library-tree-row[data-selected] .library-tree-link {
     font: var(--click-sidebar-navigation-item-typography-active);
   }
+  /* A collection's document rules, before its count: icons, their words for a screen reader. */
+  .library-tree-rule {
+    display: inline-flex;
+    flex: 0 0 auto;
+    color: var(--color-text-muted);
+  }
   /* A sidebar row's trailing count; Click UI's navigation has no nested rows. */
   .library-tree-count {
     color: var(--color-text-muted);

@@ -18,6 +18,7 @@ standard error.
 from __future__ import annotations
 
 import json
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,8 @@ from server.identity.app.skill_save import handle_skill_save
 from server.identity.app.skills import handle_skill_check, handle_skill_get
 from server.identity.domain import skill_drafts
 from server.memory.domain.provenance import CALLER_DECLARABLE
+from tests.unit.cli_commands import parsed, session_of
+from tests.unit.cli_notes import NOTED, NOTES, noted
 from tests.unit.skill_cli_server import HANDLERS, wired
 from tests.unit.skill_cli_server import Server as _Server
 
@@ -414,6 +417,28 @@ def test_delete_without_apply_only_reads_and_names_what_would_go(
     assert server.ops() == ["skill.get", "skill.get"]
     assert all(sent["history"] is True for _, sent in server.calls)
     assert server.store.rows == before
+    assert server.store.audit == [] and server.store.removals == []
+
+
+def test_the_delete_plan_command_carries_the_session_options(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the command a delete plan prints leaves out the `--org` and `--server`
+    the plan was read with: copied, it deletes the skill in the org and on the server of
+    the default session. Fails too when `--revision` is lost from it."""
+    _two_revisions(server, folder)
+    capsys.readouterr()
+    session = ["--org", "dev", "--server", "https://loom.example"]
+    assert _delete(*session) == 0
+    whole = capsys.readouterr().out.splitlines()[-1].strip()
+    assert whole == (
+        "loom skill delete team/deploy-notes --apply --org dev --server https://loom.example"
+    )
+    assert session_of(whole) == ("dev", "https://loom.example", None)
+    assert _delete("--revision", "2", *session) == 0
+    one = parsed(capsys.readouterr().out.splitlines()[-1].strip())
+    assert (one.skill, one.revision, one.apply) == ("team/deploy-notes", 2, True)
+    assert (one.org, one.server, one.profile) == ("dev", "https://loom.example", None)
     assert server.store.audit == [] and server.store.removals == []
 
 
@@ -873,6 +898,133 @@ def test_save_prints_the_servers_notes_on_standard_error(
     assert _save(folder, "--apply", "--json") == 0
     printed = capsys.readouterr()
     assert printed.err == "" and json.loads(printed.out)["degraded"] == ["save: partial"]
+
+
+def test_check_prints_the_servers_notes_on_standard_error(
+    server: _Server,
+    folder: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails if `loom skill check` prints its findings without what the answer says the
+    server did not apply or could not read, if the notes change the findings, or if
+    `--json`, whose object holds both keys, prints them a second time."""
+    check = ["skill", "check", str(folder), "--namespace", "team"]
+    assert cli.main(check) == 0
+    plain = capsys.readouterr()
+    noted(monkeypatch, HANDLERS, "skill.check")
+    assert cli.main(check) == 0
+    printed = capsys.readouterr()
+    assert (printed.out, printed.err) == (plain.out, NOTES)
+    assert cli.main([*check, "--json"]) == 0
+    printed = capsys.readouterr()
+    answer = json.loads(printed.out)
+    assert printed.err == "" and {name: answer[name] for name in NOTED} == NOTED
+
+
+def test_delete_prints_the_servers_notes_on_standard_error(
+    server: _Server,
+    folder: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails if a delete plan is printed without the notes of the read it was made from,
+    in text or under `--json`, whose object is the plan and holds neither key; if the
+    line that says there is no such skill comes without them or before them; if a delete
+    prints its text without the notes of its answer; or if `--apply --json`, whose answer
+    holds both keys, prints them a second time."""
+    _two_revisions(server, folder)
+    capsys.readouterr()
+    assert _delete() == 0
+    plan = capsys.readouterr()
+    assert _delete("--json") == 0
+    plan_json = capsys.readouterr()
+    assert (plan.err, plan_json.err) == ("", "")
+    noted(monkeypatch, HANDLERS, "skill.get")
+    noted(monkeypatch, HANDLERS, "skill.delete")
+    assert _delete() == 0
+    printed = capsys.readouterr()
+    assert (printed.out, printed.err) == (plan.out, NOTES)
+    assert _delete("--json") == 0
+    printed = capsys.readouterr()
+    assert (printed.out, printed.err) == (plan_json.out, NOTES)
+    for flags in ((), ("--json",)):
+        assert _delete("--revision", "7", *flags) == 1
+        printed = capsys.readouterr()
+        assert printed.out == ""
+        assert printed.err == (
+            f"{NOTES}loom skill delete: there is no revision 7 of team/deploy-notes\n"
+        )
+    assert _delete("--apply", "--revision", "2") == 0
+    printed = capsys.readouterr()
+    assert printed.out.startswith("deleted revision 2 of team/deploy-notes\n")
+    assert printed.err == NOTES
+    assert _delete("--apply", "--revision", "1", "--json") == 0
+    printed = capsys.readouterr()
+    answer = json.loads(printed.out)
+    assert printed.err == "" and {name: answer[name] for name in NOTED} == NOTED
+
+
+def test_the_plan_command_carries_the_note_the_source_and_the_session_options(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails if the command a save plan prints leaves out a flag the run was given that
+    the save sends (the note, the declared source) or the server and org the plan was
+    read on: run as printed, it would save less than the plan showed, or save it
+    elsewhere. Fails too if a value is not quoted for a shell, or if a plan given none of
+    them prints another line than before."""
+    given = [
+        "--namespace",
+        "team",
+        "--org",
+        "dev",
+        "--server",
+        "http://example.invalid",
+        "--note",
+        "why it changed",
+        "--source-repo",
+        "acme/widgets",
+        "--source-path",
+        "skills/deploy",
+        "--source-commit",
+        "abc123",
+    ]
+    run = ["skill", "save", str(folder), *given]
+    assert cli.main(run) == 0
+    printed = capsys.readouterr().out.splitlines()[-1]
+    assert printed == (
+        f"  loom skill save {folder} --namespace team --apply --note 'why it changed' "
+        "--source-repo acme/widgets --source-path skills/deploy --source-commit abc123 "
+        "--org dev --server http://example.invalid"
+    )
+    # The words come in another order than the run's, so the parsed arguments are compared.
+    parser = cli.build_parser()
+    again = vars(parser.parse_args(shlex.split(printed)[1:]))
+    assert again == {**vars(parser.parse_args(run)), "apply": True}
+    assert _save(folder) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        f"  loom skill save {folder} --namespace team --apply"
+    )
+    assert server.store.rows == []
+
+
+def test_the_plan_command_keeps_a_line_feed_and_a_tab_of_the_note(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails if a line feed or a tab of the note is printed as its escape inside the
+    quoted word of the plan's command: a shell would send the escape, and the save run
+    as printed would store another note than the plan was run with. Fails too if a
+    character a terminal acts on is printed as it is."""
+    note = "first line\n\tsecond line"
+    assert _save(folder, "--note", note) == 0
+    out = capsys.readouterr().out
+    command = out[out.index("  loom skill save") :]
+    again = cli.build_parser().parse_args(shlex.split(command)[1:])
+    assert (again.note, again.apply) == (note, True)
+    assert _save(folder, "--note", "a\x1bb") == 0
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "--note 'a\\x1bb'" in out
+    assert server.store.rows == []
 
 
 def _saved(**fields: Any) -> dict[str, Any]:

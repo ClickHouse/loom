@@ -79,7 +79,7 @@ def _wired(monkeypatch: pytest.MonkeyPatch) -> None:
     async def scope(cfg: Any, head: str) -> Any:
         return lambda path: "refused" not in path
 
-    async def tombstone(repo: _Repo, cfg: Any, paths: list[str]) -> list[Any]:
+    async def tombstone(repo: _Repo, cfg: Any, head: str, paths: list[str]) -> list[Any]:
         ok = [p for p in paths if p not in repo.refuses]  # a failure is logged, not returned
         repo.live -= set(ok)
         repo.tombstoned += ok
@@ -142,7 +142,7 @@ def test_a_completed_scan_starts_again_from_the_beginning_once_the_interval_pass
     assert not again.partial
 
 
-def test_a_pass_retires_at_most_one_heal_batch_and_reads_its_page_again() -> None:
+def test_a_pass_retires_at_most_the_cap_and_reads_its_page_again() -> None:
     refused = [f"src/r{i}_refused.py" for i in range(5)]
     repo = _Repo([*_live(2), *refused])
     _pass(repo, pages=10)

@@ -1139,7 +1139,7 @@ async def _delivery(
     args: argparse.Namespace, batch: int, *, emit: Callable[..., None], arm: int
 ) -> float:
     from server.llm import customer
-    from server.memory.workers import pg_delivery
+    from server.memory.app import pg_delivery
     from server.settings import settings
 
     results: list[dict[str, Any]] = []
@@ -1150,11 +1150,12 @@ async def _delivery(
         try:
             for _index in range(BATCHES):
                 _require(settings.pg_delivery_batch_rows == batch, "unchanged delivery batch")
-                result = await pg_delivery.run_pass()
+                result = await pg_delivery.lane_pass()
                 results.append(asdict(result))
                 _require(
-                    result.claimed == result.published == batch and result.failed == 0,
-                    "real worker claimed/published/failure",
+                    result.claimed == result.published == batch
+                    and result.failed == result.unanswered == 0,
+                    "real lane pass claimed/published/failure",
                 )
         except BaseException as error:
             failure = error

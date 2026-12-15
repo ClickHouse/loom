@@ -22,11 +22,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import shlex
 import sys
 from typing import Any
 
-from loom import cli_skill
+from loom import cli_output, cli_skill
 
 # The field of `skill.check` that asks for a draft.
 FIELD = "from_memories"
@@ -76,7 +75,8 @@ def fault(args: argparse.Namespace) -> str:
 
 def command(args: argparse.Namespace, replaced: dict[str, Any]) -> str:
     """The command that saves the draft this run planned: every flag given, each value
-    quoted for a shell."""
+    quoted for a shell, then the session options the run was given. The exact text: a
+    line feed of a value is in it."""
     parts = ["loom", "skill", "save"]
     for value in args.from_memory:
         parts += ["--from-memory", value]
@@ -89,7 +89,7 @@ def command(args: argparse.Namespace, replaced: dict[str, Any]) -> str:
     parts.append("--apply")
     if replaced:
         parts += ["--expected-revision", str(replaced["revision"])]
-    return shlex.join(parts)
+    return cli_output.shell_command(parts, cli_output.session_words(args))
 
 
 def draft_lines(args: argparse.Namespace, answer: dict[str, Any]) -> list[str]:
@@ -111,8 +111,11 @@ def render_plan(args: argparse.Namespace, replaced: dict[str, Any], dropped: str
     if dropped:
         lines.append(dropped)
     lines.append(OWNED.format(namespace=args.namespace))
-    lines += ["nothing was saved. To save this draft:", f"  {command(args, replaced)}"]
-    return "\n".join(cli_skill._shown(line) for line in lines)
+    lines.append("nothing was saved. To save this draft:")
+    # A line feed and a tab of a quoted value stay as they are: a shell would send the
+    # escape printed in their place.
+    run = cli_skill._shown(command(args, replaced), keep="\t\n")
+    return "\n".join(cli_skill._shown(line) for line in lines) + f"\n  {run}"
 
 
 def _built(args: argparse.Namespace, server: str | None) -> tuple[dict[str, Any], str] | int:

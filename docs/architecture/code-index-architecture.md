@@ -765,15 +765,15 @@ exists, whether or not reconciliation is enabled, from the rules at head and the
 with no commit walk. A scan starts once per `LOOM_CODE_RECONCILE_INTERVAL_SECONDS` after the
 last one finished (`retire_scan_done_at`) and reads the rows in ordered pages of `path`, each
 `LOOM_CODE_RECONCILE_HEAL_PER_PASS` rows. A pass retires at most that many paths, and checks
-its budget before each page and each batch. When the budget runs out, or a batch is retired
-or cut short by that cap, the retirement stops for this pass: the scan saves the start of the
-page it was on in the namespace's state (`retire_scan_after`),
+its budget before each page and each batch. When the budget runs out, or a batch brings the
+pass to that cap or is cut short by it, the retirement stops for this pass: the scan saves
+the start of the page it was on in the namespace's state (`retire_scan_after`),
 and the next pass resumes there, so a large namespace is covered across passes. A tombstone
 that fails is counted in the pass's errors, and the next scan retries its path. A reconcile
-that still finds such a row reports it `dropped` and judges
-it gone with the paths head lacks, so the heal never re-indexes it. A file refused only as
-generated stays: ingest keeps its declarations. A worker of an earlier build that is still
-running can index a retired path again, and the next scan of a current worker retires it again.
+that still finds such a row reports it `dropped` and judges it gone with the paths head
+lacks, so the heal never re-indexes it. A file refused only as generated stays: ingest keeps
+its declarations. A worker of an earlier build that is still running can index a retired path
+again, and the next scan of a current worker retires it again.
 
 The hourly check in `code_ingest` (`LOOM_CODE_RECONCILE_ENABLED`,
 `LOOM_CODE_RECONCILE_INTERVAL_SECONDS`) re-ingests up to
@@ -866,7 +866,7 @@ after one on N. Other processes keep the rows they read for up to
 | `code_search_trace`, `code_search_outcome`, `code_search_memo` | MT with 180-day TTL; RMT with 60-minute TTL                                                   | Per-query traces and outcomes; a short-lived memo of served `code.search` responses.                  |
 | `code_hook_events`                                             | RMT with 180-day TTL                                                                          | One row per local read or search a code hook checked ([agent-use telemetry](agent-use-telemetry.md)). |
 | `code_commit_cache`                                            | RMT(`created_at`), `(org, namespace, key)`, by day, 7-day TTL                                 | Payloads one indexed commit fixes ([per-commit caches](#per-commit-caches)).                          |
-| `code_repair_done`                                             | RMT(`version`), `(org, namespace, path)`                                                      | The head each path's finished repair reached; `code.branch.diff` settles tombstones by it.            |
+| `code_repair_done`                                             | RMT, keyed by namespace, Git head, path and tombstone identity and version                    | Exact tombstones a completed repair wrote. `code.branch.diff` uses them when checking publication.    |
 
 Every column is in the generated [schema reference](../reference/schema.md). A trace or
 outcome row records who made the call: its session, client and principal
@@ -1203,12 +1203,94 @@ nothing but its cache rows; the agent applies the diff.
   include edges reach a file of the set and whose text at `as_of` holds a star import,
   whether or not it names the old name: the star import would hand it the new name, so it
   is parsed for that name. One `git grep -E` of the Python files at `as_of` finds the
-  files with a star import line, and every plan at that commit shares its answer. A star
-  importer the plan cannot read, a notebook included, is a `star_import` site. When the
-  grep fails or does not finish in the build's deadline, every file whose include edges
-  reach the set counts as a star importer and the plan is not kept; an include-edge read
-  cut at its bound makes the plan `edges_capped`. An import whose module cannot be traced
-  is unresolved, never guessed.
+  files with a star import line, and every Python plan at that commit shares its answer. A
+  star importer the plan cannot read, a notebook included, is a `star_import` site. When
+  the grep fails or does not finish in the build's deadline, every file whose include
+  edges reach the set counts as a star importer and the plan is not kept; an include-edge
+  read cut at its bound makes the plan `edges_capped`. An import whose module cannot be
+  traced is unresolved, never guessed.
+- **TypeScript and JavaScript.** One scope walker (`js_scopes`) serves the `typescript`,
+  `tsx` and `javascript` grammars. Scope rules and the index bind the plan, not a type
+  checker, and structural typing, declaration merging, CommonJS interop and bundler
+  resolution lie outside them, so a TypeScript or JavaScript plan is never `complete`: it
+  carries the plan cause `scope_only`, whose next step runs the project's type check and
+  tests after applying. An occurrence the binder cannot prove is still a site, never an
+  edit.
+  - **Resolution.** A TypeScript name binds in the type space, the value space or both,
+    so an interface and a value of one name are two bindings, and a type reference reads
+    only the type space. A JSX tag that starts with a lowercase letter or holds a `-`
+    (`<title>`, `<my-title>`), and a namespaced JSX name (`<svg:title>`, `xlink:href`), is
+    a string that JSX passes to `createElement`: a mention, never a variable read. Any
+    other tag reads its variable, so a new name that starts with a lowercase letter is a
+    shadowing conflict at each tag of the target: `<card />` would name an element. Inside
+    an enum's body, a read of a name that a body of that enum in the file binds is a
+    `rebound_name` site: TypeScript merges the bodies of one enum and reads the merged
+    member there (`enum E { A = 1 }`, then `enum E { B = A }`), while the walker binds
+    it only in the body that declares it. Namespaces merge further: the bodies of one
+    namespace merge whatever spelling its path takes (`namespace A.B`,
+    `namespace A { namespace B }`), and an inner namespace reads its outer one's members.
+    So inside any named namespace's body, a read of a name that any named namespace's
+    body in the file binds is a `rebound_name` site (`namespace A { export const B = 1 }`,
+    then `namespace A.C { [B] }`).
+    A class member binds through `this` in the class's methods, field initializers
+    and static blocks, and through a receiver whose annotation is the class, or a
+    `const` constructed from it: a `let` or `var` may be assigned another object later.
+    `require`, `exports`, `module.exports` and a dynamic `import()`, the parameter of its
+    `.then` callback included, are not bound: their sites are `commonjs_module`, left to
+    the agent.
+  - **Imports and the module set.** An import resolves through its relative specifier
+    and the index's direct include edges (a barrel's forwards are not read). A path alias
+    only the ingest resolved names the one include that ends with the specifier's
+    segments past the alias head, when no other specifier of the file may name that
+    include; an npm scope reads as an alias head too, so several matches, or one another
+    specifier may name, leave the import unresolved. An include no specifier of the file
+    may name came through an alias whose name does not end like its file
+    (`"@env": ["src/environments/environment.ts"]`), so while the file has one, its
+    non-relative imports that name no include are unresolved, not a package's.
+    A definition's file starts the module set only when its module exports the
+    definition under the old name: a declaration no `export` names exports nothing, and
+    `export default` exports it as `default`, so an `export *` there hands out another
+    module's binding of the name. Otherwise imports of the name through the file are
+    unresolved, while the file's own declaration and reads are renamed.
+    `export *` and named re-exports join their files to the module set, and `export *`
+    binds no local name in its own file. An explicit export beats `export *`, so a
+    barrel that exports another binding under the name (`export { Foo } from` a module
+    outside the set, `export { X as Foo }`, `export * as Foo`) stays out, and reads
+    through it are unresolved. A namespace import (`import * as m`) of a file of the set
+    is the one binding whose members (`m.Foo`, `const { Foo } = m`) the plan renames; a
+    member read past its own member (`m.ns.Foo`) may be an `export * as` namespace and is
+    left to the agent.
+  - **Declaration twins.** A JavaScript file and the declaration file beside it (`x.js`
+    and `x.d.ts`, `x.mjs` and `x.d.mts`) are twins: one without a declaration of the
+    target is lost, and so is a declaration file whose JavaScript twin is lost, since
+    its importers run that file. A lost twin keeps what it declares under the old name,
+    so each of its occurrences in code is a site.
+  - **Proof of another binding.** An occurrence is no use of the target only when scope
+    resolution binds it to another declaration or its receiver is proven to be
+    something else: `this` in a class's method, or, read by its own name, a variable
+    typed by its annotation or a `new`, or an import whose every module is a package's.
+    A free name is a site, and so is a member read through any other value: `this` in an
+    object literal's method, a parameter, an untyped variable, a namespace import of a
+    repository module outside the set (which may hand the set's module out in a way the
+    set does not read, as `module.exports = require("./models")` does), an object's
+    member, or what any call returns. An object literal's key, method or accessor of the
+    name (a mock factory's `{ Foo: jest.fn() }`) and an assignment pattern's `{ Foo }`
+    are sites too, and so is every occurrence in a file with an ambient module or an
+    augmentation (`declare module "./m" {}`, `declare global {}`), whose declarations
+    merge into bindings outside it.
+  - **`export *` and shadowing.** For a module-level target, the rounds read each file
+    whose include edges reach a file of the set and whose text at `as_of` holds an
+    `export *` line (one `git grep -E` of the TypeScript, JavaScript and component files
+    per commit), whether or not it names the old name; one the plan cannot read is a
+    `star_import` site. The rounds also read the modules the `export *` lines of a
+    barrel or a file of the set reach outside the set, through nested barrels. A barrel
+    whose other `export *` reaches a package, or a module that defines or exports the
+    new name, is a shadowing conflict, and so is a file of the set that keeps edits and
+    has an `export *` that does: an explicit export beats `export *`, so its renamed
+    export would take over every import of the new name through it. While the index
+    defines the new name at module level in a TypeScript, JavaScript or component file
+    (`.vue`, `.svelte`, `.astro`, `.mdx`), so is one that reaches a module the plan
+    could not read or resolve.
 - **Edges check; they do not drive.** For a module-level target, a binding comes from
   scope resolution and the module set; an index edge at the same line that names another
   definition makes the site `ambiguous_binding`. A member target, whose receiver a parse
@@ -1225,8 +1307,8 @@ nothing but its cache rows; the agent applies the diff.
   refuses the plan.
 - **`complete`** means every edit is backed by a syntactic binding or a strong edge,
   every occurrence of the old name in a candidate file was classified, nothing is
-  unresolved, and no plan cause says evidence was cut short. A repository without a
-  compiler tier can reach it.
+  unresolved, and no plan cause says evidence was cut short. A Python plan can reach it
+  without a compiler tier; a TypeScript or JavaScript plan never does (`scope_only`).
 - **File atomicity.** A file with a site that cannot be decided as a whole (changed
   locally, not read by the index at `as_of`, not parsed cleanly or in time, not UTF-8,
   too large, a rebound or dynamic scope) keeps none of its edits: a partly renamed file
@@ -1843,11 +1925,17 @@ names is deleted. Install also adds `X-Loom-Client: <client>` to the client's MC
 and `--remove` deletes only an entry that carries it, since no other writer adds it.
 
 Cursor blocks a call whose hook output does not match its schema, so
-`HookClient.allow_verified` (`server/code/domain/clients.py`) gates its entries: until a
-recorded Cursor session confirms `CURSOR_ALLOW`, install writes none. Once it is set,
-install first runs the installed hook on an allowed `Shell` payload in Cursor's documented
-shape and writes `hooks.json` only when the hook exits 0 printing exactly the bundle's
-`CURSOR_ALLOW`.
+`HookClient.allow_verified` (`server/code/domain/clients.py`) gates a client's entries:
+install writes none for a client whose allow output no recorded session has confirmed.
+For Cursor a recorded Grok Build 3.34.14 session did: Cursor ran `Shell`, `Grep` and `Read`
+calls whose `preToolUse` hook printed `CURSOR_ALLOW` (`{}`), and its payloads carried a
+`Grep`'s path as `file_path`. The session did not show a refusal reaching the model or a
+call of a Loom MCP tool, so Cursor's `refusal_verified` and `tool_follow_verified` are
+false. Before it writes `hooks.json`, install runs the installed hook on an allowed
+`Shell` payload with the recorded fields, and writes the file only when the hook exits 0
+printing exactly the bundle's `CURSOR_ALLOW`. Every Cursor payload also carries the
+person's `user_email`, which the adapter never reads, so the hook neither records nor
+sends it.
 
 The repository-root packages (`.cursor-plugin/`, `plugin.json`, `gemini-extension.json`)
 carry no hooks. A root `hooks/hooks.json` would be the default hooks path of a Cursor
@@ -1873,7 +1961,8 @@ no valid output. `tests/unit/test_cursor_plugin.py` keeps a `hooks/` directory a
 - Cursor's hook reference lists `permission` as the one required `preToolUse` output and
   says output its schema rejects blocks the call. Its allow output is `{}`, which names
   no permission, where `{"permission":"allow"}` would grant one past the user's own
-  rules; no hook has run in Cursor, so whether Cursor accepts `{}` is not verified.
+  rules; in a recorded Grok Build 3.34.14 session Cursor ran `Shell`, `Grep` and `Read`
+  calls with it.
 - Copilot CLI denies a call whose hook exits non-zero, which the entry never does.
 - A call a Copilot CLI program makes (`run_program`) is judged like any other call, since
   no recorded payload shows how Copilot CLI marks one, and a refusal of one reaches the
@@ -1919,7 +2008,9 @@ Mode program; a read, grep or shell call marked `codemode` would be only observe
 reach the program, not the model. The payloads in `tests/fixtures/hook-payloads/opencode/`
 and `tests/fixtures/hook-payloads/gemini/`, and Codex's Loom tool calls
 (`tests/fixtures/hook-payloads/codex/mcp-symbol.json` and `mcp-rename-plan.json`), were
-recorded from the clients' own sessions.
+recorded from the clients' own sessions. Cursor's `Shell`, `Grep` and `Read` payloads
+(`tests/fixtures/hook-payloads/cursor/`) carry the fields a recorded session sent, with the
+tests' own values.
 
 ### Hook events
 

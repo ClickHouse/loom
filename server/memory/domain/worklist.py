@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any, Literal
 
+from server.knowledge.domain.drafts import OpenDraft
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 
 # The roles a kind may be listed at, lowest first; a caller lists a kind whose role is
@@ -42,6 +43,9 @@ STALE_SECTION = "stale_section"
 # The kind of the rows that rest on a memory that changed after they were written or last
 # confirmed (`server.memory.app.upstream_worklist`): one entry a row and edge.
 UPSTREAM_CHANGED = "upstream_changed"
+# The kind of the agents' document drafts waiting for a person, listed by the knowledge
+# plane.
+DOCUMENT_DRAFT = "document_draft"
 
 # Who else settles a kind whose settling op the owner rule lists (`agents.OWNER_OPS`):
 # the agent is admitted by that rule, not by a role, so `settle_role` does not name it.
@@ -200,6 +204,18 @@ KINDS: tuple[Kind, ...] = (
         listing_role="writer",
     ),
     Kind(
+        kind=DOCUMENT_DRAFT,
+        reason=(
+            "An agent's edit to a published document, or its new document that replaces one, "
+            "is held as a draft: readers get the published revision until a person with "
+            "writer role publishes the draft, or rejects it with a note."
+        ),
+        settle_op="knowledge.draft_decide",
+        settle_role="writer",
+        row=False,
+        listing_role="writer",
+    ),
+    Kind(
         kind="suite_draft",
         reason=(
             "An agent filed a draft case for the regression suite, and nobody has taken or "
@@ -210,6 +226,18 @@ KINDS: tuple[Kind, ...] = (
         settle_role="admin",
         row=False,
         listing_role="admin",
+    ),
+    Kind(
+        kind="question",
+        reason=(
+            "An agent asked a person a question and waits for the answer. A writer of the "
+            "namespace answers it with question.answer, or dismisses it with task.cancel; "
+            "the list holds the questions for the caller and for anyone."
+        ),
+        settle_op="question.answer",
+        settle_role="writer",
+        row=False,
+        listing_role="viewer",
     ),
     Kind(
         kind="correction",
@@ -228,7 +256,7 @@ KINDS: tuple[Kind, ...] = (
 
 # The kinds that count a caller below admin only its own. A stored count is an admin's
 # read, so `finding_history.shown_worklist` shows it to an admin alone.
-OWN_BELOW_ADMIN: frozenset[str] = frozenset({"correction"})
+OWN_BELOW_ADMIN: frozenset[str] = frozenset({"correction", "question"})
 
 # What the served count holds, said once on every answer.
 SERVED_COVERS = (
@@ -375,8 +403,8 @@ class Entry:
     text of the thing it names."""
 
     kind: str
-    # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report` or
-    # `correction`.
+    # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
+    # `correction` or `task`.
     target_kind: str
     target_key: str
     # '-' when the target has no agent.
@@ -404,6 +432,9 @@ class Entry:
     upstream: Mapping[str, Any] | None = None
     upstream_changed_rows: int | None = None
     upstream_dependents_flagged: int | None = None
+    # On a stale section, to a writer of the namespace: the document's open drafts, each
+    # with the marks publishing it clears; None to another reader and on other kinds.
+    open_drafts: tuple[OpenDraft, ...] | None = None
 
 
 @dataclass(frozen=True)

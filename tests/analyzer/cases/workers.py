@@ -427,15 +427,17 @@ async def _held_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The delivery pass's read of the search documents ClickHouse already holds."""
     from server.memory.store import pg_publish
 
-    await pg_publish.held_documents(ORG, NS, [("a", "-", "-", "k1", 7)], ch=ch)
+    await pg_publish.held_document_keys([(ORG, NS, "a", "-", "-", "k1", 7)], ch=ch)
 
 
 async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The retired-version purge's statements: the keyset walk over the retired versions,
     the documents of a namespace whose versions may go, whether it holds a posting, the
-    deletes of chunks, postings and retirement rows, and the read of unfinished mutations."""
+    deletes of chunks, postings and retirement rows, the read of unfinished mutations, and
+    the read and delete of the turn maps of revisions no longer served."""
     from datetime import datetime
 
+    from server.knowledge.store import discussion_turns
     from server.knowledge.store import retired_purge as store
 
     before = datetime(2031, 5, 1)
@@ -450,13 +452,19 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.delete_postings(ch, ORG, NS, versions)
     await store.delete_supersessions(ch, ORG, NS, versions)
     await store.unfinished_mutations(ch)
+    # the turn maps of the revisions the batch's documents no longer serve
+    await discussion_turns.revisions_of(ch, ORG, NS, ["doc://a"])
+    await discussion_turns.delete_revisions(ch, ORG, NS, [("doc://a", 2)])
 
 
 def _relink_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     """A retired row's sort key for the first read of the retired rows, so the read of
-    their heads is rendered too."""
+    their heads is rendered too, and a triple a row links, so the read of the links of
+    what it carries is."""
     if "status = 'superseded'" in sql and "FINAL" not in sql:
         return [{"agent": "bot", "user_id": "u1", "session_id": "s1", "memory_key": "k1"}]
+    if "SELECT DISTINCT subject, relation, object" in sql:
+        return [{"subject": "alice", "relation": "know", "object": "bob"}]
     return []
 
 
@@ -468,11 +476,13 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
     a key link, every key link and those seen since a time), the rest of what a page's
     rows lack, the rows linking a fact at another value (every row, and those written
     since a time), the rows retired behind another and their heads, the links and
-    values of a page's rows, and the write path's judgement of the pairs a row holds by
-    its key's link."""
+    values of a page's rows, and the write path's judgement of a page's rows as the
+    relink reads it, with heads in two steps: the triples and pairs a row holds by its
+    key's link, the links of what a row carries, and the rows along a retirement."""
     from datetime import datetime
+    from types import SimpleNamespace
 
-    from server.memory.app import projections
+    from server.memory.app import graph_holders, projections, triple_follow, triple_projections
     from server.memory.store import graph_relink as store
 
     scope = {"org": ORG, "namespace": NS}
@@ -501,6 +511,11 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.triple_links_of(ch, **scope, rows=[row])
     await store.values_of(ch, **scope, rows=[row])
     await projections.pairs_held_by_key(ch, **scope, pairs=[("alice", "bob")], rows=[row])
+    space = SimpleNamespace(**scope)
+    winner = "0b5e7c1d-2f3a-4b6c-8d9e-0a1b2c3d4e5f"
+    await graph_holders.unlinked_holders(ORG, NS, [("alice", "know", "bob")], ch=ch, rows=[row])
+    await triple_projections.link_carried_facts(space, [row], ch=ch, two_step=True)
+    await triple_follow.kept_links(space, [(row, winner)], ch=ch)
 
 
 async def _vector_retirement(ch: RecordingCH, c: dict[str, Any]) -> None:

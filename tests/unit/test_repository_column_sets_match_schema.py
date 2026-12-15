@@ -27,6 +27,7 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         frozenset(),
     ),
     ("server.knowledge.store.document_links", "COLUMNS", "loom.document_links", frozenset()),
+    ("server.knowledge.store.document_drafts", "COLUMNS", "loom.document_drafts", frozenset()),
     ("server.auth.local_orgs", "COLUMNS", "loom.org_directory", frozenset()),
     ("server.core.org_admins", "CH_COLUMNS", "loom.org_admins", frozenset()),
     ("server.erasure.store.org_deletions", "_CH_COLUMNS", "loom.org_deletions", frozenset()),
@@ -87,6 +88,8 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
     ("server.tasks.store.repo", "INBOX_COLS", "loom.task_inboxes", frozenset()),
     ("server.tasks.store.repo", "POLICY_COLS", "loom.task_poster_policies", frozenset()),
     ("server.tasks.store.repo", "TASK_COLS", "loom.tasks", frozenset()),
+    # Every task version insert writes TASK_FIELDS: a computed column there fails it.
+    ("server.tasks.store.repo", "TASK_FIELDS", "loom.tasks", frozenset()),
     ("server.tasks.store.repo", "EVENT_COLS", "loom.task_events", frozenset()),
     ("server.tasks.store.repo", "WEBHOOK_CURSOR_COLS", "loom.task_webhook_cursor", frozenset()),
     (
@@ -172,6 +175,7 @@ ROW_TYPES: list[tuple[str, str, str]] = [
     ("server.knowledge.store.document_marks", "OpenMarkRow", "loom.document_open_marks"),
     ("server.knowledge.store.document_rules", "RulesRow", "loom.document_rules"),
     ("server.knowledge.store.document_links", "LinkRow", "loom.document_links"),
+    ("server.knowledge.store.discussion_turns", "TurnRow", "loom.discussion_turns"),
 ]
 
 

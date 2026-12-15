@@ -11,7 +11,8 @@ code pushed alone marks a repository's own document and the commit that fixes th
 closes the mark with that commit and its author; a write that ran no effects is caught up
 by the reconcile leg; a write of the marked section's text clears the mark with its
 history, and a write of another section answers it as still open; and pointing a moved
-file's `paths:` entry at where it went closes the mark `anchor_changed`."""
+file's `paths:` entry at where it went closes the mark `anchor_changed`; and an agent's
+draft published after the code changed leaves the change's mark open."""
 
 from __future__ import annotations
 
@@ -47,11 +48,11 @@ CHARGED = BILLING_PY.replace("return amount", "return amount * 100")
 
 
 @contextmanager
-def over_http() -> Iterator[None]:
-    """In-process calls in this block run as an HTTP call does."""
+def over_http(op: str = "knowledge.update_metadata") -> Iterator[None]:
+    """In-process calls in this block run as an HTTP call of `op` does."""
     from server.observability import invocation
 
-    with invocation.http_call({}, "knowledge.update_metadata"):
+    with invocation.http_call({}, op):
         yield
 
 
@@ -536,3 +537,83 @@ async def test_editing_a_moved_files_paths_entry_closes_with_anchor_changed(
     assert episode.closed is not None
     closed = episode.closed
     assert (closed.how, closed.by, closed.by_channel) == ("anchor_changed", PERSON, "http")
+
+
+async def _agent_upsert(env: _Repo, uri: str, text: str) -> Any:
+    """`text` written to `uri` in the documents' namespace by an agent."""
+    from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
+    from server.knowledge.app.writes import handle_knowledge_upsert
+
+    with as_agent(env.ns, env.trunk):
+        return await handle_knowledge_upsert(
+            KnowledgeUpsertInput(
+                org=ORG,
+                namespace=env.ns,
+                source_uri=uri,
+                content=text,
+                title="Billing",
+                tags=[f"repo:{env.rid}"],
+            )
+        )
+
+
+async def _agent_drafts_on(env: _Repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Agent drafts on in the documents' namespace, on a server that requires sign-in
+    and whose fleet runs this build."""
+    from server.knowledge.app import document_rules
+    from server.settings import settings
+
+    async def fleet_at(_ch: Any, _migration: int) -> bool:
+        return True
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _s: True)
+    monkeypatch.setattr(document_rules, "fleet_at", fleet_at)
+    with over_http():
+        change = await document_rules.rules_change(
+            ORG,
+            document_repo=None,
+            document_auto_anchors=None,
+            protected_prefixes=None,
+            document_review="agent_drafts",
+        )
+        assert change is not None
+        await document_rules.set_namespace_rules(
+            ORG, env.ns, change, actor="human:it@example.com", channel="http"
+        )
+
+
+async def test_a_drafts_publish_leaves_open_the_mark_of_a_later_change(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D-123: an agent's draft edits Billing, then `charge` changes and the pass marks
+    the section. The publish closes only what the draft addressed: the mark stays open,
+    the same episode, and the next pass opens no other."""
+    from server.knowledge.api.models_drafts import KnowledgeDraftDecideInput
+    from server.knowledge.app.drafts import handle_knowledge_draft_decide
+
+    uri = f"doc://draft-{repo.rid}.md"
+    await repo.write(uri, STALE, title="Billing")
+    await _agent_drafts_on(repo, monkeypatch)
+    held = await _agent_upsert(repo, uri, STALE + "Retry a declined card once.\n")
+    assert held.outcome == "draft", held.note
+    await repo.commit(
+        {"src/billing.py": BILLING_PY.replace("return amount", "return amount * 100")}
+    )
+    await repo.follow()
+    (mark,) = (await _get(repo, uri, repo.ns, repo.trunk)).stale_sections or []
+    with as_writer(repo.ns, repo.trunk), over_http("knowledge.draft_decide"):
+        out = await handle_knowledge_draft_decide(
+            KnowledgeDraftDecideInput(
+                org=ORG,
+                namespace=repo.ns,
+                source_uri=uri,
+                draft_id=held.draft_id,
+                decision="publish",
+                approved_sha256=held.content_sha256,
+            )
+        )
+    assert (out.outcome, out.revision, out.marks_cleared) == ("published", 2, [])
+    await repo.follow()
+    got = await _get(repo, uri, repo.ns, repo.trunk)
+    assert got.revision == 2 and got.content.endswith("Retry a declined card once.\n")
+    assert [m.mark_id for m in got.stale_sections or []] == [mark.mark_id]

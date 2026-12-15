@@ -12,7 +12,11 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 
 use crate::client::{pacing_delay, request_id, send};
+use crate::session_protection::{decode_answer, Unchecked};
 use crate::{ApiError, CallFailure, CallMetadata, CallOptions, CallResult, Client, Error};
+
+/// The route that serves a stored document's own bytes.
+const DOCUMENT_PATH: &str = "/v1/knowledge.download";
 
 #[derive(Clone, Debug)]
 enum Body {
@@ -142,6 +146,27 @@ impl Client {
         request: RouteRequest,
         options: CallOptions,
     ) -> Result<CallResult<RouteResponse>, CallFailure> {
+        self.route_response(request, options, false).await
+    }
+
+    /// Read a route's whole answer. `decoded` says the caller decodes the body as
+    /// JSON. A client with a session protection store checks the body first: always
+    /// when the caller decodes it, the media type names JSON or the document route
+    /// answered anything but 200; never for a document the route served with 200,
+    /// which carries no mark; and an event stream read whole is refused.
+    async fn route_response(
+        &self,
+        request: RouteRequest,
+        options: CallOptions,
+        decoded: bool,
+    ) -> Result<CallResult<RouteResponse>, CallFailure> {
+        let route = request
+            .path
+            .split(['?', '#'])
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        let document = route == DOCUMENT_PATH;
         let CallResult {
             data: (response, _permit),
             metadata,
@@ -150,14 +175,53 @@ impl Client {
             .await?;
         let status = response.status().as_u16();
         let headers = response.headers().clone();
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|error| CallFailure {
-                error: Error::Transport(error.without_url()),
-                metadata: Some(Box::new(metadata.clone())),
-            })?
-            .to_vec();
+        let withheld = |error, metadata: CallMetadata| {
+            log::error!(target: "clickhouse_loom", "{route} session_protection status={status} attempts={} rid={}", metadata.attempts, metadata.request_id);
+            CallFailure {
+                error,
+                metadata: Some(Box::new(metadata)),
+            }
+        };
+        // From the head until the body is in hand, a dropped request marks the store.
+        let mut unchecked = Unchecked::armed(self.protection.as_ref());
+        let read = response.bytes().await;
+        unchecked.disarm();
+        let bytes = match read {
+            Ok(bytes) => bytes.to_vec(),
+            Err(error) => {
+                return Err(match self.unobserved().await {
+                    Some(error) => withheld(error, metadata),
+                    None => CallFailure {
+                        error: Error::Transport(error.without_url()),
+                        metadata: Some(Box::new(metadata)),
+                    },
+                });
+            }
+        };
+        if let Some(protection) = &self.protection {
+            let media_type = headers
+                .get(CONTENT_TYPE)
+                .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+                .unwrap_or_default();
+            let media_type = media_type
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            let checked = if document && status == 200 {
+                Ok(())
+            } else if media_type == "text/event-stream" {
+                Err(protection.refuse().await)
+            } else if decoded || document || media_type.contains("json") {
+                protection.observe(status, &bytes).await
+            } else {
+                Ok(())
+            };
+            if let Err(error) = checked {
+                return Err(withheld(error, metadata));
+            }
+        }
         Ok(CallResult {
             data: RouteResponse {
                 status,
@@ -244,6 +308,13 @@ impl Client {
                         metadata: last_metadata.take(),
                     })?,
             };
+            // Every route request counts as session content, on every attempt.
+            if let Err(error) = self.automatic_allowed(true).await {
+                return Err(CallFailure {
+                    error,
+                    metadata: last_metadata.take(),
+                });
+            }
             let request = if stream_limit.is_some() {
                 self.identified_untimed(builder, &request_id, &token)
             } else {
@@ -285,44 +356,65 @@ impl Client {
                     metadata,
                 });
             }
-            let bytes = if let Some(limit) = stream_limit {
-                // Headers and the entire error body share one response budget.
-                tokio::time::timeout(
-                    remaining(
-                        self.timeout.saturating_sub(response_started.elapsed()),
-                        deadline,
-                    ),
-                    async {
-                        let mut bytes = Vec::new();
-                        loop {
-                            let chunk = response
-                                .chunk()
-                                .await
-                                .map_err(|error| transport(error, metadata.clone()))?;
-                            let Some(chunk) = chunk else { break };
-                            if chunk.len() > limit.saturating_sub(bytes.len()) {
-                                return Err(CallFailure {
-                                    error: Error::Stream(crate::AssistantStreamError::BodyLimit),
-                                    metadata: Some(Box::new(metadata.clone())),
-                                });
+            // While the refusal's body is read, a dropped request marks the store.
+            let mut unchecked = Unchecked::armed(self.protection.as_ref());
+            let body = async {
+                Ok::<_, CallFailure>(if let Some(limit) = stream_limit {
+                    // Headers and the entire error body share one response budget.
+                    tokio::time::timeout(
+                        remaining(
+                            self.timeout.saturating_sub(response_started.elapsed()),
+                            deadline,
+                        ),
+                        async {
+                            let mut bytes = Vec::new();
+                            loop {
+                                let chunk = response
+                                    .chunk()
+                                    .await
+                                    .map_err(|error| transport(error, metadata.clone()))?;
+                                let Some(chunk) = chunk else { break };
+                                if chunk.len() > limit.saturating_sub(bytes.len()) {
+                                    return Err(CallFailure {
+                                        error: Error::Stream(
+                                            crate::AssistantStreamError::BodyLimit,
+                                        ),
+                                        metadata: Some(Box::new(metadata.clone())),
+                                    });
+                                }
+                                bytes.extend_from_slice(&chunk);
                             }
-                            bytes.extend_from_slice(&chunk);
-                        }
-                        Ok(bytes)
-                    },
-                )
-                .await
-                .map_err(|_| CallFailure {
-                    error: Error::Timeout,
-                    metadata: Some(Box::new(metadata.clone())),
-                })??
-            } else {
-                response
-                    .bytes()
+                            Ok(bytes)
+                        },
+                    )
                     .await
-                    .map_err(|error| transport(error, metadata.clone()))?
-                    .to_vec()
+                    .map_err(|_| CallFailure {
+                        error: Error::Timeout,
+                        metadata: Some(Box::new(metadata.clone())),
+                    })??
+                } else {
+                    response
+                        .bytes()
+                        .await
+                        .map_err(|error| transport(error, metadata.clone()))?
+                        .to_vec()
+                })
+            }
+            .await;
+            unchecked.disarm();
+            // Checked before the body is read as an error or the request is resent.
+            let withheld = match &body {
+                Ok(bytes) => self.observed(status.as_u16(), bytes).await.err(),
+                Err(_) => self.unobserved().await,
             };
+            if let Some(error) = withheld {
+                log::error!(target: "clickhouse_loom", "{route} session_protection status={} attempts={attempts} rid={request_id}", status.as_u16());
+                return Err(CallFailure {
+                    error,
+                    metadata: Some(Box::new(metadata)),
+                });
+            }
+            let bytes = body?;
             if status.as_u16() == 401 && !refreshed {
                 refreshed = true;
                 match before_deadline(self.auth.refresh(&token), deadline).await {
@@ -400,13 +492,13 @@ impl Client {
             .next()
             .unwrap_or_default()
             .to_owned();
-        let CallResult { data, metadata } = client.request_with_options(request, options).await?;
+        let CallResult { data, metadata } = client.route_response(request, options, true).await?;
         let source = if data.bytes.is_empty() {
             &b"{}"[..]
         } else {
             &data.bytes[..]
         };
-        match serde_json::from_slice(source) {
+        match decode_answer(source) {
             Ok(data) => Ok(CallResult { data, metadata }),
             Err(source) => {
                 log::error!(target: "clickhouse_loom", "{route} invalid_response status={} attempts={} rid={}", data.status, metadata.attempts, metadata.request_id);

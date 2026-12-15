@@ -68,8 +68,7 @@ async def test_the_live_reads_by_path_send_one_statement_per_100_paths() -> None
 
 
 def test_the_namespace_purge_deletes_the_table() -> None:
-    assert f"loom.{TABLE}" in census.CODE_INDEX_STEP_ONLY_TABLES
-    assert f"loom.{TABLE}" in census.STEP_ONLY_TABLES["code_index.purge"]
+    assert f"loom.{TABLE}" in census.CODE_INDEX_TABLES
 
 
 def test_contract_kinds_stay_out_of_the_test_facet_readers() -> None:

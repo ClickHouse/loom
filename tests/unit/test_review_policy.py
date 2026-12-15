@@ -877,7 +877,7 @@ async def _batch(monkeypatch: pytest.MonkeyPatch, state: Any, *keys: str) -> Any
     monkeypatch.setattr(blacklist_guard, "find_match", no_match)
     entries = [{"memory_key": key, "value": f"the value of {key}"} for key in keys]
     inp = MemoryBulkSetInput(org="o", namespace="ns", agent="a", entries=entries)
-    await _bulk_build_rows(inp, state, {}, {})
+    await _bulk_build_rows(inp, state, {})
     return inp
 
 

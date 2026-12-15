@@ -102,6 +102,14 @@ the administrator wrote it to every member.
 document ([protected prefixes](living-documents.md#protected-prefixes)); only a person
 sets it, over HTTP, and the list replaces the stored one.
 
+A collection takes the same rules, and `document_review`, through
+`collection.document_rules_set` (admin of the collection, a person over HTTP), since
+`namespace.register` refuses a collection. They cover that collection alone: the answer's
+`children_without` names the collections inside it that lack a rule the call set. A
+collection created inside one with rules starts with a copy of them, and
+`collection.list` serves each row's `document_rules`
+([rules of a collection](living-documents.md#rules-of-a-collection)).
+
 `namespace.delete` (admin) marks the row inactive; it does not touch the data. To remove
 the data, run an erasure first
 (`erasure.request(scope_type="namespace")`, see
@@ -131,7 +139,7 @@ every standard namespace without either ([the gate](../architecture/security.md#
 | `namespace.browse`                                                   | viewer             | Public namespaces and repositories in the org, never a collection or a restricted namespace (by its directory row or its repository config), other than a repository (a `code` directory row) whose rule resolves to `approval` (`closed` ones only with `include_closed`, and then only where the caller, or a delegated token's creator, holds a grant or request, or to a flat admin). Each row carries the caller's standing; a delegated token's is its own grant or request, with the role its gate admits.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `namespace.join`                                                     | viewer             | Self-join a namespace, or ask its admins for a role. On an open one that is not restricted, `viewer` is granted at once; a join for more than the caller holds waits for an admin's approval, with no access meanwhile for a caller with no live grant (a member keeps their role; a platform admin, or a token whose `*` claim does not name the namespace, keeps what that gives; a [delegated token](../guides/tokens-and-grants.md#delegated-tokens) and a service account that inherits its creator's grants keep what the creator's grant gives; and every principal of its org but a service's end user reads an org-readable repository). A closed namespace, one that is restricted where the caller has no grant or request (except a repository, a `code` directory row, whose rule resolves to `approval`), a collection and a repository `writer` join are refused. When the server sends mail, a new request that lands pending emails the namespace's admins. On a namespace with no admin, a request waits on the org's admins; on a restricted one with no admin, it is refused (409, `reason: "no_admin"`). |
 | `namespace.leave`, `namespace.cancel_request`, `namespace.mark_seen` | viewer             | Drop one's own grant, withdraw a pending request, record a visit (clears the namespace's new mark and takes the namespace up).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `namespace.list_mine`                                                | viewer             | The namespaces the caller belongs to, each with its `kind` (`collection` for a collection), its `title` and [whether it is in the caller's sessions](#what-a-session-is-given-from-other-namespaces) (`in_sessions`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `namespace.list_mine`                                                | viewer             | The namespaces the caller belongs to, each with its `kind` (`collection` for a collection), its `title` and [whether it is in the caller's sessions](#what-a-session-is-given-from-other-namespaces) (`in_sessions`). With `include_review_counts: true`, each row where the caller publishes (writer through any grant) carries `open_document_drafts` and `open_marks`; the others carry null, as every row does when the counts could not be read, and `degraded` then names `review_counts_unread`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `namespace.list`                                                     | org admin          | Every namespace in the org.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `insights.sql_access`                                                | viewer             | The SQL users whose `loom sql-access` grant covers the namespace, each with the views it holds and how the grant covers the namespace; their names only for an admin of the namespace ([who can see a grant](../reference/sql-surface.md#who-can-see-a-grant)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
@@ -424,8 +432,9 @@ write that failed for another reason is `failed` with the error code. A later ru
 #### Schedule a rule
 
 The rule's owner can let it run with nobody present. In the dashboard the owner turns on
-**Run daily** in the rule's row, reads the preview that opens and confirms with
-**Schedule daily** ([Copy rules](dashboard.md#copy-rules)). From a terminal:
+**Run on a schedule** in the rule's row, reads the preview that opens, sets the interval
+there and confirms with **Save schedule** ([Copy rules](dashboard.md#copy-rules)). From
+a terminal:
 
 ```console
 $ loom copy-rule schedule runbooks --namespace team-support --every 1d --revision 1
@@ -437,7 +446,8 @@ $ loom copy-rule schedule runbooks --namespace team-support --off
   A paused rule keeps its schedule and makes no run until it is enabled.
 - A scheduled run only proposes, as the owner's own run does. An administrator of the
   destination other than the owner accepts or rejects each proposal.
-- The dashboard schedules daily. `--every` and `schedule_hours` take 1 to 720 hours.
+- `--every` and `schedule_hours` take 1 to 720 hours, and the dashboard takes the same
+  range, 1 hour to 30 days.
 - `memory.copy_rule.list`, `loom copy-rule list` and the rule's row in the dashboard show
   the schedule, what the last run did (`last_run`) and when the next is due (`next_due`).
   Every viewer of the destination reads the outcome and the counts. Why a run stopped is
@@ -498,7 +508,7 @@ the namespace deletes it ([Copy rules](dashboard.md#copy-rules)). A writer previ
 from its row: the dialog shows the counts, each listed memory's outcome in words, and who
 reads a proposal before it is decided, which is everyone who can read the destination,
 with a way to see who that is. The rule's owner runs the previewed revision from the same
-dialog, or schedules it with the row's **Run daily** switch. Each row shows the rule's
+dialog, or schedules it with the row's **Run on a schedule** switch. Each row shows the rule's
 schedule, what its last scheduled run did and when the next is due, and **Past runs** lists
 the namespace's previews and runs of the last 90 days. A proposal is decided in the Review
 queue, not on this page.
@@ -516,8 +526,8 @@ One row an action, one column a surface. A cell that names no way to take the ac
 | List rules, with schedule, last run and next due time                             | `memory.copy_rule.list`                                                         | `loom_op` with `op="memory.copy_rule.list"`                                                     | `.copy_rule_list(...)`                   | `.copyRuleList(...)`             | `loom copy-rule list --namespace <ns> [--json]`                                        | The list, and the state lines of each rule                                            |
 | Preview                                                                           | `memory.copy_rule.run` (`dry_run` true, the default)                            | `loom_op` with `op="memory.copy_rule.run"`                                                      | `.copy_rule_run(...)`                    | `.copyRuleRun(...)`              | `loom copy-rule run <rule_id> --namespace <ns>`                                        | **Preview**                                                                           |
 | Run the previewed revision (the owner)                                            | `memory.copy_rule.run` with `dry_run: false` and `revision`                     | `loom_op`, on the owner's own connection                                                        | `.copy_rule_run(...)`                    | `.copyRuleRun(...)`              | `loom copy-rule run <rule_id> --namespace <ns> --apply --revision <n>`                 | The **Propose** button of the preview                                                 |
-| Schedule                                                                          | `memory.copy_rule.set` with `schedule_hours` (1 to 720) and `schedule_revision` | None: a consent is a save.                                                                      | `.copy_rule_set(...)`                    | `.copyRuleSet(...)`              | `loom copy-rule schedule <rule_id> --namespace <ns> --every <n>h\|<n>d --revision <n>` | **Run daily** (24 hours; the API and the CLI set another interval)                    |
-| Turn a schedule off                                                               | `memory.copy_rule.set` with `schedule_hours: 0`                                 | None, as a save.                                                                                | `.copy_rule_set(...)`                    | `.copyRuleSet(...)`              | `loom copy-rule schedule <rule_id> --namespace <ns> --off`                             | **Run daily**, off                                                                    |
+| Schedule                                                                          | `memory.copy_rule.set` with `schedule_hours` (1 to 720) and `schedule_revision` | None: a consent is a save.                                                                      | `.copy_rule_set(...)`                    | `.copyRuleSet(...)`              | `loom copy-rule schedule <rule_id> --namespace <ns> --every <n>h\|<n>d --revision <n>` | **Run on a schedule**, then the interval and **Save schedule**                        |
+| Turn a schedule off                                                               | `memory.copy_rule.set` with `schedule_hours: 0`                                 | None, as a save.                                                                                | `.copy_rule_set(...)`                    | `.copyRuleSet(...)`              | `loom copy-rule schedule <rule_id> --namespace <ns> --off`                             | **Run on a schedule**, off                                                            |
 | Request a run of a scheduled rule (a service account that writes the destination) | `memory.copy_rule.run` with `dry_run: false`; `revision` optional               | `loom_op` with `op="memory.copy_rule.run"`                                                      | `.copy_rule_run(...)`                    | `.copyRuleRun(...)`              | `loom copy-rule run <rule_id> --namespace <ns> --apply`                                | None: a service account does not sign in. **Past runs** lists the run as "Requested". |
 | Pause, resume                                                                     | `memory.copy_rule.set` with `enabled`                                           | None, as a save.                                                                                | `.copy_rule_set(...)`                    | `.copyRuleSet(...)`              | `loom call memory.copy_rule.set` with the stored rule and `enabled`                    | The **Enabled** switch                                                                |
 | Delete                                                                            | `memory.copy_rule.delete`                                                       | None: answers `OP_NOT_ON_MCP`. A person deletes a rule.                                         | `.copy_rule_delete(...)`                 | `.copyRuleDelete(...)`           | `loom call memory.copy_rule.delete`                                                    | **Delete**                                                                            |
@@ -932,15 +942,19 @@ kind the open [problem reports](../architecture/knowledge-reports.md)
 ([below](#reports-in-the-worklist)), the `curator_draft` kind the answers the curator
 drafted that wait for an admin ([below](#drafted-answers-in-the-worklist)), the
 `skill_draft` kind the skill drafts that wait for an admin
-([below](#skill-drafts-in-the-worklist)), the `suite_draft` kind the regression suites
-whose draft cases wait for an admin ([below](#suite-drafts-in-the-worklist)), and the
+([below](#skill-drafts-in-the-worklist)), the `document_draft` kind the agents' document
+drafts that wait for a person ([below](#document-drafts-in-the-worklist)), the
+`suite_draft` kind the regression suites whose draft cases wait for an admin
+([below](#suite-drafts-in-the-worklist)), the `question` kind the questions agents asked
+a person that wait for the answer ([below](#questions-in-the-worklist)), and the
 `correction` kind the
 [corrections](../architecture/corrections.md) that stopped or whose change plan waits
 for review ([below](#corrections-in-the-worklist)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
 changed evidence, changed upstreams, stale document sections, reports, stale
 verifications, reviews,
-proposals, drafted answers, skill drafts, suite drafts, then corrections, so
+proposals, drafted answers, skill drafts, document drafts, suite drafts, questions,
+then corrections, so
 what is served wrong comes first, then what waits unserved. The
 conflict and proposal totals are the two counts of the Review queue badge. A kind carries
 its whole count (`total`), `truncated` when it holds more than `limit` lists (10 per kind
@@ -956,9 +970,12 @@ dashboard, the Ask AI panel's starter "What waits for a decision here?" shows th
 as its [Worklist card](dashboard.md#ask-ai).
 
 `kinds` chooses which kinds are listed: omitted, the rows of every kind; an empty list,
-none; otherwise the kinds it names (at most 20 names). Every kind is counted either way,
-so `kinds: []` answers the totals alone. A name the server does not know is skipped and
-returned in `unknown_kinds`.
+none; otherwise the kinds it names (at most 20 names). Without `count_only`, every kind
+is counted either way, so `kinds: []` answers the totals alone. A name the server does
+not know is skipped and returned in `unknown_kinds`. `count_only: true` counts only the
+kinds `kinds` names and lists none, as a badge asks: the answer leaves out every other
+kind, and no item, entry or served read is read (`served_total` 0). The Review queue
+badge counts document drafts this way.
 
 Memory rows are in `items`. A waiting thing that is not a memory row is in `entries`: an
 entry names its kind, what it points at (`target_kind`, `target_key`, `agent`), the id
@@ -974,8 +991,8 @@ read failed is named there with `cause: unavailable` and the error's `code`, the
 response's `degraded` list names it too, and the other kinds answer. A kind in
 `not_listed` has no total: nothing in the answer says
 whether anything of it waits. Every kind above is listed to every viewer, except
-`skill_draft` and `correction`, which are listed to a writer, and `report`,
-`curator_draft` and `suite_draft`, which are listed to an admin.
+`skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
+`report`, `curator_draft` and `suite_draft`, which are listed to an admin.
 
 A server process runs one read of a kind of entries at a time for one namespace, limit
 and read scope (two under the Postgres memory authority, where a call that waited for
@@ -1128,18 +1145,21 @@ it is deleted, or when an admin dismisses the corrections with
 The `evidence_changed` kind lists the served facts of the namespace whose source document
 changed or is gone. The rule that finds them is the one
 [the curator](../architecture/curator.md) lists its stale facts with: the worklist reads
-that rule's answer and compares nothing itself. The rule judges two kinds of fact. A fact
-graded `cited` is listed when a shared document it cites holds another title or text than
-the fact cited, or was deleted. A definition taken from a shared document (its
+that rule's answer and compares nothing itself. The rule judges three kinds of fact. A
+fact graded `cited` is listed when a shared document it cites holds another title or text
+than the fact cited, or was deleted. A definition taken from a shared document (its
 `source_resource_id` is the document's address) is listed when the document was written
-or deleted after the definition was. A fact filed under one user or one session is not
+or deleted after the definition was. A decision mined from a document is listed when its
+[lineage edge](../architecture/decision-lineage.md) is `kept`: the document was gone and
+the decision stays, frozen. A fact filed under one user or one session is not
 judged by the rule, so it is never listed, and neither is a fact that cites the revision
 its document still serves.
 
 Each one is an item, as under every kind of memory rows, ordered by its key's served
 reads. Its `state` says what happened to the document: `source_changed` (the document
 holds another title or text than the fact cited or, for a definition, was written after
-it) or `source_gone` (the namespace holds no live document at that address). An item
+it) or `source_gone` (the namespace holds no live document at that address or, for a
+mined decision, its document is gone). An item
 names no document: no address, title, revision or hash. A fact that is also conflicted is
 one item under each of the two kinds, and `state` is on this kind's item alone.
 
@@ -1233,7 +1253,12 @@ names no commit, author, path or name of the code; `knowledge.get` serves those 
 caller who reads the repository. A copy of a source that is withheld is neither listed
 nor counted. The count stops at 1,000 and is then `capped`. A writer settles a section
 by fixing the text where it is owned, or by confirming the mark with
-`knowledge.update_metadata` after reading the change.
+`knowledge.update_metadata` after reading the change. To a writer of the namespace, an
+entry also carries `open_drafts`: the document's drafts that wait for review, each with
+the sections publishing it clears, which the writer leaves to the draft
+([reviewing drafts](./living-documents.md#reviewing-drafts)). It is null to a viewer and
+when the drafts could not be read, which the answer's `degraded` names as
+`open_drafts_unread`.
 
 #### Reports in the worklist
 
@@ -1314,6 +1339,24 @@ A draft leaves the kind when an admin publishes or rejects it (`settle_op: skill
 revision is a new draft, listed with its own save time. The draft of an archived skill is
 listed like any other.
 
+#### Document drafts in the worklist
+
+The `document_draft` kind lists the agents' drafts of the namespace's documents that wait
+for a person ([agent drafts](./living-documents.md#reviewing-drafts)): open drafts that
+no later publish outdated. It is listed to a writer of the namespace
+(`listing_role: writer`), the role that publishes a draft; a viewer gets the kind in
+`not_listed` with `cause: role`. Each one is an entry: `target_kind` is `document`,
+`target_key` and `label` the document's address, `ref` the draft's id, which
+`knowledge.draft_decide` takes, `revision` the revision the draft builds on, `state`
+`open`, `agent` `-` and `waiting_since` when the draft was made. The entries are ordered
+by that time, oldest first. An entry carries no author, change note or text, which
+`knowledge.get` with `draft_id` serves. A draft of a copy of a source that is withheld
+is neither listed nor counted. `total` is exact.
+
+A draft leaves the kind when a person publishes or rejects it (`settle_op:
+knowledge.draft_decide`, `settle_role: writer`), or when a publish of the document
+outdates it.
+
 #### Suite drafts in the worklist
 
 The `suite_draft` kind lists the namespace's [regression suites](regression-suites.md)
@@ -1338,6 +1381,29 @@ and `namespace.findings_history` shows it to an admin only.
 A suite leaves the kind when none of its drafts is pending: an admin publishes a case
 under each draft's id (`settle_op: knowledge.suites.publish`, `settle_role: admin`) or
 dismisses it. The admin's next read no longer lists it.
+
+#### Questions in the worklist
+
+The `question` kind lists the namespace's open
+[questions](tasks-and-decisions.md#questions): the ones asked into one of the
+namespace's inboxes that nobody answered, dismissed or settled, past their deadline too.
+It is listed to every viewer (`listing_role: viewer`), but a caller sees only the
+questions addressed to that caller and the ones addressed to anyone, never one addressed
+to another person; a call whose read is narrowed below the whole namespace gets a total
+of 0.
+
+Each one is an entry: `target_kind` is `task`, `target_key` and `ref` the question's task
+id, `agent` the asking agent, `revision` null, `state` `for_you` or `for_anyone`, `label`
+the question's inbox and `waiting_since` when it was asked. An entry carries no question,
+option or run. The entries are ordered by when they were asked, oldest first, then by id.
+`total` counts up to 1,000 and sets `capped` past that. The count the curator's scheduled
+pass [stores each day](#stored-findings) is read by the pass, not by a person, so it holds
+only the questions open to anyone, never one addressed to a person, and
+`namespace.findings_history` shows it to an admin only.
+
+A question leaves the kind when a writer of the namespace answers it
+(`settle_op: question.answer`, `settle_role: writer`), or when it is dismissed with
+`task.cancel`.
 
 #### Corrections in the worklist
 

@@ -455,6 +455,9 @@ async def health(
         "mode": _mode(),
         # Which store holds live memory; under postgres, whether it answers.
         "storage_authority": pg.authority(),
+        # Whether the coding plugins call run.intent before a file's first edit; a
+        # plugin reads a missing key (an older server) as off.
+        "run_intent_hook": bool(settings.run_intent_hook_enabled),
         **prov,
     }
     if pg.enabled():

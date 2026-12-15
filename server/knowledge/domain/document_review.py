@@ -1,6 +1,7 @@
-"""Who may change a document, and what an act on one becomes: published, or refused
-because the document's text is mirrored from a repository file or because a person
-protected it, one by one or under a protected address prefix.
+"""Who may change a document, and what an act on one becomes: published, held as a draft
+for a person under Agent drafts, or refused because the document's text is mirrored from a
+repository file, because a person protected it (one by one or under a protected address
+prefix), or because agent changes there need a person's review.
 
 `ROUTES` classifies every route that writes or removes a document (`knowledge.*` ops and
 the internal writers named `internal:<name>`), and `NO_DOCUMENT_CHANGE` every other
@@ -22,23 +23,32 @@ from server.core.errors import ValidationError
 from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR, SYNC_WORKER_ACTOR
 from server.memory.domain import review_policy
 
-# The migration that adds protection: protection is set only once every replica runs it.
+# The migrations that add protection and Agent drafts: each is turned on only once every
+# replica runs it.
 PROTECTION_MIGRATION = 238
+POLICY_MIGRATION = 241
 PREFIXES_MAX = 20  # not a setting: a namespace's protected prefixes (FR-48)
 PREFIX_CHARS_MAX = 1024  # not a setting: a document address bound
 
 # `refuse` routes change or remove a document without new text: `decide` publishes them
-# on every owner, and refuses only an agent's on a protected document
-RouteOutcome = Literal["text_write", "create", "per_entry", "refuse", "job", "exempt"]
+# on every owner, and refuses an agent's on a protected document or under Agent drafts
+RouteOutcome = Literal[
+    "text_write", "create", "per_entry", "refuse", "job", "person_only", "exempt"
+]
 # the outcomes that store new text: refused on a repository's document
 TEXT_OUTCOMES = frozenset({"text_write", "create", "per_entry", "job"})
+# the outcomes whose text an agent's write under Agent drafts holds as a draft
+DRAFT_OUTCOMES = frozenset({"text_write", "per_entry"})
+# the outcomes whose act over a live document needs a person under Agent drafts: a draft
+# holds no original for a job, and a promotion held as one would answer as published
+REVIEWED_OVER_LIVE = frozenset({"job", "create"})
 
 
 @dataclass(frozen=True)
 class Route:
     outcome: RouteOutcome
     ops: tuple[str, ...]  # registered op names, or "internal:<name>"
-    says: str  # what the route answers on a repository's or a protected document
+    says: str  # what protection, the repository mirror and Agent drafts answer it
 
 
 ROUTES: tuple[Route, ...] = (
@@ -48,28 +58,31 @@ ROUTES: tuple[Route, ...] = (
         "stores text at the address: refused on a repository's document (423 "
         "mirrored_from_repository), whose text is edited in its file and committed; an "
         "agent's write to a protected document or under a protected prefix answers 423 "
-        "document_protected",
+        "document_protected; under agent_drafts an agent's write to a published document "
+        "is held as a draft",
     ),
     Route(
         "per_entry",
         ("knowledge.bulk_add",),
-        "as knowledge.upsert, entry by entry: a refused entry answers `refused`, the others "
-        "proceed",
+        "as knowledge.upsert, entry by entry: a refused entry answers `refused`, a held one "
+        "`draft`, the others proceed",
     ),
     Route(
         "job",
         ("knowledge.ingest",),
         "queues an extraction: the submit is refused on a repository's document (423 "
         "mirrored_from_repository), and for an agent on a protected document or under a "
-        "protected prefix (423 document_protected), and queues nothing; a job queued earlier "
-        "is judged again before its parse and under the claim at publish, and fails with the "
-        "same reason",
+        "protected prefix (423 document_protected), and queues nothing; under agent_drafts "
+        "an agent's new revision of a published document answers 403 review_required (only "
+        "text edits can be held as drafts); a job queued earlier is judged again before its "
+        "parse and under the claim at publish, and fails with the same reason",
     ),
     Route(
         "create",
         ("learnings.review",),
         "a person's promotion writes a new learning:// document: refused for an agent under "
-        "a protected prefix",
+        "a protected prefix; under agent_drafts an agent's promotion over a live document "
+        "answers 403 review_required",
     ),
     Route(
         "refuse",
@@ -84,7 +97,13 @@ ROUTES: tuple[Route, ...] = (
         ),
         "changes or removes a document without new text: allowed on a repository's document, "
         "whose next mirror pass writes its file's text again; an agent's call on a protected "
-        "document answers 423 (bulk_delete and move refuse the whole call)",
+        "document answers 423 (bulk_delete and move refuse the whole call); under "
+        "agent_drafts an agent's call answers 403 review_required",
+    ),
+    Route(
+        "person_only",
+        ("knowledge.draft_decide", "collection.document_rules_set"),
+        "a person's decision: refused to agent tokens and over MCP",
     ),
     Route(
         "exempt",
@@ -121,6 +140,7 @@ _CONFIGURES = (
     "from review, writes its documents"
 )
 _READS = "reads only, behind a writer or admin role, an audit row or a model call"
+_HOLDS = "records, changes or releases a legal hold, which keeps documents and writes none"
 
 NO_DOCUMENT_CHANGE: Mapping[str, str] = {
     **dict.fromkeys(
@@ -182,8 +202,18 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
             "knowledge.source.worker_resources",
             "knowledge.source.worker_preview",
             "knowledge.source.worker_assign_preview",
+            "knowledge.legal_hold.list",
+            "knowledge.legal_hold.get",
         ),
         _READS,
+    ),
+    **dict.fromkeys(
+        (
+            "knowledge.legal_hold.place",
+            "knowledge.legal_hold.update",
+            "knowledge.legal_hold.release",
+        ),
+        _HOLDS,
     ),
 }
 
@@ -223,11 +253,13 @@ class ReviewRules:
     """What a namespace's rules say of its documents' review."""
 
     protected_prefixes: tuple[ProtectedPrefix, ...] = ()
+    # 'off' or 'agent_drafts' as stored; any word but 'off' reads as on (fail closed)
+    document_review: str = "off"
 
 
 NO_RULES = ReviewRules()  # a namespace without a rules row
 
-Decision = Literal["publish", "locked", "mirrored"]
+Decision = Literal["publish", "draft", "locked", "review_required", "mirrored"]
 
 
 @dataclass(frozen=True)
@@ -254,8 +286,9 @@ def is_person(actor: str) -> bool:
 
 def rules_decide(route_name: str, *, actor: str) -> bool:
     """Whether the namespace's rules can decide `actor`'s acts through `route_name`: never
-    for an exempt route or actor, or a person."""
-    exempt = route(route_name).outcome == "exempt" or actor in EXEMPT_ACTORS
+    for an exempt route or actor, a person's act, or a person."""
+    outcome = route(route_name).outcome
+    exempt = outcome in ("exempt", "person_only") or actor in EXEMPT_ACTORS
     return not exempt and not is_person(actor)
 
 
@@ -281,24 +314,40 @@ def decide(
     actor: str,
     owner_kind: str,
     uri: str = "",
+    exists: bool = False,
     protected_by: str = "",
     protected_at: datetime | None = None,
     rules: ReviewRules = NO_RULES,
+    replaces_existing: bool = False,
 ) -> Verdict:
     """The verdict on `actor`'s act through `route_name` on the document at `uri`, whose
-    text `owner_kind` owns and which `protected_by` protected ('' for none): an exempt
-    route or actor publishes; new text on a repository's document by anyone but the
-    mirror is `mirrored`; a person publishes; an agent's act on a protected document, or
-    on any address under a protected prefix of `rules`, is `locked`; anything else
-    publishes."""
+    text `owner_kind` owns, which is live when `exists`, and which `protected_by` protected
+    ('' for none): an exempt route or actor publishes; new text on a repository's document
+    by anyone but the mirror is `mirrored`; a person publishes; an agent's act on a
+    protected document, or on any address under a protected prefix of `rules`, is
+    `locked`. Under Agent drafts an agent's text write to a live document, or one whose
+    `replaces` newly names a live document (`replaces_existing`), is a `draft`; its other
+    changes to a document, and a job or a promotion over a live one, are
+    `review_required`. Anything else publishes."""
     r = route(route_name)
     if r.outcome == "exempt" or actor in EXEMPT_ACTORS:
         return Verdict("publish")
     if owner_kind == "repository" and r.outcome in TEXT_OUTCOMES:
         return Verdict("mirrored")
-    return protection(
+    if is_person(actor):
+        return Verdict("publish")
+    if r.outcome == "person_only":
+        raise ValueError(f"{route_name} is a person's act; its handler refuses agents first")
+    verdict = protection(
         actor=actor, uri=uri, protected_by=protected_by, protected_at=protected_at, rules=rules
     )
+    if verdict.decision == "locked" or not policy_on(rules):
+        return verdict
+    if r.outcome in DRAFT_OUTCOMES and (exists or replaces_existing):
+        return Verdict("draft")
+    if r.outcome == "refuse" or (r.outcome in REVIEWED_OVER_LIVE and exists):
+        return Verdict("review_required")
+    return verdict
 
 
 def protection(
@@ -323,6 +372,12 @@ def protection(
     if covering is not None:  # a prefix covers the documents under it, existing and new
         return Verdict("locked", covering.set_by, covering.set_at, prefix)
     return Verdict("publish")
+
+
+def policy_on(rules: ReviewRules) -> bool:
+    """Whether Agent drafts holds in the namespace: any stored word but 'off' reads as on,
+    so an unknown value fails closed."""
+    return rules.document_review != "off"
 
 
 def refused_action(route_name: str, *, confirm: bool = False) -> str:

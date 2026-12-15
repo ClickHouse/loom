@@ -102,6 +102,10 @@ _BODIES: dict[str, dict[str, Any]] = {
     # A timeline names a session or a run: one of the two.
     "code.session_timeline": {"session_id": "s"},
     "knowledge.synthesize": {"source_uris": ["doc://a"]},
+    # A hold is addressed as `H-<number>`.
+    "knowledge.legal_hold.update": {"hold_id": "H-1"},
+    "knowledge.legal_hold.release": {"hold_id": "H-1"},
+    "knowledge.legal_hold.get": {"hold_id": "H-1"},
     # A content hash is 64 lower-case hex characters, and a result names one target.
     "knowledge.suites.submit_results": {"memory_key": "k", "content_sha256": "a" * 64},
     "knowledge.suites.results": {"memory_key": "k", "content_sha256": "a" * 64},
@@ -192,6 +196,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     },
     # An upload names the hash of its text and what the text is.
     "knowledge.source.worker.put": {"text_sha256": "a" * 64, "mime_type": "text/plain"},
+    # A document draft's id is a UUID.
+    "knowledge.draft_decide": {"draft_id": "00000000-0000-4000-8000-000000000005"},
 }
 
 

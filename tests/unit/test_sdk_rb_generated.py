@@ -51,6 +51,27 @@ def test_the_ruby_count_is_the_table_it_counts() -> None:
     assert "OP_COUNT = OPS.size" in text
 
 
+def test_a_method_comment_says_only_what_the_registry_declares() -> None:
+    # Fails when a comment labels an op with a trait the registry does not declare: an
+    # admin read is not read-only by the registry's flag, and it is not a write either.
+    lines = {line.strip() for line in sdk_rb_gen.build_ops().splitlines()}
+    labels = [line for line in lines if line.startswith("# `")]
+    for op in ALL_OPERATIONS:
+        traits = [op.required_role.name.lower()]
+        if op.read_only:
+            traits.append("read-only")
+        if op.idempotent and not op.read_only:
+            traits.append("Idempotency-Key")
+        if op.maturity != "stable":
+            traits.append(op.maturity)
+        assert f"# `{op.name}` ({', '.join(traits)})." in lines, op.name
+        # Only the op's own label: a summary may use the word in a sentence.
+        for label in labels:
+            if label.startswith(f"# `{op.name}` ("):
+                listed = label.split("` (", 1)[1].removesuffix(").").split(", ")
+                assert "writes" not in listed, label
+
+
 def test_session_content_table_matches_every_registered_operation() -> None:
     # Fails when the table lacks a session-content op: the client would send that op on
     # its own after the store reads protected.

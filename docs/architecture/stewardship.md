@@ -328,14 +328,16 @@ and `counts.nobody_to_act`): the list and the pass share one derivation.
 Work that waits for a decision is counted beside the items, in the brief's `waiting`
 map, zeros included:
 
-| Key                          | Counts                                                                                                                    | Posts a reminder    |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ------------------- |
-| `proposals_pending`          | The namespace's pending proposals, as `curator.status` counts them.                                                       | Never by itself.    |
-| `proposals_oldest_days`      | The whole days the oldest pending proposal has waited, by the store's clock.                                              | At 14 days or more. |
-| `reports_open`               | The open [problem reports](../features/knowledge.md) of the three kinds.                                                  | At one or more.     |
-| `drafts_pending`             | The pending definition drafts and the curator's drafted answers.                                                          | At one or more.     |
-| `stale_sections`             | The open marks on the namespace's document sections ([stale documents](../features/living-documents.md#the-stale-list)).  | Never by itself.    |
-| `stale_sections_oldest_days` | The whole days since the oldest of them opened a part that is not back to the text the section was written against, or 0. | At 14 days or more. |
+| Key                           | Counts                                                                                                                    | Posts a reminder    |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| `proposals_pending`           | The namespace's pending proposals, as `curator.status` counts them.                                                       | Never by itself.    |
+| `proposals_oldest_days`       | The whole days the oldest pending proposal has waited, by the store's clock.                                              | At 14 days or more. |
+| `reports_open`                | The open [problem reports](../features/knowledge.md) of the three kinds.                                                  | At one or more.     |
+| `drafts_pending`              | The pending definition drafts and the curator's drafted answers.                                                          | At one or more.     |
+| `stale_sections`              | The open marks on the namespace's document sections ([stale documents](../features/living-documents.md#the-stale-list)).  | Never by itself.    |
+| `stale_sections_oldest_days`  | The whole days since the oldest of them opened a part that is not back to the text the section was written against, or 0. | At 14 days or more. |
+| `document_drafts_pending`     | The agents' [document drafts](../features/living-documents.md#reviewing-drafts) that wait for a person.                   | At one or more.     |
+| `document_drafts_oldest_days` | The whole days the oldest of them has waited; absent under one day.                                                       | Never by itself.    |
 
 A queue in daily use always holds some proposal, so the number of pending proposals
 is shown and causes no post; the oldest one causes a post once it has waited the 14
@@ -535,7 +537,8 @@ transition, and no brief.
 **Erasure.** A namespace erasure deletes a reminder with the namespace's other tasks
 (`tasks.delete`). A user erasure deletes every row version of each reminder whose
 `brief.accounts` lists the user under any spelling the directory ties to them
-(`tasks.reminder_delete`), in every namespace of the org, as one mutation under the
+(`tasks.person_delete`, which also deletes the questions addressed to the user or
+posted by their token), in every namespace of the org, as one mutation under the
 lease the namespace step holds. The reminder is deleted whole, with the other accounts
 it names. Its events stay: they hold no brief. An event of a transition a person made
 holds that person's principal, reason and note, as any task's event does. A transition
@@ -614,7 +617,7 @@ holds for a build without the `sources_withheld` key and a source with withheld 
 - `server/memory/store/stewardship.py` — every statement on the table.
 - `server/identity/app/direct_roles.py` — the direct grant of each subject.
 - `server/erasure/store/steps_ledgers.py` — `delete_stewardship_by_namespace`,
-  `scrub_stewardship_by_user`, `delete_reminder_tasks_by_user`.
+  `scrub_stewardship_by_user`, `delete_person_tasks_by_user`.
 - `server/tasks/domain/reminders.py` — the reminder's kind, poster and migration.
 - `server/memory/workers/namespace_reminder.py`, `server/memory/app/reminders.py` — the
   worker and its pass; `server/memory/domain/reminders.py` — the week, what waits and

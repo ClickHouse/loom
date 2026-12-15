@@ -5,18 +5,27 @@ the read path assembles.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from itertools import batched
 from typing import Any
 
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 from server.code.store.index.base import CodeRepoBase
+from server.code.store.index.repair_evidence import RetiredRow
 from server.code.store.index.sql import _batched, _gather_batched, _hex
-from server.core import ch_params
-from server.core.ch import own_write_reads
 
 REPAIR_DONE_TABLE = "loom.code_repair_done"
 # Every column a writer sends.
-REPAIR_DONE_COLUMNS: tuple[str, ...] = ("org", "namespace", "path", "head", "version")
+REPAIR_DONE_COLUMNS: tuple[str, ...] = (
+    "org",
+    "namespace",
+    "head",
+    "path",
+    "source",
+    "model",
+    "qualified_name",
+    "row_id",
+    "version",
+)
 
 # not a setting: the prefixes one glob_hits statement reads; its text grows with each
 GLOB_PREFIXES_MAX = 32
@@ -477,180 +486,70 @@ class FilesMixin(CodeRepoBase):
                 out[str(r["path"])] = (_hex(r.get("blob_sha")), _hex(r.get("content_hash")))
         return out
 
-    async def repair_clock(self) -> int:
-        """ClickHouse's clock in nanoseconds, the clock every row version is written on: what
-        a repair reads right after it wrote a path's rows, so that the repair row binds to
-        what the repair wrote and not to the moment it was recorded."""
-        row = await self._ch.query_one("SELECT toUInt64(toUnixTimestamp64Nano(now64(9))) AS v")
-        assert row is not None  # a constant select answers one row
-        return int(row["v"])
-
     async def set_repair_done(
-        self,
-        org: str,
-        ns: str,
-        head: str,
-        paths: list[str],
-        at: Mapping[str, int] | None = None,
+        self, org: str, ns: str, head: str, evidence: set[RetiredRow]
     ) -> None:
-        """One `loom.code_repair_done` row per path, `head` the commit the repair finished at.
-        A row's version is the clock the repair read right after it wrote that path's rows
-        (`at`), raised past the path's newest repair row; a path `at` does not name takes the
-        clock of this call. `rows_after_head` settles a tombstone only when its version is
-        within that version, so a tombstone another writer wrote after the repair had written
-        the path is never covered by the repair's later record. One read and one insert for
-        each group of paths one bound parameter carries (`chunks`)."""
-        now: int | None = None
-        for group in ch_params.chunks(sorted(set(paths))):
-            with own_write_reads():  # the newest row may have landed a moment ago elsewhere
-                newest = await self._ch.query_all(
-                    """
-                    SELECT path, max(version) AS m
-                    FROM loom.code_repair_done
-                    WHERE org = {org:String} AND namespace = {ns:String}
-                      AND path IN {paths:Array(String)}
-                    GROUP BY path
-                    """,
-                    {"org": org, "ns": ns, "paths": group},
-                )
-            past = {str(r["path"]): int(r["m"]) + 1 for r in newest}
-            if now is None and any(p not in (at or {}) for p in group):
-                now = await self.repair_clock()
-            await self._ch.insert(
+        """Record only tombstones a completed repair actually wrote at this head."""
+        for group in batched(sorted(evidence), 1000):
+            await self._fenced_insert(
                 REPAIR_DONE_TABLE,
                 [
-                    dict(
-                        zip(
-                            REPAIR_DONE_COLUMNS,
-                            (
-                                org,
-                                ns,
-                                p,
-                                head,
-                                max(int((at or {}).get(p) or now or 0), past.get(p, 0)),
-                            ),
-                            strict=True,
-                        )
-                    )
-                    for p in group
+                    dict(zip(REPAIR_DONE_COLUMNS, (org, ns, head, *row), strict=True))
+                    for row in group
                 ],
             )
-
-    async def repair_done_paths(self, org: str, ns: str) -> dict[str, tuple[str, int]]:
-        """path -> (head, version) of every repair row of the namespace."""
-        rows = await self._ch.query_all(
-            """
-            SELECT path, head, version FROM loom.code_repair_done FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-            """,
-            {"org": org, "ns": ns},
-        )
-        return {str(r["path"]): (_hex(r["head"]), int(r["version"])) for r in rows}
 
     async def rows_after_head(
         self, org: str, ns: str, head: str, prefix: str, embedding_model: str
     ) -> bool:
-        """Whether a `code_files`, tree-sitter `code_symbols` or `embedding_model`
-        `code_chunks` row under `prefix` was written after `git_head` was set to `head`, and
-        either names a commit other than `head` or is a tombstone: a row of a commit that
-        head does not name yet. Every writer moves `git_head` after a commit's rows, so a
-        published head has none, whichever build wrote them. A live row rewritten at `head`
-        itself (a heal) is not counted. A tombstone keeps the `indexed_commit` of the row it
-        retires, which can be `head`, so every tombstone after the head counts, until a
-        repair at that head records that it finished after it, for its path. A heal or a
-        `--paths-file` repair that ran to its end with no failed file writes one
-        `loom.code_repair_done` row per path it reached, with the head as its `head` (the
-        `name_table` row an aborted repair also writes is not read): a tombstone is settled
-        when its own path has such a row for the head, written after the tombstone, so a
-        repair of `src/b.py` leaves a tombstone of `src/a.py` counted and a repair of any
-        number of paths evicts no other's evidence. A reconcile pass records `reconcile` with
-        the head's first twelve characters in its detail, and covers every path, only when its
-        heal failed no file, left no stale path unhealed (its value, `0`), did not truncate
-        its scan, read the head's tree (`tree_ok`: a failed `ls-tree` leaves no path missing
-        or gone, which says nothing about the head), found every tracked path's blob
-        (`blob_missing`: git lists a path whose bytes a read can still answer missing, which
-        the tree listing does not show) and left no path missing (not backfilled) or gone
-        (not tombstoned): a pass whose budget ran out with a path owed repaired nothing for
-        that path. Each is written
-        after the rows its repair wrote, so an idle branch settles without a new commit. A
-        repair still running, aborted or failed in a file, or none, leaves its tombstones
-        counted, as does a tombstone written after the record, a path no record names and a
-        record of another head. A
-        chunk an embedding pass rewrites after the head keeps the commit it was written at,
-        which can be an older one, so it reads as unstable until the next commit, and no
-        repair record settles it.
-        Row versions are the writers' clocks and the head's is past its key's newest row
-        (`set_state`), so this build's commits are fenced by their slice cursor, not by
-        this check. A previous-build row on a clock that trails the head's by more than
-        the gap since that head was written reads as older and is not counted, a deletion
-        among them, so this is a cheap first exclusion and not the fence: `code.branch.diff`
-        fences the same window by reading again the rows it founded the answer on
-        (`definition_capture`) and by asking the head's tree about the live files and the
-        deleted ones (`_holds_tree`), which no clock can fake. Two reads: the head's version
-        and the newest settling reconcile's, then one count over the three tables, each
-        joining the per-path repair rows read under `prefix` once on the row's path, so the
-        work grows with the rows and the evidence together and not with their product.
-        The repair rows are a table of their own, which a build before this one never reads,
-        so none of them shows in its `code.index_status`.
-        `code_files` and
-        `code_chunks` are ranges of their keys. `code_symbols` is ordered (org, namespace,
-        tier, qualified_name, symbol_id), so the prefix does not narrow it: the count scans
-        the namespace's tree-sitter rows (three columns), once per call and side, and not
-        measured at scale."""
+        """Detect rows of a publication that git_head does not yet name.
+
+        A finished repair only settles its own tombstones, by row identity and version.
+        An incomplete repair, a concurrent writer, or a receipt for a different head
+        cannot settle them. This time comparison is an exclusion check, not a clock
+        fence. The branch diff also re-reads its definition rows and tests them against
+        the pinned Git tree. The symbol scan covers the namespace's tree-sitter key range.
+        """
         table = _chunk_table(embedding_model)
-        marks = await self._ch.query_one(
+        mark = await self._ch.query_one(
             """
-            SELECT
-              (SELECT max(version) FROM loom.code_index_state
-               WHERE org = {org:String} AND namespace = {ns:String}
-                 AND state_key = 'git_head' AND state_value = {head:String}) AS v,
-              (SELECT max(version) FROM loom.code_index_state FINAL
-               WHERE org = {org:String} AND namespace = {ns:String}
-                 AND state_key = 'reconcile'
-                 AND state_value = '0'
-                 AND JSONExtractString(detail, 'head') = {short:String}
-                 AND JSONExtractUInt(detail, 'heal_errors') = 0
-                 AND JSONExtractBool(detail, 'truncated') = 0
-                 AND JSONExtractBool(detail, 'tree_ok') = 1
-                 AND JSONExtractUInt(detail, 'missing') = 0
-                 AND JSONExtractUInt(detail, 'blob_missing') = 0
-                 AND JSONExtractUInt(detail, 'gone') <= JSONExtractUInt(detail, 'gone_tombstoned')
-              ) AS r
+            SELECT max(version) AS v FROM loom.code_index_state
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND state_key = 'git_head' AND state_value = {head:String}
             """,
-            {"org": org, "ns": ns, "head": head, "short": head[:12]},
+            {"org": org, "ns": ns, "head": head},
         )
-        # A row's own path decides which evidence settles it: the repair rows are joined on
-        # the path (`d.s` is 0 for a path no repair named), never looked up per row.
-        counted = (
-            "t.version > {v:UInt64} AND ((t.tombstoned_at IS NULL"
-            " AND t.indexed_commit != {head:String})"
-            " OR (t.tombstoned_at IS NOT NULL"
-            " AND t.version > greatest({r:UInt64}, ifNull(d.s, 0))))"
+        unsettled = (
+            "t.version > {v:UInt64} AND "
+            "(t.tombstoned_at IS NOT NULL OR t.indexed_commit != {head:String})"
         )
-        join = "LEFT JOIN done AS d ON d.p = t.path"
         row = await self._ch.query_one(
             f"""
             WITH done AS (
-              SELECT path AS p, version AS s
-              FROM loom.code_repair_done FINAL
+              SELECT path, source, model, qualified_name, row_id, version
+              FROM loom.code_repair_done
               WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                AND startsWith(path, {{prefix:String}})
-                AND head = {{head:String}})
+                AND head = {{head:String}} AND startsWith(path, {{prefix:String}}))
             SELECT
-              (SELECT count() FROM loom.code_files AS t {join}
+              (SELECT count() FROM loom.code_files AS t
+               LEFT ANTI JOIN done AS d ON d.path = t.path AND d.version = t.version
+                 AND d.source = 'code_files'
                WHERE t.org = {{org:String}} AND t.namespace = {{ns:String}}
-                 AND startsWith(t.path, {{prefix:String}})
-                 AND {counted})
-              + (SELECT count() FROM loom.code_symbols AS t {join}
+                 AND startsWith(t.path, {{prefix:String}}) AND {unsettled})
+              + (SELECT count() FROM loom.code_symbols AS t
+                 LEFT ANTI JOIN done AS d ON d.path = t.path AND d.version = t.version
+                   AND d.source = 'code_symbols' AND d.qualified_name = t.qualified_name
+                   AND d.row_id = t.symbol_id
                  WHERE t.org = {{org:String}} AND t.namespace = {{ns:String}}
                    AND t.tier = 'treesitter'
-                   AND startsWith(t.path, {{prefix:String}})
-                   AND {counted})
-              + (SELECT count() FROM {table} AS t {join}
+                   AND startsWith(t.path, {{prefix:String}}) AND {unsettled})
+              + (SELECT count() FROM {table} AS t
+                 LEFT ANTI JOIN done AS d ON d.path = t.path AND d.version = t.version
+                   AND d.source = 'code_chunks' AND d.model = t.embedding_model
+                   AND d.row_id = toString(t.chunk_id)
                  WHERE t.org = {{org:String}} AND t.namespace = {{ns:String}}
                    AND t.embedding_model = {{model:String}}
-                   AND startsWith(t.path, {{prefix:String}})
-                   AND {counted}) AS n
+                   AND startsWith(t.path, {{prefix:String}}) AND {unsettled}) AS n
             """,
             {
                 "org": org,
@@ -658,8 +557,7 @@ class FilesMixin(CodeRepoBase):
                 "prefix": prefix,
                 "model": embedding_model,
                 "head": head,
-                "v": int((marks or {}).get("v") or 0),
-                "r": int((marks or {}).get("r") or 0),
+                "v": int((mark or {}).get("v") or 0),
             },
         )
         return bool(row and int(row["n"] or 0))

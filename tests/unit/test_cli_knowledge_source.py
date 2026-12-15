@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from server.cli import knowledge_source as cli
+from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.login_session import empty_home, jwt, sign_in
 
 LINK = "https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOp"
@@ -378,8 +379,8 @@ def test_sync_now_accept_absent_sends_a_full_acceptance(
     request, when a call without the flag sends the field, when an accepted loss is
     answered with the sentence that the copies are kept, when the sentence of an
     accepted request tells a source worker's registration of a retirement, when a
-    server that did not read the field is not named, or when a source that keeps no
-    copies is told of a retirement."""
+    server that did not read the field is not named or the field is not, or when a
+    source that keeps no copies is told of a retirement."""
     kept = {"name": "decks", "enabled": True, "copies": "kept"}
     sent = _answers(monkeypatch, 200, kept)
     assert _run([*SYNC_NOW, "--accept-absent"]) == 0
@@ -388,8 +389,8 @@ def test_sync_now_accept_absent_sends_a_full_acceptance(
     assert printed.err == ""
     # `kept` is the answer of an assigned source and of a registration alike.
     assert printed.out.splitlines()[3:] == [
-        "An assigned source's next full turn retires every copy its listing no longer "
-        "names; a source worker's registration keeps its copies."
+        "An assigned source's next full sync pass retires every copy its listing no "
+        "longer names; a source worker's registration keeps its copies."
     ]
     assert _run(SYNC_NOW) == 0 and "accept_absent" not in sent[-1]
     assert capsys.readouterr().out.splitlines()[3:] == ["Stored copies are kept."]
@@ -398,10 +399,11 @@ def test_sync_now_accept_absent_sends_a_full_acceptance(
     printed = capsys.readouterr()
     # A server that did not read the field accepted nothing: its own sentence stands.
     assert printed.out.splitlines()[3:] == ["Stored copies are kept."]
-    assert printed.err.strip() == (
+    assert printed.err.splitlines() == [
         "The server that answered holds no retirement: --accept-absent was not read, and "
-        "the request is a full sync."
-    )
+        "the request is a full sync.",
+        "not applied by the server: accept_absent",
+    ]
     # A source the sync worker reads answers no `copies` word and holds no retirement.
     _answers(monkeypatch, 200, {"name": "decks", "enabled": True})
     assert _run([*SYNC_NOW, "--accept-absent"]) == 0
@@ -411,7 +413,7 @@ def test_sync_now_accept_absent_sends_a_full_acceptance(
 def test_list_names_each_held_retirement_on_stderr(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when a source whose turn held a retirement is not named with its two
+    """Fails when a source whose sync pass held a retirement is not named with its two
     counts and the command that accepts it, when a source that holds none or an answer
     without the fields is named, or when stdout is no longer the op's answer."""
     held = {"name": "wiki notes", "sync": {"status": "ok", "absent_held": 500, "copies": 1000}}
@@ -1046,6 +1048,81 @@ def test_an_attestation_an_older_server_did_not_apply_ends_with_1(
         "The server that answered did not apply members_notified: a Loom process runs an "
         "older build; retry once the rollout is done."
     )
+
+
+PRIVATE_TEXT = "This answer holds text from a private source.\n"
+
+
+def _slack_add(tmp_path: Path) -> list[str]:
+    """A Slack add with no `--members-notified`, as `_run` takes it."""
+    key = tmp_path / "app.txt"
+    key.write_text("xoxb-1111111111-2222222222-abc\n", encoding="utf-8")
+    add = ["add", "--namespace", "eng docs", "--org", "acme", "--name", "eng", "--kind", "slack"]
+    return [*add, "--link", SLACK_LINK, "--credential-file", str(key)]
+
+
+def test_a_text_form_ends_with_the_answers_notes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a command that words its answer drops a field the server did not apply
+    or a part the answer is missing, prints either ahead of its own lines, or prints
+    another standard output or exit code for an answer that carries them."""
+    plain = None
+    for argv, answer, code in (
+        (SYNC_NOW, {"name": "decks", "enabled": True, "starts_after": START}, 0),
+        ([*UPDATE, "--pause"], {"name": "handbook", "copies": "kept"}, 0),
+        ([*ASSIGN, "--dry-run"], PREVIEWED, 0),
+        # The add that wrote nothing: the notice, then the notes.
+        (_slack_add(tmp_path), {"notice": NOTICE, "backfill_days": 30}, 2),
+    ):
+        _answers(monkeypatch, 200, answer)
+        assert _run(argv) == code
+        plain = capsys.readouterr()
+        _answers(monkeypatch, 200, answer | NOTED)
+        assert _run(argv) == code
+        noted = capsys.readouterr()
+        assert (noted.out, noted.err) == (plain.out, plain.err + NOTES), argv
+    assert plain is not None and plain.err.startswith("Tell each channel's members")
+
+
+def test_a_form_that_prints_the_answer_adds_no_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a command whose standard output is the answer itself, which holds both
+    keys, also prints them as lines, or loses a line it prints beside the JSON."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    named = ["--namespace", "docs", "--org", "acme", "--name", "decks"]
+    add = ["add", *named, "--kind", "gdrive", "--link", LINK, "--credential-file", str(key)]
+    removed = {"name": "decks", "copies": "kept", "mirrored": True}
+    for argv, answer in (
+        (["list", "--namespace", "docs", "--org", "acme"], {"sources": []}),
+        (add, {"name": "decks"}),
+        (["update", *named, "--link", LINK], {"name": "decks"}),
+        (["remove", *named, "--confirm", "decks"], removed),
+        (["exclude", *named, "--id", "source-doc:1:" + "a" * 64], {"excluded": 1}),
+        ([*_slack_add(tmp_path), "--dry-run"], {"notice": NOTICE, "backfill_days": 30}),
+    ):
+        _answers(monkeypatch, 200, answer)
+        assert _run(argv) == 0
+        plain = capsys.readouterr()
+        _answers(monkeypatch, 200, answer | NOTED)
+        assert _run(argv) == 0
+        noted = capsys.readouterr()
+        assert json.loads(noted.out) == answer | NOTED, argv
+        assert noted.err == plain.err, argv
+        if answer is removed:
+            assert noted.err == "Stored copies are kept.\n" + PRIVATE_TEXT
+
+
+def test_the_notes_come_before_the_private_text_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the line about private source text is printed ahead of the notes, or
+    is lost to them."""
+    _answers(monkeypatch, 200, {"name": "decks", "enabled": True, "mirrored": True} | NOTED)
+    assert _run(SYNC_NOW) == 0
+    assert capsys.readouterr().err == NOTES + PRIVATE_TEXT
 
 
 def test_the_kind_help_names_every_kind() -> None:

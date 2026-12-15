@@ -80,6 +80,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "code.trace",
             "code.verify",
             "code.verify_citations",
+            "code.why",
         ),
         CODE_QUESTION,
     ),
@@ -155,8 +156,11 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "profile.render",
             "profile.replace",
             "profile.structured",
+            # an agent asks a person and waits for the answer
+            "question.ask",
             "run.begin",
             "run.complete",
+            "run.intent",
             "run.progress",
             "session.brief_save",
             "task.heartbeat",
@@ -202,6 +206,11 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "ops.capabilities",
             # polled by clients; the dashboard shows deployment health on its own pages
             "ops.incidents",
+            # an orchestrator answers its workers' questions; a person answers through
+            # an SDK or `loom call`
+            "question.answer",
+            # an orchestrator, the SDK and `loom call` poll the fleet of runs
+            "run.active",
             "run.retract_credit",
         ),
         CLIENT_CALL,
@@ -217,6 +226,11 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ("org.sso.delete", "org.sso.get", "org.sso.set"),
         "an org admin sets up the org's own sign-in connection once, from the API or an SDK, "
         "with values from their identity provider's console",
+    ),
+    dict.fromkeys(
+        ("org.domain.add", "org.domain.list", "org.domain.remove", "org.domain.verify"),
+        "an org admin verifies the org's mail domain once, from the API or an SDK, and "
+        "publishes the TXT record it answers in their DNS provider's console",
     ),
     dict.fromkeys(
         ("org.issuers.delete", "org.issuers.get", "org.issuers.set"),

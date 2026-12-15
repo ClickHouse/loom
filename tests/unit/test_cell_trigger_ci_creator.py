@@ -999,7 +999,7 @@ def test_independent_workload_reader_consumes_one_bounded_api_cost_sample(
                     claimed=500,
                     published=500,
                     failed=0,
-                    published_audits=0,
+                    unanswered=0,
                 ),
                 b"",
             )

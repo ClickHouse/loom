@@ -13,9 +13,10 @@
 // cannot reopen a turn a later Stop closed.
 //
 // After a tool call the launcher (or the Codex hook) decides once whether a
-// report is due (`progressDue`): at once when it clears a wait or follows a
-// Stop, else at most once a minute. That decision is on every tool call's
-// host path, so it reads one file and nothing else.
+// report is due (`progressDue`): at once when it clears a wait, follows a
+// Stop or ran a check (lib/run-checks.mjs), else at most once a minute. That
+// decision is on every tool call's host path, so it reads one file and
+// nothing else.
 
 import os from "node:os";
 import path from "node:path";
@@ -35,9 +36,10 @@ import {
   resolveToken,
 } from "./loom-client.mjs";
 import { isLoomTool } from "./mentor-hint.mjs";
+import { appendChecks, checksOf, ranCheck, withoutRefusedChecks } from "./run-checks.mjs";
 import { COMMIT_ID, readRunState, runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
 import { offView } from "./session-switches.mjs";
-import { LIST_SEPARATORS, commandText, normalizeToolName, shellWords, splitOutsideQuotes } from "./shell-command.mjs";
+import { commandText, listParts, normalizeToolName, programWords } from "./shell-command.mjs";
 import { readJsonFile, removeFile, sessionStatePath, writeJsonFile } from "./tmp-state.mjs";
 
 export const THROTTLE_MS = 60_000;
@@ -75,9 +77,6 @@ const SUBCOMMAND_PROGRAMS = new Set([
   "uv",
   "yarn",
 ]);
-// Programs whose `run` starts the program named next (`uv run pytest`).
-const RUN_LAUNCHERS = new Set(["poetry", "uv"]);
-const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const WORD_RE = /^[a-z][a-z0-9:-]*$/;
 const PYTHON_RE = /^python[0-9.]*$/;
 
@@ -182,15 +181,32 @@ export function jobSignal(payload) {
   return { turn_open: s.turn_open, waiting: s.waiting, seq: s.seq };
 }
 
+/** What of a tool call is due a report at once, outside the throttle, or
+ *  null for nothing: a check it ran, as its report will carry it
+ *  (`ranCheck`; `statusByEvent` as there). Read on every tool call's host
+ *  path, from the payload alone. */
+export function signalOf(event, payload, { env = process.env, statusByEvent = false } = {}) {
+  return ranCheck(event, payload, { env, statusByEvent }) ? { check: true } : null;
+}
+
 /** Whether a tool call is due a run.progress: one file read, no git and no
  *  request, since it runs on every tool call's host path. Never before a
  *  prompt reported; at once to clear a wait (also off the record) or, on a
  *  host that reports turns, after a Stop or interrupt ended the turn; else
- *  at most once a minute, and never off the record. */
+ *  at most once a minute or at once for a check it ran (`signalOf`), and
+ *  never off the record. `statusByEvent`: the host runs PostToolUseFailure
+ *  for every command that failed (Claude Code's launcher). */
 export function progressDue(
   event,
   payload,
-  { env = process.env, now = Date.now(), off = false, turns = reportsTurns(), tmp = os.tmpdir() } = {},
+  {
+    env = process.env,
+    now = Date.now(),
+    off = false,
+    turns = reportsTurns(),
+    statusByEvent = false,
+    tmp = os.tmpdir(),
+  } = {},
 ) {
   if (!planeEnabled("ledger", env) || !runLedgerEnabled(env) || !payload.session_id) return false;
   const m = readProgressMarker(payload.session_id, { tmp });
@@ -198,7 +214,8 @@ export function progressDue(
   if (m.waiting) return true;
   if (turns && m.turn_open === false) return true;
   if (off) return false;
-  return now - m.at >= THROTTLE_MS;
+  if (now - m.at >= THROTTLE_MS) return true;
+  return Boolean(signalOf(event, payload, { env, statusByEvent }));
 }
 
 /** The tool's name past a client's MCP prefix (`mcp__loom__loom_search` →
@@ -222,15 +239,12 @@ export function lastActionOf(payload, { root = "" } = {}) {
       ? `edited ${relPath(root, files[0])}${files.length > 1 ? ` +${files.length - 1}` : ""}`
       : "edited a file";
   } else if (tool === "Bash") {
-    // The last part of a list is what the call was for (`cd app && pytest`);
-    // variable assignments before its program are skipped.
-    const parts = splitOutsideQuotes(commandText(payload.tool_input), LIST_SEPARATORS).filter((p) => p.trim());
-    const words = shellWords(parts.at(-1) || "");
+    // The last part of a list is what the call was for (`cd app && pytest`),
+    // from its program on (`programWords`): `CI=1 npx jest` ran jest.
+    const words = programWords(listParts(commandText(payload.tool_input)).at(-1)?.part ?? "");
     const name = (i) => path.basename(words[i] || "");
-    let at = words.findIndex((w) => !ASSIGNMENT_RE.test(w));
-    // `uv run pytest`, `poetry run pytest` and `python -m pytest` run pytest.
-    if (RUN_LAUNCHERS.has(name(at)) && words[at + 1] === "run" && WORD_RE.test(words[at + 2] || "")) at += 2;
-    if (PYTHON_RE.test(name(at)) && words[at + 1] === "-m" && WORD_RE.test(words[at + 2] || "")) at += 2;
+    // `python -m pytest` runs pytest.
+    const at = PYTHON_RE.test(name(0)) && words[1] === "-m" && WORD_RE.test(words[2] || "") ? 2 : 0;
     const program = name(at);
     const sub = SUBCOMMAND_PROGRAMS.has(program) && WORD_RE.test(words[at + 1] || "") ? ` ${words[at + 1]}` : "";
     action = program ? `ran ${program}${sub}` : "ran a command";
@@ -286,13 +300,26 @@ export function progressBody(scope, sessionId, fields, { marker = null, turns = 
   return off ? base : { ...base, ...fields };
 }
 
+/** A report with checks, its answer read: refused for the run's limit of
+ *  check ids, it goes again without them (`withoutRefusedChecks`). */
+async function sendChecks(body, opts) {
+  const again = withoutRefusedChecks(body, await postBoundedResult("run.progress", body, opts));
+  if (again) await postBoundedResult("run.progress", again, opts);
+}
+
 /** Send a run.progress. `wait` holds the process for the answer, within
  *  `timeoutMs`, where it would otherwise exit before the request is written
- *  (a Codex hook with a one-second budget); else fire and forget. Nothing
- *  reads the answer: a lost report is healed by the next one. */
+ *  (a Codex hook with a one-second budget) or before a refused report goes
+ *  again (Claude Code's copy); else fire and forget. A lost report is healed
+ *  by the next one; only a report with checks has its answer read
+ *  (`sendChecks`). */
 export async function sendProgress(body, { token, serverUrl, wait = false, timeoutMs } = {}) {
-  if (wait) await postBoundedResult("run.progress", body, { token, serverUrl, timeoutMs });
-  else postFireAndForget("run.progress", body, { token, serverUrl, timeoutMs });
+  const opts = { token, serverUrl, timeoutMs };
+  if (body.checks) {
+    const sent = sendChecks(body, opts);
+    if (wait) await sent;
+  } else if (wait) await postBoundedResult("run.progress", body, opts);
+  else postFireAndForget("run.progress", body, opts);
 }
 
 /** The checkout at `cwd`: its root and the scope resolved from it, with one
@@ -306,9 +333,11 @@ export function lookupCheckout(cwd) {
  *  sends the snapshot its launcher stamped (none: the launcher decided no
  *  report was due); a Codex hook decides and stamps here, reading the run's
  *  state only for a report that is due. Nothing before the run's begin
- *  answered. `off`: whether the session is off the record, as the caller read
- *  it; `checkout`: the checkout's lookupCheckout, asked only for a report that
- *  is sent, which the caller reuses. */
+ *  answered. The checks the call ran go with the report and into the
+ *  session's log, which the close sends again. `off`: whether the session is
+ *  off the record, as the caller read it, which sends no check and logs none;
+ *  `checkout`: the checkout's lookupCheckout, asked only for a report that is
+ *  sent, which the caller reuses. */
 export async function afterToolProgress(
   event,
   payload,
@@ -322,6 +351,8 @@ export async function afterToolProgress(
   const sid = payload.session_id;
   if (!sid) return;
   const turns = reportsTurns(process.argv, env);
+  // In the hook: Codex or the generic wiring, whose PostToolUse may follow a
+  // failed command. Claude Code's copy: its host runs PostToolUseFailure for one.
   const inHook = !process.argv[4];
   if (inHook && !progressDue(event, payload, { env, now, off, turns })) return;
   if (!readRunState(sid).begun) return;
@@ -330,10 +361,22 @@ export async function afterToolProgress(
   const token = resolveToken();
   if (!token) return;
   const { root, scope } = checkout();
-  const fields = off ? {} : { last_action: lastActionOf(payload, { root }) };
+  const fields = {};
+  if (!off) {
+    fields.last_action = lastActionOf(payload, { root });
+    const checks = checksOf(event, payload, { env, now, sessionId: sid, statusByEvent: !inHook });
+    if (checks.length) {
+      appendChecks(sid, checks);
+      fields.checks = checks;
+    }
+  }
+  // Claude Code's copy, which nothing waits on, holds for the answer: its
+  // process exits a grace after its scripts return (runHooksTogether), which
+  // would cut short the resend of a report the run's limit of checks refused.
   await sendProgress(progressBody(scope, sid, fields, { marker, turns, off }), {
     token,
     serverUrl: resolveServerUrl(),
+    wait: !inHook,
   });
 }
 

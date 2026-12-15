@@ -7,12 +7,12 @@ protected document (`replaced_refusals`).
 A defect these fail on: a person's act reading rules or refused, an agent's act read
 from a cache or published past rules it could not read, an outline reading rules for a
 document with no open mark, a refusal that names a person's tool, lacks who protected
-the document or words a blank setter, an MCP call or an agent token changing protection,
-a person-only act refused with another act's answer, protection turned on before every replica enforces it, a scope refusal that names a
+the document, words a blank setter or names an erased protector, an MCP call or an agent
+token changing protection, a person-only act refused with another act's answer,
+protection turned on before every replica enforces it, a scope refusal that names a
 namespace the caller cannot read, a scope too wide to judge passed, an agent's
 `replaces` newly naming a protected document passed, or one the page replaces already
-refused. That each setter
-judges before it stores is `test_scope_setters.py`."""
+refused. That each setter judges before it stores is `test_scope_setters.py`."""
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
+from server.erasure.domain.scopes import ERASED
 from server.knowledge.app import document_reads, document_rules
 from server.knowledge.app.link_targets import LinkPlan, ResolvedTarget
 from server.knowledge.app.marks_read import DocumentMarks, Key, PageMarks
@@ -78,7 +79,7 @@ class _Rules:
         if self.fail:
             raise ConnectionError("down")
         return {
-            ns: {"protected_prefixes": prefixes}
+            ns: {"protected_prefixes": prefixes, "document_review": "off"}
             for ns, prefixes in self.rows.items()
             if ns in namespaces
         }
@@ -169,6 +170,19 @@ async def test_a_prefix_whose_setter_was_erased_refuses_naming_no_one(
         await _judge("knowledge.upsert", prior, uri=f"{prefix}new.md")
     assert refused.value.message.startswith(text)
     assert refused.value.extra["protected_by"] == ""
+
+
+async def test_a_document_whose_protector_was_erased_refuses_naming_no_one(
+    rules: _Rules,
+) -> None:
+    """A user erasure writes `<erased>` over the protector's name and the document stays
+    protected: the refusal names no one rather than an agent called `<erased>`."""
+    with pytest.raises(DocumentLockedError) as refused:
+        await _judge("knowledge.upsert", _doc(protected_by=ERASED, protected_at=AT))
+    assert refused.value.message.startswith(
+        "knowledge.upsert refused: a.md is protected; only a person can change it."
+    )
+    assert refused.value.extra["protected_by"] == ERASED
 
 
 async def test_a_deleted_protected_document_stays_protected(rules: _Rules) -> None:
@@ -467,6 +481,9 @@ _PERSON_REFUSALS = [
         {"reason": "person_only", "refused_action": "hidden_visible"},
         "hidden_visible_person_only",
     ),
+    ("policy", {"reason": "person_only", "refused_action": "policy"}, "policy_person_only"),
+    ("draft", {"reason": "person_only", "refused_action": "draft"}, "draft_person_only"),
+    ("rules", {"reason": "person_only", "refused_action": "rules"}, "rules_person_only"),
 ]
 
 

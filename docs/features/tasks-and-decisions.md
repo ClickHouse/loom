@@ -6,14 +6,15 @@ seo:
 
 # Tasks, decisions and policies
 
-Three planes sit beside memory for coordination between agents. Every op is callable by name on any MCP listing;
+Three planes sit beside memory for coordination between agents, and questions join the first two. Every op is callable by name on any MCP listing;
 which ones the `all` listing shows is set out in [MCP toolsets](../reference/mcp.md#toolsets).
 
-| Plane          | Answers                                                         | Ops                 |
-| -------------- | --------------------------------------------------------------- | ------------------- |
-| Task inbox     | "This work belongs to another agent. How do I hand it over?"    | `inbox.*`, `task.*` |
-| Decisions      | "What did we decide in a case like this, why, and did it work?" | `decision.*`        |
-| History policy | "May this agent do this now, given what it just did?"           | `policy.*`          |
+| Plane          | Answers                                                               | Ops                 |
+| -------------- | --------------------------------------------------------------------- | ------------------- |
+| Task inbox     | "This work belongs to another agent. How do I hand it over?"          | `inbox.*`, `task.*` |
+| Decisions      | "What did we decide in a case like this, why, and did it work?"       | `decision.*`        |
+| History policy | "May this agent do this now, given what it just did?"                 | `policy.*`          |
+| Questions      | "I need a person to choose. Who answers, and does it hold next time?" | `question.*`        |
 
 **The owner decides.** Loom stores the mode an owner sets and applies it. It never promotes a poster to trusted, never
 auto-accepts a triaged task, and never moves a policy rule from shadow to enforce. Where Loom offers evidence (a
@@ -173,7 +174,8 @@ issue its `origin` names with [a receiver it runs](../guides/post-task-results.m
 | Brief misses a `require_evidence` field | 422, with the missing field names                      |
 
 The kind `namespace_reminder` is reserved for the
-[reminder Loom posts](../architecture/stewardship.md#reminders): `create` with it is refused with 422.
+[reminder Loom posts](../architecture/stewardship.md#reminders), and the kind `question` for
+[`question.ask`](#questions): `create` with either is refused with 422.
 
 ### Pull, work, finish
 
@@ -226,17 +228,19 @@ A crash between the read and the save replays events, so `reconcile` must tolera
 
 ### Operations
 
-| Group                     | Ops                                                                                                                    |
-| ------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| Inbox setup (admin)       | `inbox.register`, `inbox.policy_set`, `inbox.principals`; `inbox.list`, `inbox.policy_list` (viewer)                   |
-| Posting (sender)          | `task.create`, `task.updates`, `task.cancel`                                                                           |
-| Working (owner)           | `task.pull`, `task.claim`, `task.heartbeat`, `task.progress`, `task.complete`, `task.fail`, `task.defer`, `task.block` |
-| Triage and repair (owner) | `task.accept`, `task.wont_do`, `task.unblock`, `task.resume`, `task.reopen`, `task.update`, `task.reassign`            |
-| Reading                   | `task.get`, `task.list`, `task.counts`, `task.history`                                                                 |
+| Group                     | Ops                                                                                                                      |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Inbox setup (admin)       | `inbox.register`, `inbox.policy_set`, `inbox.principals`; `inbox.list`, `inbox.policy_list` (viewer)                     |
+| Posting (sender)          | `task.create`, `task.updates`, `task.cancel`                                                                             |
+| Working (owner)           | `task.pull`, `task.claim`, `task.heartbeat`, `task.progress`, `task.complete`, `task.fail`, `task.defer`, `task.block`   |
+| Triage and repair (owner) | `task.accept`, `task.wont_do`, `task.unblock`, `task.resume`, `task.reopen`, `task.update`, `task.reassign`              |
+| Reading                   | `task.get`, `task.list`, `task.counts`, `task.history`                                                                   |
+| Questions                 | `question.ask` (writer, the asking agent), `question.answer` (writer of the inbox's namespace) ([questions](#questions)) |
 
 The Python SDK exposes them as `agent.tasks`. Over MCP, `?toolset=tasks` lists the ones a working agent uses:
 `task.pull`, `task.create`, `task.complete`, `task.fail`, `task.wont_do`, `task.defer`, `task.heartbeat`,
-`task.updates`, `task.list`, `task.get`, `inbox.list`.
+`task.updates`, `task.list`, `task.get`, `inbox.list`, `run.active`, the state of the runs an orchestrator
+started ([active runs](runs.md#active-runs)), and `question.ask`.
 
 The dashboard's **Tasks** page lists every inbox of the namespace, with tiles for what needs a person, rows grouped by
 next step, Accept / Won't do inline, and a panel per task (`task.update` with `if_match_version`). A writer moves a
@@ -308,7 +312,8 @@ A `loom decisions extract` run keeps the stage of a row the document still state
 document](#extract-decisions-from-a-document), **Stage**), so a proposal later marked accepted keeps its rows proposed.
 Mark such a decision decided by sending the body a `--dry-run` reports for it (it carries the extractor's identity, so
 it replaces the row) with `stage: "decided"`, record its outcome with `decision.outcome`, or delete the document's
-extracted rows that are not pinned or attested and extract it again, which reads every row's stage afresh.
+extracted rows that are not frozen ([the frozen rule](../architecture/decision-lineage.md#the-frozen-rule)) and
+extract it again, which reads every row's stage afresh.
 
 - **Checks**: the blacklist reads every stored field in full; the sensitivity and the attribute labels read the stored
   category, scenario, outcome, reasoning, alternatives and realized outcome (not `decision_maker` or `run_id`, which
@@ -587,8 +592,8 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   a plan, future work, a follow-up, or no answer) is recorded with `stage: "proposed"`, because a proposal served as a
   choice made misleads an agent more than a choice served as a proposal. A stored decision the text still states keeps
   its stage, and the run's note names the stage the document reads as when it differs, except for a row whose outcome is
-  recorded, which reads as decided whatever the document says. A pinned or attested row is never re-recorded by a run,
-  so its stage changes only by hand.
+  recorded, which reads as decided whatever the document says. A frozen row (**Reconcile**, below) is never
+  re-recorded by a run, so its stage changes only by hand.
 - **Write**: through `decision.record` as agent `loom-decisions` (user and session `-`), the reasons joined with
   `; ` as the reasoning (the outcome itself for a decision with none, which the statement reads as no stated reason),
   each rejected option as `<option> — rejected: <reason>` or the option alone, confidence 0.5,
@@ -631,27 +636,35 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
 
 - **Reconcile**: the document says otherwise when the support check finds the key's stored decision no longer
   stated; the model's wording alone is no change. A decision still stated is recorded again only for its row fields,
-  in its stored words. A row is frozen against re-extraction when it is pinned or attested in its current form
-  (`memory.verify`). A decision the document still states keeps its stored words even when a revision adds a reason
-  or a rejected option to it: the check asks whether the text still says what the row says, not whether it says more.
-  By the row the key's active record belongs to:
-  - **The extractor's own, not pinned or attested, from this document**: still stated with the same `files`,
+  in its stored words. A row is frozen against re-extraction when it is pinned, attested in its current form
+  (`memory.verify`), edited since it was extracted (the first version holding its current content was written by
+  another actor than the extractor's), or restored by a person after its document was removed; a row whose author
+  cannot be read is left as it is too ([the frozen rule](../architecture/decision-lineage.md#the-frozen-rule)). A
+  decision the document still states keeps its stored words even when a revision adds a reason or a rejected option to
+  it: the check asks whether the text still says what the row says, not whether it says more. A row is this
+  document's when its lineage edge on the document names it (**Citing the document**, below). By the row the key's
+  active record belongs to:
+  - **The extractor's own, not frozen, from this document**: still stated with the same `files`,
     `source_resource_id`, `constraint` tag and `repo:` tag: no write. No longer stated: recorded again as the text now
     reads (the record is superseded, history keeps it); still stated with other row fields (a file that resolves once
     the code is indexed, a renamed heading, a first run with `--repo`): recorded again in its stored words.
   - **No verdict** (a stored row past the known-decision cap, one a reply left out or answered with neither true nor
-    false, or one whose check was lost): a pinned, attested or acted-on row is left as it is; any other is recorded
-    again when the run gives its key, as the text now reads when the words differ, or in its stored words and stage
-    when only its files, source or tags changed.
-  - **The extractor's own, pinned or attested, citing this document**: no longer stated: no write; the full
-    `decision.record` body is printed with the row's agent, user and session, and the row is tagged `source-changed`
-    unless it already carries the tag. To accept the body, a maintainer unpins a pinned row with `memory.unpin`
-    (`decision.record` on a pinned writer row answers 409 `PINNED_CONFLICT`) and sends it; an attested row takes the
-    body, and its attestation then reads stale until `memory.verify` binds it again.
+    false, or one whose check was lost): a frozen
+    ([the frozen rule](../architecture/decision-lineage.md#the-frozen-rule)) or acted-on row is left as it is; any
+    other is recorded again when the run gives its key, as the text now reads when the words differ, or in its stored
+    words and stage when only its files, source or tags changed.
+  - **The extractor's own, frozen, from this document**: no longer stated: no write; the full `decision.record` body
+    is printed with the row's agent, user and session and a note naming why the row is frozen, and the row is tagged
+    `source-changed` unless it already carries the tag. To accept the body, a maintainer unpins a pinned row with
+    `memory.unpin` (`decision.record` on a pinned writer row answers 409 `PINNED_CONFLICT`) and sends it; an attested
+    row takes the body, and its attestation then reads stale until `memory.verify` binds it again; an edited or
+    restored row takes the body as it is.
   - **Another writer's row, or a row from another document**: neither revised nor tagged; its body is printed. The
     support check reads only the extractor's own rows.
   - **Its outcome recorded** (`decision.outcome`): never recorded again, since `decision.record` would rebuild it
-    without the outcome; one no longer stated is tagged `source-changed`, as a pinned or attested row is.
+    without the outcome; one no longer stated is tagged `source-changed`, as a pinned or attested row is, and its note
+    says the outcome would be lost. Recording the outcome rewrote the row's text, so its author is the one who recorded
+    it: such a row reads by its outcome here, not as edited, unless it is pinned or attested.
   - **A restatement**: a candidate the support check names as restating a stored decision it does not find gone is
     not written (`restates <key>, not found gone`) when its key is new or is the key of a stored decision not found
     stated: the stored row and its stage stand, and the row under the candidate's key is retired when found gone and
@@ -673,19 +686,29 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
 - **Races**: `decision.record` takes no precondition, so a `decision.outcome` that lands between the run's read and
   its re-record is replaced with the rest of the record; the tag write's precondition covers the value, not a
   tags-only change in the gap.
-- **Retire**: a `loom-decisions` row, not pinned or attested, citing the document, that is no longer stated (above) is
-  deleted with `memory.delete_version`, which also retires its record; a pinned or attested one, or one whose outcome
-  `decision.outcome` recorded, is tagged `source-changed` instead. One whose decision this run recorded under another
+- **Retire**: a `loom-decisions` row of this document, not frozen, that is no longer stated (above) is deleted with
+  `memory.delete_version`, which also retires its record, and its lineage edge goes with it; a frozen one, or one whose
+  outcome `decision.outcome` recorded, is tagged `source-changed` instead. One whose decision this run recorded under another
   key in its place is reported as replaced by that key. A row still stated stays, whether or not the run emitted it
   again, and so does a row with no verdict (one past the known-decision cap, or one a check left out or lost). The
   verdict reads the extractor's own record: a key whose active record another identity wrote is left alone. A
   decision whose statement spans two windows of a long document can read as no longer stated in each.
-- **Citing the document**: a row cites it when its `source_resource_id` starts
-  `knowledge:<document namespace>/<source_uri>#`, the namespace that holds the document (not where the row is), so a
-  heading holding `#` (`C# bindings`) is no obstacle, unless a document `<source_uri>#<part>` it also starts with was
-  ever ingested in that namespace: `doc#v2#Intro` cites `doc#v2` once that document exists.
+- **Citing the document**: each row the run writes, revises or finds unchanged gets a lineage edge on the document,
+  with the section, the quotes that ground it and the document's revision
+  ([decision lineage](../architecture/decision-lineage.md)), and the run reads the extractor's rows of a document
+  through those edges, pairing an edge with a row only when the edge names the row's `memory_id`. A failed edge write,
+  or one that found the stored edge changed since the run read it, is reported apart from the refusals and leaves the
+  row written: it does not change the exit code, and the sync does not mine the document again for it. A row in the namespace the rows go to that cites the document with no edge of
+  its own (one an older build mined, or one whose edge write failed) gets the edge the `decision_cascade` worker would
+  write before the run reads its rows, so the run revises or retires it as its own; a dry run, which writes no edge,
+  stops with an error where that edge would be written. Such a row in another namespace a run may write them to gets
+  no edge from the run, which refuses as for a row there with its edge (**Rows from an earlier run**). That edge names
+  the document the row's `source_resource_id` cites,
+  `knowledge:<document namespace>/<source_uri>#<section>`, the namespace that holds the document (not where the row
+  is), so a heading holding `#` (`C# bindings`) is no obstacle, unless a document `<source_uri>#<part>` it also starts
+  with was ever ingested in that namespace: `doc#v2#Intro` cites `doc#v2` once that document exists.
 - **Clearing `source-changed`**: when the run emits a candidate under a tagged row's key and the support check finds
-  the row stated again, the run drops the tag, pinned or not, as long as the row cites this document. The retire step
+  the row stated again, the run drops the tag, pinned or not, as long as the row is this document's. The retire step
   never drops it.
   By hand, a maintainer drops it with `memory.update_by_id` on the row's `memory_id` with `tags` less
   `source-changed`, or re-records the decision (after `memory.unpin`) or deletes it.
@@ -706,20 +729,165 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   unread. A run whose every window's model call failed or came back unreadable, or answered nothing and failed when read
   again, reads nothing and retires nothing. The command exits 1 when it could not run on the document (no document, no
   chunks, no usable model, a refusal under **Repository** above, the extractor's own rows unreadable before any model
-  call, no window read), 2 when a write, or a read it needed, was refused or failed (a dry run's reads count too, and
-  so does a window or a support check the model could not answer readably while others were read), else 0; a race
-  does not change the exit code.
+  call, or in a dry run without their lineage edge yet, no window read), 2 when a write, or a read it needed, was
+  refused or failed (a dry run's reads count too, and so does a window or a support check the model could not answer
+  readably while others were read), else 0; a race or an unwritten lineage edge does not change the exit code.
 
-The quotes ground the claims and are not stored: the record keeps the decision in the model's words and cites the
-document's section. An extracted row is served as it is; nobody needs to review it. Pinning is optional: to freeze a
-row against re-extraction, read its identity with `memory.get` and call `memory.pin` under it, or attest its current
-value with `memory.verify`; a later run whose document no longer says it then tags the row `source-changed` instead of
-revising or deleting it. Before an edit,
+The quotes ground the claims: the record keeps the decision in the model's words and cites the document's section,
+and the row's lineage edge keeps the quotes ([decision lineage](../architecture/decision-lineage.md)). An extracted
+row is served as it is; nobody needs to review it. Pinning is optional: to freeze a row against re-extraction, read
+its identity with `memory.get` and call `memory.pin` under it, or attest its current value with `memory.verify`; a
+later run whose document no longer says it then tags the row `source-changed` instead of revising or deleting it.
+Before an edit,
 `memory.for_file` marks a pinned extracted row `(pinned)` and one tagged `source-changed` `(source changed)`, as it does
 every decision row ([Decisions](#decisions)). Extracted into a repository's trunk code namespace, the rows also reach
 `loom_search` from a checkout of the repository, as every decision recorded there does
 ([unified search](unified-search.md#reading-the-memory-section)); that surface marks no pin state, nor whether its
 source changed, so an extracted row reads there as any decision does.
+
+## Questions
+
+An agent that needs a person's choice asks it with `question.ask`: the question, two to six options and the one it
+recommends. A writer of the namespace answers with `question.answer`, and the answer is recorded there as a
+[decision](#decisions). A later question that a person already decided comes back answered, without asking anyone.
+Both ops are [experimental](../reference/status.md#operations).
+
+```python
+async with agent.run_scope(goal="Migrate the billing job") as run:
+    q = await run.ask(
+        "Which retry policy should the billing job use?",
+        [
+            {"id": "a", "label": "Exponential backoff", "why": "Fewer duplicate charges"},
+            {"id": "b", "label": "Fixed 30 s", "why": "Simpler to reason about"},
+        ],
+        recommended="a",
+        recommended_reason="The upstream rate-limits bursts.",
+    )
+    await q.wait()  # until it is answered, settled or dismissed
+    if q.status in ("answered", "settled_by_precedent"):
+        policy = q.label
+```
+
+### Before you start
+
+- **A run asks.** A question names an active run (`run_id`, or the run the call is inside). A person's run, begun with
+  that person's token, takes questions only from the same token (409 `RUN_NOT_YOURS`), and its questions are for that
+  person (`addressed_to` is `human:<subject>`). A service account's run asks anyone. A run that ended answers 409
+  `RUN_NOT_ACTIVE`.
+- **Where it waits.** A question waits in the run namespace's question inbox, `questions-<namespace>` (a name past 128
+  characters, or with a character an inbox name refuses, is cut and ends in 8 hex characters of its hash). The first
+  question registers it, owned by the run's namespace, so the namespace's writers answer it; an admin of the namespace
+  may register it first with `inbox.register`, to set a webhook. `inbox.register` refuses any other new name that
+  starts with `questions-` (422), so no namespace takes another's question inbox. `to` names another namespace's
+  question inbox, registered by its first question or its admin, to ask that namespace's people. A question inbox
+  another namespace holds (two namespaces whose names map to one inbox) refuses a question asked without `to` (409
+  `QUESTION_INBOX_TAKEN`); a `to` that does not start with `questions-` answers 422 `NOT_A_QUESTION_INBOX`.
+- **Who may post.** The inbox's posters and policy rows apply as for `task.create`. A row that denies the kind
+  `question` refuses the ask (403 `TASK_POSTER_DENIED`). In every other mode, `review` and `auto` alike, the question
+  waits for a person: it never lands in triage.
+
+### Asking
+
+`question.ask` takes `question` (up to 1,000 characters), `context` (2,000), `options` (each `id`, `label` and an
+optional `why`), `recommended` (an option's id), `recommended_reason`, `links` (`files`, `pr_number`, `urls`), `to`,
+`deadline`, `force`, `idempotency_key` and `wait_seconds` (0 to 30). The ids `other` and `recommended` name no option.
+
+- **Masked and checked.** Control characters are dropped and credential-shaped spans read `[redacted]` before anything
+  is stored or searched. Text that matches a blacklist pattern of the inbox's namespace is refused (422
+  `BLACKLISTED`) before any precedent search.
+- **Asked once.** Without `idempotency_key`, the key is derived from the run, the question (spacing and case aside) and
+  the option ids: the same question asked again on the same run answers the first.
+- **Five open a run.** A run holds at most five open questions. The sixth answers 409 `QUESTION_LIMIT`, whose
+  `open_questions` names the five; wait for an answer, or dismiss one with `task.cancel`.
+- **Precedents.** Unless `force`, the ask searches the decisions answered to earlier questions (category `question`) in
+  the run's namespace, and in the inbox's namespace when the caller reads it. The answer lists the three most similar
+  in `precedents`.
+
+The most similar decided precedent settles the question, without asking, when all of these hold:
+
+| Condition   | Holds when                                                                                                                                                                                        |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Similar     | its similarity is at least `LOOM_QUESTION_PRECEDENT_MIN_SIMILARITY` (0.85). A precedent recorded for the same question text that chose one of this question's options counts, and is listed, as 1 |
+| A person    | a person answered it (`answered_via` is `dashboard`, `cli` or `in_session`); any answer counts with `LOOM_QUESTION_PRECEDENT_FROM_AGENTS`                                                         |
+| Its people  | it was for anyone, or it was for this question's person and that person answered it                                                                                                               |
+| Uncontested | no other decided precedent at or above the threshold has a different outcome                                                                                                                      |
+
+A settled question is stored as a task that is done at once, with status `settled_by_precedent` and the precedent's
+answer. Every answer to one question text in one namespace revises the same decision, so the precedent that decides is
+the latest answer, and it is for whoever that answer was for.
+
+### Waiting for the answer
+
+`question.ask` with `question_id` reads a question again. Send `to` as the `inbox` the ask answered, so the read goes
+to that inbox alone; without it, the read tries the body namespace's question inbox, then every task of the org.
+`wait_seconds` holds the call until the question closes: an answer on the same server process wakes it at once, one on
+another within about 2 s. The asking fields a poll does not use are named in `ignored_args`.
+
+| `status`               | Means                                                                                         |
+| ---------------------- | --------------------------------------------------------------------------------------------- |
+| `open`                 | Waiting for a person.                                                                         |
+| `expired`              | The `deadline` passed and nobody answered. It stays open: an answer still records a decision. |
+| `answered`             | Answered with `question.answer`; `answer` holds it.                                           |
+| `settled_by_precedent` | A decision answered it when it was asked; `answer` holds that decision's answer.              |
+| `dismissed`            | Cancelled with `task.cancel`: nobody answers it and no decision is recorded.                  |
+
+`run_ended` is true once the asking run is no longer active, and `next` says what to do next. `answer` holds `choice`,
+`label`, `text` (an `other` answer's own words), `note`, `answered_by`, `answered_via`, `answered_at`, `decision_key`,
+`decision_namespace` and `decision_record_id`. The label of an `other` answer, the text, the note and the answerer are
+read from the decision record version that answer wrote: a later answer to the same question text revises the
+decision, and each question still serves its own answer. Once that version is erased, they read empty.
+
+The SDK's `Question.wait()` polls until the question closes; the blocking client waits with
+`questions.wait(question_id, inbox=...)`. `agent.questions.list(namespaces=[...])` lists the open questions for you in those namespaces.
+
+### Answering
+
+`question.answer` takes `question_id`, `choice` (an option's id, `recommended`, or `other` with `text`) and an
+optional `note`, from a writer of the inbox's namespace. It records a decision there first: category `question`, the
+question as its scenario, the chosen label (or the text) as its outcome, the other options as `<label>: <why>`
+alternatives, the note as its reasoning (else the recommended reason, when the recommended option was chosen), the
+token's principal as its maker and the asking run's id. Then the question is done and the asker's wait returns.
+The decision carries `question_id`, whom the question was for, and how the answer came
+([how a decision was answered](#how-a-decision-was-answered)): `mcp` over MCP; `agent_http` from consumer
+`loom-cli-agent` or an HTTP call that names its run; `dashboard` from consumer `loom-ui`; `cli` from `loom-cli`;
+`http` otherwise. A `dashboard` or `cli` answer settles later questions; the others do not, unless
+`LOOM_QUESTION_PRECEDENT_FROM_AGENTS` is on.
+
+| Refusal                                                                                                   | Answer                                                                |
+| --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| Not a writer of the inbox's namespace, or not a question                                                  | 404, as for a missing question                                        |
+| Already answered                                                                                          | 409 `QUESTION_ANSWERED`, with `decision_key` and `decision_namespace` |
+| Dismissed                                                                                                 | 409 `QUESTION_DISMISSED`                                              |
+| Another answer is being recorded                                                                          | 409 `PRECONDITION_FAILED`; retry                                      |
+| `choice` names no option, or `other` without `text`                                                       | 422                                                                   |
+| The answer matches a blacklist pattern                                                                    | 422 `BLACKLISTED`; the question stays open                            |
+| An agent's answer to a decided question, where the [review rule](memory/writing.md#the-review-rule) is on | 409 `KEY_HOLDS_FACT`; the question stays open                         |
+
+`text` sent with an option's id is named in `ignored_args` and stored nowhere. Where the namespace's review rule is on,
+an answer from a writer who is not a person, such as an agent's, is stored as a proposed decision, like any
+`decision.record` call of that writer.
+
+### The question as a task
+
+A question is a task of kind `question`: `task.get`, `task.list`, `task.history` and the Tasks board read it, and
+`task.cancel` dismisses it.
+
+- **Only these ops write it.** `task.create` refuses the kind (422), and `task.update`, `task.unblock`, `task.reopen` and
+  `task.reassign` refuse a question (422), so its brief, poster and inbox stay as the ask wrote them.
+- **No answer on the task.** Its `outcome` holds the choice and where the decision is, never the answer's text, its
+  note or who answered. The answer's `done` event and the task's `last_actor` name `process:question_answer`: who
+  answered is in the decision alone.
+- **For you.** `task.list` with `for_me` leaves out the questions for another person. `task.counts` answers `for_me` on
+  each row, and with `question_namespaces` (up to 20) it also counts the open questions of those namespaces in
+  `questions`, leaving one you cannot read out of `question_namespaces_read`.
+- **Worklists and runs.** `namespace.worklist` lists the open questions under the kind `question`, with no text of
+  them. `run.get` lists a run's questions under `questions`.
+- **Narrowed tokens.** A token narrowed to one user or session reads no question and is refused both ops.
+- **Webhooks.** A settled question writes its `created` and `done` events together, so an inbox webhook announces
+  both at once.
+- **Erasure.** A user erasure deletes the questions for that user and those the user's token asked. The decision an
+  answer recorded is a row of the namespace: a namespace erasure removes it, and the answerer's user erasure does
+  not.
 
 ## History policies
 

@@ -95,6 +95,8 @@ type SearchHit struct {
 type SearchResult struct {
 	// Results are the ranked hits, best first; empty when nothing passed the noise floor.
 	Results []SearchHit `json:"results"`
+	// Degraded names each fallback the answer was served from, as "provider: effect (kind)"; nil when there was none.
+	Degraded []string `json:"degraded"`
 }
 
 // Search ranks the memories that answer query. With no agent bound, it reads every

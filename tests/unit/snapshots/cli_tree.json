@@ -3830,7 +3830,7 @@
        "choices_help": [
         {
          "dest": "extract",
-         "help": "Mine one knowledge document into decision records: the model reads the document whole (or in windows of whole sections past LOOM_MEMORY_DECISION_EXTRACT_WINDOW_CHARS; a heading over only an image and its caption is not sent), again when its reply holds no decision, and writes each decision's outcome, reasons and rejected options in its own words, each claim citing quotes of the text. A claim none of whose quotes is in the text is left out, and a decision whose outcome quote is missing or only in a recap, summary or background section is dropped; a second call, the support check, keeps only the claims their quotes state and reads the extractor's stored rows against the text. Kept decisions are written through decision.record as agent loom-decisions. A re-run revises or retires the extractor's own rows the text no longer states and tags a pinned or attested row source-changed instead: pinning or attesting freezes a row against re-extraction. Dry run by default (still calls the model); --apply writes. Exits 1 when it could not run on the document (no document, no chunks, no usable model, model calls held for the org, which stops the run with nothing more written and nothing retired, an unknown --repo or a namespace it may not use, --into without --repo or source on another repository's namespace, a --repo with no remote to tag rows with, the dashboard's repositories unread, its own rows unreadable, left in another namespace or linked to another repository, no window read), 2 when a write, or a read it needed (a window or its support check included), was refused or failed (a row changed since the run read it is reported, not counted).",
+         "help": "Mine one knowledge document into decision records: the model reads the document whole (or in windows of whole sections past LOOM_MEMORY_DECISION_EXTRACT_WINDOW_CHARS; a heading over only an image and its caption is not sent), again when its reply holds no decision, and writes each decision's outcome, reasons and rejected options in its own words, each claim citing quotes of the text. A claim none of whose quotes is in the text is left out, and a decision whose outcome quote is missing or only in a recap, summary or background section is dropped; a second call, the support check, keeps only the claims their quotes state and reads the extractor's stored rows against the text. Kept decisions are written through decision.record as agent loom-decisions. A re-run revises or retires the extractor's own rows the text no longer states and tags a pinned or attested row source-changed instead: pinning or attesting freezes a row against re-extraction. Dry run by default (still calls the model); --apply writes. Exits 1 when it could not run on the document (no document, no chunks, no usable model, model calls held for the org, which stops the run with nothing more written and nothing retired, an unknown --repo or a namespace it may not use, --into without --repo or source on another repository's namespace, a --repo with no remote to tag rows with, the dashboard's repositories unread, its own rows unreadable, left in another namespace or linked to another repository, or in a dry run without their lineage edge yet, no window read), 2 when a write, or a read it needed (a window or its support check included), was refused or failed (a row changed since the run read it is reported, not counted).",
          "metavar": "extract"
         }
        ]
@@ -5272,7 +5272,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "Run a full turn that may retire every document the source no longer lists. Use after `loom knowledge source list` shows a held retirement you have checked.",
+               "help": "Run a full sync pass that may retire every document the source no longer lists. Use after `loom knowledge source list` shows a held retirement you have checked.",
                "metavar": null
               }
              ]
@@ -5775,7 +5775,7 @@
             "exclude": {
              "prog": "loom knowledge source exclude",
              "usage": null,
-             "description": "Keep documents of this source out of search: each copy is retired, and the source's turns store the document no more. --id is a document's address, its source_uri as `loom knowledge source inspect` and a search hit show it. With --remove the documents return at the next full turn (knowledge.source.exclude).",
+             "description": "Keep documents of this source out of search: each copy is retired, and the source's sync passes store the document no more. --id is a document's address, its source_uri as `loom knowledge source inspect` and a search hit show it. With --remove the documents return at the next full sync pass (knowledge.source.exclude).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -9558,7 +9558,7 @@
             },
             {
              "dest": "sync-now",
-             "help": "Record a request to sync a source and print when its turn starts; nothing is fetched on the request (knowledge.source.sync_now).",
+             "help": "Record a request to sync a source and print when its sync pass starts; nothing is fetched on the request (knowledge.source.sync_now).",
              "metavar": "sync-now"
             },
             {
@@ -9573,7 +9573,7 @@
             },
             {
              "dest": "exclude",
-             "help": "Keep documents of this source out of search: each copy is retired, and the source's turns store the document no more. --id is a document's address, its source_uri as `loom knowledge source inspect` and a search hit show it. With --remove the documents return at the next full turn (knowledge.source.exclude).",
+             "help": "Keep documents of this source out of search: each copy is retired, and the source's sync passes store the document no more. --id is a document's address, its source_uri as `loom knowledge source inspect` and a search hit show it. With --remove the documents return at the next full sync pass (knowledge.source.exclude).",
              "metavar": "exclude"
             },
             {
@@ -14368,6 +14368,195 @@
          "dest": "clear",
          "help": "Free the provider configuration lock of a holder whose process stopped (refused while it renews, heartbeats or has a query running).",
          "metavar": "clear"
+        }
+       ]
+      }
+     ]
+    },
+    "deliveries": {
+     "prog": "loom deliveries",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "deliveries_cmd"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "deliveries_cmd",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": null,
+       "subcommands": {
+        "release": {
+         "prog": "loom deliveries release",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "dry_run": true,
+          "apply_gated": true,
+          "func": "server.cli.deliveries:_cmd_release"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "org",
+            "namespace",
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "only this org's",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "only this namespace's (with --org)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--apply"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreFalseAction",
+           "default": true,
+           "const": false,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "make them due again (default: dry run)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--dry-run"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreTrueAction",
+           "default": true,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "report what --apply would write, write nothing (the default)",
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "release": "loom deliveries release"
+       },
+       "choices_help": [
+        {
+         "dest": "release",
+         "help": "Make parked deliveries due again with their attempts at 0, once what refused them is fixed. Leaves out those loom reconcile holds and those whose payload was cleared. Dry run by default.",
+         "metavar": "release"
         }
        ]
       }
@@ -20606,7 +20795,7 @@
        "nargs": null,
        "type": "server.cli.hygiene:_utc_instant",
        "required": false,
-       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran, and any erasure whose census a read receipt landed after. Four things are counted: their orphan row links (entity_triple_rows, entity_edge_rows, entity_type_rows and memory_event_refs rows whose memory has no live row and no row written since the census), the read receipts that landed after the census (a namespace's stamped before the second the census finished in, a user's stamped up to the second the erasure was recorded in), the shared_versions rows of the scope stamped before that second, and the document_parses, document_anchors, document_open_marks, document_marks and document_mark_events rows of the scope written before the census, which a build without those tables left; --resume deletes them",
+       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran, and any erasure whose census a read receipt landed after. Four things are counted: their orphan row links (entity_triple_rows, entity_edge_rows, entity_type_rows and memory_event_refs rows whose memory has no live row and no row written since the census), the read receipts that landed after the census (a namespace's stamped before the second the census finished in, a user's stamped up to the second the erasure was recorded in), the shared_versions rows of the scope stamped before that second, and the document_parses, document_anchors, document_open_marks, document_marks, document_mark_events and discussion_turns rows of the scope written before the census, which a build without those tables left; --resume deletes them",
        "metavar": "ISO_TIMESTAMP"
       },
       {
@@ -26003,7 +26192,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "The code hook of copilot, gemini and opencode; cursor gets none until a recorded session confirms the output the hook prints for a call it lets run, so --hook --client cursor exits 2. A client named with --client gets it unless --no-hook; auto-detect asks on a terminal, and --hook installs it for every detected client without asking.",
+       "help": "The code hook of cursor, copilot, gemini and opencode. A client named with --client gets it unless --no-hook; auto-detect asks on a terminal, and --hook installs it for every detected client without asking.",
        "metavar": null
       },
       {
@@ -26124,7 +26313,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Keep full session transcripts in a namespace that is yours alone (record_sessions). claude-code: set in the plugin's option and its settings env; codex: set in ~/.loom/config.json; cursor, named with --client and without --no-hook: installs the transcript capture hook. Unset, Codex and Cursor ask on a terminal and Claude Code asks at `claude plugin install`.",
+       "help": "Keep full session transcripts in a namespace that is yours alone (record_sessions). claude-code: set in the plugin's option and its settings env; codex: set in ~/.loom/config.json; cursor: installs the transcript capture hook when this run installs Cursor's code hook (named with --client, or chosen with --hook or a yes on auto-detect). Unset, Codex and Cursor ask on a terminal and Claude Code asks at `claude plugin install`.",
        "metavar": null
       }
      ]
@@ -27721,6 +27910,30 @@
      "mutually_exclusive": [],
      "arguments": []
     },
+    "holds": {
+     "prog": "loom holds",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
+    },
     "memory": {
      "prog": "loom memory",
      "usage": null,
@@ -28080,6 +28293,30 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "why": {
+     "prog": "loom why",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -28098,6 +28335,7 @@
     "secrets": "loom secrets",
     "signing-key": "loom signing-key",
     "provider-lock": "loom provider-lock",
+    "deliveries": "loom deliveries",
     "export-analytics": "loom export-analytics",
     "sql-access": "loom sql-access",
     "instance": "loom instance",
@@ -28172,6 +28410,7 @@
     "corrections": "loom corrections",
     "reports": "loom reports",
     "worklist": "loom worklist",
+    "holds": "loom holds",
     "memory": "loom memory",
     "namespace": "loom namespace",
     "instructions": "loom instructions",
@@ -28186,7 +28425,8 @@
     "tasks": "loom tasks",
     "git-hook": "loom git-hook",
     "runs": "loom runs",
-    "guardrails": "loom guardrails"
+    "guardrails": "loom guardrails",
+    "why": "loom why"
    },
    "choices_help": [
     {
@@ -28263,6 +28503,11 @@
      "dest": "provider-lock",
      "help": "The provider configuration lock.",
      "metavar": "provider-lock"
+    },
+    {
+     "dest": "deliveries",
+     "help": "Memory deliveries in Postgres mode.",
+     "metavar": "deliveries"
     },
     {
      "dest": "export-analytics",
@@ -28531,7 +28776,7 @@
     },
     {
      "dest": "install",
-     "help": "Wire Loom into a local AI client's config. Writes the MCP server block into the client's config file (Claude Desktop, Cursor (Grok Build), VS Code, Gemini CLI, GitHub Copilot CLI, OpenCode and others), atomically, merging with anything already there; for Claude Code it runs (or prints) `claude mcp add` and for Codex `codex mcp add`. For GitHub Copilot CLI, Gemini CLI and OpenCode it also installs the code hook (macOS and Linux; Node 18 or newer for GitHub Copilot CLI and Gemini CLI), which answers whole-file reads and one-file symbol searches from the code index; for Cursor (Grok Build) it installs none until a recorded session confirms the output the hook prints for a call it lets run. `--remove` takes out what it added. Restart the client afterwards.",
+     "help": "Wire Loom into a local AI client's config. Writes the MCP server block into the client's config file (Claude Desktop, Cursor (Grok Build), VS Code, Gemini CLI, GitHub Copilot CLI, OpenCode and others), atomically, merging with anything already there; for Claude Code it runs (or prints) `claude mcp add` and for Codex `codex mcp add`. For Cursor (Grok Build), GitHub Copilot CLI, Gemini CLI and OpenCode it also installs the code hook (macOS and Linux; Node 18 or newer, except for OpenCode), which answers whole-file reads and one-file symbol searches from the code index. `--remove` takes out what it added. Restart the client afterwards.",
      "metavar": "install"
     },
     {
@@ -28635,6 +28880,11 @@
      "metavar": "worklist"
     },
     {
+     "dest": "holds",
+     "help": "Place, change, list, read and release a namespace's legal holds, with what each covers and what a release lets run (`loom holds --help`).",
+     "metavar": "holds"
+    },
+    {
      "dest": "memory",
      "help": "Preview one change over a set of memories and apply a plan file; preview the merges of an agent's near-duplicates and merge the clusters named by hash; make a memory kept for one session, branch or person apply everywhere; list, dismiss and undecline user corrections (`loom memory --help`).",
      "metavar": "memory"
@@ -28708,6 +28958,11 @@
      "dest": "guardrails",
      "help": "Show, set and clear the extraction rules of an org or a namespace, and list, add, remove and sweep the patterns a namespace never saves (`loom guardrails --help`).",
      "metavar": "guardrails"
+    },
+    {
+     "dest": "why",
+     "help": "Print why lines of a file exist: the merged pull requests that last changed them, the runs behind each and the decisions linked to the file (`loom why --help`).",
+     "metavar": "why"
     }
    ]
   }

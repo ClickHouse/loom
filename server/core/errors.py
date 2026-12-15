@@ -132,6 +132,22 @@ class OrderRecentNeedsAWordError(ValidationError):
     status_code = 422
 
 
+class GlossaryNeedsLexicalError(ValidationError):
+    """422 — a `knowledge.search` sends `glossary` with `search_mode: "semantic"`: send
+    `"hybrid"` or `"lexical"`, or leave `glossary` out."""
+
+    code = "GLOSSARY_NEEDS_LEXICAL"
+    status_code = 422
+
+
+class GlossaryOrderRecentError(ValidationError):
+    """422 — a `knowledge.search` sends `glossary` with `order: "recent"`: send
+    `order: "relevance"`, or leave `glossary` out."""
+
+    code = "GLOSSARY_ORDER_RECENT"
+    status_code = 422
+
+
 class TooManyTokensError(ValidationError):
     """422 — a `knowledge.search` asks for `match: "all"` with more words in its query
     than one statement takes a term for: shorten the query, or send `contains` for an
@@ -143,8 +159,8 @@ class TooManyTokensError(ValidationError):
 
 class CursorInvalidError(ValidationError):
     """422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`,
-    `code.session_timeline`) cannot be read as one this op issued: start again without a
-    cursor."""
+    `code.session_timeline`, `entity.history`) cannot be read as one this op issued: start
+    again without a cursor."""
 
     code = "CURSOR_INVALID"
     status_code = 422
@@ -152,8 +168,8 @@ class CursorInvalidError(ValidationError):
 
 class CursorVersionUnknownError(ValidationError):
     """422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`,
-    `code.session_timeline`) was issued in a form this build does not read: start again
-    without a cursor."""
+    `code.session_timeline`, `entity.history`) was issued in a form this build does not
+    read: start again without a cursor."""
 
     code = "CURSOR_VERSION_UNKNOWN"
     status_code = 422
@@ -161,8 +177,8 @@ class CursorVersionUnknownError(ValidationError):
 
 class CursorFiltersChangedError(ValidationError):
     """422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`,
-    `code.session_timeline`) was made for another query or filters: send those, or start
-    again without it."""
+    `code.session_timeline`, `entity.history`) was made for another query or filters:
+    send those, or start again without it."""
 
     code = "CURSOR_FILTERS_CHANGED"
     status_code = 422
@@ -251,6 +267,83 @@ class UnknownBranchError(LoomServerError):
         super().__init__(message, repository=repository, branch=branch, branches=branches or [])
 
 
+class RunRequiredError(LoomServerError):
+    """422 — No run_id was sent and the X-Loom-Run-Id header names no active run in this
+    namespace: pass run_id. The header is a claim, not an address: a claimed run that is
+    absent or closed answers this, never 404."""
+
+    code = "RUN_REQUIRED"
+    status_code = 422
+
+
+class RunNotYoursError(LoomServerError):
+    """409 — the run is another principal's: only the run's own person, or any writer for
+    a service run, may write this. The message names what to do instead."""
+
+    code = "RUN_NOT_YOURS"
+    status_code = 409
+
+
+class OneRepoRequiredError(LoomServerError):
+    """422 — `run.active` was sent `pr_number` with no entry in `repos`, or with several:
+    name exactly the one repository the pull request belongs to."""
+
+    code = "ONE_REPO_REQUIRED"
+    status_code = 422
+
+
+class RunNotActiveError(LoomServerError):
+    """409 — `question.ask` named a run that is closed (`status` says how): only an active
+    run asks a person. Begin a run, or ask on the run that is still working."""
+
+    code = "RUN_NOT_ACTIVE"
+    status_code = 409
+
+
+class QuestionLimitError(LoomServerError):
+    """409 — the run already holds five open questions (`open_questions` lists their ids
+    and titles). Nothing was asked: wait for an answer, or dismiss one with task.cancel,
+    before asking another."""
+
+    code = "QUESTION_LIMIT"
+    status_code = 409
+
+
+class QuestionInboxTakenError(LoomServerError):
+    """409 — the run namespace's default question inbox (`inbox`) is registered to another
+    namespace. Nothing was asked: pass `to`, an inbox starting with `questions-` that your
+    namespace's people answer."""
+
+    code = "QUESTION_INBOX_TAKEN"
+    status_code = 409
+
+
+class NotAQuestionInboxError(LoomServerError):
+    """422 — `question.ask`'s `to` names an inbox (`inbox`) whose name does not start with
+    `questions-`. A question waits only in a question inbox: pass one, or leave `to` out
+    to ask in the run namespace's default inbox."""
+
+    code = "NOT_A_QUESTION_INBOX"
+    status_code = 422
+
+
+class QuestionAnsweredError(LoomServerError):
+    """409 — the question was already answered, or an earlier decision settled it; the
+    answer is the decision `decision_key` in `decision_namespace`. A second answer is not
+    recorded: revise that decision instead."""
+
+    code = "QUESTION_ANSWERED"
+    status_code = 409
+
+
+class QuestionDismissedError(LoomServerError):
+    """409 — the question was dismissed (its task cancelled, marked won't do or failed),
+    so nothing waits for an answer and none is recorded."""
+
+    code = "QUESTION_DISMISSED"
+    status_code = 409
+
+
 class DocumentLockedError(LoomServerError):
     """423 — nothing was stored because what the call changes is locked: a memory under a
     lock (only its user unlocks it), a document mirrored from a repository file (edit that
@@ -265,6 +358,25 @@ class DocumentLockedError(LoomServerError):
 
     code = "LOCKED"
     status_code = 423
+
+
+class DraftLimitError(LoomServerError):
+    """409 — an agent's text write under Agent drafts that would hold one draft too many:
+    20 waiting drafts per author in a namespace (`reason: author_drafts_max`) or 100 in
+    the namespace (`reason: namespace_drafts_max`). Nothing was stored: ask the user to
+    review the waiting drafts before writing more."""
+
+    code = "DRAFT_LIMIT"
+    status_code = 409
+
+
+class DraftOutdatedError(LoomServerError):
+    """409 — a person's publish of a document draft that a newer revision overtook, or
+    whose document was deleted, after the draft was made. The draft is now `outdated`:
+    reject it, or ask its author for a new draft."""
+
+    code = "DRAFT_OUTDATED"
+    status_code = 409
 
 
 class PreconditionFailedError(LoomServerError):
@@ -330,9 +442,25 @@ class PreconditionFailedError(LoomServerError):
     `reaffirm` without `successor_key`.
     `knowledge.update_metadata` answers it for `protected: true` on a repository's
     document (`reason: "mirrored_from_repository"`, with `repo` and `repo_path`): it is
-    read-only in Loom already; protect the file in the repository. Any other op that
-    answers it names the precondition in its own description, and the message says which
-    one failed."""
+    read-only in Loom already; protect the file in the repository.
+    `entity.decide` answers it with `blocking_decisions`, each `{decision_id, decision,
+    names, actor, decided_at, reason}`: for a `same` or a `different` a decision in force
+    refuses (`reason: "blocking_decisions"`; revoke the one named, then decide again),
+    and for a revoke by names that matches several decisions in force (`reason:
+    "ambiguous_decision"`; send `decision_id`). It answers it with `reason:
+    "cluster_too_large"` when the names' clusters are larger than one identity read
+    gathers, which no retry changes.
+    `knowledge.draft_decide` answers it with `reason: "draft_decided"` and the `state` of
+    a draft already decided the other way, and with `reason: "draft_live"` for a draft
+    whose text the live revision already holds: reject it with a note.
+    `knowledge.legal_hold.place`, and `update` with `add_targets`, answer it on a build
+    that cannot place holds (`reason: "holds_not_in_release"`): this release reads and
+    releases holds; a later one places them. `knowledge.legal_hold.update` and `release`
+    answer it with `confirm` and a `preview_sha256` that no longer matches what the change
+    lets run (`reason: "preview_stale"`, a fresh `would_run`, no hash): show the new counts
+    and preview again.
+    Any other op that answers it names the precondition in its own description, and the
+    message says which one failed."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
@@ -608,6 +736,24 @@ class RepoQuotaError(LoomServerError):
         )
 
 
+class RunChecksLimitError(LoomServerError):
+    """409 — `run.progress` or `run.complete` reported checks whose new ids would take the
+    run past the distinct check ids it may hold (`limit`); `held` is how many it holds.
+    Nothing was written; a report of at most `limit - held` new ids, or of ids the run
+    holds, is stored. Report a long-lived job's checks under runs of its own."""
+
+    code = "RUN_CHECKS_LIMIT"
+    status_code = 409
+
+    def __init__(self, limit: int, held: int) -> None:
+        super().__init__(
+            f"this call's new check ids would take the run past {limit}: it holds {held}, "
+            f"room for {max(limit - held, 0)} more",
+            limit=limit,
+            held=held,
+        )
+
+
 class OrgSuspendedError(LoomServerError):
     """403 — the org a call acts in is not active in this cell's org registry, or with no
     router in the deployment's own org directory: suspended, or in a state this build does
@@ -722,6 +868,15 @@ class OwnerClaimSpentError(LoomServerError):
     status_code = 409
 
 
+class DomainClaimedError(LoomServerError):
+    """409 — another org verified this mail domain (docs/architecture/cells.md, "Platform
+    sign-in"): one org holds a domain. Nothing was written; that org's admin releases it
+    with `org.domain.remove`."""
+
+    code = "DOMAIN_CLAIMED"
+    status_code = 409
+
+
 class DirectoryReconcilingError(LoomServerError):
     """409 — the cell an org is placed on has not read the router's org directory to its end
     since its last control claim or a directory restore, so the directory writes no row of
@@ -823,6 +978,36 @@ class ErasureRunningError(LoomServerError):
 
     code = "ERASURE_RUNNING"
     status_code = 409
+
+
+class LegalHoldError(LoomServerError):
+    """423 — a legal hold preserves a document the call would delete, move or strip of its
+    source:* tags (knowledge.delete, knowledge.bulk_delete, knowledge.move,
+    knowledge.source.exclude, knowledge.add/upsert/bulk_add/update_metadata/ingest, and a
+    knowledge.move whose copy would replace a deleted document at its destination).
+    Nothing was written, for any document of the call, unless a move met a hold placed
+    while it ran, under one document's claims: that document stays, and every other
+    document the call moved stays moved (`moved` names them). It names every held
+    document of the call (`held`, `held_count`) and their namespace (`namespace`, a
+    move's destination for a deleted document there); a namespace admin's answer also
+    names the holds (`hold_ids`), anyone else's none. Leave the documents out and call
+    again; a namespace admin releases a hold when its matter closes."""
+
+    code = "LEGAL_HOLD"
+    status_code = 423
+
+
+class HoldsUnreadableError(LoomServerError):
+    """503 — the namespace's legal holds could not be read, so every document of it is held:
+    nothing was changed, unless a move met it under one document's claims: that document
+    stays, and every other document the call moved stays moved (`moved` names them).
+    Retry after `retry_after_s`."""
+
+    code = "HOLDS_UNREADABLE"
+    status_code = 503
+
+    def __init__(self, message: str = "", *, retry_after_s: int = 5, **extra: Any) -> None:
+        super().__init__(message, retry_after_s=retry_after_s, **extra)
 
 
 class ReadsLlmFreeError(LoomServerError):
@@ -1003,6 +1188,14 @@ class BackendUnavailableError(LoomServerError):
     shared memory or at its limit of simultaneous queries. The session-content gate runs
     it before the body is validated, so resending that refusal is safe on any op.
 
+    `entity.decide` answers it with `reason: "identity_unavailable"` when the identity
+    of its names could not be read with sequential consistency in its slice, and nothing
+    was decided. Once the decision's audit row is written, a failure of the identity key,
+    the graph mark or the decision's rows answers it with `outcome_unknown: true`: resend
+    the same call, which writes the same decision. `entity.history` answers it with
+    `reason: "identity_unavailable"` to a continuation by `entity` whose identity could
+    not be read: resend the same cursor.
+
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.
 
@@ -1020,12 +1213,14 @@ class BackendUnavailableError(LoomServerError):
         operation: str = "",
         outcome_unknown: bool = False,
         retry_after_s: int = 1,
+        reason: str = "",
     ) -> None:
         super().__init__(
             message,
             operation=operation,
             outcome_unknown=outcome_unknown,
             retry_after_s=retry_after_s,
+            **({"reason": reason} if reason else {}),
         )
 
 
@@ -1263,6 +1458,10 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     # The org holds its limit: a delete or a raised limit ends it, not a resend.
     "QUOTA_EXCEEDED": ("capacity", False),
     "REPO_QUOTA": ("capacity", False),
+    # The run holds its limit of checks: a resend with new ids never fits.
+    "RUN_CHECKS_LIMIT": ("capacity", False),
+    # The run holds its limit of open questions: an answer or a dismissal ends it.
+    "QUESTION_LIMIT": ("capacity", False),
     "ASSISTANT_UNAVAILABLE": ("configuration", False),
     "ASSISTANT_UPSTREAM_FAILED": ("dependency", True),
     "GATEWAY_REQUIRED": ("configuration", False),

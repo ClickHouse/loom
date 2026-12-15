@@ -111,9 +111,11 @@ administrator of the namespace, except in a namespace that is the caller's own
 (namespace.get `own`), where a writer keeps, drops or reopens the session memories it
 wrote; an acceptance by an administrator needs a signed-in person other than the proposer.
 
-After its output, `list`, `show` and a decision print on standard error the fields the
-server did not apply and the parts of an answer that could not be read. With `--json` the
-answer holds them; `show --json` prints those of its listing, which its array leaves out.
+After its output, `list`, `show`, a decision and `review-policy` print on standard error
+the fields the server did not apply and the parts of an answer that could not be read.
+With `--json` the answer holds them; `show --json` prints those of its listing, which its
+array leaves out, and `review-policy` with a value those of the write, which the row
+leaves out.
 
 `review-policy` reads the namespace with `namespace.get` and prints its review rule:
 `off`, `independent`, or a word a newer server stored, which reads as on. With the rule
@@ -125,18 +127,21 @@ that sets the rule: the stored owner and tags, which a register replaces, and th
 Every other setting keeps its stored value. `--apply` sends that row once. The server
 takes the change only from a signed-in person who administers the namespace, and turns
 the rule on only where it requires sign-in and every replica enforces the rule: its
-refusal is printed as it answers it. `--json` prints the read's answer, or with a value
-the row.
+refusal is printed as it answers it. A server that did not apply the rule names it on
+standard error, and the command prints no rule. `--json` prints the read's answer, or
+with a value the row.
 
 Exit 0 when every key named was decided or reopened, when a run without `--apply`
 printed its keys or its row, when the rule was printed or set, and when a listing, a
 count or a proposal was printed, also an empty listing. Exit 1 when a key stays as it
 is, when no pending proposal holds the key `show` names, when a server ignored the cursor
 `list` sent, when a server a release behind cannot reopen, when the namespace is not
-registered, and when the server refuses the call. Exit 2 when a key has no hash, the
-batch file cannot be read as such lines, a field is set by a flag and by a token, a count
-is combined with `--ready`, `--cursor` or `--all`, or a token names no field of the
-operation.
+registered, when the server did not apply the rule `review-policy` sent, and when the
+server refuses the call. Exit 2 when a key has no hash, the batch file cannot be read as
+such lines, a field is set by a flag and by a token, a count is combined with `--ready`,
+`--cursor` or `--all`, or a token names no field of the operation.
+
+Agents' drafts of documents are reviewed with `loom docs drafts`.
 """
 
 from __future__ import annotations
@@ -154,7 +159,7 @@ from typing import Any
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _count, _line, _plural, _session, _session_options, _titled
 from loom.cli_fields import FieldError, with_flags
-from loom.cli_output import notes
+from loom.cli_output import _entries, print_notes
 from loom.cli_skill import _text
 from loom.errors import ValidationError
 
@@ -676,15 +681,6 @@ def render_decided(
     return "\n".join(lines)
 
 
-def _print_notes(*answers: object) -> None:
-    """After a command's output, on standard error: the fields the server did not apply
-    and the parts each of `answers` is missing, each line once."""
-    # A script reads standard output alone, and reads it whole before these lines.
-    sys.stdout.flush()
-    for note in dict.fromkeys(line for answer in answers for line in notes(answer)):
-        print(note, file=sys.stderr)
-
-
 def _scope(args: argparse.Namespace) -> dict[str, Any]:
     """The scope the flags name: the namespace, and the org when `--org` was given. A
     body built over it refuses a token that names either, so no token names another
@@ -773,7 +769,7 @@ async def _list(args: argparse.Namespace, base_url: str | None) -> int:
         print(render_list({"proposals": rows, "total": len(rows)}, ready=ready))
     else:
         print(render_list(answer, ready=ready))
-    _print_notes(*pages)
+    print_notes(*pages)
     return 0
 
 
@@ -805,7 +801,7 @@ async def _show(args: argparse.Namespace, base_url: str | None) -> int:
             shown.insert(0, _line(legend))
         print("\n\n".join(shown))
     # The array holds each read with what it is missing, and nothing of the listing.
-    _print_notes(listed, *([] if args.json else reads))
+    print_notes(listed, *([] if args.json else reads))
     if not rows:
         filtered = " and matches the fields given" if args.token_fields else ""
         print(f"loom proposals show: no pending proposal holds this key{filtered}", file=sys.stderr)
@@ -911,7 +907,7 @@ def _decide(args: argparse.Namespace, base_url: str | None) -> int:
         print(json.dumps(answer, indent=2))
     else:
         print(render_decided(args.action, named, results))
-        _print_notes(answer)
+        print_notes(answer)
     decided = {r.get("memory_key") for r in results if r.get("decided")}
     return 0 if decided.issuperset(key for key, _ in named) else 1
 
@@ -927,14 +923,20 @@ def _rule_line(stored: Mapping[str, Any]) -> str:
 async def _review_policy(args: argparse.Namespace, base_url: str | None) -> int:
     """`review-policy`: the stored rule with who it covers, or with a value the
     `namespace.register` row that sets it: the stored owner and tags, which a register
-    replaces, and the rule. The row is sent unless the run is a dry run."""
+    replaces, and the rule. The row is sent unless the run is a dry run. Exit 1 when the
+    answer of the write names the rule among the fields the server did not apply."""
+    answer: dict[str, Any] | None = None
     async with _session(args, base_url) as agent:
         stored: dict[str, Any] = await agent.call(NAMESPACE_GET_OP, {})
         if not stored.get("found"):
             raise ValueError(f"namespace {_line(args.namespace)} is not registered")
         if args.value is None:
-            read = json.dumps(stored, indent=2, default=str)
-            print(read if args.json else f"{_rule_line(stored)}\n{REVIEW_COVERS}")
+            if args.json:
+                # The answer holds its own notes.
+                print(json.dumps(stored, indent=2, default=str))
+            else:
+                print(f"{_rule_line(stored)}\n{REVIEW_COVERS}")
+                print_notes(stored)
             return 0
         row = {
             "org": agent.org,
@@ -946,23 +948,29 @@ async def _review_policy(args: argparse.Namespace, base_url: str | None) -> int:
         if not args.dry_run:
             # One attempt: a refusal during a rollout names a wait of its own, and is
             # printed at once.
-            await agent.call(REGISTER_OP, row, retry={"max_attempts": 1})
+            answer = await agent.call(REGISTER_OP, row, retry={"max_attempts": 1})
+    # A rule the answer names as ignored was not applied by the server.
+    applied = "review_policy" not in _entries(answer, "ignored_args")
     if args.json:
         print(json.dumps(row, indent=2))
         if args.dry_run:
             # The hint goes to stderr, so stdout holds the JSON alone.
             print(APPLY_HINT, file=sys.stderr)
-        return 0
-    if not args.dry_run:
+    elif args.dry_run:
+        width = max(map(len, row))
+        sent = [
+            f"  {name.ljust(width)}  "
+            f"{_line(value if isinstance(value, str) else json.dumps(value))}"
+            for name, value in row.items()
+        ]
+        print("\n".join([f"would send {REGISTER_OP}", *sent, APPLY_HINT]))
+    elif applied:
+        # The line states the stored rule, and a rule that was not applied is not stored.
         print(f"review policy: {args.value}")
-        return 0
-    width = max(map(len, row))
-    sent = [
-        f"  {name.ljust(width)}  {_line(value if isinstance(value, str) else json.dumps(value))}"
-        for name, value in row.items()
-    ]
-    print("\n".join([f"would send {REGISTER_OP}", *sent, APPLY_HINT]))
-    return 0
+    # Standard output is the row or the line and never the write's answer, so its notes
+    # follow in both modes.
+    print_notes(answer)
+    return 0 if applied else 1
 
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:

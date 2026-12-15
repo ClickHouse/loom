@@ -293,7 +293,7 @@ async def test_no_live_section_without_a_selection(search, monkeypatch):
     """Fails when a request that names no source gets a `live` key, a changed field, or
     starts the leg."""
 
-    async def checked(input):
+    async def checked(input, **_):
         return SimpleNamespace(output=_indexed(), proofs=None)
 
     monkeypatch.setattr(knowledge_search, "checked_knowledge_search", checked)

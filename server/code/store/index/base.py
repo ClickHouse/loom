@@ -5,6 +5,9 @@ tombstone / move mirrors of a live row.
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Callable, Iterator
+from contextvars import ContextVar
 from typing import Any
 
 from server.code.domain.index.state import (
@@ -12,16 +15,34 @@ from server.code.domain.index.state import (
     IndexState,
     StateEntry,
 )
+from server.code.store.index.repair_evidence import capture_written_rows
 from server.code.store.index.rows import (
     _TABLE_COLS,
     VERSION_INVARIANT_COLS,
     _mirror_row,
 )
-from server.core.ch import own_write_reads
+from server.core.ch import checked_attempts, own_write_reads
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now as _now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
+
+# The check every write below makes first while a pass holds an entry's lease
+# (`entry_lock.fenced`): once the lease is lost, the pass writes no more rows or state.
+write_fence: ContextVar[Callable[[], None] | None] = ContextVar("code_write_fence", default=None)
+
+
+@contextlib.contextmanager
+def _fenced() -> Iterator[None]:
+    """The block's write checked by the fence: once here, before the reads the client
+    makes for it, then before each attempt the client sends, a retry's included."""
+    check = write_fence.get()
+    if check is None:
+        yield
+        return
+    check()
+    with checked_attempts(check):
+        yield
 
 
 class CodeRepoBase:
@@ -30,6 +51,10 @@ class CodeRepoBase:
 
     def __init__(self, ch: _CHClient | None = None) -> None:
         self._ch = ch or _default_client()
+
+    async def _fenced_insert(self, table: str, rows: list[dict[str, Any]]) -> None:
+        with _fenced():
+            await self._ch.insert(table, rows)
 
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         if not rows:
@@ -52,16 +77,18 @@ class CodeRepoBase:
                 label = str(r.get("embedding_model") or "")
                 by_table.setdefault(code_vector_table(label), []).append(r)
             for target, part in by_table.items():
-                await self._ch.insert(target, part)
+                await self._fenced_insert(target, part)
             # A served-label row is mirrored, cut to its prefix, into every
             # configured twin table — tombstones and
             # placeholders too, so the twin follows the served rows' lifecycle.
             from server.code.domain.index.prefix_twin import twin_rows
 
             for target, part in twin_rows(rows).items():
-                await self._ch.insert(target, part)
+                await self._fenced_insert(target, part)
+            capture_written_rows(table, rows)
             return
-        await self._ch.insert(f"loom.{table}", rows)
+        await self._fenced_insert(f"loom.{table}", rows)
+        capture_written_rows(table, rows)
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return await self.get_state_or_none(org, ns, key) or ""
@@ -201,7 +228,7 @@ class CodeRepoBase:
         version = await next_version(
             self._ch, "loom.code_index_state", {"org": org, "namespace": ns, "state_key": key}
         )
-        await self._ch.insert(
+        await self._fenced_insert(
             "loom.code_index_state",
             [
                 {
@@ -237,7 +264,7 @@ class CodeRepoBase:
                 )
             assert row is not None  # an aggregate with no GROUP BY answers one row
             version, now = int(row["v"]), _now()
-            await self._ch.insert(
+            await self._fenced_insert(
                 "loom.code_index_state",
                 [
                     {
@@ -312,7 +339,7 @@ class CodeRepoBase:
                 assert got is not None  # an aggregate with no GROUP BY answers one row
                 version = max(version, int(got["v"]))
         now = _now()
-        await self._ch.insert(
+        await self._fenced_insert(
             "loom.code_index_state",
             [
                 {
@@ -345,12 +372,13 @@ class CodeRepoBase:
         """Every version of those state rows: a cursor that named an address leaves no
         older version behind."""
         for part in chunks(sorted(keys)):
-            await self._ch.execute(
-                "DELETE FROM loom.code_index_state WHERE org = {org:String}"
-                " AND namespace = {ns:String} AND state_key IN {keys:Array(String)}"
-                " SETTINGS lightweight_deletes_sync = 2",
-                params={"org": org, "ns": ns, "keys": part},
-            )
+            with _fenced():
+                await self._ch.execute(
+                    "DELETE FROM loom.code_index_state WHERE org = {org:String}"
+                    " AND namespace = {ns:String} AND state_key IN {keys:Array(String)}"
+                    " SETTINGS lightweight_deletes_sync = 2",
+                    params={"org": org, "ns": ns, "keys": part},
+                )
 
     async def rewrite_state(
         self, org: str, ns: str, key: str, value: str, detail: str = ""
@@ -362,7 +390,7 @@ class CodeRepoBase:
         version = await next_version(
             self._ch, "loom.code_index_state", {"org": org, "namespace": ns, "state_key": key}
         )
-        await self._ch.insert(
+        await self._fenced_insert(
             "loom.code_index_state",
             [
                 {

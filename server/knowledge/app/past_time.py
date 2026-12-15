@@ -43,6 +43,7 @@ from server.core.past_time import (
 )
 from server.core.repo_base import _default_client
 from server.embedding import get_embedder
+from server.embedding.bound import bounded_embed
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import may_cover
 from server.identity.app.registration import namespace_retention_days
@@ -495,7 +496,8 @@ async def passages_as_served(
 
 def _check_search(input: KnowledgeSearchInput) -> None:
     """Refuse what a search at a past time cannot honour: more than one namespace, an
-    order by date (its page reads today's rows), and live sources."""
+    order by date (its page reads today's rows), live sources and the glossary (it reads
+    today's definitions)."""
     refused = ""
     if input.namespaces:
         refused = "namespaces"
@@ -505,6 +507,8 @@ def _check_search(input: KnowledgeSearchInput) -> None:
         refused = 'order "recent" or a cursor'
     elif input.live_sources:
         refused = "live_sources"
+    elif input.glossary:
+        refused = "glossary"
     if refused:
         raise PastTimeUnsupportedError(
             f"knowledge.search with known_as_of reads one namespace's stored passages in "
@@ -533,7 +537,7 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     async with pg_validation.published_reads(org, [ns]):
         with sequential_reads(), query_tag("knowledge.past_time.search"):
             embedder = get_embedder()
-            query_vec = await embedder.embed(input.query)
+            query_vec = await bounded_embed(embedder, input.query)
             endpoint = live._rerank_endpoint(input)
             pool = live._rerank_pool(endpoint)
             query = _query_at(input, asked, embedder.model_name, query_vec, pool)

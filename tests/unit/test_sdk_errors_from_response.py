@@ -155,6 +155,8 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "ORDER_RECENT_NEEDS_LEXICAL": ValidationError,
     "ORDER_RECENT_NO_RERANK": ValidationError,
     "ORDER_RECENT_NEEDS_A_WORD": ValidationError,
+    "GLOSSARY_NEEDS_LEXICAL": ValidationError,
+    "GLOSSARY_ORDER_RECENT": ValidationError,
     "TOO_MANY_TOKENS": ValidationError,  # a 422 a knowledge.search with `match: "all"` gets
     # the 422s the cursor of a knowledge.search ordered by date is refused with
     "CURSOR_INVALID": ValidationError,
@@ -169,6 +171,11 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "UNKNOWN_BRANCH": NotFound,  # a 404 with no SDK class: mapped by status
     "PRECONDITION_FAILED": PreconditionFailed,
     "LOCKED": Locked,
+    # Document drafts: two 409s the SDK maps by code, told apart by `.code`.
+    "DRAFT_LIMIT": PreconditionFailed,
+    "DRAFT_OUTDATED": PreconditionFailed,
+    "LEGAL_HOLD": Locked,  # a 423 with no SDK class: mapped by status
+    "HOLDS_UNREADABLE": BackendUnavailable,  # a 503 with no SDK class: mapped by status
     "GRANT_WOULD_DOWNGRADE": PreconditionFailed,
     "READS_LLM_FREE": PreconditionFailed,
     "SESSION_PROTECTION_REQUIRED": PreconditionFailed,
@@ -199,6 +206,17 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "SOURCE_ADDRESS_TAKEN": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "COLLECTION_NAME_TAKEN": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "CHECKS_REQUIRED": PreconditionFailed,  # a 409 with no SDK class: mapped by status
+    "RUN_CHECKS_LIMIT": PreconditionFailed,  # a 409 with no SDK class: mapped by status
+    "RUN_NOT_YOURS": PreconditionFailed,  # a 409 with no SDK class: mapped by status
+    "RUN_REQUIRED": ValidationError,  # a 422 with no SDK class: mapped by status
+    "ONE_REPO_REQUIRED": ValidationError,  # a 422 with no SDK class: mapped by status
+    # question.ask's and question.answer's refusals, with no SDK class: mapped by status.
+    "RUN_NOT_ACTIVE": PreconditionFailed,
+    "QUESTION_LIMIT": PreconditionFailed,
+    "QUESTION_INBOX_TAKEN": PreconditionFailed,
+    "NOT_A_QUESTION_INBOX": ValidationError,
+    "QUESTION_ANSWERED": PreconditionFailed,
+    "QUESTION_DISMISSED": PreconditionFailed,
     "DEFINITION_CEILING": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "DEFINITION_NAME_TAKEN": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "DEFINITION_PROMOTION_REFUSED": ValidationError,  # a 422 with no SDK class
@@ -211,6 +229,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "ORG_EXISTS": PreconditionFailed,
     "CELL_FULL": PreconditionFailed,
     "OWNER_CLAIM_SPENT": PreconditionFailed,
+    "DOMAIN_CLAIMED": PreconditionFailed,  # another org verified the mail domain
     # An org at its limit on what it holds: 409s with no SDK class, mapped by status.
     "QUOTA_EXCEEDED": PreconditionFailed,
     "REPO_QUOTA": PreconditionFailed,

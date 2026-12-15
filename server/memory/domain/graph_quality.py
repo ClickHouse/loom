@@ -566,6 +566,25 @@ def canonical_entities(values: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(c for v in values if (c := canonical_entity_text(v))))
 
 
+_ASCII_COMPACT_DELETE = str.maketrans(
+    "", "", "".join(chr(i) for i in range(128) if not chr(i).isalnum())
+)
+
+
+def compact_canonical(text: str) -> str:
+    """A canonical name with only its letters and digits: the spellings that differ in
+    case, `-`, `_` or spaces alone share it."""
+    if text.isascii():
+        return text.translate(_ASCII_COMPACT_DELETE)
+    return "".join(char for char in text if char.isalnum())
+
+
+def compact_entity_text(text: str) -> str:
+    """Normalize away separators for near-exact product/org spellings."""
+
+    return compact_canonical(canonical_entity_text(text))
+
+
 # Identifiers name one thing exactly: `decisions.py` is not `decision.py`, nor `paymentserror`
 # `paymenterror`, although string similarity scores both pairs above 0.95.
 _URL_RE = re.compile(r"[a-z][a-z0-9+.-]*://")
@@ -587,7 +606,9 @@ _FILE_EXTENSIONS = frozenset(
 )
 
 
-def _has_file_extension(text: str) -> bool:
+def has_file_extension(text: str) -> bool:
+    """Whether the last path segment of `text` ends in a listed file extension after a
+    stem with a letter (`x.py`, not `.py` or `1.0`)."""
     stem, dot, ext = text.rsplit("/", 1)[-1].rpartition(".")
     return bool(dot and stem and ext in _FILE_EXTENSIONS and _ASCII_LETTER_RE.search(stem))
 
@@ -596,7 +617,7 @@ def _without_location(text: str) -> str:
     """`x.py:469:3` as `x.py`: a line and column only after a listed extension, so an image
     tag (`ghcr.io/acme/api:16`) stays part of the name."""
     at = _LOCATION_RE.search(text)
-    return text[: at.start()] if at and _has_file_extension(text[: at.start()]) else text
+    return text[: at.start()] if at and has_file_extension(text[: at.start()]) else text
 
 
 def identifier_kind(text: str) -> str:
@@ -619,7 +640,7 @@ def identifier_kind(text: str) -> str:
     if " " not in path and (
         path.count("/") >= 2
         or path.startswith("/")
-        or (_has_file_extension(path) and ("/" in path or not path.endswith(".js")))
+        or (has_file_extension(path) and ("/" in path or not path.endswith(".js")))
     ):
         return "file"
     return ""
@@ -636,12 +657,18 @@ def identifier_key(text: str) -> str:
     return _without_location(key).lstrip("/").removesuffix("/")
 
 
+def error_key(key: str) -> str:
+    """An error name's identifier key without its separators: two error names that
+    differ only there name one error."""
+    return _ERROR_SEPARATORS_RE.sub("", key)
+
+
 def _same_identifier(a: str, b: str, kind: str) -> bool:
     key_a, key_b = identifier_key(a), identifier_key(b)
     if key_a == key_b:
         return True
     if kind == "error":
-        return _ERROR_SEPARATORS_RE.sub("", key_a) == _ERROR_SEPARATORS_RE.sub("", key_b)
+        return error_key(key_a) == error_key(key_b)
     if kind != "file":
         return False
     short, long_ = sorted((key_a, key_b), key=len)
@@ -652,7 +679,7 @@ def _same_identifier(a: str, b: str, kind: str) -> bool:
         # (`x.py`, `x.pyi`), a longer number (`shard-1`, `shard-12`) or a numbered
         # sibling (`run`, `run-r2`, `run2`).
         rest = long_[len(short) :]
-        if _has_file_extension(short) or "/" in rest or (short[-1].isdigit() and rest[0].isdigit()):
+        if has_file_extension(short) or "/" in rest or (short[-1].isdigit() and rest[0].isdigit()):
             return False
         return not (_NUMBER_TAG_RE.fullmatch(rest) and short[-1] not in "-_")
     # The same file under a longer root: `components/x.tsx` in `src/components/x.tsx`.

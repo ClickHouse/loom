@@ -390,7 +390,7 @@ async function hook(script, event, client) {
   const copies = !off || Object.hasOwn(OFF_RECORDERS, event);
   const ledger = planeEnabled("ledger") && runLedgerEnabled() && Boolean(payload.session_id);
   const afterTool = event === "PostToolUse" || event === "PostToolUseFailure";
-  const due = ledger && afterTool && progressDue(event, sent, { off, turns: true });
+  const due = ledger && afterTool && progressDue(event, sent, { off, turns: true, statusByEvent: true });
   const copied = copies && records(event, sent, recordersFor(event, off), off, due) && (agentMode() || resolveToken());
   // The session's turn and wait are written here, in the process the host
   // started, never in the copy: a copy that ran late would undo a newer

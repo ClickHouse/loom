@@ -92,6 +92,21 @@ ORG_HOST_NOTE = (
 )
 
 
+def is_platform_admin(auth: AuthInfo | None) -> bool:
+    """A token that wields platform_admin (`AuthorizationClaims.wielded_roles`)."""
+    return auth is not None and auth.has_role(Role.PLATFORM_ADMIN)
+
+
+def org_wide_admin(auth: AuthInfo, org: str) -> bool:
+    """The org-wide view: a flat ORG_ADMIN of `org` (or of every org) or a PLATFORM_ADMIN.
+    Never a scoped token: its authority is its namespaces, so its flat roles confer
+    nothing org-wide. It admits to the org, not to its restricted namespaces or the
+    collections the caller may not read (`context.every_namespace_scope`)."""
+    return is_platform_admin(auth) or (
+        not auth.has_ns_roles() and auth.has_role(Role.ORG_ADMIN) and auth.org in ("*", org)
+    )
+
+
 def unwielded_note(message: str, noted: bool, auth: AuthorizationClaims | None) -> str:
     """`message`, ending with `UNWIELDED_NOTE` where `noted`: `wielding_admits`' answer for
     the refusal, the one rule that decides it. On an org host a token that wields the role

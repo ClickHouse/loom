@@ -83,6 +83,9 @@ settingsFileWithPostgres:
   memory_search_slot_linger_ms: 25
   memory_search_slot_statements: 2
   memory_search_scan_max_threads: 2
+  # The leader's ingest pass runs eight entries' commits side by side; a code.refresh on a
+  # web pod covers one entry, so only the workers pods' passes use the lanes.
+  code_ingest_lanes: 8
 
 workers:
   enabled: true

@@ -69,15 +69,32 @@ later, so a backlog leaves in bounded passes a few minutes apart. With the setti
 0 it sends no statement, and with no version past the window none after the walk's
 first read.
 
+**Turn maps.** Before the chunks of a batch's documents that may lose their retired
+versions, the pass deletes the turn maps (`loom.discussion_turns`) of the revisions
+those documents no longer serve, judged on the row of `loom.documents` that made each
+purgeable: every revision below that row's, and that row's own when the row is a delete
+past the restore window. A revision above it, written since, stays. The walk reads an
+address again only while it has retired chunks, so the maps go first. Each delete
+statement, a list of revisions of one namespace, counts as one of the 16 lists; a pass
+that runs out leaves the batch's cursor where it was, and the next pass deletes the rest
+of the maps and then the chunks.
+
 The pass record holds `read`, `purged` and `kept` (versions), `postings_kept` (versions
 whose chunks went and whose postings and retirement rows stay), `deletes` (lists sent),
 `stopped` (`mutation`, `deletes`, `budget`, or empty), `swept` (the walk reached the
-end) and `tombstones` (below).
+end), `turn_maps_purged` (turn maps deleted) and `tombstones` (below).
 
 **Old tombstones.** In what is left of its budget the pass also purges, org by org, the
 keys of a document's parse records, anchors and open marks whose newest version is a
 tombstone older than seven days (`document_purge`), a page at a time from each table's
 cursor; each pass starts one org further on, and `tombstones` counts the keys purged.
+
+**Old drafts.** Then, org by org in what is left, it deletes every version of the
+document drafts decided or outdated more than 30 days ago, and of the drafts stored open
+that long that a newer revision or a delete overtook (`drafts.expire`), at most a
+thousand of each an org; `drafts` counts them. It goes on from the org after the last
+one a pass finished, so a pass cut at its deadline leaves no org behind for good. Both
+legs run with the setting at 0.
 """
 
 from __future__ import annotations
@@ -86,7 +103,7 @@ import itertools
 import json
 import logging
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from itertools import groupby
@@ -98,9 +115,11 @@ from server.core.ch import set_query_tag
 from server.core.datetimes import naive_utc_now
 from server.core.past_time import record_bound_ns
 from server.core.repo_base import _CHClient, _default_client
+from server.knowledge.app import drafts
 from server.knowledge.app.restore import RESTORE_WINDOW
 from server.knowledge.domain.anchor_check import CURSOR_NS
-from server.knowledge.store import document_purge, documents
+from server.knowledge.store import discussion_turns, document_purge, documents
+from server.knowledge.store import document_drafts as drafts_store
 from server.knowledge.store import retired_purge as store
 from server.knowledge.store.retired_purge import START, Key, Version
 from server.settings import settings
@@ -153,6 +172,10 @@ class Purged:
     swept: bool = False
     # Keys of the document-derived tables whose old tombstones went.
     tombstones: int = 0
+    # Document drafts deleted 30 days after their decision.
+    drafts: int = 0
+    # Turn maps of revisions their documents no longer serve.
+    turn_maps_purged: int = 0
 
     def outcome(self) -> dict[str, Any]:
         return {
@@ -164,6 +187,8 @@ class Purged:
             "stopped": self.stopped,
             "swept": self.swept,
             "tombstones": self.tombstones,
+            "drafts": self.drafts,
+            "turn_maps_purged": self.turn_maps_purged,
         }
 
 
@@ -236,7 +261,7 @@ async def _purge_namespace(
     out before the last of them; `result.after` is then the last key whose deletes were
     sent."""
     uris = sorted({k[3] for k in keys})
-    purgeable: set[str] = set()
+    purgeable: dict[str, store.Purgeable] = {}
     for addresses in ch_params.chunks(uris):
         purgeable |= await store.purgeable_documents(
             ch,
@@ -246,6 +271,9 @@ async def _purge_namespace(
             deleted_before=bounds.deleted_before,
             written_before=bounds.written_before,
         )
+    # Before the chunks: the walk reads these addresses again only while chunks are left.
+    if purgeable and not await _retire_turn_maps(ch, org, namespace, purgeable, result):
+        return False
     versions: list[Version] = [k[2:] for k in keys if k[3] in purgeable]
     result.kept += len(keys) - len(versions)
     # A delete of postings visits every data part of their table: none for a namespace
@@ -268,6 +296,39 @@ async def _purge_namespace(
         result.after = (org, namespace, *part[-1])
     result.after = keys[-1]
     return True
+
+
+async def _retire_turn_maps(
+    ch: _CHClient,
+    org: str,
+    namespace: str,
+    purgeable: Mapping[str, store.Purgeable],
+    result: Purged,
+) -> bool:
+    """Delete the turn maps of the revisions these purgeable documents no longer serve
+    (`_unserved`), each delete statement counted against `MAX_DELETES`. False when the
+    pass's delete statements ran out first."""
+    pairs: set[tuple[str, int]] = set()
+    for addresses in ch_params.chunks(sorted(purgeable)):
+        pairs |= await discussion_turns.revisions_of(ch, org, namespace, addresses)
+    gone = sorted((uri, revision) for uri, revision in pairs if _unserved(purgeable[uri], revision))
+    for part in ch_params.chunks(gone):
+        if result.deletes >= MAX_DELETES:
+            result.stopped = "deletes"
+            return False
+        pass_context.check_stop()
+        await discussion_turns.delete_revisions(ch, org, namespace, part)
+        result.deletes += 1
+        result.turn_maps_purged += len(part)
+    return True
+
+
+def _unserved(doc: store.Purgeable, revision: int) -> bool:
+    """Whether no read serves `revision` of `doc` again: one below the revision of the row
+    that made it purgeable, or that revision itself once the row is a delete past the
+    restore window. Judged on that one row, never on a second read: a revision above it
+    is a write since, and a delete since inside the window may still be restored."""
+    return revision < doc.revision or (doc.deleted and revision == doc.revision)
 
 
 async def purge(
@@ -342,6 +403,32 @@ async def purge_document_tombstones(ch: _CHClient, *, until: float) -> int:
     return purged
 
 
+# Where the expiry of old drafts goes on from: the last org it finished.
+_DRAFTS_CURSOR: Cursor[dict[str, str]] = Cursor("purge/document_drafts", {}, namespace=CURSOR_NS)
+
+
+async def expire_drafts(ch: _CHClient, *, now: datetime, until: float) -> int:
+    """Expire each org's old drafts (`drafts.expire`), from the org after the one the
+    last pass finished, until `until` (time.monotonic()); the drafts deleted. A pass that
+    finishes the last org has the next start over at the first."""
+    orgs = await drafts_store.orgs(ch=ch)
+    if not orgs:
+        return 0
+    start = str((await _DRAFTS_CURSOR.read()).get("after") or "")
+    deleted, done = 0, start
+    for org in (o for o in orgs if o > start):
+        if time.monotonic() >= until:
+            break
+        pass_context.check_stop()
+        deleted += await drafts.expire(org, now=now, ch=ch)
+        done = org
+    else:
+        done = ""
+    if done != start:
+        await (_DRAFTS_CURSOR.write({"after": done}) if done else _DRAFTS_CURSOR.clear())
+    return deleted
+
+
 async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
     from server.workers.registry import pass_deadline_seconds
 
@@ -361,6 +448,7 @@ async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
                 seconds=until - time.monotonic(),
             )
         result.tombstones = await purge_document_tombstones(ch, until=until)
+        result.drafts = await expire_drafts(ch, now=naive_utc_now(), until=until)
         rec.outcome = result.outcome()
     # The walk starts over once it is done: the next pass's cutoff is later. The start
     # is a key too, never an empty cursor: a restarted process is handed the newest
@@ -368,14 +456,15 @@ async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
     pass_context.set_cursor(cursor_text(START if result.swept else result.after))
     if result.stopped in _OWN_BOUNDS:
         pass_context.mark_behind()
-    if result.purged or result.tombstones:
+    if result.purged or result.tombstones or result.drafts:
         log.info(
             "knowledge_retired_purge: %d retired versions purged, %d kept, stopped=%r;"
-            " %d tombstoned keys purged",
+            " %d tombstoned keys purged; %d drafts expired",
             result.purged,
             result.kept,
             result.stopped,
             result.tombstones,
+            result.drafts,
         )
     else:
         pass_context.mark_idle()

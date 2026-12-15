@@ -46,7 +46,7 @@ def merge_title(subject: str, body: str) -> str:
     return subject[:200]
 
 
-def _parse_log_records(text: str) -> list[tuple[str, str, str]]:
+def parse_log_records(text: str) -> list[tuple[str, str, str]]:
     """(sha, subject, body) per `--format=%H%x00%s%x00%b%x1e` record."""
     out: list[tuple[str, str, str]] = []
     for rec in text.split("\x1e"):
@@ -106,7 +106,7 @@ async def mirror_merge_facts(
             branch,
             timeout_s=timeout_s,
         )
-        for sha, subject, body in _parse_log_records(text):
+        for sha, subject, body in parse_log_records(text):
             if pr_number_of(subject) == n:
                 facts = await _commit_facts(git_dir, sha, subject, body)
                 break
@@ -136,7 +136,7 @@ async def mirror_commit_facts(
         sha,
         timeout_s=timeout_s,
     )
-    for full, subject, body in _parse_log_records(text):
+    for full, subject, body in parse_log_records(text):
         facts = await _commit_facts(git_dir, full, subject, body)
         return facts if facts["pr_number"] else None
     return None

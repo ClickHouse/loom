@@ -1067,23 +1067,14 @@ async def _repair_world(tmp_path: Path, monkeypatch: Any, name: str) -> tuple[An
 
 
 async def _repair(monkeypatch: Any, how: str, repo: Any, ns: str, head: str) -> None:
-    """A repair of `ns` at `head` finishing, as the writers record it: the reconcile pass
-    (its `reconcile` row, after its heal, backfill and tombstones), or a heal or a
-    `--paths-file` repair (its per-path repair rows, after the rows it wrote, no file failed)."""
+    """Run a heal or scheduled reconcile at the published head."""
     from server.code.app.index import ingest_pass
     from server.code.app.index.pass_budget import CodeIngestResult
-    from server.code.app.index.reconcile import record_name_table
     from server.code.domain.index import repos as repos_mod
 
     if how == "heal":
         paths = ["src/old.py", "src/lib.py"]
         await _heal_at(monkeypatch, repo, ns, head, paths, abort_after_tombstone="none")
-        return
-    if how == "repair":
-        from server.code.app.index.reconcile import record_repair_done
-
-        await record_name_table(repo, ORG, ns, head, by=how, files=1, errors=0)
-        await record_repair_done(repo, ORG, ns, head, ["src/old.py", "src/lib.py"])
         return
     cfg = next(c for c in repos_mod.configured_repos() if c.namespace == ns)
     monkeypatch.setattr(ingest_pass.settings, "code_reconcile_enabled", True)
@@ -1093,56 +1084,23 @@ async def _repair(monkeypatch: Any, how: str, repo: Any, ns: str, head: str) -> 
     assert not result.errors
 
 
-@pytest.mark.parametrize("how", ["reconcile", "heal", "repair"])
+@pytest.mark.parametrize("how", ["reconcile", "heal"])
 async def test_a_tombstone_after_the_head_settles_once_a_repair_at_that_head_finished(
     ch_client, tmp_path, monkeypatch, how: str
 ) -> None:
-    """A repair at a published head writes tombstones without moving `git_head` (the
-    reconcile retires a file the head's tree lacks; a heal retires a symbol the file no
-    longer has). Until the repair records that it finished, those tombstones are
-    indistinguishable from a deletion in progress and the pair is not stable; once it
-    records, a branch that gets no new commit reads settled. A tombstone written after
-    that record, or a row of a commit the head does not name, is not settled by it."""
-    import uuid
-
     from server.code.app.branch_diff import _chunk_model, handle_code_branch_diff
     from server.code.app.index.ingest import tombstone_file
-    from server.code.store.index.rows import build_row, version_now
-    from server.embedding.embedder import get_embedder
 
     repo, ns, head, ask = await _repair_world(tmp_path, monkeypatch, f"settle-{how}")
     main, model = ns["main"], _chunk_model()
-    await tombstone_file(
-        repo, ORG, main, path="src/old.py", embedding_model=get_embedder().model_name
-    )
-    assert await repo.rows_after_head(ORG, main, head, "", model)
     assert not (await handle_code_branch_diff(ask)).heads_stable
     await _repair(monkeypatch, how, repo, main, head)
     assert not await repo.rows_after_head(ORG, main, head, "", model)
-    out = await handle_code_branch_diff(ask)
-    assert out.base.git_head == head and out.heads_stable
-    await tombstone_file(
-        repo, ORG, main, path="src/lib.py", embedding_model=get_embedder().model_name
-    )
+    assert (await handle_code_branch_diff(ask)).heads_stable
+
+    await tombstone_file(repo, ORG, main, path="src/lib.py", embedding_model=model)
     assert await repo.rows_after_head(ORG, main, head, "", model)
-    assert not (await handle_code_branch_diff(ask)).heads_stable
     await _repair(monkeypatch, how, repo, main, head)
-    assert not await repo.rows_after_head(ORG, main, head, "", model)
-    await repo.insert_rows(
-        "code_chunks",
-        [
-            build_row(
-                "code_chunks",
-                org=ORG,
-                namespace=main,
-                embedding_model=model,
-                path="src/lib.py",
-                chunk_id=str(uuid.uuid4()),
-                indexed_commit="e" * 40,
-                version=version_now(),
-            )
-        ],
-    )
     assert await repo.rows_after_head(ORG, main, head, "", model)
     assert not (await handle_code_branch_diff(ask)).heads_stable
 
@@ -1232,7 +1190,7 @@ async def test_a_heal_that_aborts_after_its_first_tombstone_does_not_settle_it(
 ) -> None:
     """An aborted heal records `name_table` (its cached names are invalid), which is not a
     finished repair: the tombstone it wrote before it stopped stays counted and the pair
-    stays unstable. A heal that then completes records per-path repair rows, which settle."""
+    stays unstable. A subsequent heal cannot attest to a tombstone it never wrote."""
     from server.code.app.branch_diff import _chunk_model, handle_code_branch_diff
 
     repo, ns, head, ask = await _repair_world(tmp_path, monkeypatch, f"abort-{how}")
@@ -1246,44 +1204,39 @@ async def test_a_heal_that_aborts_after_its_first_tombstone_does_not_settle_it(
         assert healed.errors == 1
     state = await repo.all_state(ORG, main)
     assert state["name_table"]["value"] == head
-    assert not await repo.repair_done_paths(ORG, main)
     assert await repo.rows_after_head(ORG, main, head, "", model)
     assert not (await handle_code_branch_diff(ask)).heads_stable
     await _heal_at(monkeypatch, repo, main, head, paths, abort_after_tombstone="none")
-    assert {h for h, _v in (await repo.repair_done_paths(ORG, main)).values()} == {head}
-    assert not await repo.rows_after_head(ORG, main, head, "", model)
-    assert (await handle_code_branch_diff(ask)).heads_stable
+    assert await repo.rows_after_head(ORG, main, head, "", model)
+    assert not (await handle_code_branch_diff(ask)).heads_stable
 
 
-async def test_a_reconcile_whose_heal_failed_a_file_does_not_settle_a_tombstone(
+async def test_even_a_clean_reconcile_watermark_does_not_attest_to_a_tombstone(
     ch_client, tmp_path, monkeypatch
 ) -> None:
     import json
 
     from server.code.app.branch_diff import _chunk_model
     from server.code.app.index.ingest import tombstone_file
-    from server.embedding.embedder import get_embedder
 
-    repo, ns, head, _ask = await _repair_world(tmp_path, monkeypatch, "reconcile-failed")
+    repo, ns, head, _ask = await _repair_world(tmp_path, monkeypatch, "reconcile-no-proof")
     main, model = ns["main"], _chunk_model()
-    await tombstone_file(
-        repo, ORG, main, path="src/old.py", embedding_model=get_embedder().model_name
+    await tombstone_file(repo, ORG, main, path="src/old.py", embedding_model=model)
+    await repo.set_state(
+        ORG,
+        main,
+        "reconcile",
+        "0",
+        detail=json.dumps({"head": head[:12], "heal_errors": 0, "tree_ok": True}),
     )
-    detail = json.dumps({"head": head[:12], "heal_errors": 1})
-    await repo.set_state(ORG, main, "reconcile", "0", detail=detail)
     assert await repo.rows_after_head(ORG, main, head, "", model)
-    detail = json.dumps({"head": head[:12], "heal_errors": 0, "tree_ok": True})
-    await repo.set_state(ORG, main, "reconcile", "0", detail=detail)
-    assert not await repo.rows_after_head(ORG, main, head, "", model)
 
 
 async def test_a_repair_of_another_path_does_not_settle_a_tombstone(
     ch_client, tmp_path, monkeypatch
 ) -> None:
     """A heal retires a symbol of `src/old.py` and fails; a later heal of only `src/lib.py`
-    at the same head finishes and records per-path repair rows. They name `src/lib.py`:
-    the tombstone of `src/old.py` stays counted and the pair unstable until a repair that
-    names `src/old.py` finishes after it. The path the first record names stays settled."""
+    at the same head finishes. The first repair's tombstone stays counted."""
     from server.code.app.branch_diff import _chunk_model, handle_code_branch_diff
 
     repo, ns, head, ask = await _repair_world(tmp_path, monkeypatch, "path-evidence")
@@ -1293,12 +1246,11 @@ async def test_a_repair_of_another_path_does_not_settle_a_tombstone(
     )
     assert healed.errors == 1
     await _heal_at(monkeypatch, repo, main, head, ["src/lib.py"], abort_after_tombstone="none")
-    assert {h for h, _v in (await repo.repair_done_paths(ORG, main)).values()} == {head}
     assert await repo.rows_after_head(ORG, main, head, "", model)
     assert not (await handle_code_branch_diff(ask)).heads_stable
     await _heal_at(monkeypatch, repo, main, head, ["src/old.py"], abort_after_tombstone="none")
-    assert not await repo.rows_after_head(ORG, main, head, "", model)
-    assert (await handle_code_branch_diff(ask)).heads_stable
+    assert await repo.rows_after_head(ORG, main, head, "", model)
+    assert not (await handle_code_branch_diff(ask)).heads_stable
 
 
 async def test_a_later_repair_keeps_the_paths_an_earlier_one_named(
@@ -1317,8 +1269,6 @@ async def test_a_later_repair_keeps_the_paths_an_earlier_one_named(
     assert not await repo.rows_after_head(ORG, main, head, "", model)
     await _heal_at(monkeypatch, repo, main, head, ["src/lib.py"], abort_after_tombstone="none")
     assert not await repo.rows_after_head(ORG, main, head, "", model)
-    rows = await repo.repair_done_paths(ORG, main)
-    assert set(rows) == {"src/old.py", "src/lib.py"}
     await tombstone_file(
         repo, ORG, main, path="src/lib.py", embedding_model=get_embedder().model_name
     )
@@ -1327,69 +1277,12 @@ async def test_a_later_repair_keeps_the_paths_an_earlier_one_named(
     assert await repo.rows_after_head(ORG, main, head, "", model)
 
 
-async def test_a_reconcile_that_left_stale_paths_or_truncated_does_not_settle_a_tombstone(
-    ch_client, tmp_path, monkeypatch
-) -> None:
-    """A reconcile pass covers every path only when its heal failed no file, no stale path
-    is left unhealed (its value) and its scan did not truncate."""
-    import json
-
-    from server.code.app.branch_diff import _chunk_model
-    from server.code.app.index.ingest import tombstone_file
-    from server.embedding.embedder import get_embedder
-
-    repo, ns, head, _ask = await _repair_world(tmp_path, monkeypatch, "reconcile-partial")
-    main, model = ns["main"], _chunk_model()
-    await tombstone_file(
-        repo, ORG, main, path="src/old.py", embedding_model=get_embedder().model_name
-    )
-    for value, extra in (("3", {}), ("0", {"truncated": True})):
-        detail = json.dumps({"head": head[:12], "heal_errors": 0, "tree_ok": True, **extra})
-        await repo.set_state(ORG, main, "reconcile", value, detail=detail)
-        assert await repo.rows_after_head(ORG, main, head, "", model)
-    detail = json.dumps({"head": head[:12], "heal_errors": 0, "truncated": False, "tree_ok": True})
-    await repo.set_state(ORG, main, "reconcile", "0", detail=detail)
-    assert not await repo.rows_after_head(ORG, main, head, "", model)
-
-
-async def test_a_reconcile_with_an_outstanding_missing_or_gone_path_does_not_settle(
-    ch_client, tmp_path, monkeypatch
-) -> None:
-    """A reconcile row whose budget ran out with a path still missing (not backfilled) or
-    gone (not tombstoned) is not a settling pass: the tombstone an aborted repair wrote
-    stays counted. The same row with nothing outstanding settles."""
-    import json
-
-    from server.code.app.branch_diff import _chunk_model
-    from server.code.app.index.ingest import tombstone_file
-    from server.embedding.embedder import get_embedder
-
-    repo, ns, head, _ask = await _repair_world(tmp_path, monkeypatch, "reconcile-owed")
-    main, model = ns["main"], _chunk_model()
-    await tombstone_file(
-        repo, ORG, main, path="src/old.py", embedding_model=get_embedder().model_name
-    )
-    whole = {"head": head[:12], "heal_errors": 0, "truncated": False, "tree_ok": True}
-    for owed in (
-        {"missing": 1},
-        {"gone": 2, "gone_tombstoned": 1},
-        {"tree_ok": False},
-        {"tree_ok": None},
-        {"blob_missing": 1},
-    ):
-        await repo.set_state(ORG, main, "reconcile", "0", detail=json.dumps({**whole, **owed}))
-        assert await repo.rows_after_head(ORG, main, head, "", model)
-    done = {"missing": 0, "blob_missing": 0, "gone": 2, "gone_tombstoned": 2}
-    await repo.set_state(ORG, main, "reconcile", "0", detail=json.dumps({**whole, **done}))
-    assert not await repo.rows_after_head(ORG, main, head, "", model)
-
-
 async def test_a_reconcile_that_ran_out_of_budget_with_a_missing_path_leaves_the_tombstone(
     ch_client, tmp_path, monkeypatch
 ) -> None:
     """The real pass: its heal budget is spent with `src/extra.py` at the head and no row
     for it, so it records one missing path with no stale path, no error and no truncation.
-    The tombstone of an aborted repair stays counted until a pass backfills the path."""
+    The tombstone of an aborted repair stays counted after a pass backfills the path."""
     import json
 
     from server.code.app import branch_diff
@@ -1422,35 +1315,6 @@ async def test_a_reconcile_that_ran_out_of_budget_with_a_missing_path_leaves_the
     await ingest_pass._maybe_reconcile(repo, cfg, head, CodeIngestResult())
     detail = json.loads((await repo.all_state(ORG, main))["reconcile"]["detail"])
     assert detail["missing"] == 0
-    assert not await repo.rows_after_head(ORG, main, head, "", model)
-
-
-async def test_a_repair_of_more_than_five_hundred_paths_settles_every_tombstone(
-    ch_client, tmp_path, monkeypatch
-) -> None:
-    """Completion evidence is one row per path: the 501st path of a `--paths-file` repair
-    settles its tombstone, and a later repair of five hundred other paths does not unsettle
-    the earlier ones."""
-    from server.code.app.branch_diff import _chunk_model
-    from server.code.app.index.ingest import tombstone_file
-    from server.code.app.index.reconcile import record_repair_done
-    from server.embedding.embedder import get_embedder
-
-    repo, ns, head, _ask = await _repair_world(tmp_path, monkeypatch, "many-paths")
-    main, model = ns["main"], _chunk_model()
-    await tombstone_file(
-        repo, ORG, main, path="src/old.py", embedding_model=get_embedder().model_name
-    )
-    assert await repo.rows_after_head(ORG, main, head, "", model)
-    first = [f"a/{i:04d}.py" for i in range(500)] + ["src/old.py"]
-    assert sorted(first)[-1] == "src/old.py"
-    await record_repair_done(repo, ORG, main, head, first)
-    assert not await repo.rows_after_head(ORG, main, head, "", model)
-    await record_repair_done(repo, ORG, main, head, [f"b/{i:04d}.py" for i in range(500)])
-    assert not await repo.rows_after_head(ORG, main, head, "", model)
-    await tombstone_file(
-        repo, ORG, main, path="src/lib.py", embedding_model=get_embedder().model_name
-    )
     assert await repo.rows_after_head(ORG, main, head, "", model)
 
 
@@ -1459,8 +1323,7 @@ async def test_a_reconcile_that_could_not_read_the_head_tree_does_not_settle(
 ) -> None:
     """When `ls-tree` of the head fails the pass sees no tree, so it finds no missing path
     and no gone one. That is an unmeasured tree, not a clean one: the row records that the
-    tree was not read and the tombstone of an aborted repair stays counted. A pass that reads
-    the tree settles it."""
+    tree was not read and the tombstone of an aborted repair stays counted. A successful tree read alone cannot attest to the tombstone."""
     import json
 
     from server.code.app import branch_diff
@@ -1493,46 +1356,39 @@ async def test_a_reconcile_that_could_not_read_the_head_tree_does_not_settle(
     await ingest_pass._maybe_reconcile(repo, cfg, head, CodeIngestResult())
     detail = json.loads((await repo.all_state(ORG, main))["reconcile"]["detail"])
     assert detail["tree_ok"] is True
-    assert not await repo.rows_after_head(ORG, main, head, "", model)
+    assert await repo.rows_after_head(ORG, main, head, "", model)
 
 
-async def test_each_tombstone_reads_the_evidence_of_its_own_path_among_many(
+async def test_each_tombstone_needs_its_own_evidence_at_the_same_head(
     ch_client, tmp_path, monkeypatch
 ) -> None:
-    """Many tombstones after the head and many evidence rows: a tombstone is settled by the
-    row of its own path written after it, not by the row of another path, one written before
-    it, or one of another head."""
     from server.code.app.branch_diff import _chunk_model
-    from server.code.app.index.reconcile import record_repair_done
-    from server.code.store.index.rows import build_row, version_now
+    from server.code.store.index.repair_evidence import capture_repair
+    from server.code.store.index.rows import build_row
     from server.core.datetimes import naive_utc_now
 
     repo, ns, head, _ask = await _repair_world(tmp_path, monkeypatch, "many-tombstones")
     main, model = ns["main"], _chunk_model()
-    paths = [f"gen/{i:04d}.py" for i in range(120)]
-    await repo.insert_rows(
-        "code_files",
-        [
-            build_row(
-                "code_files",
-                org=ORG,
-                namespace=main,
-                path=p,
-                indexed_commit=head,
-                tombstoned_at=naive_utc_now(),
-                version=version_now(),
-            )
-            for p in paths
-        ],
-    )
+    with capture_repair(ORG, main) as evidence:
+        await repo.insert_rows(
+            "code_files",
+            [
+                build_row(
+                    "code_files",
+                    org=ORG,
+                    namespace=main,
+                    path=f"gen/{i:04d}.py",
+                    indexed_commit=head,
+                    tombstoned_at=naive_utc_now(),
+                )
+                for i in range(501)
+            ],
+        )
+    first, last = sorted(evidence)[:-1], max(evidence)
+    await repo.set_repair_done(ORG, main, head, set(first))
+    await repo.set_repair_done(ORG, main, "f" * 40, {last})
     assert await repo.rows_after_head(ORG, main, head, "gen/", model)
-    await record_repair_done(repo, ORG, main, head, paths[:60])
-    await record_repair_done(repo, ORG, main, "f" * 40, paths[60:])
-    await record_repair_done(repo, ORG, main, head, [f"other/{i}.py" for i in range(120)])
-    assert await repo.rows_after_head(ORG, main, head, "gen/", model)
-    await record_repair_done(repo, ORG, main, head, paths[60:119])
-    assert await repo.rows_after_head(ORG, main, head, "gen/", model)
-    await record_repair_done(repo, ORG, main, head, paths[119:])
+    await repo.set_repair_done(ORG, main, head, {last})
     assert not await repo.rows_after_head(ORG, main, head, "gen/", model)
 
 
@@ -1543,7 +1399,7 @@ async def test_an_older_builds_status_read_lists_no_per_path_repair_row(
     Its `all_state` skips only the compiler tier's stale marks, so the per-path evidence is
     not kept in `code_index_state`: this statement is N-1's, and it reads the same rows
     after the repair as before it."""
-    from server.code.app.index.reconcile import record_repair_done
+    from server.code.store.index.repair_evidence import RetiredRow
 
     repo, ns, head, _ask = await _repair_world(tmp_path, monkeypatch, "n1-status")
     main = ns["main"]
@@ -1554,10 +1410,9 @@ async def test_an_older_builds_status_read_lists_no_per_path_repair_row(
     )
     params = {"org": ORG, "ns": main, "stale": "scip_stale:"}
     before = await repo._ch.query_all(previous_build_reads, params)
-    paths = [f"gen/{i:04d}.py" for i in range(501)]
-    await record_repair_done(repo, ORG, main, head, paths)
+    evidence = {RetiredRow(f"gen/{i:04d}.py", "code_files", "", "", "", i + 1) for i in range(501)}
+    await repo.set_repair_done(ORG, main, head, evidence)
     assert await repo._ch.query_all(previous_build_reads, params) == before
-    assert set(await repo.repair_done_paths(ORG, main)) == set(paths)
 
 
 async def test_a_listed_path_whose_blob_reads_missing_stays_owed_and_never_settles(
@@ -1602,28 +1457,33 @@ async def test_a_listed_path_whose_blob_reads_missing_stays_owed_and_never_settl
     assert await repo.rows_after_head(ORG, main, head, "", model)
 
 
-async def test_a_tombstone_another_writer_wrote_after_the_repair_wrote_the_path_stays_counted(
+async def test_repair_evidence_does_not_settle_another_write_on_the_same_path(
     ch_client, tmp_path, monkeypatch
 ) -> None:
-    """A backfill at head A pauses before it records its end. An ingest worker tombstones
-    the same path for B in that gap and pauses before it publishes B. The backfill then
-    records its end: its row is bound to the clock after its own write of the path, so B's
-    tombstone, past that clock, is not covered by A's later record. One written before that
-    clock, by the repair's own file pass, is."""
     from server.code.app.branch_diff import _chunk_model
     from server.code.app.index.ingest import tombstone_file
-    from server.code.app.index.reconcile import record_repair_done
-    from server.embedding.embedder import get_embedder
+    from server.code.store.index.repair_evidence import capture_repair
+    from server.code.store.index.rows import build_row
+    from server.core.datetimes import naive_utc_now
 
     repo, ns, head, _ask = await _repair_world(tmp_path, monkeypatch, "foreign-tombstone")
     main, model = ns["main"], _chunk_model()
-    model_name = get_embedder().model_name
-    wrote = await repo.repair_clock()  # the backfill wrote src/old.py at head A
-    await tombstone_file(repo, ORG, main, path="src/old.py", embedding_model=model_name)  # B
-    assert await repo.rows_after_head(ORG, main, head, "", model)
-    await record_repair_done(repo, ORG, main, head, ["src/old.py"], at={"src/old.py": wrote})
-    assert await repo.rows_after_head(ORG, main, head, "", model)
-    await record_repair_done(
-        repo, ORG, main, head, ["src/old.py"], at={"src/old.py": await repo.repair_clock()}
+    path = "src/old.py"
+    with capture_repair(ORG, main) as evidence:
+        await tombstone_file(repo, ORG, main, path=path, embedding_model=model)
+    await repo.insert_rows(
+        "code_files",
+        [
+            build_row(
+                "code_files",
+                org=ORG,
+                namespace=main,
+                path=path,
+                indexed_commit=head,
+                tombstoned_at=naive_utc_now(),
+            )
+        ],
     )
-    assert not await repo.rows_after_head(ORG, main, head, "", model)
+    await repo.set_repair_done(ORG, main, head, evidence)
+    assert evidence
+    assert await repo.rows_after_head(ORG, main, head, "", model)

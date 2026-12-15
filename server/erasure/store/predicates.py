@@ -20,6 +20,7 @@ from server.erasure.domain.scopes import ERASED
 from server.memory.domain.curator import REPORT_SOURCE_PREFIX
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX, fold_principal
+from server.tasks.domain.questions import QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND
 
 NS_EQ = "namespace = {ns:String}"
@@ -165,6 +166,25 @@ ANSWER_NS_EQ = f"({NS_EQ} OR {MEMORY_NS_EQ})"
 # namespace list rewrites it to `IN` the same way.
 FROM_NS_EQ = "from_namespace = {ns:String}"
 COPY_RULE_NS_EQ = f"({NS_EQ} OR {FROM_NS_EQ})"
+# A lineage edge of a mined decision holds document text: its quotes, check flags and
+# section (loom.decision_sources).
+EDGE_TEXT = "(quotes != '[]' OR check_flags != '[]' OR section != '')"
+# An edge belongs to an erased namespace when its decision is there, or when it holds text
+# of the namespace's documents. EDGE_NS_EQ contains NS_EQ, so a namespace list rewrites it
+# to `IN` the same way.
+EDGE_NS_EQ = f"({NS_EQ} OR (doc_namespace = {{ns:String}} AND {EDGE_TEXT}))"
+USER_DOCS_SUBQ = (
+    "(SELECT namespace, source_uri FROM loom.documents "
+    "WHERE org = {org:String} AND user_id = {uid:String})"
+)
+# An edge holds a user's words when it quotes a document the user wrote. `doc_user_id`
+# finds it after the documents step deleted the user's documents; USER_DOCS_SUBQ reads
+# every version (no FINAL) while they exist, so a document the user wrote and another
+# writer replaced, or an edge written before `doc_user_id` was known, still counts.
+USER_DOC_EDGE_MATCH = (
+    f"(doc_user_id = {{uid:String}} OR (doc_namespace, source_uri) IN {USER_DOCS_SUBQ})"
+)
+USER_DOC_EDGES = f"({EDGE_TEXT} AND {USER_DOC_EDGE_MATCH})"
 USER_MEMORY_KEYS = f"hasAny(memory_keys, {USER_QUOTED_KEY_LIST})"
 MEMORY_KEYS_IN = "hasAny(memory_keys, {keys:Array(String)})"
 # A community row names an entity (and a label — the highest-degree member of
@@ -271,6 +291,42 @@ CORRECTION_IDS = "(namespace, correction_id) IN {pairs:Array(Tuple(String, Strin
 # account and not the person behind it. The correction stays its opener's.
 CORRECTION_DECIDED = "has({spellings:Array(String)}, lowerUTF8(decided_by))"
 CORRECTION_PERSON = f"({CORRECTION_PEOPLE} OR {CORRECTION_DECIDED})"
+
+
+# The kinds of principal that stand for a user, as `label_actors` lists them: a person,
+# an end user (`human:user:<id>`) and a service account; a pattern ClickHouse and
+# Postgres both read.
+PRINCIPAL_KINDS = f"^({HUMAN_PREFIX}({USER})?|{PROCESS_PREFIX})"
+
+
+def names_user(column: str) -> str:
+    """A principal column (`kind:subject`) naming the user under one of their spellings
+    (`spellings`, lower-cased)."""
+    return (
+        "has({spellings:Array(String)},"
+        f" lowerUTF8(replaceRegexpOne({column}, '{PRINCIPAL_KINDS}', '')))"
+    )
+
+
+# A document draft the user wrote (as the end user it was filed under or as its actor's
+# subject), decided, or authorized (the creator of its author's token), under any of the
+# user's spellings.
+DRAFT_PERSON = (
+    "(has({spellings:Array(String)}, lowerUTF8(user_id))"
+    f" OR {names_user('actor')} OR {names_user('decided_by')}"
+    " OR has({spellings:Array(String)}, lowerUTF8(token_creator)))"
+)
+# The columns of a document version that name a person other than its writer, each with
+# the column of when it was set: who published the revision from a draft (at its text
+# write), who protected the document, and who chose the hidden passages every reader is
+# served. The names a user erasure blanks on documents others wrote.
+PERSON_COLUMNS = {
+    "published_by": "ingested_at",
+    "protected_by": "protected_at",
+    "hidden_visible_by": "hidden_visible_at",
+}
+# A document naming the user in one of `PERSON_COLUMNS`, under any of their spellings.
+DOCUMENT_PERSON = "(" + " OR ".join(names_user(c) for c in PERSON_COLUMNS) + ")"
 # A receipt of a read the user made: as the end user the read ran as, or as the token's
 # subject, under any of the user's spellings (`spellings`, as for `MISS_ASKER`). Both
 # columns keep the case the token gave them, so both are lower-cased here.
@@ -312,6 +368,12 @@ CODE_CALLER_UP_TO = f"({CODE_CALLER} AND ts <= {{recorded_at:DateTime}})"
 # A run's live state the user's runs wrote, up to the second the erasure was recorded in,
 # as for `CODE_CALLER_UP_TO`: a person who keeps running agents writes more behind it.
 RUN_STATE_CALLER_UP_TO = f"({CODE_CALLER} AND updated_at <= {{recorded_at:DateTime}})"
+# The rows the user's runs recorded beside their live state (their checks), by when the
+# server stored each one, up to the second the erasure was recorded in.
+RUN_ROW_CALLER_UP_TO = f"({CODE_CALLER} AND recorded_at <= {{recorded_at:DateTime}})"
+# The same for the intents of the user's runs, by when each key was first reported: a row
+# written after the step is a new key or a key the step deleted, written again.
+RUN_INTENT_CALLER_UP_TO = f"({CODE_CALLER} AND first_seen <= {{recorded_at:DateTime}})"
 # The same for a code hook's events, by when the server stored each one: an event's `ts` is
 # the hook's clock, and a hook posts events it judged before the erasure after it.
 HOOK_CALLER_UP_TO = f"({CODE_CALLER} AND ingested_at <= {{recorded_at:DateTime}})"
@@ -327,6 +389,17 @@ REMINDER_ACCOUNTS = (
     f"(kind = '{REMINDER_KIND}' AND hasAny(JSONExtract(brief, 'accounts', 'Array(String)'), "
     "{spellings:Array(String)}))"
 )
+# A question task that names the user: addressed to one of their principals
+# (`q_addressed_to`, computed from the brief, stamped case-folded as `label_actor` stamps
+# it) or posted by their token (`from_subject`, under any case). The kind is reserved and
+# its brief and poster are never edited (server.tasks.domain.questions), so every row
+# version of a question matches alike.
+QUESTION_PEOPLE = (
+    f"(kind = '{QUESTION_KIND}' AND (has({{label_actors:Array(String)}}, q_addressed_to)"
+    " OR has({spellings:Array(String)}, lowerUTF8(from_subject))))"
+)
+# The tasks a user erasure deletes: the reminders and the questions that name the user.
+PERSON_TASKS = f"({REMINDER_ACCOUNTS} OR {QUESTION_PEOPLE})"
 
 
 def label_actors(spellings: Iterable[str]) -> list[str]:

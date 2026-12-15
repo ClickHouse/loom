@@ -118,13 +118,20 @@ def test_unexpected_failure_does_not_print_secret(monkeypatch, capsys):
     assert capsys.readouterr().err == "tracker feed refused: OSError\n"
 
 
-def test_a_provider_failure_prints_its_fixed_text(monkeypatch, capsys):
-    from server.clients.github_feed import FeedProviderError
+@pytest.mark.parametrize(
+    "kind,text",
+    [
+        ("FeedProviderError", "Linear feed RateLimited"),
+        ("FeedTokenRefused", "Linear feed CredentialRefused"),
+    ],
+)
+def test_a_provider_failure_prints_its_fixed_text(monkeypatch, capsys, kind, text):
+    from server.clients import github_feed
 
-    failure = FeedProviderError("Linear feed RateLimited")
+    failure = getattr(github_feed, kind)(text)
     monkeypatch.setattr(cli, "_run", AsyncMock(side_effect=failure))
     assert cli._command(SimpleNamespace()) == 1
-    assert capsys.readouterr().err == "tracker feed refused: Linear feed RateLimited\n"
+    assert capsys.readouterr().err == f"tracker feed refused: {text}\n"
 
 
 @pytest.mark.asyncio

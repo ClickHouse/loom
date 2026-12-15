@@ -2,17 +2,20 @@
 fields given (a begin's presence choice is `on` unless told otherwise), and a run scope
 opens its turn once on entry, in the async and the blocking form, beside the block: a
 failed, cancelled or stalled report never fails or holds the block, a report the block
-sends waits for it, and the close cancels one still in flight."""
+sends waits for it, and the close cancels one still in flight. A check carries its own id
+and only the fields given, and a scope reports it as `run.progress` checks."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import time
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 from loom import Agent, SyncAgent
-from loom.run import current_run
+from loom.run import check, current_run
 
 
 class _Transport:
@@ -230,4 +233,119 @@ def test_a_stalled_blocking_turn_report_never_holds_the_block() -> None:
     assert time.monotonic() - started < 5
     assert ops == ["/v1/run.begin", "/v1/run.progress", "/v1/run.complete"]
     assert t.cancelled == 1, "the close cancels the report"
+    assert t.bodies("/v1/run.complete")[0]["status"] == "completed"
+
+
+def test_a_check_carries_a_new_id_and_only_the_fields_given() -> None:
+    first, second = check("pytest", "pass"), check("pytest", "pass")
+    assert first["check_id"] != second["check_id"], "each check is its own"
+    assert first == {**first, "name": "pytest", "result": "pass", "source": "agent"}
+    assert set(first) == {"check_id", "name", "result", "source"}
+    full = check(
+        "pytest",
+        "fail",
+        command="pytest -q",
+        summary="2 failed",
+        requirement="R1",
+        duration_ms=900,
+        source="ci",
+        check_id="c-1",
+        ran_at="2026-12-01T10:00:00Z",
+    )
+    assert full == {
+        "check_id": "c-1",
+        "name": "pytest",
+        "result": "fail",
+        "source": "ci",
+        "command": "pytest -q",
+        "summary": "2 failed",
+        "requirement": "R1",
+        "duration_ms": 900,
+        "ran_at": "2026-12-01T10:00:00Z",
+    }
+
+
+async def test_progress_and_complete_send_checks_only_when_given() -> None:
+    t = _Transport()
+    agent = _agent(t)
+    one = check("ruff", "pass", check_id="c-1")
+    await agent.run.progress("r1", doing="x")
+    await agent.run.progress("r1", checks=[one])
+    await agent.run.complete("r1", checks=[one])
+    await agent.run.complete("r1")
+    bare, checked = t.bodies("/v1/run.progress")
+    closed, plain = t.bodies("/v1/run.complete")
+    assert "checks" not in bare and "checks" not in plain
+    assert checked["checks"] == closed["checks"] == [one]
+
+
+async def test_progress_and_complete_send_commits_and_a_pr_only_when_given() -> None:
+    t = _Transport()
+    agent = _agent(t)
+    one = {"sha": "a" * 40, "branch": "feat/x", "subject": "Add x"}
+    await agent.run.progress("r1", doing="x")
+    await agent.run.progress("r1", commits=[one], pr_number=42)
+    await agent.run.complete("r1", commits=[one], pr_number=42)
+    await agent.run.complete("r1")
+    bare, linked = t.bodies("/v1/run.progress")
+    closed, plain = t.bodies("/v1/run.complete")
+    for body in (bare, plain):
+        assert "commits" not in body and "pr_number" not in body
+    assert linked["commits"] == closed["commits"] == [one]
+    assert linked["pr_number"] == closed["pr_number"] == 42
+
+
+async def test_a_commits_datetime_is_sent_as_iso_text() -> None:
+    t = _Transport()
+    agent = _agent(t)
+    at = datetime(2030, 3, 1, 12, 0, tzinfo=UTC)
+    made = {"sha": "a" * 40, "committed_at": at}
+    await agent.run.progress("r1", commits=[made, {"sha": "b" * 40, "committed_at": "2030"}])
+    await agent.run.complete("r1", commits=[made])
+    (sent,) = t.bodies("/v1/run.progress")
+    (closed,) = t.bodies("/v1/run.complete")
+    assert [c["committed_at"] for c in sent["commits"]] == ["2030-03-01T12:00:00+00:00", "2030"]
+    assert closed["commits"] == [{"sha": "a" * 40, "committed_at": "2030-03-01T12:00:00+00:00"}]
+    assert made["committed_at"] is at, "the caller's dict is left as it was"
+    json.dumps([sent, closed])  # encodes, as httpx's json= must
+
+
+async def test_a_scope_reports_commits_and_its_pr() -> None:
+    t = _Transport()
+    async with _agent(t).run_scope(goal="g") as run:
+        await run.progress(commits=[{"sha": "b" * 40}], pr_number=7)
+    reported = t.bodies("/v1/run.progress")[-1]
+    assert reported["commits"] == [{"sha": "b" * 40}] and reported["pr_number"] == 7
+
+
+async def test_a_scopes_check_is_a_progress_report() -> None:
+    t = _Transport()
+    async with _agent(t).run_scope(goal="g") as run:
+        await run.check("pytest", "fail", command="pytest -q", requirement="R1")
+    _, reported = t.bodies("/v1/run.progress")
+    (sent,) = reported["checks"]
+    assert reported["run_id"] == "run-1" and "signal_seq" not in reported
+    assert {k: sent[k] for k in ("name", "result", "command", "requirement", "source")} == {
+        "name": "pytest",
+        "result": "fail",
+        "command": "pytest -q",
+        "requirement": "R1",
+        "source": "agent",
+    }
+
+
+def test_a_blocking_scopes_check_blocks() -> None:
+    t = _Transport()
+    with SyncAgent("o", "n", "ag", base_url="http://x", api_key="k") as sa:
+        sa._agent.transport = t  # type: ignore[assignment]
+        with sa.run_scope(goal="g") as run:
+            assert run.check("ruff", "pass") == {"run_id": "run-1"}
+    _, reported = t.bodies("/v1/run.progress")
+    assert [c["name"] for c in reported["checks"]] == ["ruff"]
+
+
+async def test_a_failed_check_report_never_fails_the_block() -> None:
+    t = _Transport(progress_error=RuntimeError("ledger down"))
+    async with _agent(t).run_scope(goal="g") as run:
+        assert await run.check("pytest", "pass") is None
     assert t.bodies("/v1/run.complete")[0]["status"] == "completed"

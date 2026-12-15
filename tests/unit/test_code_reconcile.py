@@ -13,6 +13,7 @@ import pytest
 
 from server.code.app.index.gitrepo import DiffEntry
 from server.code.app.index.reconcile import find_stale_paths, heal
+from server.code.store.index.repair_evidence import RetiredRow, capture_written_rows
 from tests.unit.code_fixtures import repo_config
 
 
@@ -21,13 +22,7 @@ class _Repo:
         self.rows = rows
         self.state: dict[str, dict[str, Any]] = {}
         self.calls: list[str] = []
-        self.repair_done: dict[str, str] = {}
-        self.repair_at: dict[str, int] = {}
-        self.ticks = 0
-
-    async def repair_clock(self):
-        self.ticks += 1
-        return self.ticks
+        self.repair_done: set[RetiredRow] = set()
 
     async def file_identities(self, org, ns):
         return [(p, c, "") for p, c in self.rows]
@@ -40,9 +35,11 @@ class _Repo:
 
     rewrite_state = set_state
 
-    async def set_repair_done(self, org, ns, head, paths, at=None):
-        self.repair_done.update(dict.fromkeys(paths, head))
-        self.repair_at.update(at or {})
+    async def set_repair_done(self, org, ns, head, evidence):
+        self.repair_done.update(evidence)
+
+    async def insert_rows(self, table, rows):
+        capture_written_rows(table, rows)
 
     async def live_symbols_for_paths(self, org, ns, paths, tier):
         return {p: [] for p in paths}
@@ -329,7 +326,7 @@ def test_a_cli_heal_moves_the_state_generation(monkeypatch: pytest.MonkeyPatch) 
     # The dependents step's own rows (its queue) are its tests' to pin.
     writes = [k for k in repo.writes if not k.startswith("dependents_")]
     assert writes == ["name_table"], "no watermark moves: a repair proves nothing else"
-    assert repo.repair_done == {"src/a.cpp": HEAD, "src/b.cpp": HEAD}
+    assert not repo.repair_done
     row = repo.state["name_table"]
     detail = json.loads(row["detail"])
     assert row["value"] == HEAD and (detail["by"], detail["files"]) == ("heal", 2)
@@ -1438,8 +1435,7 @@ async def test_a_full_cache_checks_scope_only_for_the_evicted_entry(monkeypatch)
 
 
 def test_a_heal_names_the_paths_it_reached_in_its_finished_repair() -> None:
-    """The finished repair has a repair row for each path the heal reached;
-    a heal the budget stopped names only the rounds it ran."""
+    """A heal that stops at its budget attests only to what the reached round wrote."""
     import time
 
     repo = _Generations()
@@ -1447,7 +1443,11 @@ def test_a_heal_names_the_paths_it_reached_in_its_finished_repair() -> None:
     async def show_file(git_dir, sha, path, max_bytes=0):
         return b"int x;"
 
-    async def ingest_file(*_a: Any, **_k: Any) -> Any:
+    async def ingest_file(reads, org, ns, *, path, **_kw):
+        await reads.insert_rows(
+            "code_files",
+            [{"org": org, "namespace": ns, "path": path, "version": 1, "tombstoned_at": True}],
+        )
         await asyncio.sleep(0.1)
         return _Moved()
 
@@ -1465,7 +1465,7 @@ def test_a_heal_names_the_paths_it_reached_in_its_finished_repair() -> None:
         )
     )
     assert res.partial and res.attempted == 1
-    assert repo.repair_done == {"src/a.cpp": HEAD}
+    assert {row.path for row in repo.repair_done} == {"src/a.cpp"}
 
 
 def test_an_indexed_path_the_entry_rules_refuse_is_gone_not_stale():
@@ -1561,7 +1561,7 @@ async def test_a_branch_added_while_an_older_worker_serves_settles_no_path_its_r
 
     tombstoned: list[str] = []
 
-    async def capture(_repo, _cfg, paths):
+    async def capture(_repo, _cfg, _head, paths):
         tombstoned.extend(paths)
         return []
 
@@ -1596,7 +1596,7 @@ class _Pass(_RepoWithBlobs):
     async def get_state(self, org, ns, key):
         return ""
 
-    async def retire(self, _repo, _cfg, paths):
+    async def retire(self, _repo, _cfg, _head, paths):
         self.tombstoned.extend(paths)
         self.rows3 = [r for r in self.rows3 if r[0] not in paths]
         return list(paths)  # one entry a path it tombstoned, as `_tombstone_gone` returns
@@ -1676,38 +1676,30 @@ async def test_a_pass_keeps_a_generated_file_indexed_for_its_declarations(
         assert detail["dropped"] == 0 and detail["gone"] == 0
 
 
-def test_a_heal_binds_each_repair_row_to_the_clock_after_its_own_write():
-    """A repair row's version is the clock read right after the heal wrote that path, not
-    the moment the heal records its end: a tombstone another writer wrote after the path
-    was written is past the row, however late the row lands."""
-    from types import SimpleNamespace
-
+def test_a_heal_attests_only_to_the_tombstones_it_flushed():
     repo = _Repo([])
-    order: list[tuple[str, str, int]] = []
 
-    async def show_file(git_dir, sha, path, max_bytes=0):
-        return None if path == "gone.py" else b"x = 1\n"
+    async def show_file(_git_dir, _sha, path, max_bytes=0):
+        return None if path == "unread.py" else b"x = 1\n"
 
-    async def ingest_file(reads, org, ns, *, path, **kw):
-        repo.ticks += 1
-        order.append(("ingest", path, repo.ticks))
-        return SimpleNamespace(skipped=False, chunks_new=0, chunks_moved=0, symbols_moved=0)
+    async def ingest_file(reads, org, ns, *, path, **_kw):
+        await reads.insert_rows(
+            "code_files",
+            [{"org": org, "namespace": ns, "path": path, "version": 7, "tombstoned_at": True}],
+        )
+        return _Moved()
 
     out = asyncio.run(
         heal(
             repo,
             _heal_cfg(),
             HEAD,
-            ["a.py", "b.py", "gone.py"],
+            ["a.py", "unread.py"],
             embedder=_Emb(),
             ingest_file=ingest_file,
             show_file=show_file,
             round_files=0,
         )
     )
-    assert out.no_source_paths == ["gone.py"]
-    assert set(repo.repair_at) == {"a.py", "b.py", "gone.py"}
-    for _kind, path, tick in order:
-        assert repo.repair_at[path] > tick, "the clock is read after the path's own write"
-    ends = max(repo.repair_at.values())
-    assert repo.ticks == ends, "no clock is read after the last path's write"
+    assert out.no_source_paths == ["unread.py"]
+    assert repo.repair_done == {RetiredRow("a.py", "code_files", "", "", "", 7)}

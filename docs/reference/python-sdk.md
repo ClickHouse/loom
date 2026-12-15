@@ -114,9 +114,13 @@ JSON responses are observed before typed conversion, error handling or retry. Bo
 SSE responses retain every opening producer and observe each complete frame before
 releasing its original bytes, including through raw buffered requests. Pending frames
 are limited to 4 MiB; malformed or interrupted observations protect the family and
-withhold unconfirmed bytes. Bound assistant streams request identity encoding and
-refuse compressed responses before output. Unbound streams keep their existing
-behavior.
+withhold unconfirmed bytes. A body or frame that is not UTF-8, a body that starts with
+a byte order mark and one whose arrays and objects nest more than 512 deep are
+malformed. The depth is counted in the decoded answer, where a key written twice holds
+its last value. An escape for half of a surrogate pair is read as that half, and a
+number of any length is read: an integer past the interpreter's digit limit is returned
+as a float infinity. Bound assistant streams request identity encoding and refuse
+compressed responses before output. Unbound streams keep their existing behavior.
 
 A marked response durably protects every known family before returning. A failed durable mark
 withholds the response. `with family.automatic():` classifies an application's callback;
@@ -267,6 +271,12 @@ process.
   `peer_id=`, `reason=`, `approved_sha256=` and `peer_approved_sha256=`.
   `namespaces.register` takes `review_policy=`, `curator_mode=`, `reminder_inbox=`,
   `proposal_policy=`, `user_corrections=` and `coverage_sweep=`.
+- **Agent drafts.** `namespaces.register` takes `document_review=` (`"agent_drafts"` or
+  `"off"`), and `knowledge.get` takes `draft="mine"` and `draft_id=`, each sent only when
+  given: the answer's `draft` holds the draft with its text, and a deleted document's
+  draft comes in an answer with `found: False`
+  ([reading drafts](../features/living-documents.md#reading-drafts)). An answer that
+  shows one of the three was not applied raises `NotAppliedError`.
 
 ### Typed shapes
 
@@ -350,6 +360,13 @@ What an agent framework holds between turns:
   `loom.pointers.search_request(prompt)` returns that body. `python -m loom pointers`
   prints the block for a prompt on standard input. See
   [code pointers for a task prompt](../guides/issue-code-pointers.md).
+- `await bot.code.why(path, start_line, end_line, repo=..., at_commit=...)` asks
+  [`code.why`](operations/code.md#codewhy) why those lines exist: the merged pull requests
+  that last changed them, the runs you can read linked to each, and the decisions linked to
+  the file. `end_line` defaults to `start_line` and `limit_prs` to 3; `repo`, `at_commit`
+  and `namespace` are sent only when given, so the server reads the deployment's code
+  namespace by default. Read `verdict` and `causes`
+  ([why a line exists](../features/code-index/history-and-prs.md#why-a-line-exists)).
 - `bot.run_scope(goal=...)` is an `async with` block that begins a run, stamps
   its `run_id` on the writes inside and labels every call inside with it (the
   `X-Loom-Run-Id` header, not a filter, so a call to an op whose input has no `run_id`
@@ -363,8 +380,19 @@ What an agent framework holds between turns:
   no version, and leaves the field out when no key has one. On entry the scope also
   sends a `run.progress` that opens the run's turn, beside the block, so the run reads
   `working` until it goes idle; the scope's `progress(...)` reports more and, while
-  that entry report is in flight, waits for it. In a `SyncAgent` scope, the scope's
-  `progress`, `note`, `append_note` and `trace` block.
+  that entry report is in flight, waits for it. The scope's
+  `check(name, result, command=..., summary=..., requirement=..., duration_ms=...)`
+  reports one check the run ran, which counts as the run's activity; `loom.run.check(...)`
+  builds the same dict for the `checks` of `bot.run.progress(...)` and
+  `bot.run.complete(...)`, with a new `check_id` unless given, so a resent dict is stored
+  once ([checks](../features/runs.md#checks)). The scope's
+  `intent(paths=..., symbols=..., diff=...)` records what the run is changing and answers
+  the other active runs on the same code (`RunClient.intent`, with `source="declared"` by
+  default, where you pass a one-sentence `summary`, or `source="edited"`); unlike
+  `progress`, a failure raises
+  ([intents and overlaps](../features/runs.md#intents-and-overlaps)). In a `SyncAgent`
+  scope, the scope's `progress`, `check`, `intent`, `note`, `append_note` and `trace`
+  block.
   `bot.run.complete(run_id, memories_used=[...], used_versions=[...])` sends the same
   list for a run closed by hand: one entry for each key, 0 for unknown
   ([the version a report names](../features/runs.md#the-version-a-report-names)). A run id that is not a
@@ -375,6 +403,28 @@ What an agent framework holds between turns:
   (or `since=`, `until=` for the caller's own labels in a window, `dry_run=True` to only
   count) cancels credit already posted. See [Runs](../features/runs.md) and
   [taking back a run's credit](../features/runs.md#taking-back-a-runs-credit).
+- `await bot.run.active(states=["waiting_on_person", "stuck"])` lists the active runs
+  of the agent's namespace and of the `namespaces` named, each with its `state`,
+  `reason` and checks, the caller's own first; `mine`, `repos`, `actors`, `clients`,
+  `task_id` and `closed_within_seconds` narrow it, and each is sent only when set
+  ([active runs](../features/runs.md#active-runs)).
+- `q = await scope.ask(question, options, recommended=...)` asks a person on the scope's
+  run (`question.ask`) and returns a `Question`; `await q.wait(timeout_s=None)` polls,
+  each poll sending the question's `inbox`, until the question is answered, settled by a
+  precedent, dismissed or past its deadline, and `q.label` reads the chosen option's
+  label. `q.refresh()` reads it again and `q.dismiss()` cancels it. Outside a scope,
+  `bot.questions.ask(..., run_id=...)` asks the same way,
+  `bot.questions.wait(question_id, inbox=...)` and `bot.questions.get(...)` read one,
+  and `bot.questions.answer(question_id, choice, text=..., note=...)` answers one as a
+  writer of its namespace.
+  `bot.questions.list(namespaces=[...])` lists the open questions for you or for anyone
+  (`all=True`: every one) as rows of `view_of`, after one `task.counts` call names the
+  inboxes that hold one; for other `statuses` it reads `inboxes` when given, else each
+  namespace's default inbox. Its answer names the `inboxes_read`, the `unreadable`
+  ones, and `for_me_applied`, false when a server a release behind listed other
+  people's questions too ([questions](../features/tasks-and-decisions.md#questions)).
+  In a `SyncAgent` scope, `ask` blocks and the caller waits with
+  `sa.questions.wait(q.question_id, inbox=q.inbox)`.
 
 ```python
 async with bot.session("thread-42", user_id="u1") as s:

@@ -37,6 +37,7 @@ from server.knowledge.api.models_corrections import (
     KnowledgeCorrectionsListInput,
     KnowledgeCorrectionsListOutput,
 )
+from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_cli_curator import _wired
 
@@ -102,6 +103,8 @@ class _Server:
         self.correction = correction
         self.next_cursor = next_cursor
         self.refusal = refusal
+        # The keys every answer carries beside its fields.
+        self.noted: dict[str, Any] = {}
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -149,7 +152,7 @@ class _Server:
                 else {"state": "cancelled", "reason": asked.reason.strip()}
             )
             answer = KnowledgeCorrectionsCancelOutput(correction=Correction(**{**held, **ended}))
-        return httpx.Response(200, json=answer.model_dump(mode="json"))
+        return httpx.Response(200, json={**answer.model_dump(mode="json"), **self.noted})
 
 
 @pytest.fixture(autouse=True)
@@ -644,6 +647,51 @@ def test_accept_exits_nonzero_on_a_partly_applied_plan(
         "plan state: partly_applied 1/2",
         "",
     ]
+
+
+def test_each_action_prints_the_servers_notes_on_standard_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `list`, `show`, a cancel sent or an accept, with `--apply` or without,
+    prints its text without what the answer says the server did not apply or could not
+    read, when the notes change standard output or the exit code, when `--json`, whose
+    answer holds both keys, prints them a second time, or when `show` or `accept` says no
+    correction has the id without the notes of that read or before them."""
+    done = {"plan_state": "applied", "applied_items": 2}
+    done["outcomes"] = [OUTCOMES[0], {**OUTCOMES[0], "item": "refunds", "memory_id": "m-2"}]
+    held = _planned(actions=["cancel", "apply"])
+    server = _wired(
+        monkeypatch,
+        tmp_path,
+        _Server(items=[_item("cor-a-01")], correction=held, accepted=done),
+    )
+    runs = [
+        ("list",),
+        ("show", CID),
+        ("cancel", CID, "--reason", "The handbook is old.", "--apply"),
+        ("accept", CID, "--sha256", HASH),
+        ("accept", CID, "--sha256", HASH, "--apply"),
+    ]
+    plain = [(_run(capsys, *argv), _run(capsys, *argv, "--json")) for argv in runs]
+    server.noted = NOTED
+    for argv, (text, as_json) in zip(runs, plain, strict=True):
+        assert (text[0], text[2]) == (0, "")
+        assert _run(capsys, *argv) == (0, text[1], NOTES)
+        code, out, err = _run(capsys, *argv, "--json")
+        # The answer holds both keys; standard error is what it was without them.
+        assert (code, err) == (0, as_json[2])
+        assert json.loads(out) == {**json.loads(as_json[1]), **NOTED}
+    server.correction = None
+    for action, more in (("show", ()), ("accept", ("--sha256", HASH))):
+        for flags in ((), ("--json",)):
+            code, out, err = _run(capsys, action, CID, *more, *flags)
+            assert (code, out) == (1, "")
+            assert (
+                err == f"{NOTES}loom corrections {action}: no correction you can read has this id\n"
+            )
+    # A cancel without `--apply` sends nothing, so there is no answer to print notes of.
+    code, _, err = _run(capsys, "cancel", CID, "--reason", "The handbook is old.")
+    assert (code, err) == (0, "")
 
 
 def test_show_and_accept_print_one_line_a_report(

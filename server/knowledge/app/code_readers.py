@@ -9,13 +9,15 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
-from collections.abc import Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 
 from server.auth.authz import row_reach
+from server.auth.context import current_auth
 from server.code.app.repo_scope import Repository, repositories_by_id, resolve_repository
 from server.code.domain.index.repos import RegistryUnread
 from server.observability import degradations
 from server.operations.base import Role
+from server.settings import settings
 
 
 async def readable_repo(org: str, ref: str) -> Repository | None:
@@ -74,3 +76,12 @@ class CodeReaders:
         distinct = sorted(set(code_namespaces))
         answers = await asyncio.gather(*(self.reads(cns) for cns in distinct))
         return dict(zip(distinct, answers, strict=True))
+
+
+def request_reads(org: str) -> Callable[[str], Awaitable[bool]] | None:
+    """Whether the principal of the request in flight reads a code namespace: its own
+    access, also on a deployment without authentication; None for a write no principal
+    makes (a worker's), which reads what its own rules allow."""
+    if current_auth() is not None or not settings.auth_actually_required():
+        return CodeReaders(org).reads
+    return None

@@ -161,6 +161,29 @@ def test_mcp_neither_deletes_nor_decides_a_skill_and_names_no_other_route(
     assert op.http_path in {r.path for r in build_router().routes}
 
 
+@pytest.mark.parametrize("name", ["knowledge.draft_decide", "collection.document_rules_set"])
+def test_a_persons_review_act_is_refused_over_mcp_and_served_over_http(name: str) -> None:
+    """Deciding a document draft and setting a collection's document rules are a
+    person's acts: refused by `loom_op` and by the tool name, sent to the user, and
+    still served over HTTP."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call
+    from server.transport.http import build_router
+
+    op = OPERATIONS_BY_NAME[name]
+    res = _call(name, {"org": "acme", "namespace": "col-arch"})
+    body = res["structuredContent"]
+    assert res["isError"] is True and body["code"] == "OP_NOT_ON_MCP"
+    # A draft is decided in the Library; the rules are set in the dashboard.
+    where = mcp_op._INSTEAD.get(name, mcp_op._NEEDS_THE_USER)
+    assert body["instead"] == where and where.startswith("this needs the user")
+    assert ("Library" in where) == (name == "knowledge.draft_decide")
+    assert "dashboard" in OPERATIONS_BY_NAME[name].reach
+    direct = asyncio.run(mcp_call._resolve_tool(9, op.mcp_tool_name, None, None, "all"))
+    assert direct["result"]["structuredContent"]["code"] == "OP_NOT_ON_MCP"
+    assert op.http_path in {r.path for r in build_router().routes}
+
+
 @pytest.mark.parametrize("name", sorted(mcp_op._INSTEAD))
 def test_a_readonly_refusal_says_read_only_only_for_a_write_alternative(name: str) -> None:
     """On readonly, only bulk_set, delete_version and a suite publish (whose alternative

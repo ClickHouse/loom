@@ -95,9 +95,9 @@ CLEARING_SETTINGS = {
 }
 # The event ledgers' retention, in both modes; every other deployment keeps them forever.
 RETENTION_SETTINGS = {"retention_agent_events_days": 90}
-# Entity extraction at a cell's write rate, re-embedding at a restore's and the cost cap
-# (settingsFileWithPostgres): under the Postgres authority only, so a ClickHouse-only cell
-# keeps the defaults.
+# Entity extraction at a cell's write rate, re-embedding at a restore's, the cost cap and
+# the ingest lanes (settingsFileWithPostgres): under the Postgres authority only, so a
+# ClickHouse-only cell keeps the defaults.
 POSTGRES_SETTINGS = {
     "entity_extract_pass_rows": 2000,
     "entity_extract_call_rows": 20,
@@ -108,6 +108,7 @@ POSTGRES_SETTINGS = {
     "embedding_worker_concurrency": 4,
     "embedding_worker_interval_seconds": 0,
     "default_daily_cost_cap_usd": 5,
+    "code_ingest_lanes": 8,
 }
 CLEAR_SWITCH = "LOOM_PG_PAYLOAD_CLEAR_ENABLED"
 # `helm test`'s pod: it probes health and runs no Loom process.
@@ -185,9 +186,9 @@ def check_no_cell_only_settings(overlays: tuple[str, ...], what: str) -> None:
 
 
 def check_postgres_only_settings() -> None:
-    """The extractor's and the embedding worker's sizes and the cost cap reach the cell's
-    settings file under the Postgres authority, below a value settingsFile names, and never
-    a ClickHouse-only cell's."""
+    """The extractor's and the embedding worker's sizes, the cost cap and the ingest lanes
+    reach the cell's settings file under the Postgres authority, below a value settingsFile
+    names, and never a ClickHouse-only cell's."""
     settings = yaml.safe_load(cell_settings_file(CELL))["settings"]
     for key, want in POSTGRES_SETTINGS.items():
         assert settings.get(key) == want, ("cell", key, settings.get(key))

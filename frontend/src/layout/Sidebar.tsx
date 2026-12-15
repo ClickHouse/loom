@@ -5,6 +5,7 @@ import { IconButton } from "../components/IconButton";
 import { Tip } from "../components/ui/Tooltip";
 import { useStore, viewHref, type AdminBadges, type View } from "../lib/state";
 import { countNewAgents, type MyNamespaceEntry, type WhoAmI } from "../api";
+import { countDocumentDrafts } from "../api/documentDraftCount";
 import { readSession, useAfterPaint, writeSession } from "../lib/afterPaint";
 import {
   sharedBudgetStatus,
@@ -114,7 +115,7 @@ export function reviewEntry(
 
 /** The rail's groups for a caller: `RAIL_GROUPS` with Review queue left out, listed, or
  *  listed with its badge. The badge counts the review items waiting: open conflicts,
- *  pending proposals and skill drafts. A count that is not known adds nothing. The sidebar
+ *  pending proposals, skill drafts and document drafts. A count that is not known adds nothing. The sidebar
  *  and the phone's More sheet both list these. */
 export function railGroups(entry: ReviewEntry, badges: AdminBadges | null): NavGroup[] {
   if (entry === "listed") return RAIL_GROUPS;
@@ -126,11 +127,12 @@ export function railGroups(entry: ReviewEntry, badges: AdminBadges | null): NavG
       if (entry === "hidden") return [];
       // Open conflicts warn; otherwise the entry keeps the Auto-resolved tab's icon.
       const icon = conflicts ? "warning" : item.icon;
+      const drafts = (badges?.skillDrafts ?? 0) + (badges?.documentDrafts ?? 0);
       return [
         {
           ...item,
           icon,
-          badge: (conflicts ?? 0) + (badges?.proposals ?? 0) + (badges?.skillDrafts ?? 0),
+          badge: (conflicts ?? 0) + (badges?.proposals ?? 0) + drafts,
           ...(badges?.upstreamFlagged ? { dot: UPSTREAM_DOT } : {}),
         },
       ];
@@ -159,6 +161,8 @@ export const ADMIN_GROUPS: NavGroup[] = [
       // Policies: history rules over what an agent may do next — forbid /
       // require an action based on the caller's own recent trace.
       { id: "admin:policies", label: "Policies", icon: "secure", scope: "namespace" },
+      // Legal holds: the documents a namespace admin preserves for a matter.
+      { id: "admin:legal_holds", label: "Legal holds", icon: "lock", scope: "namespace" },
       // Regression suites: the cases a change to the namespace's memory keys and document
       // addresses must not break. The entry opens the picked namespace's suites, and
       // `adminItems` lists it for a memory namespace alone. A shared collection's suites
@@ -347,6 +351,19 @@ export function Sidebar() {
           sharedSkillDraftCount({ org: identity.org, namespace: identity.namespace }, fresh)
             .then((count) => {
               next.skillDrafts = count;
+            })
+            .catch(() => {
+              /* hide */
+            }),
+        );
+      }
+      // The document drafts that wait, counted for a role that publishes them (a writer):
+      // the badge alone asks, and each tick counts again.
+      if (canCall("knowledge.draft_decide", roleHere, whoami)) {
+        tasks.push(
+          countDocumentDrafts({ org: identity.org, namespace: identity.namespace })
+            .then((count) => {
+              next.documentDrafts = count;
             })
             .catch(() => {
               /* hide */

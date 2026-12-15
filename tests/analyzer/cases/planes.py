@@ -1196,7 +1196,8 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     await IDN.search_names(ORG, [NS, "n2"], ["Nate"], op="memory.search", ch=ch)
     # the whole namespace's identity: the communities pass, the export, consolidation
     await IDN.namespace_mapping(ORG, NS, ch=ch)
-    await ER.resolve_entities_for_write(ch, org=ORG, namespace=NS, entity_texts=["Nate"])
+    # the resolver's reads for never-seen names: the blocking keys, a cut file's range
+    await ER.resolve_entities_for_write(ORG, NS, ["Nate", "src/app/entity_res"], ch=ch)
     await DC.neighbours(
         ch, org=ORG, namespace=NS, agent=AGENT, user_id="alice", session_id="s1", at=_DT
     )
@@ -1538,26 +1539,87 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _run_story_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The run reads no handler drive here reaches: a run's row with its version (the
-    summary fill of a session brief), the heads of several runs in one read, and the keys
-    of the decisions each of several runs recorded."""
+    summary fill of a session brief), the heads of several runs in one read, in full and
+    as run.active reads them, of a namespace and of a pull request, and the keys of the
+    decisions each of several runs recorded."""
     from server.memory.store import records
     from server.tasks.store import runs
 
     await runs.fetch_run(ch, ORG, NS, "r1", versioned=True)
     await runs.run_heads(ch, ORG, [(NS, "r1"), ("team", "r2")])
+    await runs.run_heads(ch, ORG, [(NS, "r1"), ("team", "r2")], columns=runs.ACTIVE_HEAD_COLUMNS)
+    await runs.run_heads(ch, ORG, [(NS, "r1"), ("team", "r2")], columns=runs.LINKED_HEAD_COLUMNS)
     await records.decision_keys_for_runs(ORG, NS, ["r1", "r2"], per_run=50, ch=ch)
 
 
 async def _run_state_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The run's live-state reads: one run's row, as run.progress and run.get read it
-    (their handlers stop at a missing run row), and the rows of several runs, with and
-    without the liveness window."""
+    (their handlers stop at a missing run row), the rows of several runs, with and
+    without the liveness window, and run.active's read of several namespaces, bare and
+    with every filter."""
     from server.tasks.store import run_state
 
     await run_state.fetch_state(ch, ORG, NS, "r1")
     pairs = [(NS, "r1"), ("team", "r2")]
     await run_state.states_of(ch, ORG, pairs)
     await run_state.states_of(ch, ORG, pairs, live_within_s=3600)
+    await run_state.namespace_states(ch, ORG, [NS, "team"])
+    await run_state.namespace_states(
+        ch,
+        ORG,
+        [NS],
+        closed_within_s=86_400,
+        task_id="T-1",
+        clients=["codex"],
+        actors=["human:ana@x.io"],
+        repo_ids=["0123456789"],
+    )
+
+
+async def _run_check_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A run's check reads: the count its limit takes before a write, its newest checks,
+    and the per-name summaries of several runs every reader shares."""
+    from server.tasks.store import run_checks
+
+    await run_checks.counts(ch, ORG, NS, "r1", ["c1", "c2"])
+    await run_checks.recent(ch, ORG, NS, "r1")
+    await run_checks.summaries(ch, ORG, [(NS, "r1"), ("team", "r2")])
+
+
+async def _run_intent_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The intent reads: run.intent's overlap read, its file arm and its unresolved-symbol
+    arm, each with the live-run subquery, and run.get's read of one run's intents, in its
+    repository and in every one."""
+    from server.tasks.store import run_intents
+
+    repo_id, member = "0123456789", "abcdefabcd"
+    files = [(repo_id, "src/a.py"), (member, "svc/use.py")]
+    await run_intents.overlap_hits(ch, ORG, repo_id, files, ["pkg.f"], ns=NS, run_id="r1")
+    await run_intents.for_run(ch, ORG, repo_id, NS, "r1")
+    await run_intents.for_run(ch, ORG, "", NS, "r1")
+
+
+async def _question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The question statements: a run's open questions and its questions (the `q_run_id`
+    bloom reads), a namespace's open questions for its caller and the counts of several
+    namespaces (both by the question inboxes they own), a poll's read by the whole sort
+    key, `task.list` and `task.counts` with `for_me`, and the decision record versions a
+    served answer reads."""
+    from server.memory.store import records
+    from server.tasks.store import questions, repo
+
+    me = ["human:ana@x.io"]
+    await questions.open_for_run(ORG, NS, "r1", limit=6, ch=ch)
+    await questions.for_run(ORG, NS, "r1", ch=ch)
+    await questions.open_for_namespace(ORG, NS, me, limit=1001, ch=ch)
+    await questions.question_counts(ORG, [NS, "team"], me, ch=ch)
+    task_id = "00000000-0000-4000-8000-000000000001"
+    await repo.fetch_task(ORG, task_id, inbox=f"questions-{NS}", ch=ch)
+    await repo.list_tasks(ORG, inbox=f"questions-{NS}", for_me=me, ch=ch)
+    await repo.inbox_counts(ORG, namespace=NS, me=me, ch=ch)
+    await records.decision_record_versions(
+        ORG, NS, [("decision:k", "00000000-0000-4000-8000-000000000002")], ch=ch
+    )
 
 
 async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2111,6 +2173,56 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.chosen_rows(ORG, NS, [pin], ch=ch)
 
 
+async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The statements of the lineage edge store (`server.memory.store.decision_sources`)
+    and the document head read the lineage takes (`documents.head_facts`)."""
+    from server.knowledge.store import documents
+    from server.memory.domain.lineage import LineageEdge
+    from server.memory.store import decision_sources as store
+
+    key = (NS, "loom-decisions", "-", "-", "k1")
+    edge = LineageEdge(
+        org=ORG,
+        key=key,
+        doc_namespace=NS,
+        source_uri="a.md",
+        memory_id=_UUID,
+        section="Intro",
+        doc_revision=1,
+        origin="document",
+        item_type="other_document",
+        item_time=None,
+        quotes=(),
+        outcome_quote_sha256="",
+        check_flags=(),
+        state="live",
+        cause="",
+        kept_by="",
+        pass_id="p",
+        version=5,
+    )
+    await store.write_edges([edge], ch=ch)
+    await store.edges_of_decisions(ORG, [key], ch=ch)
+    await store.edges_of_documents(ORG, NS, ["a.md"], namespace=NS, ch=ch)
+    await store.edges_of_documents(ORG, NS, ["a.md"], ch=ch)
+    await store.set_edge_state([edge], state="retired", cause="deleted", ch=ch)
+    await store.set_edge_state(
+        [edge], state="kept", kept_by="pinned", judged_version=3, scrub_text=True, ch=ch
+    )
+    await store.set_edge_state([edge], state="deleted", cause="retention", ch=ch)
+    await store.set_edge_state([edge], state="deleted", cause="erasure", ch=ch)
+    await store.rewrite_edges([(edge, 5)], ch=ch)
+    await store.drop_edges(ORG, [edge], ch=ch)
+    await store.kept_ids(ORG, [_UUID], ch=ch)
+    await store.kept_edges(ORG, NS, 20, ch=ch)
+    await store.edge_namespaces(refused=["x"], ch=ch)
+    await store.extractor_namespaces(refused=["x"], ch=ch)
+    await store.unbacked_keys(ORG, NS, 500, after="k0", ch=ch)
+    await store.unbacked_keys(ORG, NS, 500, doc=(NS, "a.md"), ch=ch)
+    await store.content_authors(ORG, NS, [("k1", "a" * 64)], ch=ch)
+    await documents.head_facts(ORG, NS, ["a.md"], ch=ch)
+
+
 async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A namespace's open reports: the count by kind, then the targets they are about;
     then what the reports on one of the namespace's own items state; then the open
@@ -2123,6 +2235,18 @@ async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     claims = [("k1", "a" * 64), ("k2", "b" * 64)]
     await store.open_on_memory_claims(ORG, NS, claims, reporter=None, per_claim=21, ch=ch)
     await store.open_on_memory_claims(ORG, NS, claims, reporter="alice", per_claim=21, ch=ch)
+
+
+async def _discussion_turn_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The turn-map reads by key: the maps of several revisions with their turns and with
+    the header columns only (`knowledge.get` without include_turns), then whether any
+    version of a map is stored at one key (`knowledge.move`'s whole-copy branch)."""
+    from server.knowledge.store import discussion_turns as store
+
+    keys = [(NS, "doc://a", 3), (NS, "doc://b", 1)]
+    await store.turn_maps_many(ORG, keys, ch=ch)
+    await store.turn_maps_many(ORG, keys, with_turns=False, ch=ch)
+    await store.has_turn_map(ORG, NS, "doc://a", 3, ch=ch)
 
 
 async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2139,6 +2263,43 @@ async def _report_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import corrections as store
 
     await store.newest_by_reports(ORG, NS, ["7f3c2a9e5b1d4c60", "2b8e6d1f0a4c7359"], ch=ch)
+
+
+async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every statement of `server.knowledge.store.legal_holds`: a namespace's active holds
+    (and those of several namespaces), their count and the namespaces holding one, a page
+    of holds (named namespaces, then every namespace the org-wide view reads), one hold
+    and the highest number, the holds an erasure marks; the head reads coverage makes (in memory and for a stored page), the
+    let-go set of a release, a hold's documents, the held documents per source tag and the
+    namespace's own retention."""
+    from server.knowledge.store import legal_holds as store
+
+    other = "n2"
+    pairs = [(NS, 7), (other, 9)]
+    await store.active_rows(ORG, NS, ch=ch)
+    await store.active_rows_in(ORG, [NS, other], ch=ch)
+    await store.active_count(ORG, NS, ch=ch)
+    await store.active_namespaces(ORG, None, ch=ch)
+    await store.active_namespaces(ORG, [NS, other], ch=ch)
+    page = {"include_released": True, "after": (NS, 7), "limit": 50, "ch": ch}
+    await store.rows_page(ORG, [NS, other], **page)
+    visible = (
+        " AND namespace NOT IN {ns_hidden:Array(String)}",
+        {"ns_hidden": ["restricted"]},
+    )
+    await store.rows_page(ORG, None, visible=visible, **page)
+    await store.row(ORG, NS, 7, ch=ch)
+    await store.last_number(ORG, NS, ch=ch)
+    await store.marked_candidates(ORG, NS, _DT, ch=ch)
+    await store.source_tags_of(ORG, NS, ["kb://a.md", "kb://b.md"], ch=ch)
+    await store.source_combos(ORG, NS, ["weekly", "standup"], ch=ch)
+    await store.document_rows(ORG, [NS, other], ch=ch)
+    await store.page_source_combos(ORG, pairs, ch=ch)
+    await store.page_document_presence(ORG, pairs, ch=ch)
+    await store.let_go(ORG, NS, 7, ["0" * 64], ch=ch)
+    await store.documents_page(ORG, NS, 7, after="kb://a.md", limit=101, ch=ch)
+    await store.on_hold_by_source(ORG, [NS, other], ch=ch)
+    await store.namespace_retention_days(ORG, NS, ch=ch)
 
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2803,6 +2964,9 @@ def cases() -> list[Case]:
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
     out.append(Case("runs.story_reads", "server.tasks.store.runs", _run_story_reads, {}))
     out.append(Case("run_state.reads", "server.tasks.store.run_state", _run_state_reads, {}))
+    out.append(Case("run_checks.reads", "server.tasks.store.run_checks", _run_check_reads, {}))
+    out.append(Case("run_intents.reads", "server.tasks.store.run_intents", _run_intent_reads, {}))
+    out.append(Case("questions.reads", "server.tasks.store.questions", _question_reads, {}))
     out.append(
         Case(
             "user_corrections.reads",
@@ -2870,6 +3034,9 @@ def cases() -> list[Case]:
     out.append(Case("skills", "server.identity.store.skills", _skill_reads, {}))
     out.append(Case("skill_fetches", "server.identity.store.skill_fetches", _skill_fetches, {}))
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
+    out.append(
+        Case("decision_sources", "server.memory.store.decision_sources", _decision_sources, {})
+    )
     out.append(Case("facts_source_status", "server.memory.app.facts", _facts_source_status, {}))
     out.append(
         Case("facts_pair_support", "server.memory.store.fact_graph", _facts_pair_support, {})
@@ -2938,6 +3105,14 @@ def cases() -> list[Case]:
     )
     out.append(
         Case(
+            "discussion_turns.reads",
+            "server.knowledge.store.discussion_turns",
+            _discussion_turn_reads,
+            {},
+        )
+    )
+    out.append(
+        Case(
             "waiting_corrections",
             "server.knowledge.store.corrections",
             _waiting_corrections,
@@ -2953,6 +3128,7 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("copy_rules", "server.memory.store.copy_rules", _copy_rules, {}))
+    out.append(Case("legal_holds", "server.knowledge.store.legal_holds", _legal_holds, {}))
     out.append(Case("copy_rule_runs", "server.memory.store.copy_rule_runs", _copy_rule_runs, {}))
     out.append(
         Case(

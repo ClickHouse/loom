@@ -40,13 +40,18 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import-okf /tmp/bundle --server-url "$PUBLIC_
   one). Pruning tombstones the row and permanently refuses its removed content.
 
 The last line reports the counts:
-`500 rows from the bundle into acme/shared-lessons: 0 written, 500 unchanged, 0 failed …,
+`500 rows from the bundle into namespace shared-lessons: 0 written, 500 unchanged, 0 failed …,
 0 pruned`.
 A concept refused because a
 [required regression suite](../architecture/regression-suites.md#a-batch-write) covers its
 key is one of the failed, and the line adds the count:
 `2 failed (2 refused by a required suite)`. Each prints the suite and the content hash to
 record passing results under; the next sync then writes it.
+When an answer names fields the server did not apply, or a part it could not read, the
+export and the import each end with one line for each distinct list of fields and one
+for each part on standard error, with the number of calls that carried it:
+`not applied by the server: <field>, ... (in <n> calls)` or
+`degraded: <entry> (in <n> calls)`.
 Exit 1 means the target could not be read or a write, link, delete, evidence batch or
 `--verify` failed; exit 2 means the import refused before any request: a lint finding, a
 prune guard, a path that is not a directory, or a missing `--agent`, token or org.

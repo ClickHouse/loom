@@ -20,9 +20,11 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
 
 use crate::{
-    capabilities::supports_namespace_hint, ApiError, CallFailure, CallMetadata, CallOptions,
-    CallResult, Capabilities, DeleteResponse, Error, GetResponse, RetryPolicy, SearchRequest,
-    SearchResponse, SetRequest, SetResponse, TokenClaims,
+    capabilities::supports_namespace_hint,
+    session_protection::{decode_answer, Unchecked},
+    ApiError, CallFailure, CallMetadata, CallOptions, CallResult, Capabilities, DeleteResponse,
+    Error, GetResponse, RetryPolicy, SearchRequest, SearchResponse, SetRequest, SetResponse,
+    TokenClaims,
 };
 use tokio::sync::Mutex;
 use unicode_general_category::{get_general_category, GeneralCategory};
@@ -86,6 +88,11 @@ pub struct Client {
     capabilities: Arc<Mutex<Option<(u64, Capabilities)>>>,
     pub(crate) run_context: Option<Arc<crate::run::RunContext>>,
     run_admission: Option<crate::run::RunPermit>,
+    /// The latch over the application's store; every clone shares it.
+    pub(crate) protection: Option<Arc<crate::session_protection::SessionProtection>>,
+    declare_protection: bool,
+    /// Calls of this client count as sent by the application on its own.
+    automatic: bool,
 }
 
 /// Explicit endpoints and nonempty tokens override LOOM_BASE_URL and LOOM_API_KEY.
@@ -100,6 +107,8 @@ pub struct ClientBuilder {
     retry: RetryPolicy,
     pacing: bool,
     ratelimit_max_wait: Duration,
+    protection: Option<Arc<dyn crate::SessionProtectionStore + UnwindSafe + RefUnwindSafe>>,
+    declare_protection: bool,
 }
 
 impl Client {
@@ -206,6 +215,8 @@ impl Client {
             retry: RetryPolicy::default(),
             pacing: true,
             ratelimit_max_wait: Duration::from_secs(15),
+            protection: None,
+            declare_protection: false,
         }
     }
 
@@ -439,6 +450,55 @@ impl Client {
         })
     }
 
+    /// Return a client whose calls count as sent by the application on its own (a
+    /// hook, a callback, a background flush), not chosen by an agent. It shares the
+    /// pool, the rate-limit state and the session protection store.
+    ///
+    /// Before each attempt of a session-content operation, of an operation this crate
+    /// does not know and of every route request, the returned client reads the store
+    /// and refuses to send with [`Error::AutomaticCaptureSuppressed`] once the store
+    /// reads anything but clean. On a client built without a store each such call is
+    /// refused with [`Error::SessionProtectionUnavailable`].
+    pub fn with_automatic_capture(&self) -> Self {
+        Self {
+            automatic: true,
+            ..self.clone()
+        }
+    }
+
+    /// Refuse a send the application makes on its own once the store does not read
+    /// clean. A client not marked by `with_automatic_capture` is never refused.
+    pub(crate) async fn automatic_allowed(&self, session_content: bool) -> Result<(), Error> {
+        if !self.automatic || !session_content {
+            return Ok(());
+        }
+        let Some(protection) = &self.protection else {
+            return Err(Error::SessionProtectionUnavailable);
+        };
+        if protection.protected().await {
+            return Err(Error::AutomaticCaptureSuppressed);
+        }
+        Ok(())
+    }
+
+    /// Check an answer's body before any of it reaches the caller.
+    pub(crate) async fn observed(&self, status: u16, body: &[u8]) -> Result<(), Error> {
+        match &self.protection {
+            Some(protection) => protection.observe(status, body).await,
+            None => Ok(()),
+        }
+    }
+
+    /// The error for an answer whose headers arrived and whose body did not, or was
+    /// dropped unread: with a store the conversation is protected and the answer
+    /// withheld.
+    pub(crate) async fn unobserved(&self) -> Option<Error> {
+        match &self.protection {
+            Some(protection) => Some(protection.refuse().await),
+            None => None,
+        }
+    }
+
     /// Call any dotted wire operation, decoding its response as `T`.
     ///
     /// Known operations use generated identity and retry policies. Unknown operations
@@ -497,6 +557,9 @@ impl Client {
         let idempotent = policy.is_some_and(|(_, idempotent, _, _, _)| *idempotent);
         let read_only = policy.is_some_and(|(_, _, read_only, _, _)| *read_only);
         let replayable = policy.is_some_and(|(_, idem, read_only, _, _)| *idem && !*read_only);
+        // An operation the generated table lacks counts as session content.
+        let session_content =
+            policy.is_none() || crate::wire_models::SESSION_CONTENT_OPS.contains(&op);
         options.validate(replayable)?;
         let retry = options.retry.as_ref().unwrap_or(&self.retry);
         let mut body = serde_json::to_value(request)
@@ -611,7 +674,16 @@ impl Client {
             None => self.auth.token().await?,
         };
         let mut ambiguity = None;
+        let mut last_metadata = None;
         loop {
+            // Checked before every dispatch: a mark between attempts stops the resend,
+            // and the refusal carries the metadata of the attempt that was sent.
+            if let Err(error) = self.automatic_allowed(session_content).await {
+                return Err(CallFailure {
+                    error,
+                    metadata: last_metadata.take(),
+                });
+            }
             attempt += 1;
             let mut request = self
                 .identified(
@@ -640,6 +712,8 @@ impl Client {
                     submission.store(true, Ordering::Release);
                 }
                 let (status, headers, response) = send(request, &mut metadata).await?;
+                // From the head until the body is in hand, a dropped call marks the store.
+                let mut unchecked = Unchecked::armed(self.protection.as_ref());
                 if status == StatusCode::UNAUTHORIZED {
                     self.auth.reject(&token);
                 }
@@ -649,12 +723,23 @@ impl Client {
                         submission.store(previously_submitted, Ordering::Release);
                     }
                 }
-                let bytes = response.bytes().await?;
-                Ok::<_, reqwest::Error>((status, headers, bytes))
+                let bytes = response.bytes().await;
+                unchecked.disarm();
+                Ok::<_, reqwest::Error>((status, headers, bytes?))
             }
             .await;
             let (error, allowed, hint) = match received {
                 Err(error) => {
+                    // The headers arrived and the body did not: nothing can be checked.
+                    if let Some(status) = metadata.status {
+                        if let Some(error) = self.unobserved().await {
+                            log::error!(target: "clickhouse_loom", "{op} session_protection status={status} attempts={sent} rid={request_id}");
+                            return Err(CallFailure {
+                                error,
+                                metadata: Some(Box::new(metadata)),
+                            });
+                        }
+                    }
                     if error.is_connect() {
                         if let Some(submission) = &submission {
                             submission.store(previously_submitted, Ordering::Release);
@@ -665,6 +750,14 @@ impl Client {
                     (Error::Transport(error.without_url()), allowed, None)
                 }
                 Ok((status, headers, bytes)) => {
+                    // Before the body is read as an error, retried or decoded.
+                    if let Err(error) = self.observed(status.as_u16(), &bytes).await {
+                        log::error!(target: "clickhouse_loom", "{op} session_protection status={} attempts={sent} rid={request_id}", status.as_u16());
+                        return Err(CallFailure {
+                            error,
+                            metadata: Some(Box::new(metadata)),
+                        });
+                    }
                     let api_error = (!status.is_success())
                         .then(|| ApiError::from_response(status.as_u16(), &headers, &bytes));
                     if api_error.as_ref().is_some_and(|error| {
@@ -695,6 +788,7 @@ impl Client {
                                     }
                                 }
                                 token = replacement;
+                                last_metadata = Some(Box::new(metadata));
                                 continue;
                             }
                             Ok(None) => {}
@@ -714,18 +808,20 @@ impl Client {
                                 metadata: Some(Box::new(metadata)),
                             });
                         }
-                        let result =
-                            serde_json::from_slice(&bytes).map_err(|source| Error::Protocol {
-                                status: status.as_u16(),
-                                source,
-                            });
+                        let result = decode_answer(&bytes).map_err(|source| Error::Protocol {
+                            status: status.as_u16(),
+                            source,
+                        });
                         if result.is_ok() {
                             log::info!(target: "clickhouse_loom", "{op} status={} elapsed_ms={} attempts={sent} rid={request_id}", status.as_u16(), started.elapsed().as_millis());
                         } else {
                             log::error!(target: "clickhouse_loom", "{op} invalid_response status={} attempts={sent} rid={request_id}", status.as_u16());
                         }
                         return match result {
-                            Ok(data) => Ok((CallResult { data, metadata }, token)),
+                            Ok(data) => {
+                                metadata.record_notes(&bytes);
+                                Ok((CallResult { data, metadata }, token))
+                            }
                             Err(error) => Err(CallFailure {
                                 error,
                                 metadata: Some(Box::new(metadata)),
@@ -746,6 +842,7 @@ impl Client {
                             paced += delay;
                             attempt = 0;
                             slept = Duration::ZERO;
+                            last_metadata = Some(Box::new(metadata));
                             continue;
                         }
                     }
@@ -792,6 +889,7 @@ impl Client {
             }
             tokio::time::sleep(delay).await;
             slept = slept.saturating_add(delay);
+            last_metadata = Some(Box::new(metadata));
         }
     }
 
@@ -853,6 +951,11 @@ impl Client {
         } else {
             request
         };
+        let request = if self.declare_protection {
+            request.header("x-loom-session-protection", "v1")
+        } else {
+            request
+        };
         match crate::auth::Auth::header(token).expect("credential was validated") {
             Some(authorization) => request.header(AUTHORIZATION, authorization),
             None => request,
@@ -906,6 +1009,34 @@ impl ClientBuilder {
         provider: impl crate::CredentialProvider + UnwindSafe + RefUnwindSafe,
     ) -> Self {
         self.provider = Some(Arc::new(provider));
+        self
+    }
+
+    /// Hold the session protection state of this client's conversation in an
+    /// application store.
+    ///
+    /// With a store the client checks every answer for the server's `mirrored` mark
+    /// before returning it, marks the store for a flagged answer, withholds an answer
+    /// it cannot check, and refuses the calls of [`Client::with_automatic_capture`]
+    /// once the store reads protected. A store alone sends no declaration; see
+    /// [`ClientBuilder::declare_session_protection`].
+    ///
+    /// The store must be unwind-safe so the builder can cross a `catch_unwind` boundary.
+    pub fn session_protection(
+        mut self,
+        store: impl crate::SessionProtectionStore + UnwindSafe + RefUnwindSafe,
+    ) -> Self {
+        self.protection = Some(Arc::new(store));
+        self
+    }
+
+    /// Send `X-Loom-Session-Protection: v1` on every request (default: false).
+    ///
+    /// The declaration is a promise that text of a private source reaches nothing
+    /// the application sends later on its own. It needs a
+    /// [`ClientBuilder::session_protection`] store: without one `build` fails.
+    pub fn declare_session_protection(mut self, declare: bool) -> Self {
+        self.declare_protection = declare;
         self
     }
 
@@ -965,6 +1096,11 @@ impl ClientBuilder {
     }
 
     pub fn build(self) -> Result<Client, Error> {
+        if self.declare_protection && self.protection.is_none() {
+            return Err(Error::Configuration(
+                "declare_session_protection needs a session_protection store".into(),
+            ));
+        }
         let api_key = self.api_key.filter(|key| !key.trim().is_empty());
         if (api_key.is_some() && (self.profile.is_some() || self.provider.is_some()))
             || (self.profile.is_some() && self.provider.is_some())
@@ -1071,6 +1207,13 @@ impl ClientBuilder {
             capabilities: Arc::new(Mutex::new(None)),
             run_context: None,
             run_admission: None,
+            protection: self.protection.map(|store| {
+                Arc::new(crate::session_protection::SessionProtection::new(
+                    store as Arc<dyn crate::SessionProtectionStore>,
+                ))
+            }),
+            declare_protection: self.declare_protection,
+            automatic: false,
         })
     }
 }
@@ -1216,7 +1359,7 @@ fn past_time_not_answered(op: &str, request: &Value, answer: &[u8]) -> Option<Er
     if sent.is_empty() {
         return None;
     }
-    let answer: Value = serde_json::from_slice(answer).ok()?;
+    let answer: Value = decode_answer(answer).ok()?;
     if answer.get(block).is_some_and(|value| !value.is_null()) {
         return None;
     }
