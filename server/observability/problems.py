@@ -753,12 +753,12 @@ def _drift_problems(settings: Any, state: HealthState) -> list[Problem]:
     deployment's: it is not ready, so the load balancer sends it nothing."""
     if not state.config_drift:
         return []
-    # A dashboard save sets both models. Publishing the environment cannot change either.
-    if settings.llm_provider_source() == "dashboard":
+    # A dashboard save sets both models. If the gateway refuses it, the CLI cannot publish.
+    if state.refused_configuration or settings.llm_provider_source() == "dashboard":
         single = (
             "On one server, restore the published environment and recreate the container. "
-            "The saved setup overrides the environment. Change the embedding model in "
-            "Settings → Models & keys. "
+            "Change the saved model in Settings → Models & keys. If the gateway refused "
+            "the setup, replace it with one the gateway accepts or reset it to the environment. "
         )
     # Use the write path's width when several labels share a code table.
     elif any(

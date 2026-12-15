@@ -613,13 +613,14 @@ async def test_a_refused_rebuilt_configuration_with_another_embedding_keeps_mode
         ) == before
         assert runtime._applied_version == ""
     assert "Gemini" in runtime.refused_configuration()
-    codes = {
-        p.code
-        for p in collect_problems(
-            s, HealthState(refused_configuration=runtime.refused_configuration())
-        )
-    }
-    assert "model_configuration_refused" in codes
+    state = HealthState(
+        refused_configuration=runtime.refused_configuration(),
+        config_drift=("LOOM_EMBEDDING_MODEL differs",),
+    )
+    problems = {p.code: p for p in collect_problems(s, state)}
+    assert "model_configuration_refused" in problems
+    assert "Models & keys" in problems["config_drift"].fix
+    assert "publish --yes" not in problems["config_drift"].fix
 
 
 def test_a_reset_to_the_environment_clears_a_refused_configuration(monkeypatch) -> None:
