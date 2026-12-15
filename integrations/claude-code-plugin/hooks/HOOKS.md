@@ -1879,26 +1879,35 @@ they had already run; none had the flag on its first <program> run.` The
   one by the tool that printed it: pytest's `1 failed, 12 passed in 0.52s`,
   vitest's `Tests 3 passed (3)`, ruff's `All checks passed!` or
   `Found 2 errors.`, mypy's last line, unittest's `Ran 4 tests in 0.1s` with
-  the `OK` or `FAILED` after it. A command of the exit-status table is a
-  check whose result is the call's exit status: `go test`, `cargo test`,
-  `npm test`, `pnpm test`, `yarn test`, `bun test`, `vitest`, `jest`, `tsc`,
-  `eslint`, `biome`, `make test`, `make lint`, `make check` and each prefix
+  the `OK` or `FAILED` after it. A command that only reads (`tail` of a
+  saved log, `cat`) is no check, whatever it prints: each read would report
+  an earlier run again. A command of the exit-status table is a check whose
+  result is the call's exit status: `go test`, `cargo test`, `npm test`,
+  `pnpm test`, `yarn test`, `bun test`, `vitest`, `jest`, `tsc`, `eslint`,
+  `biome`, `make test`, `make lint`, `make check` and each prefix
   `LOOM_CHECK_COMMANDS` names (comma-separated, 1 to 80 characters each),
   after a leading `VAR=value`, `time`, `npx`, `bunx`, `pnpm exec`, `uv run`
   or `poetry run`. The status is the command's last list part's, so the
-  table is read there alone, and only where no pipe takes the status
-  (`go test ./... | tee log` is none) and the host says how the call ended:
-  Claude Code runs PostToolUseFailure for a non-zero status, while Codex
-  hands the hook the output text alone, so under Codex only summary lines
-  are checks; a command sent to the background is none. A check's name never
-  carries the command's arguments. Its command is redacted, then cut to 300
-  characters from the part that runs the check; its summary line is read
-  before redaction and sent redacted, at most 300 characters; its id is the
-  call's `tool_use_id` and its place, at most four a call. Each check also
-  goes to the session's `run-checks` log in the temp directory (readable by
-  you only), and SessionEnd sends the newest 50 again with run.complete under
-  the same ids, which the server stores once; the close stays within 60,000
-  bytes by leaving out the oldest. Off the record no check is sent or kept.
+  table is read there alone, and only where no pipe or `&` takes the status
+  (`go test ./... | tee log` and `go test ./... &` are none) and the host
+  says how the call ended. Claude Code runs PostToolUseFailure for a
+  non-zero status, so its PostToolUse is a pass; another host's call counts
+  where it ran PostToolUseFailure or its result carries an exit code or an
+  error flag. Codex hands the hook the output text alone, so under Codex
+  only summary lines are checks. A command that did not end in the
+  foreground is none: one sent to the background, moved there or ended at
+  its timeout, or interrupted. A check's name never carries the command's
+  arguments. Its command is redacted, then cut to 300 characters from the
+  part that runs the check; its summary line is read before redaction and
+  sent redacted, at most 300 characters; its id is the call's `tool_use_id`
+  and its place, at most four a call. Each check also goes to the session's
+  `run-checks` log in the temp directory (readable by you only), and
+  SessionEnd sends the newest 50 again with run.complete under the same ids,
+  which the server stores once; the close stays within 60,000 bytes by
+  leaving out the oldest. A report or close the server refuses because its
+  new check ids would take the run past its limit of them
+  (`RUN_CHECKS_LIMIT`) goes again without its checks. Off the record no
+  check is sent or kept.
 - **loom-run, store writes.** run.complete's metadata carries `store_writes`:
   `{client, loom, native, harness}`, how many times the agent saved to Loom
   (a Loom memory write tool, or `loom_op` naming one), how many native memory
@@ -3207,7 +3216,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_PROMPT_PACK` (auto), `LOOM_PROMPT_PACK_MIN_CONF` (unset: low-risk, or a pick worded `high` or `medium`), `LOOM_PROMPT_PACK_TOP_K` (3)   | prompt-pack, loom-record, session-start                             | per-prompt code pointers (`auto`, `on`, `off`); their confidence gate and count                                                                      |
 | `LOOM_PROMPT_PACK_TIMEOUT_MS` (2500)                                                                                                          | prompt-pack                                                         | the bound for a prompt that asks for no pick: its repository lookup and its answer, together                                                         |
 | `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6000)                                                                                                     | prompt-pack                                                         | a searched bug report's bound, in place of the one above: its search asks for the listwise pick                                                      |
-| `LOOM_CHECK_COMMANDS` (unset)                                                                                                                 | capture                                                             | comma-separated command prefixes, each 1 to 80 characters, whose exit status is a check (**loom-run, checks**)                                       |
+| `LOOM_CHECK_COMMANDS` (unset)                                                                                                                 | capture, loom-record                                                | comma-separated command prefixes, each 1 to 80 characters, whose exit status is a check (**loom-run, checks**)                                       |
 | `LOOM_RUN_LEDGER` (on), `LOOM_PLUGIN_RUN_RETAIN` (server default)                                                                             | run                                                                 | the run ledger; keep, demote or expire the run's rows                                                                                                |
 | `LOOM_SESSION_END_WAIT` (off)                                                                                                                 | loom-record                                                         | on: the SessionEnd hook sends the session's close itself, for a host that ends with the client                                                       |
 | `LOOM_OBSERVE_SKIP_TOOLS`, `LOOM_OBSERVE_DEDUPE_S` (60)                                                                                       | capture                                                             | tools never observed; read dedupe window                                                                                                             |

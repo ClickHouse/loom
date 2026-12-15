@@ -366,11 +366,15 @@ vitest, ruff or mypy, named after that tool, or a command whose exit status is i
 result: `go test`, `cargo test`, `npm test`, `pnpm test`, `yarn test`, `bun test`,
 `vitest`, `jest`, `tsc`, `eslint`, `biome`, `make test`, `make lint`, `make check`, or a
 prefix the client's `LOOM_CHECK_COMMANDS` names. The exit status is read only from the
-last part of the shell command, and only where no pipe follows it: in
-`go test ./... | tee log` the status is `tee`'s. A check's name is the tool or the
-command without its arguments, so one name sums up every run of it. Codex tells its
-hooks no exit status, so a Codex session reports summary-line checks only. What the
-plugins send of a check is listed in
+last part of the shell command, and only where no pipe or `&` follows it: in
+`go test ./... | tee log` the status is `tee`'s. A call that did not end in the
+foreground (sent to the background, moved there or ended at its timeout, or
+interrupted) has no exit status, and a command that only reads, such as `tail` of a
+saved log, adds no check whatever it prints. A check's name is the tool or the command
+without its arguments, so one name sums up every run of it. Codex tells its hooks no
+exit status, so a Codex session reports summary-line checks only. A report or close
+that the run's limit of check ids refuses is sent again without its checks, so the
+run's state and its close still land. What the plugins send of a check is listed in
 [data handling](integrations/claude-code.md#data-handling).
 
 `run.get` answers the run's checks twice. `checks` holds one entry a check name, by

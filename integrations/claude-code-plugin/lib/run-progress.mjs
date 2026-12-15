@@ -36,7 +36,7 @@ import {
   resolveToken,
 } from "./loom-client.mjs";
 import { isLoomTool } from "./mentor-hint.mjs";
-import { appendChecks, checksOf, ranCheck } from "./run-checks.mjs";
+import { appendChecks, checksOf, ranCheck, withoutRefusedChecks } from "./run-checks.mjs";
 import { COMMIT_ID, readRunState, runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
 import { offView } from "./session-switches.mjs";
 import { LIST_SEPARATORS, commandText, normalizeToolName, shellWords, splitOutsideQuotes } from "./shell-command.mjs";
@@ -297,13 +297,25 @@ export function progressBody(scope, sessionId, fields, { marker = null, turns = 
   return off ? base : { ...base, ...fields };
 }
 
+/** A report with checks, its answer read: refused for the run's limit of
+ *  check ids, it goes again without them (`withoutRefusedChecks`). */
+async function sendChecks(body, opts) {
+  const again = withoutRefusedChecks(body, await postBoundedResult("run.progress", body, opts));
+  if (again) await postBoundedResult("run.progress", again, opts);
+}
+
 /** Send a run.progress. `wait` holds the process for the answer, within
  *  `timeoutMs`, where it would otherwise exit before the request is written
- *  (a Codex hook with a one-second budget); else fire and forget. Nothing
- *  reads the answer: a lost report is healed by the next one. */
+ *  (a Codex hook with a one-second budget); else fire and forget. A lost
+ *  report is healed by the next one; only a report with checks has its
+ *  answer read (`sendChecks`). */
 export async function sendProgress(body, { token, serverUrl, wait = false, timeoutMs } = {}) {
-  if (wait) await postBoundedResult("run.progress", body, { token, serverUrl, timeoutMs });
-  else postFireAndForget("run.progress", body, { token, serverUrl, timeoutMs });
+  const opts = { token, serverUrl, timeoutMs };
+  if (body.checks) {
+    const sent = sendChecks(body, opts);
+    if (wait) await sent;
+  } else if (wait) await postBoundedResult("run.progress", body, opts);
+  else postFireAndForget("run.progress", body, opts);
 }
 
 /** The checkout at `cwd`: its root and the scope resolved from it, with one
@@ -346,7 +358,8 @@ export async function afterToolProgress(
   const fields = {};
   if (!off) {
     fields.last_action = lastActionOf(payload, { root });
-    const checks = checksOf(event, payload, { env, now, sessionId: sid });
+    // Claude Code's copy: its host runs PostToolUseFailure for a failed command.
+    const checks = checksOf(event, payload, { env, now, sessionId: sid, statusByEvent: !inHook });
     if (checks.length) {
       appendChecks(sid, checks);
       fields.checks = checks;

@@ -5,6 +5,7 @@ import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 
@@ -20,8 +21,9 @@ import {
   isCheckCommand,
   ranCheck,
   sessionChecks,
+  withoutRefusedChecks,
 } from "../lib/run-checks.mjs";
-import { progressBody, progressDue, lastActionOf, signalOf } from "../lib/run-progress.mjs";
+import { progressBody, progressDue, lastActionOf, sendProgress, signalOf } from "../lib/run-progress.mjs";
 import { completeBody } from "../lib/run-hook.mjs";
 import { offAllows } from "../lib/off-record-gate.mjs";
 import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
@@ -44,8 +46,9 @@ function shell(command, output = "", { failed = false, ...extra } = {}) {
     : ["PostToolUse", { ...call, tool_response: { stdout: output, stderr: "", interrupted: false } }];
 }
 
-const ran = ([event, payload], env = {}) =>
-  checksOf(event, payload, { env, now: NOW }).map((c) => [c.name, c.result, c.summary]);
+// Claude Code's calls: its host runs PostToolUseFailure for a failed command.
+const ran = ([event, payload], env = {}, statusByEvent = true) =>
+  checksOf(event, payload, { env, now: NOW, statusByEvent }).map((c) => [c.name, c.result, c.summary]);
 
 test("each summary line names its check and reads its result", () => {
   const cases = [
@@ -106,13 +109,21 @@ test("a command of the exit-status table is a check that takes the call's status
   assert.deepEqual(ran(shell("go vet ./...")), []);
 });
 
-test("the exit status is the last part's, and only where no pipe takes it", () => {
+test("the exit status is the last part's, and only where no pipe or `&` takes it", () => {
   assert.deepEqual(ran(shell("cd pkg && cargo test")), [["cargo test", "pass", ""]]);
   assert.deepEqual(ran(shell("go test ./... | tee log")), []);
   assert.deepEqual(ran(shell("go test ./...; echo done")), []);
   assert.deepEqual(ran(shell("go test ./... || true")), []);
-  // A pipe inside quotes is the command's argument.
+  // A lone `&` sends the run to the background: the shell's status is no test's.
+  assert.deepEqual(ran(shell("go test ./... &")), []);
+  assert.deepEqual(ran(shell("go test ./... & wait")), []);
+  assert.deepEqual(ran(shell("go test ./... |& tee log")), []);
+  // A redirect is no `&`.
+  assert.deepEqual(ran(shell("go test ./... 2>&1")), [["go test", "pass", ""]]);
+  assert.deepEqual(ran(shell("go test ./... &>log", "", { failed: true })), [["go test", "fail", ""]]);
+  // A pipe or an `&` inside quotes is the command's argument.
   assert.deepEqual(ran(shell('go test -run "A|B" ./...')), [["go test", "pass", ""]]);
+  assert.deepEqual(ran(shell("go test -run 'A&B' ./...")), [["go test", "pass", ""]]);
   // A summary line counts whatever the pipe: pytest printed it.
   assert.deepEqual(ran(shell("pytest -q | tail -3", "5 passed in 0.3s\n")), [["pytest", "pass", "5 passed in 0.3s"]]);
 });
@@ -173,20 +184,45 @@ test("where nothing says how the call ended, only a summary line is a check", ()
     "PostToolUse",
     { session_id: SID, tool_name: "shell", tool_input: { command: ["bash", "-lc", command] }, tool_response: output },
   ];
-  assert.deepEqual(ran(codex("go test ./...", "--- FAIL: TestX\nFAIL\n")), []);
-  assert.deepEqual(ran(codex("pytest -q", "1 failed, 3 passed in 0.4s\n")), [
+  assert.deepEqual(ran(codex("go test ./...", "--- FAIL: TestX\nFAIL\n"), {}, false), []);
+  assert.deepEqual(ran(codex("pytest -q", "1 failed, 3 passed in 0.4s\n"), {}, false), [
     ["pytest", "fail", "1 failed, 3 passed in 0.4s"],
   ]);
-  // A command sent to the background, or interrupted, has not ended.
+  // A host other than Claude Code may run PostToolUse for a failed command:
+  // its result with no exit status says nothing, its failure event does.
+  assert.deepEqual(ran(shell("go test ./..."), {}, false), []);
+  assert.deepEqual(ran(shell("go test ./...", "", { failed: true }), {}, false), [["go test", "fail", ""]]);
+  // A command that did not end in the foreground has no status: sent to the
+  // background, moved there at the timeout or by the person, interrupted, or
+  // ended at the timeout.
   const [, background] = shell("go test ./...", "Command running in background", {
     tool_input: { command: "go test ./...", run_in_background: true },
   });
   assert.deepEqual(ran(["PostToolUse", background]), []);
-  const [, interrupted] = shell("go test ./...");
-  interrupted.tool_response.interrupted = true;
-  assert.deepEqual(ran(["PostToolUse", interrupted]), []);
+  const response = (extra) => ["PostToolUse", { ...shell("cargo test")[1], tool_response: extra }];
+  assert.deepEqual(ran(response({ stdout: "", stderr: "", interrupted: true })), []);
+  assert.deepEqual(ran(response({ timedOutAfterMs: 120000, backgroundTaskId: "b1" })), []);
+  assert.deepEqual(ran(response({ backgroundTaskId: "b2" })), []);
+  const [, stopped] = shell("go test ./...", "", { failed: true, is_interrupt: true });
+  assert.deepEqual(ran(["PostToolUseFailure", { ...stopped, error: "interrupted" }]), []);
+  const [, ended] = shell("make test", "", { failed: true });
+  assert.deepEqual(
+    ran(["PostToolUseFailure", { ...ended, error: "Exit code 143\nCommand timed out after 2m 0s" }]),
+    [],
+  );
   // Another tool's output is no check.
   assert.deepEqual(ran(["PostToolUse", { tool_name: "Read", tool_response: "3 passed in 0.1s" }]), []);
+});
+
+test("a command that only reads prints a summary line but runs no check", () => {
+  const read = shell("tail -5 /tmp/pytest.log", "==== 1 failed, 2 passed in 0.31s ====\n");
+  assert.deepEqual(ran(read), []);
+  assert.equal(ranCheck(read[1], {}), false);
+  assert.deepEqual(ran(shell("cd pkg && cat out.txt | grep passed", "3 passed in 0.1s\n")), []);
+  // A wrapper that ran the tests is no read.
+  assert.deepEqual(ran(shell("./run.sh 2>&1 | tail -5", "3 passed in 0.1s\n")), [
+    ["pytest", "pass", "3 passed in 0.1s"],
+  ]);
 });
 
 test("a check carries the call's id, time, length and subagent, and a redacted command", () => {
@@ -341,4 +377,53 @@ test("the bodies the wire fixture records for checks are the ones the plugin bui
   assert.equal("checks" in offBody, false);
   assert.ok(offAllows("run.complete", offBody));
   assert.equal(offAllows("run.complete", complete), false);
+});
+
+/** A server that refuses a run.progress with checks for the run's limit of
+ *  check ids, as the server answers it, and keeps the bodies it got. */
+async function limitedLoom(t) {
+  const got = [];
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (chunk) => (raw += chunk));
+    req.on("end", () => {
+      const body = JSON.parse(raw);
+      got.push(body);
+      res.writeHead(body.checks ? 409 : 200, { "content-type": "application/json" });
+      res.end(JSON.stringify(body.checks ? LIMIT_REFUSAL : { ok: true }));
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  return { got, opts: { token: "t", serverUrl: `http://127.0.0.1:${server.address().port}`, timeoutMs: 2000 } };
+}
+
+const LIMIT_REFUSAL = { detail: { code: "RUN_CHECKS_LIMIT", message: "past 2000", limit: 2000, held: 2000 } };
+
+test("a call the run's limit of checks refuses goes again without them", async (t) => {
+  const checks = [{ check_id: "c1", name: "pytest", result: "pass" }];
+  const close = { run_id: "cc-s", status: "completed", checks };
+  const { checks: _sent, ...rest } = close;
+  assert.deepEqual(withoutRefusedChecks(close, { status: 409, body: LIMIT_REFUSAL }), rest);
+  // Any other answer, or a body with no checks, is not sent again.
+  assert.equal(withoutRefusedChecks(close, { status: 200, body: {} }), null);
+  assert.equal(withoutRefusedChecks(close, { status: 409, body: { detail: { code: "CLAIM_LOST" } } }), null);
+  assert.equal(withoutRefusedChecks(rest, { status: 409, body: LIMIT_REFUSAL }), null);
+  // A report's wait and turn land, whether its sender waits or not.
+  const loom = await limitedLoom(t);
+  const report = { run_id: "cc-s", waiting: "", turn_open: true, checks };
+  await sendProgress(report, { ...loom.opts, wait: true });
+  assert.deepEqual(loom.got, [report, { run_id: "cc-s", waiting: "", turn_open: true }]);
+  loom.got.length = 0;
+  await sendProgress(report, loom.opts);
+  for (let waited = 0; waited < 5000 && loom.got.length < 2; waited += 20) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.deepEqual(
+    loom.got.map((body) => "checks" in body),
+    [true, false],
+  );
 });

@@ -27,7 +27,7 @@ import {
   resolveToken,
   userRowText,
 } from "./loom-client.mjs";
-import { CHECK_SUMMARY, UNITTEST, outputLines, runnerPart } from "./run-checks.mjs";
+import { CHECK_SUMMARY, OUTPUT_TAIL, UNITTEST, outputLines, runnerPart } from "./run-checks.mjs";
 import { commandText, normalizeToolName } from "./shell-command.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
 
@@ -93,7 +93,6 @@ const FAILING = /^(?:FAILED|ERROR) [^\s(]|^(?:FAIL|ERROR): \S+ \(|^\S+:\d+(?::\d
 const REASON = /^E {2,}\S/;
 // A command too long for the note is shown from its run (`runnerPart`).
 const COMMAND_MAX = 220;
-const TAIL = 4000; // the output's end the summary and the failing lines are read from
 const NOTE_MAX = 400; // the server cuts a brief note at this length
 
 function recordVerification(call, text, ts, ref, out) {
@@ -102,7 +101,7 @@ function recordVerification(call, text, ts, ref, out) {
   // others: a command that runs two checks must not report the second's pass
   // over the first's failure. Read before any redaction, which can take a
   // summary line with the secret before it.
-  const end = text.slice(-TAIL);
+  const end = text.slice(-OUTPUT_TAIL);
   const summaries = outputLines(end).filter((line) => CHECK_SUMMARY.test(line));
   const summary = [...summaries, ...(end.match(UNITTEST) || [])].join("; ");
   if (!summary) return;
@@ -116,7 +115,8 @@ function recordVerification(call, text, ts, ref, out) {
   // summary, where a runner prints its own, from the output redacted before
   // its cut and its split, less the first, which the cut may have broken.
   if (/\b(?:failed|errors?)\b/i.test(summary)) {
-    const lines = outputLines(redactTail(text, TAIL, token).slice(-TAIL)).slice(text.length > TAIL ? 1 : 0);
+    const tail = redactTail(text, OUTPUT_TAIL, token).slice(-OUTPUT_TAIL);
+    const lines = outputLines(tail).slice(text.length > OUTPUT_TAIL ? 1 : 0);
     const named = lines.filter((line) => FAILING.test(line));
     for (const line of (named.length ? named : lines.filter((line) => REASON.test(line))).slice(-3)) {
       const longer = `${note}; ${clip(line, 120)}`;

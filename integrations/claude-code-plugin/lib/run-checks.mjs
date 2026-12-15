@@ -6,9 +6,11 @@
 // 12 passed in 0.52s`, ruff's `All checks passed!`, mypy's and unittest's last
 // lines). A command of the exit-status table (`go test`, `make lint`, a prefix
 // LOOM_CHECK_COMMANDS names) is a check whose result is the call's exit
-// status, read only where the command's last list part runs it with no pipe:
-// the status is that part's alone. A check's name never carries the command's
-// arguments, since the run's checks are summed up by it.
+// status, read only where the command's last list part runs it with no pipe
+// and no `&`: the status is that part's alone. A command that only reads
+// (`tail` of a saved log) is no check, whatever it prints. A check's name
+// never carries the command's arguments, since the run's checks are summed
+// up by it.
 //
 // A check is sent when its call ran (run.progress) and kept in the session's
 // `run-checks` log, which SessionEnd sends again with run.complete under the
@@ -25,14 +27,22 @@ import path from "node:path";
 
 import { isErrorEvent } from "./after-tool.mjs";
 import { redactHead, redactSecrets } from "./loom-client.mjs";
-import { LIST_SEPARATORS, commandText, normalizeToolName, shellWords, splitOutsideQuotes } from "./shell-command.mjs";
+import {
+  LIST_SEPARATORS,
+  commandText,
+  normalizeToolName,
+  readsOnly,
+  shellWords,
+  splitOutsideQuotes,
+} from "./shell-command.mjs";
 import { startsRunner } from "./test-gate.mjs";
 import { visibleOutput } from "./test-report.mjs";
 import { readPrivateFile, removeFile, sessionStatePath, writePrivateFile } from "./tmp-state.mjs";
 
 export const CHECKS_PER_CALL = 4;
 export const CHECKS_AT_END = 50;
-// The output's end the summary lines are read from.
+// The output's end the summary lines are read from, and the session brief's
+// failing lines.
 export const OUTPUT_TAIL = 4000;
 // The session's close is kept within this many bytes: its oldest checks are
 // left out first, each sent already when it ran.
@@ -47,6 +57,12 @@ const DURATION_MAX = 86_400_000;
 const LOG_MAX = 256 * 1024;
 // A host's id for the call, which a check's id is made from.
 const CALL_ID = /^[\w.:-]{1,50}$/;
+// Claude Code's error text for a command it ended at its timeout.
+const TIMED_OUT = /^Command timed out after /m;
+// What makes a list part's exit status other than its program's: a pipe,
+// whose status is its last stage's, or a lone `&`, which sends what is before
+// it to the background (`>&`, `&>` and `\&` are none).
+const OTHER_STATUS = /\||(?<![&>\\])&(?![&>])/;
 
 // Keep only recognizable runner summaries. Full shell output can contain unrelated data.
 // A run of a minute or more ends its time with the clock form: `in 62.27s (0:01:02)`.
@@ -60,8 +76,7 @@ export const UNITTEST = /^Ran \d+ tests? in [\d.]+s\s+(?:OK|FAILED)(?: \([^)\n]*
 // The checkers whose summary lines CHECK_SUMMARY reads and that are no test
 // runner, at a part's start: bare, by a path or through `uv run`, `poetry run`
 // or `python -m`. A file path such as `mypy/build.py` is none.
-export const CHECKER =
-  /^\s*(?:\(\s*)?(?:(?:uv|poetry)\s+run\s+)?(?:\S*\/)?(?:python[\d.]*\s+-m\s+)?(?:mypy|ruff)(?![\w./-])/;
+const CHECKER = /^\s*(?:\(\s*)?(?:(?:uv|poetry)\s+run\s+)?(?:\S*\/)?(?:python[\d.]*\s+-m\s+)?(?:mypy|ruff)(?![\w./-])/;
 const PART_END = /\n|;|&&|\|\|/g;
 const SETS_UP = /^\s*(?:\(\s*)?(?:cd|export|source|\.)\s/;
 
@@ -200,27 +215,47 @@ function summaryChecks(output) {
   return found;
 }
 
+/** The checks the summary lines of the call's output name, none for a
+ *  command that only reads: `tail` of a saved log prints an earlier run's
+ *  line, and each read would report that run again. */
+function printedChecks(command, payload) {
+  return readsOnly(command) ? new Map() : summaryChecks(visibleOutput(payload).slice(-OUTPUT_TAIL));
+}
+
 /** Whether the shell call of `payload` may have run a check, for a report
  *  outside the throttle: its command starts one, or its output's end holds a
  *  summary line (a wrapper such as `just test` printed pytest's). */
 export function ranCheck(payload, env = process.env) {
   if (normalizeToolName(payload.tool_name || "") !== "Bash") return false;
-  if (isCheckCommand(commandText(payload.tool_input), env)) return true;
-  return summaryChecks(visibleOutput(payload).slice(-OUTPUT_TAIL)).size > 0;
+  const command = commandText(payload.tool_input);
+  return isCheckCommand(command, env) || printedChecks(command, payload).size > 0;
 }
 
-/** Whether the call failed, or null where nothing says. Claude Code runs
- *  PostToolUseFailure for a command that ended with a non-zero status, and
- *  another host may flag the result or give the status; Codex hands its hooks
- *  the output text alone, also of a failed command. A command sent to the
- *  background, or interrupted, has no status yet. */
-function callFailed(event, payload) {
-  if (payload.tool_input?.run_in_background === true) return null;
+/** The last list part of `command`, whose exit status is the call's, or ""
+ *  where OTHER_STATUS makes it another's; quoted text is the program's
+ *  arguments. */
+function statusPart(command) {
+  const parts = splitOutsideQuotes(command.replace(/\\\n/g, " "), LIST_SEPARATORS).filter((part) => part.trim());
+  const last = parts.at(-1)?.trim() ?? "";
+  return OTHER_STATUS.test(last.replace(/"[^"]*"|'[^']*'/g, "")) ? "" : last;
+}
+
+/** Whether the call failed, or null where nothing says. A host may give the
+ *  status in the result or flag a failed call. Claude Code (`statusByEvent`)
+ *  runs PostToolUseFailure for a command that ended with a non-zero status,
+ *  so its PostToolUse is a zero one; Codex hands its hooks the output text
+ *  alone, also of a failed command. A command that did not end in the
+ *  foreground has no status: one sent to the background, moved there by the
+ *  person or at its timeout (`backgroundTaskId`, `timedOutAfterMs`),
+ *  interrupted, or ended at its timeout. */
+function callFailed(event, payload, statusByEvent) {
+  const r = payload.tool_response && typeof payload.tool_response === "object" ? payload.tool_response : {};
+  const stopped = payload.tool_input?.run_in_background || payload.is_interrupt || r.interrupted;
+  if (stopped || r.backgroundTaskId || r.timedOutAfterMs || TIMED_OUT.test(String(payload.error || ""))) return null;
   if (isErrorEvent(event, payload)) return true;
-  const r = payload.tool_response;
-  if (!r || typeof r !== "object" || r.interrupted === true) return null;
   const status = r.exit_code ?? r.exitCode;
-  return status !== undefined && status !== null && Number(status) !== 0;
+  if (status !== undefined && status !== null) return Number(status) !== 0;
+  return statusByEvent ? false : null;
 }
 
 /** The subagent that made the call: its id whole, or "" when redaction would
@@ -234,20 +269,25 @@ const durationOf = (ms) => (Number.isFinite(ms) ? Math.min(DURATION_MAX, Math.ma
 /**
  * The checks the shell call of `payload` ran, at most CHECKS_PER_CALL, as
  * run.progress takes them: one a summary line names, and one for the exit
- * status of a command of the table that ends the command with no pipe, unless
- * a summary line named it already. Each one's id is the call's (`tool_use_id`,
- * else a hash of the session, the command and `now`) and its place. The
- * command is redacted before it is cut, and the summary line read before any
- * redaction, which could take the line with a secret before it.
+ * status of a command of the table that ends the command with no pipe and no
+ * `&`, unless a summary line named it already. `statusByEvent`: the host runs
+ * PostToolUseFailure for every command that failed (Claude Code), so a
+ * PostToolUse with no status is a pass. Each one's id is the call's
+ * (`tool_use_id`, else a hash of the session, the command and `now`) and its
+ * place. The command is redacted before it is cut, and the summary line read
+ * before any redaction, which could take the line with a secret before it.
  */
-export function checksOf(event, payload, { env = process.env, now = Date.now(), sessionId = payload.session_id } = {}) {
+export function checksOf(
+  event,
+  payload,
+  { env = process.env, now = Date.now(), sessionId = payload.session_id, statusByEvent = false } = {},
+) {
   if (normalizeToolName(payload.tool_name || "") !== "Bash") return [];
   const command = commandText(payload.tool_input);
-  const found = summaryChecks(visibleOutput(payload).slice(-OUTPUT_TAIL));
-  const parts = splitOutsideQuotes(command.replace(/\\\n/g, " "), LIST_SEPARATORS).map((p) => p.trim());
-  const last = parts.filter(Boolean).at(-1) ?? "";
-  const name = splitOutsideQuotes(last, ["|"]).length === 1 ? exitCheckName(last, env) : "";
-  const failed = name && !found.has(name) ? callFailed(event, payload) : null;
+  const found = printedChecks(command, payload);
+  const last = statusPart(command);
+  const name = last ? exitCheckName(last, env) : "";
+  const failed = name && !found.has(name) ? callFailed(event, payload, statusByEvent) : null;
   if (failed !== null) found.set(name, { result: failed ? "fail" : "pass", summary: "" });
   if (!found.size) return [];
   const ranAt = new Date(now).toISOString();
@@ -312,6 +352,16 @@ export function sessionChecks(sessionId, { tmp = os.tmpdir(), max = CHECKS_AT_EN
 /** Remove the session's log at its end. */
 export function endChecks(sessionId, { tmp = os.tmpdir() } = {}) {
   removeFile(logPath(sessionId, tmp));
+}
+
+/** `body`, a run.progress or run.complete the server answered with `res`,
+ *  without its checks where the run's limit of check ids refused it; null
+ *  for any other answer. A refused call wrote nothing, so it goes again
+ *  without them: the run's state, or its close, still lands. */
+export function withoutRefusedChecks(body, res) {
+  if (!body.checks || res.status !== 409 || res.body?.detail?.code !== "RUN_CHECKS_LIMIT") return null;
+  const { checks, ...rest } = body;
+  return rest;
 }
 
 /** `body`, a run.complete, with its oldest checks left out until it is at

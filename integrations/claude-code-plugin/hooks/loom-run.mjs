@@ -33,7 +33,6 @@
 
 import {
   planeEnabled,
-  postBounded,
   postBoundedResult,
   readStdinJson,
   requestTimeoutMs,
@@ -44,7 +43,7 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { readRecording } from "../lib/recording.mjs";
-import { endChecks, fitChecks, sessionChecks } from "../lib/run-checks.mjs";
+import { endChecks, fitChecks, sessionChecks, withoutRefusedChecks } from "../lib/run-checks.mjs";
 import {
   SIGNAL_EVENTS,
   checkoutFacts,
@@ -229,7 +228,10 @@ async function main() {
       if (remaining <= 0) return scheduleExit(0, 0);
       completeOpts = { ...opts, timeoutMs: Math.min(opts.timeoutMs, remaining) };
     }
-    await postBounded("run.complete", body, completeOpts);
+    const res = await postBoundedResult("run.complete", body, completeOpts);
+    // Refused for the run's limit of check ids, the close goes again without them.
+    const again = withoutRefusedChecks(body, res);
+    if (again) await postBoundedResult("run.complete", again, completeOpts);
     // The stash is removed by loom-session-memory, the last SessionEnd hook.
     return scheduleExit(0, 0);
   }
