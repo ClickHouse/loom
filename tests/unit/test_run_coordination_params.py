@@ -362,7 +362,8 @@ async def test_a_runs_links_bind_one_calls_shas_and_a_pending_scan_no_list() -> 
 
 @pytest.mark.asyncio
 async def test_a_prs_runs_bind_a_blamed_files_prs_and_shas_in_one_field() -> None:
-    """A caller passes the PRs and unmapped commits of one blame: a few hundred."""
+    """A blame passes a PR a line, at most `MAX_LINES`, and at most `MAX_UNMAPPED_COMMITS`
+    unmapped commits: 500 of each still bind in one field."""
     ch = RecordingCH().on("FROM loom.code_run_links", [])
     prs = list(range(1, 501))
     await run_links_store.for_prs(ch, "o", "r" * 10, prs)
