@@ -63,15 +63,15 @@ LINK_GROUP_COLUMNS = """pr_number, namespace, run_id,
        argMinIf(actor, version, actor != '') AS link_actor,
        argMinIf(client, version, client != '') AS link_client,
        if(minIf(presence = 'on', source != 'trailer') = 1, 'on', 'off') AS link_presence"""
-# not a setting: a call's shas and markers come first; the resolver links what is cut
+# not a setting: the shas and the run's markers come first; the resolver links the rest
 RUN_LINKS_LIMIT = 1000
-# not a setting: the runs docs give `run.get` the run's oldest 500 links
+# not a setting: `run.get` tells clients it answers at most 500 links (`RunCode.commits`)
 FOR_RUN_LIMIT = 500
-# not a setting: the runs docs give the resolver 500 pending commits a repository a pass
+# not a setting: a page; the cursor carries the rest to the next pass
 PENDING_BATCH = 500
 # not a setting: a statement's pairs or PR numbers, a few hundred, have a handful of markers each
 MARKERS_LIMIT = 5000
-# not a setting: a slice's PR numbers have a handful of runs each
+# not a setting: a call's PR numbers, at most 50 a history page, have a handful of runs each
 PR_RUNS_LIMIT = 5000
 # not a setting: a blame passes a few hundred commits, and a run pushes several of them
 DIRECT_RUNS_LIMIT = 500
