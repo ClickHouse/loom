@@ -20,7 +20,7 @@ use serde_json::Value;
 use tokio::time::Instant;
 
 use crate::{
-    session_protection::{SessionProtection, Unchecked},
+    session_protection::{decode_answer, SessionProtection, Unchecked},
     AssistantCitation, AssistantMessage, AssistantMessageRole, CallFailure, CallMetadata,
     CallOptions, CallResult, Client, Error, RouteRequest,
 };
@@ -648,7 +648,7 @@ impl Reading {
                 &mut self.answer,
             ))));
         }
-        let value: Value = serde_json::from_str(data).map_err(|_| protocol())?;
+        let value: Value = decode_answer(data.as_bytes()).map_err(|_| protocol())?;
         if !value.is_object() {
             return Err(protocol());
         }

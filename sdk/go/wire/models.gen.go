@@ -12008,6 +12008,17 @@ type MemoryHealthFootprint struct {
 	TokensPerRowEst *float64 `json:"tokens_per_row_est,omitempty"`
 }
 
+// MemoryHealthIdentity is a model used by Loom operations.
+type MemoryHealthIdentity struct {
+	PassState     string           `json:"pass_state"`
+	Healed        Optional[int64]  `json:"healed,omitempty"`
+	VariantGroups Optional[int64]  `json:"variant_groups,omitempty"`
+	RepairedRows  Optional[int64]  `json:"repaired_rows,omitempty"`
+	NotRederived  Optional[int64]  `json:"not_rederived,omitempty"`
+	ResidueRows   Optional[int64]  `json:"residue_rows,omitempty"`
+	SweptAt       Optional[string] `json:"swept_at,omitempty"`
+}
+
 // MemoryHealthInput is the request to memory.health.
 type MemoryHealthInput struct {
 	Org             string  `json:"org"`
@@ -12043,6 +12054,7 @@ type MemoryHealthOutput struct {
 	Conflicted      Optional[int64]                   `json:"conflicted,omitempty"`
 	StoreWrites     Optional[MemoryHealthStoreWrites] `json:"store_writes,omitempty"`
 	UserCorrections Optional[UserCorrectionRate]      `json:"user_corrections,omitempty"`
+	Identity        Optional[MemoryHealthIdentity]    `json:"identity,omitempty"`
 }
 
 // MemoryHealthStaleness is a model used by Loom operations.

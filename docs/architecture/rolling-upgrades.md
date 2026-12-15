@@ -5792,7 +5792,22 @@ full stop covers it.
      links in its scope too: once N serves again, file again every erasure N-1 ran since
      the rollback. The mixed-version gate does not check this rule.
 
-299. **An argument nests at most 100 arrays and objects, each dot of an object key
+299. **The one-time identity pass** (the `entity_redecide` worker; no migration): gated
+     on rule 290's migration. Its walk starts only once every live replica, in every
+     deployment, runs migration 240 or later (`fleet_at`), so no process that maps a name
+     without keys or stores a canonical name writes beside it, and the walk sees every row
+     N-1 wrote. Two N processes may both run it during a lease handover: every row it
+     writes is keyed by its content or a fixed id, a resumed pass starts from the
+     furthest cursor either left, and a second runner's delete waits behind the first's
+     unfinished mutation. `memory.health` answers `identity` on N; N-1 does not send the
+     field, which a client reads as null. A rollback leaves what the pass wrote. A build of
+     rule 290 or later reads the flattened and variant map rows and the re-derived links
+     as N does, and every build reads past the `upgrade_separated` entries; an older build
+     can re-point a map row the pass healed, and the pass, which runs once, does not heal
+     it again: a walk that starts over once its cursor expires with the status rows, as
+     after a rollback longer than their retention, passes every namespace it has swept.
+
+300. **An argument nests at most 100 arrays and objects, each dot of an object key
      counted as one** (no migration; no stored form, wire field or statement changes): N
      refuses a call with a deeper argument before validation with 422 `VALIDATION_FAILED`
      naming the argument, refuses with the same code a write whose handler builds a

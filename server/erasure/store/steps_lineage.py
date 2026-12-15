@@ -51,7 +51,7 @@ SCRUB_MARGIN: Final = 1_000_000_000  # 1 s in ns
 ROUND_KEYS: Final = 100_000
 # A key selected by this many rounds in a row did not take its stamp: the step fails and
 # the saga runs it again.
-ROUNDS_MAX: Final = 3
+ROUNDS_MAX: Final = 3  # not a setting: a failure bound
 
 _KEY_COLUMNS: Final = "namespace, agent, user_id, session_id, memory_key, doc_namespace, source_uri"
 _KEY: Final = f"({_KEY_COLUMNS})"
