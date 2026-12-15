@@ -1,7 +1,7 @@
 /**
  * What a collection and the namespace are called on screen, how long a title may be and the name
  * it derives, the order collections are listed in, how many the Library reads, and what a new
- * one may sit in or a moved one may go under.
+ * one may sit in or a moved one may go under, and the collections below one.
  *
  * A collection's name (`col-…`) is its address: grants, search scope and audit key on it,
  * and it is never used again once deleted. People see its title, which may repeat; the
@@ -162,4 +162,20 @@ export function isUnder(name: string, root: string, parentOf: Map<string, string
     seen.add(at);
   }
   return false;
+}
+
+/** The collections below `root`, at any depth, nearest first, then by name. */
+export function collectionsBelow(root: string, rows: CollectionEntry[]): CollectionEntry[] {
+  const out: CollectionEntry[] = [];
+  const seen = new Set([root]);
+  let level = [root];
+  while (level.length) {
+    const next = rows
+      .filter((c) => level.includes(c.parent) && !seen.has(c.namespace))
+      .sort((a, b) => a.namespace.localeCompare(b.namespace));
+    for (const c of next) seen.add(c.namespace);
+    out.push(...next);
+    level = next.map((c) => c.namespace);
+  }
+  return out;
 }

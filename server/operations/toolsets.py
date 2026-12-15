@@ -41,6 +41,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "conversation.undo_import",
         # A decision on a document draft is a person's, made outside the chat.
         "knowledge.draft_decide",
+        # A collection's document rules hold agents' writes: a person sets them.
+        "collection.document_rules_set",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",

@@ -4502,8 +4502,9 @@ class MemorySearchSettings(BaseModel):
     memory_search_floor_mode: Annotated[
         Literal["readmit", "ids_only", "drop"], CaseFolded, LIVE
     ] = "readmit"
-    # Per-attempt bound (seconds) on every embed a search makes. After the retries the query
-    # embed answers 503 EMBED_TIMEOUT, a side leg's embed (sub-query, set-expansion
+    # Per-attempt bound (seconds) on every embed a memory search makes and on a knowledge
+    # search's query embed. After the retries a query embed answers 503 EMBED_TIMEOUT
+    # (memory.ask drops its knowledge read), a side leg's embed (sub-query, set-expansion
     # phrase, date-difference operand) drops its leg, and an entity's embed drops that
     # entity's boost. 0 = unbounded.
     memory_search_embed_bound_s: Annotated[float, LIVE] = 2.5
@@ -6595,7 +6596,7 @@ class StorageSettings(BaseModel):
     # leases (`LOOM_PG_REQUEST_LEASE_SECONDS`, `LOOM_PG_DELIVERY_LEASE_SECONDS`).
     pg_lease_margin_seconds: float = Field(default=1.0, ge=0)
     # Revisions a waiting admission publishes itself for a writer that stopped before
-    # publishing them; the delivery worker publishes the rest.
+    # publishing them; the publication lanes publish the rest.
     pg_admission_help_rows: int = Field(default=20, ge=1)
     # Milliseconds a read or a check waits for earlier commits in its scope to reach
     # search before answering 503 PROJECTION_BEHIND; a diagnostic report waits as long,
@@ -6608,26 +6609,31 @@ class StorageSettings(BaseModel):
     # Seconds each process keeps its own backlog reading for
     # `GET /v1/health?include=postgres`.
     pg_backlog_health_cache_seconds: float = Field(default=10.0, ge=0, allow_inf_nan=False)
-    # Seconds the writing request holds its revisions' delivery; past it, the delivery
-    # worker or a waiting admission in the namespace publishes them instead.
+    # Seconds the writing request holds its revisions' delivery; past it, a publication
+    # lane or a waiting admission in the namespace publishes them instead.
     pg_request_lease_seconds: int = Field(default=5, ge=1)
     # Average ms between a process's publication flushes (one insert per table each),
     # capped at half `LOOM_PG_PROJECTION_WAIT_MS`; bursts up to a second's worth; 0: none.
+    # Also the ms between the starts of a publication lane's passes, at least 50.
     pg_publish_interval_ms: Annotated[int, LIVE] = Field(default=250, ge=0, le=2000)
+    # Publication lanes a cell runs, which publish the revisions a request did not; a
+    # process holds at most this many divided by the live processes, rounded up.
+    pg_publish_lanes: int = Field(default=2, ge=1)
     # Seconds the delivery workers hold a memory revision's or a knowledge document's
     # delivery before another may take it; also how long the conflict resolver sets aside
     # a row whose flagged peer is not yet in ClickHouse.
     pg_delivery_lease_seconds: int = Field(default=30, ge=5)
     # Background delivery of committed memory revisions and knowledge documents a request
-    # did not publish (the pg_delivery and knowledge_pg_delivery workers). The retention
-    # sweep workers run whatever it says.
+    # did not publish (the publication lanes, the pg_delivery and knowledge_pg_delivery
+    # workers). The retention sweep workers run whatever it says.
     pg_delivery_enabled: bool = True
     # Seconds between delivery and retention sweep passes while there is work.
     pg_delivery_interval_seconds: int = 2
     # Seconds between delivery and retention sweep passes that found nothing.
     pg_delivery_idle_interval_seconds: int = 10
-    # Deliveries one delivery pass publishes, the rows one retention sweep batch deletes,
-    # and the revisions one payload clearing batch checks.
+    # Deliveries one publication lane pass claims (a tenth in outage mode), the audit rows
+    # one delivery pass publishes, the rows one retention sweep batch deletes, and the
+    # revisions one payload clearing batch checks.
     pg_delivery_batch_rows: int = Field(default=500, ge=1)
     # Seconds between a retention sweep's walks from the head of its index, which find the
     # rows left below its cursor (one a concurrent sweep skipped, a job saved with an
@@ -7324,6 +7330,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "collection.create": 80,
     # It runs the purging erasure inline, as `erasure.request` does.
     "collection.delete": 2000,
+    # A rules write: the fleet's schema versions, the rules lease and one waited insert,
+    # as namespace.register's `document_rules` shape. Not measured.
+    "collection.document_rules_set": 150,
     "collection.list": 80,
     "collection.move": 80,
     "conflicts.allowlist_list": 80,
@@ -8197,6 +8206,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
         "ranked": 3000,
         "uses_brief": 1500,
     },
+    # "document_rules": a child of a collection holding document rules, which copies them
+    # under the rules lease with one waited insert. Not measured.
+    "collection.create": {"document_rules": 150},
     # The batched-insert shapes below (audited, webhook, undo, rewrite) are the base +
     # the default ch_batched_insert_wait_max_ms (50 ms), not a measured p99.
     # "audited": a high-sensitivity row was read, + its audit-row wait.
@@ -8285,6 +8297,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "mail": the request read its admins' mail limits and sent any email they allowed, a
     # mail server's round trip. grants.invite's figure, not a measured p99.
     "namespace.join": {"mail": 3000},
+    # "review_counts": `include_review_counts`, which counts the open document drafts and
+    # the open marks of the namespaces the caller publishes in, one grouped read each.
+    # Not measured.
+    "namespace.list_mine": {"review_counts": 180},
     # "document_rules": a call that sets the namespace's document rules, which takes the
     # rules lease, reads the stored rules, waits for its insert to be committed and
     # queues a reconcile focus item. "review_policy": a call that changes the namespace's

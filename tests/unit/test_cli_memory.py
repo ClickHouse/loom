@@ -40,6 +40,7 @@ from server.memory.api.models_admin import (
     MemoryConsolidateResult,
 )
 from server.memory.api.models_apply import MemoryApplyInput, MemoryApplyOutput
+from tests.unit.cli_commands import parsed
 from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.test_cli_curator import _wired
 
@@ -659,10 +660,38 @@ def test_a_preview_writes_the_rows_that_would_apply_with_their_versions_as_text(
         "  would_apply note/4",
         f"wrote 4 rows to {out_file}",
         "dry run: nothing was written; apply this plan with `loom memory apply "
-        f"--namespace team --from {out_file} --apply`",
+        f"--namespace team --from {out_file} --apply --org acme`",
         "",
     ]
     assert "  refused note/2: locked no_delete: audit" in out
+
+
+def test_the_apply_command_of_a_preview_carries_the_session_options(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the command a preview with `--out` prints leaves out the `--org` and
+    `--server` the preview was read with: copied, it applies the plan on the server and
+    org of the default session. Fails too when a plan file whose path holds a space
+    reaches the next run as two words, or when a preview given neither option prints
+    one."""
+    _wired(monkeypatch, tmp_path, _Wire(_preview_of(5, refused=2)))
+    folder = tmp_path / "my plans"
+    folder.mkdir()
+    out_file = folder / "plan.jsonl"
+    flags = ("--out", str(out_file), "--server", "https://loom.example")
+    code, out, _ = _run(capsys, "--tag", "old", *_EXPIRE, *flags)
+    assert code == 0
+    again = parsed(out.split("`")[1])
+    assert (again.memory_command, again.namespace, again.plan) == ("apply", "team", str(out_file))
+    assert again.dry_run is False
+    assert (again.org, again.server, again.profile) == ("acme", "https://loom.example", None)
+    # A run given no session option, with a plan file whose path is one plain word.
+    plain = tmp_path / "plan.jsonl"
+    preview = ["memory", "apply", "--namespace", "team", "--agent", "bot", "--tag", "old"]
+    assert cli.main([*preview, *_EXPIRE, "--out", str(plain)]) == 0
+    assert capsys.readouterr().out.split("`")[1] == (
+        f"loom memory apply --namespace team --from {plain} --apply"
+    )
 
 
 def test_a_delete_plan_has_no_block_in_its_head(

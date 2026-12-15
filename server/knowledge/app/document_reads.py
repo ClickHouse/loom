@@ -191,10 +191,30 @@ class ListRequest:
     stale_after: StaleBound | None = None  # the stale_since order's cursor
     # `has_open_draft` and `my_drafts`, resolved; None when neither is sent
     drafts: drafts.ListSelection | None = None
+    # With `protected`: the review rules of `namespaces`, whose prefixes the filter keeps
+    rules: Mapping[str, ReviewRules] | None = None
+
+    def protected_term(self, params: dict[str, Any]) -> str:
+        """The `protected` filter's term over the listed namespaces' prefixes; '' without
+        the filter."""
+        from server.knowledge.store import documents as documents_repo
+
+        if self.rules is None:
+            return ""
+        pairs = [(ns, p.prefix) for ns, r in self.rules.items() for p in r.protected_prefixes]
+        return documents_repo.protected_term(params, pairs)
+
+    def under_prefix(self, namespace: str, uri: str) -> bool:
+        """Whether a protected prefix of `namespace` covers `uri`: the `protected` filter's
+        rule for a mirrored copy, which holds no protection of its own."""
+        rules = (self.rules or {}).get(namespace, NO_RULES)
+        return document_review.covering_prefix(uri, rules.protected_prefixes) is not None
 
 
 async def resolve_list(input: KnowledgeListInput) -> ListRequest:
-    """Resolve authorized namespaces and the bound cursor before composing read plans."""
+    """Resolve authorized namespaces and the bound cursor before composing read plans.
+    `protected` reads the namespaces' rules here, refusing 503 `rules_unread` when it
+    cannot: a list of the documents agents must not write never leaves a prefix out."""
     date_range(input.since, input.until)  # refuses `until` earlier than `since`
     list_living.refuse_unpaired(input)
     input = input.model_copy(deep=True)
@@ -210,7 +230,8 @@ async def resolve_list(input: KnowledgeListInput) -> ListRequest:
     selection = await drafts.list_selection(
         input.org, namespaces, has_open_draft=input.has_open_draft, my_drafts=input.my_drafts
     )
-    request = ListRequest(input, tuple(namespaces), None, repo_id, drafts=selection)
+    rules = await document_rules.rules_for_many(input.org, namespaces) if input.protected else None
+    request = ListRequest(input, tuple(namespaces), None, repo_id, drafts=selection, rules=rules)
     if not input.cursor:
         return request
     if input.order == list_living.STALE_SINCE:
@@ -383,17 +404,28 @@ async def run_checked_list(
     )
     if request.drafts is not None:
         selection = replace(selection, drafts=partial(request.drafts.term, input.org))
+    if request.rules is not None:
+        selection = replace(selection, protected=request.protected_term)
     with private_work() if plan.marked else nullcontext():
         with own_write_reads():  # a document added a call ago
             ordinary, stale_cursor = await _ordinary_rows(request, selection, withheld)
             facts = await list_facts(
-                input.org, ordinary, request.namespaces, request.drafts, input.uri_prefix
+                input.org,
+                ordinary,
+                request.namespaces,
+                request.drafts,
+                input.uri_prefix,
+                rules=request.rules,
             )
         proofs = None
         mirrored = []
         if plan.marked:
             listing = await source_listing.collect(
-                plan, input, namespaces=list(request.namespaces), cursor=request.cursor
+                plan,
+                input,
+                namespaces=list(request.namespaces),
+                cursor=request.cursor,
+                covered=request.under_prefix if request.rules is not None else None,
             )
             mirrored = listing.rows
             proofs = listing.proofs if listing.proofs.mirrored else None
@@ -485,17 +517,24 @@ async def list_facts(
     namespaces: Sequence[str],
     selection: drafts.ListSelection | None = None,
     uri_prefixes: Sequence[str] = (),
+    *,
+    rules: Mapping[str, ReviewRules] | None = None,
 ) -> ListFacts:
     """What the parse records of the live rows of `rows` add to them (`list_parses`),
-    each row's replacer, the review rules of `namespaces` and, with a draft filter, the
-    drafts it lists under `uri_prefixes`, in concurrent reads."""
-    parsed, replacers, rules, listed = await asyncio.gather(
+    each row's replacer, the review rules of `namespaces` (`rules` when the request read
+    them) and, with a draft filter, the drafts it lists under `uri_prefixes`, in
+    concurrent reads."""
+    parsed, replacers, read, listed = await asyncio.gather(
         list_parses(org, rows),
         links_read.replacers(org, [(r["namespace"], r["source_uri"]) for r in rows]),
-        document_rules.rules_for_reader(org, namespaces, op="knowledge.list"),
+        (
+            document_rules.rules_for_reader(org, namespaces, op="knowledge.list")
+            if rules is None
+            else asyncio.sleep(0, rules)
+        ),
         selection.drafts(org, uri_prefixes) if selection is not None else asyncio.sleep(0, []),
     )
-    return ListFacts(parsed, replacers, rules, listed)
+    return ListFacts(parsed, replacers, read, listed)
 
 
 async def list_parses(org: str, rows: list[DocumentListRow]) -> document_parses.PageParses:

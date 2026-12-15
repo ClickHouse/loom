@@ -13,17 +13,17 @@ documents to the new rules, closing the marks of anchors the switch turned off i
 setter's name.
 
 A person is a `human:` actor (`review_actor`, `document_review.is_person`): protection
-holds agents' writes only. The acts only a person may take (changing protection or
-Agent drafts, deciding a draft, reading hidden text with `include_hidden`, choosing the
-hidden passages agents read with `hidden_visible`) pass one test, `require_person`: the
-acting actor is a person and the call came over HTTP.
+holds agents' writes only. The acts only a person may take (changing protection, Agent
+drafts or a collection's document rules, deciding a draft, reading hidden text with
+`include_hidden`, choosing the hidden passages agents read with `hidden_visible`) pass
+one test, `require_person`: the acting actor is a person and the call came over HTTP.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection, Iterable, Mapping, Sequence
-from contextlib import nullcontext
+from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
@@ -77,7 +77,9 @@ ROLLOUT_RETRY_S = 30  # not a setting: the wait while a replica runs an older bu
 
 # The acts only a person may take, and the reason and text (a `mark_notes.REFUSALS` key)
 # each act's refusal answers; a `person_only` refusal names its act in `refused_action`.
-PersonAct = Literal["protection", "prefixes", "include_hidden", "hidden_visible", "policy", "draft"]
+PersonAct = Literal[
+    "protection", "prefixes", "include_hidden", "hidden_visible", "policy", "draft", "rules"
+]
 PersonRefusal = Literal["person_only", "include_hidden_person_only"]
 _PERSON_REFUSALS: Mapping[PersonAct, tuple[PersonRefusal, str]] = {
     "protection": ("person_only", "protection_person_only"),
@@ -86,6 +88,7 @@ _PERSON_REFUSALS: Mapping[PersonAct, tuple[PersonRefusal, str]] = {
     "hidden_visible": ("person_only", "hidden_visible_person_only"),
     "policy": ("person_only", "policy_person_only"),
     "draft": ("person_only", "draft_person_only"),
+    "rules": ("person_only", "rules_person_only"),
 }
 
 
@@ -162,20 +165,10 @@ async def set_namespace_rules(
     change that would close marks on protected documents or documents held for review is
     refused (`judge_scope_change`), and only a person changes the protected prefixes or
     Agent drafts. OverloadedError `rules_busy` while another setter holds the lease."""
-    # both import anchoring, which reads these rules
+    # it imports anchoring, which reads these rules
     from server.knowledge.app import anchor_reconcile
-    from server.knowledge.app.writes import authorship_of
 
-    lease = RULES_LEASE.format(org=org, namespace=namespace)
-    async with leases.holding(lease, ttl_s=RULES_LEASE_TTL_S, wait_s=RULES_LEASE_WAIT_S) as held:
-        if not held:
-            raise OverloadedError(
-                "another change of this namespace's document rules is being stored; retry",
-                retry_after_s=2,
-                reason="rules_busy",
-            )
-        with sequential_reads():
-            existing = (await document_rules.read(org, [namespace])).get(namespace)
+    async with _rules_held(org, namespace) as existing:
         now = naive_utc_now_ms()
         fields, prefixes = await _judged(org, namespace, existing, change, actor=actor, at=now)
         if not fields:
@@ -190,12 +183,7 @@ async def set_namespace_rules(
             }
         if "document_review" in fields:
             fields |= {"review_set_by": actor, "review_set_at": now, "review_channel": channel}
-        author = authorship_of(agent="", session_id="", source_class=None)
-        identity = {k: author[k] for k in ("agent", "user_id", "session_id")}
-        row = document_rules.rules_row(
-            org, namespace, existing, **fields, **identity, updated_by=actor, updated_at=now
-        )
-        await document_rules.write(row)
+        row = await _store_rules(org, namespace, existing, fields, actor=actor, at=now)
     if prefixes is not None and prefixes.changed:
         await audit.emit(
             "knowledge.protected_prefixes",
@@ -232,6 +220,45 @@ async def admit_rules_change(org: str, namespace: str, change: RulesChange, *, a
     with sequential_reads():
         existing = (await document_rules.read(org, [namespace])).get(namespace)
     await _judged(org, namespace, existing, change, actor=actor, at=naive_utc_now_ms())
+
+
+@asynccontextmanager
+async def _rules_held(org: str, namespace: str) -> AsyncIterator[RulesRow | None]:
+    """Hold the namespace's rules lease and yield its stored rules row, read with
+    sequential consistency. OverloadedError `rules_busy` while another setter holds it."""
+    lease = RULES_LEASE.format(org=org, namespace=namespace)
+    async with leases.holding(lease, ttl_s=RULES_LEASE_TTL_S, wait_s=RULES_LEASE_WAIT_S) as held:
+        if not held:
+            raise OverloadedError(
+                "another change of these document rules is being stored; retry",
+                retry_after_s=2,
+                reason="rules_busy",
+            )
+        with sequential_reads():
+            existing = (await document_rules.read(org, [namespace])).get(namespace)
+        yield existing
+
+
+async def _store_rules(
+    org: str,
+    namespace: str,
+    existing: RulesRow | None,
+    fields: Mapping[str, Any],
+    *,
+    actor: str,
+    at: datetime,
+) -> RulesRow:
+    """Write `fields` over `existing` as the caller's identity tuple, `actor` the setter;
+    the row written."""
+    from server.knowledge.app.writes import authorship_of  # writes imports these rules
+
+    author = authorship_of(agent="", session_id="", source_class=None)
+    identity = {k: author[k] for k in ("agent", "user_id", "session_id")}
+    row = document_rules.rules_row(
+        org, namespace, existing, **fields, **identity, updated_by=actor, updated_at=at
+    )
+    await document_rules.write(row)
+    return row
 
 
 async def _judged(
@@ -327,9 +354,151 @@ async def _repo_fields(org: str, ref: str) -> dict[str, str]:
     return {"document_repo": repo.repo_id, "document_repo_ref": written_ref(ref)}
 
 
+CHILDREN_WITHOUT_MAX = 100  # not a setting: the child collections one answer names
+_CHILDREN_PAGE = 500  # not a setting: the child collections one rules read covers
+
+
+async def copy_rules(org: str, parent: str, namespace: str, *, actor: str, channel: str) -> bool:
+    """Give the new collection `namespace` the rules of `parent`, its parent ('' at the top
+    level), as the caller's identity tuple: the defaults when the parent holds none, so the
+    name does not keep a row a create of it cut short after its copy left. False, writing
+    nothing, when neither holds a row. Called by `collection.create` before the
+    collection's tree row, so nothing admits a write to it before it holds them."""
+    with sequential_reads():  # rules set on the parent a moment ago, on any replica
+        rows = await document_rules.read(org, [parent, namespace] if parent else [namespace])
+    if not rows:
+        return False
+    # every rule column, with who set it; a parent without a row holds the defaults
+    defaults = document_rules.default_rules()
+    source: Mapping[str, Any] = rows.get(parent) or defaults
+    async with _rules_held(org, namespace) as existing:
+        fields = {c: source[c] for c in defaults}
+        await _store_rules(org, namespace, existing, fields, actor=actor, at=naive_utc_now_ms())
+    await _audit_copy(
+        org,
+        namespace,
+        existing,
+        source,
+        actor=actor,
+        copied={"copied_from": parent, "channel": channel},
+    )
+    return True
+
+
+async def _audit_copy(
+    org: str,
+    namespace: str,
+    existing: RulesRow | None,
+    source: Mapping[str, Any],
+    *,
+    actor: str,
+    copied: Mapping[str, str],
+) -> None:
+    """Audit the prefixes and the policy the copy of `source` over `existing` changed, as
+    a set does, with `copied`."""
+    held = [p["prefix"] for p in existing["protected_prefixes"]] if existing else []
+    taken = [p["prefix"] for p in source["protected_prefixes"]]
+    added, removed = [p for p in taken if p not in held], [p for p in held if p not in taken]
+    if added or removed:
+        await audit.emit(
+            "knowledge.protected_prefixes",
+            org=org,
+            namespace=namespace,
+            actor=actor,
+            subject={"added": added, "removed": removed, **copied},
+        )
+    was = existing["document_review"] if existing else "off"
+    if source["document_review"] != was:
+        await audit.emit(
+            "knowledge.document_review",
+            org=org,
+            namespace=namespace,
+            actor=actor,
+            subject={"from": was, "to": source["document_review"], **copied},
+        )
+
+
+async def children_without(
+    org: str, namespace: str, rules: DocumentRulesOut, fields: Collection[str]
+) -> list[str]:
+    """The collections below `namespace`, at any depth, that the caller reaches and that
+    lack a rule `rules` holds in one of `fields` (the rule fields a call set, `_lacks`):
+    nearest first, then by name, at most CHILDREN_WITHOUT_MAX. A collection's rules cover
+    it alone, so these hold the rule only once someone sets it on them."""
+    from server.auth import sharing
+    from server.auth.context import current_auth
+
+    tree = await sharing.tree(org)
+    below: list[str] = []
+    level, seen = [namespace], {namespace}
+    for _ in range(sharing.MAX_DEPTH):
+        level = sorted(c for ns in level for c in tree.children.get(ns, ()) if c not in seen)
+        if not level:
+            break
+        seen.update(level)
+        below += level
+    if below and (auth := current_auth()) is not None:
+        reach = await sharing.roles(auth, org, below)
+        below = [ns for ns in below if reach.get(ns) is not None]
+    wanted = rule_values(rules)
+    out: list[str] = []
+    for start in range(0, len(below), _CHILDREN_PAGE):
+        page = below[start : start + _CHILDREN_PAGE]
+        with sequential_reads():  # rules Apply to child collections set a moment ago
+            rows = await document_rules.read(org, page)
+        out += [ns for ns in page if _lacks(_held_values(rows.get(ns), ns), wanted, fields)]
+        if len(out) >= CHILDREN_WITHOUT_MAX:
+            break
+    return out[:CHILDREN_WITHOUT_MAX]
+
+
+def rule_values(rules: DocumentRulesOut) -> dict[str, Any]:
+    """The four rule fields a call sets, as compared and audited: the prefixes sorted, so
+    their order is no change."""
+    return {
+        "document_review": rules.document_review,
+        "protected_prefixes": sorted(p.prefix for p in rules.protected_prefixes),
+        "document_auto_anchors": rules.document_auto_anchors,
+        "document_repo": rules.document_repo,
+    }
+
+
+def _held_values(row: RulesRow | None, namespace: str) -> dict[str, Any]:
+    """`rule_values` of a stored rules row; a collection without one holds the defaults."""
+    return rule_values(
+        _served(row, namespace, "") if row else DocumentRulesOut(namespace=namespace)
+    )
+
+
+def _lacks(held: Mapping[str, Any], wanted: Mapping[str, Any], fields: Collection[str]) -> bool:
+    """Whether a collection holding `held` lacks a rule `wanted` holds in one of `fields`."""
+    return any(_lacks_rule(f, held[f], wanted[f]) for f in fields)
+
+
+def _lacks_rule(field: str, held: Any, wanted: Any) -> bool:
+    """A prefix it does not protect, Agent drafts it does not hold, or another automatic
+    anchors switch or repository: holding more than `wanted` lacks nothing."""
+    if field == "protected_prefixes":
+        return not set(wanted) <= set(held)
+    if field == "document_review":
+        return bool(wanted != "off" and held == "off")
+    return bool(held != wanted)
+
+
 async def served_of(org: str, namespace: str) -> DocumentRulesOut:
-    """The namespace's rules as the caller is served them."""
-    return await served((await document_rules.read(org, [namespace])).get(namespace), namespace)
+    """The namespace's rules as the caller is served them, read with sequential
+    consistency: a change that replaces the whole prefix list is built on this read, and
+    one that missed a prefix set a moment ago would drop it."""
+    with sequential_reads():
+        row = (await document_rules.read(org, [namespace])).get(namespace)
+    return await served(row, namespace)
+
+
+async def stored_values(org: str, namespace: str) -> dict[str, Any]:
+    """`rule_values` of the namespace's stored rules, read with sequential consistency."""
+    with sequential_reads():
+        row = (await document_rules.read(org, [namespace])).get(namespace)
+    return _held_values(row, namespace)
 
 
 async def served(row: RulesRow | None, namespace: str) -> DocumentRulesOut:
@@ -337,10 +506,25 @@ async def served(row: RulesRow | None, namespace: str) -> DocumentRulesOut:
     who reads it."""
     if row is None:
         return DocumentRulesOut(namespace=namespace)
+    return _served(row, namespace, await _readable_name(row["org"], row["document_repo"]))
+
+
+async def served_rows(org: str, namespaces: Sequence[str]) -> dict[str, DocumentRulesOut]:
+    """namespace -> its rules as `served` serves them, for those of `namespaces` that hold
+    a rules row, in one read; each repository's readability is asked once."""
+    rows = await document_rules.read(org, namespaces)
+    names = {
+        repo: await _readable_name(org, repo)
+        for repo in sorted({r["document_repo"] for r in rows.values()} - {""})
+    }
+    return {ns: _served(row, ns, names.get(row["document_repo"], "")) for ns, row in rows.items()}
+
+
+def _served(row: RulesRow, namespace: str, repo_name: str) -> DocumentRulesOut:
     return DocumentRulesOut(
         namespace=namespace,
         document_repo=row["document_repo"],
-        document_repo_name=await _readable_name(row["org"], row["document_repo"]),
+        document_repo_name=repo_name,
         document_repo_ref=row["document_repo_ref"],
         document_auto_anchors=bool(row["document_auto_anchors"]),
         auto_anchors_set_by=row["auto_anchors_set_by"],

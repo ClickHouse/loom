@@ -1247,6 +1247,7 @@ jobs:
           tests/integration/test_proposal_triage_set.py
           tests/integration/test_required_suite_shared_rows.py
           tests/integration/test_document_suite_requirement.py
+          tests/integration/test_collection_document_rules.py
           tests/integration/test_copy_rules_stored.py
           tests/integration/test_copy_rule_erasure.py
           tests/integration/test_copy_rule_unattended.py
@@ -1599,6 +1600,7 @@ jobs:
           tests/integration/test_pg_retention_sweeps.py
           tests/integration/test_audit_verifier.py
           tests/integration/test_bench_drain_rate.py
+          tests/integration/test_pg_lanes.py
           tests/integration/test_worker_refused_picks.py
           tests/integration/test_knowledge_pg_heads.py
           tests/integration/test_update_metadata_check.py

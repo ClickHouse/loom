@@ -27,10 +27,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import shlex
 import sys
+from collections.abc import Sequence
 from typing import Any
 
+from loom import cli_output
 from loom.cli_output import print_notes
 from loom.cli_skill import (
     OP,
@@ -118,12 +119,13 @@ def fork_plan(
     replaced: dict[str, Any],
     target: dict[str, Any],
     checked: dict[str, Any],
+    session: Sequence[str] = (),
 ) -> dict[str, Any]:
     """What a fork of `original` into `namespace` would do, from the plan's reads: the
     original with its files, the mapping of `_replaced`, the target's latest revision
     with its files (empty when the namespace holds no such skill) and the check of the
     original's files under its own namespace. `command` is empty when the fork would
-    write nothing."""
+    write nothing, and ends with `session`, the session options the run was given."""
     source, name = str(original.get("namespace")), str(original.get("name"))
     sha = original.get("content_sha256")
     same_text = bool(replaced) and target.get("content_sha256") == sha
@@ -142,12 +144,13 @@ def fork_plan(
         )
         diff = diff_lines(_texts(target), _texts(original), labels)
     if not (same_text and records):
-        command = f"loom skill fork {source}/{name} --namespace {namespace} --apply"
+        words = ["loom", "skill", "fork", f"{source}/{name}", "--namespace", namespace, "--apply"]
         if replaced:
             # The revision this plan read: the one its reader has seen.
-            command += f" --expected-revision {replaced['revision']}"
+            words += ["--expected-revision", str(replaced["revision"])]
         if note:
-            command += f" --note {shlex.quote(note)}"
+            words += ["--note", note]
+        command = cli_output.shell_command(words, session)
     return {
         "original": {
             "namespace": source,
@@ -272,7 +275,8 @@ def _plan(args: argparse.Namespace, server: str | None, source: str, name: str) 
     checked, _ = _ask(args, server, OP, {"files": files}, source)
     if checked is None:
         return 2
-    plan = fork_plan(args.namespace, args.note, original, replaced, target, checked)
+    session = cli_output.session_words(args)
+    plan = fork_plan(args.namespace, args.note, original, replaced, target, checked, session)
     print(json.dumps(plan, indent=2) if args.json else render_fork_plan(args.namespace, plan))
     # The plan is built from these answers and holds neither key, so their notes follow
     # it with `--json` too. The read behind `replaced` is not printed, nor are its notes.

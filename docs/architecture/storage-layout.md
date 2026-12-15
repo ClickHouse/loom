@@ -609,15 +609,17 @@ read-your-writes alike.
 
 ### Leases
 
-`leases (name)` takes the lease and claim keys of `loom._migration_lock`: in Postgres
-mode every caller of `server/core/leases.py` holds a row, the provider configuration lock
-(`server/insights/store/provider_lock.py`) among them. Keys that no request path takes
-stay in the KeeperMap in both modes: the boot migrator's and the workers supervisor's
-(`server/core/schema/migrate_lease.py`), the storage authority's first-boot claim, which a
-replica configured for either authority contends for (`leases.keeper_holding`), and the
-probe and nonce keys ([how a table moves](#how-a-table-moves)). The KeeperMap
-`task_leases` and `agent_run_claims` become columns and keys of the rows they guard
-([merges and deletions](#merges-and-deletions)). Requirements:
+`leases (name)` holds, in Postgres mode, every lease and claim `server/core/leases.py` takes
+but `keeper_holding`'s, the provider configuration lock
+(`server/insights/store/provider_lock.py`) among them. The other keys of
+`loom._migration_lock` stay in the KeeperMap: the boot migrator's and the workers
+supervisor's (`server/core/schema/migrate_lease.py`), the storage authority's first-boot
+claim, which a replica configured for either authority contends for
+(`leases.keeper_holding`), a knowledge mirror latch proof's own key
+(`server/knowledge/store/mirror_latch.py`), and the cell probe's nonce key `cell-probe`
+([how a table moves](#how-a-table-moves)). The KeeperMap `task_leases` and
+`agent_run_claims` become columns and keys of the rows they guard ([merges and
+deletions](#merges-and-deletions)). Requirements:
 
 - a take is one upsert on the database clock that writes nothing while the row is live;
   otherwise it draws its token from a sequence (so no holder reuses one and a later holder's
@@ -951,7 +953,8 @@ deletion names its table here too (`tests/unit/test_storage_layout_rows.py`).
 | `acl_versions`, `blacklist_version`                                                                                            | Postgres `cache_generations`                                                                                                                                                                                                                                                  | none                                                                                                                                                                                                                                                                                                       |
 | `namespace_write_keys` (KeeperMap), `namespace_write_marks`                                                                    | Postgres `write_marks (org, namespace, surface)`                                                                                                                                                                                                                              | none                                                                                                                                                                                                                                                                                                       |
 | `graph_projections` (KeeperMap)                                                                                                | Postgres `graph_inflight`, `graph_writes`                                                                                                                                                                                                                                     | none; moved ahead of the waves ([rolling upgrades](rolling-upgrades.md), rule 246)                                                                                                                                                                                                                         |
-| KeeperMap `task_leases`, `agent_run_claims`, and the keys of `_migration_lock` but the cell probe and nonce keys               | `leases`, the claims where [leases](#leases) places them, and columns and keys of the rows they guard                                                                                                                                                                         | none                                                                                                                                                                                                                                                                                                       |
+| KeeperMap `task_leases`, `agent_run_claims`                                                                                    | columns and keys of the rows they guard                                                                                                                                                                                                                                       | none                                                                                                                                                                                                                                                                                                       |
+| the keys of `_migration_lock`                                                                                                  | where [leases](#leases) places them                                                                                                                                                                                                                                           | none                                                                                                                                                                                                                                                                                                       |
 | `knowledge_ingest_cancels`                                                                                                     | deleted: replaced by `knowledge_jobs.cancel_requested_at`                                                                                                                                                                                                                     | retires by rolling-upgrades rule 8                                                                                                                                                                                                                                                                         |
 
 Checked and kept: `memory` against `memory_embeddings` (`memory` is about 91 B per row
@@ -1356,11 +1359,11 @@ again ([billing](../operations/billing.md#what-can-be-lost)).
 
 ### Tables outside `schemas/schema.sql` (names that start with `_`)
 
-| Table                    | Today                         | Target                                                                                    | Kind  | Erasure                                                      | Wave    | Why, and code that names it                                                                                                                                                                                                                                                                                       |
-| ------------------------ | ----------------------------- | ----------------------------------------------------------------------------------------- | ----- | ------------------------------------------------------------ | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `_migrations`            | RMT(applied_at) `filename`    | stays                                                                                     | SoR   | outside the census (not in `schemas/schema.sql`); no content | —       | the ClickHouse migration ledger; named in `server/core/schema/migrate.py`, `server/core/rmt_carry.py`                                                                                                                                                                                                             |
-| `_migration_lock`        | KeeperMap `name`              | Postgres `leases` (its lease and claim keys); ClickHouse (the keys no request path takes) | Coord | outside the census (not in `schemas/schema.sql`); no content | 1, 2, 3 | KeeperMap keys that leases and claims write in the table the migrator creates, with no fencing token; the boot migrator's, the workers supervisor's, the storage authority's, the probe and nonce keys stay ([leases](#leases)); named in `server/core/leases.py`, `server/knowledge/store/mirror_latch.py`       |
-| `_provider_participants` | RMT(version) `participant_id` | merge into Postgres `instances`                                                           | Coord | outside the census (not in `schemas/schema.sql`); no content | 1       | a second process registry with heartbeats, host proofs and transition acknowledgements that provider rebuilds drain on (`server/insights/store/provider_participants.py`, `server/insights/app/provider_barrier.py`); one registry holds every process; named in `server/insights/store/provider_participants.py` |
+| Table                    | Today                         | Target                                                                 | Kind  | Erasure                                                      | Wave          | Why, and code that names it                                                                                                                                                                                                                                                                                       |
+| ------------------------ | ----------------------------- | ---------------------------------------------------------------------- | ----- | ------------------------------------------------------------ | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `_migrations`            | RMT(applied_at) `filename`    | stays                                                                  | SoR   | outside the census (not in `schemas/schema.sql`); no content | —             | the ClickHouse migration ledger; named in `server/core/schema/migrate.py`, `server/core/rmt_carry.py`                                                                                                                                                                                                             |
+| `_migration_lock`        | KeeperMap `name`              | Postgres `leases` and ClickHouse, as [leases](#leases) places its keys | Coord | outside the census (not in `schemas/schema.sql`); no content | before wave 1 | KeeperMap keys that leases and claims write in the table the migrator creates, with no fencing token; named in `server/core/leases.py`, `server/knowledge/store/mirror_latch.py`                                                                                                                                  |
+| `_provider_participants` | RMT(version) `participant_id` | merge into Postgres `instances`                                        | Coord | outside the census (not in `schemas/schema.sql`); no content | 1             | a second process registry with heartbeats, host proofs and transition acknowledgements that provider rebuilds drain on (`server/insights/store/provider_participants.py`, `server/insights/app/provider_barrier.py`); one registry holds every process; named in `server/insights/store/provider_participants.py` |
 
 ## The Postgres tables
 
@@ -1481,12 +1484,12 @@ and a table's wave is its row's Wave column; a wave moves together the tables it
 statements read together (a statement that spans the stores is rewritten, [statements
 that cross the stores](#statements-that-cross-the-stores)):
 
-| Wave | Tables                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Why                                                                             |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| 1    | the tables whose Wave column says 1, and with them the mover with `leases`, `table_moves`, `move_acks`, the process registry (with `_provider_participants`) and `jobs`; tokens, keys, identities, grants, namespaces, collections, configuration and secrets, the blacklist, the org model switch and retention default, with cache generations and the `namespaces`, `org_retention` and `sql_access` mirrors; extraction and namespace policies; the keys of `_migration_lock` whose callers move in it | security reads that today depend on `FINAL` or a fail-closed cache              |
-| 2    | the tables whose Wave column says 2, and with them `cursors`, `write_marks`; the queues, outboxes and webhook registrations, knowledge uploads and ingestion cancels, KeeperMap leases and claims, the keys of `_migration_lock` whose callers move in it and those of every caller whose tables stay in ClickHouse, `carry_acks`; tasks and runs; in place, the `knowledge_ingestions` rebuild, `task_events.event_id` and, in Postgres mode, the code-link worker's read of `memory_revisions`           | correctness that today rests on read-back claims and keys outside a transaction |
-| 3    | the tables whose Wave column says 3, and with them `operator_edges`, `context_offloads`, `conflict_allowlist`, `revision_relations`, the graph validity rows, and user-written state beyond memory heads: `shared`, working memory, records, briefs, guides, learnings, visits, conversation states, registrations; the keys of `_migration_lock` whose callers move in it; in place, version rows for the conversation tables' mutations, and the rebuilds a redaction owes the derived tables            | read-your-writes for state users write and read by key                          |
-| 4    | the tables whose Wave column says 4, the merges inside ClickHouse: `term_df`, `doc_lengths`, row links; in place, the `code_term_df` feed and the row-link backfill, the `org` rebuild of `usage_acted_credits` with the pair digest on `memory_usage_events`, then the vector levers                                                                                                                                                                                                                      | bytes and parts, proven ranking-neutral                                         |
+| Wave | Tables                                                                                                                                                                                                                                                                                                                                                                                                                                   | Why                                                                             |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| 1    | the tables whose Wave column says 1, and with them the mover with `table_moves`, `move_acks`, the process registry (with `_provider_participants`) and `jobs`; tokens, keys, identities, grants, namespaces, collections, configuration and secrets, the blacklist, the org model switch and retention default, with cache generations and the `namespaces`, `org_retention` and `sql_access` mirrors; extraction and namespace policies | security reads that today depend on `FINAL` or a fail-closed cache              |
+| 2    | the tables whose Wave column says 2, and with them `cursors`, `write_marks`; the queues, outboxes and webhook registrations, knowledge uploads and ingestion cancels, `carry_acks`; tasks and runs; in place, the `knowledge_ingestions` rebuild, `task_events.event_id` and, in Postgres mode, the code-link worker's read of `memory_revisions`                                                                                        | correctness that today rests on read-back claims and keys outside a transaction |
+| 3    | the tables whose Wave column says 3, and with them `operator_edges`, `context_offloads`, `conflict_allowlist`, `revision_relations`, the graph validity rows, and user-written state beyond memory heads: `shared`, working memory, records, briefs, guides, learnings, visits, conversation states, registrations; in place, version rows for the conversation tables' mutations, and the rebuilds a redaction owes the derived tables  | read-your-writes for state users write and read by key                          |
+| 4    | the tables whose Wave column says 4, the merges inside ClickHouse: `term_df`, `doc_lengths`, row links; in place, the `code_term_df` feed and the row-link backfill, the `org` rebuild of `usage_acted_credits` with the pair digest on `memory_usage_events`, then the vector levers                                                                                                                                                    | bytes and parts, proven ranking-neutral                                         |
 
 ### How a table moves
 
@@ -1614,26 +1617,25 @@ requirement below; the first wave's pull request is reviewed on them all:
    the ClickHouse-only path stays. A fresh Postgres-mode install records every move as
    flipped and has the refusing views, the shape of an upgraded deployment.
 
-The probe and nonce keys the `loom cell` commands write ([cells](cells.md)) prove the
-ClickHouse service is the cell's own and live, so they stay in KeeperMap with the other
-keys no request path takes, which stay there in both modes ([leases](#leases)), and a
-ClickHouse-only deployment keeps every key there. `_migration_lock` stays a KeeperMap
-table, checked at boot (`require_keeper` in `server/boot.py`) and by `loom doctor`, and
-`run_pass` in `server/workers/keeper_sweep.py` sweeps its dead keys in both modes and,
-in Postgres mode, the dead `loom.leases` rows too. `idempotency` does not move: under
-the Postgres authority every idempotent write op records in Postgres already
-(`server/transport/gates.py`), identity and admin ops included. A table that a
-Postgres-mode deployment deletes rather than moves while a build still reads or feeds it
-retires there by rolling-upgrades rule 8: N stops using it, keeping what feeds it while
-N-1 may read it, and a later release drops it in that mode alone.
-`memory_code_link_queue` is not deleted: in Postgres mode N stops reading it, and N+1
-drops the view that fills it there, after which no request reads or writes the queue,
-its rows leave by its TTL, and an erasure deletes from it; ClickHouse-only keeps both. A
-deployment already past such a release when it moves to Postgres has the mover make its
-drops after the authority migration's switch, from the record, and re-apply any it did
-not finish before a process boots, as requirement 8 does a flip's ClickHouse steps. A
-wave-4 merge inside ClickHouse is a backfill of the merged table, then the same
-retirement of the old ones; ClickHouse-only keeps the unmerged tables.
+The nonce key `cell-probe` the `loom cell` commands write ([cells](cells.md)) proves the
+ClickHouse service is the cell's own and live, so it stays in KeeperMap with the other keys
+[leases](#leases) lists there, and a ClickHouse-only deployment keeps every key there.
+`_migration_lock` stays a KeeperMap table, checked at boot (`require_keeper` in
+`server/boot.py`) and by `loom doctor`, and `run_pass` in `server/workers/keeper_sweep.py`
+sweeps its dead keys in both modes and, in Postgres mode, the dead `loom.leases` rows too.
+`idempotency` does not move: under the Postgres authority every idempotent write op records
+in Postgres already (`server/transport/gates.py`), identity and admin ops included. A table
+that a Postgres-mode deployment deletes rather than moves while a build still reads or feeds
+it retires there by rolling-upgrades rule 8: N stops using it, keeping what feeds it while
+N-1 may read it, and a later release drops it in that mode alone. `memory_code_link_queue`
+is not deleted: in Postgres mode N stops reading it, and N+1 drops the view that fills it
+there, after which no request reads or writes the queue, its rows leave by its TTL, and an
+erasure deletes from it; ClickHouse-only keeps both. A deployment already past such a
+release when it moves to Postgres has the mover make its drops after the authority
+migration's switch, from the record, and re-apply any it did not finish before a process
+boots, as requirement 8 does a flip's ClickHouse steps. A wave-4 merge inside ClickHouse is
+a backfill of the merged table, then the same retirement of the old ones; ClickHouse-only
+keeps the unmerged tables.
 
 ### Restores
 

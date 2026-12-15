@@ -43,11 +43,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import shlex
 import sys
 from collections.abc import Mapping
 from typing import Any
 
+from loom import cli_output
 from loom.cli_apply import add_apply_flags
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_output import notes
@@ -109,10 +109,11 @@ def command_line(args: argparse.Namespace, sha256: str) -> str:
     words += ["--version", str(args.version)]
     if args.agent != "*":
         words += ["--agent", args.agent]
-    for flag in ("user_id", "session_id", "org", "server", "profile"):
+    for flag in ("user_id", "session_id"):
         if getattr(args, flag):
             words += [f"--{flag.replace('_', '-')}", getattr(args, flag)]
-    return shlex.join([*words, "--apply", "--if-match-sha256", sha256])
+    after = ["--apply", "--if-match-sha256", sha256]
+    return cli_output.shell_command(words, cli_output.session_words(args), after)
 
 
 def version_marks(row: Mapping[str, Any]) -> list[str]:

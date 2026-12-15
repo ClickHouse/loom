@@ -370,8 +370,8 @@ def _wire_postgres(
         if refused:
             raise RuntimeError("ClickHouse refused the copy")
 
-    async def _held(org, ns, ids, *, ch):
-        return held(out.committed, ids)
+    async def _held(keys, *, ch):
+        return held(out.committed, keys)
 
     async def _complete(seqs, done, **_):
         assert done == pg_memory.SEARCH_DOC
@@ -389,14 +389,14 @@ def _wire_postgres(
     monkeypatch.setattr(lifecycle, "reemit_embedding_rows_for_keys", _reemit)
     monkeypatch.setattr(pg_publish, "commit", _commit)
     monkeypatch.setattr(pg_publish, "publish", _publish)
-    monkeypatch.setattr(pg_publish, "held_documents", _held)
+    monkeypatch.setattr(pg_publish, "held_document_keys", _held)
     return out
 
 
 def _holding(*keys: str) -> _Held:
     """ClickHouse holds the document of each committed row of these keys, at its version."""
-    return lambda rows, ids: (
-        {pg_publish.document_id(r) for r in rows if r["memory_key"] in keys} & set(ids)
+    return lambda rows, asked: (
+        {pg_publish.document_key(r) for r in rows if r["memory_key"] in keys} & set(asked)
     )
 
 

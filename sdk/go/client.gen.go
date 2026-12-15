@@ -803,6 +803,12 @@ type CollectionDeleteInput = wire.CollectionDeleteInput
 // CollectionDeleteOutput is the response from collection.delete.
 type CollectionDeleteOutput = wire.CollectionDeleteOutput
 
+// CollectionDocumentRulesSetInput is the request to collection.document_rules_set.
+type CollectionDocumentRulesSetInput = wire.CollectionDocumentRulesSetInput
+
+// CollectionDocumentRulesSetOutput is the response from collection.document_rules_set.
+type CollectionDocumentRulesSetOutput = wire.CollectionDocumentRulesSetOutput
+
 // CollectionEntry is a model used by Loom operations.
 type CollectionEntry = wire.CollectionEntry
 
@@ -6577,6 +6583,19 @@ func (s CollectionService) Delete(ctx context.Context, namespace string, opts ..
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[CollectionDeleteOutput](s.client, ctx, "collection.delete", in)
+}
+
+// DocumentRulesSet calls collection.document_rules_set.
+// Use WithInput to supply additional request fields.
+func (s CollectionService) DocumentRulesSet(ctx context.Context, opts ...Option[CollectionDocumentRulesSetInput]) (*CollectionDocumentRulesSetOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[CollectionDocumentRulesSetOutput](s.client, ctx, "collection.document_rules_set", in)
 }
 
 // List calls collection.list.
@@ -12408,6 +12427,7 @@ var operationPolicies = map[string]operationPolicy{
 	"collection.budget_set":                  {idempotent: true, readOnly: false},
 	"collection.create":                      {idempotent: true, readOnly: false},
 	"collection.delete":                      {idempotent: true, readOnly: false},
+	"collection.document_rules_set":          {idempotent: true, readOnly: false},
 	"collection.list":                        {idempotent: true, readOnly: true},
 	"collection.move":                        {idempotent: true, readOnly: false},
 	"conflicts.allowlist_list":               {idempotent: true, readOnly: true},

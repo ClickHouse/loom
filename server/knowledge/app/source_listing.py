@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import heapq
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -27,6 +28,9 @@ if TYPE_CHECKING:
     from server.knowledge.store.documents import DocumentListRow
 
 type Family = tuple[str, str]
+# Whether a copy served at (namespace, source_uri) is kept: `knowledge.list protected`'s
+# rule for a copy, which only a protected prefix covers.
+type Covered = Callable[[str, str], bool]
 
 
 @dataclass(frozen=True)
@@ -86,6 +90,7 @@ class _Selection:
     cursor: Position | None
     sources: dict[tuple[str, str], str]
     source_id: str | None = None
+    covered: Covered | None = None
     heap: list[tuple[Position, Admitted]] = field(default_factory=list)
     pending: list[Admitted] = field(default_factory=list)
     family: Family | None = None
@@ -94,12 +99,15 @@ class _Selection:
 
     async def stage(self, item: Admitted | None) -> None:
         try:
-            if item is not None and _matches(item, self.input, self.cursor):
+            if item is not None and _matches(item, self.input, self.cursor) and self._covers(item):
                 self.pending.append(item)
         except Exception:  # noqa: BLE001 — invalid admitted metadata is a conditional leg failure
             self.plan.failed = True
         if len(self.pending) == 64:
             await self.flush()
+
+    def _covers(self, item: Admitted) -> bool:
+        return self.covered is None or self.covered(*_family(item))
 
     async def flush(self) -> None:
         batch, self.pending = self.pending, []
@@ -189,8 +197,10 @@ async def select(
     *,
     namespaces: list[str],
     source_id: str | None = None,
+    covered: Covered | None = None,
 ) -> list[Admitted]:
-    """Select metadata families; a source inspection selects only its own copies."""
+    """Select metadata families; a source inspection selects only its own copies, and
+    `covered`, when given, keeps a copy by its served address."""
     set_query_tag("knowledge.mirror.select")
     sources = {
         key: original for key, original in plan.discovery_sources.items() if original in namespaces
@@ -199,7 +209,7 @@ async def select(
         sources = {key: value for key, value in sources.items() if key[1] == source_id}
     if not sources:
         return []
-    selected = _Selection(plan, input, cursor, sources, source_id=source_id)
+    selected = _Selection(plan, input, cursor, sources, source_id=source_id, covered=covered)
     reader = plan.discovery_reader
     coarse = (
         None
@@ -346,12 +356,17 @@ def _public(row: dict[str, Any], item: Admitted) -> DocumentListRow:
 
 
 async def collect(
-    plan: ReadPlan, input: KnowledgeListInput, *, namespaces: list[str], cursor: Position | None
+    plan: ReadPlan,
+    input: KnowledgeListInput,
+    *,
+    namespaces: list[str],
+    cursor: Position | None,
+    covered: Covered | None = None,
 ) -> Listing:
     """Return at most limit+1 complete admitted families, or an empty mirror leg."""
     set_query_tag("knowledge.mirror.list")
     with private_work(), sequential_reads():
-        items = await select(plan, input, cursor, namespaces=namespaces)
+        items = await select(plan, input, cursor, namespaces=namespaces, covered=covered)
         if not items or plan.failed or plan.unread:
             return Listing([], ListProofs(plan, input.include_superseded, ()))
         try:
