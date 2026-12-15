@@ -98,6 +98,16 @@ One lease for the whole deployment, so N replicas with `uvicorn --workers N`
 each run one copy of every worker between them, not one per process. A leader
 that dies leaves its key to expire after `LOOM_SUPERVISOR_LEASE_TTL_S`.
 
+Under the Postgres authority, a process that serves no traffic, contends for the lease
+(`auto`) and runs its workers in process (a workers pod) also runs the code workers whose
+work is per entry and reads the entry's git mirror, leader or not, each over the code
+entries it owns: `code_ingest`, the five compiler tiers, `memory_code_links`,
+`code_doc_anchors`, `code_pr_history`, `code_backport_gaps` and `code_coverage_notify`
+([entry shards](../operations/code-index-operations.md#entry-shards)). Of
+`code_pr_history`, only the history walk stays with the leader, over every entry, since
+its hourly share of GitHub reads is one process's. Every other worker runs on the leader
+alone. An operator command run in a workers pod is not sharded.
+
 The shipped compose files split the two roles into containers from one image.
 `dev/docker-compose.cloud.yml` runs the `loom` service (container
 `loom-server`, the web tier, `LOOM_BACKGROUND_WORKERS=off`) and `loom-workers` (one process, `on`, no
@@ -275,7 +285,7 @@ adding its row.
 | `conversation_titler` | Conversation-titler worker. | `LOOM_CONVERSATION_TITLER_ENABLED` | True | `LOOM_CONVERSATION_TITLER_INTERVAL_SECONDS` | 1800 |
 | `copy_rule_runs` | The copy rule schedule worker: every 15 minutes, one pass that runs each copy rule whose schedule is live and due (`copy_rule_unattended.run_unattended`, the run a service account asks for). | always on |  | fixed | 900 |
 | `curator` | The curator's scheduled pass and its stored requests for opinions: once a cadence, in each namespace whose mode is not `off`, count what `curator.status` reports, store the namespace's finding counts… | `LOOM_CURATOR_ENABLED` | False | fixed | 300 |
-| `decision_cascade` | Lineage backfill: gives each standing mined decision with no lineage edge of its own the edge its citation names. | always on |  | fixed | 300 |
+| `decision_cascade` | Lineage backfill and review reconcile: gives each standing mined decision with no lineage edge of its own the edge its citation names, and repairs each decision whose attestation disagrees with its… | always on |  | fixed | 300 |
 | `delete_version_check` | Finish the checks memory.delete_version owes after its tombstone. | `LOOM_DELETE_VERSION_CHECK_ENABLED` | True | `LOOM_DELETE_VERSION_CHECK_INTERVAL_SECONDS` | 60 |
 | `document_blob_gc` | Document-original sweep: `loom.document_blobs` rows no live document names, and bucket objects no row names. | `LOOM_DOCUMENT_BLOB_GC_ENABLED` | True | `LOOM_DOCUMENT_BLOB_GC_INTERVAL_SECONDS` | 3600 |
 | `embedding_worker` | Embedding recovery worker. | `LOOM_EMBEDDING_WORKER_ENABLED` | True | `LOOM_EMBEDDING_WORKER_INTERVAL_SECONDS` | 5 |
@@ -336,6 +346,7 @@ adding its row.
 | `tracker_embed` | The `tracker_embed` pass: every thirty minutes (the leg's query-time catch-up covers the gap on the call), for EVERY configured tracker namespace (`configured_namespaces()` — the source map; a… | `LOOM_TRACKER_EMBED_ENABLED` | True | `LOOM_TRACKER_EMBED_INTERVAL_SECONDS` | 1800.0 |
 | `tracker_links` | Daily issue–PR link recovery: for every issue opened in the last `LOOM_TRACKER_LINKS_ISSUE_DAYS` of each configured tracker namespace, rank the merged trunk PRs of the window after it by BM25F over… | `LOOM_TRACKER_LINKS_ENABLED` | True | `LOOM_TRACKER_LINKS_INTERVAL_SECONDS` | 86400.0 |
 | `tracker_test_daily` | The per-test daily roll-up of the public CI history. | `LOOM_TRACKER_TEST_DAILY_ENABLED` | True | `LOOM_TRACKER_TEST_DAILY_INTERVAL_SECONDS` | 1800 |
+| `usage_cost_rollup` | Under the Postgres authority, meters each org's share of the cell's ClickHouse work and of each store's bytes. | always on under the Postgres memory authority |  | fixed | 600 |
 | `usage_fold` | Usage fold-back worker. | `LOOM_USAGE_FOLD_ENABLED` | True | `LOOM_USAGE_FOLD_INTERVAL_SECONDS` | 300 |
 | `usage_reconcile` | Usage reconcile walk: under the Postgres memory authority, raises the counter rows the usage fold passed short of their totals. | `LOOM_USAGE_FOLD_ENABLED` under the Postgres memory authority | True | fixed | 300 |
 | `worker_account_link_sweep` | Undo a person's source worker account link that did not complete in 120 seconds: the source worker deletes the connection's token, or an audit row names the connection, and the account row is removed. | always on under the Postgres memory authority |  | fixed | 60 |

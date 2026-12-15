@@ -349,7 +349,7 @@ statement form is revised rather than restated by the same fields, whether they 
 `decision.outcome`, which rebuilds the statement too. A row whose value is locked refuses either with 423 `LOCKED`
 until the lock ends or is released; an attested row takes the write, and its attestation reads stale until
 `memory.verify` binds it again; a pinned row refuses `decision.record` until it is unpinned, and the pin is set again
-only through `memory.pin`, while `decision.outcome` keeps the pin. When the writer of a pinned decision decides it
+only through a pinned write (`memory.set` with `pinned: true`, or `memory.pin`), while `decision.outcome` keeps the pin. When the writer of a pinned decision decides it
 otherwise, the call is refused with 409 `PINNED_CONFLICT` and nothing is written; an admin unpins it with
 `memory.unpin` first. The pin guards only its writer's row: another identity's decision on the same scenario still
 supersedes the record. The new record holds only what the new decision states: fields it leaves out, and an earlier
@@ -828,7 +828,7 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
 The quotes ground the claims: the record keeps the decision in the model's words and cites the document's section,
 and the row's lineage edge keeps the quotes ([decision lineage](../architecture/decision-lineage.md)). An extracted
 row is served as it is; nobody needs to review it. Pinning is optional: to freeze a row against re-extraction, read
-its identity with `memory.get` and call `memory.pin` under it, or attest its current value with `memory.verify`; a
+its identity with `memory.get` and write it pinned under it (`memory.set` with `pinned: true`), or attest its current value with `memory.verify`; a
 later run whose document no longer says it then tags the row `source-changed` instead of revising or deleting it.
 Before an edit,
 `memory.for_file` marks a pinned extracted row `(pinned)` and one tagged `source-changed` `(source changed)`, as it does
@@ -983,6 +983,7 @@ call a minute that the header's task bell and the Tasks page share.
 - **The panel.** A question's panel shows the question and its context, whom it is for, the options with the
   recommendation, its links, up to three precedents like it and the run that asked. The precedents and the run are
   read with the person's own grants, in the question's namespace and the run's namespace when the person reads it.
+  With the run read, the linked pull request's number opens its review brief in the asking run's repository.
   A closed question shows the option chosen and, when the person can read the decision, its own words, its
   reasoning and who answered.
 - **Answer.** **Answer** opens a dialog with the whole question that starts on the recommended option: **Accept
@@ -1028,6 +1029,30 @@ loom questions dismiss 1a2b3c4d --reason "Settled in the design review."
 
 `--json` prints each operation's answer. The [CLI reference](../reference/cli.md) lists the command.
 
+### Client coverage
+
+- **Claude Code plugin.** Where the memory plane runs, the session start tells the person how many open questions for
+  them wait in the namespace's question inbox, with where to answer them, the dashboard and `loom questions`, at most
+  once a day; the agent's task-inbox line leaves the question inboxes out. An answer the person gives to the agent's
+  own question in the session (AskUserQuestion) is recorded as a decision with `answered_via: in_session` and the
+  session's run, unless `capture_asked_decisions` is off. Every reader of the namespace sees it, also while
+  conversation logging is off, and the person's user erasure leaves it, as it leaves any answer. While the
+  namespace's logging is off, nothing is recorded until a session start told the person once
+  ([data handling](integrations/claude-code.md#data-handling)). It is a [precedent](#asking) like an answer in the
+  dashboard, keyed by the question's text alone: the next answer to the same text in the namespace, from any session,
+  revises it, and a later question of that text from one of the person's runs that offers the chosen label is settled
+  by it unless the ask passes `force`. A short question such as "How should I proceed?" can therefore meet an
+  unrelated one; `capture_asked_decisions=false` keeps in-session answers out of the precedents.
+- **Codex plugin.** The same count, which the agent relays naming the dashboard alone. Codex has no question tool of
+  its own, so no answer is captured. The session start tells the agent its run id, to ask a person who attends the
+  conversation there, and to use `question.ask` only in a headless run; where `CI` or agent mode says no person
+  attends, to ask with `question.ask`.
+- **The `loom-code` skill.** It tells an agent whose person is in the conversation to ask there, and to use
+  `question.ask` only when no person attends or the person asks to queue the question.
+- **Other clients.** An agent asks with `question.ask` over MCP or the SDKs, and the person answers on the Tasks page
+  or with `loom questions`. A `decision.record` body that claims `in_session` is stored as such only as
+  [how a decision was answered](#how-a-decision-was-answered) says.
+
 ### The question as a task
 
 A question is a task of kind `question`: `task.get`, `task.list`, `task.history` and the Tasks board read it, and
@@ -1036,7 +1061,7 @@ A question is a task of kind `question`: `task.get`, `task.list`, `task.history`
 - **Only these ops write it.** `task.create` refuses the kind (422), and `task.update`, `task.unblock`, `task.reopen` and
   `task.reassign` refuse a question (422), so its brief, poster and inbox stay as the ask wrote them.
 - **No answer on the task.** Its `outcome` holds the choice and where the decision is, never the answer's text, its
-  note or who answered. The answer's `done` event and the task's `last_actor` name `process:question_answer`: who
+  note or who answered. The answer's `done` event and the task's `last_actor` name `system:question_answer`: who
   answered is in the decision alone.
 - **For you.** `task.list` with `for_me` leaves out the questions for another person. `task.counts` answers `for_me` on
   each row, and with `question_namespaces` (up to 20) it also counts the open questions of those namespaces in

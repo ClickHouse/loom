@@ -79,6 +79,10 @@ class PassContext:
     # When (monotonic) the supervisor cuts this pass at its deadline; None outside a
     # supervised pass (`time_left`).
     deadline_at: float | None = None
+    # A pass of a sharded worker on a workers pod (`leader.runs_shards`): each entry's
+    # lease fences its writes, so it stops only when the pod stands aside, never for the
+    # workers lease (`stop_requested`).
+    sharded: bool = False
     # The outcome `status.record_pass(worker)` recorded when this pass's
     # block finished cleanly; None when it recorded none (it raised, it was
     # cancelled, or the worker does not use `record_pass`). The status row
@@ -114,9 +118,11 @@ _current: contextvars.ContextVar[PassContext | None] = contextvars.ContextVar(
 )
 
 
-def begin(worker: str, *, resume_cursor: str = "") -> PassContext:
+def begin(worker: str, *, resume_cursor: str = "", sharded: bool = False) -> PassContext:
     """Bind a fresh context for `worker`'s pass to the current task."""
-    ctx = PassContext(worker=worker, resume_cursor=str(resume_cursor or "")[:MAX_CURSOR])
+    ctx = PassContext(
+        worker=worker, resume_cursor=str(resume_cursor or "")[:MAX_CURSOR], sharded=sharded
+    )
     _current.set(ctx)
     org_registry.begin_pass(worker)
     return ctx
@@ -131,7 +137,9 @@ class PassStopped(BaseException):
 def stop_requested() -> bool:
     """Inside a supervised pass: the supervisor stopped it, or this process's
     lease has gone stale (a pause, a stalled network) and another may hold it
-    by now. Thread-safe, no ClickHouse call. False outside a pass."""
+    by now; for a sharded pass, this process stands aside instead (draining,
+    drifted, the cell gate shut). Thread-safe, no ClickHouse call. False outside
+    a pass."""
     ctx = _current.get()
     if ctx is None:
         return False
@@ -139,6 +147,8 @@ def stop_requested() -> bool:
         return True
     from server.workers import leader
 
+    if ctx.sharded:
+        return bool(leader.stand_aside_reason())
     lease = leader.current()
     return lease is not None and not lease.fresh()
 

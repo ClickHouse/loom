@@ -149,7 +149,8 @@ LANES: tuple[Lane, ...] = (
         "java/",
         "java",
         "a record, a Spring / JDBC repository and the SQL it runs, a generic interface, a "
-        "generic annotated class with a constructor and delegating calls",
+        "generic annotated class with a constructor and delegating calls, and Spring, JAX-RS "
+        "and Micronaut controllers whose annotation routes are facets",
         limits="`extends` / `implements` derive no inherits edge",
     ),
     Lane(
@@ -162,10 +163,11 @@ LANES: tuple[Lane, ...] = (
         "class, an interface, an object, extension functions, a `fun interface`, a class that "
         "delegates an interface, calls and constructions bound within the file and across it "
         "(a Java class's too), and imports resolved to Kotlin and Java files, through the Java "
-        "root beside the Kotlin one and from a file outside its package's directories",
-        limits="an import resolves under the file's own source root and the Java or Kotlin "
-        "root beside it, so a test's import of a main class names no file, and an import of a "
-        "top-level function names a file only when the file is named after it",
+        "root beside the Kotlin one, from a test to the main roots and from a file outside its "
+        "package's directories",
+        limits="an import resolves under the file's source root, the JVM roots beside it and, "
+        "from a test source set, the main roots; an import of a top-level function names a "
+        "file only when the file is named after it",
         manifests=((".java", frozenset({"java"})),),
         inert=(
             (
@@ -422,7 +424,12 @@ def _summarize() -> dict[str, Any]:
                 facets.extend(pl.manifest_facets(rel, source.decode("utf-8", "replace")))
             if is_notebook_path(rel):
                 facets.extend(cell_facets(pf.source))
-        elif pf.lang in ("go", "java", "ruby"):
+        elif pf.lang == "java":
+            # SQL islands and the Spring, JAX-RS and Micronaut routes
+            from server.code.domain.extract.java_routes import route_facets
+
+            facets = [*_code_units(pf).facets, *route_facets(pf)]
+        elif pf.lang in ("go", "ruby"):
             facets = _code_units(pf).facets
         elif pf.lang in LANE_UNIT_LANGS and hasattr(lane_module(pf.lang), "facets"):
             # the routes of a C# or PHP file
@@ -673,7 +680,7 @@ def _summarize() -> dict[str, Any]:
             es.extend(_column_edges(rel, mod, statements, pf, sql_gated))
         if (
             pf.lang in ts_langs
-            or pf.lang in ("rust", "config", "python")
+            or pf.lang in ("rust", "config", "python", "java")
             or _resolves_imports(pf.lang)
         ):
             files[rel]["includes"] = list(pf.includes)
@@ -697,7 +704,7 @@ def _code_lane_includes(rel: str, pf: Any, present: set[str]) -> list[str]:
     """The include edges as `ingest._resolve_code_lane_imports` derives them: Go
     imports through the corpus's module index (every
     `go.mod` the corpus holds, replace directives included, nearest module
-    wins), Java imports under the file's own source root."""
+    wins), Java imports through the JVM import ladder (`jvm_imports`)."""
     if pf.lang == "go":
         from server.code.domain.extract.lang_go import (
             go_imports,
@@ -719,15 +726,10 @@ def _code_lane_includes(rel: str, pf: Any, present: set[str]) -> list[str]:
                 if file:
                     out.append(file)
         return [p for p in out if p != rel]
-    from server.code.domain.extract.lang_java import (
-        java_imports,
-        java_package,
-        java_resolve_imports,
-        java_source_root,
-    )
+    from server.code.domain.extract import jvm_imports
+    from server.code.domain.extract.lang_java import LANG_JAVA, java_import_specs
 
-    root = java_source_root(rel, java_package(pf))
-    return [p for p in java_resolve_imports(java_imports(pf), [root], present) if p != rel]
+    return jvm_imports.resolve_imports(rel, java_import_specs(pf), present, LANG_JAVA)
 
 
 def _code_units(pf: Any) -> Any:

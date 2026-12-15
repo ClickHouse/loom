@@ -421,6 +421,7 @@ test("a check is due a report at once, inside the minute, and never off the reco
     check: true,
     code: null,
     intent: false,
+    asked: false,
   });
   assert.equal(due(["PostToolUse", lint]), false);
   assert.equal(due(["PostToolUse", { ...lint, tool_response: { exit_code: 0 } }]), true);

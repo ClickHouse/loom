@@ -463,6 +463,8 @@ export interface CodeRepoFixture {
   my_role: "" | "viewer" | "writer" | "admin";
   source: "config" | "registry";
   searchable: boolean;
+  /** The repository's trunk code namespace, whichever branch the row is. */
+  primary_namespace?: string;
 }
 
 // `knowledge.formats` as a server answers it with the reference extractor (every format
@@ -549,6 +551,7 @@ export function codeReposFixture(now = Date.now()): CodeRepoFixture[] {
     my_role: "",
     source: "config",
     searchable: true,
+    primary_namespace: "code-clickhouse",
   });
   return [
     row("code-clickhouse", "master"),
@@ -2671,6 +2674,7 @@ export const ROUTES = [
   "/spaces",
   "/profile",
   "/runs",
+  "/runs?runs_tab=history",
   "/tasks",
   "/admin/review_queue",
   "/admin/health",

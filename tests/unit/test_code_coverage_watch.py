@@ -194,6 +194,28 @@ async def test_watch_then_the_pass_once_covered_emits_one_event(
 
 
 @pytest.mark.asyncio
+async def test_a_workers_pod_delivers_only_the_watches_of_its_shards_entries(
+    fake: Fake, history: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In Postgres mode another workers pod holds this entry's mirror: it delivers."""
+    from server.code.app.index import shards
+
+    _, (a, b, c) = history
+    fake.set_heads(fast=c, clang=c)
+    fake.watches[(ORG, NS, b, INBOX)] = svc.new_watch(ORG, NS, b, INBOX, "bot")
+    asked: list[list[tuple[str, str]]] = []
+
+    async def theirs(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        asked.append(list(pairs))
+        return []
+
+    monkeypatch.setattr(shards, "owned_namespaces", theirs)
+    got = await code_coverage_notify.run_pass()
+    assert (got.pending, got.delivered) == (0, 0) and not fake.events
+    assert asked == [[(ORG, NS)]]
+
+
+@pytest.mark.asyncio
 async def test_a_crash_between_the_event_and_the_watch_update_does_not_duplicate(
     fake: Fake, history: tuple[str, list[str]]
 ) -> None:

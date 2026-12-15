@@ -57,6 +57,9 @@ LISTED_AT_ONCE = 5
 # The task statuses of a dismissed question, and of every closed one.
 _DISMISSED = ("cancelled", "wont_do", "failed")
 CLOSED_STATUSES = ("done", *_DISMISSED)
+# The statuses of a question (`status_of`) that still take an answer: past its deadline
+# too.
+OPEN_STATUSES = ("open", "expired")
 
 
 def default_inbox(namespace: str) -> str:
@@ -176,7 +179,7 @@ class Question:
     @property
     def is_open(self) -> bool:
         """True while nobody answered or dismissed it, past its deadline too."""
-        return self.status in ("open", "expired")
+        return self.status in OPEN_STATUSES
 
     @property
     def label(self) -> str:

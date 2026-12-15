@@ -1050,6 +1050,21 @@ for the workers. */}}
       value: auto
     - name: LOOM_WORKERS_PROCESS
       value: inline
+    {{- $formingName := "LOOM_CODE_SHARD_FORMING_S" }}
+    {{- if and (eq (int $.Values.workers.replicaCount) 1) ($.Values.postgres | default dict).host }}
+    {{- /* A single workers pod has no cell to form with: it clones before it runs rather
+    than waiting the forming window, unless env, extraEnv, secrets.extra or settingsFile
+    sets the setting. This entry wins over existingSecret and envFrom, which the chart
+    cannot read. */}}
+    {{- $settingsFile := dict }}
+    {{- $_ := include "loom.settingsFileMap" (list $ $settingsFile) }}
+    {{- $own := or (hasKey $.Values.env $formingName) (hasKey $.Values.secrets.extra $formingName) (hasKey $settingsFile "code_shard_forming_s") }}
+    {{- range $.Values.extraEnv }}{{ if eq .name $formingName }}{{ $own = true }}{{ end }}{{ end }}
+    {{- if not $own }}
+    - name: {{ $formingName }}
+      value: "0"
+    {{- end }}
+    {{- end }}
     {{- end }}
     {{- if and $serves (not $.Values.workers.enabled) }}
     {{- /* No compiler tier on a web pod that can lead the workers, unless the operator

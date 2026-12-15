@@ -36,6 +36,9 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
+# The lanes' statements carry this query tag and no quota key: usage_cost_rollup splits
+# their ClickHouse work by each org's published revisions (`pub.rows`).
+TAG = "pg_lanes"
 PRESENCE = "publisher/"
 SLOT = "publish_lane/"
 # not a setting: how long the slots and presence row of a process that died stay held
@@ -72,7 +75,7 @@ class Lanes:
     async def run(self) -> None:
         """Read the sent tables' partition keys, then check the slots each second until
         the stop."""
-        set_query_tag("pg_lanes")
+        set_query_tag(TAG)
         while not self.stopping:
             try:
                 pg_delivery.split_sends(await pg_publish.read_partitions())
@@ -128,7 +131,7 @@ class Lanes:
         await self.slots.pop(i).release()
 
     async def _lane(self, i: int, slot: leases.Lease) -> None:
-        set_query_tag("pg_lanes")
+        set_query_tag(TAG)
         outage = False
         while not self.stopping and self.slots.get(i) is slot:
             began = time.monotonic()

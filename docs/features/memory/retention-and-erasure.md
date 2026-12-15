@@ -490,7 +490,7 @@ written to the session since the last run, and writes another of each, except af
 `loom restore-carry apply` wrote in a restored copy, which it marks `carried`: a run from
 the checkpoint naming every step that the apply wrote before it, with no run begun since,
 writes the completed row only and keeps the turns. A build from migration
-`205_session_erasure.sql` to 250 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 251 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 holds session erasures from the last time such a build ran, or an older build ran after
 migration 205: a later build writes the start row of a session saga such a build

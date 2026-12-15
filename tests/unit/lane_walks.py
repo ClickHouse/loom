@@ -434,12 +434,15 @@ def _ts_routes(text: str) -> object:
 
 
 def _routes(path: str) -> Callable[[str], object]:
-    """The route facets of a C# or PHP file. The parse is kept per text, as in `_edges`, so
-    the pairs `walk_cost` judges time the route walk alone."""
-    parsed: dict[str, object] = {}
+    """The route facets of a C#, PHP or Java file. The parse is kept per text, as in `_edges`,
+    so the pairs `walk_cost` judges time the route walk alone. A Java text must parse with no
+    error: the route reader gives such a file up after one flag read, so a text with a syntax
+    slip would time nothing."""
+    parsed: dict[str, ParsedFile] = {}
 
     def walk(text: str) -> object:
         from server.code.app.index.ingest_parse import parse_for_ingest
+        from server.code.domain.extract.java_routes import route_facets
         from server.code.domain.extract.lane_units import lane_module
         from server.settings import settings
 
@@ -447,8 +450,11 @@ def _routes(path: str) -> Callable[[str], object]:
             settings.code_parse_timeout_s = 600  # the walk's child process only
             pf, err = parse_for_ingest(path, text.encode())
             assert pf is not None and pf.tree is not None, err
+            assert pf.lang != "java" or not pf.tree.root_node.has_error, path
             parsed[text] = pf
         pf = parsed[text]
+        if pf.lang == "java":
+            return route_facets(pf)
         return lane_module(pf.lang).facets(pf)  # type: ignore[attr-defined]
 
     return walk
@@ -484,6 +490,32 @@ def _php_route_product(prefix: str) -> Callable[[int], str]:
             + "class A {\n"
             + "".join(f"#[Route('/b{i}', methods: ['GET', 'POST', 'PUT'])]\n" for i in range(k))
             + "public function m() {}\n}\n"
+        )
+
+    return text
+
+
+def _java_route_product(value: str) -> Callable[[int], str]:
+    """About n characters of a Spring controller: k literal prefixes `"/a{i}"` in the class's
+    `@RequestMapping`, and one method whose `@GetMapping` holds k values of `value` (`{}`
+    numbered), k squared routes. A constant value (`B{}`) is declared in the class's body,
+    `static final String B{i} = "/b{i}";`, and read through its scope."""
+    constants = not value.startswith('"')
+
+    def text(n: int) -> str:
+        k = n // (60 if constants else 20)
+        body = (
+            "".join(f'static final String B{i} = "/b{i}";\n' for i in range(k)) if constants else ""
+        )
+        return (
+            "import org.springframework.web.bind.annotation.*;\n"
+            "@RestController\n@RequestMapping({"
+            + ", ".join(f'"/a{i}"' for i in range(k))
+            + "})\nclass A {\n"
+            + body
+            + "@GetMapping({"
+            + ", ".join(value.format(i) for i in range(k))
+            + '})\nString m() { return ""; }\n}\n'
         )
 
     return text
@@ -715,6 +747,10 @@ WALKS: list[tuple[str, Callable[[str], object], Callable[[int], str]]] = [
         ),
     ),
     ("php-route-cross-product", _routes("src/A.php"), _php_route_product("'/a{}'")),
+    # a class's prefixes times its method's paths stop with the file's routes, its paths
+    # written as literals or as constants of the class
+    ("java-route-product-class", _routes("src/A.java"), _java_route_product('"/b{}"')),
+    ("java-route-product-constants", _routes("src/A.java"), _java_route_product("B{}")),
     ("php-unread-route-cross-product", _routes("src/A.php"), _php_route_product("R::A{}")),
     ("python-unclosed-add-url-rule", _py_routes, _run("", "a.add_url_rule('a'")),
     ("python-unclosed-route", _py_routes, _run("import starlette.routing\n", "Route('a'")),

@@ -560,6 +560,7 @@ OpName = Literal[
     "tracker.source.set_mapping",
     "tracker.test_signal",
     "ui.vitals",
+    "usage.month",
     "webhook.deliveries",
     "webhook.list",
     "webhook.register",
@@ -1089,6 +1090,7 @@ OP_NAMES: tuple[str, ...] = (
     "tracker.source.set_mapping",
     "tracker.test_signal",
     "ui.vitals",
+    "usage.month",
     "webhook.deliveries",
     "webhook.list",
     "webhook.register",
@@ -7303,6 +7305,18 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
     ),
+    "usage.month": OpSpec(
+        "usage.month",
+        "UsageMonthInput",
+        "UsageMonthBody",
+        "UsageMonthOutput",
+        True,
+        "platform_admin",
+        "experimental",
+        10000,
+        False,
+        False,
+    ),
     "webhook.deliveries": OpSpec(
         "webhook.deliveries",
         "WebhookDeliveriesInput",
@@ -8883,6 +8897,7 @@ class CheckSummaryView(TypedDict, total=False):
 
 class DecisionRow(TypedDict, total=False):
     origin: NotRequired[Literal["meeting", "chat", "document", "recorded"]]
+    confirmation: NotRequired["Confirmation"]
     check_flags: NotRequired[list["CheckFlagOut"]]
     memory_key: Required[str]
     namespace: NotRequired[str]
@@ -8907,6 +8922,26 @@ class DecisionRow(TypedDict, total=False):
     addressed_to: NotRequired[str]
     question_id: NotRequired[str]
     record_id: NotRequired[str]
+
+
+class Confirmation(TypedDict, total=False):
+    state: NotRequired[Literal["unconfirmed", "confirmed", "corrected"]]
+    by: NotRequired[list["ConfirmedBy"]]
+    process_checked: NotRequired[bool]
+    stale_review: NotRequired[bool]
+    needs_evidence: NotRequired[bool]
+    marked_wrong: NotRequired[Optional["MarkedWrong"]]
+
+
+class ConfirmedBy(TypedDict, total=False):
+    actor: Required[str]
+    at: Required[str]  # date-time as ISO-8601 text
+    participant: Required[bool]
+
+
+class MarkedWrong(TypedDict, total=False):
+    actor: Required[str]
+    at: Required[str]  # date-time as ISO-8601 text
 
 
 class CheckFlagOut(TypedDict, total=False):
@@ -12256,6 +12291,7 @@ class ConflictsListOutput(TypedDict, total=False):
 
 class ConflictRow(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     memory_id: Required[str]
     memory_key: Required[str]
@@ -12670,6 +12706,7 @@ class ContextBlock(TypedDict, total=False):
 
 class ContextUseGuidance(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     section: Required[str]
     citation: Required[str]
@@ -16923,7 +16960,7 @@ class KnowledgeDraftDecideOutput(TypedDict, total=False):
 
 
 class DraftOut(TypedDict, total=False):
-    "A draft of a document: an agent's edit held for a person under Agent drafts."
+    "A draft of a document: an agent's edit held for a person under Agent drafts, or a"
 
     draft_id: Required[str]
     namespace: Required[str]
@@ -16947,6 +16984,8 @@ class DraftOut(TypedDict, total=False):
     updated_at: Required[str]  # date-time as ISO-8601 text
     content: NotRequired[Optional[str]]
     review: NotRequired[Optional["DraftReviewOut"]]
+    creates: NotRequired[bool]
+    drafted_from: NotRequired[Literal["", "code"]]
 
 
 class DraftReviewOut(TypedDict, total=False):
@@ -16989,6 +17028,7 @@ class OpenDraftOut(TypedDict, total=False):
     change_note: NotRequired[str]
     base_revision: NotRequired[int]
     bytes_delta: NotRequired[int]
+    drafted_from: NotRequired[Literal["", "code"]]
 
 
 class KnowledgeFormatsInput(TypedDict, total=False):
@@ -21967,6 +22007,7 @@ class MemoryAskOutput(TypedDict, total=False):
 
 class MemorySearchHit(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     memory_key: Required[str]
     memory_type: Required[str]
@@ -22276,6 +22317,7 @@ class MemoryBulkGetOutput(TypedDict, total=False):
 
 class MemoryGetOutput(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     verdict: NotRequired[
         Optional[
@@ -22333,6 +22375,7 @@ class MemoryGetOutput(TypedDict, total=False):
     upstream_changes_more: NotRequired[int]
     quote: NotRequired[Optional["QuoteOut"]]
     source_gone: NotRequired[bool]
+    reviews: NotRequired[Optional[list["ReviewEntry"]]]
     superseded_by: NotRequired[str]
     duplicate_of: NotRequired[str]
     conflict_verdict: NotRequired[str]
@@ -22434,6 +22477,23 @@ class KeepCallArguments(TypedDict, total=False):
     relation: Required[Literal["depends_on", "derived_from"]]
     reaffirm: NotRequired[Literal[True]]
     successor_key: NotRequired[Optional[str]]
+
+
+class ReviewEntry(TypedDict, total=False):
+    "One review record of a decision, as memory.get and memory.get_by_id serve it with"
+
+    review_id: Required[str]
+    action: Required[str]
+    via: Required[str]
+    actor: Required[str]
+    at: Required[str]  # date-time as ISO-8601 text
+    participant: Required[bool]
+    fields: NotRequired[list[str]]
+    before: NotRequired[Optional[str]]
+    after: NotRequired[Optional[str]]
+    reason: NotRequired[str]
+    note: NotRequired[str]
+    withdraws: NotRequired[str]
 
 
 class RecallByAgent(TypedDict, total=False):
@@ -23397,6 +23457,7 @@ class MemoryEvidenceBody(TypedDict, total=False):
 
 class MemoryEvidenceOutput(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     found: Required[bool]
     memory_key: NotRequired[str]
@@ -23676,6 +23737,7 @@ class MemoryForFileOutput(TypedDict, total=False):
 
 class MemoryForFileHit(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     memory_key: Required[str]
     memory_type: Required[str]
@@ -23842,6 +23904,7 @@ class MemoryGetInput(TypedDict, total=False):
     stated_dates_only: NotRequired[bool]
     fields: NotRequired[list[str]]
     follow: NotRequired[bool]
+    include_reviews: NotRequired[bool]
 
 
 class MemoryGetBody(TypedDict, total=False):
@@ -23860,6 +23923,7 @@ class MemoryGetBody(TypedDict, total=False):
     stated_dates_only: NotRequired[bool]
     fields: NotRequired[list[str]]
     follow: NotRequired[bool]
+    include_reviews: NotRequired[bool]
 
 
 class MemoryGetByIdInput(TypedDict, total=False):
@@ -23869,6 +23933,7 @@ class MemoryGetByIdInput(TypedDict, total=False):
     as_of: NotRequired[Optional[str]]
     stated_dates_only: NotRequired[bool]
     omit_high_value: NotRequired[bool]
+    include_reviews: NotRequired[bool]
 
 
 class MemoryGetByIdBody(TypedDict, total=False):
@@ -23878,10 +23943,12 @@ class MemoryGetByIdBody(TypedDict, total=False):
     as_of: NotRequired[Optional[str]]
     stated_dates_only: NotRequired[bool]
     omit_high_value: NotRequired[bool]
+    include_reviews: NotRequired[bool]
 
 
 class MemoryGetByIdOutput(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     verdict: NotRequired[
         Optional[
@@ -23941,6 +24008,7 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     upstream_changes_more: NotRequired[int]
     quote: NotRequired[Optional["QuoteOut"]]
     source_gone: NotRequired[bool]
+    reviews: NotRequired[Optional[list["ReviewEntry"]]]
 
 
 class MemoryHealthInput(TypedDict, total=False):
@@ -24390,6 +24458,7 @@ class InspectRow(TypedDict, total=False):
     "One live row, with the identifiers a citation needs and a short excerpt."
 
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     memory_key: Required[str]
     memory_id: Required[str]
@@ -24886,6 +24955,7 @@ class MemoryListOutput(TypedDict, total=False):
 
 class MemoryListEntry(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     verdict: NotRequired[
         Optional[
@@ -25949,6 +26019,7 @@ class MemoryRelatedOutput(TypedDict, total=False):
 
 class MemoryRelatedHit(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     memory_key: Required[str]
     memory_type: Required[str]
@@ -26697,6 +26768,7 @@ class MemoryStackOutput(TypedDict, total=False):
 
 class StackEntry(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     use_guidance: NotRequired[Optional["UseGuidance"]]
     section: Required[Literal["profile", "pinned", "recent_recall", "procedure", "knowledge"]]
@@ -26812,6 +26884,7 @@ class MemoryTimelineOutput(TypedDict, total=False):
 
 class MemoryTimelineEntry(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     memory_key: Required[str]
     memory_type: Required[str]
@@ -28886,6 +28959,7 @@ class WorklistItem(TypedDict, total=False):
     "One waiting row under one kind. A key with several live copies lists each copy."
 
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     kind: Required[str]
     memory_key: Required[str]
@@ -30478,6 +30552,7 @@ class QuestionPrecedent(TypedDict, total=False):
     "An earlier decision like the question. The call that searched it serves the"
 
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     memory_key: Required[str]
     namespace: Required[str]
@@ -33791,6 +33866,60 @@ class UiVitalsBody(TypedDict, total=False):
 class UiVitalsOutput(TypedDict, total=False):
     recorded: NotRequired[bool]
     route: NotRequired[str]
+
+
+class UsageMonthInput(TypedDict, total=False):
+    month: Required[str]
+    orgs: NotRequired[list[str]]
+    bill: NotRequired[Optional["UsageLines"]]
+
+
+class UsageLines(TypedDict, total=False):
+    "Dollars on each line of a cell's bill: the cell's invoice in `bill`, an org's share"
+
+    clickhouse_compute: NotRequired[float]
+    clickhouse_storage: NotRequired[float]
+    postgres: NotRequired[float]
+    loom_workers: NotRequired[float]
+    loom_web: NotRequired[float]
+    bucket: NotRequired[float]
+    network: NotRequired[float]
+
+
+class UsageMonthBody(TypedDict, total=False):
+    month: Required[str]
+    orgs: NotRequired[list[str]]
+    bill: NotRequired[Optional["UsageLines"]]
+
+
+class UsageMonthOutput(TypedDict, total=False):
+    month: Required[str]
+    cell: Required[str]
+    store_shares: Required[bool]
+    note: NotRequired[str]
+    law: NotRequired[Optional["UsageLaw"]]
+    unattributed_cpu_fraction: Required[float]
+    fallback_lines: NotRequired[list[str]]
+    partial_hours: Required[list[str]]
+    unproven: Required[list[str]]
+    orgs: Required[list["UsageOrg"]]
+
+
+class UsageLaw(TypedDict, total=False):
+    "The residual law an answer's ClickHouse compute shares were computed with: server"
+
+    read_statement_us: Required[float]
+    read_mib_us: Required[float]
+    insert_us: Required[float]
+
+
+class UsageOrg(TypedDict, total=False):
+    org: Required[str]
+    meters: Required[dict[str, int]]
+    model_spend_usd: Required[float]
+    shares: Required[dict[str, float]]
+    dollars: NotRequired[Optional["UsageLines"]]
+    total_usd: NotRequired[Optional[float]]
 
 
 class WebhookDeliveriesInput(TypedDict, total=False):

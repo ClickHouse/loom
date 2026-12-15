@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
@@ -14,6 +14,11 @@ import { answeredViaWords, decisionMaker, prLabel, questionFor, viaNamesMaker } 
 import { useStore } from "../../lib/state";
 import { toastError } from "../../components/Toast";
 import { PanelSection as Section } from "./TaskBits";
+
+// A PR's review brief loads on the first PR opened, so the Tasks page does not carry it.
+const ReviewBriefDrawer = lazy(() =>
+  import("../code/ReviewBriefDrawer").then((m) => ({ default: m.ReviewBriefDrawer })),
+);
 
 /** Why a question the asking run left is dismissed (`task.cancel`'s reason). */
 export const RUN_ENDED_REASON = "asking run ended";
@@ -49,7 +54,7 @@ function Options({ brief }: { brief: QuestionBrief }) {
   );
 }
 
-function Links({ links }: { links: QuestionBrief["links"] }) {
+function Links({ links, onOpenPr }: { links: QuestionBrief["links"]; onOpenPr: (() => void) | null }) {
   if (links.files.length === 0 && links.prNumber === 0 && links.urls.length === 0) return null;
   return (
     <Section title="Links">
@@ -59,7 +64,17 @@ function Links({ links }: { links: QuestionBrief["links"] }) {
             {f}
           </li>
         ))}
-        {links.prNumber > 0 && <li>{prLabel(links.prNumber)}</li>}
+        {links.prNumber > 0 && (
+          <li>
+            {onOpenPr ? (
+              <Link component="button" type="button" size="sm" onClick={onOpenPr}>
+                {prLabel(links.prNumber)}
+              </Link>
+            ) : (
+              prLabel(links.prNumber)
+            )}
+          </li>
+        )}
         {links.urls.map((u) => (
           <li key={u}>
             <ExternalLink href={u} className="break-all">
@@ -252,6 +267,8 @@ export function QuestionPanel({
   const [precedents, setPrecedents] = useState<Read<Precedent[]>>({ kind: "loading" });
   const [run, setRun] = useState<Read<RunGetResponse>>({ kind: "loading" });
   const [decision, setDecision] = useState<DecisionRow | null>(null);
+  // The linked PR's review brief, opened in place: mounted from the first opening on.
+  const [prBrief, setPrBrief] = useState<boolean | null>(null);
   // The task Dismiss was sent for, kept until the panel reads it again (a new object): a
   // second click while task.cancel is out, or before the closed task is read, sends nothing.
   const [dismissed, setDismissed] = useState<TaskRow | null>(null);
@@ -314,6 +331,8 @@ export function QuestionPanel({
       </Section>
     );
   }
+  // The PR is the asking run's repository's: without the run read, it names no repository.
+  const prRepo = runReadable && run.kind === "done" && run.value.found ? (run.value.state?.repo ?? "") : "";
   const dismissing = dismissed === task;
   const dismiss = () => {
     if (dismissing) return;
@@ -337,7 +356,17 @@ export function QuestionPanel({
         <p className="m-0">{questionFor(brief.addressedTo, subject)}</p>
       </Section>
       <Options brief={brief} />
-      <Links links={brief.links} />
+      <Links links={brief.links} onOpenPr={prRepo ? () => setPrBrief(true) : null} />
+      {prBrief !== null && prRepo && (
+        <Suspense fallback={null}>
+          <ReviewBriefDrawer
+            open={prBrief}
+            onOpenChange={setPrBrief}
+            target={{ repo: prRepo }}
+            prNumber={brief.links.prNumber}
+          />
+        </Suspense>
+      )}
       {answered && (
         <Answer
           brief={brief}

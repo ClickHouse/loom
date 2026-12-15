@@ -1,8 +1,9 @@
 """The commits and pull requests a run produced (`loom.code_run_links`): what a run reports
 (`record`), what `run.get` shows of them (`for_run`), the runs linked to pull requests and
 direct pushes (`for_prs`, `direct_for_shas`, `linked_runs`, and `linked_runs_in` for a code
-answer), and the PR history worker's two steps, the markers a PR body's `Loom-Run:`
-trailer writes (`record_trailers`) and the resolution of pending commits to pull requests
+answer), the pull requests of runs in the order each run linked them (`prs_of_runs`), and
+the PR history worker's two steps, the markers a PR body's `Loom-Run:` trailer writes
+(`record_trailers`) and the resolution of pending commits to pull requests
 (`resolve_pending`).
 
 A link row copies its run's identity tuple whoever writes it, and as `actor` the run's
@@ -498,6 +499,25 @@ async def for_prs(org: str, repo_id: str, prs: Sequence[int]) -> list[dict[str, 
     if not repo_id or not prs:
         return []
     return _ranked(await store.for_prs(get_client(), org, repo_id, prs))
+
+
+async def prs_of_runs(
+    org: str, repo_id: str, pairs: Sequence[tuple[str, str]]
+) -> dict[tuple[str, str], list[tuple[int, datetime]]]:
+    """Each `(namespace, run_id)` pair's PRs in the repository, with when the run first
+    linked each one (its marker's `recorded_at`), oldest first. A pair with no marker has
+    no entry. Unchecked, as `for_prs`: the caller passes pairs it may read."""
+    if not repo_id or not pairs:
+        return {}
+    rows = await store.markers_for_runs(get_client(), org, repo_id, list(dict.fromkeys(pairs)))
+    linked = sorted(
+        (to_naive_utc(r["recorded_at"]), int(r["pr_number"]), str(r["namespace"]), str(r["run_id"]))
+        for r in rows
+    )
+    out: dict[tuple[str, str], list[tuple[int, datetime]]] = {}
+    for at, pr, namespace, run_id in linked:
+        out.setdefault((namespace, run_id), []).append((pr, at))
+    return out
 
 
 async def direct_for_shas(org: str, repo_id: str, shas: Sequence[str]) -> list[dict[str, Any]]:

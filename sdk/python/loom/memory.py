@@ -1116,8 +1116,9 @@ class MemoryClient:
         (`conflict_verdict`: clear | merge | duplicate | conflict | refines),
         the `peers` it was reached against (`memory_id`, `memory_key`,
         `excerpt`, `valid_at`, `similarity`), a `next` hint naming the op to
-        reach for (`memory.update(key)` on a conflict, `memory.pin` on a
-        repeated merge) and `noop` (true when nothing was written).
+        reach for (`memory.update(key)` on a conflict, `memory.set` with
+        `pinned=true`, which is `pin()` here, on a repeated merge) and `noop`
+        (true when nothing was written).
 
         `dry_run=True` runs the check and returns the verdict, peers and
         `next` without writing anything — no row, no embedding, no audit

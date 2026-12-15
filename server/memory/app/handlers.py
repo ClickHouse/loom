@@ -728,7 +728,9 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         events(),
         instruction_refs(),
         upstream(),
-        row_trust(input.org, row, wanted_trust_fields(input.fields)),
+        row_trust(
+            input.org, row, wanted_trust_fields(input.fields), with_reviews=input.include_reviews
+        ),
     )
     out = row_output(
         row,
@@ -2067,7 +2069,7 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
             input.org, row.namespace, str(row.memory_id), sha, op="memory.get_by_id"
         ),
         upstream_changes(input.org, row, scope=request_scope(), op="memory.get_by_id"),
-        row_trust(input.org, row),
+        row_trust(input.org, row, with_reviews=input.include_reviews),
     )
     out = _by_id_output(
         row,
