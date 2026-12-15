@@ -554,6 +554,109 @@ async def test_a_carried_session_saga_completes_with_no_step_after_its_receipt(
     assert done["steps_completed"] == sorted(names) and done["current_step"] == 99
     assert done["verified_at"] == verified and done["residue_count"] == 0
     assert done["actor"] == "process:cli:restore-carry/x" and done["completed_at"] is not None
+    assert receipt["carried"] is True
+
+
+async def test_recovery_after_a_carried_receipt_writes_the_completed_row_and_runs_no_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The apply's receipt lands and its completed row does not: the copy keeps the
+    backup's checkpoint, and a census there counts the turns written since the receipt's.
+    The recovery worker's run finds the receipt, runs no step and writes neither a start
+    nor a second receipt: the completed row, with the receipt's census time, so the turns
+    stay. A run of another saga of the session, with no such receipt, runs its steps."""
+    saga_runner(monkeypatch)
+    ran = _recorded_steps(monkeypatch)
+    rows: list[dict[str, Any]] = []
+    events: list[str] = []
+    log: list[tuple[str, str, dict[str, Any]]] = []  # the audit log: namespace, id, receipt
+    failing = {"completed"}
+
+    async def checkpoint_row(row: Any) -> None:
+        if (status := str(row["status"])) in failing:
+            failing.discard(status)
+            raise BackendUnavailableError("erasure ledger unavailable")
+        rows.append(dict(row))
+
+    async def strict(event_type: str, **kw: Any) -> str:
+        events.append(event_type)
+        if event_type == "erasure.completed":
+            log.append((kw["namespace"], kw["request_id"], kw["subject"]))
+        return ""
+
+    async def carried_census(org: str, namespace: str, erasure_id: str) -> datetime | None:
+        marked = [
+            s["verified_at"] for *at, s in log if s.get("carried") and at == [namespace, erasure_id]
+        ]
+        return datetime.fromisoformat(marked[-1]).replace(tzinfo=None) if marked else None
+
+    monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", checkpoint_row)
+    monkeypatch.setattr(erasure_ledger, "carried_census", carried_census)
+    monkeypatch.setattr(saga.audit, "emit_strict", strict)
+    erasure_id = "00000000-0000-0000-0000-000000000003"
+    asked = datetime.now(UTC).replace(tzinfo=None)
+    input = _request(_scope(), purge=True)
+    row = saga.request_row_template(
+        erasure_id=erasure_id,
+        input=input,
+        actor="process:cli:restore-carry/x",
+        requested_at=asked,
+        attempts=1,
+    )
+    verified = datetime(2026, 1, 2, 3, 4, 5, 678000)
+    with pytest.raises(BackendUnavailableError):
+        await saga.complete_session_carried(input, row, erasure_id, verified)
+    assert events == ["erasure.completed"] and rows == []
+    backup = _ledger_row(
+        erasure_id,
+        asked,
+        steps_completed=STEP_NAMES,
+        residue=json.dumps({"loom.memory_evidence": 1}),
+    )
+    events.clear()
+    result = recovery.RecoveryResult()
+    await recovery._resume_one(row=backup, cfg=recovery.RecoveryConfig(), result=result)
+    assert ran == [] and events == [] and result.completed == 1
+    (done,) = rows
+    assert done["status"] == "completed" and done["verified_at"] == verified
+    assert done["steps_completed"] == sorted([*STEP_NAMES, "verify.residue"])
+    assert done["residue_count"] == 0 and done["current_step"] == 99
+    rows.clear()
+    other = {**backup, "id": "00000000-0000-0000-0000-000000000004"}
+    await recovery._resume_one(row=other, cfg=recovery.RecoveryConfig(), result=result)
+    assert ran == ["raw_evidence.delete"] and result.completed == 2
+    assert events == ["erasure.started", "erasure.completed"]
+
+
+@needs_clickhouse
+async def test_the_carried_census_is_the_marked_receipt_s_of_the_saga(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`carried_census` reads the census time of the saga's receipt the apply marked, in
+    the session's namespace: an unmarked receipt, another saga's and one of another
+    namespace name none."""
+    ch = KeptCH(tmp_path, ddl("audit_log"))
+    monkeypatch.setattr("server.observability.audit.get_client", lambda: ch)
+    asked = datetime(2026, 1, 9, 12, 0, 0)
+    verified = datetime(2026, 1, 2, 3, 4, 5, 678000)
+
+    async def receipt(erasure_id: str, *, carried: bool, namespace: str = NS) -> None:
+        input = _request(_scope(namespace=namespace), purge=True)
+        row = saga.request_row_template(
+            erasure_id=erasure_id, input=input, actor="a", requested_at=asked, attempts=1
+        )
+        await saga._audit_completed(
+            input, row, erasure_id, [], None, asked, verified, strict=True, carried=carried
+        )
+
+    await receipt("e-marked", carried=True)
+    await receipt("e-unmarked", carried=False)
+    await receipt("e-other", carried=True, namespace="other")
+    assert await erasure_ledger.carried_census(ORG, NS, "e-marked", ch=ch) == verified
+    assert await erasure_ledger.carried_census(ORG, NS, "e-unmarked", ch=ch) is None
+    assert await erasure_ledger.carried_census(ORG, NS, "e-other", ch=ch) is None
+    assert await erasure_ledger.carried_census(ORG, "other", "e-other", ch=ch) == verified
+    assert await erasure_ledger.carried_census(ORG, NS, "e-none", ch=ch) is None
 
 
 async def test_a_session_saga_run_again_writes_its_start_before_any_step(

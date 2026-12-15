@@ -6066,7 +6066,10 @@ full stop covers it.
      reads to run no step in a copy whose backup started more than 5 seconds after it, to
      the second, and that holds the saga's checkpoint of every step while the ledger can
      hold its rows. N-1's receipt names none, and the apply runs every step again of an
-     erasure one of whose receipts names none.
+     erasure one of whose receipts names none. The apply marks that receipt `carried`,
+     and N's run of the saga after it, when the completed row did not land, writes that
+     row and runs no step; N-1's recovery worker reads no mark and runs the steps, which
+     delete the turns the copy kept, so a copy the apply wrote to is started on N.
      `loom restore-carry export` refuses while the ledger no longer holds a session saga whose
      last `erasure.started` row neither its own later `erasure.completed` row nor another
      request's of the session from 7 days after that start on closes. N-1 writes

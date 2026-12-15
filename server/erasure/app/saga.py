@@ -473,6 +473,9 @@ class _Run:
     resumes_abandoned: bool = False
     # Its `erasure.started` row is written (`run_saga`).
     started: bool = False
+    # A session saga's census time on the receipt `complete_session_carried` wrote: the
+    # run writes the completed row and runs no step (`_run_steps`).
+    carried: datetime | None = None
     steps: list[_ErasureStepResult] = field(default_factory=list)
     # Filled by the verify step, or by the census tail after a step failed.
     verify: dict[str, Any] = field(default_factory=dict)
@@ -501,7 +504,8 @@ async def run_saga(
     erasure-re-verify --resume`), whose row reads `in_progress` before any step runs.
 
     `started`: the run follows `begin_erasure`, which wrote the `erasure.started` row. A
-    session saga's run otherwise writes its own before any step (`_run_steps`).
+    session saga's run otherwise writes its own before any step (`_run_steps`), or, after
+    a receipt `complete_session_carried` wrote, only the completed row.
 
     A saga a call runs, in its handler or in a task it spawned, is held to the call's
     write deadline (`write_deadline`). Its steps are stopped `HANDOFF_BEFORE_DEADLINE_S`
@@ -533,6 +537,8 @@ async def run_saga(
         if not stop.expired():
             raise  # the saga's own, not the hand-off
         return _handed_off(run)
+    if error is None and run.carried is not None:
+        return await _record_carried(run, run.carried)
     if error is None:
         return await _record_completed(run)
     if _held_by_another_run(error):
@@ -569,6 +575,15 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
         # A saga a process of the previous build registered has no Postgres ledger row,
         # and its Postgres steps would mark none (`steps_pg._mark_step`).
         await erasure_pg_ledger.record(row)
+    if input.scope_type == "session" and not run.started:
+        # `loom restore-carry apply` wrote this saga's receipt with no step run, and its
+        # completed row did not land: the copy holds the saga's deletes and the turns
+        # written to the session since its census, which a step would delete, and so
+        # would the census here, reopening the steps.
+        namespace = audit_namespace(input.scope_type, input.scope_value)
+        run.carried = await erasure_ledger.carried_census(input.org, namespace, erasure_id)
+        if run.carried is not None:
+            return None
     # What the census tail counts if a step fails before `verify.residue`.
     census_scope = census_scope_type(input.scope_type)
     run.completed = await _reopen_checkpointed_steps(
@@ -780,31 +795,33 @@ async def _audit_completed(
     verified_at: datetime | None,
     *,
     strict: bool = False,
+    carried: bool = False,
 ) -> None:
     """The durable receipt is safe for the namespace administrator who reads it. `strict`
     raises when its row is not written. `verified_at` is when the census found the scope
-    empty: a session's turns written after it stay (`restore_carry._erasure`)."""
+    empty: a session's turns written after it stay (`restore_carry._erasure`). `carried`
+    marks one `complete_session_carried` wrote, which `run_saga` reads."""
+    receipt: dict[str, Any] = {
+        "erasure_id": erasure_id,
+        "scope_type": input.scope_type,
+        "scope_value": shown_scope(input.scope_type, input.scope_value),
+        "requester": input.requester,
+        # The ledger's row of it leaves, for a session's after 7 days.
+        "requested_at": as_aware_utc(requested_at).isoformat(),
+        "steps": [s.model_dump() for s in steps],
+        # Counts only: a copy of the receipt that outlives the ledger row.
+        "census": census,
+        "verified_at": as_aware_utc(verified_at).isoformat() if verified_at else None,
+    }
+    if carried:
+        receipt["carried"] = True
     emit = audit.emit_strict if strict else audit.emit
     await emit(
         event_type="erasure.completed",
         org=input.org,
         namespace=audit_namespace(input.scope_type, input.scope_value),
         actor=audit_actor(row),
-        subject=audit_subject(
-            row,
-            {
-                "erasure_id": erasure_id,
-                "scope_type": input.scope_type,
-                "scope_value": shown_scope(input.scope_type, input.scope_value),
-                "requester": input.requester,
-                # The ledger's row of it leaves, for a session's after 7 days.
-                "requested_at": as_aware_utc(requested_at).isoformat(),
-                "steps": [s.model_dump() for s in steps],
-                # Counts only: a copy of the receipt that outlives the ledger row.
-                "census": census,
-                "verified_at": as_aware_utc(verified_at).isoformat() if verified_at else None,
-            },
-        ),
+        subject=audit_subject(row, receipt),
         request_id=erasure_id,
     )
 
@@ -817,18 +834,52 @@ async def complete_session_carried(
     empty at `verified_at`: the copy holds its deletes and the turns written since, which
     the saga kept. A run would delete those, and so would the recovery worker's resume of
     a checkpoint the copy holds, whose census reopens the steps. The receipt is written
-    first, as `_record_completed` writes it, and raises when it is not."""
+    first, as `_record_completed` writes it, and raises when it is not. It is marked
+    `carried`: when the completed row is not written, the next run of the saga writes it
+    and runs no step (`run_saga`)."""
     requested = row["requested_at"]
-    await _audit_completed(input, row, erasure_id, [], None, requested, verified_at, strict=True)
-    names = [name for name, _ in SESSION_STEPS] + ["verify.residue"]
+    await _audit_completed(
+        input, row, erasure_id, [], None, requested, verified_at, strict=True, carried=True
+    )
+    await _checkpoint_carried(row, verified_at)
+
+
+async def _record_carried(run: _Run, verified_at: datetime) -> ErasureRequestOutput:
+    """The terminal rows of a run after a receipt `complete_session_carried` wrote: the
+    completed row and the Postgres ledger row, with no step, census or event."""
+    completed_at = await _checkpoint_carried(run.row, verified_at)
+    if pg.enabled():
+        await _complete_ledger_row(run.input.org, run.erasure_id, completed_at)
+    return ErasureRequestOutput(
+        erasure_id=run.erasure_id,
+        status="completed",
+        steps=[],
+        requested_at=run.requested_at,
+        completed_at=completed_at,
+        residue_count=0,
+        residue={},
+        verified_at=verified_at,
+        steps_completed=_carried_steps(),
+    )
+
+
+async def _checkpoint_carried(row: RequestRow, verified_at: datetime) -> datetime:
+    """The completed row of a session saga that ran no step in this store, naming every
+    step and the census of its receipt; returns its `completed_at`."""
+    completed_at = datetime.now(UTC).replace(tzinfo=None)
     await checkpoint(
         row=row,
         status="completed",
-        steps_completed=sorted(names),
+        steps_completed=_carried_steps(),
         current_step=99,
-        completed_at=datetime.now(UTC).replace(tzinfo=None),
+        completed_at=completed_at,
         extra={"residue_count": 0, "residue": "{}", "verified_at": verified_at},
     )
+    return completed_at
+
+
+def _carried_steps() -> list[str]:
+    return sorted([name for name, _ in SESSION_STEPS] + ["verify.residue"])
 
 
 async def _forget_ledger_row(org: str, erasure_id: str) -> None:

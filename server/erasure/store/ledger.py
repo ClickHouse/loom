@@ -1,5 +1,6 @@
 """loom.erasure_requests: the saga ledger the recovery worker, `erasure.status`
-and the re-verify CLI read, and the checkpoint every step appends."""
+and the re-verify CLI read, and the checkpoint every step appends; and the receipt of a
+session saga `loom restore-carry apply` completed, in the audit log."""
 
 from __future__ import annotations
 
@@ -8,7 +9,7 @@ from datetime import datetime
 from typing import Any, cast
 
 from server.core.ch import sequential_reads
-from server.core.datetimes import as_aware_utc
+from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.naming import reserved_name_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
@@ -426,6 +427,27 @@ async def open_session_sagas(
                 "abandoned": ABANDONED_REASON_PREFIX,
             },
         )
+
+
+_CARRIED_RECEIPT = (
+    "SELECT argMax(JSONExtractString(subject, 'verified_at'), ts) AS verified_at "
+    "FROM loom.audit_log WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND event_type = 'erasure.completed' AND request_id = {id:String} "
+    "AND JSONExtractBool(subject, 'carried')"
+)
+
+
+async def carried_census(
+    org: str, namespace: str, erasure_id: str, *, ch: _CHClient | None = None
+) -> datetime | None:
+    """The census time a session saga's receipt marked `carried` names: one `loom
+    restore-carry apply` wrote with no step run (`saga.complete_session_carried`), in the
+    audit log of `namespace`, the session's. None when there is none."""
+    ch = ch or _default_client()
+    params = {"org": org, "ns": namespace, "id": erasure_id}
+    row = await ch.query_one(_CARRIED_RECEIPT, params=params)
+    verified = str(row["verified_at"]) if row else ""
+    return to_naive_utc(datetime.fromisoformat(verified)) if verified else None
 
 
 _LEDGER_ROW = (
