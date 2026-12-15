@@ -231,6 +231,8 @@ _HIDDEN_OP_PROPS: dict[str, frozenset[str]] = {
     "memory.search": frozenset({"legs"}),
     # The sidebar badge's number
     "agents.connected": frozenset({"count_only"}),
+    # memory.pin forces pinned on and takes no proposal; memory.set shares the model
+    "memory.pin": frozenset({"pinned", "citations"}),
 }
 
 

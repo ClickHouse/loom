@@ -227,9 +227,8 @@ _MCP_CODE_CORE_OPS: frozenset[str] = frozenset(
 _MCP_CORE_OPS: frozenset[str] = frozenset(
     {
         # Save, revise, forget, keep: the belief-revision verbs. Keep is
-        # memory.set with `pinned=true`, the save memory.pin makes; memory.pin
-        # and memory.lock run through loom_op, since agents seldom call them and
-        # their tools cost ~1.4k tokens on every turn.
+        # memory.set with `pinned=true`; memory.pin and memory.lock run through
+        # loom_op: agents seldom call them.
         "memory.set",
         "memory.update",
         "memory.delete",
@@ -252,7 +251,7 @@ _MCP_CORE_OPS: frozenset[str] = frozenset(
 # erasures. The listing is the memory-side ops below plus _MCP_CODE_CORE_OPS
 # (the code tools ride the coding tier regardless of LOOM_MCP_CODE_TOOLS —
 # they are its point) plus the three synthetic tools. It carries what coding
-# clients actually call; everything on `core` (memory.pin, blacklist.add,
+# clients actually call; everything else (memory.pin, blacklist.add,
 # memory.lock, …) stays callable by name, since the transport reads
 # the registry, not the roster. memory.update stays: it is the revision verb
 # the descriptions and the planning bench's revision tasks name.

@@ -683,10 +683,11 @@ def test_roster_sizes_derive_from_the_registry():
 # and 3,700. The working ceilings below rise toward these as tools land, never past
 # them; the reply size hint's 24 coding tokens, the 18 of code.callers' pointer to
 # code.diagram, the 16 of code.impact's count and code.rename_plan's 285 coding and 202
-# compact tokens count inside them.
+# compact tokens count inside them, and so do the 12 that memory.set's `pinned` field
+# description adds net on coding: the text that tells a client how to keep a standing fact.
 CODING_CEILING_END = 10_504
 COMPACT_CEILING_END = 4_052
-CODING_CEILING = 10_492
+CODING_CEILING = 10_504
 COMPACT_CEILING = 4_034
 
 
@@ -718,13 +719,13 @@ def test_listing_budget_chars_over_four():
     # the dashboard place an admin marks it in (45 tokens, 46 on the next listing): an
     # agent asked to forget a name must not refuse every write that contains it when an
     # admin can mark it not an entity.
-    assert _tok({"tools": _listing("core", True)}) <= 9_010
+    assert _tok({"tools": _listing("core", True)}) <= 8_200
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
     # `loom_op` and `loom_code_read` carry `anthropic/maxResultSizeChars` (about 12
     # tokens each where listed): a capped reply with its note must reach the model inline.
-    assert _tok({"tools": _listing("core", False)}) <= 5_542
+    assert _tok({"tools": _listing("core", False)}) <= 4_730
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it and the op its names come from
     # (82 tokens).
@@ -740,7 +741,9 @@ def test_listing_budget_chars_over_four():
     # run.complete's `summary` (53 tokens): the agent that closes a run says what it did and
     # dropped; run.begin's `requirements` and live-state fields are a caller's and stay
     # hidden.
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_152
+    # memory.set's `pinned` field description (26 tokens): how a client keeps a standing
+    # fact.
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_178
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.
@@ -1084,7 +1087,8 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # the clause naming code.repo_group.list 31 tokens.
     # `loom_code_rename_plan` and the impact text's pointer to it cost the union 286
     # tokens.
-    assert _tok({"tools": union}) <= 12_558
+    # memory.set's `pinned` field description (12 tokens).
+    assert _tok({"tools": union}) <= 12_570
     assert "tracker.answer" not in _MCP_CORE_OPS
     assert _tok({"tools": _listing("tracker", False)}) <= 9_000
 
@@ -1136,6 +1140,7 @@ def test_marked_fields_are_unlisted_but_still_accepted():
             "confidence",
             "source_resource_id",
             "if_match_sha256",
+            "pinned",
         },
         "memory.set_from_messages": {"defer", "record_schema"},
         "context.pack": {"include_runs", "only_sections", "token_budget"},
@@ -1144,8 +1149,6 @@ def test_marked_fields_are_unlisted_but_still_accepted():
     for op_name, names in keep.items():
         props = set(listed[OPS[op_name].mcp_tool_name]["inputSchema"]["properties"])
         assert names <= props, (op_name, names - props)
-    # a standing fact is memory.set with `pinned`
-    assert "pinned" in listed["loom_memory_set"]["inputSchema"]["properties"]
 
 
 @pytest.mark.parametrize("toolset", ["core", "coding", "atomic"])

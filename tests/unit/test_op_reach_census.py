@@ -297,7 +297,7 @@ def test_the_tune_card_calls_tune_apply_so_it_gives_no_reason_to_be_off_the_dash
 # ------------------------------------------------------------------ the exposed verbs
 
 
-def test_agent_controlled_verbs_are_on_the_core_tier():
+def test_core_lists_refuse_and_keeps_pin_and_lock_behind_loom_op():
     """Refuse is listed on core; keep is memory.set's `pinned`, and memory.pin
     and memory.lock stay callable through loom_op."""
     assert "blacklist.add" in _MCP_CORE_OPS and "mcp_core" in op_reach("blacklist.add")
@@ -307,8 +307,8 @@ def test_agent_controlled_verbs_are_on_the_core_tier():
     assert "loom_blacklist_add" in listing
     assert not {"loom_memory_pin", "loom_memory_lock"} & set(listing)
     memory_set = listing["loom_memory_set"]
-    assert "pinned" in memory_set["inputSchema"]["properties"]
-    assert "`pinned=true` keeps a fact" in memory_set["description"]
+    pinned = memory_set["inputSchema"]["properties"]["pinned"]
+    assert "'always remember X'" in pinned["description"]
     assert "memory.lock (via loom_op)" in memory_set["description"]
 
 
