@@ -53,10 +53,11 @@ Commands fall into two kinds:
     (`pip install clickhouse-loom`); without it these commands resolve in the hooks' order
     and refuse `--profile`. `memory-search` and the `knowledge source`,
     `knowledge vector-search`, `knowledge schema-checks` and `knowledge query-history`
-    commands end the text they print with, on standard error,
+    commands print after their text, on standard error,
     `not applied by the server: <field>, ...` for a field the server served the call without
     and one `degraded: <entry>` line for each part the answer is missing; with `--json` the
-    answer holds both.
+    answer printed holds both, and `knowledge source search --json`, which prints the `live`
+    section alone, prints the lines too.
 
   For an agent (`LOOM_CLIENT_ID` with a workload token) they use only `--token` or
   `LOOM_API_KEY`, never a saved token or a `loom login` session, and refuse (exit 2) without

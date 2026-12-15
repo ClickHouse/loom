@@ -835,8 +835,8 @@ _NOTED_ANSWERS: list[object] = [
         "did_you_mean": {"nam": "name"},
         "degraded": ["zz_part", "knowledge: live_results_dropped"],
     },
-    {"ignored_args": ["a\x1bb", "c\nd"], "did_you_mean": {"c\nd": "e f"}},
-    {"degraded": ["rerank:\x1b[2J kept", "titles:\ncut", "line break", 7, None, {"a": 1}]},
+    {"ignored_args": ["a\x1bb", "c\nd"], "did_you_mean": {"c\nd": "e\u2028f"}},
+    {"degraded": ["rerank:\x1b[2J kept", "titles:\ncut", "line\u2028break", 7, None, {"a": 1}]},
     {"ignored_args": [7, "seven"], "did_you_mean": {"seven": 7}},
     {"results": []},
     {"ignored_args": [], "degraded": []},
