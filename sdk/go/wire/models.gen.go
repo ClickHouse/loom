@@ -3776,6 +3776,14 @@ type CollectionMoveOutput struct {
 	Moved       bool               `json:"moved"`
 }
 
+// CommitIn is a model used by Loom operations.
+type CommitIn struct {
+	SHA         string           `json:"sha"`
+	Branch      *string          `json:"branch,omitempty"`
+	Subject     *string          `json:"subject,omitempty"`
+	CommittedAt Optional[string] `json:"committed_at,omitempty"`
+}
+
 // CompareBlock is a model used by Loom operations.
 type CompareBlock struct {
 	SessionID string     `json:"session_id"`
@@ -17274,6 +17282,27 @@ type RunBeginOutput struct {
 	Next        *string            `json:"next,omitempty"`
 }
 
+// RunCode is a model used by Loom operations.
+type RunCode struct {
+	Commits *[]RunCommit  `json:"commits,omitempty"`
+	Prs     *[]RunPr      `json:"prs,omitempty"`
+	Pending *[]RunPending `json:"pending,omitempty"`
+}
+
+// RunCommit is a model used by Loom operations.
+type RunCommit struct {
+	SHA         string  `json:"sha"`
+	RepoID      string  `json:"repo_id"`
+	Branch      *string `json:"branch,omitempty"`
+	Subject     *string `json:"subject,omitempty"`
+	CommittedAt *string `json:"committed_at,omitempty"`
+	PrNumber    *int64  `json:"pr_number,omitempty"`
+	State       string  `json:"state"`
+	Source      *string `json:"source,omitempty"`
+	Merged      *bool   `json:"merged,omitempty"`
+	MergedAt    *string `json:"merged_at,omitempty"`
+}
+
 // RunCompareRevisionsCost is a model used by Loom operations.
 type RunCompareRevisionsCost struct {
 	AgentExecutionUsd Optional[float64] `json:"agent_execution_usd,omitempty"`
@@ -17416,6 +17445,8 @@ type RunCompleteInput struct {
 	Retain            *string                     `json:"retain,omitempty"`
 	Summary           Optional[RunSummary]        `json:"summary,omitempty"`
 	Checks            *[]CheckIn                  `json:"checks,omitempty"`
+	Commits           *[]CommitIn                 `json:"commits,omitempty"`
+	PrNumber          Optional[int64]             `json:"pr_number,omitempty"`
 }
 
 // RunCompleteOutput is the response from run.complete.
@@ -17441,6 +17472,7 @@ type RunCompleteOutput struct {
 	Demoted               *int64             `json:"demoted,omitempty"`
 	Expiring              *int64             `json:"expiring,omitempty"`
 	ChecksRecorded        *int64             `json:"checks_recorded,omitempty"`
+	CommitsRecorded       *int64             `json:"commits_recorded,omitempty"`
 }
 
 // RunGetInput is the request to run.get.
@@ -17476,6 +17508,7 @@ type RunGetOutput struct {
 	CheckRuns       *[]CheckRowView        `json:"check_runs,omitempty"`
 	Intents         *[]IntentView          `json:"intents,omitempty"`
 	IntentsExpired  *bool                  `json:"intents_expired,omitempty"`
+	Code            *RunCode               `json:"code,omitempty"`
 }
 
 // RunGradeInput is the request to run.grade.
@@ -17573,6 +17606,23 @@ type RunListOutput struct {
 	Coverage    Optional[Coverage] `json:"coverage,omitempty"`
 }
 
+// RunPending is a model used by Loom operations.
+type RunPending struct {
+	SHA    string `json:"sha"`
+	RepoID string `json:"repo_id"`
+	Cause  string `json:"cause"`
+}
+
+// RunPr is a model used by Loom operations.
+type RunPr struct {
+	RepoID   string  `json:"repo_id"`
+	PrNumber int64   `json:"pr_number"`
+	Source   *string `json:"source,omitempty"`
+	Merged   *bool   `json:"merged,omitempty"`
+	MergedAt *string `json:"merged_at,omitempty"`
+	MergeSHA *string `json:"merge_sha,omitempty"`
+}
+
 // RunProgressInput is the request to run.progress.
 type RunProgressInput struct {
 	Org        string           `json:"org"`
@@ -17591,19 +17641,22 @@ type RunProgressInput struct {
 	BaseCommit Optional[string] `json:"base_commit,omitempty"`
 	TaskID     Optional[string] `json:"task_id,omitempty"`
 	Checks     *[]CheckIn       `json:"checks,omitempty"`
+	Commits    *[]CommitIn      `json:"commits,omitempty"`
+	PrNumber   Optional[int64]  `json:"pr_number,omitempty"`
 }
 
 // RunProgressOutput is the response from run.progress.
 type RunProgressOutput struct {
-	IgnoredArgs    *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored       *bool              `json:"mirrored,omitempty"`
-	Degraded       *[]string          `json:"degraded,omitempty"`
-	RunID          string             `json:"run_id"`
-	StateRecorded  *bool              `json:"state_recorded,omitempty"`
-	ChecksRecorded *int64             `json:"checks_recorded,omitempty"`
-	LiveSignalAt   *string            `json:"live_signal_at,omitempty"`
-	Skipped        *[]string          `json:"skipped,omitempty"`
+	IgnoredArgs     *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored        *bool              `json:"mirrored,omitempty"`
+	Degraded        *[]string          `json:"degraded,omitempty"`
+	RunID           string             `json:"run_id"`
+	StateRecorded   *bool              `json:"state_recorded,omitempty"`
+	ChecksRecorded  *int64             `json:"checks_recorded,omitempty"`
+	CommitsRecorded *int64             `json:"commits_recorded,omitempty"`
+	LiveSignalAt    *string            `json:"live_signal_at,omitempty"`
+	Skipped         *[]string          `json:"skipped,omitempty"`
 }
 
 // RunReflection is a model used by Loom operations.

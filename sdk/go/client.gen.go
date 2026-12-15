@@ -833,6 +833,9 @@ type CollectionMoveInput = wire.CollectionMoveInput
 // CollectionMoveOutput is the response from collection.move.
 type CollectionMoveOutput = wire.CollectionMoveOutput
 
+// CommitIn is a model used by Loom operations.
+type CommitIn = wire.CommitIn
+
 // CompareBlock is a model used by Loom operations.
 type CompareBlock = wire.CompareBlock
 
@@ -4277,6 +4280,12 @@ type RunBeginInput = wire.RunBeginInput
 // RunBeginOutput is the response from run.begin.
 type RunBeginOutput = wire.RunBeginOutput
 
+// RunCode is a model used by Loom operations.
+type RunCode = wire.RunCode
+
+// RunCommit is a model used by Loom operations.
+type RunCommit = wire.RunCommit
+
 // RunCompareRevisionsCost is a model used by Loom operations.
 type RunCompareRevisionsCost = wire.RunCompareRevisionsCost
 
@@ -4342,6 +4351,12 @@ type RunListInput = wire.RunListInput
 
 // RunListOutput is the response from run.list.
 type RunListOutput = wire.RunListOutput
+
+// RunPending is a model used by Loom operations.
+type RunPending = wire.RunPending
+
+// RunPr is a model used by Loom operations.
+type RunPr = wire.RunPr
 
 // RunProgressInput is the request to run.progress.
 type RunProgressInput = wire.RunProgressInput

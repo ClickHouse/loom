@@ -80454,6 +80454,8 @@ pub struct RunCompleteOutput {
     pub expiring: Integer,
     #[serde(default = "default_run_complete_output_checks_recorded")]
     pub checks_recorded: Integer,
+    #[serde(default = "default_run_complete_output_commits_recorded")]
+    pub commits_recorded: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80792,6 +80794,56 @@ impl CheckIn {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CommitIn {
+    pub sha: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub branch: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub subject: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub committed_at: Option<Option<String>>,
+}
+impl CommitIn {
+    pub fn new(sha: impl Into<String>) -> Self {
+        Self {
+            sha: sha.into(),
+            branch: None,
+            subject: None,
+            committed_at: None,
+        }
+    }
+    pub fn branch(mut self, branch: impl Into<String>) -> Self {
+        self.branch = Some(branch.into());
+        self
+    }
+    pub fn subject(mut self, subject: impl Into<String>) -> Self {
+        self.subject = Some(subject.into());
+        self
+    }
+    pub fn committed_at(mut self, committed_at: impl Into<String>) -> Self {
+        self.committed_at = Some(Some(committed_at.into()));
+        self
+    }
+    pub fn committed_at_null(mut self) -> Self {
+        self.committed_at = Some(None);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RunCompleteInput {
     #[serde(
         default,
@@ -80903,6 +80955,18 @@ pub struct RunCompleteInput {
         deserialize_with = "present_value"
     )]
     pub checks: Option<Vec<CheckIn>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub commits: Option<Vec<CommitIn>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub pr_number: Option<Option<Integer>>,
 }
 impl RunCompleteInput {
     pub fn new(run_id: impl Into<String>, status: RunCompleteInputStatus) -> Self {
@@ -80927,6 +80991,8 @@ impl RunCompleteInput {
             retain: None,
             summary: None,
             checks: None,
+            commits: None,
+            pr_number: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -81022,6 +81088,18 @@ impl RunCompleteInput {
     }
     pub fn checks(mut self, checks: Vec<CheckIn>) -> Self {
         self.checks = Some(checks);
+        self
+    }
+    pub fn commits(mut self, commits: Vec<CommitIn>) -> Self {
+        self.commits = Some(commits);
+        self
+    }
+    pub fn pr_number(mut self, pr_number: impl Into<Integer>) -> Self {
+        self.pr_number = Some(Some(pr_number.into()));
+        self
+    }
+    pub fn pr_number_null(mut self) -> Self {
+        self.pr_number = Some(None);
         self
     }
     pub async fn send(
@@ -81348,6 +81426,84 @@ pub struct IntentView {
     pub last_seen: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RunCommitState {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "linked")]
+    Linked,
+    #[serde(rename = "direct")]
+    Direct,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RunCommit {
+    pub sha: String,
+    pub repo_id: String,
+    #[serde(default = "default_run_commit_branch")]
+    pub branch: String,
+    #[serde(default = "default_run_commit_subject")]
+    pub subject: String,
+    #[serde(default = "default_run_commit_committed_at")]
+    pub committed_at: String,
+    #[serde(default = "default_run_commit_pr_number")]
+    pub pr_number: Integer,
+    pub state: RunCommitState,
+    #[serde(default = "default_run_commit_source")]
+    pub source: String,
+    #[serde(default = "default_run_commit_merged")]
+    pub merged: bool,
+    #[serde(default = "default_run_commit_merged_at")]
+    pub merged_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RunPr {
+    pub repo_id: String,
+    pub pr_number: Integer,
+    #[serde(default = "default_run_pr_source")]
+    pub source: String,
+    #[serde(default = "default_run_pr_merged")]
+    pub merged: bool,
+    #[serde(default = "default_run_pr_merged_at")]
+    pub merged_at: String,
+    #[serde(default = "default_run_pr_merge_sha")]
+    pub merge_sha: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RunPendingCause {
+    #[serde(rename = "pr_history_off")]
+    PrHistoryOff,
+    #[serde(rename = "repo_not_indexed")]
+    RepoNotIndexed,
+    #[serde(rename = "not_merged")]
+    NotMerged,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RunPending {
+    pub sha: String,
+    pub repo_id: String,
+    pub cause: RunPendingCause,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RunCode {
+    #[serde(default = "default_run_code_commits")]
+    pub commits: Vec<RunCommit>,
+    #[serde(default = "default_run_code_prs")]
+    pub prs: Vec<RunPr>,
+    #[serde(default = "default_run_code_pending")]
+    pub pending: Vec<RunPending>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RunGetOutput {
@@ -81390,6 +81546,8 @@ pub struct RunGetOutput {
     pub intents: Vec<IntentView>,
     #[serde(default = "default_run_get_output_intents_expired")]
     pub intents_expired: bool,
+    #[serde(default = "default_run_get_output_code")]
+    pub code: RunCode,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -82129,6 +82287,8 @@ pub struct RunProgressOutput {
     pub state_recorded: bool,
     #[serde(default = "default_run_progress_output_checks_recorded")]
     pub checks_recorded: Integer,
+    #[serde(default = "default_run_progress_output_commits_recorded")]
+    pub commits_recorded: Integer,
     #[serde(default = "default_run_progress_output_live_signal_at")]
     pub live_signal_at: String,
     #[serde(default = "default_run_progress_output_skipped")]
@@ -82240,6 +82400,18 @@ pub struct RunProgressInput {
         deserialize_with = "present_value"
     )]
     pub checks: Option<Vec<CheckIn>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub commits: Option<Vec<CommitIn>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub pr_number: Option<Option<Integer>>,
 }
 impl RunProgressInput {
     pub fn new(run_id: impl Into<String>) -> Self {
@@ -82260,6 +82432,8 @@ impl RunProgressInput {
             base_commit: None,
             task_id: None,
             checks: None,
+            commits: None,
+            pr_number: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -82360,6 +82534,18 @@ impl RunProgressInput {
     }
     pub fn checks(mut self, checks: Vec<CheckIn>) -> Self {
         self.checks = Some(checks);
+        self
+    }
+    pub fn commits(mut self, commits: Vec<CommitIn>) -> Self {
+        self.commits = Some(commits);
+        self
+    }
+    pub fn pr_number(mut self, pr_number: impl Into<Integer>) -> Self {
+        self.pr_number = Some(Some(pr_number.into()));
+        self
+    }
+    pub fn pr_number_null(mut self) -> Self {
+        self.pr_number = Some(None);
         self
     }
     pub async fn send(
@@ -104275,6 +104461,9 @@ fn default_run_complete_output_expiring() -> Integer {
 fn default_run_complete_output_checks_recorded() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_run_complete_output_commits_recorded() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_run_get_output_run() -> Option<RunRow> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -104425,6 +104614,51 @@ fn default_run_get_output_intents() -> Vec<IntentView> {
 fn default_run_get_output_intents_expired() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_run_commit_branch() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_run_commit_subject() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_run_commit_committed_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_run_commit_pr_number() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_run_commit_source() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_run_commit_merged() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_run_commit_merged_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_run_code_commits() -> Vec<RunCommit> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_run_pr_source() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_run_pr_merged() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_run_pr_merged_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_run_pr_merge_sha() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_run_code_prs() -> Vec<RunPr> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_run_code_pending() -> Vec<RunPending> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_run_get_output_code() -> RunCode {
+    serde_json::from_str("{\"commits\":[],\"prs\":[],\"pending\":[]}").expect("schema default")
+}
 fn default_run_grade_output_graded() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -104519,6 +104753,9 @@ fn default_run_progress_output_state_recorded() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_run_progress_output_checks_recorded() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_run_progress_output_commits_recorded() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_run_progress_output_live_signal_at() -> String {

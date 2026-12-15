@@ -459,3 +459,37 @@ def test_a_close_whose_checks_fail_to_land_closes_nothing(
     with pytest.raises(DatabaseError):
         _close_with_checks(ch, monkeypatch)
     assert [s.table for s in ch.calls if s.kind == "insert"] == []
+
+
+def test_a_close_stores_its_commits_and_pr_before_it_closes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The links land before the close writes anything, read on the run's live state with
+    sequential consistency, so a failed close's retry stores no sha twice."""
+    ch = _install(monkeypatch, _stored(status="active", branch="fix/ci"))
+    consistent: list[bool] = []
+
+    def links(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        consistent.append(sequential_reads_active())
+        return []
+
+    ch.on("FROM loom.code_run_links FINAL", links)
+    ch.install(monkeypatch, "server.code.app.run_links")
+    out = asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(
+                org="o",
+                namespace="n",
+                run_id="r1",
+                status="completed",
+                commits=[{"sha": "c" * 40}],
+                pr_number=77,
+            )
+        )
+    )
+    assert out.commits_recorded == 1 and consistent == [True]
+    tables = [s.table for s in ch.calls if s.kind == "insert"]
+    assert tables.index("loom.code_run_links") < tables.index("loom.agent_runs")
+    rows = ch.inserted("code_run_links")
+    assert {(r["pr_number"], r["sha"]) for r in rows} == {(77, "c" * 40), (77, "")}
+    assert {r["actor"] for r in rows} == {ANA_ALIAS}, "the run's person, as its state holds it"

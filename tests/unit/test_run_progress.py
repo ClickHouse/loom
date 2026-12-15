@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -679,3 +680,161 @@ def test_a_check_id_is_an_identifier(check_id: str) -> None:
 )
 def test_a_check_id_takes_a_hosts_tool_call_id(check_id: str) -> None:
     assert _check(check_id=check_id).check_id == check_id
+
+
+# ---------------------------------------------------------------- commits and PRs
+
+COMMIT_A, COMMIT_B = "A" * 40, "b" * 40
+
+
+def _links(ch: RecordingCH, monkeypatch: pytest.MonkeyPatch) -> RecordingCH:
+    """The run holds no link yet; the code plane's writes land on `ch`."""
+    ch.on("FROM loom.code_run_links FINAL", [])
+    return ch.install(monkeypatch, "server.code.app.run_links")
+
+
+@pytest.mark.asyncio
+async def test_commits_of_a_run_with_no_repository_are_named_in_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _links(_install(monkeypatch, ledger=_ledger(), state=_state()), monkeypatch)
+    parts: list[tuple[str, bool]] = []
+    monkeypatch.setattr(
+        run_progress.metrics,
+        "record_run_progress",
+        lambda *, part, accepted: parts.append((part, accepted)),
+    )
+    out = await _report(commits=[{"sha": COMMIT_A}], pr_number=12)
+    assert out.commits_recorded == 0
+    assert out.skipped == ["commits: run has no repository", "pr_number: run has no repository"]
+    assert ch.inserted("code_run_links") == []
+    assert parts == [("commit", False), ("pr", False)]
+
+
+@pytest.mark.asyncio
+async def test_a_reported_commit_copies_the_runs_person_whoever_reports_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A CI job's token reports Ana's run's commits: the links carry Ana, her client and
+    her presence choice, as the run's live state holds them, so her erasure reaches them."""
+    state = _state(repo_id="abc1234567", repo_name="acme/widgets", branch="feat/x")
+    ch = _links(_install(monkeypatch, ledger=_ledger(), state=state), monkeypatch)
+    monkeypatch.setattr(run_progress, "label_actor", lambda: BEN)
+    parts: list[tuple[str, bool]] = []
+    monkeypatch.setattr(
+        run_progress.metrics,
+        "record_run_progress",
+        lambda *, part, accepted: parts.append((part, accepted)),
+    )
+    made = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=1)
+    out = await _report(
+        commits=[
+            {"sha": COMMIT_A, "subject": "Add x", "committed_at": made.isoformat()},
+            # A zero time reads as unknown: the resolver then reads when it was recorded.
+            {"sha": COMMIT_B, "branch": "feat/y", "committed_at": "0001-01-01T00:00:00Z"},
+        ]
+    )
+    assert out.commits_recorded == 2 and out.skipped == [] and not out.state_recorded
+    assert parts == [("commit", True)]
+    first, second = ch.inserted("code_run_links")
+    assert (first["sha"], first["state"], first["branch"], first["subject"]) == (
+        "a" * 40,
+        "pending",
+        "feat/x",
+        "Add x",
+    )
+    assert (first["committed_at"], second["committed_at"]) == (made.replace(tzinfo=None), None)
+    assert (first["actor"], first["client"], first["presence"]) == (ANA, "claude-code", "on")
+    assert (first["repo_id"], first["repo_name"], first["session_id"]) == (
+        "abc1234567",
+        "acme/widgets",
+        "s1",
+    )
+    assert second["branch"] == "feat/y"
+
+
+@pytest.mark.asyncio
+async def test_a_blacklisted_subject_is_stored_empty_and_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = _state(repo_id="abc1234567")
+    ch = _links(_install(monkeypatch, ledger=_ledger(), state=state), monkeypatch)
+
+    async def match(**kw: Any) -> Any:
+        return SimpleNamespace(pattern_id="p1") if "token" in kw["value"] else None
+
+    async def noted(pattern_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(blacklist_guard, "find_match", match)
+    monkeypatch.setattr(blacklist_guard, "note_hit", noted)
+    out = await _report(commits=[{"sha": COMMIT_B, "subject": "rotate the token"}])
+    assert out.skipped == ["commits[0].subject: blacklisted"]
+    (row,) = ch.inserted("code_run_links")
+    assert row["subject"] == ""
+
+
+@pytest.mark.asyncio
+async def test_a_run_with_no_state_row_takes_the_reports_repository(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run begun before live state, reported on after it closed: no state row is
+    written, and the links take the repository the report names, the caller as the
+    person, the run row's client and presence off."""
+    ch = _links(_install(monkeypatch, ledger=_ledger("completed"), state=None), monkeypatch)
+
+    async def resolve(org: str, ref: str) -> Any:
+        return SimpleNamespace(repo_id="abc1234567", name="acme/widgets")
+
+    monkeypatch.setattr(run_progress.repo_ref, "resolve", resolve)
+    out = await _report(repo="acme/widgets", commits=[{"sha": COMMIT_B, "branch": "fix/1"}])
+    assert out.commits_recorded == 1 and not out.state_recorded
+    (row,) = ch.inserted("code_run_links")
+    assert (row["actor"], row["client"], row["presence"], row["branch"]) == (
+        ANA,
+        "claude-code",
+        "off",
+        "fix/1",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_refused_state_write_still_gives_the_links_the_reports_repository(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A report on Ana's closed run, whose live state names no repository: its `repo` is
+    refused as state but names the links' repository, and they keep Ana as the person
+    and her branch."""
+    state = _state(branch="feat/x", status="completed")
+    ch = _links(_install(monkeypatch, ledger=_ledger("completed"), state=state), monkeypatch)
+    monkeypatch.setattr(run_progress, "label_actor", lambda: BEN)
+
+    async def resolve(org: str, ref: str) -> Any:
+        return SimpleNamespace(repo_id="abc1234567", name="acme/widgets")
+
+    monkeypatch.setattr(run_progress.repo_ref, "resolve", resolve)
+    out = await _report(repo="acme/widgets", commits=[{"sha": COMMIT_B}])
+    assert out.skipped == ["repo: run is completed"]
+    assert out.commits_recorded == 1 and not out.state_recorded
+    (row,) = ch.inserted("code_run_links")
+    assert (row["repo_id"], row["repo_name"], row["actor"], row["branch"]) == (
+        "abc1234567",
+        "acme/widgets",
+        ANA,
+        "feat/x",
+    )
+
+
+def test_commits_and_a_pr_number_are_bounded_on_the_wire() -> None:
+    with pytest.raises(ValidationError):
+        RunProgressInput(org="o", namespace="n", run_id="r1", commits=[{"sha": "abc"}])
+    with pytest.raises(ValidationError):
+        RunProgressInput(org="o", namespace="n", run_id="r1", pr_number=0)
+    with pytest.raises(ValidationError):
+        RunProgressInput(org="o", namespace="n", run_id="r1", commits=[{"sha": COMMIT_B}] * 51)
+    assert (
+        RunProgressInput(
+            org="o", namespace="n", run_id="r1", commits=[{"sha": "c" * 64}], pr_number=2**31 - 1
+        ).pr_number
+        == 2**31 - 1
+    )

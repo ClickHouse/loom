@@ -11,15 +11,23 @@ from __future__ import annotations
 
 import asyncio
 import re
+from datetime import datetime
 from typing import Any
 
 import pytest
 
+from server.code.domain.run_links import COMMITS_PER_CALL
+from server.code.store import run_links as run_links_store
 from server.core.ch_params import FIELD_BYTES, chunks, format_bind_value
 from server.core.repo_base import query_all_sliced
 from server.memory.store import records
 from server.tasks.api.models_run import RunActiveInput
-from server.tasks.domain.run_states import CHECK_ID_CHARS, CHECKS_PER_CALL, TASK_ID_CHARS
+from server.tasks.domain.run_states import (
+    BRANCH_CHARS,
+    CHECK_ID_CHARS,
+    CHECKS_PER_CALL,
+    TASK_ID_CHARS,
+)
 from server.tasks.store import run_checks, run_intents, run_state
 from server.tasks.store import runs as runs_store
 from tests.unit.ch_fake import RecordingCH
@@ -296,3 +304,71 @@ async def test_the_trunk_read_binds_its_paths_a_slice_at_a_time(
     assert len(reads) > 1
     assert [p for s in reads for p in s.params["paths"]] == TRUNK_PATHS
     assert _widest_field(ch) <= FIELD_BYTES
+
+
+# The most a resolver pass reads: one page of pending links, each its own run.
+PENDING_PAIRS = STATE_PAIRS[: run_links_store.PENDING_BATCH]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "pairs",
+    [PENDING_PAIRS, [("n", f"{i}") for i in range(run_links_store.PENDING_BATCH)]],
+    ids=["long", "short"],
+)
+async def test_the_markers_of_a_pending_page_bind_their_pairs_a_slice_at_a_time(
+    pairs: list[tuple[str, str]],
+) -> None:
+    """A run holds a few markers: the LIMIT holds ten for each run of a slice."""
+    ch = RecordingCH().on("FROM loom.code_run_links", [])
+    await run_links_store.markers_for_runs(ch, "o", "r" * 10, pairs)
+    statements = ch.statements()
+    assert sum(len(s.params["pairs"]) for s in statements) == len(pairs)
+    assert _widest_field(ch) <= FIELD_BYTES
+    assert all(_limit(s.sql) >= 10 * len(s.params["pairs"]) for s in statements)
+
+
+@pytest.mark.asyncio
+async def test_the_resolvers_ledger_reads_bind_a_pending_page_in_bounded_fields() -> None:
+    """A page of pending links: branch names at their bound are sliced; the shas, and the
+    PRs a page can name, fit one field each."""
+    from server.code.store.index import CodeRepo
+
+    ch = RecordingCH().on("FROM loom.code_pr_history", []).on("FROM loom.code_gh_items", [])
+    repo = CodeRepo(ch)  # type: ignore[arg-type]
+    page = run_links_store.PENDING_BATCH
+    branches = [f"{i:04d}".ljust(BRANCH_CHARS, "b") for i in range(page)]
+    shas = [f"{i:040x}" for i in range(page)]
+    await repo.prs_by_head_refs("o", "n", branches, datetime(2030, 1, 1))
+    await repo.prs_by_head_sha("o", "n", shas)
+    await repo.pr_merges("o", "n", prs=list(range(1, run_links_store.MARKERS_LIMIT + 1)), shas=shas)
+    assert len(ch.statements("lower(head_ref) IN")) > 1
+    assert _widest_field(ch) <= FIELD_BYTES
+
+
+@pytest.mark.asyncio
+async def test_a_runs_links_bind_one_calls_shas_and_a_pending_scan_no_list() -> None:
+    """`record`'s read binds the shas of one call, at most `COMMITS_PER_CALL`; a run's
+    own read and the pending scan bind none."""
+    ch = RecordingCH().on("FROM loom.code_run_links", [])
+    shas = [f"{i:064x}" for i in range(COMMITS_PER_CALL)]
+    await run_links_store.link_set(ch, "o", "r" * 10, "n" * 64, "r" * 128, shas, pending=True)
+    assert _widest_field(ch) <= FIELD_BYTES
+    await run_links_store.for_run(ch, "o", "n" * 64, "r" * 128, "")
+    await run_links_store.pending(ch, "o", "r" * 10, (datetime(2030, 1, 1), "n", "r", "s"))
+    for statement in ch.statements()[1:]:
+        assert not any(isinstance(v, list) for v in statement.params.values())
+
+
+@pytest.mark.asyncio
+async def test_a_prs_runs_bind_a_blamed_files_prs_and_shas_in_one_field() -> None:
+    """A caller passes the PRs and unmapped commits of one blame: a few hundred."""
+    ch = RecordingCH().on("FROM loom.code_run_links", [])
+    prs = list(range(1, 501))
+    await run_links_store.for_prs(ch, "o", "r" * 10, prs)
+    await run_links_store.direct_for_shas(ch, "o", "r" * 10, [f"{i:040x}" for i in range(500)])
+    await run_links_store.markers_for_prs(ch, "o", "r" * 10, prs)
+    assert len(ch.statements()) == 3
+    assert _widest_field(ch) <= FIELD_BYTES
+    (for_prs, _, _) = ch.statements()
+    assert _limit(for_prs.sql) >= 10 * len(for_prs.params["prs"])

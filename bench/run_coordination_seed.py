@@ -22,6 +22,14 @@ the first `--active` runs at once as every reader of several runs sums them up
 (`summaries`, four slices at a time), each reported from `system.query_log` as for
 `run_state`.
 
+`--table code_run_links` writes the links of `--runs` runs of one repository over
+`--namespaces` namespaces, `--commits-per-run` commits a run, as the server leaves them:
+each commit resolved, a `linked` row under its pull request and the `moved` version of
+its pending row, recorded over the last `--days` days, and `--pending` commits of the
+last 29 days left pending. Then it reads one page of the resolver's pending scan
+(`pending`) and `--point-reads` seeded runs' links one by one as `run.get` reads them
+(`for_run`), each reported from `system.query_log` as for `run_state`.
+
 `--progress-rate N` sends `run.progress` to a server N times a second for `--seconds`,
 open loop (report i starts at start + i / N whatever the earlier ones did), spread over
 `--namespaces` namespaces with `--runs-per-namespace` runs begun in each first. Every
@@ -63,6 +71,9 @@ ClickHouse.
         --days 395
     PYTHONPATH=$PWD .venv/bin/python bench/run_coordination_seed.py --table run_intents \
         --live 50 --paths 200 --finished-days 30 --overlap-reads 50
+    PYTHONPATH=$PWD .venv/bin/python bench/run_coordination_seed.py --table code_run_links \
+        --runs 5000 --commits-per-run 50 --pending 2000 --namespaces 10 --days 365 \
+        --point-reads 200
     PYTHONPATH=$PWD .venv/bin/python bench/run_coordination_seed.py --progress-rate 500 \
         --seconds 60 --namespaces 10 --senders 4 --base-url http://localhost:7790
 """
@@ -83,6 +94,7 @@ from typing import Any
 import httpx
 
 from server.code.domain.index.remote import repo_tag
+from server.code.store import run_links
 from server.core.ch import get_client, own_write_reads, query_tag
 from server.core.ch_names import database
 from server.core.datetimes import naive_utc_now_ms
@@ -220,6 +232,118 @@ def check_rows(
                 }
             )
     return rows
+
+
+def link_rows(
+    org: str,
+    runs: int,
+    namespaces: int,
+    per_run: int,
+    *,
+    now: datetime,
+    days: int = 365,
+    pending: int = 0,
+) -> list[dict[str, Any]]:
+    """The links of `runs` runs of one repository of `org`, `per_run` commits each, every
+    commit resolved: a `linked` row under the run's pull request and the `moved` version
+    of its pending row, both with the commit's first `recorded_at` inside the last `days`
+    days. Then `pending` commits of other runs, recorded in the last 29 days and left
+    pending. Each row carries every column."""
+    span_s = max(days * 86_400 - 3600, 3600)
+    version = time.time_ns()
+    repo_id = repo_tag(f"github.com/{org}/repo").removeprefix("repo:")
+
+    def row(i: int, n: int, sha: str, state: str, source: str, at: datetime) -> dict[str, Any]:
+        return {
+            "org": org,
+            "repo_id": repo_id,
+            "pr_number": n,
+            "namespace": f"ns-{i % max(namespaces, 1)}",
+            "run_id": f"run-{i:08d}",
+            "sha": sha,
+            "agent": f"agent-{i % 8}",
+            "user_id": "-",
+            "session_id": f"s-{i}",
+            "actor": f"human:dev-{i % 50}@acme.test",
+            "source_class": "asserted",
+            "client": _CLIENTS[i % len(_CLIENTS)],
+            "presence": "on" if i % 3 else "off",
+            "repo_name": f"{org}/repo",
+            "branch": f"feat/{i}",
+            "subject": f"Change {sha[:7]}",
+            "committed_at": at,
+            "state": state,
+            "source": source,
+            "merged": state == "linked",
+            "merge_sha": "",
+            "merged_at": None,
+            "recorded_at": at,
+            "resolved_at": None if state == "pending" else at,
+            "version": version,
+        }
+
+    rows: list[dict[str, Any]] = []
+    for i in range(runs):
+        started = now - timedelta(seconds=(i * _SPREAD) % span_s + 3600)
+        for k in range(per_run):
+            sha = uuid.uuid5(uuid.NAMESPACE_OID, f"{org}/{i}/{k}").hex + f"{k:08x}"
+            at = started + timedelta(seconds=k * 60)
+            rows.append(row(i, i + 1, sha, "linked", "branch", at))
+            rows.append(row(i, 0, sha, "moved", "", at))
+    recent_s = 29 * 86_400
+    for j in range(pending):
+        i = runs + j // max(per_run, 1)
+        sha = uuid.uuid5(uuid.NAMESPACE_OID, f"{org}/pending/{j}").hex + f"{j:08x}"
+        rows.append(
+            row(i, 0, sha, "pending", "", now - timedelta(seconds=(j * _SPREAD) % recent_s))
+        )
+    return rows
+
+
+async def _seed_code_run_links(args: argparse.Namespace) -> dict[str, Any]:
+    ch = get_client()
+    rows = link_rows(
+        args.org,
+        args.runs,
+        args.namespaces,
+        args.commits_per_run,
+        now=naive_utc_now_ms(),
+        days=args.days,
+        pending=args.pending,
+    )
+    rows.sort(key=lambda r: r["recorded_at"])
+    started = time.perf_counter()
+    for at in range(0, len(rows), _BATCH):
+        await ch.insert("loom.code_run_links", rows[at : at + _BATCH], settings={"async_insert": 0})
+    await _merges_idle("code_run_links")
+    table = await ch.query_one(
+        "SELECT count() AS rows, uniqExact(_part) AS parts, uniqExact(_partition_id) AS "
+        "partitions FROM loom.code_run_links WHERE org = {org:String}",
+        {"org": args.org},
+    )
+    repo_id, out = str(rows[0]["repo_id"]), {}
+    since = time.time()
+    with query_tag("bench.run_links_pending"):
+        page = await run_links.pending(ch, args.org, repo_id, None)
+    out["bench.run_links_pending"] = {
+        "rows": len(page),
+        **await _logged("bench.run_links_pending", since, time.time()),
+    }
+    keys = sorted({(str(r["namespace"]), str(r["run_id"])) for r in rows})
+    sample = random.Random(0).sample(keys, min(args.point_reads, len(keys)))
+    since = time.time()
+    with query_tag("bench.run_links_for_run"):
+        for namespace, run_id in sample:
+            await run_links.for_run(ch, args.org, namespace, run_id, repo_id)
+    out["bench.run_links_for_run"] = await _logged("bench.run_links_for_run", since, time.time())
+    return {
+        "org": args.org,
+        "table": "code_run_links",
+        "rows_written": len(rows),
+        "seconds": round(time.perf_counter() - started, 2),
+        **{k: int(v) for k, v in (table or {}).items()},
+        "reads": out,
+    }
 
 
 async def _seed_run_checks(args: argparse.Namespace) -> dict[str, Any]:
@@ -733,6 +857,8 @@ async def _main(args: argparse.Namespace) -> dict[str, Any]:
             return await _seed_run_checks(args)
         if args.table == "run_intents":
             return await _seed_run_intents(args)
+        if args.table == "code_run_links":
+            return await _seed_code_run_links(args)
         raise SystemExit(f"unknown table {args.table!r}")
     finally:
         await get_client().disconnect()
@@ -741,7 +867,9 @@ async def _main(args: argparse.Namespace) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     p.add_argument(
-        "--table", default="run_state", choices=["run_state", "run_checks", "run_intents"]
+        "--table",
+        default="run_state",
+        choices=["run_state", "run_checks", "run_intents", "code_run_links"],
     )
     p.add_argument("--org", default="", help="the org the rows go under (run-coord-<run>)")
     p.add_argument("--runs", type=int, default=10_000, help="runs to write (--table)")
@@ -759,7 +887,17 @@ def main(argv: list[str] | None = None) -> None:
         "--checks-per-run", type=int, default=20, help="checks a run (--table run_checks)"
     )
     p.add_argument(
-        "--days", type=int, default=30, help="days the checks ran over (--table run_checks)"
+        "--days",
+        type=int,
+        default=30,
+        help="days the checks ran or the links were recorded over (--table run_checks, "
+        "code_run_links)",
+    )
+    p.add_argument(
+        "--commits-per-run", type=int, default=50, help="commits a run (--table code_run_links)"
+    )
+    p.add_argument(
+        "--pending", type=int, default=0, help="commits left pending (--table code_run_links)"
     )
     p.add_argument("--live", type=int, default=50, help="live runs (--table run_intents)")
     p.add_argument("--paths", type=int, default=200, help="path rows a live run holds")

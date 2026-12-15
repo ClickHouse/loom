@@ -27,6 +27,7 @@ from pydantic import (
     model_validator,
 )
 
+from server.code.domain.run_links import COMMITS_PER_CALL, PR_NUMBER_MAX, SUBJECT_CHARS
 from server.core.naming import SENTINEL, named, names_session
 from server.core.past_time import Coverage
 from server.knowledge.api.models_knowledge import NamedNamespaces
@@ -176,6 +177,140 @@ class CheckRowView(BaseModel):
     duration_ms: int = 0
     # The principal that reported it: a CI job's token, or the run's person.
     actor: str = ""
+
+
+class CommitIn(BaseModel):
+    # The commit's full sha, 40 or 64 hex digits; stored lower-cased.
+    sha: str = Field(pattern=r"^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$")
+    # The branch it was made on; "" takes the run's branch.
+    branch: str = Field(default="", max_length=BRANCH_CHARS)
+    # Its subject line; credential-shaped spans are stored as [redacted].
+    subject: str = Field(default="", max_length=SUBJECT_CHARS)
+    # When it was made; null when unknown.
+    committed_at: datetime | None = None
+
+
+class RunCommit(BaseModel):
+    # The commit's sha, lower case.
+    sha: str
+    # The 10-hex id of the repository it was reported in.
+    repo_id: str
+    # The branch it was made on; "" when unknown.
+    branch: str = ""
+    # Its subject line, masked.
+    subject: str = ""
+    # When it was made, ISO UTC; "" when unknown.
+    committed_at: str = ""
+    # The pull request it belongs to; 0 while pending, and for a push straight to the trunk.
+    pr_number: int = 0
+    # `pending` (not resolved to a pull request yet), `linked` (to `pr_number`) or
+    # `direct` (pushed straight to the trunk).
+    state: Literal["pending", "linked", "direct"]
+    # How it was linked: `explicit` (the run named the PR), `trailer` (a `Loom-Run:`
+    # trailer), `branch`, `sha` or `direct`; "" while pending.
+    source: str = ""
+    # Whether its pull request merged.
+    merged: bool = False
+    # When its pull request merged, ISO UTC; "" when not merged.
+    merged_at: str = ""
+
+
+class RunPr(BaseModel):
+    # The 10-hex id of its repository.
+    repo_id: str
+    # The pull request's number.
+    pr_number: int
+    # The strongest way the run is linked to it: `explicit`, `trailer`, `sha`, `branch`.
+    source: str = ""
+    # Whether it merged.
+    merged: bool = False
+    # When it merged, ISO UTC; "" when not merged.
+    merged_at: str = ""
+    # Its merge commit; "" when not merged or not known.
+    merge_sha: str = ""
+
+
+class RunPending(BaseModel):
+    # The pending commit's sha.
+    sha: str
+    # The 10-hex id of the repository it was reported in.
+    repo_id: str
+    # Why it is not linked to a pull request yet: `pr_history_off` (the deployment reads
+    # no PR history), `repo_not_indexed` (the repository is not in the code index the
+    # caller reads) or `not_merged` (no merged pull request holds it yet).
+    cause: Literal["pr_history_off", "repo_not_indexed", "not_merged"]
+
+
+class RunCode(BaseModel):
+    """The commits and pull requests a run produced.
+
+    Of a repository whose code index the caller does not read, only what the run reported
+    itself: a commit the PR history pass resolved reads as `pending` (`repo_not_indexed`),
+    a pull request only a trailer names is left out, and no pull request carries merge
+    facts."""
+
+    # The commits the run reported, oldest first, at most 500 links.
+    commits: list[RunCommit] = Field(default_factory=list)
+    # The pull requests the run is linked to, by repository and number.
+    prs: list[RunPr] = Field(default_factory=list)
+    # Each pending commit with why it is pending.
+    pending: list[RunPending] = Field(default_factory=list)
+
+
+class LinkedRequirement(BaseModel):
+    """A requirement of a linked run and whether it is covered. Keys that are null are
+    left off the wire."""
+
+    @model_serializer(mode="wrap")
+    def _drop_none(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return {k: v for k, v in handler(self).items() if v is not None}
+
+    # The requirement's id.
+    id: str
+    # Whether a check naming it passed and no later check of that name failed.
+    covered: bool
+    # What it requires; on a run the caller reads.
+    text: str | None = None
+
+
+class LinkedRun(BaseModel):
+    """A run linked to a pull request or a direct push, as a code answer lists it. Keys
+    that are null are left off the wire."""
+
+    @model_serializer(mode="wrap")
+    def _drop_none(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return {k: v for k, v in handler(self).items() if v is not None}
+
+    # The run's id.
+    run_id: str
+    # The run's namespace.
+    namespace: str
+    # The pull request it is linked to; 0 for a push straight to the trunk.
+    pr_number: int = 0
+    # The run's agent.
+    agent: str = ""
+    # The run's client (`claude-code`, `codex`, `sdk-python`, ...).
+    client: str = ""
+    # The run's person: the principal whose run it is.
+    started_by: str = ""
+    # When the run started, ISO UTC.
+    started_at: str = ""
+    # The run's status: `active`, `completed`, `failed` or `cancelled`.
+    outcome: str = ""
+    # True when the caller sees only the run's presence, not the run.
+    presence_only: bool = False
+    # How the run is linked: `explicit`, `trailer`, `sha`, `branch` or `direct`.
+    link_source: str = ""
+    # The run's goal, its first 200 characters.
+    goal: str | None = None
+    # What the run did and dropped.
+    summary: RunSummary | None = None
+    # The run's requirements with their coverage.
+    requirements: list[LinkedRequirement] | None = None
+    # One entry per check name the run reported.
+    checks: list[CheckSummaryView] | None = None
+    # The decisions recorded under the run's id, newest first.
+    decisions: list[DecisionRow] | None = None
 
 
 class RunBeginInput(BaseModel):
@@ -395,6 +530,16 @@ class RunCompleteInput(BaseModel):
     checks: list[CheckIn] = Field(
         default_factory=list, max_length=CHECKS_PER_CALL, json_schema_extra=MCP_HIDDEN
     )
+    # The commits the run made, at most 50, stored as `run.progress` stores them. Not
+    # listed over MCP, as `checks`.
+    commits: list[CommitIn] = Field(
+        default_factory=list, max_length=COMMITS_PER_CALL, json_schema_extra=MCP_HIDDEN
+    )
+    # The pull request the run opened, as `run.progress` takes it; null for none. Not
+    # listed over MCP, as `checks`.
+    pr_number: int | None = Field(
+        default=None, ge=1, le=PR_NUMBER_MAX, json_schema_extra=MCP_HIDDEN
+    )
 
     @field_validator("used_versions")
     @classmethod
@@ -440,6 +585,8 @@ class RunCompleteOutput(BaseModel):
     expiring: int = 0
     # The checks stored, one for each distinct check id the call sent.
     checks_recorded: int = 0
+    # The commits stored: those of the call's distinct shas the run had not reported.
+    commits_recorded: int = 0
 
 
 class RunProgressInput(BaseModel):
@@ -481,6 +628,13 @@ class RunProgressInput(BaseModel):
     # call that holds only checks, from the run's own person, counts as the run's
     # activity.
     checks: list[CheckIn] = Field(default_factory=list, max_length=CHECKS_PER_CALL)
+    # The commits the run made, at most 50: stored whatever the run's status and whoever
+    # of the namespace's writers reports them, once a sha, while the run has a
+    # repository. Each stays pending until the PR history resolves it to a pull request.
+    commits: list[CommitIn] = Field(default_factory=list, max_length=COMMITS_PER_CALL)
+    # The pull request the run opened in its repository; null for none. Links to it the
+    # run's pending commits on its branch made before it merged.
+    pr_number: int | None = Field(default=None, ge=1, le=PR_NUMBER_MAX)
 
     @field_validator("run_id")
     @classmethod
@@ -497,10 +651,13 @@ class RunProgressOutput(BaseModel):
     state_recorded: bool = False
     # The checks stored, one for each distinct check id the call sent.
     checks_recorded: int = 0
+    # The commits stored: those of the call's distinct shas the run had not reported.
+    commits_recorded: int = 0
     # When the run first reported live state, ISO UTC; "" before.
     live_signal_at: str = ""
     # The fields not applied, each "field: reason": `run is <status>`, `not the run's
-    # person`, `older signal`, `blacklisted` or `run already has a repository`. A check's
+    # person`, `older signal`, `blacklisted`, `run already has a repository` or `run has
+    # no repository` (commits and a pull request need one). A check's
     # text a blacklist pattern matches is stored empty and named by its place in
     # `checks`, as `checks[2].summary: blacklisted`.
     skipped: list[str] = Field(default_factory=list)
@@ -894,6 +1051,9 @@ class RunGetOutput(BaseModel):
     # True when the run began more than 30 days ago, longer than intents are kept, and it
     # lists none: any it reported have expired.
     intents_expired: bool = False
+    # The commits and pull requests the run produced, and why each pending commit is
+    # pending; empty when they cannot be read (`run_get: code_failed` in `degraded`).
+    code: RunCode = Field(default_factory=RunCode)
 
 
 class RunActiveInput(BaseModel):
