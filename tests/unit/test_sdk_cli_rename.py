@@ -575,6 +575,36 @@ def test_the_sign_in_a_refused_call_names_carries_the_server_of_the_run(
     assert len(server.sent) == 2
 
 
+@pytest.mark.parametrize(
+    "address,shown,option",
+    [
+        ("https://loom.example/base/?token=abc", "https://loom.example/base/", "{}"),
+        ("https://ci:8443/s3cret@loom.example", "<server-url>", "'{}'"),
+        ("https://ci?s3cret@loom.example", "<server-url>", "'{}'"),
+    ],
+)
+def test_the_sign_in_line_shows_no_credential_of_the_server_address(
+    repo, capsys, monkeypatch, tmp_path, address: str, shown: str, option: str
+) -> None:
+    """Fails when the line that names `loom login` shows the query of the address the
+    run was given, or a byte of an address whose `@` is not the end of a
+    `user:password@`, in the server it names or in the command; or when the command
+    leaves `--server` out."""
+    asked: list[str] = []
+
+    def refuses(request: httpx.Request) -> httpx.Response:
+        # Whatever path the client builds on such an address.
+        asked.append(str(request.url))
+        return httpx.Response(401, json={"detail": {"code": "AUTH_INVALID", "message": "no"}})
+
+    _wired(monkeypatch, tmp_path, refuses)
+    monkeypatch.delenv("LOOM_API_KEY")
+    code, out, err = _run(capsys, "--server", address)
+    login = f"loom login --server {option.format(shown)}"
+    assert (code, out, err) == (5, "", f"loom: not signed in to {shown}; run {login}\n")
+    assert session_of(login) == (None, shown, None) and len(asked) == 1
+
+
 def test_usage_errors_exit_2(repo, wired, capsys, tmp_path, monkeypatch) -> None:
     server = wired((422, {"detail": {"code": "VALIDATION_FAILED", "message": "bad new_name"}}))
     with pytest.raises(SystemExit) as refused:

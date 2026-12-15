@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -186,6 +187,38 @@ def test_the_sign_in_a_refusal_names_carries_the_server_and_profile_of_the_run(
     wire.status = 403
     assert cli.main(["connect", "google"]) == 1
     assert capsys.readouterr().err == f"{hint}sign-in with `loom login`.\n"
+
+
+def test_the_sign_in_a_refusal_names_keeps_the_server_of_the_profiles_session(
+    wire, capsys, monkeypatch, tmp_path
+) -> None:
+    """Fails when the `loom login` named to a run given `--profile` and no `--server`
+    leaves out the server that profile's session is for: `loom login` signs in at
+    `LOOM_BASE_URL`, else localhost, and replaces the session the profile holds, so the
+    copied command moves the profile to another server. Fails too when the address is
+    printed with its `user:password@`, or when a profile that holds no session prints a
+    server."""
+    hint = "loom connect: could not read your provider dashboard link. Check your server and "
+    monkeypatch.setenv("LOOM_BASE_URL", "https://other.loom.example")
+    stored = {"access_token": "t", "expires_at": int(time.time()) + 3600}
+    profiles = {
+        "work": {**stored, "server": "https://staging.loom.example"},
+        "held": {**stored, "server": "https://ci:s3cret@staging.loom.example"},
+    }
+    (tmp_path / "credentials").write_text(json.dumps({"profiles": profiles}))
+    wire.status = 403
+    server = "https://staging.loom.example"
+    for profile in profiles:
+        assert cli.main(["connect", "google", "--profile", profile]) == 1
+        err = capsys.readouterr().err
+        assert err == f"{hint}sign-in with `loom login --server {server} --profile {profile}`.\n"
+        assert session_of(err.split("`")[1]) == (None, server, profile)
+        # The run asked the server of the session, not the one of the environment.
+        assert wire.seen[-1].url.host == "staging.loom.example"
+    assert len(wire.seen) == 2
+    assert cli.main(["connect", "google", "--profile", "new"]) == 1
+    assert capsys.readouterr().err == f"{hint}sign-in with `loom login --profile new`.\n"
+    assert len(wire.seen) == 2
 
 
 @pytest.mark.parametrize(

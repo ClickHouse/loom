@@ -1323,24 +1323,80 @@ def test_server_words_leave_the_org_out() -> None:
     assert session_of(login) == (None, "https://l.example", "work")
 
 
+def test_login_words_name_the_server_of_the_profiles_session(tmp_path) -> None:
+    """Fails when the options of a printed `loom login`, for a run given `--profile` and
+    no `--server`, leave out the server that profile's session is for or show its
+    `user:password@` or query; when a profile that holds no session, or a run given no
+    `--profile`, prints a server of a stored session; when a run's own `--server` is
+    replaced; or when the run's `--org` is printed."""
+    stored = {
+        "default": "https://first.loom.example",
+        "work": "https://staging.loom.example",
+        "held": "https://ci:s3cret@staging.loom.example/base?k=v",
+        "odd": "https://staging.loom.example/@team",
+    }
+    profiles = {name: {"server": server, "access_token": "t"} for name, server in stored.items()}
+    (tmp_path / "credentials").write_text(json.dumps({"profiles": profiles}))
+
+    def words(**given: str) -> list[str]:
+        return cli_output.login_words(_run(**given))
+
+    staging = "https://staging.loom.example"
+    assert words(profile="work", org="acme") == ["--server", staging, "--profile", "work"]
+    assert words(profile="held") == ["--server", f"{staging}/base", "--profile", "held"]
+    assert words(profile="odd") == [*_WORD, "--profile", "odd"]
+    assert words(profile="new", org="acme") == ["--profile", "new"]
+    given = ["--server", "https://l.example", "--profile", "work"]
+    assert words(profile="work", server="https://l.example", org="acme") == given
+    assert words(server="https://l.example") == given[:2]
+    assert words() == words(org="acme") == cli_output.login_words(argparse.Namespace()) == []
+    login = cli_output.printed_command(["loom", "login"], words(profile="work"))
+    assert session_of(login) == (None, staging, "work")
+
+
+# Addresses that hold an `@` the URL parser does not read as the end of a
+# `user:password@`: the printer shows none of them.
+_AT_LEFT = (
+    "https://ab/cd+ef==@loom.example",
+    "https://ci:8443/s3cret@loom.example",
+    "https://ci?s3cret@loom.example",
+    "https://ci#s3cret@loom.example",
+    "https://loom.example/@team",
+)
+_WORD = ["--server", cli_output.SERVER_PLACEHOLDER]
+
+
 def test_a_printed_command_never_shows_url_userinfo() -> None:
-    """Fails when the `--server` a printed command repeats holds a `user:password@`,
-    when a value that holds `@` and is no `http` or `https` address with a host is
-    printed at all, when a value that does not parse raises, or when an address that
-    holds none is changed."""
+    """Fails when the `--server` a printed command repeats holds a `user:password@`, a
+    query or a fragment; when an address that holds `@` after its userinfo is cut, or a
+    value the client cannot reach that holds `@`, `?` or `#`, prints anything but the
+    placeholder; when the option is left out; when a value that does not parse raises;
+    or when an address that holds none of the three is changed."""
 
     def words(server: str) -> list[str]:
         return cli_output.session_words(_run(server=server))
 
-    assert words("https://ci:s3cret@loom.example") == ["--server", "https://loom.example"]
-    assert words("https://ci:s3cret@loom.example:8443/base") == [
-        "--server",
-        "https://loom.example:8443/base",
-    ]
-    for unreachable in ("https://a:b@host:port", "ci:s3cret@loom.example", "ftp://a:b@host"):
-        assert words(unreachable) == []
-    for as_given in ("https://loom.example/@team", "http://[::1]:7777", "https://loom.example/"):
+    for held, shown in (
+        ("https://ci:s3cret@loom.example", "https://loom.example"),
+        ("https://ci:s3cret@loom.example:8443/base", "https://loom.example:8443/base"),
+        ("https://ci@loom.example", "https://loom.example"),
+        ("https://:s3cret@loom.example", "https://loom.example"),
+        ("https://ci:s3cret@[::1]:7777", "https://[::1]:7777"),
+        ("https://loom.example/?token=abc", "https://loom.example/"),
+        ("https://loom.example/#token=abc", "https://loom.example/"),
+        ("https://loom.example/base?x=1", "https://loom.example/base"),
+        ("https://ci:s3cret@loom.example/base/?x=1#y", "https://loom.example/base/"),
+    ):
+        assert words(held) == ["--server", shown], held
+    assert cli_output.SERVER_PLACEHOLDER == "<server-url>"
+    unreachable = ("https://a:b@host:port", "ci:s3cret@loom.example", "ftp://a:b@host")
+    for hidden in (*_AT_LEFT, *unreachable, "loom.example/?token=abc", "loom.example#abc"):
+        assert words(hidden) == _WORD, hidden
+        assert cli_output.server_words(_run(server=hidden, org="acme")) == _WORD, hidden
+    for as_given in ("http://[::1]:7777", "https://loom.example/", "https://Loom.example:443/a b"):
         assert words(as_given) == ["--server", as_given]
+    # A value the client refuses and that holds none of the three is the person's typo.
+    assert words("loom.example") == ["--server", "loom.example"]
     held = _run(org="acme", server="https://ci:s3cret@loom.example", profile="work")
     assert cli_output.server_words(held) == [
         "--server",
@@ -1350,6 +1406,54 @@ def test_a_printed_command_never_shows_url_userinfo() -> None:
     ]
     line = cli_output.printed_command(_SHOW, cli_output.session_words(held))
     assert session_of(line) == ("acme", "https://loom.example", "work") and "s3cret" not in line
+    # The word is one shell word in a terminal line, in the exact text of a `--json`
+    # field and at the end of a line built on the program as run.
+    for printer in (cli_output.printed_command, cli_output.shell_command):
+        assert printer(_SHOW, _WORD) == f"{shlex.join(_SHOW)} --server '<server-url>'"
+    assert cli_output.session_tail(_WORD) == " --server '<server-url>'"
+
+
+@pytest.mark.parametrize("server", _AT_LEFT)
+def test_a_hint_never_prints_an_address_it_cannot_show(server: str, wire, capsys) -> None:
+    """Fails when a hint printed before any request shows a byte of an address whose `@`
+    the URL parser does not read as the end of a `user:password@`, or leaves `--server`
+    out: the copied command then reaches the default server."""
+    listing = "loom call --list --server '<server-url>' --profile work"
+    assert cli.main(["call", "--server", server, "--profile", "work"]) == 2
+    printed = capsys.readouterr()
+    assert printed.out == ""
+    assert printed.err == f"loom call: name an op or a /path (`{listing}` lists the ops)\n"
+    assert session_of(listing) == (None, cli_output.SERVER_PLACEHOLDER, "work")
+    with pytest.raises(SystemExit):
+        cli.main(["call", "memory.search", "qurey=x", "--org", "acme", "--server", server])
+    route = capsys.readouterr().err.strip().partition("types nothing: ")[2]
+    assert route == "loom call /v1/memory.search --server '<server-url>'"
+    assert wire.seen == []
+
+
+def test_the_placeholder_address_is_refused_before_any_request(wire, capsys, monkeypatch) -> None:
+    """Fails when a command given the placeholder in place of a server address sends a
+    request or reaches the default server: `loom call` and `loom login` exit 1 with the
+    client's refusal, and `loom call --list` prints the installed table."""
+
+    def no_network(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("a request was sent")
+
+    monkeypatch.setattr("socket.getaddrinfo", no_network)
+    monkeypatch.setattr("socket.socket.connect", no_network)
+    monkeypatch.setenv("LOOM_BASE_URL", "https://loom.example")
+    given = ["--server", cli_output.SERVER_PLACEHOLDER]
+    refusal = "loom call: Transport: base_url must be an http(s) URL with a host\n"
+    for words in (["memory.search", "query=x"], ["/v1/memory.search"]):
+        assert cli.main(["call", *words, *given]) == 1
+        assert capsys.readouterr() == ("", refusal)
+    assert cli.main(["call", "--list", *given]) == 0
+    assert "this is the installed SDK's table" in capsys.readouterr().err
+    for more in ([], ["--profile", "work"]):
+        assert cli.main(["login", *given, *more]) == 1
+        out, err = capsys.readouterr()
+        assert out == "" and err.startswith("loom login: cannot reach <server-url>: ")
+    assert wire.seen == []
 
 
 def test_shell_command_keeps_a_line_feed_and_printed_command_escapes_it() -> None:

@@ -13,6 +13,7 @@ in the shape of the wire models. No network and no clock.
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -22,7 +23,7 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import cli, skills
+from loom import cli, cli_output, cli_skill_pull, skills
 from loom.skills import LOCK_FILE, NAMESPACE_TOKEN, FolderError, Lock, PullError
 
 from server.identity.api.models_skills import (
@@ -549,6 +550,34 @@ def test_the_pull_commands_carry_the_session_options(
     assert cli.main(["skill", "status", str(to), "--json", *session]) == 1
     (report,) = json.loads(capsys.readouterr().out)
     assert report["pull"] == pull
+
+
+def test_the_pull_command_of_a_status_row_holds_no_credential_of_the_server_address(
+    server: _Server, to: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `pull` of a `--json` row, or anything else the status prints, holds
+    the `user:password@` of the `--server` the run was given."""
+    held = ["--server", "https://ci:s3cret@loom.example"]
+    server.serve(_answer(name="behind"))
+    assert _pull(to, *held, skill="team/behind") == 0
+    server.listed["team"] = [_row(_answer(FILES[:2], name="behind", revision=2))]
+    capsys.readouterr()
+    pull = f"loom skill pull team/behind --to {to} --server https://loom.example"
+    assert cli.main(["skill", "status", str(to), "--json", *held]) == 1
+    printed = capsys.readouterr()
+    (report,) = json.loads(printed.out)
+    assert report["pull"] == pull and "ci:" not in pull and "@" not in pull
+    assert "s3cret" not in printed.out + printed.err
+    assert cli.main(["skill", "status", str(to), *held]) == 1
+    printed = capsys.readouterr()
+    assert f"\n  {pull}\n" in printed.out and "s3cret" not in printed.out + printed.err
+    # An address the printer cannot show: the field holds the placeholder as one word.
+    hidden = argparse.Namespace(server="https://ci:8443/s3cret@loom.example")
+    (folder, lock), *_ = cli_skill_pull._locks([str(to)])[0]
+    rows = {"team/behind": {"published_revision": 2, "content_sha256": "0" * 64}}
+    session = cli_output.session_words(hidden)
+    report = cli_skill_pull.copy_report(folder, lock, "https://loom.example", rows, session)
+    assert report["pull"] == f"loom skill pull team/behind --to {to} --server '<server-url>'"
 
 
 BAD_PATHS = [

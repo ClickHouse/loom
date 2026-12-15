@@ -85,11 +85,15 @@ session. `loom logout` revokes it on the server. `--profile NAME` (or
 `LOOM_PROFILE`) keeps sessions for several servers side by side; a profile's
 token is only ever sent to the server it signed in to.
 
-A `--server` or a `--profile` that a sign-in hint prints after `loom login` is
-the one you gave the command that printed it, the `--server` without any
-`user:password@`. The hint never repeats `--org`, which at `loom login` picks
-the org's cell. Add the `--server` or `--profile` you gave where a hint leaves
-it out, or where a message says to run `loom login` and prints no option.
+A command `loom` prints for you to run next repeats the `--server` you gave as
+the address without any `user:password@`, query or fragment. Where it cannot
+show the address it prints `<server-url>`, which stands for the server's
+address written without `user:password@`: write that in its place before you
+run the command. `loom login --profile NAME` signs in at `--server`, else
+`LOOM_BASE_URL`, else localhost, and replaces the session `NAME` holds, so a
+sign-in hint for a run given `--profile` and no `--server` names the server of
+that profile's session. A sign-in hint never repeats `--org`, which at
+`loom login` picks the org's cell.
 
 **CI and services** have no one to approve a code. Give them a token that reads
 only the namespaces they need instead, made under **Settings → Tokens** (_Only what you
