@@ -673,17 +673,16 @@ _CODE_ONLY_GREP_OMITTED_ARGS = _COMPACT_CODING_GREP_OMITTED_ARGS | {
 # A plugin's listing keeps `namespace`: its session start names the checkout's,
 # and a call may name another repository's.
 _PLUGIN_GREP_OMITTED_ARGS = _CODE_ONLY_GREP_OMITTED_ARGS - {"namespace"}
-# A listing with a `coding` part leaves the recheck fields out of memory.set: it sits at
-# its end-state token ceiling, and a coding agent's facts are mostly about code, which the
-# code links keep fresh. The call accepts all three, as memory.update, which lists none of
-# them, does.
-_CODING_OMITTED_SET_ARGS = {"recheck_at", "recheck_after_seconds", "clear_recheck"}
+# A listing with a `coding` part, whose roster sits at its end-state token ceiling, leaves
+# the recheck fields out of both write tools; the calls accept them.
+_CODING_OMITTED_RECHECK_ARGS = {"recheck_at", "recheck_after_seconds", "clear_recheck"}
 
 
-def _coding_omitted(op_name: str, toolset: str) -> set[str]:
-    """The fields of `op_name` a listing of `toolset` leaves out for its `coding` part."""
-    coding = op_name == "memory.set" and "coding" in toolset_parts(toolset)
-    return _CODING_OMITTED_SET_ARGS if coding else set()
+def _without_coding_omitted(op_name: str, toolset: str, schema: dict[str, Any]) -> dict[str, Any]:
+    """`schema` less what a listing with a `coding` part leaves out of `op_name`'s tool."""
+    if op_name in ("memory.set", "memory.pin") and "coding" in toolset_parts(toolset):
+        return _without(schema, _CODING_OMITTED_RECHECK_ARGS)
+    return schema
 
 
 # The compact listings leave out `repo_group`, which only a read across a repository
@@ -796,12 +795,9 @@ async def _tools_descriptor(
                 f"{'idempotent' if op.idempotent else 'state-transition'}, "
                 f"min role {op.required_role.name})"
             )
-        input_schema = _without(
-            _strip_blob_fields_from_knowledge(
-                op.name,
-                _strip_org_from_input_schema(_shape_schema(model_schema(op.input_model)), op.name),
-            ),
-            _coding_omitted(op.name, toolset),
+        input_schema = _strip_blob_fields_from_knowledge(
+            op.name,
+            _strip_org_from_input_schema(_shape_schema(model_schema(op.input_model)), op.name),
         )
         if op.name == "code.read":
             for choice in input_schema["properties"]["ranges"]["anyOf"]:
@@ -831,6 +827,7 @@ async def _tools_descriptor(
             # descriptions say to pass them: a compact profile keeps one sentence of each
             # and drops the tool description's ARGS line.
             input_schema = _with_identity(input_schema, op, _NEXT_IDENTITY_ARGS)
+        input_schema = _without_coding_omitted(op.name, toolset, input_schema)
         if compact_shapes(profile) and op.name in _REPO_GROUP_TOOLS:
             input_schema = _without(input_schema, {"repo_group"})
         if compact_shapes(profile) and toolset == "coding" and op.name == "code.grep":

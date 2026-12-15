@@ -14,7 +14,6 @@ import pytest
 
 from server.code.domain.bundle import MCP_EFFECTIVE_MAX, MCP_MAX
 from server.code.domain.scope import reset_code_scope, set_code_scope
-from server.memory.api.models_crud import MemorySetInput
 from server.operations.registry import ALL_OPERATIONS
 from server.operations.toolsets import (
     _MCP_ATOMIC_OPS,
@@ -24,7 +23,7 @@ from server.operations.toolsets import (
     _MCP_HIDDEN_OPS,
 )
 from server.settings import settings
-from server.transport import mcp_op
+from server.transport import arg_check, mcp_op
 from server.transport import mcp_tools as mt
 from server.transport.mcp_descriptions import (
     ASSISTANT_TOOL_DESCRIPTIONS,
@@ -1160,19 +1159,29 @@ def test_memory_set_explains_repository_tags_without_tagging_unrelated_facts(too
     assert "omit that tag for unrelated facts" in description
 
 
-def test_a_coding_listing_leaves_the_recheck_fields_out_of_the_write_tool():
-    """The coding listing sits at its end-state ceiling; the op still takes the fields."""
+def test_a_coding_listing_leaves_the_recheck_fields_out_of_the_write_tools():
+    """The coding roster sits at its end-state ceiling; the calls still take the fields."""
     recheck = {"recheck_at", "recheck_after_seconds", "clear_recheck"}
 
-    def props(tools):
-        tool = next(t for t in tools if t["name"] == "loom_memory_set")
+    def props(tools, name):
+        tool = next(t for t in tools if t["name"] == name)
         return set(tool["inputSchema"]["properties"])
 
-    assert recheck <= props(_listing("core", False)) and recheck <= props(_listing("atomic", False))
-    union = asyncio.run(mt._tools_descriptor(toolset="coding+tracker"))
-    for tools in (_listing("coding", False), _listing("coding", False, "plugin"), union):
-        assert not recheck & props(tools)
-    sent = MemorySetInput(
-        org="o", namespace="n", agent="a", memory_key="k", value="v", recheck_after_seconds=60
-    )
-    assert sent.recheck_after_seconds == 60
+    core = _listing("core", False)
+    assert recheck <= props(core, "loom_memory_set") and recheck <= props(core, "loom_memory_pin")
+    assert recheck <= props(_listing("atomic", False), "loom_memory_set")
+    coding = [_listing("coding", False), _listing("coding", False, "plugin")]
+    for toolset in ("coding+tracker", "core+coding"):
+        coding.append(asyncio.run(mt._tools_descriptor(toolset=toolset)))
+    assert "loom_memory_pin" in {t["name"] for t in coding[-1]}
+    for tools in coding:
+        writes = {"loom_memory_set", "loom_memory_pin"} & {t["name"] for t in tools}
+        assert "loom_memory_set" in writes
+        assert not any(recheck & props(tools, name) for name in writes)
+    # A call checks its arguments against the op's model, whatever the listing: the fields
+    # are neither refused nor answered as ignored.
+    args = {"org": "o", "namespace": "n", "agent": "a", "memory_key": "k", "value": "v"}
+    args |= {"recheck_after_seconds": 60, "recheck_at": "2027-01-04T00:00:00Z"}
+    for name in ("memory.set", "memory.pin"):
+        assert arg_check.named_argument_error(OPS[name], args) is None
+        assert "ignored_args" not in arg_check.response_body(OPS[name], args, {"version": 1})

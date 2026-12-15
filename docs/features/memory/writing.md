@@ -518,8 +518,8 @@ the time the row is still served, and every read says it is due for a fresh look
 | `recheck_at`            | One date. With `recheck_after_seconds` it is the first date of the cadence.                |
 | `clear_recheck`         | Drops both. Sent with either field above, the write answers 422.                           |
 
-Over MCP, `loom_memory_set` lists the three fields except on a listing with a `coding`
-part, and `loom_memory_update` lists none of them; both calls accept them
+Over MCP, `loom_memory_set` and `loom_memory_pin` list the three fields except on a listing
+with a `coding` part, and `loom_memory_update` lists none of them; every call accepts them
 ([MCP toolsets](../../reference/mcp.md#toolsets)).
 
 A vendor's rate limit holds until the vendor changes it, so the writer asks to look at
