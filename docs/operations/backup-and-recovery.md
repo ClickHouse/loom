@@ -384,7 +384,9 @@ says. Once a clearing pass has run, run step 4's `loom reconcile` with a build t
 1. Stop every server and worker of the deployment.
 2. Restore the store from its backup, and note the backup's time from the backup's own
    metadata (for ClickHouse, the start of `BACKUP`; for Postgres, the recovery target).
-3. For a cell, run `loom migrate` with the cell's configuration and `loom router migrate`
+3. Run `loom migrate` with the build step 5 starts: a store restored to a point before a
+   migration lacks it, and `loom reconcile` reads the tables that build's migrations
+   create. For a cell, run it with the cell's configuration, run `loom router migrate`
    with the router's, close the cell to new orgs with
    `loom cell limit --cell <cell> --closed` if it is open, then run
    `loom cell restore --cell <cell>` with its configuration and the router operator
@@ -439,9 +441,11 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
    wins when set) with step 2's new host and its three `--set` overrides, so no pod starts,
    and keep that image in step 4. Run the reconcile in a Job made from the web pod's own
    spec, so it has the release's environment, Secret and Postgres CA, its own component
-   label (the NetworkPolicy selects it, the Service does not), and no probes. For a cell,
-   first run `loom router migrate` where the router runs, with its configuration, and
-   `loom migrate` in the same kind of Job. Then run `loom cell limit --cell <cell> --closed`
+   label (the NetworkPolicy selects it, the Service does not), and no probes. First run
+   `loom migrate` in the same kind of Job, since the chart migrates only as a pod boots: a
+   store restored to a point before a migration lacks it, and the reconcile reads the
+   tables the image's migrations create. For a cell, also run `loom router migrate` where
+   the router runs, with its configuration, then `loom cell limit --cell <cell> --closed`
    if the cell is open, and `loom cell restore`, each in the same kind of Job with the
    router operator credential (`LOOM_ROUTER_OPERATOR_TOKEN`) added from a Secret, while
    every process stays stopped:
@@ -534,8 +538,20 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
 - after a ClickHouse restore, in the cleanup step: removes again each source worker
   registration whose account Postgres does not hold
   ([above](#connected-account-authority-after-a-restore));
+- after a Postgres restore, first (step `source_states`, right after the lease rows are
+  emptied): runs the copy of the document sources' sync states from ClickHouse, which reads
+  only its record when the restored Postgres holds its end, and after a restore to a point
+  before the copy ended copies the frozen ClickHouse rows again; nothing reads or erases a
+  sync state before it has ended;
 - after a Postgres restore, in the cleanup step: deletes again the worker accounts,
   enrollment challenges and reader links of each owner the identity provider deleted;
+- after a Postgres restore, after the cleanup step (step `source_requests`): records a
+  full sync request, under each source's lock, for every active native or assigned
+  source whose registry row, exclusion list or ClickHouse sync row was written after the
+  point (less the same margin): an update's new items or an exclusion's removal survive in
+  ClickHouse while the full request recorded with them was lost, so its documents' older
+  files would otherwise wait for the next full listing. A request that already waits is
+  kept. The dry run prints the count;
 - after a Postgres restore, before any erasure runs again: copies back into Postgres the
   refusal rows the captures of each erasure it lists recorded, and of each abandoned since
   the point or left pending by a replay, from ClickHouse's `loom.memory_refusals`, where

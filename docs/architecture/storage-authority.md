@@ -1539,7 +1539,9 @@ answers its retryable 503, as its own commit would while the standby is down.
 Rows that have served their time are deleted by two always-on workers, not by the
 delivery passes: `pg_retention_sweep` deletes idempotency keys past their 24 hours,
 erased memories' ids past `LOOM_PG_ERASURE_EVIDENCE_HOURS` (with the usage counter row
-of each that no head holds) and taken-over settled deliveries past the insert bound;
+of each that no head holds), taken-over settled deliveries past the insert bound, and
+memory.delete_version check jobs once finished or 30 days after their enqueue in any
+state, whether or not the `delete_version_check` worker runs;
 `knowledge_pg_retention_sweep` deletes erased documents' ids, settled knowledge
 deliveries and ingestion jobs no run has saved for 30 days. They run whatever
 `LOOM_PG_DELIVERY_ENABLED` says, so switching delivery off around a ClickHouse incident
@@ -1558,6 +1560,10 @@ walk from the head reads every one of them again and soon outlasts the statement
 timeout. That position is the pass's cursor in `loom.worker_status`, so a restart, a
 deploy or a lease handover resumes it. Two copies of a pass during a handover are
 harmless: each skips the rows the other holds.
+
+The check jobs have two sweeps of `loom.jobs`, each with its own cursor: the finished ones
+by when they finished, and all of them by when they were enqueued. Their gauges read as
+one table's: the larger backlog and the older rescan of the two.
 
 Rows can arrive below a cursor (one a concurrent sweep skipped, a job imported with an
 older update time, a delivery settled after its lease), so once every
@@ -2810,7 +2816,7 @@ authority, chosen where the server starts (`control_state()`, `pg.enabled()`):
    Keeper runs everywhere and chDB embeds one (`server/core/chdb.py`). A ClickHouse-authority
    server imports no Postgres backend and opens no Postgres connection.
 2. Postgres authority: `pg_control_state.PgControlState`, a row of the table of the same name
-   (pg migration 052) written by `UPDATE … WHERE key = $1 AND rev = $2 AND gen = $3`, imported only under
+   (pg migration 054) written by `UPDATE … WHERE key = $1 AND rev = $2 AND gen = $3`, imported only under
    `pg.enabled()`.
 
 `tests/integration/test_control_state_live_ch.py` holds every backend to the same promises and

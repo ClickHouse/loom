@@ -356,9 +356,10 @@ _WORKERS: tuple[_Worker, ...] = (
         idle_interval="pg_delivery_idle_interval_seconds",
         runs_under="postgres",
     ),
-    # Postgres retention: idempotency keys, deletion evidence, settled deliveries and
-    # expired ingestion jobs. Always on under the Postgres authority, whatever
-    # pg_delivery_enabled says: switching delivery off must not stop retention.
+    # Postgres retention: idempotency keys, deletion evidence, settled deliveries,
+    # delete-version check jobs and expired ingestion jobs. Always on under the Postgres
+    # authority, whatever pg_delivery_enabled says: switching delivery off must not stop
+    # retention.
     _Worker(
         "pg_retention_sweep",
         "server.memory.workers.pg_retention_sweep",
@@ -809,9 +810,16 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_attr="MAX_PASS_SECONDS",
         behind_interval="knowledge_source_governance_behind_interval_seconds",
     ),
-    # Backfills the lineage edge of each standing mined decision that has none; a
-    # namespace whose write mark has not moved costs no statement.
-    _Worker("decision_cascade", "server.memory.workers.decision_cascade", None, 300),
+    # Backfills the lineage edge of each standing mined decision that has none, and retires,
+    # deletes or keeps the mined decisions whose document left every read; a namespace
+    # whose write mark and documents have not moved costs no statement.
+    _Worker(
+        "decision_cascade",
+        "server.memory.workers.decision_cascade",
+        None,
+        300,
+        behind_interval="decision_cascade_behind_interval_seconds",
+    ),
     # Builds, verifies and drops the document vector index of each namespace whose
     # method is `hnsw`; one read of the state table when there is none.
     _Worker(

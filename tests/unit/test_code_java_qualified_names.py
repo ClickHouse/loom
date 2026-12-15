@@ -18,8 +18,72 @@ from server.code.domain.extract.lang_java import parse_java
 
 # (qualified name, kind, signature, start line, end line) per file, in parse order
 FROZEN: dict[str, list[tuple[str, str, str, int, int]]] = {
+    "java/src/main/java/com/acme/audit/AuditTagged.java": [
+        (
+            "java.src.main.java.com.acme.audit.AuditTagged::AuditTagged",
+            "interface",
+            "interface AuditTagged",
+            4,
+            6,
+        ),
+        (
+            "java.src.main.java.com.acme.audit.AuditTagged::AuditTagged.auditTag",
+            "function",
+            "()",
+            5,
+            5,
+        ),
+    ],
+    "java/src/main/java/com/acme/legacy/CrudRepository.java": [
+        (
+            "java.src.main.java.com.acme.legacy.CrudRepository::CrudRepository",
+            "interface",
+            "interface CrudRepository",
+            4,
+            6,
+        ),
+        (
+            "java.src.main.java.com.acme.legacy.CrudRepository::CrudRepository.loadLegacy",
+            "function",
+            "(long id)",
+            5,
+            5,
+        ),
+    ],
     "java/src/main/java/com/acme/model/User.java": [
         ("java.src.main.java.com.acme.model.User::User", "record", "record User", 4, 4),
+    ],
+    "java/src/main/java/com/acme/repo/AccountCrud.java": [
+        (
+            "java.src.main.java.com.acme.repo.AccountCrud::AccountCrud",
+            "interface",
+            "interface AccountCrud",
+            7,
+            7,
+        ),
+    ],
+    "java/src/main/java/com/acme/repo/AuditedRepository.java": [
+        (
+            "java.src.main.java.com.acme.repo.AuditedRepository::AuditedRepository",
+            "class",
+            "class AuditedRepository",
+            7,
+            16,
+        ),
+        (
+            "java.src.main.java.com.acme.repo.AuditedRepository::AuditedRepository.AuditedRepository",
+            "function",
+            "(Repository<T, ID> inner)",
+            8,
+            10,
+        ),
+        (
+            "java.src.main.java.com.acme.repo.AuditedRepository::AuditedRepository.auditTag",
+            "function",
+            "()",
+            12,
+            15,
+        ),
     ],
     "java/src/main/java/com/acme/repo/CachedRepository.java": [
         (
@@ -66,6 +130,15 @@ FROZEN: dict[str, list[tuple[str, str, str, int, int]]] = {
             "(ID id)",
             9,
             9,
+        ),
+    ],
+    "java/src/main/java/com/acme/repo/UserCrud.java": [
+        (
+            "java.src.main.java.com.acme.repo.UserCrud::UserCrud",
+            "interface",
+            "interface UserCrud",
+            7,
+            7,
         ),
     ],
     "java/src/main/java/com/acme/repo/UserRepository.java": [
@@ -117,6 +190,96 @@ FROZEN: dict[str, list[tuple[str, str, str, int, int]]] = {
             "(Connection c)",
             38,
             44,
+        ),
+    ],
+    "java/src/main/java/com/acme/web/BookController.java": [
+        (
+            "java.src.main.java.com.acme.web.BookController::BookController",
+            "class",
+            "class BookController",
+            6,
+            13,
+        ),
+        (
+            "java.src.main.java.com.acme.web.BookController::BookController.bookByIsbn",
+            "function",
+            "(String isbn, String fields)",
+            8,
+            9,
+        ),
+        (
+            "java.src.main.java.com.acme.web.BookController::BookController.allBooks",
+            "function",
+            "()",
+            11,
+            12,
+        ),
+    ],
+    "java/src/main/java/com/acme/web/OrderResource.java": [
+        (
+            "java.src.main.java.com.acme.web.OrderResource::OrderResource",
+            "class",
+            "class OrderResource",
+            8,
+            20,
+        ),
+        (
+            "java.src.main.java.com.acme.web.OrderResource::OrderResource.orderById",
+            "function",
+            '(@PathParam("id") long id)',
+            10,
+            12,
+        ),
+        (
+            "java.src.main.java.com.acme.web.OrderResource::OrderResource.createOrder",
+            "function",
+            "(String body)",
+            14,
+            15,
+        ),
+        (
+            "java.src.main.java.com.acme.web.OrderResource::OrderResource.orderLines",
+            "function",
+            '(@PathParam("id") long id)',
+            18,
+            19,
+        ),
+    ],
+    "java/src/main/java/com/acme/web/UserController.java": [
+        (
+            "java.src.main.java.com.acme.web.UserController::UserController",
+            "class",
+            "class UserController",
+            6,
+            23,
+        ),
+        (
+            "java.src.main.java.com.acme.web.UserController::UserController.listUsers",
+            "function",
+            "()",
+            11,
+            12,
+        ),
+        (
+            "java.src.main.java.com.acme.web.UserController::UserController.userById",
+            "function",
+            "(@PathVariable long id)",
+            14,
+            15,
+        ),
+        (
+            "java.src.main.java.com.acme.web.UserController::UserController.disableUser",
+            "function",
+            "(@PathVariable long id)",
+            17,
+            19,
+        ),
+        (
+            "java.src.main.java.com.acme.web.UserController::UserController.resetUsers",
+            "function",
+            "()",
+            21,
+            22,
         ),
     ],
     "kotlin/inventory/src/main/java/com/acme/inventory/legacy/LegacyLedger.java": [

@@ -622,6 +622,9 @@ and read the swept tables' vacuum statistics first in each pass. A pass's row in
 | `loom.pg.sweep_reading_age_s{table}`             | seconds since the table's backlog was last read                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `loom.pg.stats_reading_age_s{worker}`            | seconds since the worker last read the vacuum statistics                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 
+A table two sweeps delete from (`jobs`) reads the larger backlog and the older rescan of
+the two, and no point while either has none.
+
 The gauges above the last two are dropped two export periods after their reading, so a
 process that lost the workers lease stops exporting them. The two reading ages are
 exported however old: a process whose readings stopped exports a growing age. Several
@@ -901,7 +904,8 @@ way. Bucket fill itself stays per host.
 ## Loom call observations
 
 Each registered HTTP operation under `/v1/{op}` and each MCP `tools/call`
-that passes the endpoint's checks records one span with
+that passes the endpoint's checks and whose `id` is within
+[its rule](../reference/mcp.md#errors) records one span with
 `loom.call.root=true`. Its attributes:
 
 | Attribute                                              | Meaning                                                                                |
@@ -975,7 +979,10 @@ call span opens before the token check. Over MCP it opens when the endpoint
 dispatches a `tools/call` entry: a request the endpoint refuses before
 dispatching its entries (`mcp_endpoint` in `server/transport/mcp.py`: the
 bearer, the protocol header, the body, the batch size) records only its request
-span, with its HTTP status. A batch entry whose answer the endpoint replaces
+span, with its HTTP status. So does a `tools/call` with a request id outside its
+rule, which is refused when it is dispatched and answers HTTP 200: it has no call
+span (in a batch, only its entry span), no ledger row and no counter. A batch
+entry whose answer the endpoint replaces
 with "send this request individually" keeps the outcome of the call that ran. A
 call that fails with `error` or `timeout` sets the span status to `Error`. A
 `refusal` (bad input, auth, or capacity such as `OVERLOADED`) does not, so the

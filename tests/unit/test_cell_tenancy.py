@@ -1818,7 +1818,10 @@ def test_a_validation_refusal_writes_no_code_trace_for_an_org_the_cell_does_not_
     monkeypatch.setattr(tenancy, "_held", {"held"})
     for org in ("beta", "held"):
         common.schedule_code_trace_validation_failure(
-            "code.search", {"org": org, "namespace": "ns", "query": "q"}, [{"loc": ["x"]}]
+            "code.search",
+            {"org": org, "namespace": "ns", "query": "q"},
+            [{"loc": ["x"]}],
+            {"org": org, "namespace": "ns", "agent": "-", "user_id": "-", "session_id": "-"},
         )
     assert traced == ["held"]
 

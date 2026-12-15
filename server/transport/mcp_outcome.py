@@ -181,10 +181,11 @@ async def _success_response(
         org=rl_org or "-",
         namespace=rl_ns or "-",
         # The agent of the call's op ledger row, as HTTP records it: the one the
-        # arguments name, whether or not the op's input has an agent field. A call
-        # that names none, or an empty one (a `memory.update` on a connection with
-        # an agent default), writes "-".
-        agent=ledger_identity(arguments)["agent"] or "-",
+        # arguments name, whether or not the op's input has an agent field (without
+        # the field, only a string within the row's bound). A call that names none,
+        # or an empty one (a `memory.update` on a connection with an agent default),
+        # writes "-".
+        agent=ledger_identity(op.name, arguments)["agent"] or "-",
         actor=op_audit_actor(auth),
         input_obj=input_obj,
         elapsed_ms=elapsed_ms,
@@ -376,7 +377,7 @@ def _mentor_hint(
         from server.observability.ledger import set_hint_context
 
         # The tenant the call was admitted in, as its ledger row names it.
-        tenant = ledger_identity(arguments)
+        tenant = ledger_identity(op_name, arguments)
         hint = _mentor.call_hint(
             op_name,
             arguments,
@@ -384,7 +385,7 @@ def _mentor_hint(
             session_key=_mentor.session_key_for(mcp_session_id, {**arguments, **tenant}),
             org=present(tenant["org"]) or "",
             namespace=present(tenant["namespace"]) or "",
-            agent=str(arguments.get("agent") or "-"),
+            agent=tenant["agent"] or "-",
         )
         set_hint_context("")
         if hint is None:
@@ -417,7 +418,8 @@ def _span_identity(
     `agent`, `user_id` and `session_id` are the validated input's. A field the
     input lacks (`knowledge.get`'s has none of the three), and a user the input
     leaves empty or "-", is the one the call's op ledger row names
-    (`ledger_identity`): what `arguments` name, and for the bound token
+    (`ledger_identity`): what `arguments` name (a field the op's input does not
+    declare only as a string within the row's bound), and for the bound token
     (`current_auth()`, one object with `auth` in a call) pinned to a user that
     user, whatever they name.
     A user the ledger row leaves empty or "-" too falls back to `auth.subject`, as
@@ -427,7 +429,7 @@ def _span_identity(
     HTTP traffic only.
     """
     # Only the ledger identity's agent, user and session are read: the tenant is the gate's.
-    filed = ledger_identity(arguments)
+    filed = ledger_identity(getattr(op, "name", "") or "", arguments)
     uid = str(getattr(input_obj, "user_id", None) or "")
     if not uid or uid == "-":
         uid = filed["user_id"]

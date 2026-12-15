@@ -38,7 +38,7 @@ One contract, two backends, chosen once by the storage authority (`pg.enabled()`
   multi-op as the write. ClickHouse-only and Lite (chDB embeds a Keeper, `server/core/chdb.py`)
   run it, and a ClickHouse-authority server opens no Postgres connection.
 - Postgres authority: `pg_control_state.PgControlState`, a row of `loom.control_state`
-  (pg migration 052) with `UPDATE … WHERE rev = $n AND gen = $m`, imported only under
+  (pg migration 054) with `UPDATE … WHERE rev = $n AND gen = $m`, imported only under
   `pg.enabled()`.
 
 Both promise what `ControlStore` says; everything above (`mutate`, the features) is written

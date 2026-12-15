@@ -35,8 +35,13 @@ from server.observability import invocation
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME, retains_no_payload
 from server.operations.toolsets import hidden_from_mcp, resolve_toolset
-from server.transport.arg_check import bounded_json_string_size, names_fit
-from server.transport.mcp_config import _ok
+from server.transport.arg_check import (
+    bounded_json_string_size,
+    names_fit,
+    quoted_name,
+    shown_name,
+)
+from server.transport.mcp_config import _TRANSPORT_ERROR_ID, _ok
 from server.transport.mcp_ledger import emit_token_refusal
 
 LOOM_OP_TOOL_NAME = "loom_op"
@@ -451,9 +456,18 @@ def _result(req_id: Any, body: dict[str, Any], *, error: bool = False) -> dict[s
     )
 
 
-# not a setting: the fixed request ID allowance for an op that retains no payload.
-_MAX_PRIVATE_REQUEST_ID_BYTES = 4096
-PRIVATE_REQUEST_ID_ERROR = "Request ID is invalid or too large for this operation"
+# not a setting: the fixed allowance for a request's ID, which every answer to it repeats.
+_MAX_REQUEST_ID_BYTES = 4096
+REQUEST_ID_ERROR = (
+    "The request id must be a string of valid UTF-8 and at most 4,096 bytes of escaped JSON, "
+    f"other than {_TRANSPORT_ERROR_ID!r}, or an integer of at most 128 bits written without a "
+    "fraction or an exponent"
+)
+# The refusal of a `loom_op` help query that cannot be listed (`shown_name`).
+HELP_QUERY_ERROR = (
+    "loom_op help 'query' must be valid UTF-8 and at most 2,046 bytes, counted as the longer "
+    "of its escaped JSON and its percent-encoded form; nothing ran"
+)
 
 
 def private_op_name(req: dict[str, Any]) -> str | None:
@@ -480,15 +494,21 @@ def private_op_name(req: dict[str, Any]) -> str | None:
     return None
 
 
-def invalid_private_request_id(req: dict[str, Any]) -> bool:
-    """Check calls that need a bounded ID before routing or refusal."""
-    if private_op_name(req) is None or "id" not in req:
-        # A notification has no ID to bound and gets no response.
+def invalid_request_id(req: dict[str, Any]) -> bool:
+    """Whether no answer can return the request's ID: it is not a string that encodes as
+    UTF-8 within `_MAX_REQUEST_ID_BYTES` as escaped JSON, nor an integer of at most 128
+    bits, or it is the transport's own (`_TRANSPORT_ERROR_ID`), which no request owns.
+    Checked before routing or any refusal that repeats the ID."""
+    if "id" not in req:
+        # A request with no `id` member has no ID to bound.
         return False
 
     request_id = req.get("id")
     if isinstance(request_id, str):
-        return bounded_json_string_size(request_id, _MAX_PRIVATE_REQUEST_ID_BYTES) is None
+        return (
+            request_id == _TRANSPORT_ERROR_ID
+            or bounded_json_string_size(request_id, _MAX_REQUEST_ID_BYTES) is None
+        )
     if type(request_id) is int:
         return request_id.bit_length() > 128
     return True
@@ -523,7 +543,7 @@ def route(
     """`(req, None)` unchanged unless it is a `loom_op` call; the rewritten
     `tools/call` for a real op; or `(req, response)` for help, and for the refusal of a
     hidden, unknown or unrouted op, a key the call's kind does not read
-    (`_envelope_refusal`) or a non-object `arguments`.
+    (`_envelope_refusal`), a help query that cannot be listed or a non-object `arguments`.
     `auth` is the verified token (None in open mode) a refusal is ledgered as.
     ``toolset`` and ``schema_profile`` are the URL's selectors."""
     if not isinstance(req, dict) or req.get("method") != "tools/call":
@@ -540,12 +560,18 @@ def route(
         return req, None  # `_call_tool` refuses `loom_op` on the assistant toolset
     name = str(args.get("op") or "").strip()
     if name.lower() in _HELP:
+        hint = 'call {"op": "help", "query": "<words>"}'
         if stray := _stray(args, _HELP_KEYS):
-            reads = "loom_op help reads only op and query"
-            body = _envelope_refusal(stray, reads, 'call {"op": "help", "query": "<words>"}')
+            body = _envelope_refusal(stray, "loom_op help reads only op and query", hint)
+            return req, _result(req.get("id"), body, error=True)
+        query = str(args.get("query") or "")
+        # The word match runs only on a query that can be listed, as the close-match
+        # search below runs only on such a name.
+        if query and shown_name(query) is None:
+            body = {"error": HELP_QUERY_ERROR, "code": "VALIDATION_FAILED", "hint": hint}
             return req, _result(req.get("id"), body, error=True)
         invocation.name_call("loom_op.help")
-        return req, _result(req.get("id"), catalog(str(args.get("query") or ""), toolset=toolset))
+        return req, _result(req.get("id"), catalog(query, toolset=toolset))
     # a hidden op is not here, so its name gets hidden_refusal
     op = _named(name)
     writes = routes_writes(toolset)
@@ -556,9 +582,11 @@ def route(
         if op is not None:  # a write on a read-only connection
             emit_token_refusal(op.name, auth, error_code=UNKNOWN_OP)
         routed = [o.name for o in ALL_OPERATIONS if _routed(o, writes)]
-        near = difflib.get_close_matches(name, routed, n=5, cutoff=0.6)
+        # The search is linear in the name: it runs only on a name the answer can repeat.
+        searched = shown_name(name) is not None
+        near = difflib.get_close_matches(name, routed, n=5, cutoff=0.6) if searched else []
         body = {
-            "error": f"no op {name!r} reachable here"
+            "error": f"no op {quoted_name(name)} reachable here"
             + (" on a read-only connection" if op is not None else ""),
             "code": UNKNOWN_OP,
             "did_you_mean": near,

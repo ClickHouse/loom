@@ -694,6 +694,7 @@ class KnowledgeClient:
         has_open_draft: bool = False,
         my_drafts: bool = False,
         protected: bool = False,
+        deleted_only: bool = False,
     ) -> dict[str, Any]:
         """Paginated listing of this namespace's documents, or several namespaces' as one.
 
@@ -741,10 +742,21 @@ class KnowledgeClient:
         those you hold a draft of from the last 30 days; either answers the drafts in
         `drafts`, and neither combines with `delimiter`. `protected=True` keeps the
         protected documents: those a person protected one by one and those under a
-        protected prefix; it does not combine with `delimiter`. Raises `NotAppliedError`
-        when the server that answered does not know `delimiter`, `stale`, `repo`, `mine`,
-        `holds_hidden_text`, `hidden_not_checked`, `exclude_replaced`, `has_open_draft`,
-        `my_drafts` or `protected`."""
+        protected prefix; it does not combine with `delimiter`.
+
+        `deleted_only=True` lists this namespace's deleted documents a restore can still
+        bring back, newest deletion first; with `uri_prefix`, `limit`, `cursor` and
+        `fields` only. Each row adds `deleted_at`, `deleted_reason` (`person`, `moved`,
+        `excluded`, `source_retired`, `store_retired`, `copy_expired`, or ''),
+        `deleted_source`, `deleted_by` and the decisions a restore brings back
+        (`decisions_retired`, `decisions_restorable`, `decisions_restorable_until`,
+        `decisions_restorable_ids`). An `excluded` document is let back in through
+        `knowledge.source.exclude` `remove`, not restored.
+
+        Raises `NotAppliedError` when the server that answered does not know `delimiter`,
+        `stale`, `repo`, `mine`, `holds_hidden_text`, `hidden_not_checked`,
+        `exclude_replaced`, `has_open_draft`, `my_drafts`, `protected` or
+        `deleted_only`."""
         payload = self._scope()
         payload.update(
             {
@@ -787,6 +799,8 @@ class KnowledgeClient:
             payload["my_drafts"] = True
         if protected:
             payload["protected"] = True
+        if deleted_only:
+            payload["deleted_only"] = True
         payload.update(_date_range(since, until))
         return await self._agent.transport.post("/v1/knowledge.list", payload)
 

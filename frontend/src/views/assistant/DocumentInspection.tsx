@@ -17,6 +17,7 @@ import { SectionHeading } from "../../components/ui";
 import { checkLabel } from "../../lib/documentChecks";
 import { ListTime } from "../../components/ui/ListTime";
 import { fmtInt } from "../../lib/format";
+import { cascadeLine } from "../../lib/deletedDocuments";
 import { lastCheckSentence } from "../../lib/indexStateWords";
 import { ExactNames } from "./ExactNames";
 import { useCardSection } from "./cards/section";
@@ -161,6 +162,11 @@ export function DocumentInspection({ result }: { result: KnowledgeInspection }) 
             </>
           ) : (
             <p className="text-text-muted">The decisions could not be read.</p>
+          )}
+          {cascadeLine(result.cascade) && (
+            <p className="text-text-muted" data-testid="docs-decisions-cascade">
+              {cascadeLine(result.cascade)}
+            </p>
           )}
         </section>
       )}

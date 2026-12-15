@@ -115,8 +115,9 @@ def _chunk(path: str, start: int, lines: list[str], ns: str = "") -> dict[str, A
 
 
 class _Repo:
-    """The leg's reads over fixed rows, recording each call. `slow` delays and `fail`
-    raises in the named read."""
+    """The leg's reads over fixed rows, recording each call; `route_sites` leaves out the
+    `.java` sites, as its statement does. `slow` delays and `fail` raises in the named
+    read."""
 
     def __init__(
         self,
@@ -159,7 +160,7 @@ class _Repo:
 
     async def route_sites(self, org: str, ns: str) -> list[dict[str, Any]]:
         await self._read("route_sites", ns)
-        return list(self.sites)
+        return [s for s in self.sites if not s["path"].endswith(".java")]
 
     async def lines_naming(
         self, org: str, ns: str, model: str, sites: list[tuple[str, int]], name: str
@@ -510,6 +511,17 @@ public class CartsController : ControllerBase
     public IActionResult Show(int id) => Ok();
 }
 """
+SPRING_CONTROLLER = b"""package com.acme.web;
+
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/carts")
+public class CartsController {
+    @GetMapping("/{id}")
+    public String show(@PathVariable long id) { return ""; }
+}
+"""
 
 
 @pytest.mark.parametrize(
@@ -517,18 +529,64 @@ public class CartsController : ControllerBase
     [
         ("tree_sitter_php", "src/Controller/CartController.php", SYMFONY_CONTROLLER),
         ("tree_sitter_c_sharp", "src/Api/CartsController.cs", ASPNET_CONTROLLER),
+        ("tree_sitter_java", "src/main/java/com/acme/web/CartsController.java", SPRING_CONTROLLER),
     ],
 )
 async def test_an_attribute_route_keys_its_method_with_no_registration_read(
     grammar: str, path: str, src: bytes
 ) -> None:
-    """A Symfony or ASP.NET Core route attribute is inside its method's span."""
+    """A Symfony, ASP.NET Core or Spring route attribute is inside its method's span."""
     pytest.importorskip(grammar)
     defs, facets, _ = _indexed(path, src)
     (show,) = [d for d in defs if d["name"].lower() == "show"]
     repo = _Repo(facets=facets)
     keys, _ = await cross_repo.target_keys(repo, ORG, API, [show], registration=True)
     assert "GET /carts/{}" in keys and not repo.called("route_sites")
+
+
+USER_CONTROLLER = "src/main/java/com/acme/web/UserController.java"
+
+
+async def test_a_java_annotation_line_is_no_registration() -> None:
+    """An annotation route keys its handler through the handler's span; a word on its line
+    (`method`, `value`) names no other target, in Java or in another language."""
+    site = {"path": USER_CONTROLLER, "line": 7, "name": "GET /u/{id}"}
+    line = '    @RequestMapping(value = "/u/{id}", method = RequestMethod.GET)'
+    chunk = _chunk(USER_CONTROLLER, 6, ["", line, "    User user() {"])
+    repo = _Repo(route_sites=[site], chunks=[chunk])
+    method = {**LIST_ORDERS, "qualified_name": "app.views::Settings::method", "name": "method"}
+    value = {
+        "qualified_name": "src.main.java.com.acme.web.Settings::Settings.value",
+        "name": "value",
+        "kind": "function",
+        "path": "src/main/java/com/acme/web/Settings.java",
+        "start_line": 3,
+        "end_line": 5,
+    }
+    for target in (method, value):
+        assert await cross_repo._registered_routes(repo, ORG, API, [target]) == []
+    assert not repo.called("lines_naming")
+
+
+async def test_a_given_up_java_route_says_the_index_holds_none() -> None:
+    """A handler in a file the parser does not fully read has no route row, so no key: the
+    note says what the index holds, never that the handler serves no route."""
+    pytest.importorskip("tree_sitter_java")
+    src = SPRING_CONTROLLER.replace(
+        b"package com.acme.web;\n", b"package com.acme.web;\nimport module java.base;\n"
+    )
+    path = "src/main/java/com/acme/web/CartsController.java"
+    pf, _ = parse_for_ingest(path, src)
+    assert pf is not None and pf.tree is not None and pf.tree.root_node.has_error
+    defs, facets, _ = _indexed(path, src)
+    assert facets == []
+    (show,) = [d for d in defs if d["name"] == "show"]
+    block, env = await _merged(_Repo(facets=facets), [API, "web"], [show])
+    assert block is not None and block.keys == 0 and block.causes == []
+    assert block.note == cross_repo._NO_KEYS
+    assert block.note.startswith("the index holds no HTTP route")
+    assert "the index does not see a route it skipped" in block.note
+    assert env.epistemic == "exact" and env.causes == []
 
 
 async def test_a_name_too_short_for_the_ngram_index_reads_no_registration() -> None:
@@ -774,7 +832,7 @@ async def test_changed_idl_files_past_the_cap_make_a_keyless_block_truncated() -
     assert paths == tuple(files[: cross_repo.MAX_TARGETS])
     assert block is not None and block.keys == 0 and not repo.called("match_contract_keys")
     assert block.truncated and block.causes == ["truncated"]
-    assert block.note.endswith("; the rest were not keyed")
+    assert block.note == cross_repo._NO_KEYS_CUT and ", and the rest were not keyed;" in block.note
 
 
 async def test_without_a_group_holding_the_namespace_a_change_reads_no_definition() -> None:
@@ -908,7 +966,7 @@ async def test_a_member_with_matched_rows_is_never_named_as_not_extracted(
 async def test_a_target_with_no_contract_key_says_so_and_leaves_the_answer_exact() -> None:
     block, env = await _merged(_Repo(), [API, "web"], [GET_ORDER])
     assert block is not None and block.keys == 0 and block.causes == []
-    assert block.note.startswith("the target serves no HTTP route")
+    assert block.note.startswith("the index holds no HTTP route")
     assert env.epistemic == "exact" and env.causes == []
 
 

@@ -551,8 +551,9 @@ def _facets_ride_symbols(
 ) -> bool:
     """Which files carry facet rows: SQL tests, shell files with islands on, host files
     with host islands on, any TypeScript / JavaScript or Python file that serves a route
-    or reads the environment, and a C# or PHP file that serves a route; a Python file
-    with a command, a decorator or an async def."""
+    or reads the environment, a C# or PHP file that serves a route, and a Java file that
+    names a route framework's package or whose tree has an error; a Python file with a
+    command, a decorator or an async def."""
     if is_sql or (pf.lang == "shell" and _shell_islands_on()):
         return True
     if pf.lang in TS_LANGS or pf.lang in ("python", "config", "csharp", "php"):
@@ -566,6 +567,12 @@ def _facets_ride_symbols(
         from server.code.domain.extract.go_directives import has_go_facets
 
         if has_go_facets(pf):
+            return True
+    if pf.lang == "java":
+        from server.code.domain.extract.java_routes import may_have_routes
+
+        if may_have_routes(pf):
+            # A file whose routes the reader gives up still rides, so the key-diff tombstones them
             return True
     if (pf.lang == "python" and _py_islands_on()) or (pf.lang in CODE_ISLAND_LANGS):
         # Only a file that runs SQL carries facet rows — the live-facets read per file

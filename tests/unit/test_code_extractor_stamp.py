@@ -117,8 +117,8 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
     "lane_tree.py": (
         "the iterative walk the grammar lanes outside the stamp share (lang_csharp.py, "
         "lang_kotlin.py, lang_swift.py, lang_php.py): declarations, reference sites and "
-        "include specifiers, and the route facet collector of cs_routes.py and php_routes.py; "
-        "its rows arrive with its lanes' backfills"
+        "include specifiers, and the route facet collector of cs_routes.py, php_routes.py and "
+        "java_routes.py; its rows arrive with its lanes' backfills"
     ),
     "cs_routes.py": (
         "ASP.NET Core attribute routes and minimal-API registrations as `http_route` facets "
@@ -155,14 +155,23 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "Go template / Helm scanner: defines, manifest documents, include "
         "sites and chart dependencies; applied by a targeted backfill, never a heal"
     ),
+    "java_annotations.py": (
+        "Java annotations and the string constants their values name, read for "
+        "java_routes.py; rows arrive by `loom code backfill --paths-file` over the Java files"
+    ),
+    "java_routes.py": (
+        "Spring, JAX-RS and Micronaut annotation routes as `http_route` facets of a Java "
+        "file; rows arrive by `loom code backfill --paths-file` over the Java files"
+    ),
     "lang_java.py": (
-        "Java parser: types, methods, constructors, imports resolved by jvm_imports and the "
-        "SQL islands; applied by a targeted backfill, never a heal"
+        "Java parser: types, methods, constructors, imports resolved by jvm_imports, "
+        "supertypes bound under F1 and the SQL islands; applied by a targeted backfill, "
+        "never a heal"
     ),
     "jvm_imports.py": (
         "the JVM import ladder of lang_java.py and lang_kotlin.py: source roots and "
-        "candidate files; rows arrive with those lanes' re-reads (`loom code backfill "
-        "--paths-file`)"
+        "candidate files, and the files a type name can come from (F1); rows arrive with "
+        "those lanes' re-reads (`loom code backfill --paths-file`)"
     ),
     "lang_sql_columns.py": (
         "column-level lineage — column symbols, column_read / column_write "

@@ -2,6 +2,8 @@
 
 require "uri"
 
+require_relative "logging"
+
 module ClickHouse
   module Loom
     # Where a Client's bearer token comes from, beyond a static API key.
@@ -56,7 +58,8 @@ module ClickHouse
       end
 
       # Raises ArgumentError when +provider+ is bound to another origin than +base_url+:
-      # its token is never sent to a server it was not made for.
+      # its token is never sent to a server it was not made for. The message names the
+      # provider's origin through Logging.server_shown.
       def check_origin!(provider, base_url)
         return unless provider.respond_to?(:origin) && provider.origin
 
@@ -65,7 +68,7 @@ module ClickHouse
 
         label = provider.respond_to?(:label) && provider.label ? provider.label : "the token provider"
         raise ArgumentError, "refusing to send #{label}'s token to #{URI(base_url).host}: it is bound to " \
-                             "#{provider.origin}"
+                             "#{Logging.server_shown(provider.origin)}"
       end
     end
   end

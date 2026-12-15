@@ -61,7 +61,8 @@ const read = (d: Draft | null, published = "# Runbook\nRun old.sh"): DraftRead =
   revision: 4,
 });
 
-const view = () => render(<DraftReview org="o" namespace="team" sourceUri={URI} draftId={ID} />);
+const view = () =>
+  render(<DraftReview org="o" namespace="team" sourceUri={URI} draftId={ID} writeReason={null} repository="" />);
 
 beforeEach(() => {
   vi.mocked(draftsApi.getDraft).mockResolvedValue(read(draft()));
@@ -455,5 +456,51 @@ describe("DraftReview", () => {
     expect(screen.getByRole("button", { name: "Publish" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Reject" })).toBeDisabled();
     useStore.setState({ whoami: null });
+  });
+});
+
+describe("DraftReview on a trunk", () => {
+  const MAINTAINER = "Needs maintainer on acme/shop. A maintainer of it can grant that.";
+  const onTrunk = (writeReason: string | null) =>
+    render(
+      <DraftReview
+        org="o"
+        namespace="code-shop"
+        sourceUri={URI}
+        draftId={ID}
+        writeReason={writeReason}
+        repository="acme/shop"
+      />,
+    );
+
+  // Fails if a reader is offered Publish and Reject the server refuses, or reads why in
+  // writer words a repository does not grant.
+  it("on a trunk a reader's Publish, Reject and note are disabled with Needs maintainer on acme/shop", async () => {
+    vi.mocked(draftsApi.getDraft).mockResolvedValue(read(draft({ review: null })));
+    const { container } = onTrunk(MAINTAINER);
+    const publish = await screen.findByRole("button", { name: "Publish" });
+    const reject = screen.getByRole("button", { name: "Reject" });
+    for (const b of [publish, reject]) {
+      expect(b).toHaveAttribute("aria-disabled", "true");
+      expect(b).toHaveAccessibleDescription(MAINTAINER);
+    }
+    expect(screen.getByLabelText(docsText("ui.review.note_optional"))).toBeDisabled();
+    expect(screen.getAllByText(MAINTAINER).length).toBeGreaterThan(0);
+    expect(screen.queryByText(docsText("ui.review.creates", { uri: URI }))).toBeNull();
+    await userEvent.click(publish);
+    expect(draftsApi.decideDraft).not.toHaveBeenCalled();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails if a draft withheld from a reader reads as decided or erased.
+  it("a null draft on a trunk reads gone or maintainers only for a reader, gone for a maintainer", async () => {
+    vi.mocked(draftsApi.getDraft).mockResolvedValue(read(null));
+    onTrunk(MAINTAINER);
+    expect(
+      await screen.findByText("This draft is gone, or only maintainers of acme/shop can review it."),
+    ).toBeInTheDocument();
+    cleanup();
+    onTrunk(null);
+    expect(await screen.findByText("This draft is gone: decided more than 30 days ago, or erased")).toBeInTheDocument();
   });
 });

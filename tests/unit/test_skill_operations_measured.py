@@ -105,9 +105,10 @@ LABELS: dict[str, Text] = {
     ),
     "integrations/claude-code-plugin/skills/loom-code": Text(
         operation=_names(
-            "code.callers code.diagram code.enclosing code.grep code.history code.impact",
-            "code.outline code.pr_check code.read code.rename_plan code.repos code.search",
-            "code.symbol code.test_gate code.trace code.verify question.ask run.intent",
+            "code.callers code.catch_up code.diagram code.enclosing code.grep code.history",
+            "code.impact code.outline code.pr_check code.read code.rename_plan code.repos",
+            "code.review_brief code.search code.symbol code.test_gate code.trace code.verify",
+            "code.why question.ask run.intent",
             "loom_code_ask loom_code_callers loom_code_context_pack loom_code_enclosing",
             "loom_code_grep loom_code_impact loom_code_outline loom_code_rename_plan",
             "loom_code_search loom_code_symbol loom_op",
@@ -174,9 +175,10 @@ LABELS: dict[str, Text] = {
     # The served copy tells the agent to pass the id `run.begin` returned.
     "server/transport/served_skills/loom-code": Text(
         operation=_names(
-            "code.callers code.diagram code.enclosing code.grep code.history code.impact",
-            "code.outline code.pr_check code.read code.rename_plan code.repos code.search",
-            "code.symbol code.test_gate code.trace code.verify question.ask run.begin",
+            "code.callers code.catch_up code.diagram code.enclosing code.grep code.history",
+            "code.impact code.outline code.pr_check code.read code.rename_plan code.repos",
+            "code.review_brief code.search code.symbol code.test_gate code.trace code.verify",
+            "code.why question.ask run.begin",
             "run.intent loom_code_ask loom_code_callers loom_code_context_pack",
             "loom_code_enclosing loom_code_grep loom_code_impact loom_code_outline",
             "loom_code_rename_plan loom_code_search loom_code_symbol loom_op",
@@ -240,9 +242,10 @@ LABELS: dict[str, Text] = {
     # The three portable copies add a connection check, which names `mentor.guide`.
     "skills/loom-code": Text(
         operation=_names(
-            "code.callers code.diagram code.enclosing code.grep code.history code.impact",
-            "code.outline code.pr_check code.read code.rename_plan code.repos code.search",
-            "code.symbol code.test_gate code.trace code.verify mentor.guide question.ask",
+            "code.callers code.catch_up code.diagram code.enclosing code.grep code.history",
+            "code.impact code.outline code.pr_check code.read code.rename_plan code.repos",
+            "code.review_brief code.search code.symbol code.test_gate code.trace code.verify",
+            "code.why mentor.guide question.ask",
             "run.begin run.intent loom_code_ask",
             "loom_code_callers loom_code_context_pack loom_code_enclosing loom_code_grep",
             "loom_code_impact loom_code_outline loom_code_rename_plan loom_code_search",

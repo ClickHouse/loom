@@ -104,9 +104,14 @@ def _migrate_argv(args: argparse.Namespace) -> list[str]:
 def _cmd_migrate(args: argparse.Namespace) -> int:
     """Pending files apply under the provider fence (`run_fenced_migrations`); under
     Postgres, Postgres's pending files apply first (`run_postgres_migrations`), after the
-    ClickHouse preflight."""
+    ClickHouse preflight, and the copy of the document source sync states runs last
+    (`run_source_states_copy`)."""
 
-    from server.cli._ch import run_fenced_migrations, run_postgres_migrations
+    from server.cli._ch import (
+        run_fenced_migrations,
+        run_postgres_migrations,
+        run_source_states_copy,
+    )
     from server.core import pg
     from server.core.schema.migrate import main as migrate_main
     from server.settings import settings
@@ -140,7 +145,10 @@ def _cmd_migrate(args: argparse.Namespace) -> int:
     )
     if rc == 0 and args.discard_failed_model_change and not fenced:
         # No file was pending: the flag still discards (a rerun after a cut-short discard).
-        return fence(lambda: 0)
+        rc = fence(lambda: 0)
+    if rc == 0 and pg.enabled() and not (args.status or args.dry_run):
+        # Once every file applied, before any server starts: a boot then finds it ended.
+        rc = run_source_states_copy()
     return rc
 
 

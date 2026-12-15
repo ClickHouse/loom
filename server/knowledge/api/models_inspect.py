@@ -26,6 +26,7 @@ from server.knowledge.domain.check_rules import (
 )
 
 InspectSeverity = Literal["info", "warning"]
+DECISIONS_OF_MAX = 50  # addresses one removal preview (`decisions_of`) reads
 # Why an ingestion job's last attempt failed, from its error_code (and, for an outage, the
 # class of its message; the message itself is not returned):
 # extractor_unavailable: no extractor took the format, or the one routed to it is
@@ -116,6 +117,30 @@ class KnowledgeInspectInput(BaseModel):
     # answer holds `check_results` and no other section; send it without source_uri,
     # finding and sample_cursor.
     check_texts: list[CheckTextIn] = Field(default_factory=list, max_length=CHECK_TEXTS_MAX)
+    # Answer, for up to 50 addresses of the namespace, what removing each would do to the
+    # decisions mined from it (`removal_effects`); every other section is skipped. Empty
+    # (the default) = the namespace's report. Does not combine with `source_uri`.
+    decisions_of: list[str] = Field(default_factory=list, max_length=DECISIONS_OF_MAX)
+
+
+class RemovalEffect(BaseModel):
+    """What removing one document would do to the decisions mined from it."""
+
+    source_uri: str
+    # Decisions mined from it that a removal would retire or delete: no person stood behind
+    # them, and no other live document supports them.
+    decisions_unfrozen: int
+    # Decisions mined from it that would stay, read as "source gone": pinned, attested,
+    # edited by a person, with a recorded outcome, or restored by a person.
+    decisions_frozen: int
+
+
+class CascadeCounts(BaseModel):
+    """Decisions of the namespace the cascade handled after their documents were removed."""
+
+    retired: int = 0
+    deleted: int = 0
+    kept: int = 0
 
 
 class DocumentCount(BaseModel):
@@ -847,6 +872,11 @@ class KnowledgeInspectOutput(BaseModel):
     repositories: list[RepoAnchorTotals] = Field(default_factory=list)
     # One per `check_texts` entry, in its order; empty without check_texts.
     check_results: list[CheckTextResult] = Field(default_factory=list)
+    # With `decisions_of`: one per address, in request order; empty otherwise.
+    removal_effects: list[RemovalEffect] = Field(default_factory=list)
+    # The namespace report: decisions retired, deleted for good and kept after their
+    # document was removed; null with `source_uri` or `decisions_of`, or when unread.
+    cascade: CascadeCounts | None = None
     # Sections not read or read in part (under the Postgres authority, also what a read
     # section may miss), as "section: reason"; an unread section's fields are null or
     # empty, not zero.

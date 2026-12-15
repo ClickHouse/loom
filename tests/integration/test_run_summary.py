@@ -102,6 +102,26 @@ async def test_briefs_saved_under_the_run_build_its_summary_until_a_close_sends_
 
 
 @pytest.mark.asyncio
+async def test_a_brief_the_sdk_saves_fills_the_scope_run_or_the_run_it_names(agent: Any) -> None:
+    sections = {
+        "done": [{"what": "migrated the schema"}],
+        "dead_ends": [{"tried": "a trigger per table", "why_not": "too slow"}],
+    }
+    async with agent.run_scope(goal="Move invoices to the new ledger") as run:
+        assert (await agent.briefs.save(f"ledger-{run.run_id}", sections=sections))["changed"]
+    # The scope closed without a summary of its own, so the brief's stays.
+    assert (await _get(agent, run.run_id))["summary"] == {
+        "done": "migrated the schema",
+        "dropped": ["a trigger per table"],
+    }
+
+    other = (await agent.run.begin(goal="Switch the reads"))["run_id"]
+    done = {"done": [{"what": "switched reads"}]}
+    assert (await agent.briefs.save(f"reads-{other}", sections=done, run_id=other))["changed"]
+    assert (await _get(agent, other))["summary"] == {"done": "switched reads", "dropped": []}
+
+
+@pytest.mark.asyncio
 async def test_run_get_lists_the_decisions_recorded_under_the_run(agent: Any) -> None:
     run_id = (await agent.run.begin(goal="Choose a spill format"))["run_id"]
     other = (await agent.run.begin(goal="Something else"))["run_id"]

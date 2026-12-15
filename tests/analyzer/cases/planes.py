@@ -2267,6 +2267,12 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.unbacked_keys(ORG, NS, 500, after="k0", ch=ch)
     await store.unbacked_keys(ORG, NS, 500, doc=(NS, "a.md"), ch=ch)
     await store.content_authors(ORG, NS, [("k1", "a" * 64)], ch=ch)
+    await store.document_fingerprints(ORG, [NS, "docs"], ch=ch)
+    await store.candidates(ORG, NS, [NS], 2001, rotation=7, ch=ch)
+    await store.cascade_counts(ORG, NS, ch=ch)
+    await store.cascade_counts(ORG, NS, source_name="drive", ch=ch)
+    await store.source_decisions(ORG, NS, "drive", ch=ch)
+    await store.orphans(ORG, ch=ch)
     await documents.head_facts(ORG, NS, ["a.md"], ch=ch)
     await documents.head_labels(ORG, NS, ["a.md"], ch=ch)
 
@@ -2292,6 +2298,29 @@ async def _decision_reviews(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.leg_state(ORG, ch=ch)
     identity = Identity(org=ORG, namespace=NS, agent=AGENT, user_id="-", session_id="-")
     await history.versions_by_hashes(identity, "k1", ["a" * 64, "b" * 64], ch=ch)
+
+
+async def _deleted_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of a page of deleted documents (`knowledge.list deleted_only`): the
+    page, with and without a cursor and prefixes, then the removal events of its
+    addresses and the retirement rows of its sources."""
+    from server.knowledge.store import deletions, documents
+
+    since = _dt.datetime(2026, 1, 1)
+    await documents.list_deleted(ORG, NS, window_start=since, before=None, limit=51, ch=ch)
+    await documents.list_deleted(
+        ORG,
+        NS,
+        window_start=since,
+        before=(_dt.datetime(2026, 2, 1), "b.md"),
+        uri_prefixes=["notes/", "specs/"],
+        limit=51,
+        ch=ch,
+    )
+    await deletions.removal_events(ORG, NS, ["a.md", "b.md"], since, ch=ch)
+    await deletions.retirements(
+        ORG, NS, ["drive"], since=since, until=_dt.datetime(2026, 2, 1), ch=ch
+    )
 
 
 async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3152,6 +3181,9 @@ def cases() -> list[Case]:
     )
     out.append(
         Case("decision_reviews", "server.memory.store.decision_reviews", _decision_reviews, {})
+    )
+    out.append(
+        Case("deleted_documents", "server.knowledge.store.deletions", _deleted_documents, {})
     )
     out.append(Case("facts_source_status", "server.memory.app.facts", _facts_source_status, {}))
     out.append(

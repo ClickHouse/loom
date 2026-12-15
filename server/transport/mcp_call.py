@@ -63,7 +63,13 @@ from server.transport._common import (
     validation_note,
 )
 from server.transport._common import validation_errors as _validation_errors
-from server.transport.arg_check import asks_namespace, named_argument_error, served_cut
+from server.transport.arg_check import (
+    asks_namespace,
+    named_argument_error,
+    quoted_name,
+    served_cut,
+    shown_name,
+)
 from server.transport.arg_feedback import (
     feedback,
     filled_identity_keys,
@@ -515,9 +521,11 @@ async def _call_tool(
         with required_call_exit(
             op_name=op.name,
             # Read only for the `REQUEST_INTERRUPTED` row, a call that did not succeed.
-            identity=ledger_identity(arguments, failed=True),
+            identity=ledger_identity(op.name, arguments, failed=True),
             request_id=request_id,
-            run_id=run_id_of(ledger_arguments(arguments, failed=True), op.input_model.model_fields),
+            run_id=run_id_of(
+                ledger_arguments(op.name, arguments, failed=True), op.input_model.model_fields
+            ),
             **sli_columns(op.name, "mcp"),
         ):
             # Timed from the request's start, so the gates before the handler count.
@@ -693,8 +701,10 @@ def _assistant_refusal(req_id: Any, name: str, auth: Any) -> dict[str, Any] | No
         # A registry op the toolset leaves out is ledgered by its name; an unknown name,
         # chosen by the client, is not written to the ledger at all.
         emit_token_refusal(op.name, auth, error_code=UNKNOWN_OP, consumer=ASSISTANT_CONSUMER)
-    msg = f"Tool {name!r} is not available on the assistant toolset."
-    body = {"error": msg, "code": UNKNOWN_OP, "tool": name}
+    msg = f"Tool {quoted_name(name)} is not available on the assistant toolset."
+    body = {"error": msg, "code": UNKNOWN_OP}
+    if shown_name(name) is not None:
+        body["tool"] = name
     return _ok(
         req_id,
         {"content": [{"type": "text", "text": msg}], "isError": True, "structuredContent": body},
@@ -775,9 +785,11 @@ async def _resolve_tool(
         # Return a result-with-isError, not a JSON-RPC error frame: some
         # clients drop conversation state on JSON-RPC errors (surfaces as
         # "Tool result could not be submitted"). Both are spec-legal.
-        msg = f"Tool {name!r} is not available."
+        msg = f"Tool {quoted_name(name)} is not available."
         # The code loom_op answers for a name no op answers to.
-        body: dict[str, Any] = {"error": msg, "code": UNKNOWN_OP, "tool": name}
+        body: dict[str, Any] = {"error": msg, "code": UNKNOWN_OP}
+        if shown_name(name) is not None:
+            body["tool"] = name
         if op is not None:  # A hidden op says why and what instead
             body = {**(hidden_refusal(op.name, toolset, schema_profile) or {}), "tool": name}
             emit_token_refusal(op.name, auth, error_code="OP_NOT_ON_MCP")
@@ -1126,7 +1138,12 @@ def _validated_input(
             request_id=request_id,
             error=validation_note(errors),
         ):
-            schedule_code_trace_validation_failure(op.name, arguments, errors)
+            schedule_code_trace_validation_failure(
+                op.name,
+                ledger_arguments(op.name, arguments, failed=True),
+                errors,
+                ledger_identity(op.name, arguments, failed=True),
+            )
         return _ok(
             req_id, tool_error(*feedback(op, arguments, errors, include_example=include_example))
         )
@@ -1227,7 +1244,7 @@ def _emit_refused(
     from server.transport._common import ledger_identity
 
     # The org the row is filed under, which is not the call's when the row does not take it.
-    org = ledger_identity(arguments, failed=True)["org"]
+    org = ledger_identity(op_name, arguments, failed=True)["org"]
     status = row_status(False, error_code, error, server_fault=answered_unverified())
     first = batch_allows_row(op_name, error_code, org, status)
     if first:
