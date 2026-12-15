@@ -42,6 +42,7 @@ _FINGERPRINT_KEYS = (
     "scip_commit_py",
     "scip_commit_ts",
     "scip_commit_go",
+    "scip_commit_jvm",
     "pr_cursor",
 )
 
@@ -50,7 +51,14 @@ _FINGERPRINT_KEYS = (
 # PR-history cursor moves every few minutes and only code_pr_history's count
 # follows it, which the max-age ceiling covers; busting seven scans on it
 # would make every code.repos poll rescan the tables.
-_COUNTS_KEYS = ("git_head", "scip_commit", "scip_commit_py", "scip_commit_ts", "scip_commit_go")
+_COUNTS_KEYS = (
+    "git_head",
+    "scip_commit",
+    "scip_commit_py",
+    "scip_commit_ts",
+    "scip_commit_go",
+    "scip_commit_jvm",
+)
 
 # The extensions whose text rows `coverage` counts: the source languages read as text, and
 # the lanes' own, whose rows from before their lane stay text until re-read.
@@ -250,12 +258,20 @@ class StatusMixin(CodeRepoBase):
             """,
             p,
         )
-        # The source languages read as text, by extension (`lang_text._ext` lower-cases).
-        # The filter repeats the extension expression: a WHERE that names the `ext` alias
-        # would resolve to it ahead of any column, which `test_sql_alias_shadow` refuses.
+        # The source languages read as text, by extension (`lang_text._ext` lower-cases),
+        # and how many of their files hold compiler-tier symbols (Scala, through the JVM
+        # tier's uploads). The filter repeats the extension expression: a WHERE that names
+        # the `ext` alias would resolve to it ahead of any column, which
+        # `test_sql_alias_shadow` refuses.
         text_exts = await self._ch.query_all(
             """
-            SELECT lower(extract(path, {ext_re:String})) AS ext, count() AS files
+            SELECT lower(extract(path, {ext_re:String})) AS ext, count() AS files,
+                   countIf(path IN (
+                       SELECT path FROM loom.code_symbols FINAL
+                       WHERE org = {org:String} AND namespace = {ns:String}
+                         AND tier = 'scip' AND tombstoned_at IS NULL
+                         AND lower(extract(path, {ext_re:String})) IN {exts:Array(String)}
+                   )) AS compiler_files
             FROM loom.code_files FINAL
             WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
               AND lang = {text_lang:String}

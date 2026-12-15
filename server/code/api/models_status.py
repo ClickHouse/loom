@@ -162,8 +162,8 @@ class CodeIndexStatusOutput(BaseModel):
     scip_commit: str = ""
     # The scip-python watermark by name, whatever the entry's primary tier; '' when unset.
     scip_commit_py: str = ""
-    # The primary compiler tier's producer (clang | typescript | go | python); '' when no tier
-    # has a watermark.
+    # The primary compiler tier's producer (clang | typescript | go | python | jvm); '' when
+    # no tier has a watermark.
     scip_producer: str = ""
     # Every compiler tier with a watermark or configured for the entry, the primary first.
     compiler_tiers: list[CodeCompilerTier] = Field(default_factory=list)
@@ -311,7 +311,7 @@ class CodeCoverageGaps(BaseModel):
 
 class CodeTextLanguage(BaseModel):
     """A source language whose files the index holds as `lang='text'` line windows,
-    found by code.search and code.grep, with no symbols or edges."""
+    found by code.search and code.grep, with no parser symbols or edges."""
 
     # The display name, such as "Dart", or "C# (not re-read yet)" for the rows a language
     # this build parses still holds as text from before its lane.
@@ -320,6 +320,8 @@ class CodeTextLanguage(BaseModel):
     extensions: list[str]
     # Live files with these extensions that the index holds as text.
     files: int = 0
+    # text_search_only, or compiler once a compiler tier's upload holds symbols for some of
+    # these files (Scala, through the JVM tier).
     tier: str = "text_search_only"
     # For a language this build parses whose files are still text rows from before its
     # lane: the operator command that re-reads them; '' otherwise.

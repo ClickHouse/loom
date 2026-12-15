@@ -132,7 +132,7 @@ async def test_a_version_2_batch_applies_and_advances_only_its_own_watermark(
         classmethod(lambda cls, payload, v=version: SimpleNamespace(delta_version=v)),
     )
 
-    async def fake_apply(repo_, org, ns, delta):
+    async def fake_apply(repo_, org, ns, delta, **_):
         return SimpleNamespace(files=0, symbols_new=0, edges_new=0)
 
     monkeypatch.setattr(sd, "apply_delta", fake_apply)
@@ -171,7 +171,7 @@ async def test_a_mixed_build_poll_orders_v1_and_v2_batches_without_crossing_wate
         ),
     )
 
-    async def fake_apply(repo_, org, ns, delta):
+    async def fake_apply(repo_, org, ns, delta, **_):
         return SimpleNamespace(files=0, symbols_new=0, edges_new=0)
 
     monkeypatch.setattr(sd, "apply_delta", fake_apply)
@@ -204,7 +204,7 @@ async def test_a_delta_written_while_the_build_ran_advances_the_watermark_at_bui
         classmethod(lambda cls, payload: SimpleNamespace(delta_version=2, indexed_at=build_start)),
     )
 
-    async def fake_apply(repo_, org, ns, delta):
+    async def fake_apply(repo_, org, ns, delta, **_):
         return SimpleNamespace(files=0, symbols_new=0, edges_new=0)
 
     monkeypatch.setattr(sd, "apply_delta", fake_apply)
@@ -234,7 +234,7 @@ async def test_a_delta_without_indexed_at_writes_the_apply_time(monkeypatch) -> 
         classmethod(lambda cls, payload: SimpleNamespace(delta_version=1, indexed_at=0)),
     )
 
-    async def fake_apply(repo_, org, ns, delta):
+    async def fake_apply(repo_, org, ns, delta, **_):
         return SimpleNamespace(files=0, symbols_new=0, edges_new=0)
 
     monkeypatch.setattr(sd, "apply_delta", fake_apply)

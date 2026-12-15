@@ -32,7 +32,10 @@ from server.workers import pass_context
 DELTA_VERSION = 1
 # The delta versions this build applies. A version-2 delta lists skipped files, whose
 # stale marks a build that applies version 1 only does not write, so that build refuses it.
-DELTA_VERSIONS = (1, 2)
+# A version-3 delta is the JVM tier's (`scip_commit_jvm`, skipped files or not): a build
+# that applies versions 1 and 2 only would apply it as the C++ tier's (`watermark_key_for`
+# reads an unknown producer as scip-clang), so it refuses it.
+DELTA_VERSIONS = (1, 2, 3)
 
 
 class ScipSymbol(BaseModel):

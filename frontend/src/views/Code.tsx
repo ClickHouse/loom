@@ -2089,13 +2089,22 @@ function StageCard({
 function TextOnlyLanguages({ langs }: { langs: CodeTextLanguage[] }) {
   const line = (t: CodeTextLanguage) =>
     `${t.name} · ${t.extensions.join(" ")} · ${fmtInt(t.files)} ${t.files === 1 ? "file" : "files"}`;
-  const textOnly = langs.filter((t) => !t.next_step);
+  // A compiler tier's upload (Scala, through the JVM tier) gives symbols and callers to files
+  // no parser reads.
+  const compiled = langs.filter((t) => !t.next_step && t.tier === "compiler");
+  const textOnly = langs.filter((t) => !t.next_step && t.tier !== "compiler");
   return (
     <div className="space-y-1 text-xs">
       {textOnly.length > 0 && (
         <div>
           <span className="text-text-muted">Searched only as text, with no symbols or callers: </span>
           {textOnly.map(line).join(", ")}
+        </div>
+      )}
+      {compiled.length > 0 && (
+        <div>
+          <span className="text-text-muted">No parser; symbols and callers from a compiler tier: </span>
+          {compiled.map(line).join(", ")}
         </div>
       )}
       {langs

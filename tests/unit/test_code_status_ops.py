@@ -693,6 +693,33 @@ async def test_coverage_lists_text_languages_by_display_name(
 
 
 @pytest.mark.asyncio
+async def test_a_text_language_a_jvm_upload_read_is_at_tier_compiler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Scala files are text rows in code_files; a JVM-tier upload gives them compiler
+    # symbols, which join to the text row. Scala is then read by a compiler tier, the
+    # text row itself is not, and a language no upload read stays text search only
+    out = await _coverage_with(
+        monkeypatch,
+        files=_files("java", "text"),
+        symbols=[
+            {"lang": "java", "tier": "scip", "symbols": 40, "last_at": ""},
+            {"lang": "text", "tier": "scip", "symbols": 12, "last_at": ""},
+        ],
+        text_exts=[
+            {"ext": ".scala", "files": 5, "compiler_files": 4},
+            {"ext": ".dart", "files": 3, "compiler_files": 0},
+        ],
+    )
+    tiers = {row.lang: row.tier for row in out.languages}
+    assert (tiers["java"], tiers["text"]) == ("compiler", "text_search_only")
+    assert [(t.name, t.tier) for t in out.text_languages] == [
+        ("Scala", "compiler"),
+        ("Dart", "text_search_only"),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_lane_language_s_text_rows_are_named_not_re_read_yet_once_it_parses(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

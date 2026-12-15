@@ -456,12 +456,25 @@ def test_lite_status_and_as_of_leave_out_a_tier_it_switched_off(
 
 def test_each_compiler_tier_is_written_by_a_switched_worker() -> None:
     """`switched_off_tiers` hides a compiler tier's records by its writer's switch, so
-    each compiler tier's writer is one of the switches Lite and the chart turn off."""
+    each compiler tier's writer is one of the switches Lite and the chart turn off. The
+    jvm tier has no writer: `entry-lock --tier jvm` records the operator's run."""
     from server.observability.problems import COMPILER_TIER_SWITCHES
 
     tiers = (*tier_health.COMPILER_TIERS, "clang_full")
-    switches = {f"{recorder.RECORDED_BY[tier]}_enabled" for tier in tiers}
+    assert [tier for tier in tiers if tier not in recorder.RECORDED_BY] == ["jvm"]
+    switches = {f"{recorder.RECORDED_BY[tier]}_enabled" for tier in tiers if tier != "jvm"}
     assert switches == set(COMPILER_TIER_SWITCHES)
+
+
+def test_a_tier_no_worker_records_is_never_switched_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On Lite every compiler tier whose worker is off is switched off, and its records
+    are hidden; the jvm tier's record is the operator's harness run's, so it stays."""
+    from server.workers import registry
+
+    monkeypatch.setattr(registry, "runs_nowhere_else", lambda: True)
+    monkeypatch.setattr(registry, "enabled_worker_names", lambda: [])
+    off = recorder.switched_off_tiers()
+    assert "jvm" not in off and {"clang", "go", "python", "typescript"} <= off
 
 
 def test_a_fix_names_the_repository_url_over_a_bare_host() -> None:

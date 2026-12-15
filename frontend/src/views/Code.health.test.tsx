@@ -181,6 +181,19 @@ describe("HealthTab: coverage tiers", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  it("names a language a compiler tier reads apart from those searched only as text", async () => {
+    const { container } = await open(
+      coverage({
+        text_languages: [{ ...text("Scala", [".scala"], 3), tier: "compiler" }, text("Dart", [".dart"], 1)],
+      }),
+    );
+    expect(await screen.findByText("Scala · .scala · 3 files")).toHaveTextContent(
+      /^No parser; symbols and callers from a compiler tier: Scala/,
+    );
+    expect(screen.getByText("Dart · .dart · 1 file")).toHaveTextContent(/^Searched only as text/);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
   it("reads a server a release behind, which sends no tier and no text-only languages", async () => {
     const { tierOf } = await open(coverage({ languages: [lang("python", undefined, 40)] }));
     expect(tierOf("python").getByText("—")).toBeInTheDocument();

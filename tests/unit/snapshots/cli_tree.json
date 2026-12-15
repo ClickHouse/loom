@@ -2263,7 +2263,8 @@
             "clang",
             "typescript",
             "go",
-            "python"
+            "python",
+            "jvm"
            ],
            "nargs": null,
            "type": null,
@@ -2347,6 +2348,7 @@
             "typescript",
             "go",
             "python",
+            "jvm",
             "clang_full"
            ],
            "nargs": null,

@@ -36,7 +36,7 @@ class CodeScipApplyResult:
 
 def watermark_key_for(producer: str) -> str:
     """scip_commit stays the C++ key (freshness gauge + delta worker read
-    it); python producers advance their own — see the comment at the call
+    it); every other producer advances its own — see the comment at the call
     site for why sharing one key regresses windows."""
     low = producer.lower()
     if "python" in low:

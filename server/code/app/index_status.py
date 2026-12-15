@@ -38,7 +38,7 @@ from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.app.index.ingest_stats import shown_index_error
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain.event_coverage import coverage_cause, coverage_for
-from server.code.domain.extract.lang_text import LANE_EXTENSIONS, TEXT_SOURCE_LANGUAGES
+from server.code.domain.extract.lang_text import LANE_EXTENSIONS, TEXT_LANG, TEXT_SOURCE_LANGUAGES
 from server.code.domain.index import repo_documents
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.state import IndexState, shown_detail
@@ -578,7 +578,7 @@ def _switched_off_notes(*, applies_uploads: bool) -> dict[str, str]:
     notes = {}
     for spec in TIERS:
         tiers = [tier for tier, worker in RECORDED_BY.items() if worker in spec.workers]
-        if off.issuperset(tiers):
+        if tiers and off.issuperset(tiers):
             names = " and ".join(f"LOOM_{RECORDED_BY[tier].upper()}_ENABLED" for tier in tiers)
             them = "them" if len(tiers) > 1 else "it"
             if applies_uploads:
@@ -1145,10 +1145,12 @@ async def _coverage_cached(
 def _language_tier(row: CodeLanguageCoverage, fast_langs: frozenset[str]) -> str:
     """How far the index reads the language of `row`: '' for the row of chunks outside
     code_files, whatever symbols it holds, `compiler` once it holds compiler-tier symbols,
-    `fast` when this build parses it (`fast_langs`), `text_search_only` otherwise."""
+    `fast` when this build parses it (`fast_langs`), `text_search_only` otherwise. The
+    text row's compiler-tier symbols are its languages' (`_text_languages`), never its
+    own."""
     if not row.lang:
         return ""
-    if row.symbols_scip:
+    if row.symbols_scip and row.lang != TEXT_LANG:
         return "compiler"
     return "fast" if row.lang in fast_langs else "text_search_only"
 
@@ -1159,7 +1161,8 @@ def _text_languages(
     """The source languages `org`/`ns` holds only as text, from the published text rows per
     extension, most files first. A lane this build parses (`fast_langs`) names its rows from
     before the lane "(not re-read yet)", with the command that re-reads them; an extension
-    that names no source language is not listed."""
+    that names no source language is not listed. A language whose files hold compiler-tier
+    symbols (Scala, once a JVM upload applied) is at tier `compiler`."""
     by_name: dict[str, CodeTextLanguage] = {}
     for r in text_exts:
         ext = str(r.get("ext") or "")
@@ -1179,6 +1182,8 @@ def _text_languages(
         )
         t.extensions.append(ext)
         t.files += int(r.get("files") or 0)
+        if int(r.get("compiler_files") or 0):
+            t.tier = "compiler"
     return sorted(by_name.values(), key=lambda t: (-t.files, t.name))
 
 

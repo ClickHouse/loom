@@ -6087,6 +6087,20 @@ full stop covers it.
      window. Nothing new is stored, so a rollback leaves nothing behind and no erasure is
      affected. The mixed-version gate does not check this rule.
 
+316. **A JVM-tier SCIP delta is `delta_version` 3** (producer `scip-jvm`, watermark
+     `scip_commit_jvm`, written by `scripts/scip_harness/run_jvm_delta.sh`; no
+     migration). N's `code_scip_apply` applies versions 1 to 3 and moves the watermark
+     of the tier the batch's producer names. N-1 applies versions 1 and 2 only and maps a
+     producer it does not know to the C++ tier, so it fails a version-3 batch
+     (`unsupported delta_version 3`) and moves no watermark, instead of applying the
+     upload as C++ rows and advancing `scip_commit`; a rollback past N does the same.
+     The harness reads the failed batch from `code.scip_status` and exits nonzero, so
+     the window is uploaded again by its next run; `loom code scip-retry <batch_id>`
+     applies the failed batch once N runs the workers, as long as no later JVM batch has
+     applied. N-1 neither reads nor writes `scip_commit_jvm`, `scip_stale:jvm:` marks or
+     the `tier_health:jvm` record, and its status lists no JVM tier. The mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -1022,10 +1022,7 @@ async def run_harness(
     try:
         done = await run_job(
             ["bash", str(harness), str(checkout), *args],
-            # A harness told it was invoked as a repository job can trust the
-            # outer sandbox; a standalone run sees no marker and must sandbox
-            # its own repository-controlled build steps.
-            env={**env, "SCIP_STOP_ON_FAILED_DOCUMENT": stop, "LOOM_REPO_JOB_HARNESS": "1"},
+            env={**env, "SCIP_STOP_ON_FAILED_DOCUMENT": stop},
             timeout_s=timeout_s,
             writable=[checkout, out_dir, *writable],
             readonly=[checkout / ".git", SCIP_HARNESS_DIR, *readonly],

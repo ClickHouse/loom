@@ -55,9 +55,10 @@ def _marks_in_force(keys: str) -> str:
 def _stale_read_groups(paths: list[str]) -> Iterator[list[str]]:
     """`paths` grouped so one statement's two list parameters each render within
     `FIELD_BYTES`: the paths, and every path's mark under each tier. The marks list is
-    the larger — four marks a path, each prefixed — and it is the one a round of long
-    paths pushes past the field's bound. Both are cut together because a mark answers
-    for its own path: a mark bound in another statement reads that path fresh here."""
+    the larger — a mark a path for each tier, each prefixed — and it is the one a round
+    of long paths pushes past the field's bound. Both are cut together because a mark
+    answers for its own path: a mark bound in another statement reads that path fresh
+    here."""
     return chunks_multi(
         paths,
         widths=lambda p: (
@@ -615,8 +616,8 @@ class SymbolsMixin(CodeRepoBase):
         compiler tier has not seen; a deleted or unknown file is a tree the compiler
         tier's rows no longer describe; a skipped document left the rows of its earlier
         state, until this build applies the file again (`_marks_in_force`). Both lists
-        travel in statements that each fit one HTTP form field, `paths` and its four
-        marks a path cut together (`_stale_read_groups`)."""
+        travel in statements that each fit one HTTP form field, `paths` and its marks
+        under every tier cut together (`_stale_read_groups`)."""
         if not paths:
             return set()
         asked = list(dict.fromkeys(paths))

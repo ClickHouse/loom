@@ -476,7 +476,7 @@ class _ApplyRepo:
     async def insert_rows(self, table, rows):
         self.rows.setdefault(table, []).extend(rows)
 
-    async def set_state(self, org, ns, key, value, detail=""):
+    async def set_state(self, org, ns, key, value, detail="", at=None):
         self.state.append((key, value, detail))
 
     async def scip_stale_marks(self, org: str, ns: str, tier: str) -> set[str]:
@@ -914,7 +914,7 @@ async def test_a_withdrawal_written_after_the_probe_is_cached_withdraws_exact(in
     reader = _ReadRepo(state={}, scip_paths={"src/A.cpp"})
 
     class _Writer(_ApplyRepo):
-        async def set_state(self, org, ns, key, value, detail=""):
+        async def set_state(self, org, ns, key, value, detail="", at=None):
             reader._state[key] = value  # the store both read
 
     async def full_run(features: list[str]) -> None:
