@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from server.code.workers import scip_apply as w
-from tests.unit.test_scip_apply_any_namespace import _batch, _Repo
+from tests.unit.scip_apply_fakes import FakeApplyRepo, pending_batch
 
 
 def _delta(version: int, commit: str, **fields: object) -> str:
@@ -50,10 +50,10 @@ async def test_each_delta_version_applies_and_advances_only_its_producer_s_water
     2 only refuses them during a rolling upgrade, so it cannot advance the C++
     watermark on a batch it would apply as C++. This build applies each version
     and keys the watermark and the tier by producer."""
-    batch = _batch("code-x", "b1")
+    batch = pending_batch("code-x", "b1")
     batch["producer"] = producer
     commit = w._fixed_str(batch["commit_sha"])
-    repo = _Repo([batch], {"b1": _delta(version, commit)})
+    repo = FakeApplyRepo([batch], {"b1": _delta(version, commit)})
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
     applied: list = []
     _applying(monkeypatch, applied)
@@ -72,12 +72,12 @@ async def test_a_mixed_build_poll_applies_v1_and_v3_batches_without_crossing_wat
     """One poll holds a version-1 C++ batch and a version-3 JVM batch: each applies
     at its own version and tier and advances only its own key, so a mixed rollout
     cannot let the JVM batch move the C++ watermark."""
-    v1 = _batch("code-cpp", "b1")
+    v1 = pending_batch("code-cpp", "b1")
     v1["producer"] = "scip-clang"
-    v3 = _batch("code-jvm", "b2")
+    v3 = pending_batch("code-jvm", "b2")
     v3["producer"] = "scip-jvm"
     v3["commit_sha"] = b"d" * 40
-    repo = _Repo([v1, v3], {"b1": _delta(1, "c" * 40), "b2": _delta(3, "d" * 40)})
+    repo = FakeApplyRepo([v1, v3], {"b1": _delta(1, "c" * 40), "b2": _delta(3, "d" * 40)})
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
     applied: list = []
     _applying(monkeypatch, applied)
@@ -95,9 +95,9 @@ async def test_a_mixed_build_poll_applies_v1_and_v3_batches_without_crossing_wat
 async def test_a_delta_version_this_build_does_not_know_fails_without_an_apply(
     monkeypatch,
 ) -> None:
-    batch = _batch("code-jvm", "b1")
+    batch = pending_batch("code-jvm", "b1")
     batch["producer"] = "scip-jvm"
-    repo = _Repo([batch], {"b1": _delta(4, "c" * 40)})
+    repo = FakeApplyRepo([batch], {"b1": _delta(4, "c" * 40)})
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
     applied: list = []
     _applying(monkeypatch, applied)
@@ -115,10 +115,10 @@ async def test_a_delta_s_indexed_at_is_the_watermark_s_time(monkeypatch) -> None
     the indexed commit, not the apply time."""
     from datetime import UTC, datetime
 
-    batch = _batch("code-jvm", "b1")
+    batch = pending_batch("code-jvm", "b1")
     batch["producer"] = "scip-jvm"
     reached = 1_760_000_000
-    repo = _Repo([batch], {"b1": _delta(3, "c" * 40, indexed_at=reached)})
+    repo = FakeApplyRepo([batch], {"b1": _delta(3, "c" * 40, indexed_at=reached)})
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
     _applying(monkeypatch, [])
     result = w.CodeScipApplyResult()
@@ -138,10 +138,10 @@ async def test_an_indexed_at_the_watermark_column_cannot_hold_fails_before_any_r
     """The watermark's time is a DateTime: a value outside its range fails the batch
     at the parse, before the apply writes a row or the watermark moves, instead of
     after the rows landed."""
-    batch = _batch("code-jvm", "b1")
+    batch = pending_batch("code-jvm", "b1")
     batch["producer"] = "scip-jvm"
     payload = '{"delta_version": 3, "commit": "' + "c" * 40 + '", "indexed_at": ' + indexed_at + "}"
-    repo = _Repo([batch], {"b1": payload})
+    repo = FakeApplyRepo([batch], {"b1": payload})
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
     applied: list = []
     _applying(monkeypatch, applied)
@@ -160,10 +160,10 @@ async def test_an_indexed_at_past_the_apply_time_writes_the_apply_time(monkeypat
 
     now = datetime(2026, 6, 1, 12, 0, 0)
     monkeypatch.setattr(w, "naive_utc_now", lambda: now)
-    batch = _batch("code-jvm", "b1")
+    batch = pending_batch("code-jvm", "b1")
     batch["producer"] = "scip-jvm"
     ahead = int(now.replace(tzinfo=UTC).timestamp()) + 3600
-    repo = _Repo([batch], {"b1": _delta(3, "c" * 40, indexed_at=ahead)})
+    repo = FakeApplyRepo([batch], {"b1": _delta(3, "c" * 40, indexed_at=ahead)})
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
     _applying(monkeypatch, [])
     result = w.CodeScipApplyResult()
