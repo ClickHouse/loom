@@ -307,24 +307,28 @@ def derived_from_out(sources: Sequence[ServedSource]) -> list[DerivedFromOut]:
     return [source_out(s) for s in ordered]
 
 
-async def named_sources(org: str, page: Key, sent: Sequence[DerivedFromIn]) -> list[DerivedFromOut]:
+async def named_sources(
+    org: str, page: Key, sent: Sequence[DerivedFromIn], edges: Sequence[LinkRow]
+) -> list[DerivedFromOut]:
     """The sources an agent's write of `page` names (`derived_from`, which an agent never
     names by `@me`) on the wire, as the reader may know of them: each at the revision
     named and in the state its new link would take now (`rules.new_state`; gone when
     nothing is at its address). A source the reader's write of the page could not record
     (`link_targets.usable_source`: deleted or named past its head, and no live edge of the
-    page holds it at that revision) is unreadable, as that write refuses it. One read of
-    their heads and the page's edges, then the readable ones' titles."""
+    page in `edges`, its live ones as `page_links` reads them, holds it at that revision)
+    is unreadable, as that write refuses it. One read of their heads, then the readable
+    ones' titles."""
     if not sent:
         return []
     named = [(link_targets.address(org, page[0], s.namespace, s.source_uri), s) for s in sent]
     targets = sorted({at for at, _ in named})
-    readable, held, edges = await asyncio.gather(
-        link_targets.readable(org, targets),
-        link_targets.heads(org, targets),
-        document_links.of_documents(org, [page]),
+    readable, held = await asyncio.gather(
+        link_targets.readable(org, targets), link_targets.heads(org, targets)
     )
-    carried = {((e["target_namespace"], e["target_uri"]), int(e["target_revision"])) for e in edges}
+    carried = {
+        ((e["target_namespace"], e["target_uri"]), int(e["target_revision"]))
+        for e in _of_kind(edges, "derived_from")
+    }
     shown = await titles(org, sorted(readable)) if readable else {}
     out: list[ServedSource] = []
     for at, s in named:
@@ -346,25 +350,24 @@ async def named_sources(org: str, page: Key, sent: Sequence[DerivedFromIn]) -> l
 async def ended(
     org: str,
     page: Key,
+    edges: Sequence[LinkRow],
     *,
     sources: Sequence[DerivedFromIn] | None,
     field: Collection[Address] | None,
     frontmatter: Collection[Address],
 ) -> tuple[list[ReplacesOut], list[DerivedFromOut]]:
-    """The links of `page` a write ends (`rules.ended`: `sources` its `derived_from`,
-    `field` the documents its `replaces` names, each None when not sent, `frontmatter`
-    those its text names), as the reader may know of them: the documents the page stops
-    replacing and the sources it stops recording. One read of the page's edges, then
-    `serve`'s reads for the ended ones."""
-    links = await page_links(org, [page], replaces=True)
-    current = links.declared.get(page, ())
+    """The links of `page` (its live `edges` of both kinds, as `page_links` reads them) a
+    write ends (`rules.ended`: `sources` its `derived_from`, `field` the documents its
+    `replaces` names, each None when not sent, `frontmatter` those its text names), as
+    the reader may know of them: the documents the page stops replacing and the sources
+    it stops recording. `serve`'s reads for the ended ones alone."""
     sent = None
     if sources is not None:
         sent = {link_targets.address(org, page[0], s.namespace, s.source_uri) for s in sources}
     ending = {
         e.edge_id
         for e in rules.ended(
-            [document_links.facts(e) for e in current],
+            [document_links.facts(e) for e in edges],
             sources=sent,
             field=field,
             frontmatter=frontmatter,
@@ -372,7 +375,7 @@ async def ended(
     }
     if not ending:
         return [], []
-    served = await serve(org, PageLinks({page: [e for e in current if e["edge_id"] in ending]}))
+    served = await serve(org, PageLinks({page: [e for e in edges if e["edge_id"] in ending]}))
     return list(served.replaces.get(page, ())), derived_from_out(served.sources(page))
 
 

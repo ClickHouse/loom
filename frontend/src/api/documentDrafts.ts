@@ -85,6 +85,11 @@ export interface Draft {
   review?: DraftReview | null;
 }
 
+/** Whether a draft is a new document: base revision 0 with documents it replaces
+ *  (`drafts.creates` on the server). */
+export const createsDocument = (d: Pick<Draft, "base_revision" | "replaces">) =>
+  d.base_revision === 0 && (d.replaces?.length ?? 0) > 0;
+
 /** A draft as the review reads it: the published text beside it. */
 export interface DraftRead {
   draft: Draft | null;
@@ -179,7 +184,7 @@ export async function listDocumentDrafts(
   }));
   const created = new Map<string, DocumentWithDrafts>();
   for (const d of r.drafts ?? []) {
-    if (d.state !== "open" || d.base_revision !== 0 || !d.replaces?.length) continue;
+    if (d.state !== "open" || !createsDocument(d)) continue;
     const doc = created.get(docKey(d)) ?? {
       namespace: d.namespace,
       source_uri: d.source_uri,

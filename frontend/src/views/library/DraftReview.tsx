@@ -4,6 +4,7 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   ageSince,
   authorLabel,
+  createsDocument,
   decideDraft,
   getDraft,
   type DecideResult,
@@ -64,9 +65,6 @@ function decidedToast(r: DecideResult): string {
   const key = wroteRevision(r.draft) ? "ui.review.published_toast" : "ui.review.published_links_toast";
   return docsText(key, { revision: String(r.revision) });
 }
-
-/** Whether a draft is a new document: base revision 0 with documents it replaces. */
-const createsDocument = (d: Draft) => d.base_revision === 0 && (d.replaces?.length ?? 0) > 0;
 
 /** A run of an agent's text with each character that renders as nothing as its chip. */
 const revealed = (text: string) => <RevealedText text={text} />;

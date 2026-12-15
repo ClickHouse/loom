@@ -76,6 +76,7 @@ from server.knowledge.domain.sections import SectionLookup, from_record
 from server.knowledge.store import document_drafts as store
 from server.knowledge.store import document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
+from server.knowledge.store.document_links import LinkRow
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import provenance
 from server.memory.domain import review_policy
@@ -1066,10 +1067,10 @@ async def reviewed(
 ) -> DraftReviewOut:
     """What publishing `row` does against the document's head `prior`: the live revision
     it replaces and who published that and, for an effective-open draft, whether it
-    writes a revision (`_writes_revision`), the documents it newly marks replaced and the
-    links it ends (`_replaced`), the sources it records the text as built from
-    (`links_read.named_sources`), all read at once, then what `_publishing` reads;
-    nothing more for a draft that can no longer be published."""
+    writes a revision (`_writes_revision`) beside one read of the page's edges, then at
+    once the documents it newly marks replaced and the links it ends (`_replaced`) and
+    the sources it records the text as built from (`links_read.named_sources`), then
+    what `_publishing` reads; nothing more for a draft that can no longer be published."""
     live = live_of(prior)
     head = prior if live.exists and prior is not None else None
     published = DraftReviewOut(
@@ -1082,10 +1083,13 @@ async def reviewed(
     if drafts.effective_state(row, live) != "open":
         return published
     page, sources = (row.namespace, row.source_uri), _sent_sources(row)
-    writes, (replaces, ends_replaces, ends_derived_from), derived_from = await asyncio.gather(
-        _writes_revision(row, prior),
-        _replaced(org, row, sources),
-        links_read.named_sources(org, page, sources or []),
+    links, writes = await asyncio.gather(
+        links_read.page_links(org, [page], replaces=True), _writes_revision(row, prior)
+    )
+    edges = links.declared.get(page, ())
+    (replaces, ends_replaces, ends_derived_from), derived_from = await asyncio.gather(
+        _replaced(org, row, sources, edges),
+        links_read.named_sources(org, page, sources or [], edges),
     )
     clears, after, outdates = await _publishing(org, row, outdating=writes)
     return published.model_copy(
@@ -1125,12 +1129,11 @@ async def _publishing(
     key = (row.namespace, row.source_uri)
     marks_by, others, lookups = await asyncio.gather(
         document_marks.open_of_documents(org, [key]),
-        store.open_rows(org, [row.namespace], docs=[key], limit=OPEN_DRAFTS_MAX),
+        _others_open(org, row) if outdating else _no_drafts(),
         section_lookups(org, [key]),
     )
     marks, lookup = marks_by.get(key, []), lookups.get(key)
-    rest = [o for o in others if o.draft_id != row.draft_id] if outdating else []
-    outdated = open_drafts_of(rest, marks_by, lookups, now=naive_utc_now_ms()).get(key, [])
+    outdated = open_drafts_of(others, marks_by, lookups, now=naive_utc_now_ms()).get(key, [])
     return (
         [ref(m, open_parts(m), lookup) for m in drafts.clears(row, marks)],
         [ref(m, open_parts(m), lookup) for m in drafts.after_draft(row, marks)],
@@ -1138,23 +1141,35 @@ async def _publishing(
     )
 
 
+async def _others_open(org: str, row: DraftRow) -> list[OpenRow]:
+    """The document's effective-open drafts but `row`."""
+    key = (row.namespace, row.source_uri)
+    rows = await store.open_rows(org, [row.namespace], docs=[key], limit=OPEN_DRAFTS_MAX)
+    return [o for o in rows if o.draft_id != row.draft_id]
+
+
+async def _no_drafts() -> list[OpenRow]:
+    return []
+
+
 async def _replaced(
-    org: str, row: DraftRow, sources: Sequence[DerivedFromIn] | None
+    org: str, row: DraftRow, sources: Sequence[DerivedFromIn] | None, edges: Sequence[LinkRow]
 ) -> tuple[list[ReplacedByOut], list[ReplacesOut], list[DerivedFromOut]]:
     """The documents publishing `row` newly marks replaced (`link_targets.newly_replaced`):
     those named by the `replaces` its publish sends and by its text's frontmatter, each
     with its title while live; then each entry of its `replaces` the reviewer cannot
     replace, which refuses their publish, unreadable and named as its author sent it, as
     `DraftOut.replaces` names it, never saying why. With them, the links its publish ends
-    (`links_read.ended`, `sources` the `derived_from` it sends): the documents the
-    document stops replacing and the sources it stops recording."""
+    (`links_read.ended`, `sources` the `derived_from` it sends, `edges` the page's live
+    edges): the documents the document stops replacing and the sources it stops
+    recording."""
     page = (row.namespace, row.source_uri)
     declared = await link_targets.declared_of(page, row.tags, row.content)
     field = drafts.publish_replaces(row, {raw for _, raw in declared.links})
     frontmatter, sent = link_targets.named(declared, field)
     (newly, refused), (unreplaced, dropped) = await asyncio.gather(
         link_targets.newly_replaced(org, declared, field or ()),
-        links_read.ended(org, page, sources=sources, field=sent, frontmatter=frontmatter),
+        links_read.ended(org, page, edges, sources=sources, field=sent, frontmatter=frontmatter),
     )
     targets = [(t.namespace, t.source_uri) for t in newly]
     titles = await links_read.titles(org, targets) if targets else {}
@@ -1459,10 +1474,11 @@ async def _publish_claimed(
     channel: str,
 ) -> KnowledgeDraftDecideOutput:
     """The publish under the document's claim: a landed publish is repaired without a
-    second write; a published draft answers again; then the claimed refusals (a live
-    revision that already holds a draft without links among them), a draft with links
-    whose write would store nothing published as its links alone (`_publish_links`), and
-    for any other the audit row, the write, and the draft's `published` version."""
+    second revision, its links applied again (`_relink_landed`); a published draft
+    answers again; then the claimed refusals (a live revision that already holds a draft
+    without links among them), a draft with links whose write would store nothing
+    published as its links alone (`_publish_links`), and for any other the audit row, the
+    write, and the draft's `published` version."""
     from server.knowledge.app import writes
 
     draft, prior, rows = await _claimed_reads(input)
@@ -1470,6 +1486,7 @@ async def _publish_claimed(
     at = naive_utc_now_ms()
     if _landed(draft, prior, rows):
         assert prior is not None
+        marks = await _relink_landed(draft, prior, _publish_of(draft, publisher, channel))
         row = transition(
             draft,
             "published",
@@ -1480,7 +1497,7 @@ async def _publish_claimed(
             revision=prior.revision,
         )
         await store.insert([row])
-        return _answer("published", row, live)
+        return _answer("published", row, live, marks)
     if draft.state == "published":
         return _answer("published", draft, live)
     if draft.state == "rejected":
@@ -1566,3 +1583,18 @@ async def _publish_links(
     )
     await store.insert([row])
     return _answer("published", row, live, anchors.marks_cleared)
+
+
+async def _relink_landed(
+    draft: DraftRow, prior: DocumentRow, publish: DraftPublish
+) -> Sequence[MarkRef]:
+    """The marks cleared by applying the links of the landed publish of `draft` again,
+    to its revision `prior`: effects that fail after a revision is stored fail a write
+    that sent links (`document_effects`), and only the draft holds them. Links already
+    applied change nothing."""
+    from server.knowledge.app import writes
+
+    links = await _links(await _body(draft))
+    if links is None:  # sent none, or a new address's frontmatter ones, which the parse links
+        return ()
+    return (await writes.publish_links(prior, links, publish)).marks_cleared

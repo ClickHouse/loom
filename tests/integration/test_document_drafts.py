@@ -1019,6 +1019,34 @@ async def test_a_publish_that_landed_without_its_draft_row_is_repaired(
     assert (out.outcome, out.draft.published_revision, live.revision) == ("published", 2, 2)
 
 
+async def test_a_landed_publish_whose_links_failed_applies_them_on_its_repair(
+    ns: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rule R with links: the effects of a publish that sends `derived_from` fail after
+    its revision is stored, which fails the call; the repair links the source, which no
+    text holds."""
+    from server.knowledge.app import anchoring
+
+    with acting(PERSON, ns):
+        await _write(ns, "sources/spec.md", "# Spec\n")
+    built = [{"source_uri": "sources/spec.md", "revision": 1}]
+    held = await _agent_draft(ns, TEXT + "\nFrom the spec.\n", derived_from=built)
+
+    async def cut(*_a: Any, **_k: Any) -> None:
+        raise ConnectionError("cut off")
+
+    with monkeypatch.context() as m, acting(PERSON, ns), pytest.raises(ConnectionError):
+        m.setattr(anchoring, "write_plans", cut)
+        await _decide(ns, held.draft_id, "publish", approved_sha256=held.content_sha256)
+    with acting(PERSON, ns):
+        landed = await _get(ns)
+        out = await _decide(ns, held.draft_id, "publish", approved_sha256=held.content_sha256)
+        after = await _get(ns)
+    assert (landed.revision, landed.derived_from) == (2, [])
+    assert (out.outcome, out.draft.published_revision, after.revision) == ("published", 2, 2)
+    assert [d.source_uri for d in after.derived_from or ()] == ["sources/spec.md"]
+
+
 async def test_a_draft_the_same_as_a_published_one_is_not_repaired(
     ns: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

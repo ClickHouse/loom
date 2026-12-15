@@ -1051,17 +1051,21 @@ or turns automatic anchors off.
 
 **A crash between the revision and the draft's version.** A publish that stored the
 revision but not the `published` version leaves the draft stored `open` with the live
-revision one past its base, holding its fields and change note and published from a draft
-(any live revision for a new address's draft, which a deleted document there numbered
-past 1: `drafts.lands_at`). The next decision on it repairs it (`drafts._landed`): it
-stores the `published` version and writes no second revision. A revision another draft of
-the document is recorded as writing is not this draft's, so a draft the same as a
-published one, which the outdating missed, is outdated rather than repaired. The
-revision's author is not compared: a publish that keeps the text keeps the document's
-author. A publish of a draft of the live text has no such repair, as it writes no
-revision to find: a crash between its links and its `published` version leaves the
-draft open with its links applied. Publishing it again applies nothing new and writes a
-second audit row; rejecting it leaves the links.
+revision one past its base, holding its fields and change note and published from a
+draft (any live revision for a new address's draft, which a deleted document there
+numbered past 1: `drafts.lands_at`). The next decision on it repairs it
+(`drafts._landed`): it stores the `published` version and writes no second revision. A
+publish of a draft that carries links fails when its effects fail after the revision is
+stored, since only the draft holds the links, so a publish that repairs it first applies
+the draft's links to that revision again (`drafts._relink_landed`, through
+`writes.publish_links`), which changes nothing when they were applied. A revision
+another draft of the document is recorded as writing is not this draft's, so a draft the
+same as a published one, which the outdating missed, is outdated rather than repaired.
+The revision's author is not compared: a publish that keeps the text keeps the
+document's author. A publish of a draft of the live text has no such repair, as it
+writes no revision to find: a crash between its links and its `published` version leaves
+the draft open with its links applied. Publishing it again applies nothing new and
+writes a second audit row; rejecting it leaves the links.
 
 **Expiry and erasure.** The `knowledge_retired_purge` pass deletes, org by org, every
 version of the drafts decided or outdated more than 30 days ago and of the stored-open
