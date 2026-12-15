@@ -235,6 +235,7 @@ COMPARISON_COPY = (
     "docs/guides/loom-vs-claude-mem.md",
     "docs/guides/loom-vs-supermemory.md",
     "docs/guides/mem0-alternatives.md",
+    "docs/guides/best-ai-agent-memory-tools.md",
     "docs/guides/best-memory-for-claude-code.md",
     "docs/guides/best-memory-for-codex.md",
     "docs/guides/best-memory-for-cursor.md",
