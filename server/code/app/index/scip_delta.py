@@ -36,6 +36,8 @@ DELTA_VERSION = 1
 # that applies versions 1 and 2 only would apply it as the C++ tier's (`watermark_key_for`
 # reads an unknown producer as scip-clang), so it refuses it.
 DELTA_VERSIONS = (1, 2, 3)
+# The last second a ClickHouse DateTime holds (2106-02-07 06:28:15 UTC).
+INDEXED_AT_MAX = 2**32 - 1
 
 
 class ScipSymbol(BaseModel):
@@ -101,8 +103,9 @@ class ScipDelta(BaseModel):
     # Unix seconds, on the store's clock, when the fast tier reached `commit` (the JVM
     # harness reads it with git_head); 0 for none. The apply writes it as the
     # watermark's time: a fast-tier file rewritten for a later commit while the build
-    # ran reads as stale against it (`scip_stale_paths`).
-    indexed_at: int = 0
+    # ran reads as stale against it (`scip_stale_paths`). Bounded by the DateTime
+    # column that holds it, so a value it cannot hold fails the parse, before a row.
+    indexed_at: int = Field(default=0, ge=0, le=INDEXED_AT_MAX)
     base: str = Field(default="", max_length=64)
     files: list[ScipFile] = Field(default_factory=list)
     deleted_files: list[str] = Field(default_factory=list)

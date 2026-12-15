@@ -37,7 +37,8 @@ class _Repo:
         return self.batches
 
     async def scip_parts(self, org, ns, batch_id):
-        return [{"seq": 0, "payload": self.payloads.get(batch_id, "{}"), "payload_hash": b""}]
+        payload = self.payloads.get(batch_id, '{"commit": "' + "c" * 40 + '"}')
+        return [{"seq": 0, "payload": payload, "payload_hash": b""}]
 
     async def upsert_scip_batch(self, org, ns, batch_id, **kw):
         if kw["status"] == "failed" and batch_id in self.fail_mark:
@@ -52,12 +53,6 @@ class _Repo:
 def _patch(monkeypatch, repo, *, apply=None) -> None:
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
     import server.code.app.index.scip_delta as sd
-
-    monkeypatch.setattr(
-        sd.ScipDelta,
-        "model_validate_json",
-        classmethod(lambda cls, payload: SimpleNamespace(delta_version=1)),
-    )
 
     async def fake_apply(repo_, org, ns, delta, **_):
         return SimpleNamespace(files=3, symbols_new=2, edges_new=1)
@@ -218,3 +213,45 @@ async def test_a_delta_s_indexed_at_is_the_watermark_s_time(monkeypatch) -> None
     assert repo.states_at == [
         ("scip_commit_jvm", datetime.fromtimestamp(reached, tz=UTC).replace(tzinfo=None))
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("indexed_at", ["-1", "4294967296", "100000000000000000000", '"soon"'])
+async def test_an_indexed_at_the_watermark_column_cannot_hold_fails_before_any_row(
+    monkeypatch, indexed_at: str
+) -> None:
+    """The watermark's time is a DateTime: a value outside its range fails the batch
+    at the parse, before the apply writes a row or the watermark moves, instead of
+    after the rows landed."""
+    batch = _batch("code-jvm", "b1")
+    batch["producer"] = "scip-jvm"
+    payload = '{"delta_version": 3, "commit": "' + "c" * 40 + '", "indexed_at": ' + indexed_at + "}"
+    repo = _Repo([batch], {"b1": payload})
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
+    applied: list = []
+    _applying(monkeypatch, applied)
+    result = w.CodeScipApplyResult()
+    await w._run(result)
+    assert result.batches_failed == 1 and "(at indexed_at)" in result.errors[0]
+    assert applied == [] and repo.states == []
+    assert repo.upserts == [("code-jvm", "b1", "failed")]
+
+
+@pytest.mark.asyncio
+async def test_an_indexed_at_past_the_apply_time_writes_the_apply_time(monkeypatch) -> None:
+    """A watermark dated ahead would read every fast-tier write until then as
+    current: a later indexed_at than the apply is the apply time."""
+    from datetime import UTC, datetime
+
+    batch = _batch("code-jvm", "b1")
+    batch["producer"] = "scip-jvm"
+    ahead = int(datetime(2100, 1, 1, tzinfo=UTC).timestamp())
+    repo = _Repo([batch], {"b1": _delta(3, "c" * 40, indexed_at=ahead)})
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
+    _applying(monkeypatch, [])
+    before = datetime.now(UTC).replace(tzinfo=None)
+    result = w.CodeScipApplyResult()
+    await w._run(result)
+    assert result.batches_applied == 1
+    ((key, at),) = repo.states_at
+    assert key == "scip_commit_jvm" and before <= at <= datetime.now(UTC).replace(tzinfo=None)

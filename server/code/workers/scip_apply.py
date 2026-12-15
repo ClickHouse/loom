@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 import pydantic
 
@@ -48,6 +49,18 @@ def watermark_key_for(producer: str) -> str:
     if low in ("jvm", "scip-jvm") or low.startswith(("scip-jvm", "scip-java")):
         return "scip_commit_jvm"
     return "scip_commit"
+
+
+def watermark_time(indexed_at: int) -> datetime | None:
+    """The watermark's time a delta names: its indexed_at (the JVM harness: when the
+    fast tier reached the commit the build indexed), not the apply time, so a
+    fast-tier file rewritten for a later commit while the build ran reads as stale
+    against it (`scip_stale_paths`). Never later than now: a watermark dated ahead
+    would read every fast-tier write until then as current. None for a delta without
+    one: the apply time stands. Read before the apply writes a row."""
+    if not indexed_at:
+        return None
+    return min(datetime.fromtimestamp(indexed_at, tz=UTC).replace(tzinfo=None), naive_utc_now())
 
 
 def tier_for(producer: str) -> str:
@@ -108,6 +121,7 @@ async def _run(result: CodeScipApplyResult) -> None:
                 raise ValidationError(f"the batch is not a SCIP delta (at {where})") from e
             if delta.delta_version not in DELTA_VERSIONS:
                 raise ValidationError(f"unsupported delta_version {delta.delta_version}")
+            at = watermark_time(delta.indexed_at)
             stats = await apply_delta(
                 repo, org, ns, delta, tier=tier_for(str(batch.get("producer") or ""))
             )
@@ -131,16 +145,6 @@ async def _run(result: CodeScipApplyResult) -> None:
             # gauge and delta worker read it); python batches advance
             # "scip_commit_py".
             producer = str(batch.get("producer") or "")
-            # The watermark's time is the delta's indexed_at when it carries one
-            # (the JVM harness: when the fast tier reached the commit the build
-            # indexed), not the apply time: a fast-tier file rewritten for a later
-            # commit while the build ran reads as stale against it
-            # (`scip_stale_paths`). A delta without one keeps the apply time.
-            at = None
-            if getattr(delta, "indexed_at", 0):
-                from datetime import UTC, datetime
-
-                at = datetime.fromtimestamp(delta.indexed_at, tz=UTC).replace(tzinfo=None)
             await repo.set_state(
                 org, ns, watermark_key_for(producer), commit, detail=batch_id, at=at
             )
