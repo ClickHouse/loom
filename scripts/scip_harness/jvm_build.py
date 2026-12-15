@@ -4,10 +4,9 @@
 The JVM harness executes the repository's own Maven build plugins,
 so the build is a repository job: `run_job` puts it inside the sandbox when
 the host has one, and refuses it when `LOOM_CODE_SANDBOX_REQUIRED` is set and
-the host does not. The whole tree the pass builds is mounted writable so a
-module build can read its parent pom and sibling modules, with its `.git`
-read-only, and so is each `--readonly` path (the repository a worktree's `.git`
-names).
+the host does not. The tree the pass builds is mounted writable (a module build
+reads its parent pom and sibling modules); its `.git` and each `--readonly` path
+(the repository a worktree's `.git` names) are mounted read-only.
 
 The harness runs this helper from the Loom root in its own environment, so the
 settings `run_job` reads resolve as the server's do (the `.env` there,
