@@ -1943,6 +1943,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "code.why",
+        true,
+        true,
+        &["agent", "namespace", "org", "user_id"],
+        &[],
+    ),
+    (
         "code.setting_facts",
         true,
         true,
@@ -2712,6 +2719,7 @@ pub(crate) const NAMESPACE_HINT_EXCLUSIONS: &[&str] = &[
     "code.agent_sessions",
     "code.agent_use",
     "code.repos",
+    "code.why",
     "extraction_policy.clear",
     "extraction_policy.get",
     "extraction_policy.set",
@@ -11602,6 +11610,8 @@ pub struct CodeBlameRangeOutput {
     pub latest_pr: Integer,
     #[serde(default = "default_code_blame_range_output_lines")]
     pub lines: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_code_blame_range_output_unmapped_commits")]
+    pub unmapped_commits: Vec<String>,
     #[serde(default = "default_code_blame_range_output_legs")]
     pub legs: std::collections::HashMap<String, Value>,
     #[serde(default = "default_code_blame_range_output_first_release_basis")]
@@ -22827,6 +22837,213 @@ impl CodeVerifyCitationsInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<CodeVerifyCitationsOutput>, crate::CallFailure> {
         client.call("code.verify_citations", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeWhyOutputVerdict {
+    #[serde(rename = "found")]
+    Found,
+    #[serde(rename = "no_readable_run")]
+    NoReadableRun,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WhyPr {
+    pub pr_number: Integer,
+    #[serde(default = "default_why_pr_title")]
+    pub title: String,
+    #[serde(default = "default_why_pr_author")]
+    pub author: String,
+    #[serde(default = "default_why_pr_merged_at")]
+    pub merged_at: String,
+    #[serde(default = "default_why_pr_url")]
+    pub url: String,
+    #[serde(default = "default_why_pr_lines_blamed")]
+    pub lines_blamed: Integer,
+    #[serde(default = "default_why_pr_merge_sha")]
+    pub merge_sha: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeDecisionRefKind {
+    #[serde(rename = "decision")]
+    Decision,
+    #[serde(rename = "constraint")]
+    Constraint,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeDecisionRefVia {
+    #[serde(rename = "path")]
+    Path,
+    #[serde(rename = "run")]
+    Run,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeDecisionRef {
+    pub memory_key: String,
+    pub namespace: String,
+    #[serde(default = "default_code_decision_ref_kind")]
+    pub kind: CodeDecisionRefKind,
+    #[serde(default = "default_code_decision_ref_line")]
+    pub line: String,
+    #[serde(default = "default_code_decision_ref_via")]
+    pub via: CodeDecisionRefVia,
+    #[serde(default = "default_code_decision_ref_run_id")]
+    pub run_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeWhyOutput {
+    #[serde(default = "default_code_why_output_verdict")]
+    pub verdict: CodeWhyOutputVerdict,
+    #[serde(default = "default_code_why_output_causes")]
+    pub causes: Vec<String>,
+    #[serde(default = "default_code_why_output_repo")]
+    pub repo: String,
+    #[serde(default = "default_code_why_output_namespace")]
+    pub namespace: String,
+    #[serde(default = "default_code_why_output_path")]
+    pub path: String,
+    #[serde(default = "default_code_why_output_range")]
+    pub range: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_code_why_output_mapped")]
+    pub mapped: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_code_why_output_prs")]
+    pub prs: Vec<WhyPr>,
+    #[serde(default = "default_code_why_output_runs")]
+    pub runs: Vec<LinkedRun>,
+    #[serde(default = "default_code_why_output_related_decisions")]
+    pub related_decisions: Vec<CodeDecisionRef>,
+    #[serde(default = "default_code_why_output_pr_history_from")]
+    pub pr_history_from: String,
+    #[serde(default = "default_code_why_output_trace_run_id")]
+    pub trace_run_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeWhyInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub user_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub consumer: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub repo: Option<String>,
+    pub path: String,
+    pub start_line: Integer,
+    pub end_line: Integer,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub at_commit: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit_prs: Option<Integer>,
+}
+impl CodeWhyInput {
+    pub fn new(
+        path: impl Into<String>,
+        start_line: impl Into<Integer>,
+        end_line: impl Into<Integer>,
+    ) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            agent: None,
+            user_id: None,
+            consumer: None,
+            repo: None,
+            path: path.into(),
+            start_line: start_line.into(),
+            end_line: end_line.into(),
+            at_commit: None,
+            limit_prs: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+    pub fn consumer(mut self, consumer: impl Into<String>) -> Self {
+        self.consumer = Some(consumer.into());
+        self
+    }
+    pub fn repo(mut self, repo: impl Into<String>) -> Self {
+        self.repo = Some(repo.into());
+        self
+    }
+    pub fn at_commit(mut self, at_commit: impl Into<String>) -> Self {
+        self.at_commit = Some(at_commit.into());
+        self
+    }
+    pub fn limit_prs(mut self, limit_prs: impl Into<Integer>) -> Self {
+        self.limit_prs = Some(limit_prs.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<CodeWhyOutput>, crate::CallFailure> {
+        client.call("code.why", &self, options).await
     }
 }
 
@@ -94154,6 +94371,9 @@ fn default_code_blame_range_output_latest_pr() -> Integer {
 fn default_code_blame_range_output_lines() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
 }
+fn default_code_blame_range_output_unmapped_commits() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_code_blame_range_output_legs() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
 }
@@ -96403,6 +96623,72 @@ fn default_code_verify_citations_output_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_code_verify_citations_output_trace_run_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_why_output_verdict() -> CodeWhyOutputVerdict {
+    serde_json::from_str("\"unknown\"").expect("schema default")
+}
+fn default_code_why_output_causes() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_why_output_repo() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_why_output_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_why_output_path() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_why_output_range() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_code_why_output_mapped() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_why_pr_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_why_pr_author() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_why_pr_merged_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_why_pr_url() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_why_pr_lines_blamed() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_why_pr_merge_sha() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_why_output_prs() -> Vec<WhyPr> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_why_output_runs() -> Vec<LinkedRun> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_decision_ref_kind() -> CodeDecisionRefKind {
+    serde_json::from_str("\"decision\"").expect("schema default")
+}
+fn default_code_decision_ref_line() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_decision_ref_via() -> CodeDecisionRefVia {
+    serde_json::from_str("\"path\"").expect("schema default")
+}
+fn default_code_decision_ref_run_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_why_output_related_decisions() -> Vec<CodeDecisionRef> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_why_output_pr_history_from() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_why_output_trace_run_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_collection_create_output_title() -> String {

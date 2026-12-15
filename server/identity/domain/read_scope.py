@@ -566,6 +566,10 @@ NARROW_REFUSED_OPS = frozenset(
         "code.agent_use",
         "code.hook_events",
         "code.session_timeline",
+        # The answer carries the runs linked to the lines, with their goals, summaries,
+        # checks and decisions, read with no user filter: a token of one user would read
+        # the runs of every user of the namespaces its principal reads.
+        "code.why",
         # A retirement erases the namespace, every user's rows in it: as `erasure.request`,
         # only a namespace-scoped caller may start it.
         "code.repo.remove",

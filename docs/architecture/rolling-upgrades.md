@@ -5845,7 +5845,14 @@ full stop covers it.
      same on both builds. Nothing is written, so a rollback leaves nothing behind and no
      erasure is affected. The mixed-version gate does not check this rule.
 
-303. **A Go module the tier moved past without building** (no migration): N's
+303. **`code.why` is served by N only** (no migration): N-1 answers 404 to it, which a
+     client reads as a server that predates the op; `loom why` checks `ops.capabilities`
+     first and exits 2 naming the op. N's blame answer adds `unmapped_commits`, which an
+     N-1 replica leaves out. Nothing is written but the call's own code trace row (the
+     blame it runs in process writes none), so a rollback leaves nothing behind. The
+     mixed-version gate does not check this rule.
+
+304. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
@@ -5859,7 +5866,7 @@ full stop covers it.
      until a delta applies it, and a module the base build moves past is not marked. N's
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
-     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 304)
+     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 305)
      before that read, then inside the fence reads the rows stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -5890,7 +5897,7 @@ full stop covers it.
      the marks, and `tests/unit/test_code_scip_go_delta_worker.py` the deleted-since key;
      the mixed-version gate does not check this rule.
 
-304. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+305. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta marks each file it applied whose fast-tier row, no newer than the
      tier's watermark, was indexed at a commit the delta's commit does not contain, with
      a blob other than the file's there, by the entry's mirror
