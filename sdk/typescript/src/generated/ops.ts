@@ -14940,6 +14940,71 @@ export interface Org {
   deleted_at?: string | null;
 }
 
+export interface OrgDomainAddInput {
+  /** The org whose domain this is: the caller's own. */
+  org: string;
+  /** A mail domain, such as example.com; an internationalized one is taken too. */
+  domain: string;
+}
+
+export interface OrgDomainAddOutput {
+  org: string;
+  /** The domain as stored: lowercase, its IDNA ASCII form, no trailing dot. */
+  domain: string;
+  /** The DNS name to publish the TXT record at. */
+  txt_name: string;
+  /** The TXT record's value; then call org.domain.verify with the same domain. */
+  txt_value: string;
+}
+
+export interface OrgDomainListInput {
+  /** The org whose verified domains to list: the caller's own. */
+  org: string;
+}
+
+export interface OrgDomain {
+  /** The domain as stored: lowercase, its IDNA ASCII form, no trailing dot. */
+  domain: string;
+  /** When the org's claim of the domain was recorded. */
+  verified_at: string;
+}
+
+export interface OrgDomainListOutput {
+  org: string;
+  /** The org's verified domains, by name. */
+  domains: OrgDomain[];
+}
+
+export interface OrgDomainRemoveInput {
+  /** The org whose domain this is: the caller's own. */
+  org: string;
+  /** A mail domain, such as example.com; an internationalized one is taken too. */
+  domain: string;
+}
+
+export interface OrgDomainRemoveOutput {
+  org: string;
+  /** The domain as stored: lowercase, its IDNA ASCII form, no trailing dot. */
+  domain: string;
+  /** Whether the org held the domain. */
+  removed: boolean;
+}
+
+export interface OrgDomainVerifyInput {
+  /** The org whose domain this is: the caller's own. */
+  org: string;
+  /** A mail domain, such as example.com; an internationalized one is taken too. */
+  domain: string;
+}
+
+export interface OrgDomainVerifyOutput {
+  org: string;
+  /** The domain as stored: lowercase, its IDNA ASCII form, no trailing dot. */
+  domain: string;
+  /** When the org's claim of the domain was recorded. */
+  verified_at: string;
+}
+
 export interface OrgGetInput {
   /** The org's name. */
   name: string;
@@ -18248,6 +18313,10 @@ export type OpName =
   | "ops.projection_failures.retry"
   | "org.create"
   | "org.delete"
+  | "org.domain.add"
+  | "org.domain.list"
+  | "org.domain.remove"
+  | "org.domain.verify"
   | "org.get"
   | "org.issuers.delete"
   | "org.issuers.get"
@@ -18760,6 +18829,10 @@ export interface OpMap {
   "ops.projection_failures.retry": { input: OpsProjectionFailuresRetryInput; output: OpsProjectionFailuresRetryOutput };
   "org.create": { input: OrgCreateInput; output: OrgClaimed };
   "org.delete": { input: OrgDeleteInput; output: Org };
+  "org.domain.add": { input: OrgDomainAddInput; output: OrgDomainAddOutput };
+  "org.domain.list": { input: OrgDomainListInput; output: OrgDomainListOutput };
+  "org.domain.remove": { input: OrgDomainRemoveInput; output: OrgDomainRemoveOutput };
+  "org.domain.verify": { input: OrgDomainVerifyInput; output: OrgDomainVerifyOutput };
   "org.get": { input: OrgGetInput; output: Org };
   "org.issuers.delete": { input: OrgIssuersDeleteInput; output: OrgIssuersDeleteOutput };
   "org.issuers.get": { input: OrgIssuersGetInput; output: OrgIssuersOutput };
@@ -19272,6 +19345,10 @@ export const OPS: readonly OpSpec[] = [
   { name: "ops.projection_failures.retry", group: "ops", method: "projectionFailuresRetry", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "org.create", group: "org", method: "create", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "org.delete", group: "org", method: "delete", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
+  { name: "org.domain.add", group: "org", method: "domainAdd", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
+  { name: "org.domain.list", group: "org", method: "domainList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
+  { name: "org.domain.remove", group: "org", method: "domainRemove", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
+  { name: "org.domain.verify", group: "org", method: "domainVerify", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
   { name: "org.get", group: "org", method: "get", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
   { name: "org.issuers.delete", group: "org", method: "issuersDelete", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
   { name: "org.issuers.get", group: "org", method: "issuersGet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },

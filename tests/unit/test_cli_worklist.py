@@ -24,7 +24,7 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import cli, cli_proposals, cli_stewardship, cli_worklist
+from loom import cli, cli_output, cli_proposals, cli_worklist
 from pydantic import ValidationError
 
 from server.cli.login import SDK_COMMANDS
@@ -516,7 +516,7 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         assert command.endswith(" --org acme --server http://example.invalid")
     given = argparse.Namespace(profile="my profile", server="http://example.invalid", org="acme")
     words = ["reports", "show", "REF", "--namespace", "{ns}"]
-    session = cli_stewardship._session_flags(given)
+    session = cli_output.session_words(given)
     assert cli_worklist._command_line(["loom"], "my team", session, words) == (
         "loom reports show REF --namespace 'my team'"
         " --org acme --server http://example.invalid --profile 'my profile'"

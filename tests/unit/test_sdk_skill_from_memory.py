@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from loom import cli
+from loom import cli, cli_skill_from_memory
 
 from server.identity.api.models_skills import SkillCheckInput, SkillGetInput, SkillSaveInput
 from server.identity.app.skill_save import handle_skill_save
@@ -150,6 +150,23 @@ def test_the_printed_command_ends_with_the_session_options(
     parser = cli.build_parser()
     again = parser.parse_args(shlex.split(printed)[1:])
     assert (again.org, again.server, again.apply) == ("dev", "http://example.invalid", True)
+
+
+def test_the_plan_command_keeps_a_line_feed_and_a_tab_of_the_note(
+    server: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the plan prints a line feed or a tab of `--note` or `--description` as
+    its escape inside the quoted word: a shell sends the escape, and the save run as
+    printed stores another note than the one planned. Fails too when another character
+    that is not printable reaches the terminal."""
+    _three(server)
+    note, said = "line one\n\tline two", "Read before\na deploy"
+    assert _save("--note", note, description=said) == 0
+    printed = capsys.readouterr().out.partition("To save this draft:\n")[2].strip()
+    again = cli.build_parser().parse_args(shlex.split(printed)[1:])
+    assert (again.note, again.description) == (note, said)
+    again.note = "one\x1b[2J"
+    assert "--note 'one\\x1b[2J' --apply" in cli_skill_from_memory.render_plan(again, {}, "")
 
 
 def test_the_printed_command_names_the_revision_it_replaces(

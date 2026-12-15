@@ -41,7 +41,6 @@ import hashlib
 import json
 import posixpath
 import re
-import shlex
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal, TextIO
@@ -626,12 +625,6 @@ def need_terminal(cmd: str) -> int:
     return EXIT_FAILED
 
 
-def command_line(argv: Sequence[str]) -> str:
-    """`argv` as one line a POSIX shell splits back into the same words: a heading or an
-    address holding a backtick, `$`, a quote or a space reaches the command as written."""
-    return shlex.join(argv)
-
-
 async def repositories(agent: Agent, ref: str) -> list[dict[str, Any]]:
     """The trunk rows of `code.repos` the caller reads that `ref` names. The server matches
     an owner/name, host/owner/name or remote URL by its owner/name, which may name one
@@ -759,7 +752,8 @@ def _repo_document_uri(rid: str, path: str) -> str:
 async def run_enable(args: argparse.Namespace, agent: Agent) -> int:
     """Turn on a repository's Markdown files as documents, after a person at a terminal
     read what that does and answered yes."""
-    from loom.cli_output import print_notes  # it imports this module
+    # Imported here: it imports this module.
+    from loom.cli_output import print_notes, session_words, shell_command
 
     row = await repository(agent, args.repo, cmd="enable")
     repo, docs = row["namespace"], row.get("documents") or {}
@@ -771,7 +765,7 @@ async def run_enable(args: argparse.Namespace, agent: Agent) -> int:
         return EXIT_OK
     _address_id(row, cmd="enable")  # ends it before the prompt: the server would refuse
     if not docs.get("can_enable"):
-        ask = command_line(["loom", "docs", "enable", "--repo", repo])
+        ask = shell_command(["loom", "docs", "enable", "--repo", repo], session_words(args))
         warn("cli.enable_not_admin", repo=repo, cmd=ask)
         return EXIT_FAILED
     paths = args.paths or stored

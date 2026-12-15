@@ -334,6 +334,14 @@ class AuthSettings(BaseModel):
     # "Platform sign-in"). `personal` needs LOOM_CELL, LOOM_CELL_ROUTER_URL,
     # LOOM_ORG_REGISTRY_REQUIRED and LOOM_OAUTH_LOGIN_PROVIDER=oidc.
     oidc_jit_org_mode: Literal["fixed", "personal"] = "fixed"
+    # Under `personal`, when the deployment's IdP is trusted for an email's domain, so a first
+    # sign-in joins the org that verified that domain (org.domain.verify): `hd` when the ID
+    # token's `hd` claim is the email's domain; `issuer` always (the IdP signs only addresses
+    # of domains it administers); `off` never.
+    oidc_domain_authority: Literal["hd", "issuer", "off"] = "hd"
+    # Comma-separated mail domains that no org may verify, beside the built-in public ones
+    # (gmail.com and the like): domains whose addresses unrelated people hold.
+    platform_public_email_domains: Annotated[str, LIVE] = ""
     # Seconds the identity_index_reconcile worker waits, instead of its day, after a pass
     # that stopped at its budget with orgs of the round left (1 to 3600).
     identity_index_reconcile_behind_interval_seconds: int = Field(default=60, ge=1, le=3600)
@@ -7926,6 +7934,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "org.create": 300,
     "org.delete": 300,
     "org.get": 100,
+    # add: an HMAC; list, remove: one router call; verify: a TXT lookup and a router call.
+    "org.domain.add": 50,
+    "org.domain.list": 400,
+    "org.domain.remove": 400,
+    "org.domain.verify": 1500,
     # A Postgres read or one-row write; a set with a jwks_url resolves its host once to vet it.
     "org.issuers.delete": 200,
     "org.issuers.get": 100,

@@ -18,12 +18,13 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
-from loom import _checkout
+from loom import _checkout, cli
 from loom._checkout import CheckoutCopies, cited_name
 from loom._section_split import body_sha256
 from loom.cli_docs import CLI_TEXT
 from loom.cli_docs_marks import gone_names, section_ordinal
 
+from tests.unit.cli_commands import parsed, session_of
 from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.docs_cli import BASE_URL, ScriptedServer, Wire, checkout, docs, token, wiring
 
@@ -230,7 +231,7 @@ def test_each_printed_confirm_line_runs_against_its_row(
     wired(ScriptedServer(knowledge_list=[page(*rows)]))
     code, out, _ = docs(capsys, "stale", "--namespace", "team")
     assert code == 0
-    note = ["--note", "<why it still holds>"]
+    note = ["--org", "acme", "--note", "<why it still holds>"]
     seen = ["--seen", COMMIT[:12], *note]
     expected = [
         ["docs/specs/auth.md", "--repo", "widgets", "--section", "`verifyToken`", *seen],
@@ -318,6 +319,36 @@ def test_each_printed_confirm_line_runs_against_its_row(
         assert (body["namespace"], body["source_uri"]) == (namespace, uri)
         assert body["confirm"] == confirm
         assert body["expected_revision"] == 4
+
+
+def test_a_confirm_line_carries_the_session_options(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the confirm command of a code mark or of a built-from mark leaves out
+    the `--org` and `--server` the list was read with: copied, it confirms a section on
+    the server and org of the default session. Fails too when the options follow the
+    note the reader fills in, when the line is not a command the parser takes, or when
+    a list read with neither option prints one."""
+    rows = [
+        doc("faq.md", mark("Don't retry")),
+        doc("pages/revised.md", source_mark(source_part("revised", "team", "kb/refunds.md", 4))),
+    ]
+    wired(ScriptedServer(knowledge_list=[page(*rows)]))
+    code, out, _ = docs(capsys, "stale", "--namespace", "team", "--server", BASE_URL)
+    assert code == 0
+    by_code, by_source = _act_lines(out)
+    for line in (by_code, by_source):
+        assert line.endswith(f" --org acme --server {BASE_URL} --note {NOTE}")
+        assert session_of(line) == ("acme", BASE_URL, None)
+    confirm = parsed(by_code)
+    assert (confirm.section, confirm.note) == ("Don't retry", "<why it still holds>")
+    assert parsed(by_source).seen_revision == ["knowledge:team/kb/refunds.md@4"]
+    # A run given no session option: the note follows the last word of the command.
+    wired(ScriptedServer(knowledge_list=[page(*rows)]))
+    assert cli.main(["docs", "stale", "--namespace", "team"]) == 0
+    by_code, by_source = _act_lines(capsys.readouterr().out)
+    assert by_code.endswith(f" --seen {COMMIT[:12]} --note {NOTE}")
+    assert by_source.endswith(f" --seen-revision knowledge:team/kb/refunds.md@4 --note {NOTE}")
 
 
 def _shell_words(command: str) -> list[str]:
@@ -479,7 +510,7 @@ def test_source_rows_render(wired: Wire, capsys: pytest.CaptureFixture[str]) -> 
         "1. [faq.md] (whole document) [source back to the revision it was built from]",
         "   built from a source that changed: check it before relying on this page",
         "   loom docs confirm knowledge:team/faq.md --document --seen-revision "
-        f"knowledge:team/kb/a.md@3 --note {NOTE}",
+        f"knowledge:team/kb/a.md@3 --org acme --note {NOTE}",
         "2. [hub.md] (whole document)",
         "   built from a source that changed: check it before relying on this page",
         "   Only someone who can read that source can check this",
@@ -838,7 +869,7 @@ def test_checkout_markers_say_fixed_or_predates(
     ]
     confirm = (
         "   loom docs confirm docs/specs/auth.md --repo widgets --section 'Token validation' "
-        f"--seen {marking[:12]} --note {NOTE}"
+        f"--seen {marking[:12]} --org acme --note {NOTE}"
     )
     # Trunk's own checkout, at the marking commit: the section is as trunk has it.
     current = _worktree(tmp_path / "trunk", "current", marking)

@@ -557,6 +557,10 @@ HTTP 500, raised as `server.core.errors.DependsOnNotLinkedError`. 500, or the fa
 
 HTTP 409, raised as `server.core.errors.DirectoryReconcilingError`. 409 — the cell an org is placed on has not read the router's org directory to its end since its last control claim or a directory restore, so the directory writes no row of its orgs yet; the message… Category `capacity`, retryable: yes.
 
+#### `DOMAIN_CLAIMED`
+
+HTTP 409, raised as `server.core.errors.DomainClaimedError`. 409 — another org verified this mail domain (docs/architecture/cells.md, "Platform sign-in"): one org holds a domain. Category `input`, retryable: no.
+
 #### `DRAFT_LIMIT`
 
 HTTP 409, raised as `server.core.errors.DraftLimitError`. 409 — an agent's text write under Agent drafts that would hold one draft too many: 20 waiting drafts per author in a namespace (`reason: author_drafts_max`) or 100 in the namespace (`reason… Category `input`, retryable: no.

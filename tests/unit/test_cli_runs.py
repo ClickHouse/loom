@@ -43,6 +43,7 @@ from server.tasks.api.models_run import (
     RunRow,
 )
 from server.tasks.domain.states import RunStatus
+from tests.unit.cli_commands import parsed
 from tests.unit.test_cli_curator import _wired
 from tests.unit.test_cli_history import COVERAGE
 
@@ -57,7 +58,8 @@ GRADE, RETRACT = cli_runs.GRADE_OP, cli_runs.RETRACT_OP
 LISTED = {"agent": "*", "fields": list(cli_runs.LIST_FIELDS)}
 NOT_FOUND = "loom runs show: no run with this id in the namespace\n"
 SERVED = {**COVERAGE, "summary": "Receipts as recorded now in namespace team: complete."}
-HISTORY = "loom history run r1 --namespace team"
+# The command a run given `--org acme` prints for the run's served items.
+HISTORY = "loom history run r1 --namespace team --org acme"
 REF = "https://ci.example.com/builds/4821"
 
 
@@ -519,7 +521,30 @@ def test_show_served_groups_what_the_run_was_served_by_kind(
     assert code == 0
     assert (
         out.split("\n")[-2]
-        == "  revisions and text: loom history run 'r 1' --namespace team --content"
+        == "  revisions and text: loom history run 'r 1' --namespace team --org acme --content"
+    )
+
+
+def test_the_history_command_of_a_served_run_carries_the_session_options(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the `loom history run` command a served run names, or its `--content`
+    form, leaves out the `--org` and `--server` the run was read with: copied, it reads
+    a run of the default session's server and org. Fails too when a run given neither
+    prints one."""
+    server = _wired(monkeypatch, tmp_path, _Server([_row()]))
+    server.items, server.truncated = [{"kind": "memory", "key": "k1", "state": "returned"}], True
+    _, out, _ = _run(capsys, "show", "r1", "--served", tail=("--server", "https://loom.example"))
+    cut = next(line for line in out.split("\n") if "the list is cut" in line)
+    by_key = parsed(cut.partition(": ")[2].partition(" reaches")[0])
+    assert (by_key.run_id, by_key.key) == ("r1", ["KEY"])
+    content = parsed(out.split("\n")[-2].partition(": ")[2])
+    assert (content.run_id, content.content) == ("r1", True)
+    for again in (by_key, content):
+        assert (again.org, again.server, again.profile) == ("acme", "https://loom.example", None)
+    _, out, _ = _run(capsys, "show", "r1", "--served", org=False)
+    assert out.split("\n")[-2] == (
+        "  revisions and text: loom history run r1 --namespace team --content"
     )
 
 

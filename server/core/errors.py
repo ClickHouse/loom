@@ -762,6 +762,15 @@ class OwnerClaimSpentError(LoomServerError):
     status_code = 409
 
 
+class DomainClaimedError(LoomServerError):
+    """409 — another org verified this mail domain (docs/architecture/cells.md, "Platform
+    sign-in"): one org holds a domain. Nothing was written; that org's admin releases it
+    with `org.domain.remove`."""
+
+    code = "DOMAIN_CLAIMED"
+    status_code = 409
+
+
 class DirectoryReconcilingError(LoomServerError):
     """409 — the cell an org is placed on has not read the router's org directory to its end
     since its last control claim or a directory restore, so the directory writes no row of
