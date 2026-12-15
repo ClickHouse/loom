@@ -2366,7 +2366,8 @@ async def _retire_all(src: KnowledgeSource, run: Pass, result: PassResult) -> No
         run.left -= 1
         if await retire(src, uri):
             result.retired += 1
-    await _defer_source_retired(src, namespace, kept, run, result)
+    if not await _defer_source_retired(src, namespace, kept, run, result):
+        return  # cut: the next pass defers the rest before the request is cleared
     with sequential_reads():
         if await store.count_documents(src.org, *home(src)) > len(kept):
             return
@@ -2393,15 +2394,23 @@ async def _defer_source_retired(
     kept: dict[str, tuple[int, ...]],
     run: Pass,
     result: PassResult,
-) -> None:
+) -> bool:
     """A `source_retired` deferral for each document of a removed source a legal hold
-    keeps that has none yet: the release leg retires it while the source stays removed."""
+    keeps that has none yet: the release leg retires it while the source stays removed.
+    Each deferral spends one of the pass's documents; False when the pass's bound cut
+    it, and a later pass defers the rest (`deferred_uris` skips what it wrote)."""
     if not kept:
-        return
+        return True
     waiting = await document_removals.deferred_uris(src.org, namespace, source_name=src.name)
     todo = sorted(u for u in kept if u not in waiting)
-    for start in range(0, len(todo), document_removals.MAX_ADDRESSES):
-        part = todo[start : start + document_removals.MAX_ADDRESSES]
+    done = 0
+    while done < len(todo):
+        if bound := run.cut_by():
+            result.cut_on(bound)
+            return False
+        part = todo[done : done + min(document_removals.MAX_ADDRESSES, run.left)]
+        done += len(part)
+        run.left -= len(part)
         result.deferred += await document_removals.defer_restorable(
             src.org,
             namespace,
@@ -2411,6 +2420,7 @@ async def _defer_source_retired(
             pass_id=run.pass_id,
             actor=SYNC_WORKER_ACTOR,
         )
+    return True
 
 
 def _mined_of(detail: dict[str, Any]) -> dict[str, str]:

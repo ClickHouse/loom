@@ -1023,6 +1023,33 @@ describe("RetireSourceDialog and legal holds", () => {
     fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
     fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
     await waitFor(() => expect(onRetired).toHaveBeenCalled());
+    expect(String(vi.mocked(toast).mock.calls[0]?.[0])).toMatch(/\. 3 documents on legal hold stay\.$/);
+  });
+
+  it("tells anyone else after the retirement that documents a namespace admin preserves stay", async () => {
+    vi.mocked(removeKnowledgeSource).mockResolvedValue({
+      name: "design-docs",
+      documents_pending: 7,
+      documents_on_hold: 3,
+    });
+    const onRetired = vi.fn();
+    render(
+      <RetireSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="design-docs"
+        enabled
+        access="namespace"
+        onRetired={onRetired}
+      />,
+    );
+    fireEvent.click(screen.getByRole("checkbox", { name: /Also retire the documents/ }));
+    // The list answers the held count to an admin alone: nothing to warn of beforehand.
+    expect(screen.queryByText(/on legal hold/)).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
+    await waitFor(() => expect(onRetired).toHaveBeenCalled());
     expect(String(vi.mocked(toast).mock.calls[0]?.[0])).toMatch(
       /\. 3 documents preserved by a namespace admin stay\.$/,
     );
@@ -1051,6 +1078,6 @@ describe("RetireSourceDialog and legal holds", () => {
     fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
     fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
     await waitFor(() => expect(onRetired).toHaveBeenCalled());
-    expect(String(vi.mocked(toast).mock.calls[0]?.[0])).toMatch(/ 1 document preserved by a namespace admin stays\.$/);
+    expect(String(vi.mocked(toast).mock.calls[0]?.[0])).toMatch(/ 1 document on legal hold stays\.$/);
   });
 });

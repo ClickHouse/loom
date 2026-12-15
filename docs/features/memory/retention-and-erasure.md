@@ -984,14 +984,15 @@ numbers restart in each namespace, so a hold is addressed by its namespace and i
 retirement of a document gone from its store, a removed source's documents, an assigned
 source's retired copies, a privacy purge) leaves it live and waits on the hold. A hold's
 `deferred_deletions` counts what waits by cause, and a source's counts those of its
-documents; `get` with `waiting_only` lists the documents, each with its
-`deferred_cause` and `also_held_by`, the other holds that keep it. The retired-version
-purge, the old-tombstone purge and the original-blob GC leave a held namespace's rows
-too. A release or a removed target lets them run: `would_run.deferred_deletions` counts
-them, `still_held` counts those another hold keeps. Within 15 minutes the
-`knowledge_source_governance` worker runs each by its cause: a retirement deletes a
-document still as its source wrote it, restorable for 89 days, and leaves one a person
-rewrote during the hold; a cause with no rule to run it keeps waiting
+documents; `get` with `waiting_only` lists the documents, each with its `deferred_cause`
+and `also_held_by`, the other holds that keep it. The retired-version purge, the
+old-tombstone purge and the original-blob GC leave a held namespace's rows too. A release
+or a removed target lets them run: `would_run.deferred_deletions` counts them,
+`still_held` counts those another hold keeps. Within 15 minutes the
+`knowledge_source_governance` worker starts running them by their cause, up to 1,000 a
+namespace every 30 seconds: a retirement deletes a document still as its source wrote it,
+restorable for 89 days, and leaves one a person rewrote during the hold; a cause with no
+rule to run it keeps waiting
 ([the release leg](../../architecture/legal-holds.md#the-release-leg)).
 
 **Confirming a change.** When something waits on the hold, a dry run of `update` or

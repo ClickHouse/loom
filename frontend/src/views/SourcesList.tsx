@@ -1031,7 +1031,7 @@ function ScopedSourcesList({
               enabled={state.kind === "ready" && state.enabled}
               access={acting.source.access}
               worker={workerKind(acting.source)}
-              documentsOnHold={acting.source.documents_on_hold ?? 0}
+              documentsOnHold={acting.source.documents_on_hold}
               onOpenChange={close}
               onRetired={reload}
             />

@@ -122,6 +122,25 @@ def test_a_held_document_already_deferred_is_not_deferred_again(
     assert records.deferrals == [] and result.deferred == 0
 
 
+def test_a_removed_sources_deferrals_spend_the_pass_and_the_next_pass_writes_the_rest(
+    sync: dict[str, Any], monkeypatch: pytest.MonkeyPatch, records: Records
+) -> None:
+    uris = [f"kb://eng/{n:04}.md" for n in range(2500)]
+    _retire_all_world(sync, monkeypatch, uris)
+    sync["held"] = _held_on(*uris)
+    cleared = _pending(monkeypatch, uris)
+    first, run = source_sync.PassResult(), _pass(left=1200)
+    asyncio.run(source_sync._retire_all(_source(), run, first))
+    # One document a deferral: 1,000 then 200, and the request stays until all are written.
+    assert [len(c["docs"]) for c in records.deferrals] == [1000, 200]
+    assert first.deferred == 1200 and run.left == 0 and first.cut and cleared == []
+    second = source_sync.PassResult()
+    asyncio.run(source_sync._retire_all(_source(), _pass(left=5000), second))
+    assert second.deferred == 1300 and not second.cut
+    assert sorted(u for c in records.deferrals for u in c["docs"]) == uris
+    assert [c.pending_delete for c in cleared] == [False]
+
+
 def test_unread_holds_retire_nothing_of_a_removed_source(
     sync: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

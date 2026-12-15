@@ -280,7 +280,7 @@ type Release = { kind: "release" } | { kind: "remove"; target: HoldTarget };
 function HoldPanel({ holdId, namespace, all }: { holdId: string; namespace: string; all: boolean }) {
   const identity = useIdentity();
   const navigate = useStore((s) => s.navigate);
-  const openDocument = useStore((s) => s.openDocument);
+  const openHeld = useOpenHeld(namespace);
   const [hold, setHold] = useState<LegalHold | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
@@ -438,15 +438,7 @@ function HoldPanel({ holdId, namespace, all }: { holdId: string; namespace: stri
         <ul className="mb-4 space-y-1">
           {documents.map((d) => (
             <li key={d.source_uri} className="text-sm">
-              <Button
-                type="empty"
-                htmlType="button"
-                onClick={() =>
-                  hold.namespace === identity.namespace
-                    ? openDocument(d.source_uri)
-                    : navigate("knowledge", { query: { doc: d.source_uri }, namespace: hold.namespace })
-                }
-              >
+              <Button type="empty" htmlType="button" onClick={() => openHeld(d.source_uri)}>
                 {d.title || d.source_uri}
               </Button>{" "}
               {d.item_time && <ListTime time={d.item_time} quiet />}
@@ -527,14 +519,12 @@ function WaitingCount({ hold }: { hold: LegalHold }) {
 }
 
 /** Open a held document in the Library of the hold's namespace. */
-function useOpenHeld(hold: LegalHold): (uri: string) => void {
+function useOpenHeld(namespace: string): (uri: string) => void {
   const identity = useIdentity();
   const navigate = useStore((s) => s.navigate);
   const openDocument = useStore((s) => s.openDocument);
   return (uri) =>
-    hold.namespace === identity.namespace
-      ? openDocument(uri)
-      : navigate("knowledge", { query: { doc: uri }, namespace: hold.namespace });
+    namespace === identity.namespace ? openDocument(uri) : navigate("knowledge", { query: { doc: uri }, namespace });
 }
 
 /**
@@ -554,7 +544,7 @@ function WaitingDocuments({
   ifRemoved?: HoldTargetInput[];
   also: "Also under" | "Stays under";
 }) {
-  const open = useOpenHeld(hold);
+  const open = useOpenHeld(hold.namespace);
   const [rows, setRows] = useState<HeldDocument[] | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);

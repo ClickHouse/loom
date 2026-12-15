@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import hashlib
 import logging
+import random
 import subprocess
 import sys
 from collections.abc import Iterator, Mapping, Sequence
@@ -19,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from server.core.errors import LegalHoldError
+from server.core.errors import LegalHoldError, OverloadedError
 from server.knowledge.app import document_removals, hold_release, legal_holds
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.removals import TRANSITIONS, Removal
@@ -88,6 +89,8 @@ class Leg:
     sources: dict[str, SimpleNamespace] = field(default_factory=dict)
     deletes: list[list[str]] = field(default_factory=list)
     refuse: bool = False
+    busy: set[str] = field(default_factory=set)  # namespaces whose bulk delete is busy
+    broken: set[str] = field(default_factory=set)  # namespaces whose head read fails
     audits: list[dict[str, Any]] = field(default_factory=list)
     privacy: list[dict[str, Any]] = field(default_factory=list)
     reads: list[tuple[tuple[str, str], str, int]] = field(default_factory=list)
@@ -95,7 +98,7 @@ class Leg:
     versions: dict[tuple[str, str], int] = field(default_factory=dict)
     scrubbed: list[tuple[str, str, int, int]] = field(default_factory=list)
     scrub_deletes: list[tuple[str, str, dict[int, int]]] = field(default_factory=list)
-    scrub_fails: bool = False
+    scrub_fails: set[str] = field(default_factory=set)  # namespaces whose scrub fails
 
     def add(self, *recs: Removal, org: str = ORG, ns: str = NS) -> None:
         self.records.setdefault((org, ns), []).extend(recs)
@@ -158,11 +161,15 @@ class Leg:
     async def get_many_by_uris(
         self, org: str, ns: str, uris: list[str], *, include_superseded: bool = False
     ) -> list[Head]:
+        if ns in self.broken:
+            raise ConnectionError("down")
         return [self.heads[u] for u in uris if u in self.heads]
 
     async def bulk_delete(self, input: Any, *, review_route: str = "") -> None:
         if self.refuse:
             raise LegalHoldError("held", held_count=1)
+        if input.namespace in self.busy:
+            raise OverloadedError("busy", retry_after_s=2, reason="source_busy")
         self.deletes.append(list(input.source_uris))
         for u in input.source_uris:
             self.heads.pop(u, None)
@@ -201,7 +208,7 @@ class Leg:
         return list(self.scrubbed)
 
     async def delete_older_versions(self, org: str, ns: str, newest: Mapping[int, int]) -> int:
-        if self.scrub_fails:
+        if ns in self.scrub_fails:
             raise ConnectionError("down")
         self.scrub_deletes.append((org, ns, dict(newest)))
         return 2 * len(newest)
@@ -536,6 +543,62 @@ def test_records_every_evaluator_keeps_never_make_a_pass_behind(leg: Leg) -> Non
     assert r.kept == 1000 and not r.behind
 
 
+@pytest.mark.parametrize(("deadline", "walked"), [(100.0, 3), (200.0, 6)])
+def test_with_no_stop_at_the_pass_stops_at_80_percent_of_its_deadline(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch, deadline: float, walked: int
+) -> None:
+    from server.workers import registry
+
+    for _org, ns in _keys(10):
+        leg.add(record(f"{ns}-u", "retention"), ns=ns)
+    asked: list[str] = []
+
+    def deadline_of(worker: str) -> float:
+        asked.append(worker)
+        return deadline
+
+    monkeypatch.setattr(registry, "pass_deadline_seconds", deadline_of)
+    clock = [1000.0]
+    monkeypatch.setattr(hold_release.time, "monotonic", lambda: clock[0])
+    real = hold_release._walk_key
+
+    async def slow(key: Any, **kw: Any) -> Any:
+        clock[0] += 30.0  # each namespace takes 30 s
+        return await real(key, **kw)
+
+    monkeypatch.setattr(hold_release, "_walk_key", slow)
+    pass_context.begin(hold_release.WORKER)
+    try:
+        result = asyncio.run(hold_release.run_pass())
+    finally:
+        pass_context.clear()
+    # stop_at = 1000 + 0.8 * deadline: namespaces start at 1000, 1030, ... while below it.
+    assert asked == [hold_release.WORKER] and result.namespaces == walked
+
+
+def test_a_random_start_reaches_the_runnable_records_behind_a_full_page(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seeded = random.Random(7)
+    monkeypatch.setattr(
+        hold_release.secrets, "token_hex", lambda n: f"{seeded.getrandbits(8 * n):0{2 * n}x}"
+    )
+    for n in range(1500):
+        leg.add(record(f"kept{n:04}", "retention"))  # no evaluator: never runs
+    runnable = [f"run{n}" for n in range(10)]
+    for u in runnable:
+        leg.add(record(u))
+        leg.head(u)
+    cursor, passes = "", 0
+    while any(leg.state(u) == "deferred" for u in runnable):
+        passes += 1
+        assert passes <= 8, "the random start never reached every runnable record"
+        r = _run_pass(leg, cursor)
+        cursor = r.cursor
+        assert r.kept + r.released == 1000  # each page full
+    assert all(leg.state(u) == "removed" for u in runnable)
+
+
 def test_no_namespace_starts_past_stop_at(leg: Leg) -> None:
     leg.add(record("u1"))
     leg.head("u1")
@@ -550,13 +613,54 @@ def test_scrubbed_holds_lose_their_older_versions(leg: Leg) -> None:
     assert r.holds_scrubbed == 6
 
 
-def test_a_failing_scrub_still_walks_the_namespaces(leg: Leg) -> None:
-    leg.scrubbed = [(ORG, NS, 1, 30)]
-    leg.scrub_fails = True
+def test_a_failing_scrub_still_walks_the_namespaces(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    noted = _noting(monkeypatch)
+    leg.scrubbed = [(ORG, "aaa", 1, 30), (ORG, "bbb", 1, 9)]  # in scrubbed_with_older's order
+    leg.scrub_fails = {"aaa"}
     leg.add(record("u1"))
     leg.head("u1")
     r = _run_pass(leg)
-    assert r.released == 1 and r.holds_scrubbed == 0
+    assert leg.scrub_deletes == [(ORG, "bbb", {1: 9})] and r.holds_scrubbed == 2
+    assert noted == ["legal hold scrub"] and r.released == 1
+
+
+def _noting(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    noted: list[str] = []
+    monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": noted.append(what))
+    return noted
+
+
+def test_a_busy_namespace_waits_and_the_others_are_released(leg: Leg) -> None:
+    a, b = sorted(["ns-a", "ns-b"], key=lambda ns: hold_release.digest((ORG, ns)))
+    for ns in (a, b):
+        leg.add(record(f"{ns}-u"), ns=ns)
+        leg.head(f"{ns}-u")
+    leg.busy = {a}  # walked first: a sync turn holds one of its documents
+    r = _run_pass(leg)
+    assert leg.state(f"{a}-u", ns=a) == "deferred" and leg.state(f"{b}-u", ns=b) == "removed"
+    assert r.released == 1 and r.namespaces == 2
+    c = hold_release.parse_cursor(r.cursor)
+    assert c.since == 0 and not c.dirty  # the round closed dirty: `since` stays
+    # Next pass the busy namespace is changed still, and runs once its document is free.
+    leg.busy = set()
+    assert _run_pass(leg, r.cursor).released == 1 and leg.state(f"{a}-u", ns=a) == "removed"
+
+
+def test_a_failing_namespace_is_noted_and_the_others_are_released(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    noted = _noting(monkeypatch)
+    a, b = sorted(["ns-a", "ns-b"], key=lambda ns: hold_release.digest((ORG, ns)))
+    for ns in (a, b):
+        leg.add(record(f"{ns}-u"), ns=ns)
+        leg.head(f"{ns}-u")
+    leg.broken = {a}
+    r = _run_pass(leg)
+    assert leg.state(f"{a}-u", ns=a) == "deferred" and leg.state(f"{b}-u", ns=b) == "removed"
+    assert noted == ["release leg namespace"] and r.held_unreadable == 0
+    assert hold_release.parse_cursor(r.cursor).since == 0
 
 
 # ---- the cursor ----
@@ -635,6 +739,112 @@ def test_stop_at_resumes_after_the_last_changed_key(leg: Leg) -> None:
     c = hold_release.parse_cursor(first.cursor)
     order = sorted(keys, key=hold_release.digest)
     assert c.cafter == hold_release.digest(order[calls["n"] - 1]) and first.behind
+
+
+def _walked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    walked: list[tuple[str, str]] = []
+    real = hold_release._walk_key
+
+    async def recording(key: Any, **kw: Any) -> Any:
+        walked.append(key)
+        return await real(key, **kw)
+
+    monkeypatch.setattr(hold_release, "_walk_key", recording)
+    return walked
+
+
+def _kept_in(leg: Leg, keys: Sequence[tuple[str, str]], version: int | None = None) -> None:
+    """One record no evaluator runs in each key: every walk of it finishes it."""
+    for org, ns in keys:
+        leg.add(record(f"{ns}-u", "retention"), org=org, ns=ns)
+        if version is not None:
+            leg.versions[(org, ns)] = version
+
+
+def test_an_empty_cursor_walks_120_keys_50_50_20_then_moves_since(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    keys = _keys(120)
+    _kept_in(leg, keys)  # versions 1: changed only under an empty cursor
+    walked = _walked(monkeypatch)
+    cursor, per_pass, opened = "", [], 0
+    for n in range(3):
+        r = _run_pass(leg, cursor)
+        cursor = r.cursor
+        c = hold_release.parse_cursor(cursor)
+        opened = opened or c.round
+        per_pass.append(r.namespaces)
+        assert r.behind == (n < 2)  # unwalked changed keys, never kept records
+    assert per_pass == [50, 50, 20] and sorted(walked) == sorted(keys)
+    c = hold_release.parse_cursor(cursor)
+    assert c.since == opened and c.round == 0 and not c.dirty  # the first pass's start
+
+
+def test_60_changed_keys_with_nothing_runnable_are_behind_once(leg: Leg) -> None:
+    changed, rest = _keys(60, "c"), _keys(10, "r")
+    _kept_in(leg, changed, 10**20)
+    _kept_in(leg, rest, 1)
+    since = hold_release.Cursor(since=10**19).text()  # the rest's versions are older
+    first = _run_pass(leg, since)
+    assert first.namespaces == 50 and first.behind  # 40 changed beside 10 rest; 20 pending
+    second = _run_pass(leg, first.cursor)
+    assert second.namespaces == 30 and not second.behind  # the 20 left, the round closes
+    assert hold_release.parse_cursor(second.cursor).round == 0
+
+
+def test_a_release_mid_round_is_walked_this_round_above_cafter_else_next(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    busy, quiet = _keys(60, "c"), _keys(100, "q")
+    _kept_in(leg, busy, 10**18)  # changed since 10**17, unchanged once `since` moves on
+    _kept_in(leg, quiet, 1)
+    walked = _walked(monkeypatch)
+    first = _run_pass(leg, hold_release.Cursor(since=10**17).text())
+    c = hold_release.parse_cursor(first.cursor)
+    assert first.behind and c.round and c.cafter  # the round is open, 20 changed pending
+    # The rest the next pass reaches (at most 30): neither released key may be among them.
+    others = sorted(quiet, key=hold_release.digest)
+    rotation = [k for k in others if hold_release.digest(k) > c.after] + [
+        k for k in others if hold_release.digest(k) <= c.after
+    ]
+    late = rotation[30:]
+    above = next(k for k in late if hold_release.digest(k) > c.cafter)
+    below = next(k for k in late if hold_release.digest(k) < c.cafter)
+    leg.versions[above] = leg.versions[below] = 10**20  # their holds were released
+    walked.clear()
+    second = _run_pass(leg, first.cursor)
+    assert above in walked and below not in walked
+    assert hold_release.parse_cursor(second.cursor).round == 0  # the round closed
+    walked.clear()
+    _run_pass(leg, second.cursor)
+    assert below in walked  # the next round's changed keys
+
+
+def test_the_cursor_fits_after_every_namespace_of_a_pass(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = "o" * 64
+    keys = [(org, f"{n:03}" + "n" * 125) for n in range(12)]
+    _kept_in(leg, keys[:6], 10**20)
+    for org_, ns in keys[6:]:
+        leg.add(record(f"{ns}-u"), org=org_, ns=ns)
+        leg.head(f"{ns}-u")
+    written: list[str] = []
+    real = pass_context.set_cursor
+
+    def keep(value: str) -> None:
+        written.append(value)
+        real(value)
+
+    monkeypatch.setattr(pass_context, "set_cursor", keep)
+    cursor = hold_release.Cursor(since=10**19 - 1).text()  # 19 digits, as an epoch in ns
+    walks = 0
+    for _ in range(3):
+        r = _run_pass(leg, cursor)
+        cursor, walks = r.cursor, walks + r.namespaces
+    assert walks > len(keys) and len(written) > walks  # once a namespace, once a pass
+    for text in written:
+        assert len(text) <= 94 and hold_release.parse_cursor(text).text() == text
 
 
 def test_an_unfinished_unchanged_key_is_walked_first_next_pass() -> None:

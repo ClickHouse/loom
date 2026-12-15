@@ -46,7 +46,7 @@ from typing import Any, Literal
 
 from server.core.ch import sequential_reads
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc
-from server.core.errors import HoldsUnreadableError, LegalHoldError
+from server.core.errors import HoldsUnreadableError, LegalHoldError, OverloadedError
 from server.core.logging_config import log_value
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput
@@ -296,10 +296,13 @@ def _close_round(cursor: Cursor) -> None:
 
 async def _walk_key(key: Key, *, pass_id: str, result: LegResult) -> bool | None:
     """Run one namespace's free records: True when a record left `deferred` (more may run
-    now), False when none did, None when its holds could not be read."""
+    now), False when none did, None when the namespace could not finish: its holds could
+    not be read, a write stayed busy, or a statement failed. A None key keeps the round
+    dirty, so the next round walks it again."""
     org, namespace = key
     set_worker_identity(WORKER, org=org, namespace=namespace)
     result.namespaces += 1
+    where = f"{log_value(org)}/{log_value(namespace)}"
     try:
         held = await legal_holds.held_set(org, namespace)
         return await run_namespace(
@@ -307,27 +310,37 @@ async def _walk_key(key: Key, *, pass_id: str, result: LegResult) -> bool | None
         )
     except HoldsUnreadable as e:
         result.held_unreadable += 1
-        log.warning(
-            "%s: legal holds of %s/%s unread, nothing released there: %s",
-            WORKER,
-            log_value(org),
-            log_value(namespace),
-            e,
-        )
-        return None
+        log.warning("%s: legal holds of %s unread, nothing released there: %s", WORKER, where, e)
+    except OverloadedError as e:
+        # A refusal, not a failure: a sync turn or an upload held a document past the
+        # delete's wait. The records stay deferred.
+        log.info("%s: %s busy, its records wait: %s", WORKER, where, e.extra.get("reason", ""))
+    except Exception as e:  # noqa: BLE001 — one namespace's failure must not stop the others' release
+        pass_context.note_failure(e, "release leg namespace")
+        log.warning("%s: release in %s failed: %s", WORKER, where, type(e).__name__)
+    return None
 
 
 async def _finish_scrubs(result: LegResult) -> None:
     """Delete the older versions of holds released scrubbed: the leg is their only
-    deleter, so a released hold keeps no matter, address or subject past its next pass."""
+    deleter, so a released hold keeps no matter, address or subject past its next pass.
+    A namespace whose delete fails is retried next pass; the others still go."""
     try:
         found = await holds_store.scrubbed_with_older(SCRUB_HOLDS_PER_PASS)
-        for (org, namespace), rows in groupby(found, key=lambda r: (r[0], r[1])):
-            newest = {no: v for _, _, no, v in rows}
-            result.holds_scrubbed += await holds_store.delete_older_versions(org, namespace, newest)
     except Exception as e:  # noqa: BLE001 — finishing a released hold's scrub must not stop the release leg
-        pass_context.note_failure(e, "legal hold scrub")
-        log.warning("%s: scrub of released legal holds failed: %s", WORKER, type(e).__name__)
+        _scrub_failed(e)
+        return
+    for (org, namespace), rows in groupby(found, key=lambda r: (r[0], r[1])):
+        newest = {no: v for _, _, no, v in rows}
+        try:
+            result.holds_scrubbed += await holds_store.delete_older_versions(org, namespace, newest)
+        except Exception as e:  # noqa: BLE001 — one namespace's scrub must not stop the others'
+            _scrub_failed(e)
+
+
+def _scrub_failed(e: Exception) -> None:
+    pass_context.note_failure(e, "legal hold scrub")
+    log.warning("%s: scrub of released legal holds failed: %s", WORKER, type(e).__name__)
 
 
 # ---------------------------------------------------------------- one namespace
@@ -455,8 +468,10 @@ async def _retire(
                 org, namespace, [r.source_uri for r in batch], include_superseded=True
             )
         heads = {h.source_uri: h for h in rows}
-        owned = [r for r in batch if _sync_owned(r, heads.get(r.source_uri))]
-        stale = [r for r in batch if r not in owned]
+        owned: list[Removal] = []
+        stale: list[Removal] = []
+        for r in batch:
+            (owned if _sync_owned(r, heads.get(r.source_uri)) else stale).append(r)
         await _cancel(org, namespace, stale, pass_id, result)
         if not owned or not await _deleted(org, namespace, [r.source_uri for r in owned]):
             continue
@@ -469,7 +484,8 @@ async def _retire(
 
 async def _deleted(org: str, namespace: str, uris: list[str]) -> bool:
     """Tombstone `uris` through the document funnel as the sync worker; False when a hold
-    placed since refused it, or the holds could not be read."""
+    placed since refused it, or the holds could not be read. OverloadedError, nothing
+    written, when another write held a document past the delete's wait."""
     with pipeline_actor(SYNC_WORKER_ACTOR):
         try:
             await writes.handle_knowledge_bulk_delete(
@@ -525,13 +541,15 @@ async def _remove_for_privacy(
     if not records:
         return
     facts = await document_state.head_facts(org, namespace, [r.source_uri for r in records])
-    gone = [r for r in records if (h := facts.get(r.source_uri)) is None or h.deleted]
-    written = await document_removals.set_state(org, namespace, gone, "removed", pass_id=pass_id)
-    result.released += len(written)
+    gone: list[Removal] = []
     live: dict[tuple[str, str, str, str], list[str]] = defaultdict(list)
     for r in records:
-        if r not in gone:
+        if (h := facts.get(r.source_uri)) is None or h.deleted:
+            gone.append(r)
+        else:
             live[(r.source_name, r.cause, r.rule_id, r.change_id)].append(r.source_uri)
+    written = await document_removals.set_state(org, namespace, gone, "removed", pass_id=pass_id)
+    result.released += len(written)
     for (name, cause, rule_id, change_id), uris in live.items():
         for start in range(0, len(uris), document_removals.MAX_ADDRESSES):
             removed = await document_removals.privacy_remove(

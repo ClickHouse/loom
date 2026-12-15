@@ -134,7 +134,8 @@ today's statement where none is active:
   waits; this costs storage only.
 
 When the holds can't be read, the org's namespaces of that batch purge nothing and the
-pass notes a failure; the next pass reads them again.
+pass notes a failure. The old-tombstone purge and blob GC read them again at their next
+pass; the retired-version purge walks past them and reads them again at its next sweep.
 
 ## The release leg
 
@@ -155,6 +156,12 @@ records that no active hold covers any more:
    every version; a deleted head is marked removed for the purge.
 4. A hold placed between the read and the delete keeps the record deferred. Unreadable
    holds run nothing in that namespace.
+
+A namespace's 1,000 records take two bulk deletes of 500, about two seconds on a
+250,000-document namespace, so a release that lets 200,000 documents go runs in about 200
+passes, under two hours. A namespace whose holds can't be read, whose delete a sync turn
+or an upload keeps busy, or whose statement fails is walked again next round, and the
+others go on; only the failed statement is noted on the pass as a failure.
 
 A pass reads up to 50 namespaces: those whose records or holds changed since the last
 round first, in digest order and resumed where the last pass stopped, with at least 10

@@ -277,7 +277,8 @@ async def _purge_namespace(
                 written_before=bounds.written_before,
                 held=held,
             )
-    except Exception as e:  # with `held`, an unread hold state keeps the namespace's versions
+    # With `held` the statement reads the holds: unread, the namespace's versions stay.
+    except Exception as e:
         if not held:
             raise
         _held_unread(result, keys, e)
@@ -447,9 +448,8 @@ async def purge_document_tombstones(ch: _CHClient, *, until: float) -> int:
                     after, n = await document_purge.purge_page(
                         org, table, after, held_ns=held_ns, ch=ch
                     )
-                except (
-                    Exception
-                ) as e:  # with held_ns, an unread hold state keeps the org's tombstones
+                # With held_ns the statement reads the holds: unread, the org's tombstones stay.
+                except Exception as e:
                     if not held_ns:
                         raise
                     pass_context.note_failure(e, "legal holds")
