@@ -96,6 +96,7 @@ def _database(path: Path, *rows: str) -> KeptCH:
         ddl("chunk_supersessions"),
         ddl("chunk_terms"),  # no view fills it: these versions have no postings
         ddl("documents"),
+        ddl("discussion_turns"),
     )
     run(list(rows), "SELECT 1", path=path)
     return ch
@@ -215,6 +216,7 @@ def test_the_pass_counts_what_it_read_purged_and_kept(
         "swept": True,
         "tombstones": 0,
         "drafts": 0,
+        "turn_maps_purged": 0,
     }
 
 
@@ -352,13 +354,19 @@ class _Table:
 
     def __init__(self, keys: list[Key]) -> None:
         self.retired = sorted(keys)
-        # Unfinished mutations of the chunks and the retirement rows, and of the postings.
+        # Unfinished mutations of the chunks and the retirement rows, of the turn maps and
+        # of the postings, each counted only when the read names its table.
         self.mutations = 0
+        self.turn_map_mutations = 0
         self.postings_mutations = 0
         # Whether the namespaces hold postings, and what a count of the term rows left by
         # a delete of them answers.
         self.postings = True
         self.term_rows = 0
+        # The turn maps stored by (namespace, source_uri, revision), and the document rows
+        # by (namespace, source_uri) as (revision, deleted); (0, False) for one not named.
+        self.maps: set[tuple[str, str, int]] = set()
+        self.heads: dict[tuple[str, str], tuple[int, bool]] = {}
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     def sent(self, needle: str) -> list[dict[str, Any]]:
@@ -377,8 +385,14 @@ class _Table:
             return []  # no org has a document-derived row to purge
         if sql.startswith("SELECT DISTINCT org FROM loom.document_drafts"):
             return []  # no org has a draft to expire
-        assert "FROM loom.documents FINAL" in sql
-        return [{"source_uri": uri} for uri in params["uris"]]
+        if "FROM loom.discussion_turns" in sql:
+            ns, uris = params["namespace"], set(params["uris"])
+            found = [m for m in self.maps if m[0] == ns and m[1] in uris]
+            return [{"source_uri": uri, "revision": revision} for _ns, uri, revision in found]
+        assert "FROM loom.documents FINAL" in sql  # the documents that may lose versions
+        ns, uris = params["namespace"], params["uris"]
+        rows = [(uri, *self.heads.get((ns, uri), (0, False))) for uri in uris]
+        return [{"source_uri": u, "revision": r, "deleted": d} for u, r, d in rows]
 
     async def query_one(
         self, sql: str, params: dict[str, Any] | None = None, **_: Any
@@ -390,8 +404,10 @@ class _Table:
         if "FROM loom.chunk_terms" in sql:
             return {"term_rows": self.term_rows}
         if "FROM system.mutations" in sql:
-            postings = self.postings_mutations if "chunk_terms" in params["tables"] else 0
-            return {"n": self.mutations + postings}
+            named = params["tables"]
+            maps = self.turn_map_mutations if "discussion_turns" in named else 0
+            postings = self.postings_mutations if "chunk_terms" in named else 0
+            return {"n": self.mutations + maps + postings}
         assert sql.startswith("SELECT arrayMap(")  # the versions' ids, read from no table
         return {"ids": list(range(len(params["rows"])))}
 
@@ -401,6 +417,8 @@ class _Table:
         if sql.startswith("DELETE FROM loom.chunk_supersessions"):
             gone = {(params["org"], params["namespace"], *row) for row in params["rows"]}
             self.retired = [k for k in self.retired if k not in gone]
+        if sql.startswith("DELETE FROM loom.discussion_turns"):
+            self.maps -= {(params["namespace"], uri, revision) for uri, revision in params["pairs"]}
 
 
 def _keys(n: int, *, namespace: str = "ns", width: int = 0) -> list[Key]:
@@ -419,6 +437,16 @@ def test_an_unfinished_mutation_ends_the_pass() -> None:
     table.mutations = 0
     result = asyncio.run(worker.purge(table, now=NOW, window_s=WINDOW_S, after=result.after))
     assert (result.purged, result.swept, table.retired) == (3, True, [])
+
+
+def test_an_unfinished_turn_map_delete_ends_the_pass() -> None:
+    table = _Table(_keys(3))
+    table.turn_map_mutations = 1
+    result = asyncio.run(worker.purge(table, now=NOW, window_s=WINDOW_S))
+    assert (result.stopped, result.swept, result.after) == ("mutation", False, START)
+    assert table.sent("DELETE FROM") == []
+    (read,) = table.sent("FROM system.mutations")
+    assert "discussion_turns" in read["tables"]
 
 
 def test_a_pass_deletes_at_most_16_lists_of_versions() -> None:
@@ -441,6 +469,54 @@ def test_a_pass_deletes_at_most_16_lists_of_versions() -> None:
     deleted = [(p["namespace"], *row) for p in sent for row in p["rows"]]
     assert len(sent) == 20
     assert len(deleted) == len(set(deleted)) == 200
+
+
+def test_turn_maps_of_revisions_a_document_no_longer_serves_go_before_its_chunks() -> None:
+    table = _Table(_keys(3))
+    table.maps = {
+        ("ns", "doc://0000", 1),
+        ("ns", "doc://0000", 2),
+        ("ns", "doc://0000", 3),  # newer than the row a lagging read saw: kept
+        ("ns", "doc://0001", 4),
+        ("ns", "doc://0001", 5),
+        ("ns", "doc://0001", 6),  # written again after the delete a lagging read saw: kept
+    }
+    table.heads = {("ns", "doc://0000"): (2, False), ("ns", "doc://0001"): (5, True)}
+    result = asyncio.run(worker.purge(table, now=NOW, window_s=WINDOW_S))
+    assert table.maps == {("ns", "doc://0000", 2), ("ns", "doc://0000", 3), ("ns", "doc://0001", 6)}
+    assert (result.turn_maps_purged, result.outcome()["turn_maps_purged"]) == (3, 3)
+    statements = [sql.split()[2] for sql, _ in table.calls if sql.startswith("DELETE FROM")]
+    assert statements[0] == "loom.discussion_turns" and "loom.chunks" in statements
+    assert result.deletes == 2  # one list of maps, one of versions
+    # Judged on the row that made each document purgeable: no second read of a head, which
+    # could see a delete since (still restorable) or a lagging one.
+    assert len(table.sent("FROM loom.documents FINAL")) == 1
+
+
+def test_no_turn_map_costs_no_delete() -> None:
+    table = _Table(_keys(2))
+    asyncio.run(worker.purge(table, now=NOW, window_s=WINDOW_S))
+    assert table.sent("DELETE FROM loom.discussion_turns") == []
+
+
+def test_many_turn_maps_take_several_lists_each_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Addresses of 6 KiB: one bound parameter of 64 KiB carries ten of them.
+    keys = _keys(40, width=6 * 1024)
+    table = _Table(keys)
+    table.maps = {("ns", k[3], 1) for k in keys}
+    table.heads = {("ns", k[3]): (2, False) for k in keys}
+    monkeypatch.setattr(worker, "MAX_DELETES", 2)
+    result = asyncio.run(worker.purge(table, now=NOW, window_s=WINDOW_S))
+    assert (result.stopped, result.deletes) == ("deletes", 2)
+    assert table.sent("DELETE FROM loom.chunks ") == []
+    assert result.after == START and len(table.retired) == 40
+    for sql, params in table.calls:
+        if sql.startswith("DELETE FROM loom.discussion_turns"):
+            assert sum(len(uri) for uri, _ in params["pairs"]) < 64 * 1024
+    # The next pass deletes the rest of the maps, then the versions.
+    monkeypatch.setattr(worker, "MAX_DELETES", 16)
+    result = asyncio.run(worker.purge(table, now=NOW, window_s=WINDOW_S, after=result.after))
+    assert (table.maps, table.retired, result.stopped) == (set(), [], "")
 
 
 def test_the_pass_ends_at_its_time_budget() -> None:

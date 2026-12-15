@@ -7606,7 +7606,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.suites.dismiss_drafts": 400,
     # The row read, with the document's open marks and parse record read beside it; a
     # document with an open code mark then reads its repositories' code reads and check
-    # states, never its tracking sections.
+    # states, never its tracking sections. A meeting or chat document's read is the
+    # `discussion` or `turns` shape.
     "knowledge.get": 30,
     # One read of the anchors on a path's point ranges, then four keyed reads of the page.
     "knowledge.covering": 150,
@@ -8287,6 +8288,18 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "knowledge.corrections.close": {"plan": 800},
     "knowledge.corrections.get": {"plan": 800},
     "knowledge.corrections.open": {"plan": 800},
+    # "discussion": a meeting or chat document read without `include_turns`. Once its row
+    # is read, it reads its turn map's header (one row of under 1 KB) with the row read's
+    # sequential consistency, so on a replicated store a second Keeper round trip (about
+    # 10 ms) follows the row read's. Fifteen runs of 300 warm calls of a 600-turn hour on
+    # a local server, where that consistency costs nothing, measured p99 21-29 ms in
+    # fourteen and 41 ms in one, against 15-22 ms for the same text as a plain document.
+    # "turns": the same read with `include_turns`, a page of up to 200 turns: the map read
+    # takes the turn arrays too (one row, about 40 KB for a 600-turn hour) and the page is
+    # served beside the text. Fifteen such runs measured p99 30-39 ms, the map read's own
+    # p99 6-8 ms; a replicated store adds the same round trip. Any other document's read
+    # keeps the op's budget, `include_turns` or not.
+    "knowledge.get": {"discussion": 50, "turns": 60},
     # "directory": a folder (`delimiter`): one aggregation over the keys under the prefix,
     # then up to 500 keyed rows and their chunk counts. Not measured.
     "knowledge.list": {"directory": 300},

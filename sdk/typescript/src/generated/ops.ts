@@ -6478,6 +6478,8 @@ export interface KnowledgeGetInput {
   revision?: number | null;
   lines?: LineRange | null;
   include_hidden?: boolean;
+  include_turns?: boolean;
+  turns_cursor?: string | null;
   draft?: "mine" | null;
   draft_id?: string | null;
 }
@@ -6508,6 +6510,72 @@ export interface HiddenPassageOut {
   start: number;
   end: number;
   excluded: boolean;
+}
+
+export interface DiscussionDocument {
+  /** meeting for a transcript, chat for a Slack thread or channel-day. */
+  kind: "meeting" | "chat";
+  /** The document's title. */
+  title?: string;
+  /** The meeting's topic as the store names it; '' when unknown. */
+  topic?: string;
+  /** When the meeting started or the thread's last message was sent, UTC; the store's last-modified time for a Meet export. */
+  item_time?: string | null;
+  /** A link to the recording with no passcode in it, which opens at its start; null when none is kept. */
+  recording_link?: string | null;
+  /** How many recording files the meeting's transcript was read from: more than 1 when the recording was stopped and started, and each file plays from 0:00; 0 for ch */
+  recording_files?: number;
+  /** turn: per-turn times; marker: the nearest time marker (a Meet export); section: only the 5-minute section is known. */
+  time_precision: "turn" | "marker" | "section";
+  /** Whether the transcript format carried confidence scores. */
+  confidence_available?: boolean;
+  /** Words below the deployment's confidence threshold, counted as turn char ranges are; empty when the format has no confidence. */
+  low_confidence_spans?: LowConfidenceSpan[];
+  /** The meeting's participants; emails to namespace admins only. */
+  participants?: DiscussionParticipant[];
+  /** This page of the document's turns, 200 at most, with include_turns; empty without it. */
+  turns?: Turn[];
+  /** Send as turns_cursor to read the next 200 turns; null on the last page. */
+  next_turns_cursor?: string | null;
+}
+
+export interface LowConfidenceSpan {
+  /** Where the low-confidence words start, counted as a turn's char_start. */
+  char_start: number;
+  /** Where they end (exclusive). */
+  char_end: number;
+  /** The vendor's lowest confidence among them, 0 to 1. */
+  asr_confidence: number;
+  /** Milliseconds from the recording's start to the first low-confidence word; -1 when unknown. */
+  offset_ms?: number;
+}
+
+export interface DiscussionParticipant {
+  /** The participant's display name. */
+  name: string;
+  /** The participant's email; served to namespace admins only, null for anyone else and when the store gives none. */
+  email?: string | null;
+}
+
+export interface Turn {
+  /** The turn's number in this revision of the document, from 1. */
+  turn_id: number;
+  /** The speaker's label as the transcript or chat shows it; '' when the store gives none. */
+  speaker?: string;
+  /** Milliseconds from the start of the recording file the turn is in (recording_file); null for chat and when only the 5-minute section is known. */
+  offset_start_ms?: number | null;
+  /** Milliseconds from the start of the same recording file to the turn's end; null for chat and at marker precision. */
+  offset_end_ms?: number | null;
+  /** Which recording file the turn is in, from 1, when a meeting was stopped and started (each file plays from 0:00); 1 for a single recording; 0 for chat and Meet e */
+  recording_file?: number;
+  /** When it was said, UTC: the message time for chat, the recording start plus the offset for a meeting whose start is known; null otherwise. */
+  said_at?: string | null;
+  /** The message's link in the store, for chat; '' otherwise. */
+  permalink?: string;
+  /** Where the turn starts in the document's text, in Unicode code points. */
+  char_start: number;
+  /** Where the turn ends (exclusive), counted as char_start is. */
+  char_end: number;
 }
 
 export interface KnowledgeGetOutput {
@@ -6556,6 +6624,7 @@ export interface KnowledgeGetOutput {
   hidden_omitted?: number;
   hidden_note?: string;
   hidden_passages?: HiddenPassageOut[];
+  discussion?: DiscussionDocument | null;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
 }
@@ -8258,13 +8327,13 @@ export interface KnowledgeSourceSync {
   verified_at?: string;
   /** When the source's copies were last retired because its connection had not been verified within the bound, ISO UTC; empty when never. */
   copies_expired_at?: string;
-  /** Only for a source assigned to a worker subject: when a turn that lists every document last completed its listing, ISO UTC; empty when none has, and while such a */
+  /** Only for a source assigned to a worker subject: when a sync pass that lists every document last completed its listing, ISO UTC; empty when none has, and while s */
   last_full_at?: string;
   /** Only for a source assigned to a worker subject: how many copies its last full listing no longer named and did not retire, because they were more than the share  */
   absent_held?: number;
   /** With `absent_held` above 0: the copies the source held when that listing was measured. 0 otherwise. */
   copies?: number;
-  /** Only for a source assigned to a worker subject: true while it is not paused, its last turn ended ok or importing, and nobody verified it for more than a day; it */
+  /** Only for a source assigned to a worker subject: true while it is not paused, its last sync pass ended ok or importing, and nobody verified it for more than a da */
   silent?: boolean;
   /** Only for a source assigned to a worker subject: when its copies stop being served unless its worker verifies the connection first, ISO UTC to the second; a time */
   copies_withheld_at?: string;
@@ -8272,9 +8341,9 @@ export interface KnowledgeSourceSync {
   copies_delete_at?: string;
   /** How many live copies of an assigned source are withheld now, as a count of documents: present while `copies_withheld_at` has passed and `copies_delete_at` has n */
   copies_withheld?: number | null;
-  /** Seconds between the last two turns of an assigned source that ended without an error; until the first turn of its second pass over the source, the seconds betwe */
+  /** Seconds between the last two sync passes of an assigned source that ended without an error; until the first sync pass of its second listing of the source, the s */
   verified_gap_seconds?: number;
-  /** `withhold` when the source's turns arrive less often than the bound past which its copies are withheld, `delete` when less often than the bound past which they  */
+  /** `withhold` when the source's sync passes arrive less often than the bound past which its copies are withheld, `delete` when less often than the bound past which */
   outside_bound?: string;
   next_due_at?: string;
   documents_seen?: number;
@@ -8288,7 +8357,7 @@ export interface KnowledgeSourceSync {
   checks_held?: DocumentChecksHeld[];
   /** How many files a required regression suite holds, the ones `checks_held` does not list included. 0 when none is held, and for a source whose copies are in a mir */
   checks_held_total?: number;
-  /** Which bound cut the last turn short: documents (the pass's document limit), time (the pass's time limit), rate_limited (the source limited the requests) or read */
+  /** Which bound cut the last sync pass short: documents (the worker pass's document limit), time (the worker pass's time limit), rate_limited (the source limited th */
   cut_reason?: string;
   pending_extract?: number;
   last_extracted_at?: string;
@@ -8595,16 +8664,16 @@ export interface KnowledgeSourceSyncNowInput {
   namespace: string;
   /** The source name. */
   name: string;
-  /** Ask for a pass that lists every document, not only those changed since the last pass. */
+  /** Ask for a sync pass that lists every document, not only those changed since the last sync pass. */
   full?: boolean;
-  /** Ask for a full turn that may retire every copy the source's listing no longer names, whatever share of the source they are: the one turn that starts with this r */
+  /** Ask for a full sync pass that may retire every copy the source's listing no longer names, whatever share of the source they are: the one sync pass that starts w */
   accept_absent?: boolean;
 }
 
 export interface KnowledgeSourceSyncNowOutput {
   name: string;
   enabled?: boolean;
-  /** The earliest time the request worker starts this source's turn, ISO UTC; empty when the request waits for the sync worker's next pass (a source that is not shar */
+  /** The earliest time the request worker starts this source's sync pass, ISO UTC; empty when the request waits for the sync worker's next round (a source that is no */
   starts_after?: string;
   /** What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. */
   copies?: string;
@@ -16056,6 +16125,7 @@ export interface RunActiveInput {
   actors?: string[];
   clients?: string[];
   task_id?: string;
+  pr_number?: number;
   closed_within_seconds?: number;
   stuck_idle_seconds?: number | null;
   limit?: number;
@@ -16086,6 +16156,7 @@ export interface ActiveRun {
   closed_at?: string | null;
   own?: boolean | null;
   cwd?: string | null;
+  pr_numbers?: number[] | null;
 }
 
 export interface CheckSummaryView {
@@ -19610,7 +19681,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.formats", group: "knowledge", method: "formats", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 5500, audit: false, readOnly: true },
   { name: "knowledge.gaps.draft", group: "knowledge", method: "gapsDraft", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.gaps.list", group: "knowledge", method: "gapsList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
-  { name: "knowledge.get", group: "knowledge", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, timeFields: ["known_as_of", "revision"], coverageField: "history_coverage", appliedFields: {"draft": "", "draft_id": "", "include_hidden": "", "lines": ""} },
+  { name: "knowledge.get", group: "knowledge", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, timeFields: ["known_as_of", "revision"], coverageField: "history_coverage", appliedFields: {"draft": "", "draft_id": "", "include_hidden": "", "include_turns": "", "lines": "", "turns_cursor": ""} },
   { name: "knowledge.grep", group: "knowledge", method: "grep", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true, appliedFields: {"include_hidden": ""} },
   { name: "knowledge.ingest", group: "knowledge", method: "ingest", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false, appliedFields: {"recheck_hidden": ""} },
   { name: "knowledge.ingest_cancel", group: "knowledge", method: "ingestCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },
@@ -19868,7 +19939,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "profile_schema.clear", group: "profile_schema", method: "clear", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "profile_schema.get", group: "profile_schema", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true },
   { name: "profile_schema.set", group: "profile_schema", method: "set", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
-  { name: "run.active", group: "run", method: "active", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
+  { name: "run.active", group: "run", method: "active", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"pr_number": ""} },
   { name: "run.begin", group: "run", method: "begin", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false },
   { name: "run.compare_revisions", group: "run", method: "compareRevisions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "run.complete", group: "run", method: "complete", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 800, audit: true, readOnly: false },

@@ -314,6 +314,9 @@ def test_every_table_the_lookup_reads_is_ordered_by_org_and_namespace() -> None:
         "loom.memory_instruction_refs": "org, repo_id",
         # a row per run, file and symbol a run reports, kept 30 days
         "loom.run_intents": "org, repo_id",
+        # a row per commit and pull request a run reports, kept until erasure: the org's
+        # run history
+        "loom.code_run_links": "org, repo_id",
     }
     projected = {
         "loom.sso_links": "org, namespace",

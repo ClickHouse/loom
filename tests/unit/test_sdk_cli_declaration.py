@@ -331,6 +331,7 @@ def test_every_command_that_builds_an_agent_passes_the_options() -> None:
 _NO_NOTES = {
     "cli_docs.text_out": "chooses the stream of one line and prints no answer",
     "cli_docs_hidden._say": "chooses the stream of a line that is not an answer",
+    "cli_holds._text_out": "chooses the stream of a person's lines and prints no answer",
     "cli_instructions._check": "compares local files and holds no answer",
     "cli_instructions._sync": "reads and writes local files and holds no answer",
     "cli_stewardship._usage_error": "a refusal made before any request",

@@ -1084,8 +1084,12 @@ class RunActiveInput(BaseModel):
     )
     # Only the runs working on this task; "" is no filter.
     task_id: str = Field(default="", max_length=TASK_ID_CHARS)
+    # Only the runs linked to this pull request of the one repository `repos` names, open
+    # or merged, from every namespace the caller reads, whichever `namespaces` names; 0 is
+    # no filter. With a number, `repos` holds exactly one entry (422 `ONE_REPO_REQUIRED`).
+    pr_number: int = Field(default=0, ge=0, le=PR_NUMBER_MAX)
     # Also list the runs closed in this many seconds; 0 lists active runs only. Above
-    # 86,400 (a day) it needs `task_id`.
+    # 86,400 (a day) it needs `task_id` or `pr_number`.
     closed_within_seconds: int = Field(default=0, ge=0, le=CLOSED_WITHIN_TASK)
     # Seconds with an open turn and no report after which a run reads `stuck` (`idle`),
     # for this call; null reads `LOOM_RUN_STUCK_IDLE_SECONDS`.
@@ -1153,6 +1157,9 @@ class ActiveRun(BaseModel):
     # The run's working directory, as its client recorded it (`metadata.cwd`); only on
     # the caller's own runs, and absent when the client recorded none.
     cwd: str | None = None
+    # The pull request the call named with `pr_number`, which the run is linked to;
+    # absent from a call without one.
+    pr_numbers: list[int] | None = None
 
 
 class RunActiveOutput(BaseModel):

@@ -209,6 +209,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "RUN_CHECKS_LIMIT": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "RUN_NOT_YOURS": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "RUN_REQUIRED": ValidationError,  # a 422 with no SDK class: mapped by status
+    "ONE_REPO_REQUIRED": ValidationError,  # a 422 with no SDK class: mapped by status
     "DEFINITION_CEILING": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "DEFINITION_NAME_TAKEN": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "DEFINITION_PROMOTION_REFUSED": ValidationError,  # a 422 with no SDK class

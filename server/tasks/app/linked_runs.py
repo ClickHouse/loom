@@ -9,7 +9,7 @@ whole to a reader of its namespace and left out for anyone else, uncounted on th
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Mapping, Sequence
+from collections.abc import Awaitable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -32,7 +32,7 @@ from server.tasks.store import run_checks as checks_store
 from server.tasks.store import runs as runs_store
 
 # Slices of a pair list read at once by the run and check reads.
-_CONCURRENCY = 4
+_CONCURRENCY = 4  # not a setting: one request's fan-out; the ClickHouse pool bounds the total
 _LINKED = TypeAdapter(list[LinkedRun])
 _SUMMARY = TypeAdapter(RunSummary)
 
@@ -50,6 +50,14 @@ class LinkedViews:
 
 
 Pair = tuple[str, str]
+
+
+async def readable_of(org: str, namespaces: Iterable[str]) -> set[str]:
+    """The namespaces of `namespaces` whose runs the caller reads: the one rule that
+    decides which linked runs a caller sees, checked once a distinct namespace."""
+    spaces = sorted(set(namespaces))
+    verdicts = await asyncio.gather(*(row_in_scope(org, ns, Role.VIEWER) for ns in spaces))
+    return {ns for ns, ok in zip(spaces, verdicts, strict=True) if ok}
 
 
 async def views_for_links(
@@ -75,9 +83,7 @@ async def views_for_links(
         by_pair.setdefault(
             (int(link["pr_number"]), str(link["namespace"]), str(link["run_id"])), link
         )
-    spaces = sorted({ns for _, ns, _ in by_pair})
-    verdicts = await asyncio.gather(*(row_in_scope(org, ns, Role.VIEWER) for ns in spaces))
-    readable = {ns for ns, ok in zip(spaces, verdicts, strict=True) if ok}
+    readable = await readable_of(org, (ns for _, ns, _ in by_pair))
     kept = sorted(key for key in by_pair if key[1] in readable)
     full = _cut(kept, per_pr=per_pr, most=most)
     hidden = len(by_pair) - len(kept)

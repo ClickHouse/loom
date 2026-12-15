@@ -31,6 +31,7 @@ type ActiveRun struct {
 	ClosedAt       Optional[string]   `json:"closed_at,omitempty"`
 	Own            Optional[bool]     `json:"own,omitempty"`
 	Cwd            Optional[string]   `json:"cwd,omitempty"`
+	PrNumbers      Optional[[]int64]  `json:"pr_numbers,omitempty"`
 }
 
 // AdminUsersInput is the request to admin.users.
@@ -5943,6 +5944,28 @@ type DirectoryPrefix struct {
 	Documents int64  `json:"documents"`
 }
 
+// DiscussionDocument is a model used by Loom operations.
+type DiscussionDocument struct {
+	Kind                string                   `json:"kind"`
+	Title               *string                  `json:"title,omitempty"`
+	Topic               *string                  `json:"topic,omitempty"`
+	ItemTime            Optional[string]         `json:"item_time,omitempty"`
+	RecordingLink       Optional[string]         `json:"recording_link,omitempty"`
+	RecordingFiles      *int64                   `json:"recording_files,omitempty"`
+	TimePrecision       string                   `json:"time_precision"`
+	ConfidenceAvailable *bool                    `json:"confidence_available,omitempty"`
+	LowConfidenceSpans  *[]LowConfidenceSpan     `json:"low_confidence_spans,omitempty"`
+	Participants        *[]DiscussionParticipant `json:"participants,omitempty"`
+	Turns               *[]Turn                  `json:"turns,omitempty"`
+	NextTurnsCursor     Optional[string]         `json:"next_turns_cursor,omitempty"`
+}
+
+// DiscussionParticipant is a model used by Loom operations.
+type DiscussionParticipant struct {
+	Name  string           `json:"name"`
+	Email Optional[string] `json:"email,omitempty"`
+}
+
 // DocumentChecksHeld is a model used by Loom operations.
 type DocumentChecksHeld struct {
 	SourceURI     string          `json:"source_uri"`
@@ -8413,6 +8436,8 @@ type KnowledgeGetInput struct {
 	Revision          Optional[int64]     `json:"revision,omitempty"`
 	Lines             Optional[LineRange] `json:"lines,omitempty"`
 	IncludeHidden     *bool               `json:"include_hidden,omitempty"`
+	IncludeTurns      *bool               `json:"include_turns,omitempty"`
+	TurnsCursor       Optional[string]    `json:"turns_cursor,omitempty"`
 	Draft             Optional[string]    `json:"draft,omitempty"`
 	DraftID           Optional[string]    `json:"draft_id,omitempty"`
 }
@@ -8468,6 +8493,7 @@ type KnowledgeGetOutput struct {
 	HiddenOmitted    *int64                               `json:"hidden_omitted,omitempty"`
 	HiddenNote       *string                              `json:"hidden_note,omitempty"`
 	HiddenPassages   *[]HiddenPassageOut                  `json:"hidden_passages,omitempty"`
+	Discussion       Optional[DiscussionDocument]         `json:"discussion,omitempty"`
 	OnHold           Optional[bool]                       `json:"on_hold,omitempty"`
 	HoldIds          Optional[[]string]                   `json:"hold_ids,omitempty"`
 }
@@ -10579,6 +10605,14 @@ type LiveSourceRef struct {
 type LostName struct {
 	Name   string `json:"name"`
 	Winner string `json:"winner"`
+}
+
+// LowConfidenceSpan is a model used by Loom operations.
+type LowConfidenceSpan struct {
+	CharStart     int64   `json:"char_start"`
+	CharEnd       int64   `json:"char_end"`
+	AsrConfidence float64 `json:"asr_confidence"`
+	OffsetMs      *int64  `json:"offset_ms,omitempty"`
 }
 
 // LowPrecision is a model used by Loom operations.
@@ -17256,6 +17290,7 @@ type RunActiveInput struct {
 	Actors              *[]string       `json:"actors,omitempty"`
 	Clients             *[]string       `json:"clients,omitempty"`
 	TaskID              *string         `json:"task_id,omitempty"`
+	PrNumber            *int64          `json:"pr_number,omitempty"`
 	ClosedWithinSeconds *int64          `json:"closed_within_seconds,omitempty"`
 	StuckIdleSeconds    Optional[int64] `json:"stuck_idle_seconds,omitempty"`
 	Limit               *int64          `json:"limit,omitempty"`
@@ -20453,6 +20488,19 @@ type TuneUndo struct {
 	Op               string `json:"op"`
 	RestoreRevision  int64  `json:"restore_revision"`
 	ExpectedRevision int64  `json:"expected_revision"`
+}
+
+// Turn is a model used by Loom operations.
+type Turn struct {
+	TurnID        int64            `json:"turn_id"`
+	Speaker       *string          `json:"speaker,omitempty"`
+	OffsetStartMs Optional[int64]  `json:"offset_start_ms,omitempty"`
+	OffsetEndMs   Optional[int64]  `json:"offset_end_ms,omitempty"`
+	RecordingFile *int64           `json:"recording_file,omitempty"`
+	SaidAt        Optional[string] `json:"said_at,omitempty"`
+	Permalink     *string          `json:"permalink,omitempty"`
+	CharStart     int64            `json:"char_start"`
+	CharEnd       int64            `json:"char_end"`
 }
 
 // TurnUsage is a model used by Loom operations.

@@ -69,10 +69,20 @@ later, so a backlog leaves in bounded passes a few minutes apart. With the setti
 0 it sends no statement, and with no version past the window none after the walk's
 first read.
 
+**Turn maps.** Before the chunks of a batch's documents that may lose their retired
+versions, the pass deletes the turn maps (`loom.discussion_turns`) of the revisions
+those documents no longer serve, judged on the row of `loom.documents` that made each
+purgeable: every revision below that row's, and that row's own when the row is a delete
+past the restore window. A revision above it, written since, stays. The walk reads an
+address again only while it has retired chunks, so the maps go first. Each delete
+statement, a list of revisions of one namespace, counts as one of the 16 lists; a pass
+that runs out leaves the batch's cursor where it was, and the next pass deletes the rest
+of the maps and then the chunks.
+
 The pass record holds `read`, `purged` and `kept` (versions), `postings_kept` (versions
 whose chunks went and whose postings and retirement rows stay), `deletes` (lists sent),
 `stopped` (`mutation`, `deletes`, `budget`, or empty), `swept` (the walk reached the
-end) and `tombstones` (below).
+end), `turn_maps_purged` (turn maps deleted) and `tombstones` (below).
 
 **Old tombstones.** In what is left of its budget the pass also purges, org by org, the
 keys of a document's parse records, anchors and open marks whose newest version is a
@@ -93,7 +103,7 @@ import itertools
 import json
 import logging
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from itertools import groupby
@@ -108,8 +118,8 @@ from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.app import drafts
 from server.knowledge.app.restore import RESTORE_WINDOW
 from server.knowledge.domain.anchor_check import CURSOR_NS
+from server.knowledge.store import discussion_turns, document_purge, documents
 from server.knowledge.store import document_drafts as drafts_store
-from server.knowledge.store import document_purge, documents
 from server.knowledge.store import retired_purge as store
 from server.knowledge.store.retired_purge import START, Key, Version
 from server.settings import settings
@@ -164,6 +174,8 @@ class Purged:
     tombstones: int = 0
     # Document drafts deleted 30 days after their decision.
     drafts: int = 0
+    # Turn maps of revisions their documents no longer serve.
+    turn_maps_purged: int = 0
 
     def outcome(self) -> dict[str, Any]:
         return {
@@ -176,6 +188,7 @@ class Purged:
             "swept": self.swept,
             "tombstones": self.tombstones,
             "drafts": self.drafts,
+            "turn_maps_purged": self.turn_maps_purged,
         }
 
 
@@ -248,7 +261,7 @@ async def _purge_namespace(
     out before the last of them; `result.after` is then the last key whose deletes were
     sent."""
     uris = sorted({k[3] for k in keys})
-    purgeable: set[str] = set()
+    purgeable: dict[str, store.Purgeable] = {}
     for addresses in ch_params.chunks(uris):
         purgeable |= await store.purgeable_documents(
             ch,
@@ -258,6 +271,9 @@ async def _purge_namespace(
             deleted_before=bounds.deleted_before,
             written_before=bounds.written_before,
         )
+    # Before the chunks: the walk reads these addresses again only while chunks are left.
+    if purgeable and not await _retire_turn_maps(ch, org, namespace, purgeable, result):
+        return False
     versions: list[Version] = [k[2:] for k in keys if k[3] in purgeable]
     result.kept += len(keys) - len(versions)
     # A delete of postings visits every data part of their table: none for a namespace
@@ -280,6 +296,39 @@ async def _purge_namespace(
         result.after = (org, namespace, *part[-1])
     result.after = keys[-1]
     return True
+
+
+async def _retire_turn_maps(
+    ch: _CHClient,
+    org: str,
+    namespace: str,
+    purgeable: Mapping[str, store.Purgeable],
+    result: Purged,
+) -> bool:
+    """Delete the turn maps of the revisions these purgeable documents no longer serve
+    (`_unserved`), each delete statement counted against `MAX_DELETES`. False when the
+    pass's delete statements ran out first."""
+    pairs: set[tuple[str, int]] = set()
+    for addresses in ch_params.chunks(sorted(purgeable)):
+        pairs |= await discussion_turns.revisions_of(ch, org, namespace, addresses)
+    gone = sorted((uri, revision) for uri, revision in pairs if _unserved(purgeable[uri], revision))
+    for part in ch_params.chunks(gone):
+        if result.deletes >= MAX_DELETES:
+            result.stopped = "deletes"
+            return False
+        pass_context.check_stop()
+        await discussion_turns.delete_revisions(ch, org, namespace, part)
+        result.deletes += 1
+        result.turn_maps_purged += len(part)
+    return True
+
+
+def _unserved(doc: store.Purgeable, revision: int) -> bool:
+    """Whether no read serves `revision` of `doc` again: one below the revision of the row
+    that made it purgeable, or that revision itself once the row is a delete past the
+    restore window. Judged on that one row, never on a second read: a revision above it
+    is a write since, and a delete since inside the window may still be restored."""
+    return revision < doc.revision or (doc.deleted and revision == doc.revision)
 
 
 async def purge(

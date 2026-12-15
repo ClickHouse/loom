@@ -451,6 +451,12 @@ def test_cat_of_a_replaced_address_names_its_replacer(
     assert _docs(capsys, "cat", "old.md", "-n")[2] == (
         "loom docs cat: old.md: replaced by knowledge:ops/new.md: read that one instead\n"
     )
+    wired(ScriptedServer(knowledge_get=[renamed(**mine)]))
+    assert _docs(capsys, "cat", "old.md", "--turns") == (
+        2,
+        "",
+        "loom docs cat: old.md: replaced by new.md: read that one instead\n",
+    )
     wired(ScriptedServer(knowledge_get=[renamed(readable=False)]))
     assert _docs(capsys, "cat", "old.md")[2] == (
         "loom docs cat: old.md: replaced by a document you cannot read\n"
@@ -603,3 +609,120 @@ def test_control_characters_are_escaped_only_on_a_terminal(
     assert _docs(capsys, "grep", "red")[1] == "a\\x1b.md:1:red \\x1b[31m\ttab\\x07\n"
     wired(ScriptedServer(knowledge_get=[_got("a\x1b\nb\tc\n")]))
     assert _docs(capsys, "cat", "a.md")[1] == "a\\x1b\nb\tc\n"
+
+
+MEETING_TEXT = "Ben: I think latency is fine.\nAnd memory too.\n\nBen: picking up where we stopped."
+
+
+def _turn(n: int, start: int, end: int, ms: int | None, **more: Any) -> dict[str, Any]:
+    return {
+        "turn_id": n,
+        "speaker": "Ben",
+        "offset_start_ms": ms,
+        "offset_end_ms": None,
+        "recording_file": 1,
+        "said_at": None,
+        "permalink": "",
+        "char_start": start,
+        "char_end": end,
+        **more,
+    }
+
+
+def _discussion(
+    turns: list[dict[str, Any]], cursor: str | None = None, **more: Any
+) -> dict[str, Any]:
+    return {
+        "kind": "meeting",
+        "title": "Weekly",
+        "time_precision": "turn",
+        "recording_link": None,
+        "recording_files": 1,
+        "turns": turns,
+        "next_turns_cursor": cursor,
+        **more,
+    }
+
+
+def test_cat_turns_lists_a_meetings_turns_page_by_page(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = _turn(1, 0, 45, 754_000, said_at="2026-11-03T14:12:34Z")
+    later = _turn(2, 47, 80, 5000, recording_file=2, said_at="2026-11-03T14:20:00Z")
+    link = "https://zoom.us/rec/share/abc"
+    pages = [
+        {
+            **_got(MEETING_TEXT),
+            "discussion": _discussion([first], "c1", recording_link=link, recording_files=2),
+        },
+        {
+            **_got(MEETING_TEXT),
+            "discussion": _discussion([later], recording_link=link, recording_files=2),
+        },
+    ]
+    server = wired(ScriptedServer(knowledge_get=pages))
+    code, out, err = _docs(capsys, "cat", "a.md", "--turns")
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        f"Ben · 12:34 into recording 1 of 2 · 2026-11-03 14:12 UTC · {link} (opens at the start)",
+        "  Ben: I think latency is fine. And memory too.",
+        "Ben · 0:05 into recording 2 of 2 · 2026-11-03 14:20 UTC",
+        "  Ben: picking up where we stopped.",
+        "",
+    ]
+    bodies = server.bodies["knowledge.get"]
+    assert [(b.get("include_turns"), b.get("turns_cursor")) for b in bodies] == [
+        (True, None),
+        (True, "c1"),
+    ]
+
+
+def test_cat_turns_of_a_chat_links_each_message(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = "Ana: shipping Friday"
+    message = _turn(
+        1,
+        0,
+        len(text),
+        None,
+        speaker="Ana",
+        recording_file=0,
+        said_at="2026-12-03T09:41:00Z",
+        permalink="https://acme.slack.com/archives/C0123/p1701596460000100",
+    )
+    page = {**_got(text), "discussion": _discussion([message], kind="chat", recording_files=0)}
+    wired(ScriptedServer(knowledge_get=[page]))
+    assert _docs(capsys, "cat", "a.md", "--turns") == (
+        0,
+        "Ana · 2026-12-03 09:41 UTC · https://acme.slack.com/archives/C0123/p1701596460000100\n"
+        "  Ana: shipping Friday\n",
+        "",
+    )
+
+
+def test_cat_turns_exit_codes(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _docs(capsys, "cat", "a.md", "--turns", "--lines", "1:2") == (
+        2,
+        "",
+        "loom docs cat: --turns takes no --lines or -n\n",
+    )
+    section = {**_got(MEETING_TEXT), "discussion": _discussion([], time_precision="section")}
+    wired(ScriptedServer(knowledge_get=[section]))
+    assert _docs(capsys, "cat", "a.md", "--turns") == (
+        1,
+        "",
+        "loom docs cat: a.md: no turns (time_precision: section)\n",
+    )
+    wired(ScriptedServer(knowledge_get=[{**_got("plain"), "discussion": None}]))
+    assert _docs(capsys, "cat", "a.md", "--turns") == (
+        1,
+        "",
+        "loom docs cat: a.md: not a meeting or chat document\n",
+    )
+    wired(ScriptedServer(knowledge_get=[_got(MEETING_TEXT, None, ignored_args=["include_turns"])]))
+    assert _docs(capsys, "cat", "a.md", "--turns") == (
+        2,
+        "",
+        "this server does not support include_turns; nothing was printed\n",
+    )

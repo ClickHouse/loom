@@ -48,6 +48,7 @@ from server.code.store import run_links as store
 from server.code.store.run_links import RunLinkRow
 from server.core.ch import get_client, own_write_reads, query_tag
 from server.core.datetimes import iso_utc_ms, naive_utc_now_ms, parse_iso_dt, to_naive_utc
+from server.core.errors import caller_text
 from server.memory.domain.provenance import source_class_for
 from server.observability import degradations, metrics
 from server.operations.base import Role
@@ -66,6 +67,7 @@ CURSOR_KEY = "run_links_cursor"
 # The trunk's first-parent commits the resolver reads, newest first.
 FIRST_PARENT_DEPTH = 5000
 # How long one mirror read of the resolver may take.
+# not a setting: a read that runs out leaves the links pending for the next pass
 MIRROR_TIMEOUT_S = 20.0
 # Run ids one trailer step locates at once.
 _SESSION_READS = 8
@@ -699,7 +701,7 @@ async def resolve_pending(cfg: Any, repo: Any, result: Any) -> None:
         with query_tag(LINKS_TAG):
             done = await _resolve(cfg, repo)
     except Exception as e:  # noqa: BLE001 — link resolution never fails the PR history pass
-        result.errors.append(f"{cfg.label} run links: {type(e).__name__}: {e}")
+        result.errors.append(f"{cfg.label} run links: {caller_text(e)}")
         logger.warning("code_pr_history: run links of %s left pending: %s", cfg.label, e)
         return
     result.links_resolved += done.resolved

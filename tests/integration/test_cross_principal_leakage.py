@@ -2382,6 +2382,67 @@ def test_the_fleet_read_lists_no_run_of_an_unreadable_namespace(
             assert seed.run_id not in r.text and not seed.leaked(r.text), (who, named)
 
 
+def test_the_runs_of_a_pull_request_list_no_run_of_an_unreadable_namespace(
+    control_plane_url, seed, tokens
+) -> None:
+    """run.active with `pr_number` lists the pull request's runs from every namespace the
+    caller reads, whichever it names: A's run that reported the pull request is listed to
+    A, and to B, naming A or not, the same call answers 200 with no run and no count,
+    exactly as for a pull request no run reported. Another org's token is refused at the
+    gate."""
+    repo = f"github.com/acme/prs-{uuid.uuid4().hex[:8]}"
+    begun = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "run.begin",
+        {"org": seed.org, "namespace": seed.ns_a, "agent": "a", "goal": "g", "repo": repo},
+    )
+    assert begun.status_code == 200, begun.text[:200]
+    run_id = begun.json()["run_id"]
+    reported = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "run.progress",
+        {"org": seed.org, "namespace": seed.ns_a, "run_id": run_id, "pr_number": 851},
+    )
+    assert reported.status_code == 200 and reported.json()["skipped"] == [], reported.text
+    probe = {"repos": [repo], "pr_number": 851, "closed_within_seconds": 2_592_000}
+    own = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "run.active",
+        {"org": seed.org, "namespace": seed.ns_a, **probe},
+    )
+    assert own.status_code == 200, own.text[:200]
+    assert [r["run_id"] for r in own.json()["runs"]] == [run_id], own.text[:300]
+    unlinked = {**probe, "pr_number": 852}
+    for who in ("b_writer", "b_viewer"):
+        for named in ({"namespaces": [seed.ns_a]}, {}):
+            answers = [
+                _post(
+                    control_plane_url,
+                    tokens[who],
+                    "run.active",
+                    {"org": seed.org, "namespace": seed.ns_b, **body, **named},
+                )
+                for body in (probe, unlinked)
+            ]
+            for r in answers:
+                assert r.status_code == 200, (who, named, r.text[:200])
+                assert run_id not in r.text and not seed.leaked(r.text), (who, named)
+            linked, empty = (r.json() for r in answers)
+            assert linked == {**empty, "generated_at": linked["generated_at"]}, (who, named)
+            assert linked["runs"] == [] and linked["namespaces_read"] == [seed.ns_b]
+    r = _post(
+        control_plane_url,
+        tokens["other_org"],
+        "run.active",
+        {"org": seed.org, "namespace": seed.ns_a, **probe},
+    )
+    assert r.status_code in {403, 404}, r.text[:200]
+    assert run_id not in r.text and not seed.leaked(r.text)
+
+
 def test_an_intent_names_no_run_of_a_namespace_the_caller_cannot_read(
     control_plane_url, seed, tokens, mint_test_token
 ) -> None:
