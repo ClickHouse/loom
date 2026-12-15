@@ -33,13 +33,12 @@ function fakeFetch(script: Scripted[]) {
  * the header rule `fetch` applies, with no socket. `calls` holds the headers of each call
  * as the double was handed them.
  */
-function runtimeFetch(script: Scripted[] = []) {
+function runtimeFetch() {
   const calls: Array<Record<string, string>> = [];
   const fetch = async (url: string, init: RequestInit): Promise<Response> => {
     calls.push({ ...(init.headers as Record<string, string>) });
     new Request(url, init);
-    const step = script.shift() ?? { status: 200, body: {} };
-    return new Response(JSON.stringify(step.body ?? {}), { status: step.status });
+    return new Response("{}");
   };
   return { fetch, calls };
 }
@@ -321,7 +320,7 @@ describe("credential hygiene", () => {
       ASSISTANT_ROUTE,
     ],
   ])(
-    "does not send a request with %s that the runtime refuses, and the error and the log lines hold no part of the value",
+    "does not send a request with %s that the runtime refuses, and the error and the message text of each log line hold no part of the value",
     async (_, opts, call, op) => {
       const f = runtimeFetch();
       const kept = keptLines();
