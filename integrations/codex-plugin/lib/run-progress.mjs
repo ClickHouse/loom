@@ -37,7 +37,7 @@ import {
 } from "./loom-client.mjs";
 import { isLoomTool } from "./mentor-hint.mjs";
 import { appendChecks, checksOf, ranCheck, withoutRefusedChecks } from "./run-checks.mjs";
-import { BRANCH_MAX, GIT_MS, codeFields, codeSignalOf } from "./run-code.mjs";
+import { BRANCH_MAX, GIT_MS, codeFields, codeSignalOf, onRecordSince } from "./run-code.mjs";
 import { COMMIT_ID, readRunState, runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
 import { offView } from "./session-switches.mjs";
 import { commandText, listParts, normalizeToolName, programWords } from "./shell-command.mjs";
@@ -340,7 +340,8 @@ export function lookupCheckout(cwd) {
  *  pull request it made (lib/run-code.mjs). `view`: the session's offView, as
  *  the caller read it: while the session is off it sends no check, commit or
  *  pull request and logs none, and once it went off it sends no range of
- *  commits, which could hold one made while it was off. `checkout`: the
+ *  commits, which could hold one made while it was off, and reads back only a
+ *  commit made after it was last back on (onRecordSince). `checkout`: the
  *  checkout's lookupCheckout, asked only for a report that is sent, which the
  *  caller reuses. */
 export async function afterToolProgress(
@@ -376,7 +377,8 @@ export async function afterToolProgress(
       appendChecks(sid, checks);
       fields.checks = checks;
     }
-    const code = { root, scope, startHead: run.start_head, began: run.at, ranges: !view.everOff };
+    const began = onRecordSince(view, run.at);
+    const code = { root, scope, startHead: run.start_head, began, ranges: !view.everOff };
     Object.assign(fields, codeFields(event, payload, code));
   }
   // Claude Code's copy, which nothing waits on, holds for the answer: its

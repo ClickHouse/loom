@@ -7,7 +7,7 @@
 // parses as nothing and passes. A false negative costs nothing; a false
 // positive blocks a legitimate command.
 
-import { basename } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 
 const FLAGS_WITH_ARG = new Set([
   "-e",
@@ -568,11 +568,8 @@ function sedReads(rest) {
 /** The arguments a program of READ_PROGRAMS writes no file and runs no
  *  program with, for the programs that have one that does. */
 const READS_WITH = {
-  // `-C <dir>` and `-c <name=value>` take a value, which is not the subcommand.
-  git: (rest) => {
-    const sub = rest.find((w, i) => !w.startsWith("-") && !["-C", "-c"].includes(rest[i - 1]));
-    return GIT_READS.has(sub || "") && !rest.some((w) => w.startsWith("--output"));
-  },
+  // The subcommand past git's own options (gitArgs).
+  git: (rest) => GIT_READS.has(gitArgs(rest)?.sub ?? "") && !rest.some((w) => w.startsWith("--output")),
   sed: sedReads,
   find: (rest) => !rest.some((w) => /^-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)$/.test(w)),
   rg: (rest) => !rest.some((w) => w.startsWith("--pre")),
@@ -659,6 +656,38 @@ export function programWords(part) {
     if (!n || !words[n] || words[n].startsWith("-")) return words;
     words = words.slice(n);
   }
+}
+
+// git's options before a subcommand that take the next word as their value.
+const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--namespace", "--config-env"]);
+// The options that name the repository apart from the directory a call runs in.
+const GIT_ELSEWHERE = /^--(?:git-dir|work-tree)(?:=|$)/;
+
+/** The subcommand of a git call whose words after `git` are `args`, and the
+ *  directory `-C` names ("" for none; each later relative one under the one
+ *  before, as git reads them); null for no subcommand, or for a call that
+ *  names its repository apart from a directory (`--git-dir`, `--work-tree`). */
+function gitArgs(args) {
+  let dir = "";
+  for (let i = 0; i < args.length; i += 1) {
+    const word = args[i];
+    if (!word.startsWith("-")) return { sub: word, dir };
+    if (GIT_ELSEWHERE.test(word)) return null;
+    if (!GIT_VALUE_OPTIONS.has(word)) continue;
+    i += 1;
+    const value = args[i];
+    if (value === undefined) return null;
+    if (word === "-C" && value) dir = dir && !isAbsolute(value) ? join(dir, value) : value;
+  }
+  return null;
+}
+
+/** gitArgs of the git call the command part `part` runs (`git -C ../api
+ *  commit` → `{sub: "commit", dir: "../api"}`); null for a part that runs no
+ *  git. */
+export function gitCall(part) {
+  const [program = "", ...args] = programWords(part);
+  return basename(program) === "git" ? gitArgs(args) : null;
 }
 
 /** `command` as the shell reads it: a backslash at a line's end joins the

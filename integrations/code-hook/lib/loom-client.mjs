@@ -799,22 +799,22 @@ export function shuntCachePath(root, tmp = tmpdir(), asked = {}) {
  *  (`fork_of`); `origin` for an origin or override match, or when the entry names
  *  none. "" when
  *  the cache holds no indexed entry. */
-function indexedRemoteUrl(dir, tmp, root) {
+function indexedRemoteUrl(dir, tmp, root, timeoutMs) {
   if (!root) return "";
   const c = readJsonFile(shuntCachePath(root, tmp), null);
   if (!c || c.indexed !== true || !c.repo) return "";
   const via = String(c.matchedVia || "origin");
   if (via === "fork_of") return `https://github.com/${c.repo}`;
   const name = via === "upstream" ? "upstream" : via.startsWith("remote:") ? via.slice(7) : "origin";
-  return git(["config", "--get", `remote.${name}.url`], dir);
+  return git(["config", "--get", `remote.${name}.url`], dir, { timeoutMs });
 }
 
 /** The URL of the first remote in `git remote` order that has one, the order
  *  the index lookup tries the remotes other than `origin` and `upstream` in
  *  (lib/repo-scope.mjs); "" with none. */
-function firstRemoteUrl(dir) {
-  for (const name of git(["remote"], dir).split("\n").filter(Boolean)) {
-    const url = git(["config", "--get", `remote.${name}.url`], dir);
+function firstRemoteUrl(dir, timeoutMs) {
+  for (const name of git(["remote"], dir, { timeoutMs }).split("\n").filter(Boolean)) {
+    const url = git(["config", "--get", `remote.${name}.url`], dir, { timeoutMs });
     if (url) return url;
   }
   return "";
@@ -826,16 +826,17 @@ function firstRemoteUrl(dir) {
  *  the `upstream` remote over `origin`, so a fork and an upstream checkout
  *  tag their memories with one `repo:<id>`; else the first remote, so a
  *  checkout that names its remotes otherwise has an identity whether or not
- *  an index match is cached. */
-export function resolveRemote(cwd, { tmp = tmpdir(), top } = {}) {
+ *  an index match is cached. `timeoutMs` bounds each git read (`git`'s
+ *  1500 ms when unset). */
+export function resolveRemote(cwd, { tmp = tmpdir(), top, timeoutMs } = {}) {
   const override = (process.env.LOOM_REPO_REMOTE || "").trim();
   if (override) return override;
   const dir = dirOf(cwd);
   return (
-    indexedRemoteUrl(dir, tmp, top === undefined ? gitToplevel(dir) : top) ||
-    git(["config", "--get", "remote.upstream.url"], dir) ||
-    git(["config", "--get", "remote.origin.url"], dir) ||
-    firstRemoteUrl(dir)
+    indexedRemoteUrl(dir, tmp, top === undefined ? gitToplevel(dir) : top, timeoutMs) ||
+    git(["config", "--get", "remote.upstream.url"], dir, { timeoutMs }) ||
+    git(["config", "--get", "remote.origin.url"], dir, { timeoutMs }) ||
+    firstRemoteUrl(dir, timeoutMs)
   );
 }
 

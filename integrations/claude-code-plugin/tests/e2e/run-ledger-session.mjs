@@ -105,12 +105,11 @@ function sandbox() {
   for (const d of [path.join(box.home, ".loom"), box.tmp, path.join(box.cwd, "src")])
     fs.mkdirSync(d, { recursive: true });
   fs.writeFileSync(path.join(box.cwd, "src", "app.py"), "def f1():\n    return 1\n");
-  const git = (...a) =>
-    execFileSync("git", ["-c", "user.name=e2e", "-c", "user.email=e2e@example.com", ...a], {
-      cwd: box.cwd,
-      stdio: "ignore",
-    });
+  const git = (...a) => execFileSync("git", a, { cwd: box.cwd, stdio: "ignore" });
   git("init", "-q", "-b", "main");
+  // The checkout's own committer: the hooks report only the commits it made.
+  git("config", "user.name", "e2e");
+  git("config", "user.email", "e2e@example.com");
   git("remote", "add", "origin", ORIGIN);
   git("add", "-A");
   git("commit", "-q", "-m", "base");
