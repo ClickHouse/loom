@@ -18,7 +18,7 @@ def _tools(settings_override) -> dict[str, dict]:
     tools = B.load_tools(
         "all",
         "compact",
-        with_tools=("memory.apply", "memory.history", "memory.pin", "memory.lock"),
+        with_tools=("memory.apply", "memory.history", "memory.lock"),
     )
     return {x["name"]: x["input_schema"] for x in tools}
 
@@ -469,7 +469,7 @@ def test_archetype_cohort_is_the_tasks_a_toolset_lists_every_gold_tool_of(
     core_code = {t["name"] for t in B.load_tools("core", "standard", "on")}
     cohort = B.archetype_cohort(tasks, coding)
     ids = {t["id"] for t in cohort}
-    # Blacklist.add and working_memory.append are not on the coding listing,
+    # blacklist.add and working_memory.append are not on the coding listing,
     # so the two revision tasks whose gold names them are outside the coding
     # cohort (no GAP means the tier lists every gold tool); the other ten
     # revision tasks stay, and so do the eight history tasks.

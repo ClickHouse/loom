@@ -392,7 +392,10 @@ def _conflict(peer: str, sim: float = 0.91) -> dict:
 def test_follow_next_target_reads_only_a_conflict_with_an_update_hint() -> None:
     assert memory_app.follow_next_target(_conflict("quorvex0-status-0")) == "quorvex0-status-0"
     assert memory_app.follow_next_target({"conflict_verdict": "clear", "next": ""}) is None
-    merge = {"conflict_verdict": "merge", "next": "memory.pin(memory_key='k', value=...)"}
+    merge = {
+        "conflict_verdict": "merge",
+        "next": "memory.set(memory_key='k', value=..., pinned=true)",
+    }
     assert memory_app.follow_next_target(merge) is None
     assert memory_app.follow_next_target({"conflict_verdict": "conflict", "next": ""}) is None
     odd = _conflict("it's")  # repr() renders this key with double quotes
