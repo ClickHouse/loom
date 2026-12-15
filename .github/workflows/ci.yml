@@ -424,10 +424,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends bubblewrap util-linux
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --unshare-user --ro-bind / / true
-      - name: pytest hostile sandbox suite
+      # The runner image's Maven and JDK: a JVM build compiles inside the sandbox.
+      - name: Check Maven and a JDK
+        run: mvn -v
+      - name: pytest hostile sandbox suite and the sandboxed JVM build
         env:
           LOOM_TEST_REQUIRE_SANDBOX: "1"
-        run: pytest tests/unit/test_repo_job_sandbox_hostile.py -q -p randomly --randomly-seed="${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}"
+        run: pytest tests/unit/test_repo_job_sandbox_hostile.py tests/unit/test_jvm_build.py -q -p randomly --randomly-seed="${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}"
 
   schema-check:
     name: schema.sql in sync with migrations
@@ -1616,6 +1619,7 @@ jobs:
           tests/integration/test_decision_lineage_survivors.py
           tests/integration/test_decision_purge.py
           tests/integration/test_decision_origin.py
+          tests/integration/test_decision_time.py
           tests/integration/test_knowledge_pg_datasets.py
           tests/integration/test_knowledge_pg_jobs.py
           tests/integration/test_knowledge.py
@@ -1624,6 +1628,7 @@ jobs:
           tests/integration/test_knowledge_bulk.py
           tests/integration/test_knowledge_bulk_delete.py
           tests/integration/test_legal_holds.py
+          tests/integration/test_legal_hold_deferral.py
           tests/integration/test_knowledge_get.py
           tests/integration/test_knowledge_grep.py::test_grep_under_the_postgres_authority
           tests/integration/test_knowledge_covering.py::test_postgres_deleted_head_is_not_covered

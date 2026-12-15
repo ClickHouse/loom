@@ -1,5 +1,6 @@
 """`loom docs`: Loom's documents from a terminal, with the stored session (`loom login`).
-`loom knowledge` runs on the server host; `loom docs` reaches any server you signed in to.
+`loom knowledge`, in the server package, manages their sources and schema checks;
+`loom docs` needs only the SDK and reaches any server you signed in to.
 
   loom docs ls docs/adr/
   loom docs cat docs/adr/0001.md --lines 10:40 -n
@@ -459,7 +460,7 @@ def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "docs",
         help="read and search Loom's documents with the stored session "
-        "(`loom knowledge` runs on the server host)",
+        "(`loom knowledge`, in the server package, manages their sources and schema checks)",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

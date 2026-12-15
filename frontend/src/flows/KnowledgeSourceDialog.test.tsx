@@ -994,3 +994,90 @@ describe("RetireSourceDialog", () => {
     );
   });
 });
+
+describe("RetireSourceDialog and legal holds", () => {
+  it("tells an admin the held documents stay before the documents are retired", async () => {
+    vi.mocked(removeKnowledgeSource).mockResolvedValue({
+      name: "design-docs",
+      documents_pending: 7,
+      documents_on_hold: 3,
+    });
+    const onRetired = vi.fn();
+    render(
+      <RetireSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="design-docs"
+        enabled
+        access="namespace"
+        documentsOnHold={3}
+        onRetired={onRetired}
+      />,
+    );
+    const said = "3 documents are on legal hold; they stay until the hold is released.";
+    // Keeping the documents keeps the held ones too: nothing to say yet.
+    expect(screen.queryByText(said)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: /Also retire the documents/ }));
+    expect(screen.getByText(said)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
+    await waitFor(() => expect(onRetired).toHaveBeenCalled());
+    expect(String(vi.mocked(toast).mock.calls[0]?.[0])).toMatch(/\. 3 documents on legal hold stay\.$/);
+  });
+
+  it("tells anyone else after the retirement that documents a namespace admin preserves stay", async () => {
+    vi.mocked(removeKnowledgeSource).mockResolvedValue({
+      name: "design-docs",
+      documents_pending: 7,
+      documents_on_hold: 3,
+    });
+    const onRetired = vi.fn();
+    render(
+      <RetireSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="design-docs"
+        enabled
+        access="namespace"
+        onRetired={onRetired}
+      />,
+    );
+    fireEvent.click(screen.getByRole("checkbox", { name: /Also retire the documents/ }));
+    // The list answers the held count to an admin alone: nothing to warn of beforehand.
+    expect(screen.queryByText(/on legal hold/)).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
+    await waitFor(() => expect(onRetired).toHaveBeenCalled());
+    expect(String(vi.mocked(toast).mock.calls[0]?.[0])).toMatch(
+      /\. 3 documents preserved by a namespace admin stay\.$/,
+    );
+  });
+
+  it("says one held document in the singular", async () => {
+    vi.mocked(removeKnowledgeSource).mockResolvedValue({
+      name: "design-docs",
+      documents_pending: 0,
+      documents_on_hold: 1,
+    });
+    const onRetired = vi.fn();
+    render(
+      <RetireSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="design-docs"
+        enabled
+        access="mirrored"
+        documentsOnHold={1}
+        onRetired={onRetired}
+      />,
+    );
+    expect(screen.getByText("1 document is on legal hold; it stays until the hold is released.")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
+    await waitFor(() => expect(onRetired).toHaveBeenCalled());
+    expect(String(vi.mocked(toast).mock.calls[0]?.[0])).toMatch(/ 1 document on legal hold stays\.$/);
+  });
+});

@@ -98,6 +98,16 @@ One lease for the whole deployment, so N replicas with `uvicorn --workers N`
 each run one copy of every worker between them, not one per process. A leader
 that dies leaves its key to expire after `LOOM_SUPERVISOR_LEASE_TTL_S`.
 
+Under the Postgres authority, a process that serves no traffic, contends for the lease
+(`auto`) and runs its workers in process (a workers pod) also runs the code workers whose
+work is per entry and reads the entry's git mirror, leader or not, each over the code
+entries it owns: `code_ingest`, the five compiler tiers, `memory_code_links`,
+`code_doc_anchors`, `code_pr_history`, `code_backport_gaps` and `code_coverage_notify`
+([entry shards](../operations/code-index-operations.md#entry-shards)). Of
+`code_pr_history`, only the history walk stays with the leader, over every entry, since
+its hourly share of GitHub reads is one process's. Every other worker runs on the leader
+alone. An operator command run in a workers pod is not sharded.
+
 The shipped compose files split the two roles into containers from one image.
 `dev/docker-compose.cloud.yml` runs the `loom` service (container
 `loom-server`, the web tier, `LOOM_BACKGROUND_WORKERS=off`) and `loom-workers` (one process, `on`, no
@@ -296,6 +306,7 @@ adding its row.
 | `knowledge_pg_delivery` | Knowledge delivery worker: publishes the knowledge documents a request committed to the Postgres authority but did not publish to ClickHouse (`server.knowledge.app.pg_delivery`). | `LOOM_PG_DELIVERY_ENABLED` under the Postgres memory authority | True | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
 | `knowledge_pg_retention_sweep` | Postgres retention worker for the knowledge plane: deletes erased documents' ids past LOOM_PG_ERASURE_EVIDENCE_HOURS, settled deliveries past the insert bound, and the ingestion jobs no run has saved… | always on under the Postgres memory authority |  | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
 | `knowledge_retired_purge` | Retired-version purge: deletes the replaced chunk versions of documents of class `imported`, once past `knowledge_retired_version_purge_seconds`; its pass record counts the versions read, purged and… | always on |  | fixed | 3600 |
+| `knowledge_source_governance` | The source governance worker: runs what a released legal hold let go (the release leg, `server.knowledge.app.hold_release`; docs/architecture/legal-holds.md, "The release leg"). | always on |  | fixed | 900 |
 | `knowledge_source_push` | Renew bounded Drive channel sets; ordinary source polling remains independent. | `LOOM_KNOWLEDGE_SOURCE_PUSH_ENABLED` | False | `LOOM_KNOWLEDGE_SOURCE_PUSH_INTERVAL_SECONDS` | 300 |
 | `knowledge_source_requests` | Starts the sync turn of each document source a sync request waits on (`server.knowledge.app.source_requests`). | `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED` | False | fixed | 60 |
 | `knowledge_source_retire` | Finish queued source deletions, and queue the copies of an assigned source nobody verified within the copy age bound, even when source syncing or authentication is off. | always on |  | `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` | 900 |

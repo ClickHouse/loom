@@ -223,7 +223,7 @@ async def wait_key_published(
     so far, other keys' revisions and its revisions at `except_version` aside
     (`wait_searchable`, `deadline` as there)."""
     owed = pg_memory.MEMORY_ROW
-    behind = (await pg_memory.barrier(org, [namespace], owed, 0.0)).behind
+    behind = (await pg_memory.barrier(org, [namespace], owed)).behind
     if namespace not in behind:
         return
     through = behind[namespace]

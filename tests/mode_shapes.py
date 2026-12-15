@@ -26,11 +26,11 @@ op (`problems`):
 - *stale*: an entry whose target the op sent in no request fails, so the change that takes a
   statement off the path deletes its entry; an entry with `sent_by="some_request"` or
   `sent_by="raced"` is never stale: a read a process caches, sent only by the request that
-  finds the cache cold, or a step only some writes reach;
+  finds the cache cold, or a step only some requests reach;
 - *expired*: a `P_ALLOWED` entry whose release the build has reached fails;
 - *unmatched*: once every case has run, an entry with `sent_by="some_request"` that no
   request of any case matched fails (`unmatched`); one with `sent_by="raced"`, a step a race
-  between two writes decides, never does.
+  between two requests decides, never does.
 
 Releases are offsets from release N, the first after v1.4.2.
 """
@@ -51,7 +51,7 @@ CUT: tuple[tuple[int, int, int], ...] = ((1, 4, 2),)
 
 
 # Which requests send an entry's target: every request of its ops, at least one request
-# of the run, or whichever a race between two writes decides.
+# of the run, or whichever a race between two requests decides.
 SentBy = Literal["every_request", "some_request", "raced"]
 
 
@@ -125,7 +125,6 @@ _DOCUMENT_READERS = (
 _USER_ERASURE = "erasure.request.user_id"
 
 # The changes that take statements off the path, with the release each lands in.
-_WRITE_KEYS = ("search read-your-writes decided by the barrier alone", "N+1")
 _SETTINGS = ("namespace settings and identity rows read from Postgres", "N+1")
 _GRANTS = ("grants read from Postgres", "N+1")
 _HEADS = ("document, shared-row and conflict-allowlist heads in Postgres", "N+2")
@@ -141,7 +140,6 @@ _ERASE = "an erasure's ClickHouse steps: the user's rows ClickHouse holds in bot
 _IDENTITY = "the alias map's resolver: identity is graph state ClickHouse holds in both modes"
 
 P_ALLOWED: tuple[Allowed, ...] = (
-    *_allowed(("memory.search",), ["keeper:namespace_write_keys"], _WRITE_KEYS),
     *_allowed(
         (*_SET, _PROPOSED, *_UPDATE, "memory.promote", "memory.search"),
         ["final:namespaces"],
@@ -410,6 +408,20 @@ P_KEPT: tuple[Kept, ...] = (
     ),
     # The operator edges of the rows a read serves, read for their upstream notes.
     *_kept(("memory.get", "memory.search"), ["final:operator_edges"], _CH_FINAL),
+    # A search's nearest memory and session-summary vectors, the code links of its hits, and
+    # the shared definitions, entity names and queued extractions it scans.
+    *_kept(("memory.search",), ["final:memory_embeddings", "final:session_summaries"], _VECTORS),
+    *_kept(("memory.search",), ["final:memory_code_links"], _CH_FINAL),
+    *_kept(
+        ("memory.search",),
+        ["final:shared", "final:entity_summaries", "final:memory_extraction_queue"],
+        _SCAN,
+    ),
+    # The memories a user's correction contradicts, an events table of ClickHouse; a process
+    # caches the read for a namespace, so the search that finds it cold sends it.
+    *_kept(
+        ("memory.search",), ["final:memory_user_corrections"], _CH_FINAL, sent_by="some_request"
+    ),
     *_kept(
         ("knowledge.restore",), _seq("knowledge.app.restore._restore", "document_rules"), _CH_ROWS
     ),
@@ -436,6 +448,10 @@ P_KEPT: tuple[Kept, ...] = (
         _seq("memory.app.query.handle_memory_list", "memory", "memory_usage_totals"),
         _BARRIER,
     ),
+    # A search whose barrier finds a write of its namespaces still owed, or an unconfirmed
+    # marker, reads the rest of the pass sequentially. The shape test waits until nothing is
+    # owed, and one server leaves no marker, so only a search that races a write's
+    # publication sends these.
     *_kept(
         ("memory.search",),
         _seq(
@@ -447,18 +463,12 @@ P_KEPT: tuple[Kept, ...] = (
             "memory_embeddings",
             "memory_extraction_queue",
             "memory_reinforcement",
+            "memory_user_corrections",
             "session_summaries",
             "shared",
         ),
         _BARRIER,
-    ),
-    # The memories a user's correction contradicts, an events table of ClickHouse; a
-    # process caches the read for a namespace, so the search that finds it cold sends it.
-    *_kept(
-        ("memory.search",),
-        _seq("memory.app.search.handler._admit", "memory_user_corrections"),
-        _CH_ROWS,
-        sent_by="some_request",
+        sent_by="raced",
     ),
     # The census, the refusal capture and the steps of a user erasure, the user's run
     # claims, a KeeperMap table, among the rows it deletes.

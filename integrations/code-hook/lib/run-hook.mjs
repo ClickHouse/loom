@@ -12,15 +12,25 @@ import os from "node:os";
 import path from "node:path";
 
 import { hookClient } from "./hook-client.mjs";
-import { contentText, envSwitch, redactHead, resolveScope, resolveServerUrl, runPrefixFor } from "./loom-client.mjs";
+import {
+  contentText,
+  envSwitch,
+  redactHead,
+  redactSecrets,
+  resolveScope,
+  resolveServerUrl,
+  runPrefixFor,
+} from "./loom-client.mjs";
 import { OFF_GOAL } from "./off-record-gate.mjs";
 import { readNamespaceState, readRecording } from "./recording.mjs";
+import { presenceFor } from "./run-presence.mjs";
 import { stripSwitch } from "./session-switches.mjs";
 import { readPrivateFile, readSessionState, sessionStatePath, touchPrivateFile, writeJsonFile } from "./tmp-state.mjs";
 
 const GOAL_MAX = 2000;
 const REQUEST_MAX = 8000;
 const FINAL_MAX = 4000;
+const SUBAGENT_MAX = 128;
 
 /** Stable run id for a session: the ledger key every other hook (capture's
  *  observe.record, the primer) derives without state. */
@@ -65,16 +75,23 @@ export function sessionRunId(sessionId, { tmp = os.tmpdir(), client = hookClient
   return typeof stored === "string" && RUN_ID_RE.test(stored) ? stored : runIdFor(sessionId, client);
 }
 
+/** The subagent that made a call, as a run's report names it: its id whole,
+ *  or "" when redaction would change it or it is too long to send whole. */
+export function subagentOf(id) {
+  return typeof id === "string" && id.length <= SUBAGENT_MAX && redactSecrets(id) === id ? id : "";
+}
+
 /** Body for run.begin from the first UserPromptSubmit of a session, the
  *  switch line left out and marked for `view` (`markedBegin`). */
 export function beginBody(scope, payload, prompt, view = null) {
   const text = redactHead(stripSwitch(prompt || ""), Math.max(GOAL_MAX, REQUEST_MAX)).trim();
-  return markedBegin(beginBodyFor(scope, payload, text), view);
+  return markedBegin(beginBodyFor(scope, payload, text, view), view);
 }
 
 // The repository is the checkout's remote as `host/owner/name`. Presence is
-// `off`: no person has chosen to show the run outside its namespace.
-function beginBodyFor(scope, payload, text) {
+// named on every begin, since a begin that names none keeps the stored
+// choice: `on` only once the person was told who sees it (presenceFor).
+function beginBodyFor(scope, payload, text, view) {
   return {
     org: scope.org,
     namespace: scope.namespace,
@@ -86,7 +103,7 @@ function beginBodyFor(scope, payload, text) {
     environment: hookClient(),
     consumer: hookClient(),
     repo: scope.repo?.canonical ?? "",
-    presence: "off",
+    presence: presenceFor({ scope, serverUrl: resolveServerUrl(), view }),
     metadata: {
       project: scope.project,
       ...(scope.repo ? { repo_id: scope.repo.id, repo_slug: scope.repo.slug } : {}),
@@ -134,6 +151,14 @@ export function switchContext(payload, client = hookClient()) {
 /** LOOM_RUN_LEDGER=off: no run is opened, kept, reported on or closed. */
 export function runLedgerEnabled(env = process.env) {
   return envSwitch("LOOM_RUN_LEDGER", true, env);
+}
+
+/** Whether the wiring of `client` runs the prompt hooks, which begin the
+ *  session's run (loom-run) and apply a `loom:` switch: Claude Code's
+ *  launcher, and the Codex and generic prompt hook. Cline's runs the session
+ *  start and the file lookups alone. */
+export function promptHookWired(client) {
+  return client === "claude-code" || client === "codex" || client === "generic";
 }
 
 /**

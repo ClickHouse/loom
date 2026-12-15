@@ -146,9 +146,9 @@ async def test_the_barrier_reads_the_owed_deliveries_through_their_index(
     searched = pg_memory.SEARCHED
 
     async def behind(org: str, namespaces: Any, owed: int = searched) -> dict[str, int]:
-        # With a window, so the statement carries the write stamps' clause too.
-        seen = await pg_memory.barrier(org, namespaces, owed, 20.0)
-        assert not seen.fresh  # no namespace holds a stamp
+        # With the markers, so the statement carries their clause too.
+        seen = await pg_memory.barrier(org, namespaces, owed, marked=True)
+        assert not seen.marked  # no namespace holds a marker
         return seen.behind
 
     assert await behind(ORG, None) == {"a": generations[ORG, "a"], "c": generations[ORG, "c"]}
@@ -157,18 +157,18 @@ async def test_the_barrier_reads_the_owed_deliveries_through_their_index(
     assert await behind(OTHER, None) == {"b": generations[OTHER, "b"]}
     await _read_through_the_index(conn, sent)
     for sql in sent:
-        plan = await conn.fetch("SELECT * FROM pg_temp.generic_plan($1)", sql)
-        assert "namespace_write_stamps_pkey" in "\n".join(r[0] for r in plan)
+        assert "namespace_write_stamps" not in sql  # no search reads a stamp
 
 
-async def test_the_barrier_sees_a_stamp_within_the_window_in_a_namespace_it_reads(
+async def test_the_barrier_reads_no_stamp_a_clear_raised(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A clear still raises its namespace's stamp, for the lanes' evidence rule: the
+    barrier finds nothing owed and no marker, so the read stays plain."""
     import asyncpg
 
     from server.core import write_stamps
 
-    searched = pg_memory.SEARCHED
     async with own_database() as dsn:
         conn = await asyncpg.connect(dsn)
         try:
@@ -176,16 +176,8 @@ async def test_the_barrier_sees_a_stamp_within_the_window_in_a_namespace_it_read
             await write_stamps.raise_stamps(conn, [(ORG, "b")])
             monkeypatch.setattr(pg, "fetch", conn.fetch)
             for namespaces in (["a", "b"], None):
-                seen = await pg_memory.barrier(ORG, namespaces, searched, 20.0)
-                assert seen == pg_memory.Barrier({}, True)
-            assert not (await pg_memory.barrier(ORG, ["a"], searched, 20.0)).fresh
-            assert not (await pg_memory.barrier(OTHER, None, searched, 20.0)).fresh
-            assert not (await pg_memory.barrier(ORG, ["b"], searched, 0.0)).fresh
-            # Past the window and its second of slack, the stamp no longer counts.
-            await conn.execute(
-                "UPDATE loom.namespace_write_stamps SET stamp = now() - interval '25 seconds'"
-            )
-            assert not (await pg_memory.barrier(ORG, ["b"], searched, 20.0)).fresh
+                seen = await pg_memory.barrier(ORG, namespaces, pg_memory.SEARCHED, marked=True)
+                assert seen == pg_memory.Barrier({})
         finally:
             await conn.close()
 
@@ -358,7 +350,7 @@ async def test_the_barrier_reads_one_owed_delivery_of_a_namespace_far_behind(
                 return await conn.fetch(sql, *args)
 
             monkeypatch.setattr(pg, "fetch", fetch)
-            seen = await pg_memory.barrier(ORG, ["ns1", "ns2"], pg_memory.SEARCHED, 0.0)
+            seen = await pg_memory.barrier(ORG, ["ns1", "ns2"], pg_memory.SEARCHED)
             assert seen.behind == {"ns1": generation}
             # A search of listed namespaces probes each one. The whole org's barrier is left
             # to the planner: it reads either every namespace or every owed delivery.
@@ -491,17 +483,17 @@ async def test_a_search_barrier_finds_a_parked_write_through_its_index(
             monkeypatch.setattr(pg, "fetchval", fetchval)
 
             async def seen(
-                namespaces: Any, window_s: float = 0.0, kind: Any = "heads"
+                namespaces: Any, marked: bool = False, kind: Any = "heads"
             ) -> pg_memory.Barrier:
                 owed = pg_memory.SEARCHED if kind == "heads" else pg_memory.MEMORY_ROW
-                return await pg_memory.barrier(ORG, namespaces, owed, window_s, parked=kind)
+                return await pg_memory.barrier(ORG, namespaces, owed, parked=kind, marked=marked)
 
-            assert await seen(["p"]) == pg_memory.Barrier({}, False, parked=True)
+            assert await seen(["p"]) == pg_memory.Barrier({}, parked=True)
             assert not (await seen(["q", "r", "u", "v"])).parked
-            assert await seen(["s", "t"]) == pg_memory.Barrier({"s": 1}, False)
+            assert await seen(["s", "t"]) == pg_memory.Barrier({"s": 1})
             assert (await seen(None)).parked
-            # With the stamps' clause too, in the same statement.
-            assert await seen(["p", "s"], 20.0) == pg_memory.Barrier({"s": 1}, False, True)
+            # With the markers' clause too, in the same statement.
+            assert await seen(["p", "s"], True) == pg_memory.Barrier({"s": 1}, parked=True)
             # A search of the history misses a superseded revision or a delete, but not
             # one whose payload was cleared, which the history already holds.
             assert (await seen(["u"], kind="history")).parked
@@ -515,8 +507,8 @@ async def test_a_search_barrier_finds_a_parked_write_through_its_index(
                 plan = await conn.fetch("SELECT * FROM pg_temp.generic_plan($1)", sql)
                 assert "memory_deliveries_parked" in "\n".join(r[0] for r in plan), plan
             # Not asked for: the statement has no parked probe.
-            plain = await pg_memory.barrier(ORG, ["p"], pg_memory.SEARCHED, 0.0)
-            assert plain == pg_memory.Barrier({}, False) and "'parked'" not in sent[-1]
+            plain = await pg_memory.barrier(ORG, ["p"], pg_memory.SEARCHED)
+            assert plain == pg_memory.Barrier({}) and "'parked'" not in sent[-1]
         finally:
             await conn.close()
 

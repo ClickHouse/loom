@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
+from datetime import datetime
 from typing import Any
 
 from server.code.domain.index.state import (
@@ -246,13 +247,17 @@ class CodeRepoBase:
             )
         return out
 
-    async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+    async def set_state(
+        self, org: str, ns: str, key: str, value: str, detail: str = "", at: datetime | None = None
+    ) -> None:
         """Write the `key` row at a version past that key's newest row, on ClickHouse's
         clock (`next_version`). Workers on several hosts write one namespace's state, and
         a row written on a clock behind its key's newest would neither move
         `state_generation` nor, under FINAL, replace that row. The floor is the key's
         alone: a previous build still writes on its own clock, and another key's row
-        ahead of it must not put this build's rows past that build's next write."""
+        ahead of it must not put this build's rows past that build's next write. `at` is
+        the row's `updated_at`, naive UTC (a watermark's time from `watermark_time`),
+        default now; the version is still `next_version`."""
         version = await next_version(
             self._ch, "loom.code_index_state", {"org": org, "namespace": ns, "state_key": key}
         )
@@ -265,7 +270,7 @@ class CodeRepoBase:
                     "state_key": key,
                     "state_value": value,
                     "detail": detail,
-                    "updated_at": _now(),
+                    "updated_at": at or _now(),
                     "version": version,
                 }
             ],

@@ -1642,11 +1642,8 @@ async def test_a_wait_for_one_key_reads_and_helps_only_that_keys_owed_revisions(
     helped: list[object] = []
     backlog = iter([True, False])
 
-    async def _through(
-        org: str, namespaces: list[str], owed: int, window_s: float
-    ) -> pg_memory.Barrier:
-        assert window_s == 0.0  # a key's wait reads no write stamps
-        return pg_memory.Barrier({"n": 9}, False)
+    async def _through(org: str, namespaces: list[str], owed: int) -> pg_memory.Barrier:
+        return pg_memory.Barrier({"n": 9})
 
     async def _owed_seqs(*args: object, except_version: int | None) -> list[int]:
         looked_up.append((*args, except_version))
@@ -1674,11 +1671,8 @@ async def test_a_wait_for_one_key_reads_and_helps_only_that_keys_owed_revisions(
 async def test_a_wait_for_a_key_that_owes_nothing_checks_no_backlog(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def _through(
-        org: str, namespaces: list[str], owed: int, window_s: float
-    ) -> pg_memory.Barrier:
-        assert window_s == 0.0  # a key's wait reads no write stamps
-        return pg_memory.Barrier({"n": 9}, False)
+    async def _through(org: str, namespaces: list[str], owed: int) -> pg_memory.Barrier:
+        return pg_memory.Barrier({"n": 9})
 
     async def _owed_seqs(*_: object, **__: object) -> list[int]:
         return []
@@ -3223,7 +3217,8 @@ async def test_a_refused_audit_row_fails_the_attempt_after_the_search_document_i
     async def _docs(claims: list[object], *, stub: bool = False) -> list[dict[str, object]]:
         return [{"org": "o", "namespace": "n", "memory_key": "k", "embedding_model": "m"}]
 
-    async def _insert(docs: list[object], ch: object = None) -> list[object]:
+    async def _insert(docs: list[object], ch: object = None, *, delivered: bool) -> list[object]:
+        assert delivered  # a delivery's send: no fence
         steps.append("documents")
         return docs
 
@@ -4075,7 +4070,7 @@ def _one_holder_pool(
 async def _read(block: str) -> Any:
     """One statement through `block`, a pooled read path."""
     if block == "barrier":
-        return await pg_memory.barrier("acme", ["team"], 1, 0.0)
+        return await pg_memory.barrier("acme", ["team"], 1)
     if block == "fetchval":
         return await pg.fetchval("SELECT 1")
     async with getattr(pg, block)() as conn:
@@ -4358,8 +4353,8 @@ async def test_only_a_reentrant_pass_waits_at_the_barrier_less_than_its_bound(
 
     waits: list[float] = []
 
-    async def _behind(org: str, namespaces: Any, owed: int, window_s: float, **_: Any) -> Any:
-        return pg_memory.Barrier({"n": 3}, False)
+    async def _behind(org: str, namespaces: Any, owed: int, **_: Any) -> Any:
+        return pg_memory.Barrier({"n": 3})
 
     async def _wait(org: str, namespace: str, through: int, *, deadline: float, owed: int) -> None:
         waits.append(deadline - time.monotonic())
@@ -7052,11 +7047,12 @@ async def test_the_worker_retires_the_old_vectors_a_revision_owes(
     async def _none(*_: object, **__: object) -> None:
         return None
 
-    async def _retire(items: Any, *, ch: Any, bare: bool) -> int:
+    async def _retire(items: Any, *, ch: Any, bare: bool, delivered: bool) -> int:
         from server.core import rmt_carry
 
         assert rmt_carry.sent_under_lease()  # its copies start within the claim's lease
         assert bare  # a redaction's fence may let it land after the purge
+        assert delivered  # a delivery's send: no fence
         retired.extend(items)
         return len(items)
 
@@ -7505,8 +7501,8 @@ async def test_a_sweep_waits_for_the_memory_rows_of_its_scope(
     admitted: list[Any] = []
     parked: list[Any] = []
 
-    async def _admit(org: str, namespaces: list[str] | None, *, owed: int, stamps: bool) -> bool:
-        admitted.append((namespaces, owed, stamps))
+    async def _admit(org: str, namespaces: list[str] | None, *, owed: int) -> bool:
+        admitted.append((namespaces, owed))
         return False
 
     async def _parked(org: str, ns: str | None, *, after: Any, limit: int) -> list[Any]:
@@ -7529,7 +7525,7 @@ async def test_a_sweep_waits_for_the_memory_rows_of_its_scope(
         scope=scope,
         ch=_CH(),
     )
-    assert admitted == [(waited, pg_memory.MEMORY_ROW, False)]
+    assert admitted == [(waited, pg_memory.MEMORY_ROW)]
     assert parked == [None if waited is None else "n"]
 
 
@@ -8268,8 +8264,8 @@ async def test_a_publish_retires_the_old_vectors_and_records_it_owes(
     async def _records(owing: Any, **_: object) -> None:
         calls.extend(f"record {o.row['memory_key']}" for o in owing)
 
-    async def _retire(items: Any, *, ch: Any, bare: bool) -> int:
-        calls.append(f"vectors bare={bare}")
+    async def _retire(items: Any, *, ch: Any, bare: bool, delivered: bool) -> int:
+        calls.append(f"vectors bare={bare} delivered={delivered}")
         if fail:
             raise RuntimeError("ClickHouse refused")
         return len(items)
@@ -8298,14 +8294,14 @@ async def test_a_publish_retires_the_old_vectors_and_records_it_owes(
         deadline=time.monotonic() + 30,
     )
     await pg_publish.publish(committed, ch=object())
-    assert calls == ["vectors bare=True", "record d"]
+    assert calls == ["vectors bare=True delivered=True", "record d"]
     assert completed == [([("o", "n", 2)], pg_memory.OLD_VECTORS, pg_memory.COMMIT_TOKEN)]
     calls.clear()
     completed.clear()
     fail = True
     with pytest.raises(pg_lease.PublicationPending):
         await pg_publish.publish(committed, ch=object())
-    assert calls == ["vectors bare=True", "record d"] and completed == []
+    assert calls == ["vectors bare=True delivered=True", "record d"] and completed == []
 
 
 async def test_an_admission_in_a_namespace_postgres_cannot_store_is_refused() -> None:

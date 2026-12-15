@@ -1080,9 +1080,23 @@ from the run's row, says that a run begun more than 30 days ago lists none: any 
 it reported have expired.
 
 `settings.run_intent_hook_enabled` is advertised in `GET /v1/health` as
-`run_intent_hook`, for a coding plugin to read at session start and call `run.intent`
-before a file's first edit only while it is on. No plugin calls `run.intent`, and the op
-answers either way.
+`run_intent_hook`. The coding plugins keep it from the session start's health answer for a
+day per server (`lib/run-flags.mjs`) and call `run.intent` before a file's first edit only
+while it is on, waiting at most 800 ms; off, they record each file after the edit.
+Against a server whose health answer does not name the key they send no `run.intent` at
+all, since a server without the op would answer every call with a 404. The op answers
+either way.
+
+In `code` mode that call is the edit hook's only work, and it adds the round trip and
+about 40 ms: reading the payload, four git reads (the checkout's root and remote, which
+the hook and its request's headers share through `hookCheckout` in `lib/loom-client.mjs`,
+and the branch for those headers), the request's setup and the state write. With 100 ms
+of simulated latency,
+`integrations/claude-code-plugin/tests/bench/hook-wall-time.mjs --scenario first-edit`
+measures 146 to 154 ms added at p95 over three rounds of 275 first edits: the round trip
+is two thirds of it, and a farther server adds its extra latency, up to the 800 ms cap. In
+`both` mode the call runs beside the memory lookup, which shares those git reads, and adds
+no measurable time.
 
 ## Who sees a run
 

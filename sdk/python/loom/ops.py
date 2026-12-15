@@ -7593,11 +7593,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "replaces": "",
     },
     "memory.for_file": {"include_documents": ""},
+    "memory.search": {"since": "", "until": ""},
     "memory.link": {"reaffirm": "", "successor_key": ""},
     "memory.set_from_messages": {"source_class": ""},
     "namespace.worklist": {"upstream_key": ""},
     "run.active": {"my_repos": "", "pr_number": ""},
-    "search.query": {"include_turns": ""},
+    "search.query": {"include_turns": "", "since": "", "until": ""},
     "task.counts": {"question_namespaces": ""},
     "task.list": {"for_me": ""},
 }
@@ -17917,8 +17918,15 @@ class KnowledgeLegalHoldGetInput(TypedDict, total=False):
     namespace: Required[str]
     hold_id: Required[str]
     documents: NotRequired[bool]
+    waiting_only: NotRequired[bool]
+    if_removed: NotRequired[list["HoldTargetInput"]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+
+
+class HoldTargetInput(TypedDict, total=False):
+    kind: Required[Literal["source", "document"]]
+    value: Required[str]
 
 
 class KnowledgeLegalHoldGetBody(TypedDict, total=False):
@@ -17928,6 +17936,8 @@ class KnowledgeLegalHoldGetBody(TypedDict, total=False):
     namespace: NotRequired[str]
     hold_id: Required[str]
     documents: NotRequired[bool]
+    waiting_only: NotRequired[bool]
+    if_removed: NotRequired[list["HoldTargetInput"]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
 
@@ -17952,6 +17962,7 @@ class Hold(TypedDict, total=False):
     released_at: NotRequired[Optional[str]]
     coverage: Required[list["TargetCoverage"]]
     documents: Required[int]
+    deferred_deletions: NotRequired[Optional[dict[str, int]]]
 
 
 class HoldTargetOut(TypedDict, total=False):
@@ -17972,6 +17983,7 @@ class HeldDocument(TypedDict, total=False):
     item_time: NotRequired[Optional[str]]
     target: Required[str]
     deferred_cause: NotRequired[Optional[str]]
+    also_held_by: NotRequired[list[str]]
 
 
 class KnowledgeLegalHoldListInput(TypedDict, total=False):
@@ -18011,11 +18023,6 @@ class KnowledgeLegalHoldPlaceInput(TypedDict, total=False):
     reason: Required[str]
     targets: Required[list["HoldTargetInput"]]
     dry_run: NotRequired[bool]
-
-
-class HoldTargetInput(TypedDict, total=False):
-    kind: Required[Literal["source", "document"]]
-    value: Required[str]
 
 
 class KnowledgeLegalHoldPlaceBody(TypedDict, total=False):
@@ -19535,6 +19542,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
     documents_on_hold: NotRequired[Optional[int]]
+    deferred_deletions: NotRequired[Optional[dict[str, int]]]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):
@@ -19675,6 +19683,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
     documents_on_hold: NotRequired[Optional[int]]
+    deferred_deletions: NotRequired[Optional[dict[str, int]]]
 
 
 class KnowledgeSourceCopyCounts(TypedDict, total=False):
@@ -19851,6 +19860,7 @@ class KnowledgeSourceRemoveBody(TypedDict, total=False):
 class KnowledgeSourceRemoveOutput(TypedDict, total=False):
     name: Required[str]
     documents_pending: NotRequired[int]
+    documents_on_hold: NotRequired[int]
     copies: NotRequired[str]
 
 
@@ -26102,6 +26112,8 @@ class MemorySearchInput(TypedDict, total=False):
     as_of: NotRequired[Optional[str]]
     as_of_basis: NotRequired[Literal["valid_time", "knowledge_time"]]
     stated_dates_only: NotRequired[bool]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
 
 
 class MemorySearchBody(TypedDict, total=False):
@@ -26195,6 +26207,8 @@ class MemorySearchBody(TypedDict, total=False):
     as_of: NotRequired[Optional[str]]
     as_of_basis: NotRequired[Literal["valid_time", "knowledge_time"]]
     stated_dates_only: NotRequired[bool]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
 
 
 class MemorySearchOutput(TypedDict, total=False):
@@ -26347,6 +26361,8 @@ class MemorySearchTraceInput(TypedDict, total=False):
     as_of: NotRequired[Optional[str]]
     as_of_basis: NotRequired[Literal["valid_time", "knowledge_time"]]
     stated_dates_only: NotRequired[bool]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
 
 
 class MemorySearchTraceBody(TypedDict, total=False):
@@ -26440,6 +26456,8 @@ class MemorySearchTraceBody(TypedDict, total=False):
     as_of: NotRequired[Optional[str]]
     as_of_basis: NotRequired[Literal["valid_time", "knowledge_time"]]
     stated_dates_only: NotRequired[bool]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
 
 
 class MemorySearchTraceOutput(TypedDict, total=False):
@@ -31546,6 +31564,8 @@ class SearchQueryInput(TypedDict, total=False):
     namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
     known_as_of: NotRequired[Optional[str]]
     as_of: NotRequired[Optional[str]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     recipe: NotRequired[
         Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"]
     ]
@@ -31572,6 +31592,8 @@ class SearchQueryBody(TypedDict, total=False):
     namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
     known_as_of: NotRequired[Optional[str]]
     as_of: NotRequired[Optional[str]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     recipe: NotRequired[
         Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"]
     ]

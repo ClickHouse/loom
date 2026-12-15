@@ -23,6 +23,7 @@ def _record(key: str, run_id: str, minute: int) -> dict[str, Any]:
         "memory_key": key,
         "rid": f"rec-{key}",
         "record_json": json.dumps(payload),
+        "valid_at": None,
         "created_at": datetime(2026, 9, 11, 12, minute),
         "proposed": False,
         "identity_agent": "a",
@@ -84,3 +85,26 @@ def test_each_run_gets_its_decisions_newest_first(
 def test_no_runs_read_nothing(ch: RecordingCH) -> None:
     assert asyncio.run(decisions_for_runs("o", "n", [])) == {}
     assert ch.calls == []
+
+
+def test_a_runs_decisions_are_dated_and_ordered_by_when_they_were_made(
+    monkeypatch: pytest.MonkeyPatch, heads: list[list[tuple[str, ...]]]
+) -> None:
+    """A decision recorded last but said earlier (a mined meeting decision's valid_at) is
+    dated by when it was said and sorts after the decisions made since."""
+    said = datetime(2026, 9, 1, 9, 30)
+    store = RecordingCH()
+    store.on(
+        KEYS_BY_RUN,
+        [
+            {"rid": "r1", "memory_key": "d3", "made": datetime(2026, 9, 11, 12, 3)},
+            {"rid": "r1", "memory_key": "d1", "made": datetime(2026, 9, 11, 12, 1)},
+        ],
+    )
+    store.on("AS proposed", [_record("d1", "r1", 1), {**_record("d3", "r1", 3), "valid_at": said}])
+    store.install(monkeypatch, "server.memory.app.decision")
+    found = asyncio.run(decisions_for_runs("o", "n", ["r1"]))
+    assert [(d.memory_key, d.made_at) for d in found["r1"]] == [
+        ("d1", datetime(2026, 9, 11, 12, 1).isoformat()),
+        ("d3", said.isoformat()),
+    ]

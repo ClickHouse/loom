@@ -448,11 +448,13 @@ class KnowledgeSourceEntry(BaseModel):
     # reads for the source now; '' otherwise, and when it could not be built.
     notice: str = ""
     # Legal holds, answered to a namespace admin only: whether a hold names the source
-    # (its documents can't be deleted or moved), the holds that name it ("H-7"), and how
-    # many of its documents any hold preserves (by the source or by address).
+    # (its documents can't be deleted or moved), the holds that name it ("H-7"), how
+    # many of its documents any hold preserves (by the source or by address), and per
+    # cause the deletions of its documents that wait on a hold.
     on_hold: bool | None = None
     hold_ids: list[str] | None = None
     documents_on_hold: int | None = None
+    deferred_deletions: dict[str, int] | None = None
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -1004,11 +1006,13 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # reads for the source now; '' otherwise, and when it could not be built.
     notice: str = ""
     # Legal holds, answered to a namespace admin only: whether a hold names the source
-    # (its documents can't be deleted or moved), the holds that name it ("H-7"), and how
-    # many of its documents any hold preserves (by the source or by address).
+    # (its documents can't be deleted or moved), the holds that name it ("H-7"), how
+    # many of its documents any hold preserves (by the source or by address), and per
+    # cause the deletions of its documents that wait on a hold.
     on_hold: bool | None = None
     hold_ids: list[str] | None = None
     documents_on_hold: int | None = None
+    deferred_deletions: dict[str, int] | None = None
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -1129,6 +1133,9 @@ class KnowledgeSourceRemoveOutput(BaseModel):
     # always zero for a mirrored source because its counts are withheld. That includes a
     # worker source in a mirror.
     documents_pending: int = 0
+    # With `delete_documents`: the source's live documents a legal hold preserves. They
+    # stay until the hold is released, then are retired. Zero without it.
+    documents_on_hold: int = 0
     copies: str = Field(default="", description=_COPIES)
 
 

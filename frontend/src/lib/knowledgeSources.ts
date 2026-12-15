@@ -125,11 +125,13 @@ export interface KnowledgeSourceChannel {
 }
 
 export interface KnowledgeSource {
-  /** Whether an active legal hold names the source, the holds that do, and the source's
-   *  documents any hold preserves: answered to a namespace admin alone. */
+  /** Whether an active legal hold names the source, the holds that do, the source's
+   *  documents any hold preserves, and per cause the deletions of its documents that wait
+   *  on a hold: answered to a namespace admin alone. */
   on_hold?: boolean;
   hold_ids?: string[];
   documents_on_hold?: number;
+  deferred_deletions?: Record<string, number> | null;
   name: string;
   kind: string;
   /** "shared", "connected", "crawl" or "worker"; a later build may write another, which
@@ -388,6 +390,9 @@ export interface KnowledgeSourceRemoveResult extends Pick<SourceCopies, "copies"
   name: string;
   /** Live documents the recorded delete request covers; 0 when they are kept. */
   documents_pending: number;
+  /** Of the source's live documents, those a legal hold preserves: they stay until the
+   *  hold is released. 0 without the delete request; absent from an older server. */
+  documents_on_hold?: number;
 }
 
 export interface KnowledgeSourceSyncNowResult extends Pick<SourceCopies, "copies"> {

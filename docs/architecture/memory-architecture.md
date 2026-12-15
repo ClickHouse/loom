@@ -1584,8 +1584,10 @@ and shared duplicate selection by phrase completion.
 
 1. **Settle the request** (`request.py`): recipe and namespace `retrieval_defaults`, read
    scope, the `top_k` ceiling. A parked `page` handle is served directly.
-2. **Read-your-writes** (`consistency.py`): a namespace this process just wrote re-reads
-   under sequential consistency ([ClickHouse](clickhouse.md#read-your-writes)).
+2. **Read-your-writes** (`consistency.py`): on ClickHouse alone, a namespace whose write key
+   is within the window re-reads under sequential consistency
+   ([ClickHouse](clickhouse.md#read-your-writes)). Under the Postgres authority the barrier
+   before the legs decides instead ([storage authority](storage-authority.md#search)).
 3. **Plan** (`plan.py`, `memory/domain/query_planner.py`): dates, recency, preference
    attribute, entities and sub-queries choose the mode, HyDE and the planes, and size
    the pool.

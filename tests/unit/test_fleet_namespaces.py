@@ -70,3 +70,17 @@ async def test_a_failed_membership_read_reads_the_configured_namespace_alone() -
     # Only a name the rule keeps: never the wildcard, a collection or an invalid name.
     for configured in ("", "*", "col-docs", "Team"):
         assert await read_fleet(agent, configured) == Fleet((), 0)  # type: ignore[arg-type]
+
+
+async def test_a_failure_the_caller_calls_transient_is_raised() -> None:
+    down, refused = LoomError("unavailable"), LoomError("refused")
+
+    def transient(e: LoomError) -> bool:
+        return e is down
+
+    with pytest.raises(LoomError) as raised:
+        await read_fleet(_Agent(down), "team", transient=transient)  # type: ignore[arg-type]
+    assert raised.value is down
+    # Any other failure still reads the configured namespace alone.
+    fleet = await read_fleet(_Agent(refused), "team", transient=transient)  # type: ignore[arg-type]
+    assert fleet == Fleet(("team",), 1)

@@ -1,6 +1,8 @@
 """The checkout facts `loom why` reads: the origin in the form the server derives a
 repository's id from (never a credential), the path from the checkout's root, the commit
-the lines are read at, and whether the file differs from it."""
+the lines are read at, and whether the file differs from it; the origin's URL as the
+`loom docs` commands read it, without its user info; and the repository a `--repo` names,
+never sent with a credential."""
 
 from __future__ import annotations
 
@@ -9,6 +11,7 @@ from pathlib import Path
 import pytest
 from loom import _checkout
 
+from server.code.app.repos import repo_slug
 from server.code.domain.index.remote import repo_tag
 from tests.unit.git_repo import git
 
@@ -34,6 +37,110 @@ def test_a_reference_with_no_host_has_no_canonical_remote() -> None:
     assert _checkout.canonical_remote("acme/api") == ""
 
 
+def test_a_repo_reference_is_sent_without_a_credential() -> None:
+    """What `loom why`, `loom catch-up` and `loom runs` send for `--repo`: a URL as its
+    host/owner/name, an owner/name or a code namespace as given, and never a URL that
+    names no repository, whose user info can be a credential."""
+    assert _checkout.repo_reference("https://sam:tok@github.com/acme/api") == "github.com/acme/api"
+    assert [_checkout.repo_reference(ref) for ref in ("acme/api", "code-acme", "")] == [
+        "acme/api",
+        "code-acme",
+        "",
+    ]
+    for bad in ("https://sam:tok@github.com/acme", "sam@github.com"):
+        with pytest.raises(ValueError, match="--repo names no repository"):
+            _checkout.repo_reference(bad)
+
+
+def _origin(tmp_path: Path, url: str) -> Path:
+    """A checkout with no commit whose origin is `url`; nothing is fetched."""
+    work = tmp_path / "work"
+    git(tmp_path, "init", "-b", "main", str(work))
+    git(work, "remote", "add", "origin", url)
+    return work
+
+
+NAMED = "https://git.example/acme/api.git"
+# An origin as git prints it, what `origin_repo` returns for it, and whether the server
+# derives one repository id from both: a URL with one `@` and no helper prefix. Each path
+# has two parts, so the server reduces both to one owner/name.
+WITH_USER_INFO = [
+    ("https://ci:made-up@git.example/acme/api.git", NAMED, True),
+    ("https://made-up@git.example/acme/api.git", NAMED, True),
+    ("https://ci@corp.example:made-up@git.example/acme/api.git", NAMED, False),
+    (
+        "HTTPS://ci:made-up@Git.Example:8443/Acme/Api.git/",
+        "HTTPS://Git.Example:8443/Acme/Api.git/",
+        True,
+    ),
+    ("ssh://git@git.example:2222/acme/api.git", "ssh://git.example:2222/acme/api.git", True),
+    ("a::b::https://ci:made-up@git.example/acme/api", "a::b::https://git.example/acme/api", False),
+    (
+        "helper::https://ci:made-up@git.example/acme/api",
+        "helper::https://git.example/acme/api",
+        False,
+    ),
+]
+HELPER = WITH_USER_INFO[-1][0]
+FORMS = [
+    "user-and-password",
+    "user",
+    "at-in-user",
+    "case-and-port",
+    "ssh-login",
+    "two-helper-prefixes",
+    "helper-prefix",
+]
+
+
+@pytest.mark.parametrize(("url", "returned", "same_id"), WITH_USER_INFO, ids=FORMS)
+def test_the_origin_is_read_without_the_user_info_of_its_url(
+    tmp_path: Path, url: str, returned: str, same_id: bool
+) -> None:
+    """Fails when the origin read holds the user info of a URL with a scheme (its
+    authority up to the last `@`, after any remote-helper prefixes too), when anything
+    else of the URL differs from what git prints, or when the server would reduce the
+    value returned to another owner/name, which `code.repos` matches, or derive another
+    repository id from it."""
+    assert _checkout.origin_repo(str(_origin(tmp_path, url))) == returned
+    assert repo_slug(returned) == repo_slug(url) == "acme/api"
+    if same_id:
+        assert repo_tag(returned) == repo_tag(url)
+
+
+def test_an_origin_with_a_path_of_one_part_is_named_by_its_host_and_name(tmp_path: Path) -> None:
+    """Fails when the origin read of a URL whose path has one part holds its login, or
+    when the owner/name the server reduces the value returned to is not the host and the
+    name. The server reduces the URL as git prints it to the login with the host, so a
+    path of one part is where the owner/name of the two differs."""
+    url = "ssh://git@git.example/api.git"
+    returned = _checkout.origin_repo(str(_origin(tmp_path, url)))
+    assert returned == "ssh://git.example/api.git"
+    assert repo_slug(returned) == "git.example/api"
+    assert repo_slug(url) == "git@git.example/api"
+
+
+def test_an_origin_with_no_scheme_or_no_user_info_is_read_as_git_prints_it(tmp_path: Path) -> None:
+    """Fails when a URL with no user info changes, when the cut reaches an `@` after the
+    authority (in the path or the query of a URL with a scheme), when the SSH login name
+    of `user@host:path`, an `@` in a local path or a helper address that is no URL is cut,
+    or when a checkout without an origin reads one."""
+    work = _origin(tmp_path, NAMED)
+    for url in (
+        NAMED,
+        "file:///srv/git/team@corp/api.git",
+        "https://git.example/acme/api@v2.git?x=a@b",
+        "git@git.example:acme/api.git",
+        "/srv/git/team@corp/api.git",
+        "ext::ssh git@git.example %S /acme/api.git",
+        "helper::address@thing",
+    ):
+        git(work, "remote", "set-url", "origin", url)
+        assert _checkout.origin_repo(str(work)) == url
+    git(work, "remote", "remove", "origin")
+    assert _checkout.origin_repo(str(work)) == ""
+
+
 def _repo(tmp_path: Path) -> Path:
     """A checkout with one commit, which its origin's default branch holds."""
     work = tmp_path / "work"
@@ -57,6 +164,20 @@ def test_find_reads_the_checkout_and_names_no_credential(tmp_path: Path) -> None
     assert found.head_sha == git(work, "rev-parse", "HEAD").strip()
     assert Path(found.root).resolve() == work.resolve()
     assert _checkout.find(str(tmp_path)) is None
+
+
+def test_the_remote_find_reads_holds_no_user_info(tmp_path: Path) -> None:
+    """Fails when the remote of an origin whose user name holds an `@` is not the
+    repository's host/owner/name, or when the remote of an origin behind a remote-helper
+    prefix holds a part of its user info."""
+    work = _repo(tmp_path)
+    for url, _, _ in (WITH_USER_INFO[0], WITH_USER_INFO[2]):
+        git(work, "remote", "set-url", "origin", url)
+        found = _checkout.find(str(work))
+        assert found is not None and found.remote == "git.example/acme/api"
+    git(work, "remote", "set-url", "origin", HELPER)
+    found = _checkout.find(str(work))
+    assert found is not None and "made-up" not in found.remote
 
 
 def test_a_path_is_read_from_the_directory_given(tmp_path: Path) -> None:

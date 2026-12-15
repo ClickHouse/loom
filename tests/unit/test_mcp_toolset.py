@@ -67,7 +67,6 @@ def test_core_surface_is_small_and_focused():
     for expected in (
         "loom_memory_set",
         "loom_memory_get",
-        "loom_memory_pin",
         "loom_context_pack",
     ):
         assert expected in names, expected
@@ -75,6 +74,8 @@ def test_core_surface_is_small_and_focused():
     for demoted in (
         "loom_memory_apply",
         "loom_memory_history",
+        "loom_memory_pin",
+        "loom_memory_lock",
         "loom_profile_render",
         "loom_profile_set",
         "loom_memory_list",
@@ -90,8 +91,8 @@ def test_core_surface_is_small_and_focused():
         "loom_namespace_browse",
     ):
         assert demoted not in names, demoted
-    # Eleven at most: every listed tool is read on every turn.
-    assert len(names) <= 11, f"core surface too large: {len(names)}"
+    # Nine at most: every listed tool is read on every turn.
+    assert len(names) <= 9, f"core surface too large: {len(names)}"
     # The Refuse verb must be reachable in-band ("never remember X").
     assert "loom_blacklist_add" in names
 

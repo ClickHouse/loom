@@ -1211,7 +1211,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `git_head` | `str` | The fast tier's watermark: the last commit whose files are ingested; '' before the first pass. |
 | `scip_commit` | `str` | `scip_commit` / `scip_lag` are the ENTRY'S compiler tier — the one `scip_producer` names — not the C++ key by name; a TypeScript repository reports its scip-typescript watermark here. |
 | `scip_commit_py` | `str` | The scip-python watermark by name, whatever the entry's primary tier; '' when unset. |
-| `scip_producer` | `str` | The primary compiler tier's producer (clang \| typescript \| go \| python); '' when no tier has a watermark. |
+| `scip_producer` | `str` | The primary compiler tier's producer (clang \| typescript \| go \| python \| jvm); '' when no tier has a watermark. |
 | `compiler_tiers` | `list[CodeCompilerTier]` | Every compiler tier with a watermark or configured for the entry, the primary first. |
 | `tier_health` | `list[CodeTierHealth]` | The last recorded outcome of each tier that has one (fetch, ingest, the compiler tiers and the weekly C++ full run): a failing tier names its error kind, since when, and the fix. |
 | `pr_cursor` | `str` | The PR-history poller's cursor: the newest `updated_at` (ISO-8601) of the merged PRs it fetched; '' before its first pass. |
@@ -1905,7 +1905,7 @@ Accept one part of a SCIP index upload (compiler-tier symbols and references) fo
 | `total_parts` | `int` | required | How many parts the batch has; capped by `code_scip_max_parts`. |
 | `commit_sha` | `str` | `''` | The commit the index was built at; once applied it becomes the producer's tier watermark. |
 | `base_sha` | `str` | `''` | The commit the delta was computed from; recorded on the batch row. |
-| `producer` | `str` | `''` | The indexer that built the delta (scip-clang, scip-python, scip-typescript, scip-go); it picks the watermark key the batch advances, '' = the C++ key `scip_commit`. |
+| `producer` | `str` | `''` | The indexer that built the delta (scip-clang, scip-python, scip-typescript, scip-go, scip-jvm); it picks the watermark key the batch advances, '' = the C++ key `scip_commit`. |
 | `payload` | `str` | required | one part of the JSON-encoded ScipDelta |
 | `entry_lease_holder` | `str` | `''` | The holder of the entry's lease the delta was built under (`loom code entry-lock` hands it to its command); when set, the part is refused unless that holder still holds the lease. '' = unfenced (CI pushes). |
 

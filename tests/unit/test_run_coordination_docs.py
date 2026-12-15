@@ -65,6 +65,7 @@ ACTIONS: dict[str, list[str]] = {
         "Close a run with a summary, checks and commits",
         "Fill a run's summary from a saved brief",
         "Choose who sees a run's presence",
+        "Compare runs",
     ],
     "history": [
         "Read a review brief in call order",
@@ -121,6 +122,7 @@ _SURFACE_SOURCES = (
     ROOT / "integrations" / "claude-code-plugin",
 )
 _ARCHITECTURE = DOCS / "architecture" / "run-coordination.md"
+_HOOKS = ROOT / "integrations" / "claude-code-plugin" / "hooks" / "HOOKS.md"
 # The dashboard's sidebar, which names each admin page, and the client of its admin routes.
 _SIDEBAR = ROOT / "frontend" / "src" / "layout" / "Sidebar.tsx"
 _ADMIN_API = ROOT / "frontend" / "src" / "api" / "admin.ts"
@@ -313,8 +315,15 @@ def test_before_you_start_rows() -> None:
 
 
 def test_settings_the_pages_name_exist() -> None:
-    # A client variable such as LOOM_RUN_ID is documented as a non-setting name.
-    known = {f"LOOM_{name.upper()}" for name in Settings.model_fields} | NON_SETTINGS_ENV
+    # A client variable such as LOOM_RUN_ID is documented as a non-setting name, and a
+    # coding plugin's (LOOM_RUN_LEDGER) in the first cell of a row of its hooks reference.
+    plugin = {
+        name
+        for line in _HOOKS.read_text().splitlines()
+        if line.startswith("| `LOOM_")
+        for name in re.findall(r"`(LOOM_[A-Z_]+)`", line.split("|")[1])
+    }
+    known = {f"LOOM_{name.upper()}" for name in Settings.model_fields} | NON_SETTINGS_ENV | plugin
     for page in [*PAGES.values(), _ARCHITECTURE]:
         named = set(re.findall(r"LOOM_RUN_[A-Z_]+", page.read_text()))
         assert named <= known, f"{page.name}: {sorted(named - known)}"

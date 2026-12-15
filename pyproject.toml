@@ -165,7 +165,7 @@ code = [
   "tree-sitter-swift>=0.7",
   "tree-sitter-php>=0.25",
 ]
-# scripts/scip_harness only (protobuf parse of scip-clang output). Never a
+# scripts/scip_harness only (protobuf parse of scip-clang and SemanticDB output). Never a
 # server dep — the server ingests the normalized JSON delta.
 scip = [
   "protobuf>=7.35.1",

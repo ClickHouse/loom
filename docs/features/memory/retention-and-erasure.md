@@ -957,13 +957,13 @@ coverage it would have. Placing one answers 409 `PRECONDITION_FAILED`, `detail.r
 `detail.reason` `holds_not_ready`, until every server runs it, and `placement` reads
 `rolling_out`.
 
-| Op                             | Does                                                                                                                                         |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `knowledge.legal_hold.place`   | Place a hold with a `reason` (the matter) and `targets`. `dry_run` answers its coverage and writes nothing.                                  |
-| `knowledge.legal_hold.update`  | Add or remove targets, or rewrite the matter. `dry_run` answers what the change lets run (`would_run`).                                      |
-| `knowledge.legal_hold.release` | End the hold. `dry_run` answers `would_run`; a second release answers `released: false`.                                                     |
-| `knowledge.legal_hold.list`    | The namespace's holds with their coverage, `include_released` for the released ones; `namespaces: ["*"]` for every namespace (an org admin). |
-| `knowledge.legal_hold.get`     | One hold by `hold_id` (`H-7`); `documents: true` pages the documents it covers.                                                              |
+| Op                             | Does                                                                                                                                                                    |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `knowledge.legal_hold.place`   | Place a hold with a `reason` (the matter) and `targets`. `dry_run` answers its coverage and writes nothing.                                                             |
+| `knowledge.legal_hold.update`  | Add or remove targets, or rewrite the matter. `dry_run` answers what the change lets run (`would_run`).                                                                 |
+| `knowledge.legal_hold.release` | End the hold. `dry_run` answers `would_run`; a second release answers `released: false`.                                                                                |
+| `knowledge.legal_hold.list`    | The namespace's holds with their coverage, `include_released` for the released ones; `namespaces: ["*"]` for every namespace (an org admin).                            |
+| `knowledge.legal_hold.get`     | One hold by `hold_id` (`H-7`); `documents: true` pages the documents it covers, `waiting_only` those whose deletion waits, `if_removed` those removing targets lets go. |
 
 Every op needs the admin role on the hold's namespace. A hold's id is `H-<number>`, and
 numbers restart in each namespace, so a hold is addressed by its namespace and id.
@@ -979,6 +979,21 @@ numbers restart in each namespace, so a hold is addressed by its namespace and i
 | TypeScript | `client.call("knowledge.legal_hold.place", ...)`                                    | `client.call("knowledge.legal_hold.release", ...)` |
 | CLI        | `loom holds place`, `loom holds list`, `loom holds show`                            | `loom holds update`, `loom holds release`          |
 | Dashboard  | Admin, Legal holds                                                                  | the hold's panel, **Release…**                     |
+
+**What waits on a hold.** A background deletion that meets a held document (a sync's
+retirement of a document gone from its store, a removed source's documents, an assigned
+source's retired copies, a privacy purge) leaves it live and waits on the hold. A hold's
+`deferred_deletions` counts what waits by cause, and a source's counts those of its
+documents; `get` with `waiting_only` lists the documents, each with its `deferred_cause`
+and `also_held_by`, the other holds that keep it. The retired-version purge, the
+old-tombstone purge and the original-blob GC leave a held namespace's rows too. A release
+or a removed target lets them run: `would_run.deferred_deletions` counts them,
+`still_held` counts those another hold keeps. Within 15 minutes the
+`knowledge_source_governance` worker starts running them by their cause, up to 1,000 a
+namespace every 30 seconds: a retirement deletes a document still as its source wrote it,
+restorable for 89 days, and leaves one a person rewrote during the hold; a cause with no
+rule to run it keeps waiting
+([the release leg](../../architecture/legal-holds.md#the-release-leg)).
 
 **Confirming a change.** When something waits on the hold, a dry run of `update` or
 `release` answers `would_run.preview_sha256`, and the change applies only with `confirm`
@@ -999,6 +1014,7 @@ admin preserves the document, and nothing more.
 ```bash
 loom holds list --namespace legal
 loom holds show H-7 --namespace legal --documents
+loom holds show H-7 --namespace legal --waiting
 loom holds release H-7 --namespace legal --dry-run
 ```
 
