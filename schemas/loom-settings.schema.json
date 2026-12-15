@@ -7196,6 +7196,18 @@
           "type": "string",
           "description": "The address the server hands to clients — the client setups a new token comes with, `claude mcp add`, a bot's claim_url, OAuth metadata. Empty = the request's own Host and scheme, which only a loopback bind may rely on: a non-loopback bind_host refuses to start without it."
         },
+        "question_precedent_from_agents": {
+          "default": false,
+          "type": "boolean",
+          "description": "Whether a precedent an agent answered (over MCP or an agent's shell) also settles questions: for a factory whose orchestrator answers its workers."
+        },
+        "question_precedent_min_similarity": {
+          "default": 0.85,
+          "maximum": 1.0,
+          "minimum": 0.5,
+          "type": "number",
+          "description": "Similarity at or above which a person's decided precedent settles a new question without asking anyone. The search scores a precedent's whole decision statement against the question; a precedent recorded for the same question text counts as 1."
+        },
         "ratelimit_actor_fraction": {
           "default": 1.0,
           "type": "number",

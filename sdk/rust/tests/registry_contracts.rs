@@ -11979,6 +11979,11 @@ fn run_get() {
             .unwrap(),
         "run.get:code"
     );
+    assert_eq!(
+        encoded["questions"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "run.get:questions"
+    );
 }
 #[test]
 fn run_active() {
@@ -17492,6 +17497,16 @@ fn task_counts() {
     let value: clickhouse_loom::TaskCountsOutput = serde_json::from_str("{\"counts\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["questions"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "task.counts:questions"
+    );
+    assert_eq!(
+        encoded["question_namespaces_read"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "task.counts:question_namespaces_read"
+    );
 }
 #[test]
 fn task_history() {
@@ -17516,6 +17531,80 @@ fn task_updates() {
         serde_json::from_str("{\"events\":[],\"next_seq\":1,\"waited_ms\":1}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+}
+#[test]
+fn question_ask() {
+    let value: clickhouse_loom::QuestionAskInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::QuestionAskOutput = serde_json::from_str(
+        "{\"question_id\":\"sample\",\"run_id\":\"sample\",\"status\":\"settled_by_precedent\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["inbox"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "question.ask:inbox"
+    );
+    assert_eq!(
+        encoded["addressed_to"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "question.ask:addressed_to"
+    );
+    assert_eq!(
+        encoded["precedents"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "question.ask:precedents"
+    );
+    assert_eq!(
+        encoded["answer"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "question.ask:answer"
+    );
+    assert_eq!(
+        encoded["run_ended"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "question.ask:run_ended"
+    );
+    assert_eq!(
+        encoded["next"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "question.ask:next"
+    );
+    assert_eq!(
+        encoded["waited_ms"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "question.ask:waited_ms"
+    );
+    assert_eq!(
+        encoded["ignored_args"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "question.ask:ignored_args"
+    );
+}
+#[test]
+fn question_answer() {
+    let value: clickhouse_loom::QuestionAnswerInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"question_id\":\"sample\",\"choice\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::QuestionAnswerOutput =
+        serde_json::from_str("{\"question_id\":\"sample\",\"status\":\"answered\",\"answer\":{}}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["next"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "question.answer:next"
+    );
+    assert_eq!(
+        encoded["ignored_args"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "question.answer:ignored_args"
+    );
 }
 #[test]
 fn ui_vitals() {

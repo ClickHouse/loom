@@ -897,8 +897,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "names, with `members_total`), `prefix` to find names, or neither for the namespace's "
         'lists. Send `decided_by: "person"` to answer who decided something: the default '
         "`all` with `entity` adds the automatic joins and the joins the upgrade separated.\n"
-        "WHEN NOT: Changing identity: a namespace admin decides it. Tell the user which "
-        "names and what is wrong.\n"
+        "WHEN NOT: Changing identity: a namespace admin decides it in the dashboard (Graph "
+        "view, select the name, then Identity; or Settings → Structure → Entity identity). "
+        "Tell the user which names and what is wrong.\n"
         "ARGS: entity or prefix; decided_by; only (one list); limit; cursor (the previous "
         "`next_cursor`, sent with the same filters)."
     ),
@@ -1610,8 +1611,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "not finish: tell the user, and do not add the pattern again.\n"
         "WHEN NOT: Forgetting one saved fact is memory.delete; many, "
         "memory.apply with action=delete. To keep a name out of the entity graph, a "
-        "namespace admin marks it not an entity; blacklist.add refuses every memory write "
-        "that contains the pattern.\n"
+        "namespace admin marks it not an entity in the dashboard (Graph view); blacklist.add "
+        "refuses every memory write that contains the pattern.\n"
         "ARGS: pattern; optional pattern_type (substring | regex); scope: "
         "namespace (default), org (needs org admin) or global (needs platform "
         "admin); reason; sweep."
@@ -2280,6 +2281,24 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "pr_number lists the runs linked to that pull request.\n"
         "WHEN: You orchestrate runs and poll which wait on a person or are stuck.\n"
         "WHEN NOT: A coding session does not need it. One run in full — run.get."
+    ),
+    "question.ask": (
+        "WHAT: Ask a person for a decision you cannot make alone: one question, 2 to 6 "
+        "options each with why, and your recommended option with its reason. A question a "
+        "person already answered comes back settled_by_precedent without asking anyone. "
+        "While it is open, call again with question_id, to set to the answer's inbox, and "
+        "wait_seconds (up to 30) to wait for the answer.\n"
+        "WHEN: No person attends this conversation (a headless or orchestrated run), or "
+        "your person asks you to queue the question.\n"
+        "WHEN NOT: Your person is in this conversation: ask them here. Each question "
+        "blocks you and costs a person's attention."
+    ),
+    "question.answer": (
+        "WHAT: Answer a question an agent asked, as the person or orchestrator it was "
+        "asked of; the answer is recorded as a decision.\n"
+        "WHEN: You orchestrate agents and answer your own workers' questions.\n"
+        "WHEN NOT: A question meant for your person: tell them it waits; never answer it "
+        "yourself."
     ),
     "inbox.list": (
         "WHAT: The inboxes in an org you can see: owner agent and namespace, "

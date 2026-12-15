@@ -801,6 +801,10 @@ Raised in `server/identity/app/claim_release.py`, `server/insights/app/admin_rou
 
 Raised in `server/tracker/app/sources.py`.
 
+#### `NOT_A_QUESTION_INBOX`
+
+HTTP 422, raised as `server.core.errors.NotAQuestionInboxError`. 422 — `question.ask`'s `to` names an inbox (`inbox`) whose name does not start with `questions-`. Category `input`, retryable: no.
+
 #### `NOT_A_REPO`
 
 Raised in `server/code/app/index/repo_registry.py`, `server/code/app/repo_admin.py`.
@@ -985,6 +989,22 @@ HTTP 503, raised as `server.memory.app.pg_admission.ProjectionBehindError`. 503 
 
 HTTP 503, raised as `server.core.pg_lease.PublicationPending`. 503: the write is committed and the delivery worker publishes its rows; it is not to be made again. Category `dependency`, retryable: no.
 
+#### `QUESTION_ANSWERED`
+
+HTTP 409, raised as `server.core.errors.QuestionAnsweredError`. 409 — the question was already answered, or an earlier decision settled it; the answer is the decision `decision_key` in `decision_namespace`. Category `input`, retryable: no.
+
+#### `QUESTION_DISMISSED`
+
+HTTP 409, raised as `server.core.errors.QuestionDismissedError`. 409 — the question was dismissed (its task cancelled, marked won't do or failed), so nothing waits for an answer and none is recorded. Category `input`, retryable: no.
+
+#### `QUESTION_INBOX_TAKEN`
+
+HTTP 409, raised as `server.core.errors.QuestionInboxTakenError`. 409 — the run namespace's default question inbox (`inbox`) is registered to another namespace. Category `input`, retryable: no.
+
+#### `QUESTION_LIMIT`
+
+HTTP 409, raised as `server.core.errors.QuestionLimitError`. 409 — the run already holds five open questions (`open_questions` lists their ids and titles). Category `capacity`, retryable: no.
+
 #### `QUOTA_EXCEEDED`
 
 HTTP 409, raised as `server.core.errors.QuotaExceededError`. 409 — the write would take its org past its limit on what it holds, under the Postgres memory authority: `unit` (`memories` or `documents`), `limit`, and the org's `usage` as counted at `measured_at`… Category `capacity`, retryable: no.
@@ -1052,6 +1072,10 @@ Raised in `server/identity/app/grants.py`, `server/identity/app/invites.py`, `se
 #### `RUN_CHECKS_LIMIT`
 
 HTTP 409, raised as `server.core.errors.RunChecksLimitError`. 409 — `run.progress` or `run.complete` reported checks whose new ids would take the run past the distinct check ids it may hold (`limit`); `held` is how many it holds. Category `capacity`, retryable: no.
+
+#### `RUN_NOT_ACTIVE`
+
+HTTP 409, raised as `server.core.errors.RunNotActiveError`. 409 — `question.ask` named a run that is closed (`status` says how): only an active run asks a person. Category `input`, retryable: no.
 
 #### `RUN_NOT_YOURS`
 

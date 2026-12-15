@@ -119,4 +119,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind lists every run of the namespaces read, as though each
     # were the pull request's, and names `pr_number` in `ignored_args`.
     "run.active": {"pr_number": ""},
+    # A server a release behind lists every question, another person's too, and counts no
+    # fleet's questions; `ignored_args` alone tells.
+    "task.counts": {"question_namespaces": ""},
+    "task.list": {"for_me": ""},
 }
