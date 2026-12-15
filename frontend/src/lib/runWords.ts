@@ -13,7 +13,7 @@ import type {
   VisibleTo,
 } from "../api";
 import { parseChTime } from "./chTime";
-import { displaySubject } from "./grantSubject";
+import { actorName, displaySubject } from "./grantSubject";
 
 /** Whose run it is, as the words name them: the viewer, a person by name, or a service. */
 export type Who = { kind: "you" } | { kind: "person"; name: string } | { kind: "service" };
@@ -285,12 +285,20 @@ export const INTENT_SOURCE_WORDS: Record<string, string> = { edited: "edited", d
 export const NO_DECISIONS = "No decisions recorded under this run";
 export const OPEN_DECISION = "Open";
 export const NO_QUESTIONS = "No questions asked";
+/** A section whose part run.get could not read, and answered empty. */
+export const UNREAD_PART = {
+  checks: "Couldn't read this run's checks, or which requirements they cover.",
+  code: "Couldn't read this run's commits and PRs.",
+  intents: "Couldn't read this run's edited and declared paths.",
+  decisions: "Couldn't read this run's decisions.",
+  questions: "Couldn't read this run's questions.",
+} as const;
 export const ANSWER_IN_TASKS = "Answer in Tasks";
 export const SETTLED_BY_PRECEDENT = "Settled by precedent";
 /** Whom a question is for: "For you", "For maya", "For anyone". */
 export function questionFor(addressedTo: string, subject: string): string {
   if (!addressedTo) return "For anyone";
   if (subject && isMyActor(addressedTo, subject)) return "For you";
-  return `For ${displaySubject(addressedTo.replace(/^(human|process):/, ""))}`;
+  return `For ${actorName(addressedTo)}`;
 }
 export const DETAILS_LOADING = "Loading the run's details";

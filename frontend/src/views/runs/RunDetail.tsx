@@ -102,9 +102,14 @@ export function RunDetailHead({ detail }: { detail: RunGetResponse }) {
   );
 }
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+/** A section of a run's replay: a panel under its heading. A control that leaves while it
+ *  has the focus hands it to the heading `headingId` names. */
+export function Section({ title, headingId, children }: { title: string; headingId?: string; children: ReactNode }) {
   return (
-    <Panel tone="surface-2" header={<SectionHeading label={title} />}>
+    <Panel
+      tone="surface-2"
+      header={<SectionHeading label={title} id={headingId} focusable={headingId !== undefined} />}
+    >
       {children}
     </Panel>
   );
@@ -112,6 +117,30 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 
 function Empty({ children }: { children: ReactNode }) {
   return <p className="text-sm text-text-muted">{children}</p>;
+}
+
+type UnreadPart = keyof typeof words.UNREAD_PART;
+
+/** The parts run.get could not read: it answers each empty and names it
+ *  `run_get: <part>_failed` in `degraded`. The intents are read with the live state, so a
+ *  state that could not be read leaves them unread too. */
+function unreadParts(degraded: readonly string[] = []): ReadonlySet<string> {
+  const parts = new Set<string>();
+  for (const note of degraded) {
+    const part = /^run_get: (\w+)_failed\b/.exec(note)?.[1];
+    if (part) parts.add(part === "state" ? "intents" : part);
+  }
+  return parts;
+}
+
+/** A section whose part run.get could not read: it says so, where its empty line would
+ *  deny what the run holds. */
+function UnreadSection({ part }: { part: UnreadPart }) {
+  return (
+    <Section title={words.SECTION[part]}>
+      <Empty>{words.UNREAD_PART[part]}</Empty>
+    </Section>
+  );
 }
 
 function SummarySection({ summary, status }: { summary: RunSummaryWire | null; status: RunStatus }) {
@@ -322,8 +351,9 @@ function DecisionsSection({ decisions, namespace }: { decisions: readonly RunDec
                 {d.scenario && <div>{d.scenario}</div>}
                 {d.alternatives.length > 0 && (
                   <ul className="list-disc pl-5 text-text-muted">
-                    {d.alternatives.map((a) => (
-                      <li key={a}>{a}</li>
+                    {d.alternatives.map((a, i) => (
+                      // Two alternatives may read alike: the place keeps them apart.
+                      <li key={i}>{a}</li>
                     ))}
                   </ul>
                 )}
@@ -416,8 +446,8 @@ function QuestionsSection({ questions, onQuestion }: { questions: readonly Quest
 }
 
 /** The run's sections, in the order a person reads a run: what it did, how it checked it,
- *  what it produced, what it touched, what it decided and what it asked. `namespace` is the
- *  run's, where its decisions open. */
+ *  what it produced, what it touched, what it decided and what it asked. A section whose
+ *  part run.get could not read says so. `namespace` is the run's, where its decisions open. */
 export function RunDetailSections({
   detail,
   namespace,
@@ -427,20 +457,28 @@ export function RunDetailSections({
   namespace: string;
   status: RunStatus;
 }) {
+  const unread = unreadParts(detail.degraded);
+  const orUnread = (part: UnreadPart, section: ReactNode) =>
+    unread.has(part) ? <UnreadSection part={part} /> : section;
   return (
     <>
       {detail.summary !== undefined && <SummarySection summary={detail.summary} status={status} />}
-      {detail.checks !== undefined && (
-        <ChecksSection checks={detail.checks} runs={detail.check_runs ?? []} requirements={detail.requirements} />
-      )}
-      {detail.code !== undefined && <CodeSection code={detail.code} />}
-      {detail.intents !== undefined && (
-        <IntentsSection intents={detail.intents} expired={detail.intents_expired === true} />
-      )}
-      {detail.decisions !== undefined && <DecisionsSection decisions={detail.decisions} namespace={namespace} />}
-      {detail.questions !== undefined && (
-        <QuestionsSection questions={detail.questions} onQuestion={detail.state?.reason === "question"} />
-      )}
+      {/* The requirements' coverage is read from the checks: unread with them. */}
+      {detail.checks !== undefined &&
+        orUnread(
+          "checks",
+          <ChecksSection checks={detail.checks} runs={detail.check_runs ?? []} requirements={detail.requirements} />,
+        )}
+      {detail.code !== undefined && orUnread("code", <CodeSection code={detail.code} />)}
+      {detail.intents !== undefined &&
+        orUnread("intents", <IntentsSection intents={detail.intents} expired={detail.intents_expired === true} />)}
+      {detail.decisions !== undefined &&
+        orUnread("decisions", <DecisionsSection decisions={detail.decisions} namespace={namespace} />)}
+      {detail.questions !== undefined &&
+        orUnread(
+          "questions",
+          <QuestionsSection questions={detail.questions} onQuestion={detail.state?.reason === "question"} />,
+        )}
     </>
   );
 }

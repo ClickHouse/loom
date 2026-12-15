@@ -35,7 +35,6 @@ import {
   Loading,
   LoadingSkeleton,
   PageHeader,
-  Panel,
   SectionHeading,
   Tip,
   TipTarget,
@@ -66,7 +65,7 @@ import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { RunGrade } from "../flows/RunGrade";
 import { CoverageLine, REQUEST_HEADING_ID, RunReliance } from "../flows/RunReliance";
 import { DETAILS_LOADING, NO_RUN_HERE } from "../lib/runWords";
-import { RunDetailHead, RunDetailSections } from "./runs/RunDetail";
+import { RunDetailHead, RunDetailSections, Section } from "./runs/RunDetail";
 import { canWrite, roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { callReason } from "../lib/callReason";
 import { focusViewHeading } from "../lib/place";
@@ -320,13 +319,8 @@ function bySession(rows: RunRow[]): SessionGroup[] {
   return [...map.values()];
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <Panel tone="surface-2" header={<SectionHeading label={title} />}>
-      {children}
-    </Panel>
-  );
-}
+/** The heading of the replay's figures: Retry, which leaves with the error, hands it the focus. */
+const FIGURES_HEADING_ID = "run-figures-heading";
 
 const ABOUT = "One row per agent execution: the goal, how it ended, the memories it relied on and what it wrote.";
 const ABOUT_MORE =
@@ -1476,7 +1470,7 @@ export function Runs() {
             <KeyChipButtons keys={written} empty={EMPTY_WHY.written} namespace={runScope.namespace} />
           </Section>
           {replayed && <StoreWritesSection run={replayed} written={written.length} />}
-          <Section title="Recalled, observed, cost">
+          <Section title="Recalled, observed, cost" headingId={FIGURES_HEADING_ID}>
             {detailLoading && <Loading layout="inline" label="Loading the run's figures" />}
             {!detailLoading &&
               detail &&
@@ -1561,7 +1555,15 @@ export function Runs() {
             {!detailLoading && !detail && detailError && (
               <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
                 <span>Couldn't load the replay: {detailError}</span>
-                <Button type="secondary" htmlType="button" onClick={() => setDetailRetry((n) => n + 1)}>
+                <Button
+                  type="secondary"
+                  htmlType="button"
+                  onClick={() => {
+                    // Retry leaves with the error: focus goes to the section's heading.
+                    document.getElementById(FIGURES_HEADING_ID)?.focus();
+                    setDetailRetry((n) => n + 1);
+                  }}
+                >
                   {words.RETRY}
                 </Button>
               </div>

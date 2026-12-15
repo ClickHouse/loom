@@ -236,6 +236,9 @@ export interface RunGetResponse {
   // Only on the caller's own run.
   visible_to?: VisibleTo[];
   cwd?: string;
+  // `run_get: <part>_failed` for each part of the answer that could not be read, which is
+  // then answered empty: checks, state, intents, code, decisions or questions.
+  degraded?: string[];
 }
 
 export type RunOrder =

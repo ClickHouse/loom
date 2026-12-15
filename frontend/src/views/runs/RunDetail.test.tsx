@@ -251,6 +251,60 @@ describe("RunDetailSections", () => {
     }
   });
 
+  // Fails when a part run.get could not read, which it answers empty, is drawn as a run that
+  // has none: no checks, uncovered requirements, no code, no paths, no decisions, or a
+  // question waiting in an inbox the viewer does not read.
+  it("says which parts it could not read, in place of their empty lines", () => {
+    const empty: RunGetResponse = {
+      ...full,
+      state: state({ state: "waiting_on_person", reason: "question" }),
+      checks: [],
+      check_runs: [],
+      code: { commits: [], prs: [], pending: [] },
+      intents: [],
+      decisions: [],
+      questions: [],
+    };
+    sections({
+      ...empty,
+      degraded: [
+        "run_get: checks_failed (the checks store did not answer)",
+        "run_get: code_failed",
+        "run_get: intents_failed",
+        "run_get: decisions_failed",
+        "run_get: questions_failed",
+      ],
+    });
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(ORDER);
+    for (const line of [
+      "Couldn't read this run's checks, or which requirements they cover.",
+      "Couldn't read this run's commits and PRs.",
+      "Couldn't read this run's edited and declared paths.",
+      "Couldn't read this run's decisions.",
+      "Couldn't read this run's questions.",
+    ]) {
+      expect(screen.getByText(line)).toBeInTheDocument();
+    }
+    for (const line of [
+      "No checks reported",
+      "no passing check",
+      "No commits linked yet",
+      "No edited or declared paths",
+      "No decisions recorded under this run",
+      "No questions asked",
+      "It waits on a question in an inbox you do not read.",
+    ]) {
+      expect(screen.queryByText(line)).toBeNull();
+    }
+    cleanup();
+    // The intents are read with the live state: a state that could not be read leaves them
+    // unread, and the other parts as they are.
+    sections({ ...empty, state: null, degraded: ["run_get: state_failed"] });
+    expect(screen.getByText("Couldn't read this run's edited and declared paths.")).toBeInTheDocument();
+    expect(screen.getByText("No checks reported")).toBeInTheDocument();
+    expect(screen.getByText("No questions asked")).toBeInTheDocument();
+  });
+
   // Fails when a server a release behind is drawn as a run with no checks, no code, ...
   it("draws no section a release-behind answer did not send", () => {
     const { container } = sections(base);

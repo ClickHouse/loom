@@ -6,7 +6,9 @@ import {
   type Coverage,
   getRunReliance,
   listRunsPage,
+  type MyNamespaceEntry,
   PASS_AGENT,
+  type QuestionSummary,
   type RunGetResponse,
   type RunRow,
 } from "../api";
@@ -297,6 +299,123 @@ describe("Runs keeps the open run in its address", () => {
     window.history.replaceState(null, "", HOME);
     act(() => void window.dispatchEvent(new PopStateEvent("popstate")));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+});
+
+// A run of another namespace (`?run_namespace=`) is read there, and everything the replay
+// opens or does for it goes there too: its memories, its grade, its precedent's decision.
+describe("Runs replays a run of another namespace in that namespace", () => {
+  const RUN_THERE = `${HOME}&run=r-linked&run_namespace=other`;
+  const inspected = () => {
+    const { inspectedMemoryKey, inspectedScope } = useStore.getState();
+    return [inspectedMemoryKey, inspectedScope?.namespace];
+  };
+  const mine = (namespace: string, role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
+    namespace,
+    role,
+    visibility: "private",
+    description: "",
+    joined_at: null,
+    is_new: false,
+  });
+  // A question the run asked that a decision of the namespace `decisions` settled.
+  const settled: QuestionSummary = {
+    question_id: "q-1",
+    title: "Restore from the nightly or the hourly backup?",
+    status: "settled_by_precedent",
+    inbox: "questions-other",
+    inbox_namespace: "other",
+    addressed_to: "",
+    asked_at: "2026-09-21T17:00:30Z",
+    answer: {
+      choice: "nightly",
+      label: "The nightly backup",
+      text: "",
+      note: "",
+      answered_by: "human:ada",
+      answered_via: "dashboard",
+      answered_at: "2026-09-20T09:00:00Z",
+      decision_key: "decision/backups",
+      decision_namespace: "decisions",
+      decision_record_id: "d-1",
+    },
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getRun.mockImplementation(async (_id, runId) =>
+      runId === elsewhere.run_id ? { ...answer(elsewhere), questions: [settled] } : answer(listed),
+    );
+    // The run read one memory of its own namespace, which the answer leaves unnamed.
+    vi.mocked(getRunReliance).mockResolvedValue({
+      found: true,
+      items: [
+        {
+          kind: "memory",
+          key: "deploy_window",
+          state: "returned",
+          revisions: [],
+          last_served_at: "2026-09-21T17:00:10Z",
+        },
+      ],
+      truncated: false,
+    });
+    useStore.setState({
+      authed: true,
+      whoami: { authenticated: true, subject: "ada", org: "dev", roles: [] },
+      myNamespaces: [mine("ns", "writer"), mine("other", "viewer")],
+      identity: { ...SCOPE, agent: "loom-ui" },
+      deniedNamespace: null,
+      view: "runs",
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    useStore.setState({
+      identity: null,
+      whoami: null,
+      myNamespaces: null,
+      inspectedMemoryKey: null,
+      inspectedScope: null,
+    });
+    vi.mocked(getRunReliance).mockImplementation(async () => ({ found: true, items: [], truncated: false }));
+  });
+
+  // Fails when a memory of the run is opened in the page's namespace, where the same key is
+  // another memory or none, or a precedent's decision anywhere but where it was recorded.
+  it("opens the run's memories in its namespace, and a precedent's decision in that decision's", async () => {
+    show(RUN_THERE);
+    const dialog = await screen.findByRole("dialog", { name: "restore the backup" });
+    const read = await within(dialog).findByRole("table", { name: "What this run read" });
+    await userEvent.click(within(read).getByRole("button", { name: "deploy_window" }));
+    expect(inspected()).toEqual(["deploy_window", "other"]);
+    await userEvent.click(within(dialog).getByRole("button", { name: "fact_a" }));
+    expect(inspected()).toEqual(["fact_a", "other"]);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Settled by precedent" }));
+    expect(inspected()).toEqual(["decision/backups", "decisions"]);
+  });
+
+  // Fails when a run of another namespace links to the recall history or a search of the
+  // page's namespace, which hold nothing of it.
+  it("offers neither the recall history nor a search as of the run", async () => {
+    show(`${HOME}&run=r-linked`);
+    const here = await screen.findByRole("dialog", { name: "restore the backup" });
+    expect(await within(here).findByRole("button", { name: "Recall history for this run" })).toBeInTheDocument();
+    expect(await within(here).findByRole("button", { name: "Search as of this run" })).toBeInTheDocument();
+    cleanup();
+    show(RUN_THERE);
+    const there = await screen.findByRole("dialog", { name: "restore the backup" });
+    await within(there).findByRole("table", { name: "What this run read" });
+    expect(within(there).queryByRole("button", { name: "Recall history for this run" })).toBeNull();
+    expect(within(there).queryByRole("button", { name: "Search as of this run" })).toBeNull();
+  });
+
+  // Fails when the grade of another namespace's run is offered by the role on the page's.
+  it("offers the grade by the role on the run's namespace", async () => {
+    show(RUN_THERE);
+    const dialog = await screen.findByRole("dialog", { name: "restore the backup" });
+    const held = await within(dialog).findByRole("button", { name: "Held up" });
+    expect(held).toHaveAccessibleDescription("Needs writer on other. An admin of it can grant that.");
   });
 });
 

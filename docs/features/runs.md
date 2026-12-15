@@ -1067,7 +1067,9 @@ The dashboard's "What this run read" names the namespaces the signed-in person c
 at most 100 with the person's own first, and never a repository or a tracker. It shows a
 Namespace column when an item was read outside the run's namespace, and says under the
 list which namespaces were read and how many were not. After a refusal it offers the
-run's namespace alone.
+run's namespace alone. A memory's key opens the memory in the namespace that holds it; a
+document's opens it in the Library only when the page's namespace holds it, since the
+Library reads that namespace.
 
 Each memory and document row with a revision listed offers **Report a problem…**, which
 files a [problem report](knowledge.md#knowledge-reports) about the item in the namespace
@@ -1252,7 +1254,8 @@ deletion matches reads "The text matches a deletion and is not shown." The cover
 sentence under the list carries **complete** or **incomplete**. An answer with no
 `coverage` to **Show as served** draws no text and says the server did not answer.
 **Search as of this run** opens the search page at the time the run completed, or
-started while the run is open.
+started while the run is open. The search page reads the page's namespace, so a run of
+another namespace has no such button.
 
 ### What one request was served
 
@@ -2059,7 +2062,8 @@ In the dashboard, `/runs?namespace=<namespace>&run=<run_id>` opens that run's re
 address holds the namespace and the run id, and nothing the run recorded. A run of
 another namespace than the page's adds `run_namespace=<namespace>`: the page reads the
 run, what it read, its grade and its memories in that namespace, and shows the page's
-namespace's list under it.
+namespace's list under it. The run's recall history and **Search as of this run**, which
+read the page's namespace, are not offered for it.
 
 The Runs page keeps the open run in its address: opening a run writes `run`, closing it
 removes `run` and `run_namespace`, and neither adds a history entry. A reload reopens the
@@ -2070,9 +2074,8 @@ The replay shows what `run.get` answers of the run, under the run's id:
 
 - **The head**, for a run with [live state](#live-state): its [state](#states) in words,
   with the time the state names ("Waiting on you: question, asked 12m ago"), whose run it is,
-  its client, its branch and, on your own run, its worktree with your home directory
-  written `~` and who sees it ("Visible to: …"). A run waiting on a question you can read
-  has **Answer in Tasks** beside its state, which opens the oldest such question.
+  its client and its branch. A run waiting on a question you can read has **Answer in
+  Tasks** beside its state, which opens the oldest such question.
 - **Summary**: what it did and the items it dropped. With none, an active run reads
   "Written when the run ends." and a closed one "Not recorded: conversation recording is
   off for this session."
@@ -2094,7 +2097,10 @@ The replay shows what `run.get` answers of the run, under the run's id:
   waits on a question in an inbox you do not read."
 
 A section shows only when `run.get` answers its field, so against a server without it
-the replay shows the run as before rather than an empty section.
+the replay shows the run as before rather than an empty section. A section whose part
+`run.get` could not read, which it answers empty and names in `degraded`
+(`run_get: checks_failed`), says so ("Couldn't read this run's checks, or which
+requirements they cover.") rather than drawing it empty.
 
 A run that names its session has **Code lookups in this session** beside its session id,
 which opens [the session's timeline](code-index/agent-use.md#a-sessions-timeline) on the

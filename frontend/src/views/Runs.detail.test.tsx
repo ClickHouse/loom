@@ -288,7 +288,8 @@ describe("Runs page", () => {
     ).toBeInTheDocument();
   });
 
-  // Fails when a failed read leaves the replay with no way to ask again.
+  // Fails when a failed read leaves the replay with no way to ask again, or the focus on
+  // nothing once Retry leaves.
   it("a replay that could not load reads the run again on Retry", async () => {
     listRuns.mockResolvedValue([full]);
     getRun
@@ -299,6 +300,8 @@ describe("Runs page", () => {
     const dialog = await screen.findByRole("dialog");
     await within(dialog).findByText("Couldn't load the replay: the run store did not answer");
     fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+    // The button leaves with the error: the focus goes to the section's heading.
+    expect(within(dialog).getByRole("heading", { name: "Recalled, observed, cost" })).toHaveFocus();
     expect(await within(dialog).findByText("fixed the thing")).toBeInTheDocument();
     expect(getRun).toHaveBeenCalledTimes(2);
     expect(within(dialog).queryByText(/Couldn't load the replay/)).toBeNull();
