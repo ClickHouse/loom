@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -84,6 +85,92 @@ def test_compiler_fixture_is_a_real_git_repository_with_only_source_files(tmp_pa
     files = docker_code_smoke.run(source, "git", "ls-files").splitlines()
     assert files == ["example.py", "pyproject.toml"]
     assert 'return greet("Loom")' in (source / "example.py").read_text()
+
+
+# What the image's JVM tools print, as `jvm_toolchain` reads them.
+_JVM_VERSIONS = {
+    "java": 'openjdk version "21.0.13.1" 2026-11-17 LTS',
+    "mvn": "Apache Maven 3.10.3 (4234abdc589185140e07bdddc1df8641e20288df)",
+}
+
+
+def _jvm_tools(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, **versions: str
+) -> list[tuple[list[str], Path, dict[str, str] | None]]:
+    """`subprocess.run` faked for `jvm_toolchain`, each command logged with its directory
+    and environment: java and Maven print their versions, scip-java writes an index and
+    the converter a delta of scip-java's `greet` definition."""
+    calls: list[tuple[list[str], Path, dict[str, str] | None]] = []
+    printed = {**_JVM_VERSIONS, **versions}
+    greet = {
+        "qualified_name": "src.main.java.smoke.Hello::Hello.greet",
+        "line_start": 3,
+        "scip_symbol": "scip-java maven maven/smoke/hello 1 smoke/Hello#greet().",
+    }
+
+    def tool(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        command = list(command)
+        calls.append((command, Path(kwargs.get("cwd") or "."), kwargs.get("env")))
+        if command[0] == "scip-java":
+            Path(command[command.index("--output") + 1]).write_bytes(b"index")
+        elif "--dry-run" in command:
+            files = [{"path": "src/main/java/smoke/Hello.java", "symbols": [greet]}]
+            Path(command[command.index("--dry-run") + 1]).write_text(json.dumps({"files": files}))
+        out = printed["mvn"] if command[0] == "mvn" else ""
+        err = printed["java"] if command[0] == "java" else ""
+        return subprocess.CompletedProcess(command, 0, out, err)
+
+    jar = tmp_path / "scip-java-0.14.2.jar"
+    jar.write_bytes(b"jar")
+    monkeypatch.setattr(docker_code_smoke, "SCIP_JAVA_JAR", jar)
+    monkeypatch.setattr(docker_code_smoke.subprocess, "run", tool)
+    return calls
+
+
+def test_jvm_toolchain_indexes_the_inline_project_with_scip_java(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("LOOM_CH_PASSWORD", "deployment-secret")
+    calls = _jvm_tools(monkeypatch, tmp_path)
+    docker_code_smoke.jvm_toolchain()
+    (index_run, project, env), (convert_run, work, _) = calls[-2:]
+    assert project == work / "hello"
+    # The build and the Maven plugins it downloads get no deployment credentials.
+    assert env == {
+        "PATH": os.environ["PATH"],
+        "HOME": str(Path.home()),
+        "MAVEN_OPTS": f"-Dmaven.repo.local={work / 'm2'}",
+    }
+    assert index_run == [
+        "scip-java",
+        "index",
+        "--build-tool=Maven",
+        "--output",
+        str(work / "index.scip"),
+        "--",
+        "--batch-mode",
+        "--no-transfer-progress",
+        "package",
+        "-DskipTests",
+    ]
+    assert convert_run[convert_run.index("--producer") + 1] == "scip-java"
+    assert "scip-java maven maven/smoke/hello 1 smoke/Hello#greet()." in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("tool", "printed", "expected"),
+    [
+        ("java", 'openjdk version "21.0.9" 2025-10-21 LTS', "JDK 21.0.13 expected"),
+        ("mvn", "Apache Maven 3.9.11", "Maven 3.10.3 expected"),
+    ],
+)
+def test_jvm_toolchain_checks_versions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str, printed: str, expected: str
+) -> None:
+    calls = _jvm_tools(monkeypatch, tmp_path, **{tool: printed})
+    with pytest.raises(AssertionError, match=expected):
+        docker_code_smoke.jvm_toolchain()
+    assert all(command[0] != "scip-java" for command, _, _ in calls)
 
 
 def test_failed_compose_boot_cleans_only_the_generated_project(

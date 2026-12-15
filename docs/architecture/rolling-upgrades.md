@@ -6303,6 +6303,29 @@ full stop covers it.
      stop's restore: the checks N left owed are in Postgres jobs alone, which N-1 does not
      read. The mixed-version gate does not check this rule.
 
+324. **An MCP `decision.record` carries the caller's claimed run** (no migration): N
+     stamps a `decision.record` that names no run with the run the `X-Loom-Run-Id`
+     header claims, when that run is an active run of the caller in the connection's
+     default namespace; N-1 stamps the MCP session's `mcp-` run. A decision recorded
+     through an N-1 replica belongs to the session's run, so the plugin run's
+     `run.get` leaves it out until it is recorded again through N. N's `coding`
+     listing carries `decision.record` and not `tracker.duplicate_check`, and N-1's
+     the other way round; both run either through `loom_op`. Nothing is stored that
+     N-1 does not read, and the mixed-version gate does not check this rule.
+
+325. **Decision review op, confirm and withdraw** (`decision.review`; no migration): N
+     serves `decision.review` and, on `memory.get` and `memory.get_by_id` of a decision,
+     `review_actions`, `review_refusals`, `review_refusal_text`, `caller_participant` and
+     `caller_review`; N-1 serves none of them and answers the op as unknown. The op
+     refuses with 503 `OVERLOADED` (`retry_after_s` 30) until every replica runs migration
+     251 (rule 318's gate), so no record is written that an N-1 replica would not fold. A
+     `withdraw` record N writes is read by N-1's fold, which knows the action: the
+     withdrawn confirmation stops standing on either build. The dashboard shows Confirm in
+     place of Verify only on an answer that carries `review_actions`, so a page an N-1
+     replica answers keeps Verify, and the CLI's `loom review confirm` against N-1 exits
+     2 naming the op the server does not serve. **Rollback** leaves the records; N-1
+     folds them as above. The mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

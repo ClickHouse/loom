@@ -32,7 +32,7 @@ One contract, two backends, chosen once by the storage authority (`pg.enabled()`
 `server/knowledge/store/documents.py` picks `pg_documents`; `control_state()`):
 
 - ClickHouse authority: `KeeperControlState`, a key of the KeeperMap table
-  `loom.control_state` (migration 252) under `keeper_map_strict_mode = 1`, the way
+  `loom.control_state` (migration 253) under `keeper_map_strict_mode = 1`, the way
   `server/core/leases.py` takes a lease and `KeeperLeases.try_claim`
   (`server/tasks/store/repo.py`) raises `fence`: Keeper checks the znode version in the same
   multi-op as the write. ClickHouse-only and Lite (chDB embeds a Keeper, `server/core/chdb.py`)
