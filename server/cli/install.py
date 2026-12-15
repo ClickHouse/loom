@@ -13,7 +13,16 @@ from pathlib import Path
 from typing import Any, cast
 
 from server.cli import install_hooks
-from server.cli._client import DEFAULT_BASE_URL, agent_mode, default_base_url, resolve_token
+from server.cli._client import (
+    DEFAULT_BASE_URL,
+    SERVER_PLACEHOLDER,
+    agent_mode,
+    default_base_url,
+    option,
+    resolve_token,
+    server_shown,
+    session_tail,
+)
 from server.cli._install_common import (
     INSTALL_CLIENTS,
     RecordSessions,
@@ -685,6 +694,43 @@ def _add_install_flags(p_install: argparse.ArgumentParser) -> None:
     )
 
 
+# What a printed `loom install` holds where the person supplies the token: a POSIX shell
+# refuses the line as printed, so nothing is written with another token.
+_TOKEN_PLACEHOLDER = " --token <token>"
+
+
+def printed_server(server_url: str) -> tuple[list[str], str]:
+    """How a `loom install` line printed for the person to run next names `server_url`,
+    as (words, placeholder). Neither when a run given no `--server-url` resolves that
+    server now. The pasted command stores the address it names, so an address that
+    cannot be printed whole (it holds `user:password@`, a query or a fragment) is the
+    placeholder text, which follows every word of the line: the option is never left
+    out, and a shell refuses the line until the person writes the address."""
+    server = server_url.rstrip("/")
+    if server == default_base_url():
+        return [], ""
+    if server_shown(server) != server:
+        return [], f" --server-url {SERVER_PLACEHOLDER}"
+    return option("--server-url", server), ""
+
+
+def _carried(args: argparse.Namespace, token: str) -> str:
+    """What a `loom install` line this run prints carries after its own words, so that,
+    run as printed, it writes the entry this run writes: the `--server-url`, `--name`
+    and `--toolset` that are not what a run given none uses, and `_TOKEN_PLACEHOLDER`
+    when a run given no `--token` resolves another token than this run's, or none. Read
+    when the line is printed, before this run writes ~/.loom/config.json. The token is
+    never printed."""
+    words, placeholder = printed_server(args.server_url)
+    if args.name != "loom":
+        words += option("--name", args.name)
+    if args.toolset:
+        words += option("--toolset", args.toolset)
+    if resolve_token(None)[0] != token:
+        placeholder += _TOKEN_PLACEHOLDER
+    return session_tail(words) + placeholder
+
+
 def _cmd_install(args: argparse.Namespace) -> int:
     """Wire Loom into one, several, or all detected AI clients. With no
     --client, auto-detects every supported editor present and wires them in a
@@ -754,8 +800,9 @@ def _cmd_install(args: argparse.Namespace) -> int:
         _install_claude_code_capture(
             args.server_url, token, dry_run=args.dry_run, record_sessions=record_sessions
         )
+    carried = _carried(args, token)
     chosen = install_hooks.chosen_clients(
-        clients, named=bool(args.client), hook=hook, dry_run=args.dry_run
+        clients, named=bool(args.client), hook=hook, dry_run=args.dry_run, carried=carried
     )
     # Cursor's capture is an entry in its hooks.json, which only a run that installs its
     # hook writes or removes; on Windows neither installs.
@@ -766,13 +813,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
         and sys.platform != "win32"
         and record_sessions != install_hooks.cursor_capture_installed()
     ):
-        print(
-            "cursor: transcript capture installs with Cursor's code hook: "
-            "loom install --client cursor --record-sessions"
-            if record_sessions
-            else "cursor: transcript capture stays on; a run that installs Cursor's code hook "
-            "takes it out: loom install --client cursor --no-record-sessions"
-        )
+        print(install_hooks.cursor_capture_line(record_sessions, carried))
     # Codex's capture, and Cursor's when its hooks are installed, take one answer a run.
     sessions = RecordSessions(record_sessions, [c for c in clients if c != "cursor" or c in chosen])
     # Codex's capture plugin reads ~/.loom/config.json, as the code hook does: a run writes
@@ -793,6 +834,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
             dry_run=args.dry_run,
             record_sessions=sessions,
             config=config,
+            name=args.name,
         )
     )
     return _install_summary(

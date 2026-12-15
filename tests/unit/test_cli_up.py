@@ -553,6 +553,45 @@ def test_loom_down_is_registered_on_the_cli(monkeypatch: pytest.MonkeyPatch) -> 
     assert seen[0].delete_data is True and seen[0].yes is True
 
 
+def _other_clients(base_url: str, capsys: pytest.CaptureFixture[str]) -> str:
+    """The last line of the connect block of a stack that answers on `base_url`."""
+    up.print_connect(
+        base_url=base_url,
+        mode="single-user",
+        org="dev",
+        namespace="local",
+        token="",
+        build_commit="a",
+    )
+    return capsys.readouterr().out.splitlines()[-1]
+
+
+def test_the_install_command_of_the_connect_block_names_the_stack_it_wires(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a stack that answers on another address than a `loom install` given
+    no `--server-url` resolves prints `loom install` alone, which wires that other
+    server, or when a stack on the resolved address prints an option."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    for name in ("LOOM_BASE_URL", "LOOM_CONFIG_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    rest = " (Claude Desktop, Cursor, VS Code, …)."
+    assert (
+        _other_clients("http://localhost:7777", capsys) == f"  Other clients: `loom install`{rest}"
+    )
+    assert _other_clients("http://localhost:8888", capsys) == (
+        f"  Other clients: `loom install --server-url http://localhost:8888`{rest}"
+    )
+    monkeypatch.setenv("LOOM_BASE_URL", "http://localhost:8888")
+    assert (
+        _other_clients("http://localhost:8888", capsys) == f"  Other clients: `loom install`{rest}"
+    )
+    assert _other_clients("http://ci:s3cret@localhost:9999", capsys) == (
+        f"  Other clients: `loom install --server-url <server-url>`{rest}"
+    )
+
+
 def test_snippets_carry_the_identity_tuple() -> None:
     curl = up._curl_snippet("http://h:1", "dev", "local", with_token=False)
     body = json.loads(curl.split("-d '", 1)[1].rstrip("'"))

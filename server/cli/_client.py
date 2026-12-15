@@ -3,7 +3,8 @@
 report a failed call, and the lines a command that words an answer prints on standard
 error for what the server did not apply and what the answer is missing (`print_notes`);
 a command that sends many calls and prints counts ends with each distinct line and the
-number of calls that carried it (`run_notes`, `count_notes`)."""
+number of calls that carried it (`run_notes`, `count_notes`); and a command line printed
+for the person to run next (`printed_command`, `session_words`)."""
 
 from __future__ import annotations
 
@@ -13,12 +14,14 @@ import contextlib
 import http.client
 import json
 import os
+import re
+import shlex
 import sys
 import threading
 import urllib.error
 import urllib.request
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
@@ -33,8 +36,6 @@ CONFIG_SOURCE = "~/.loom/config.json"
 AGENT_SOURCE = "agent mode"
 # The source label of a token `connect` took from a `loom login` session.
 SESSION_SOURCE = "loom login"
-# What a command says when it found no token, or after a 401 to a call it sent without one.
-NOT_SIGNED_IN = "not signed in; run `loom login`"
 # What a command that needs a token tells an agent instead of "save one".
 AGENT_NO_TOKEN = (
     "agent mode (LOOM_CLIENT_ID with a workload token): this command uses no saved token. "
@@ -291,6 +292,10 @@ def connect(args: argparse.Namespace) -> tuple[str, str]:
     a token: no saved token stands in for a session that ended. An agent and an install
     without the SDK read no session."""
     url, token = getattr(args, "server_url", None), getattr(args, "token", None)
+    if not hasattr(args, "server_url_given"):
+        # What a printed command repeats (`session_words`): a second call reads the
+        # resolved server in `server_url`.
+        args.server_url_given = url
     profile = getattr(args, "profile", None)
     if profile:
         args.server_url, session_token = _profile_session(str(profile), url, token)
@@ -348,7 +353,9 @@ def _profile_session(profile: str, url: str | None, token: str | None) -> tuple[
         raise SystemExit(2)
     stored = sessions.signed_in_server(profile)
     if stored is None:
-        _refuse(f"not signed in (profile {profile!r}); run `loom login --profile {profile}`")
+        given = option("--server", server_shown(url)) if url else []
+        login = printed_command(["loom", "login"], [*given, *option("--profile", profile)])
+        _refuse(f"not signed in (profile {profile!r}); run `{login}`")
     if url and not _same_server(sessions, url, stored):
         # The flag's value is not echoed: it can be a URL that carries a credential.
         _refuse(
@@ -507,6 +514,110 @@ def print_notes(*answers: object) -> None:
     sys.stdout.flush()
     for note in dict.fromkeys(line for answer in answers for line in notes(answer)):
         print(note, file=sys.stderr)
+
+
+# ---- a printed command ------------------------------------------------------------
+# A command line printed for the person to run next is one line a POSIX shell splits
+# into the words of a command the parser takes, and it carries the options the printing
+# run was given that select where the printed command acts: run as printed, it acts
+# where that run acted. What the run read from the environment, a stored session or the
+# config file is not printed: the next command in the same shell reads the same. A token
+# is never printed. The rules are `loom.cli_output`'s, written here because this package
+# installs without the SDK; a test holds the two equal.
+
+# The options a printed command of this package repeats, with the name each has on the
+# parsed arguments.
+OWN_OPTIONS: Final = (("--server-url", "server_url"), ("--profile", "profile"), ("--org", "org"))
+# The same three as a command of the SDK takes them (`loom call`, `loom proposals`).
+SDK_OPTIONS: Final = (("--org", "org"), ("--server", "server_url"), ("--profile", "profile"))
+# For a printed command that takes no `--org` as the org of a call: `loom login`, where
+# it selects a cell, and a `loom call` whose fields name the org.
+SDK_SERVER_OPTIONS: Final = SDK_OPTIONS[1:]
+_SERVER_FLAGS = ("--server-url", "--server")
+
+# What a printed command holds in place of a server address that cannot be shown. No
+# client takes it as an address, so the command sends no request until the reader
+# writes the server's address, without `user:password@`, in its place.
+SERVER_PLACEHOLDER: Final = "<server-url>"
+# Where a credential can ride in a server address: before an `@`, in a query, in a
+# fragment.
+_CREDENTIAL_MARKS = "@?#"
+
+
+def option(flag: str, value: str) -> list[str]:
+    """An option and its value as a printed command carries them: one word when the
+    value begins with `-`, which as a word of its own a parser reads as an option."""
+    return [f"{flag}={value}"] if value.startswith("-") else [flag, value]
+
+
+def server_shown(server: str) -> str:
+    """A server address as a printed command repeats it: without `user:password@`, query
+    or fragment, its path as given. An address that holds none of `@`, `?` and `#` is
+    repeated as given.
+
+    `SERVER_PLACEHOLDER` for an address that still holds `@` once its `user:password@`
+    is cut, where what stands before the `@` cannot be told from a path, and for a value
+    that is no `http` or `https` address with a host and holds `@`, `?` or `#`."""
+    if not any(mark in server for mark in _CREDENTIAL_MARKS):
+        return server
+    import httpx
+
+    try:
+        parsed = httpx.URL(server)
+    except httpx.InvalidURL:
+        return SERVER_PLACEHOLDER
+    if parsed.scheme not in ("http", "https") or not parsed.host:
+        return SERVER_PLACEHOLDER
+    shown = str(parsed.copy_with(userinfo=b""))
+    return SERVER_PLACEHOLDER if "@" in shown else re.split("[?#]", shown, maxsplit=1)[0]
+
+
+def session_words(args: object, options: Sequence[tuple[str, str]] = OWN_OPTIONS) -> list[str]:
+    """Each option of `options` the run was given, as a printed command repeats it, in
+    the table's order. The server is the one the run was given, which `connect` keeps
+    when it resolves another into `server_url`, shown as `server_shown` shows it."""
+    words: list[str] = []
+    for flag, name in options:
+        value = getattr(args, name, None)
+        if name == "server_url":
+            value = getattr(args, "server_url_given", value)
+        if value:
+            shown = server_shown(str(value)) if flag in _SERVER_FLAGS else str(value)
+            words += option(flag, shown)
+    return words
+
+
+def printed_command(
+    words: Sequence[str], session: Sequence[str] = (), after: Sequence[str] = ()
+) -> str:
+    """`words`, the session options, then `after`, as one terminal line a POSIX shell
+    splits back into the same words: every character that is not printable is written as
+    its escape, whatever a stored name or id holds."""
+    return _shown(shlex.join([*words, *session, *after]))
+
+
+def session_tail(session: Sequence[str]) -> str:
+    """The session options as the end of a command printed as text: a space, then the
+    word quoted for a shell and escaped, for each. For a line that ends in a placeholder
+    a shell quote would change (`<token>`)."""
+    return "".join(f" {_shown(shlex.quote(word))}" for word in session)
+
+
+def typed_command(
+    words: Sequence[str], session: Sequence[str] = (), answered: Sequence[str] = ()
+) -> str:
+    """The command a run was given, printed for the person to run again. `words` and the
+    session options are the exact text a shell splits back: an escape there would reach
+    the next run as other text than the person typed. `answered` is the server's text:
+    quoted and escaped, word by word."""
+    return shlex.join([*words, *session]) + session_tail(answered)
+
+
+def not_signed_in(args: object) -> str:
+    """What a command says when it found no token, or after a 401 to a call it sent
+    without one: the `loom login` that signs in to the server the run was given."""
+    login = printed_command(["loom", "login"], session_words(args, SDK_SERVER_OPTIONS))
+    return f"not signed in; run `{login}`"
 
 
 # ---- a run's notes ----------------------------------------------------------------

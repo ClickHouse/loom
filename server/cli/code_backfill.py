@@ -11,7 +11,6 @@ import logging
 import math
 import os
 import pathlib
-import shlex
 import sys
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -20,8 +19,9 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from server.cli import code_backfill_workers
 from server.cli._ch import connect_code_plane
+from server.cli._client import typed_command
 from server.cli.code_maintenance import _compact_after_bulk
-from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg
+from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg, code_command
 from server.core.background import gather_or_cancel
 from server.llm import customer
 
@@ -458,7 +458,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
 
     git_dir = cfg.git_dir
     if not await asyncio.to_thread(os.path.isdir, git_dir):
-        print(f"git dir {git_dir} missing — run `loom code init`", file=sys.stderr)
+        print(f"git dir {git_dir} missing — {init_hint(args)}", file=sys.stderr)
         return 2
 
     head = await _backfill_head(git_dir, cfg, args)
@@ -600,7 +600,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     print(f"backfill index phase complete at {head[:12]}: {counters}")
     _note(phase="index", head=head[:12], total_paths=len(paths), **counters)
     if not args.embed:
-        print("run: loom code backfill --phase embed")
+        print(embed_line(args))
     return backfill_index_exit_code(counters["files"], counters["errors"])
 
 
@@ -1283,9 +1283,19 @@ def _say_unwritten(head: str, lost: dict[str, dict[str, int]]) -> None:
     print(
         f"backfill at {head[:12]}: failed writes left up to {rows} rows out of the index "
         f"({passes})\nre-run to write them (rows already in the index are kept): "
-        + shlex.join(["loom", *sys.argv[1:]]),
+        + typed_command(["loom", *sys.argv[1:]]),
         file=sys.stderr,
     )
+
+
+def init_hint(args: argparse.Namespace) -> str:
+    """What a backfill with no clone says to run, on the code namespace it was given."""
+    return f"run `{code_command(args, 'init')}`"
+
+
+def embed_line(args: argparse.Namespace) -> str:
+    """What an index-only backfill names to run next, on the code namespace it was given."""
+    return f"run: {code_command(args, 'backfill', '--phase', 'embed')}"
 
 
 def backfill_index_exit_code(files: int, errors: int) -> int:

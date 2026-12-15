@@ -41,6 +41,7 @@ from server.cli._ingest_sessions import (
     import_target,
     ingest_mode,
     prepare_args,
+    recording_off_line,
     undo_line,
 )
 from server.cli._transcripts import opencode
@@ -48,6 +49,7 @@ from server.cli._transcripts.model import SessionInfo, format_bytes
 from server.cli._transcripts.sqlite_read import StoreTooLarge, read_store
 from server.cli.client_state import offhold_path, rest_key
 from server.cli.dispatch import dry_run_hint
+from tests.unit.cli_commands import session_of
 from tests.unit.cli_notes import NOTED, carrying, in_calls, run_notes_of
 from tests.unit.login_session import bearer_server, empty_home, jwt, refreshes, sign_in
 from tests.unit.transcript_fakes import Server, http_error
@@ -1827,7 +1829,7 @@ def test_a_stop_after_a_replica_ignored_the_field_names_the_call_and_exits_4(
     assert _ingest_sessions.mixed_call_line("q", "s1", batch) in out
     assert out[-3:] == [
         "Record conversations is off for n, so nothing is stored. Turn it on: loom call "
-        "conversation.set_logging org=o namespace=n enabled=true",
+        "conversation.set_logging org=o namespace=n enabled=true --server http://x",
         "stopped after 0 turn(s)",
         _ingest_sessions.queued_line(1, batch),
     ]
@@ -2323,6 +2325,45 @@ def test_the_undo_line_names_where_the_batch_is(
     assert prepare_args(later) is None and ingest_mode(later) == "undo"
 
 
+def test_the_undo_line_names_its_server_without_a_credential() -> None:
+    """Fails when the line prints the `user:password@` of the server the import wrote
+    to, or names another server than that one."""
+    args = _parse("--server-url", "https://ci:s3cret@staging.example", "--namespace", "n")
+    line = undo_line(import_target(args, TOKEN, UNDO))
+    assert "s3cret" not in line
+    assert _printed(line).server_url == "https://staging.example"
+
+
+def _turn_on(*argv: str) -> str:
+    """The call a run given `argv` prints for a namespace whose recording is off."""
+    target = import_target(_parse("--org", "o", *argv), TOKEN, UNDO)
+    line = recording_off_line(target.org, target.namespace, None, None, target.session)
+    return line.split(", or with ")[1].removesuffix(" and an admin token.")
+
+
+def test_the_call_that_turns_recording_on_names_the_server_the_run_was_given() -> None:
+    """Fails when the printed call leaves out the server or the profile the import was
+    given, so it turns recording on at the server the shell resolves; when it carries
+    `--org`, which its `org` field already names; when a run given neither prints an
+    option; or when a namespace with a space is more than one word."""
+    call = _turn_on("--namespace", "n", "--server-url", "http://x")
+    assert (
+        call
+        == "loom call conversation.set_logging org=o namespace=n enabled=true --server http://x"
+    )
+    assert session_of(call) == (None, "http://x", None)
+    assert _turn_on("--namespace", "n") == (
+        "loom call conversation.set_logging org=o namespace=n enabled=true"
+    )
+    spaced = _turn_on("--namespace", "team docs", "--server-url", "http://x", "--profile", "work")
+    assert spaced == (
+        "loom call conversation.set_logging org=o 'namespace=team docs' enabled=true "
+        "--server http://x --profile work"
+    )
+    assert session_of(spaced) == (None, "http://x", "work")
+    assert shlex.split(spaced)[4] == "namespace=team docs"
+
+
 @pytest.mark.parametrize("profile", ["default", "staging"])
 def test_the_undo_line_names_the_server_a_session_chose(
     home: Path,
@@ -2667,7 +2708,7 @@ def test_logging_off_names_the_owner_action(
     assert _run("--discover", *APPLY) == 0
     assert _out(capsys)[-1] == (
         "Record conversations is off for n, so nothing is stored. Turn it on: loom call "
-        "conversation.set_logging org=o namespace=n enabled=true"
+        "conversation.set_logging org=o namespace=n enabled=true --server http://x"
     )
     assert srv.posted("conversation.import") == []
 
@@ -2683,7 +2724,8 @@ def test_logging_off_names_admins_on_a_shared_namespace(
     assert _out(capsys)[-1] == (
         "Record conversations is off for n, so nothing is stored. A namespace admin (owner@x, "
         "a0@x, a1@x) turns it on on the dashboard's Conversations page, or with loom call "
-        "conversation.set_logging org=o namespace=n enabled=true and an admin token."
+        "conversation.set_logging org=o namespace=n enabled=true --server http://x and an "
+        "admin token."
     )
     srv.grants, srv.owner_email = [], ""
     assert _run("--discover", *APPLY) == 0

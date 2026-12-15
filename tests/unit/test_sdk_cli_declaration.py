@@ -12,6 +12,7 @@ import re
 import stat
 import sys
 import tempfile
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -340,8 +341,10 @@ _NO_NOTES = {
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
 
 
-def _imported(nodes: Any) -> tuple[dict[str, tuple[str, str]], dict[str, str]]:
-    """What the `from loom...` imports among `nodes` bind: a name to the module and the
+def _imported(
+    nodes: Any, package: str = "loom"
+) -> tuple[dict[str, tuple[str, str]], dict[str, str]]:
+    """What the imports from `package` among `nodes` bind: a name to the module and the
     name it is there (`from loom.cli_x import name`), and a name to the module it is
     (`from loom import cli_x`)."""
     names: dict[str, tuple[str, str]] = {}
@@ -351,10 +354,10 @@ def _imported(nodes: Any) -> tuple[dict[str, tuple[str, str]], dict[str, str]]:
             continue
         for alias in node.names:
             bound = alias.asname or alias.name
-            if node.module == "loom":
+            if node.module == package:
                 modules[bound] = alias.name
-            elif (node.module or "").startswith("loom."):
-                names[bound] = (str(node.module).removeprefix("loom."), alias.name)
+            elif (node.module or "").startswith(f"{package}."):
+                names[bound] = (str(node.module).removeprefix(f"{package}."), alias.name)
     return names, modules
 
 
@@ -372,13 +375,17 @@ def _reads_json(function: _Function) -> bool:
 
 
 def _references(
-    module: str, function: _Function, tree: ast.Module, functions: set[tuple[str, str]]
+    module: str,
+    function: _Function,
+    tree: ast.Module,
+    functions: set[tuple[str, str]],
+    package: str = "loom",
 ) -> set[tuple[str, str]]:
     """The functions of the CLI's modules `function` names: each name it loads and does
     not bind itself that is a top-level function of its module or one imported from
-    another, and each `cli_x.name` of a module it imported."""
-    top_names, top_modules = _imported(tree.body)
-    own_names, own_modules = _imported(ast.walk(function))
+    another module of `package`, and each `cli_x.name` of a module it imported."""
+    top_names, top_modules = _imported(tree.body, package)
+    own_names, own_modules = _imported(ast.walk(function), package)
     names, modules = {**top_names, **own_names}, {**top_modules, **own_modules}
     bound = {
         arg.arg
@@ -540,11 +547,11 @@ _ERROR_SUBJECT = re.compile(r"loom(?: [\w\0.|-]+)+: ")
 _HELP_KEYWORDS = ("help", "description", "epilog", "usage")
 
 
-def _names_command(text: str) -> bool:
-    """Whether `loom <command>` starts in `text` anywhere but as the subject of an error
-    line."""
+def _names_command(text: str, commands: Collection[str] = cli.COMMANDS) -> bool:
+    """Whether `loom <command>` starts in `text`, for a command of `commands`, anywhere
+    but as the subject of an error line."""
     return any(
-        found.group(1) in cli.COMMANDS and not _ERROR_SUBJECT.match(text, found.start())
+        found.group(1) in commands and not _ERROR_SUBJECT.match(text, found.start())
         for found in _NAMED_COMMAND.finditer(text)
     )
 
@@ -572,7 +579,7 @@ def _owner(
     return None
 
 
-def _help_names(trees: dict[str, ast.Module]) -> set[tuple[str, str]]:
+def _help_names(trees: dict[str, ast.Module], package: str = "loom") -> set[tuple[str, str]]:
     """The module constants that are a parser's help: each name a call gives as `help=`,
     `description=`, `epilog=` or `usage=`, and each name given to a function whose
     parameter of that position the function gives so (`cli_skill._action`)."""
@@ -593,7 +600,7 @@ def _help_names(trees: dict[str, ast.Module]) -> set[tuple[str, str]]:
                 passing[(module, function.name)] = at
     found: set[tuple[str, str]] = set()
     for module, tree in trees.items():
-        names, modules = _imported(ast.walk(tree))
+        names, modules = _imported(ast.walk(tree), package)
         for call in ast.walk(tree):
             if not isinstance(call, ast.Call):
                 continue
@@ -606,11 +613,18 @@ def _help_names(trees: dict[str, ast.Module]) -> set[tuple[str, str]]:
     return found
 
 
-def _command_holders(module: str, tree: ast.Module, helps: set[tuple[str, str]]) -> Any:
+def _command_holders(
+    module: str,
+    tree: ast.Module,
+    helps: set[tuple[str, str]],
+    commands: Collection[str] = cli.COMMANDS,
+    reads_command: bool = True,
+) -> Any:
     """Each top-level function of the module that holds the words of a command, and
     `<module>` for the text outside them, with whether it holds more than a list of
-    words: a text in which `loom <command>` starts, or a read of `args.command`.
-    Docstrings and a parser's help are not read."""
+    words: a text in which `loom <command>` starts for a command of `commands`, or,
+    with `reads_command`, a read of `args.command`. Docstrings and a parser's help are
+    not read."""
     for top in tree.body[1:] if ast.get_docstring(tree) else tree.body:
         targets = getattr(top, "targets", [getattr(top, "target", None)])
         if any((module, getattr(target, "id", "")) in helps for target in targets):
@@ -633,15 +647,74 @@ def _command_holders(module: str, tree: ast.Module, helps: set[tuple[str, str]])
                 continue
             if isinstance(node, ast.JoinedStr):
                 parts = [p.value if isinstance(p, ast.Constant) else "\0" for p in node.values]
-                text |= _names_command("".join(str(part) for part in parts))
+                text |= _names_command("".join(str(part) for part in parts), commands)
             elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-                text |= _names_command(node.value)
+                text |= _names_command(node.value, commands)
             elif isinstance(node, (ast.List, ast.Tuple)):
                 words |= any(getattr(item, "value", None) == "loom" for item in node.elts)
-            elif isinstance(node, ast.Attribute) and node.attr == "command":
+            elif reads_command and isinstance(node, ast.Attribute) and node.attr == "command":
                 text |= getattr(node.value, "id", "") == "args"
         if text or words:
             yield (top.name if isinstance(top, _Function) else "<module>"), text
+
+
+def _shlex_joins(trees: dict[str, ast.Module], printer: str) -> list[str]:
+    """Where a module other than `printer` names `shlex.join`, as `module:line`."""
+    return sorted(
+        f"{module}:{node.lineno}"
+        for module, tree in trees.items()
+        if module != printer
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute) and node.attr == "join"
+        if getattr(node.value, "id", "") == "shlex"
+    )
+
+
+def _unprinted(
+    trees: dict[str, ast.Module],
+    printer: str,
+    printers: set[tuple[str, str]],
+    *,
+    package: str = "loom",
+    commands: Collection[str] = cli.COMMANDS,
+    reads_command: bool = True,
+    own: bool = False,
+) -> tuple[set[str], set[str]]:
+    """The functions of `trees`, the modules of `package`, that hold the words of a
+    command of `commands` and call none of `printers`, and the functions that take
+    `session_words` of `printer`, themselves or from a function of their module, and
+    call `" ".join`. Each as `module.name`. The module `printer` is read only with
+    `own`: a printer that holds a command's words of its own."""
+    functions = {
+        (module, node.name)
+        for module, tree in trees.items()
+        for node in tree.body
+        if isinstance(node, _Function)
+    }
+    helps = _help_names(trees, package)
+    bare: set[str] = set()
+    spaced: set[str] = set()
+    for module, tree in trees.items():
+        if module == printer and not own:
+            continue
+        held = {node.name: node for node in tree.body if isinstance(node, _Function)}
+        edges = {
+            name: _references(module, node, tree, functions, package) for name, node in held.items()
+        }
+        taking = {name for name, named in edges.items() if (printer, "session_words") in named}
+        takers = {(module, name) for name in taking}
+        taking |= {name for name, named in edges.items() if named & takers}
+        spaced |= {
+            f"{module}.{name}"
+            for name in taking
+            if any(_joins_with_a_space(node) for node in ast.walk(held[name]))
+        }
+        printing = {name for name, named in edges.items() if named & printers}
+        for name, text in _command_holders(module, tree, helps, commands, reads_command):
+            called = any((module, name) in edges[caller] for caller in printing)
+            if name not in printing and (text or not called):
+                bare.add(f"{module}.{name}")
+    return bare, spaced
 
 
 def test_every_printed_command_goes_through_the_one_printer() -> None:
@@ -673,42 +746,8 @@ def test_every_printed_command_goes_through_the_one_printer() -> None:
         path.stem: ast.parse(path.read_text(encoding="utf-8"))
         for path in sorted(Path(loom.__file__).parent.glob("cli*.py"))
     }
-    joins = sorted(
-        f"{module}:{node.lineno}"
-        for module, tree in trees.items()
-        if module != "cli_output"
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Attribute) and node.attr == "join"
-        if getattr(node.value, "id", "") == "shlex"
-    )
-    assert joins == [], "print the command through cli_output"
-    functions = {
-        (module, node.name)
-        for module, tree in trees.items()
-        for node in tree.body
-        if isinstance(node, _Function)
-    }
-    helps = _help_names(trees)
-    bare: set[str] = set()
-    spaced: set[str] = set()
-    for module, tree in trees.items():
-        if module == "cli_output":
-            continue
-        held = {node.name: node for node in tree.body if isinstance(node, _Function)}
-        edges = {name: _references(module, node, tree, functions) for name, node in held.items()}
-        taking = {name for name, named in edges.items() if ("cli_output", "session_words") in named}
-        takers = {(module, name) for name in taking}
-        taking |= {name for name, named in edges.items() if named & takers}
-        spaced |= {
-            f"{module}.{name}"
-            for name in taking
-            if any(_joins_with_a_space(node) for node in ast.walk(held[name]))
-        }
-        printing = {name for name, named in edges.items() if named & _PRINTERS}
-        for name, text in _command_holders(module, tree, helps):
-            called = any((module, name) in edges[caller] for caller in printing)
-            if name not in printing and (text or not called):
-                bare.add(f"{module}.{name}")
+    assert _shlex_joins(trees, "cli_output") == [], "print the command through cli_output"
+    bare, spaced = _unprinted(trees, "cli_output", _PRINTERS)
     assert sorted(spaced) == [], "join the words with cli_output.printed_command"
     assert sorted(bare - set(_NO_SESSION)) == [], "print the command through cli_output"
     assert sorted(set(_NO_SESSION) - bare) == [], "gone, or it calls the printer: remove it"

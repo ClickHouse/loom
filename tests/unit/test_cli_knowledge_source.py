@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from server.cli import knowledge_source as cli
+from tests.unit.cli_commands import session_of
 from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.login_session import empty_home, jwt, sign_in
 
@@ -426,7 +427,8 @@ def test_list_names_each_held_retirement_on_stderr(
     line = (
         "HELD wiki notes: 500 of 1000 documents are no longer listed and were not retired. "
         "Check the source, then accept the loss: loom knowledge source sync-now "
-        "--namespace 'team docs' --name 'wiki notes' --accept-absent"
+        "--namespace 'team docs' --name 'wiki notes' --accept-absent "
+        "--server-url http://x --org acme"
     )
     assert printed.err.splitlines() == [line]
     # The command prints the op's answer as JSON: the mark of private source text is
@@ -561,7 +563,8 @@ def test_a_paused_refusal_names_the_resume_command(
     printed = capsys.readouterr()
     assert printed.out == "" and printed.err.splitlines() == [
         f"knowledge.source.sync_now → HTTP 409 SOURCE_PAUSED: {message}",
-        "Resume it: loom knowledge source update --name handbook --namespace docs --resume",
+        "Resume it: loom knowledge source update --name handbook --namespace docs --resume "
+        "--server-url http://x --org acme",
     ]
 
 
@@ -736,7 +739,8 @@ def test_each_answer_prints_its_sentences(
 SUITE_LIST = ["list", "--namespace", "docs", "--org", "acme"]
 RECORD_RESULTS = (
     "record passing results for a hash with: loom call knowledge.suites.submit_results "
-    "--data @results.json (source_uri, content_sha256); the next sync writes the file"
+    "--namespace docs --org acme --server http://x --data @results.json "
+    "(source_uri, content_sha256); the next sync writes the file"
 )
 
 
@@ -816,6 +820,64 @@ def _parsed(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(["source", *argv])
 
 
+def _held_answer() -> dict[str, Any]:
+    """A listing with one source that holds a retirement and one file a suite holds."""
+    sync = {"status": "ok", "absent_held": 500, "copies": 1000}
+    sync |= {"checks_held": [_suite_held("drive/refunds.md", "51" * 32)], "checks_held_total": 1}
+    return {"sources": [{"name": "wiki notes", "sync": sync}]}
+
+
+def test_the_commands_a_listing_prints_carry_the_options_the_run_was_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the command that accepts a held retirement, or the call that records
+    results, printed by a run given a server, a profile and an org, leaves one of them
+    out: run as printed it acts on the server, session or org the shell resolves. Fails
+    too when the call names no namespace, so it writes to the token's first."""
+    home = empty_home(monkeypatch, tmp_path)
+    sign_in(home, work=("https://staging.example", jwt({"org": "other"})))
+    monkeypatch.setattr(cli, "post_op", lambda *a, **kw: (200, _held_answer()))
+    given = ["--server-url", "https://staging.example", "--profile", "work", "--org", "acme"]
+    args = _parsed(["list", "--namespace", "team docs", *given])
+    assert args.func(args) == 0
+    held, _, _, record = capsys.readouterr().err.splitlines()
+    again = _parsed(shlex.split(held.split("accept the loss: ")[1])[3:])
+    assert (again.server_url, again.profile, again.org) == (given[1], given[3], given[5])
+    assert (again.namespace, again.name, again.accept_absent) == ("team docs", "wiki notes", True)
+    call = record.split("with: ")[1].split(" (source_uri")[0]
+    assert call == (
+        "loom call knowledge.suites.submit_results --namespace 'team docs' --org acme "
+        "--server https://staging.example --profile work --data @results.json"
+    )
+    # `loom call` reads the file `--data @` names when it parses.
+    (tmp_path / "results.json").write_text("{}", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert session_of(call) == ("acme", "https://staging.example", "work")
+
+
+def test_the_commands_a_listing_prints_name_no_option_the_run_was_not_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a run given no server, profile or org prints one in the command that
+    accepts a held retirement or in the call that records results: the server `connect`
+    resolved, or the org of the token."""
+    home = empty_home(monkeypatch, tmp_path)
+    sign_in(home, default=("https://user:secret@loom.example", jwt({"org": "acme"})))
+    monkeypatch.setattr(cli, "post_op", lambda *a, **kw: (200, _held_answer()))
+    args = _parsed(["list", "--namespace", "docs"])
+    assert args.func(args) == 0
+    held, _, _, record = capsys.readouterr().err.splitlines()
+    assert held.endswith(
+        "accept the loss: loom knowledge source sync-now --namespace docs "
+        "--name 'wiki notes' --accept-absent"
+    )
+    assert record == (
+        "record passing results for a hash with: loom call knowledge.suites.submit_results "
+        "--namespace docs --data @results.json (source_uri, content_sha256); the next sync "
+        "writes the file"
+    )
+
+
 def test_a_signed_in_person_lists_sources_with_no_token_flag(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -851,6 +913,12 @@ def test_no_token_and_no_org_says_to_sign_in(
     args = _parsed(["list", "--namespace", "docs"])
     assert args.func(args) == 2
     assert capsys.readouterr().err == "not signed in; run `loom login`, or pass --org\n"
+    # The sign-in it names is at the server the run was given.
+    args = _parsed(["list", "--namespace", "docs", "--server-url", "https://staging.example"])
+    assert args.func(args) == 2
+    assert capsys.readouterr().err == (
+        "not signed in; run `loom login --server https://staging.example`, or pass --org\n"
+    )
     # A token that names no org keeps its own line.
     args = _parsed(["list", "--namespace", "docs", "--token", "opaque"])
     assert args.func(args) == 2
@@ -969,9 +1037,12 @@ def test_an_attested_slack_dry_run_still_prints_the_notice(
 
 
 def _resolving(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
-    """`connect` setting `args.server_url` to `url`, as one resolved from the environment."""
+    """`connect` setting `args.server_url` to `url`, as one resolved from the environment,
+    and keeping the server the run was given, as the real one does."""
 
     def _connect(args: argparse.Namespace) -> tuple[str, str]:
+        if not hasattr(args, "server_url_given"):
+            args.server_url_given = args.server_url
         args.server_url = url
         return "tok", "env"
 
@@ -1003,6 +1074,13 @@ def test_the_update_command_printed_again_keeps_a_typed_server_only(
     typed = [*argv, "--server-url", "https://loom.example", "--link", SLACK_LINK]
     assert cli._cmd_update(_command(typed)) == 1
     command = shlex.split(capsys.readouterr().err.strip().split("\n")[-1])
+    assert _command(command[1:]).server_url == "https://loom.example"
+    # A typed address is printed without its `user:password@`.
+    typed = [*argv, "--server-url", "https://user:secret@loom.example", "--link", SLACK_LINK]
+    assert cli._cmd_update(_command(typed)) == 1
+    err = capsys.readouterr().err
+    assert "secret" not in err
+    command = shlex.split(err.strip().split("\n")[-1])
     assert _command(command[1:]).server_url == "https://loom.example"
 
 
