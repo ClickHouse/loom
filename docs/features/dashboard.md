@@ -185,7 +185,7 @@ and the same redaction line. Under **Another time**, once a record time is chose
 **Changed since** lists what changed in the namespace after that time
 ([what changed between two times](memory/history-and-provenance.md#what-changed-between-two-times-memorychanges)).
 Its filter row has **Until**, a day, then **Agent**, a select that opens on **Every
-agent**, and beside **Load more** it reads "Showing 50 of 120": the rows listed, of the
+agent**, and beside **Load more** it reads "Showing 200 of 320": the rows listed, of the
 keys that changed. A list the filters empty says which of them narrowed it: one agent,
 the kinds chosen or an end to the period.
 
