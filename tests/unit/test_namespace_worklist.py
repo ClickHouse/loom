@@ -410,6 +410,7 @@ def _open_row(n: int) -> OpenRow:
         namespace="n",
         source_uri=f"guides/{n}.md",
         draft_id=str(uuid.UUID(int=n)),
+        agent="ci-bot",
         actor="process:ci-bot",
         session_id="s-1",
         base_revision=6,
@@ -1232,6 +1233,7 @@ def test_a_stale_section_names_its_documents_open_drafts_to_a_writer_only(
         source_uri="guides/1.md",
         draft_id=str(uuid.UUID(int=1)),
         author="process:ci-bot",
+        drafted_from="",
         session_id="s-1",
         age_s=7200,
         base_revision=6,
@@ -1254,6 +1256,7 @@ def test_a_stale_section_names_its_documents_open_drafts_to_a_writer_only(
             "change_note": "Says the new retry limit",
             "base_revision": 6,
             "bytes_delta": 312,
+            "drafted_from": "",
         }
     ]
     assert waiting_drafts.asked == [[("n", "guides/1.md")]]

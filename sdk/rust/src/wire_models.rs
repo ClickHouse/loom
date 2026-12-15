@@ -1374,6 +1374,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     ("cost.agent_summary", true, true, &["org"], &[]),
+    ("usage.month", true, false, &[], &[]),
     ("insights.query", true, true, &["namespace", "org"], &[]),
     ("insights.catalog", true, true, &["namespace", "org"], &[]),
     (
@@ -4815,6 +4816,15 @@ pub enum OpenDraftOutAuthorKind {
     Agent,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OpenDraftOutDraftedFrom {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "code")]
+    Code,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OpenDraftOut {
@@ -4830,6 +4840,8 @@ pub struct OpenDraftOut {
     pub base_revision: Integer,
     #[serde(default = "default_open_draft_out_bytes_delta")]
     pub bytes_delta: Integer,
+    #[serde(default = "default_open_draft_out_drafted_from")]
+    pub drafted_from: OpenDraftOutDraftedFrom,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4876,6 +4888,15 @@ pub struct DraftReviewOut {
     pub published_at: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DraftOutDraftedFrom {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "code")]
+    Code,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct DraftOut {
@@ -4911,6 +4932,10 @@ pub struct DraftOut {
     pub content: Option<String>,
     #[serde(default = "default_draft_out_review")]
     pub review: Option<DraftReviewOut>,
+    #[serde(default = "default_draft_out_creates")]
+    pub creates: bool,
+    #[serde(default = "default_draft_out_drafted_from")]
+    pub drafted_from: DraftOutDraftedFrom,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39914,6 +39939,15 @@ pub enum KnowledgeListOutputOpenDraftOutAuthorKind {
     Agent,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeListOutputOpenDraftOutDraftedFrom {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "code")]
+    Code,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeListOutputOpenDraftOut {
@@ -39929,6 +39963,8 @@ pub struct KnowledgeListOutputOpenDraftOut {
     pub base_revision: Integer,
     #[serde(default = "default_knowledge_list_output_open_draft_out_bytes_delta")]
     pub bytes_delta: Integer,
+    #[serde(default = "default_knowledge_list_output_open_draft_out_drafted_from")]
+    pub drafted_from: KnowledgeListOutputOpenDraftOutDraftedFrom,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -76450,6 +76486,15 @@ pub enum NamespaceWorklistOutputOpenDraftOutAuthorKind {
     Agent,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceWorklistOutputOpenDraftOutDraftedFrom {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "code")]
+    Code,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceWorklistOutputOpenDraftOut {
@@ -76465,6 +76510,8 @@ pub struct NamespaceWorklistOutputOpenDraftOut {
     pub base_revision: Integer,
     #[serde(default = "default_namespace_worklist_output_open_draft_out_bytes_delta")]
     pub bytes_delta: Integer,
+    #[serde(default = "default_namespace_worklist_output_open_draft_out_drafted_from")]
+    pub drafted_from: NamespaceWorklistOutputOpenDraftOutDraftedFrom,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -93526,6 +93573,203 @@ impl UiVitalsInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct UsageLaw {
+    pub read_statement_us: f64,
+    pub read_mib_us: f64,
+    pub insert_us: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct UsageLines {
+    #[serde(default = "default_usage_lines_clickhouse_compute")]
+    pub clickhouse_compute: f64,
+    #[serde(default = "default_usage_lines_clickhouse_storage")]
+    pub clickhouse_storage: f64,
+    #[serde(default = "default_usage_lines_postgres")]
+    pub postgres: f64,
+    #[serde(default = "default_usage_lines_loom_workers")]
+    pub loom_workers: f64,
+    #[serde(default = "default_usage_lines_loom_web")]
+    pub loom_web: f64,
+    #[serde(default = "default_usage_lines_bucket")]
+    pub bucket: f64,
+    #[serde(default = "default_usage_lines_network")]
+    pub network: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct UsageOrg {
+    pub org: String,
+    pub meters: std::collections::HashMap<String, Integer>,
+    pub model_spend_usd: f64,
+    pub shares: std::collections::HashMap<String, f64>,
+    #[serde(default = "default_usage_org_dollars")]
+    pub dollars: Option<UsageLines>,
+    #[serde(default = "default_usage_org_total_usd")]
+    pub total_usd: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct UsageMonthOutput {
+    pub month: String,
+    pub cell: String,
+    pub store_shares: bool,
+    #[serde(default = "default_usage_month_output_note")]
+    pub note: String,
+    #[serde(default = "default_usage_month_output_law")]
+    pub law: Option<UsageLaw>,
+    pub unattributed_cpu_fraction: f64,
+    #[serde(default = "default_usage_month_output_fallback_lines")]
+    pub fallback_lines: Vec<String>,
+    pub partial_hours: Vec<String>,
+    pub unproven: Vec<String>,
+    pub orgs: Vec<UsageOrg>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct UsageMonthInputUsageLines {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub clickhouse_compute: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub clickhouse_storage: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub postgres: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub loom_workers: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub loom_web: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub bucket: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub network: Option<f64>,
+}
+impl Default for UsageMonthInputUsageLines {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl UsageMonthInputUsageLines {
+    pub fn new() -> Self {
+        Self {
+            clickhouse_compute: None,
+            clickhouse_storage: None,
+            postgres: None,
+            loom_workers: None,
+            loom_web: None,
+            bucket: None,
+            network: None,
+        }
+    }
+    pub fn clickhouse_compute(mut self, clickhouse_compute: f64) -> Self {
+        self.clickhouse_compute = Some(clickhouse_compute);
+        self
+    }
+    pub fn clickhouse_storage(mut self, clickhouse_storage: f64) -> Self {
+        self.clickhouse_storage = Some(clickhouse_storage);
+        self
+    }
+    pub fn postgres(mut self, postgres: f64) -> Self {
+        self.postgres = Some(postgres);
+        self
+    }
+    pub fn loom_workers(mut self, loom_workers: f64) -> Self {
+        self.loom_workers = Some(loom_workers);
+        self
+    }
+    pub fn loom_web(mut self, loom_web: f64) -> Self {
+        self.loom_web = Some(loom_web);
+        self
+    }
+    pub fn bucket(mut self, bucket: f64) -> Self {
+        self.bucket = Some(bucket);
+        self
+    }
+    pub fn network(mut self, network: f64) -> Self {
+        self.network = Some(network);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct UsageMonthInput {
+    pub month: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub orgs: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub bill: Option<Option<UsageMonthInputUsageLines>>,
+}
+impl UsageMonthInput {
+    pub fn new(month: impl Into<String>) -> Self {
+        Self {
+            month: month.into(),
+            orgs: None,
+            bill: None,
+        }
+    }
+    pub fn orgs(mut self, orgs: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.orgs = Some(orgs.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn bill(mut self, bill: UsageMonthInputUsageLines) -> Self {
+        self.bill = Some(Some(bill));
+        self
+    }
+    pub fn bill_null(mut self) -> Self {
+        self.bill = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<UsageMonthOutput>, crate::CallFailure> {
+        client.call("usage.month", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum WebhookDeliveryStatus {
@@ -95178,6 +95422,9 @@ fn default_open_draft_out_base_revision() -> Integer {
 fn default_open_draft_out_bytes_delta() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_open_draft_out_drafted_from() -> OpenDraftOutDraftedFrom {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_draft_review_out_writes_revision() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
@@ -95198,6 +95445,12 @@ fn default_draft_review_out_published_at() -> Option<String> {
 }
 fn default_draft_out_review() -> Option<DraftReviewOut> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_draft_out_creates() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_draft_out_drafted_from() -> DraftOutDraftedFrom {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_get_output_your_draft() -> Option<DraftOut> {
     serde_json::from_str("null").expect("schema default")
@@ -101681,6 +101934,10 @@ fn default_knowledge_list_output_open_draft_out_base_revision() -> Integer {
 fn default_knowledge_list_output_open_draft_out_bytes_delta() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_knowledge_list_output_open_draft_out_drafted_from(
+) -> KnowledgeListOutputOpenDraftOutDraftedFrom {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_list_output_prefixes() -> Vec<DirectoryPrefix> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -107132,6 +107389,10 @@ fn default_namespace_worklist_output_open_draft_out_base_revision() -> Integer {
 fn default_namespace_worklist_output_open_draft_out_bytes_delta() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_namespace_worklist_output_open_draft_out_drafted_from(
+) -> NamespaceWorklistOutputOpenDraftOutDraftedFrom {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_worklist_entry_open_drafts() -> Option<Vec<NamespaceWorklistOutputOpenDraftOut>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -109480,6 +109741,42 @@ fn default_ui_vitals_output_recorded() -> bool {
 }
 fn default_ui_vitals_output_route() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_usage_month_output_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_usage_month_output_law() -> Option<UsageLaw> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_usage_month_output_fallback_lines() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_usage_lines_clickhouse_compute() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_usage_lines_clickhouse_storage() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_usage_lines_postgres() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_usage_lines_loom_workers() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_usage_lines_loom_web() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_usage_lines_bucket() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_usage_lines_network() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_usage_org_dollars() -> Option<UsageLines> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_usage_org_total_usd() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_webhook_deliveries_output_deliveries() -> Vec<WebhookDelivery> {
     serde_json::from_str("[]").expect("schema default")

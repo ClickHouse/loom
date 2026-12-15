@@ -991,7 +991,9 @@ class KnowledgeGetInput(BaseModel):
 
     # `mine`: also serve your open draft of this document with its text.
     draft: Literal["mine"] | None = None
-    # A writer reads this draft of the document with its text.
+    # Read this draft of the document with its text: a writer of the namespace, its author,
+    # or, for a draft with `drafted_from: "code"` on a repository's trunk, any reader of
+    # the trunk.
     draft_id: str | None = Field(default=None, min_length=36, max_length=36)
 
 
@@ -1339,9 +1341,10 @@ class KnowledgeGetOutput(BaseModel):
     # decided within 30 days; without its text. It, `draft` and `drafts` are also served
     # with `found: false`, for the drafts of a deleted document.
     your_draft: DraftOut | None = None
-    # With its text: the draft `draft_id` names (a writer of the namespace or its author),
-    # or with `draft: "mine"` the open one `your_draft` names; null for a draft you may
-    # not read.
+    # With its text: the draft `draft_id` names (a writer of the namespace, its author, or,
+    # for a draft with `drafted_from: "code"` on a repository's trunk, any reader of the
+    # trunk, who is served no `review`), or with `draft: "mine"` the open one `your_draft`
+    # names; null for a draft you may not read.
     draft: DraftOut | None = None
     # For a writer of the namespace: every draft of the document from the last 30 days,
     # open first, then the newest, without their text; null for a viewer.

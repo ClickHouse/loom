@@ -983,6 +983,7 @@ call a minute that the header's task bell and the Tasks page share.
 - **The panel.** A question's panel shows the question and its context, whom it is for, the options with the
   recommendation, its links, up to three precedents like it and the run that asked. The precedents and the run are
   read with the person's own grants, in the question's namespace and the run's namespace when the person reads it.
+  With the run read, the linked pull request's number opens its review brief in the asking run's repository.
   A closed question shows the option chosen and, when the person can read the decision, its own words, its
   reasoning and who answered.
 - **Answer.** **Answer** opens a dialog with the whole question that starts on the recommended option: **Accept
@@ -1060,7 +1061,7 @@ A question is a task of kind `question`: `task.get`, `task.list`, `task.history`
 - **Only these ops write it.** `task.create` refuses the kind (422), and `task.update`, `task.unblock`, `task.reopen` and
   `task.reassign` refuse a question (422), so its brief, poster and inbox stay as the ask wrote them.
 - **No answer on the task.** Its `outcome` holds the choice and where the decision is, never the answer's text, its
-  note or who answered. The answer's `done` event and the task's `last_actor` name `process:question_answer`: who
+  note or who answered. The answer's `done` event and the task's `last_actor` name `system:question_answer`: who
   answered is in the decision alone.
 - **For you.** `task.list` with `for_me` leaves out the questions for another person. `task.counts` answers `for_me` on
   each row, and with `question_namespaces` (up to 20) it also counts the open questions of those namespaces in

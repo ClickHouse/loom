@@ -472,6 +472,12 @@ from it: `code.tests_for` and the closest-test scoring read that table, as a bui
 release behind does, and none of them sees a contract kind
 ([rolling upgrades](rolling-upgrades.md), rule 214).
 
+A Java file's routes come from `java_routes.py`, which gives none from a file whose tree
+has a syntax error: each of its skips proves that something is absent, and a partly read
+tree cannot show an absence. Every Java file that names a route framework's package or has
+such an error takes the rule that lets the test facets ride the symbol stage, so a re-read
+that gives its routes up tombstones the routes of the earlier read.
+
 Extraction is `contract_facets(pf, path)` in `code/domain/extract/contract_facets.py`,
 regexes over the source with the import bindings read once per file:
 

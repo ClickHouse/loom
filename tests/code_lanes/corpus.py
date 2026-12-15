@@ -149,7 +149,8 @@ LANES: tuple[Lane, ...] = (
         "java/",
         "java",
         "a record, a Spring / JDBC repository and the SQL it runs, a generic interface, a "
-        "generic annotated class with a constructor and delegating calls",
+        "generic annotated class with a constructor and delegating calls, and Spring, JAX-RS "
+        "and Micronaut controllers whose annotation routes are facets",
         limits="`extends` / `implements` derive no inherits edge",
     ),
     Lane(
@@ -423,7 +424,12 @@ def _summarize() -> dict[str, Any]:
                 facets.extend(pl.manifest_facets(rel, source.decode("utf-8", "replace")))
             if is_notebook_path(rel):
                 facets.extend(cell_facets(pf.source))
-        elif pf.lang in ("go", "java", "ruby"):
+        elif pf.lang == "java":
+            # SQL islands and the Spring, JAX-RS and Micronaut routes
+            from server.code.domain.extract.java_routes import route_facets
+
+            facets = [*_code_units(pf).facets, *route_facets(pf)]
+        elif pf.lang in ("go", "ruby"):
             facets = _code_units(pf).facets
         elif pf.lang in LANE_UNIT_LANGS and hasattr(lane_module(pf.lang), "facets"):
             # the routes of a C# or PHP file

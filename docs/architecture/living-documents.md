@@ -86,8 +86,10 @@ becomes a warning, never a refusal. An anchor's key hashes its section key, chan
 text, so the same declaration in the same section is the same anchor across revisions.
 A `<!-- loom:… -->` line other than `loom:covers` draws `bad_syntax`, except the markers
 Loom writes into an instruction file (the learned section's start, a setup block's ends,
-a memory's marker): the repository documents mirror reads `AGENTS.md` and `CLAUDE.md`,
-and the writer cannot drop those markers without breaking the instruction sync.
+a memory's marker) and into a pull request description (its Loom decisions block's start
+and end markers, `<!-- loom:decisions-start … -->` and `<!-- loom:decisions-end`). The
+repository documents mirror reads `AGENTS.md` and `CLAUDE.md`, and the writer cannot drop
+the instruction markers without breaking the instruction sync.
 
 The repository scope is the first level that applies: the trunk the document's
 namespace is, then its `repo:` tags, then its `loom-repo:` value, then its namespace's
@@ -972,8 +974,11 @@ answers 503 `rules_changed` (it has no embedding); a bulk entry is refused the s
 
 **Effective state.** A stored `open` draft is open while its base holds: the live
 revision equals its `base_revision`. A draft at a new address that replaces others (base
-0 with stored `replaces`) holds while nothing is live there, and a base-0 draft without
-them, of a document no write numbered, while that document is live at revision 0. Every
+0 with stored `replaces`) holds while nothing is live there, and so does a base-0 draft
+the code drafter wrote (agent `loom-code-docs`, route `internal:code_draft`, which holds
+every write as a draft, a person's and the first version too): `drafts.creates` reads
+both as a new document's. Any other base-0 draft, of a document no write numbered, holds
+while that document is live at revision 0. Every
 reader derives the state from the live head (`drafts.effective_state`), so a draft that
 an N-1 write or a crash overtook reads `outdated` everywhere and never counts toward the
 limits. The documents effect of each write (`document_effects`) writes `outdated` on the

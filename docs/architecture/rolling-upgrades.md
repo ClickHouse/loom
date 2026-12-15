@@ -6182,7 +6182,23 @@ full stop covers it.
      [upgrades](../operations/upgrades.md#rollback). The mixed-version gate does not
      check this rule.
 
-319. **An MCP request's `id` is bounded by N only** (`POST /mcp`; no migration, no stored
+319. **Drafts from code** (route `internal:code_draft`, no migration): N reads a base-0
+     draft by `loom-code-docs` (`drafts.CODE_DRAFT_AGENT`) with no live document as
+     open (`drafts.creates`, and `_effective_open` and `expired` in
+     `server/knowledge/store/document_drafts.py`); N-1 reads it as outdated, so it
+     neither counts nor lists it and refuses its publish. No such draft exists until
+     the op that drafts documents from code answers, and that op waits until every
+     replica runs a build that holds migration `CODE_DRAFT_READER_MIGRATION`
+     (`server/knowledge/app/code_drafts.py`), the first migration merged after this
+     reader, so every replica it counts reads such a draft as open. In this build
+     nothing calls the route. N serves `DraftOut.creates`, `DraftOut.drafted_from` and
+     `OpenDraftOut.drafted_from`, which N-1 leaves out: a dashboard page from N reading
+     N-1's answer lists no new document's drafts and reads one as building on revision
+     0 until the upgrade completes. N-1 answers a trunk reader's read of a code draft
+     `draft: null`. The stored draft row is one N-1 reads, and nothing new is stored.
+     The mixed-version gate does not check this rule.
+
+320. **An MCP request's `id` is bounded by N only** (`POST /mcp`; no migration, no stored
      form): N answers invalid request `-32600` under the id `loom-transport`, and runs
      nothing, for a request whose `id` is not a string of valid UTF-8 and at most 4,096
      bytes as JSON with every non-ASCII character escaped or an integer of at most 128

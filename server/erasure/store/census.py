@@ -1130,9 +1130,11 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.memory_exposure_breadth_hourly": "hourly exposure breadth per actor/agent; no keys.",
     "loom.agent_cost_rollup_daily": "cost aggregates per (org, namespace, agent, day, operation).",
     "loom.usage_meter": (
-        "the billing record: each process's running request counts and model spend per "
-        "(org, day, meter); counts keyed by org name, no namespace, user or content; "
-        "expires after 400 days."
+        "the billing record: each process's running request counts, model spend and "
+        "published revisions per (org, day, meter), and under the Postgres authority the "
+        "cost rollup's ClickHouse work and bytes held per org, with '-' for work of no "
+        "org; numbers keyed by org name, no namespace, user or content; expires after "
+        "400 days."
     ),
     "loom.namespace_finding_counts": (
         "counts of findings per (org, namespace, day): rule codes and kind names the "

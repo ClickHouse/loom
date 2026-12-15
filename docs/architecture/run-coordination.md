@@ -883,7 +883,7 @@ closes the task. The handlers are in `server/tasks/app/questions.py`, the pure r
 
 - **The inbox.** A question asked without `to` waits in `default_inbox(run namespace)`,
   which the first ask registers with the run's namespace as its owner and
-  `process:question_inbox` as its creator. The inbox's owner namespace decides who
+  `system:question_inbox` as its creator. The inbox's owner namespace decides who
   answers: its writers. `inbox.register` refuses a new name starting with `questions-`
   other than the caller namespace's own default (`reserved_for_questions`), so no
   namespace takes another's before its first question. An ask names the inbox in its

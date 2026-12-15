@@ -211,6 +211,8 @@ class _Read:
         self.facts: dict[str, Any] = {}
         self.skipped: list[str] = []
         self.code_entries: list[Any] = []
+        self.code_subjects: list[str] = []
+        self.code_namespaces: list[str] = []
 
     async def guarded(self, name: str, step: Callable[[], Any]) -> None:
         try:
@@ -298,6 +300,21 @@ class _Read:
         self.facts["repos"] = len(names)
         self.facts["repo_entries"] = len(readable)
         self.facts["repo_names"] = names[:3]
+        self.code_subjects = subjects
+        self.code_namespaces = list(
+            dict.fromkeys(str(getattr(c, "namespace", "")) for c in readable)
+        )
+
+    async def code_calls(self) -> None:
+        """The `code.*` calls the model made over MCP in the code namespaces the agent may
+        read, added to its usage: such a call fills in no agent, so the agent's rows do
+        not hold it. A plugin hook's calls are not the model's and stay out."""
+        if not (self.code_subjects and self.code_namespaces):
+            return
+        for op, n in (
+            await self.store.code_calls(self.code_namespaces, self.code_subjects)
+        ).items():
+            self.usage[op] = self.usage.get(op, 0) + n
 
     def in_process_facts(self) -> None:
         # Indexed repos in the org (which of them this agent may read is
@@ -348,6 +365,7 @@ async def _compute(org: str, namespace: str, agent: str, window_seconds: int) ->
         "records",
         "row_shapes",
         "code_access",
+        "code_calls",
         "shown_hints",
     ):
         await rd.guarded(name, getattr(rd, name))

@@ -2538,6 +2538,15 @@
             ]
           }
         },
+        "usage": {
+          "class": "UsageOps",
+          "methods": {
+            "month": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "webhook": {
           "class": "WebhookOps",
           "methods": {
