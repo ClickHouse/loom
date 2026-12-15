@@ -101,7 +101,7 @@ def counts_fingerprint(state: IndexState) -> str:
     """The watermarks whose move changes the code_* row counts (not the PR
     cursor — see _COUNTS_KEYS). `scip_commit_jvm` is appended only when set, so a
     namespace without a JVM tier keeps the fingerprint of a build that has none,
-    and the builds of a rolling upgrade read each other's shared rows (rule 314)."""
+    and the builds of a rolling upgrade read each other's shared rows (rule 315)."""
     parts = [str((state.get(k) or {}).get("value") or "") for k in _COUNTS_KEYS]
     if jvm := (state.get("scip_commit_jvm") or {}).get("value"):
         parts.append(str(jvm))
