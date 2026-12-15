@@ -279,10 +279,11 @@ class KeeperControlState:
         was sent and its answer lost to a transient network error, so the refusal does not
         prove no write landed. A read-back at this call's `gen` answers revision 1 (even if a
         later `cas` moved the body on, `gen` is kept); a live key someone else created answers
-        False; a tombstoned key is revived by a compare-and-set from the tombstone's revision
-        and generation with a new `gen`, so its revision never restarts and the row is never
-        recreated. `Node exists` also reads back the same way. `_revive` checks the write
-        deadline before its `ALTER … UPDATE`, so a revive after the deadline is refused
+        False, whatever the insert error was; a tombstoned key is revived by a
+        compare-and-set from the tombstone's revision and generation with a new `gen`, so its
+        revision never restarts and the row is never recreated. `Node exists` also reads back
+        the same way. `_revive` checks the write deadline before its `ALTER … UPDATE`, so a
+        revive after the deadline is refused
         without sending it; a read-back with no row and an error that is not `Node exists` is
         raised. The revive answer is the revision written. False can also mean this call's
         revive landed and a later incarnation superseded it before the read-back; `mutate`
@@ -301,7 +302,7 @@ class KeeperControlState:
                 return 1
             if now is not None and is_tombstone(now.body):
                 return await self._revive(key, now, by, gen, body)
-            if key_exists(e):
+            if now is not None or key_exists(e):
                 return False
             raise
 
