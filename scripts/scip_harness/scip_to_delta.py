@@ -41,6 +41,7 @@ the test then runs from the factory occurrence's end to the token.
 from __future__ import annotations
 
 import argparse
+import bisect
 import hashlib
 import json
 import mmap
@@ -1643,6 +1644,8 @@ def _convert_document(doc, run: _Run) -> dict | None:
         # apply would retire the one the file had; skipped, the file keeps its rows, marked
         raise _OverloadsIncomplete("a factory call, and the constructor scan skipped a document")
     fn_defs.sort()
+    fn_starts = [(d_line, d_col) for d_line, d_col, _dq, _dsig in fn_defs]
+    all_def_lines.sort()
     # innermost-first when spans exist: sort widest-first per start so a
     # later (narrower) containing span overwrites a wider one
     fn_spans.sort(key=lambda t: (t[0], -t[1]))
@@ -1662,13 +1665,14 @@ def _convert_document(doc, run: _Run) -> dict | None:
             # but an intervening definition of ANY kind (a field with an
             # initializer, a nested type) means the reference is not inside
             # the preceding callable — decline the edge rather than guess.
-            for d_line, d_col, dq, dsig in reversed(fn_defs):
-                if (d_line, d_col) > (line, col):
-                    continue
-                if run.is_jvm and any(d_line <= b <= line for b in all_def_lines if (b != d_line)):
-                    break
-                encl = (dq, dsig)
-                break
+            # Both lookups bisect the sorted positions, whatever order the
+            # producer wrote its occurrences in.
+            i = bisect.bisect_right(fn_starts, (line, col))
+            if i:
+                d_line, _d_col, dq, dsig = fn_defs[i - 1]
+                j = bisect.bisect_right(all_def_lines, d_line)  # the next definition line
+                if not (run.is_jvm and j < len(all_def_lines) and all_def_lines[j] <= line):
+                    encl = (dq, dsig)
         return encl
 
     edges = []

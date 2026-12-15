@@ -397,9 +397,6 @@ def test_the_jvm_batch_carries_version_three():
     versions 1 and 2 only during a rolling upgrade: it refuses the batch instead of
     advancing the C++ watermark on a producer it does not know. Other producers stay
     on version 1, or 2 for a delta that lists skipped files."""
-    import sys
-
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "scip_harness"))
     delta = c.convert("/dev/null", set(), [], "c" * 40, "", delta_version=3)
     assert delta["delta_version"] == 3
     assert c.convert("/dev/null", set(), [], "c" * 40, "")["delta_version"] == 1
@@ -445,3 +442,30 @@ def test_same_line_methods_attribute_calls_by_column():
     (edge,) = out["edges"]
     assert edge["from_qualified_name"].endswith("::A.a")
     assert edge["to_qualified_name"].endswith("::A.target")
+
+
+def test_call_attribution_does_not_depend_on_the_producers_occurrence_order():
+    """The SemanticDB format promises no occurrence order, and the Scala converter
+    keeps the payload's. A call inside `b` binds to `b`, and a call in a field
+    initializer after it binds to nothing, however the occurrences are ordered."""
+    occs = [
+        _occ(_SCALA + "example/A#a().", 1, 6, 7, 1),  # def a
+        _occ(_SCALA + "example/A#b().", 5, 6, 7, 1),  # def b
+        _occ(_SCALA + "example/A#target().", 6, 4, 10, 0),  # target() inside b
+        _occ(_SCALA + "example/A#prefix.", 9, 6, 12, 1),  # val prefix = target()
+        _occ(_SCALA + "example/A#target().", 9, 15, 21, 0),
+        _occ(_SCALA + "example/A#target().", 12, 6, 12, 1),  # def target
+    ]
+    for order in (occs, occs[::-1], [occs[i] for i in (4, 0, 5, 2, 3, 1)]):
+        doc = _document("src/main/scala/example/A.scala", order)
+        run = c._prepare(
+            _index(doc),
+            pb,
+            source_root=None,
+            exclude_generated=False,
+            path_prefix="",
+            skips=c._Skips(),
+        )
+        (edge,) = c._convert_document(doc, run)["edges"]
+        assert edge["from_qualified_name"].endswith("::A.b")
+        assert edge["to_qualified_name"].endswith("::A.target") and edge["line"] == 7  # 1-based
