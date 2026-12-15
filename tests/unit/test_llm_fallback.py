@@ -76,6 +76,7 @@ def _down(last: BaseException) -> ProviderUnavailableError:
         (_http_error(401), False),
         (_http_error(403), False),
         (_http_error(404), False),
+        # Any other failure, such as an answer that does not parse.
         (ValueError("bad json"), False),
     ],
 )

@@ -388,18 +388,17 @@ $PS run --base-url http://127.0.0.1:7790 --port 17998 --out stall-pg.json
 $PS compare stall-ch.json stall-pg.json
 ```
 
-`run` writes its corpus into a fresh org and exits 1 when a row does not hold, apart from
-a gap row (below). A request the store refuses (503 `BACKEND_UNAVAILABLE`) is resent, at
-most twice. `run` refuses a server whose `/v1/health` reports the fake embedder, an LLM
-provider other than `local`, adaptive thresholds on or no `build_commit`, and names the
-setting to fix. Gates calibrated on the stub's vectors mark distinct corpus facts as
-duplicates, and a calibration probe is an embed that a row could stall. `run` also refuses a
-`--stall-s` (30 s) that does not pass every selected row's bound plus `--slack-s` (1 s, what
-a wait may pass its bound by): the stub would fail the call before the server's bound ran
-out. `compare` refuses two runs of one authority or of two builds, and exits 1 when the two
-authorities served a different list for any request. The ask's recency rerank is off: it
-ranks rows by the second each was written, which differs from run to run. The bounds are the
-catalog defaults:
+`run` writes its corpus into a fresh org and exits 1 when a row does not hold. A request the
+store refuses (503 `BACKEND_UNAVAILABLE`) is resent, at most twice. `run` refuses a server
+whose `/v1/health` reports the fake embedder, an LLM provider other than `local`, adaptive
+thresholds on or no `build_commit`, and names the setting to fix. Gates calibrated on the
+stub's vectors mark distinct corpus facts as duplicates, and a calibration probe is an embed
+that a row could stall. `run` also refuses a `--stall-s` (30 s) that does not pass every
+selected row's bound plus `--slack-s` (1 s, what a wait may pass its bound by): the stub
+would fail the call before the server's bound ran out. `compare` refuses two runs of one
+authority or of two builds, and exits 1 when the two authorities served a different list for
+any request. The ask's recency rerank is off: it ranks rows by the second each was written,
+which differs from run to run. The bounds are the catalog defaults:
 
 | Call                                        | Bound             | Op          | The answer                                                              |
 | ------------------------------------------- | ----------------- | ----------- | ----------------------------------------------------------------------- |
@@ -425,12 +424,6 @@ call has no bound below the LLM client's request timeout, so the harness fails i
 instead of stalling it. The judge runs only while the search's wall budget affords its
 round: on a host slow enough to spend that budget, its row reports the call as never
 reached.
-
-A row may name a known server gap and the problem the gap leaves. It then reports `gap`
-instead of `FAIL` while that problem is the only one it has, so `run` exits 0 while every
-other row holds. Any other problem on a gap row fails the run, and so does a gap row that
-holds: the change that closes the gap drops the row's `gap`. No row names a gap on the
-server as it is.
 
 ### Sweeps and A/B
 
