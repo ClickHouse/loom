@@ -716,13 +716,16 @@ def test_listing_budget_chars_over_four():
     # on every listing here: no curated listing carries the op a string or a regex in
     # documents needs, or the one that filters documents by date, folder, format, block
     # type or every tag.
-    assert _tok({"tools": _listing("core", True)}) <= 10_201
+    # `blacklist.add`'s WHEN NOT sentence on keeping a name out of the entity graph (38
+    # tokens, 39 on the next listing): an agent asked to forget a name must not refuse
+    # every write that contains it when an admin can mark it not an entity.
+    assert _tok({"tools": _listing("core", True)}) <= 10_239
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
     # `loom_op` and `loom_code_read` carry `anthropic/maxResultSizeChars` (about 12
     # tokens each where listed): a capped reply with its note must reach the model inline.
-    assert _tok({"tools": _listing("core", False)}) <= 6_733
+    assert _tok({"tools": _listing("core", False)}) <= 6_772
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it and the op its names come from
     # (82 tokens).

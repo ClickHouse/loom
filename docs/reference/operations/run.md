@@ -144,6 +144,8 @@ Close a run opened with run.begin — call EXACTLY ONCE when the task ends.
 | `retain` | `Literal['', 'keep', 'demote', 'expire']` | `''` | What happens to the rows this run wrote. '' = the server default (settings.memory_run_complete_retain, `keep`). |
 | `summary` | `RunSummary \| None` | `None` | What the run did and dropped, stored on the run. |
 | `checks` | `list[CheckIn]` | *(computed)* | The checks the run ran, at most 50, stored as `run.progress` stores them. |
+| `commits` | `list[CommitIn]` | *(computed)* | The commits the run made, at most 50, stored as `run.progress` stores them. |
+| `pr_number` | `int \| None` | `None` | The pull request the run opened, as `run.progress` takes it; null for none. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -164,6 +166,7 @@ Close a run opened with run.begin — call EXACTLY ONCE when the task ends.
 | `demoted` | `int` | Rows whose confidence was lowered by `retain=demote`. |
 | `expiring` | `int` | Rows given an expiry by `retain=expire`. |
 | `checks_recorded` | `int` | The checks stored, one for each distinct check id the call sent. |
+| `commits_recorded` | `int` | The commits stored: those of the call's distinct shas the run had not reported. |
 
 ## `run.get`
 
@@ -197,6 +200,9 @@ Replay one run: goal, status, final response, the memories it relied on, the mem
 | `own` | `bool` | True when the run is the caller's own: its principal is one of the caller's spellings. |
 | `checks` | `list[CheckSummaryView]` | Each check name the run reported, by name, with its newest result and streak; empty when the checks cannot be read (`run_get: checks_failed` in `degraded`). |
 | `check_runs` | `list[CheckRowView]` | The run's newest checks, at most 200, newest first. |
+| `intents` | `list[IntentView]` | What the run reported changing in its repository (run.intent), the most recently reported first, at most 500. |
+| `intents_expired` | `bool` | True when the run began more than 30 days ago, longer than intents are kept, and it lists none: any it reported have expired. |
+| `code` | `RunCode` | The commits and pull requests the run produced, and why each pending commit is pending; empty when they cannot be read (`run_get: code_failed` in `degraded`). |
 
 ## `run.grade`
 
@@ -223,6 +229,38 @@ A verdict on a CLOSED run, usually days after it — a maintainer confirmed the 
 | `unchanged` | `int` | Closed runs that already carried this grade, source, reason and ref. |
 | `memories_counted` | `int` | Distinct memories the graded runs relied on (memories_used). |
 | `proposals_decided` | `list[RunGradeProposal]` | Proposals the owner-set `auto` policy rejected on this grade, each at `reject_after_fails` failed graded runs; no policy accepts a proposal. |
+
+## `run.intent`
+
+Record what a run is changing (files, symbols, a diff) and hear of the other active runs on the same code: the same file, the same symbol, or a caller of a changed symbol.
+
+`POST /v1/run.intent` · MCP `loom_run_intent` · role `writer` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `agent` | `str` | `''` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
+| `run_id` | `str` | `''` | The run; "" names the run the X-Loom-Run-Id header names (the coding plugins send it), which must be active in this namespace. |
+| `repo` | `str` | `''` | The repository: owner/name, a remote URL or `repo:<id>`; "" is the run's. |
+| `branch` | `str` | `''` | The branch the change is on; "" is the run's. |
+| `paths` | `list[str]` | *(computed)* | Repository-relative paths of the files being changed. |
+| `symbols` | `list[str]` | *(computed)* | Qualified names of the symbols the run plans to change. |
+| `diff` | `str` | `''` | A unified diff of the change, as code.impact takes it: the definitions its hunks touch and their callers are recorded too. |
+| `summary` | `str` | `''` | What the run plans to change, one sentence; stored on declared intents only. |
+| `source` | `Literal['edited', 'declared']` | `'edited'` | `declared` for what the run plans (the answer then also lists `changed_on_trunk`), `edited` for what it has changed. |
+| `subagent` | `str` | `''` | The host's id of the subagent that made the change; "" for the main agent. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `recorded` | `int` | The intent rows written: one per file, symbol and caller. |
+| `run_id` | `str` | The run the intents were recorded under. |
+| `overlaps` | `list[Overlap]` | The other active runs on the same code, the closest first, at most 20. |
+| `changed_on_trunk` | `list[TrunkChange]` | On a `declared` call, your files that changed on trunk since the run's base commit, at most 20. |
+| `cause` | `Literal['', 'repo_not_indexed', 'no_repository', 'run_not_active', 'off_record']` | Why less was done: `off_record` (the run records nothing), `run_not_active`, `no_repository` (neither the call nor the run names a repository): nothing recorded; `repo_not_indexed`: files and named symbols recorded; no diff, caller or… |
+| `truncated` | `bool` | True when an overlap read reached its row limit: the least recently seen intents of other runs were left out. |
 
 ## `run.list`
 
@@ -255,7 +293,7 @@ A page of a namespace's agent runs and their match count (`total`), filtered and
 
 ## `run.progress`
 
-Record what the run reports about its live state and the checks it ran.
+Record what the run reports: its live state, the checks it ran, the commits it made and the pull request it opened.
 
 `POST /v1/run.progress` · MCP `loom_run_progress` · role `writer` · idempotent · not listed under the MCP `all` toolset
 
@@ -277,14 +315,17 @@ Record what the run reports about its live state and the checks it ran.
 | `base_commit` | `str \| None` | `None` | The commit the run's work started from, hex; null keeps. |
 | `task_id` | `str \| None` | `None` | The task the run works on now; null keeps. |
 | `checks` | `list[CheckIn]` | *(computed)* | The checks the run ran, at most 50: stored whatever the run's status and whoever of the namespace's writers reports them (a CI job included), one for each check id. |
+| `commits` | `list[CommitIn]` | *(computed)* | The commits the run made, at most 50: stored whatever the run's status and whoever of the namespace's writers reports them, once a sha, while the run has a repository. |
+| `pr_number` | `int \| None` | `None` | The pull request the run opened in its repository; null for none. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `run_id` | `str` | The run the report named. |
 | `state_recorded` | `bool` | Whether the run's live state was written. |
 | `checks_recorded` | `int` | The checks stored, one for each distinct check id the call sent. |
+| `commits_recorded` | `int` | The commits stored: those of the call's distinct shas the run had not reported. |
 | `live_signal_at` | `str` | When the run first reported live state, ISO UTC; "" before. |
-| `skipped` | `list[str]` | The fields not applied, each "field: reason": `run is <status>`, `not the run's person`, `older signal`, `blacklisted` or `run already has a repository`. |
+| `skipped` | `list[str]` | The fields not applied, each "field: reason": `run is <status>`, `not the run's person`, `older signal`, `blacklisted`, `run already has a repository` or `run has no repository` (commits and a pull request need one). |
 
 ## `run.reliance`
 

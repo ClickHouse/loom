@@ -318,6 +318,27 @@ async def one_document(
     )
 
 
+async def head_notes(
+    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+) -> dict[tuple[str, int], tuple[str, str]]:
+    """(source_uri, revision) -> the live revision's change note and the person who
+    published it from a draft, for each of `source_uris` with a live document."""
+    if not source_uris:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT source_uri, revision, change_note, published_by
+        {_DOCS} AND source_uri IN {{uris:Array(String)}} AND superseded_at IS NULL
+        LIMIT {{n:UInt32}}
+        """,
+        params={"org": org, "ns": namespace, "uris": source_uris, "n": len(source_uris)},
+    )
+    return {
+        (str(r["source_uri"]), int(r["revision"])): (str(r["change_note"]), str(r["published_by"]))
+        for r in rows
+    }
+
+
 async def document_chunks(
     org: str, namespace: str, source_uris: list[str], model: str, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:

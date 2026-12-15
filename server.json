@@ -59,7 +59,12 @@
         "mcp-server",
         "clickhouse",
         "claude-code",
-        "codex"
+        "codex",
+        "coding-agents",
+        "cursor",
+        "code-index",
+        "memory-linked-to-code",
+        "decision-records"
       ]
     }
   }

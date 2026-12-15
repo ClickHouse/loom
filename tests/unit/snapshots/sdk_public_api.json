@@ -1110,6 +1110,26 @@
               "body",
               "options"
             ],
+            "legal_hold_get": [
+              "body",
+              "options"
+            ],
+            "legal_hold_list": [
+              "body",
+              "options"
+            ],
+            "legal_hold_place": [
+              "body",
+              "options"
+            ],
+            "legal_hold_release": [
+              "body",
+              "options"
+            ],
+            "legal_hold_update": [
+              "body",
+              "options"
+            ],
             "list": [
               "body",
               "options"
@@ -1982,6 +2002,22 @@
               "body",
               "options"
             ],
+            "domain_add": [
+              "body",
+              "options"
+            ],
+            "domain_list": [
+              "body",
+              "options"
+            ],
+            "domain_remove": [
+              "body",
+              "options"
+            ],
+            "domain_verify": [
+              "body",
+              "options"
+            ],
             "get": [
               "body",
               "options"
@@ -2168,6 +2204,10 @@
               "options"
             ],
             "grade": [
+              "body",
+              "options"
+            ],
+            "intent": [
               "body",
               "options"
             ],
@@ -4357,7 +4397,9 @@
           "retain",
           "used_versions",
           "summary",
-          "checks"
+          "checks",
+          "commits",
+          "pr_number"
         ],
         "get": [
           "run_id"
@@ -4369,6 +4411,17 @@
           "source",
           "reason",
           "ref"
+        ],
+        "intent": [
+          "run_id",
+          "paths",
+          "symbols",
+          "diff",
+          "summary",
+          "source",
+          "repo",
+          "branch",
+          "subagent"
         ],
         "list": [
           "agent",
@@ -4395,7 +4448,9 @@
           "head_sha",
           "base_commit",
           "task_id",
-          "checks"
+          "checks",
+          "commits",
+          "pr_number"
         ],
         "reliance": [
           "run_id",

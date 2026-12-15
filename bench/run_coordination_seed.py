@@ -22,6 +22,14 @@ the first `--active` runs at once as every reader of several runs sums them up
 (`summaries`, four slices at a time), each reported from `system.query_log` as for
 `run_state`.
 
+`--table code_run_links` writes the links of `--runs` runs of one repository over
+`--namespaces` namespaces, `--commits-per-run` commits a run, as the server leaves them:
+each commit resolved, a `linked` row under its pull request and the `moved` version of
+its pending row, recorded over the last `--days` days, and `--pending` commits of the
+last 29 days left pending. Then it reads one page of the resolver's pending scan
+(`pending`) and `--point-reads` seeded runs' links one by one as `run.get` reads them
+(`for_run`), each reported from `system.query_log` as for `run_state`.
+
 `--progress-rate N` sends `run.progress` to a server N times a second for `--seconds`,
 open loop (report i starts at start + i / N whatever the earlier ones did), spread over
 `--namespaces` namespaces with `--runs-per-namespace` runs begun in each first. Every
@@ -40,6 +48,17 @@ process; raise the org's and the namespaces' buckets with
 `POST /v1/admin/ratelimit.set` and the org's cap with `POST /v1/admin/tenant_inflight.set`
 to measure the op rather than the limits.
 
+`--table run_intents` writes intent rows the same way, in one repository: `--live` live
+runs (active, reported within the hour), each with `--paths` path rows, the first of them
+on one shared file; and with `--finished-days N`, 50 finished runs a day for N days
+(`run_state.status = 'completed'`), each with 40 radius rows on the shared file. Then it
+runs `--overlap-reads` overlap reads of the shared file, as `run.intent` makes them
+(`overlap_hits` under sequential consistency), checks they return every live run's row on
+the file and none of a finished run's, and prints from `system.query_log` their rows,
+bytes, duration and memory beside the same read without its live filter, and
+`EXPLAIN indexes = 1` of `run.get`'s read of one run's intents, which the `run_id` bloom
+index narrows inside the repository.
+
 Free: no provider is called. The rows land under the org `--org` (default
 `run-coord-<run>`, one per run), and nothing is deleted, so point it at a private
 ClickHouse.
@@ -50,6 +69,11 @@ ClickHouse.
     PYTHONPATH=$PWD .venv/bin/python bench/run_coordination_seed.py --table run_checks \
         --runs 100000 --checks-per-run 20 --namespaces 20 --active 5000 --point-reads 200 \
         --days 395
+    PYTHONPATH=$PWD .venv/bin/python bench/run_coordination_seed.py --table run_intents \
+        --live 50 --paths 200 --finished-days 30 --overlap-reads 50
+    PYTHONPATH=$PWD .venv/bin/python bench/run_coordination_seed.py --table code_run_links \
+        --runs 5000 --commits-per-run 50 --pending 2000 --namespaces 10 --days 365 \
+        --point-reads 200
     PYTHONPATH=$PWD .venv/bin/python bench/run_coordination_seed.py --progress-rate 500 \
         --seconds 60 --namespaces 10 --senders 4 --base-url http://localhost:7790
 """
@@ -70,10 +94,12 @@ from typing import Any
 import httpx
 
 from server.code.domain.index.remote import repo_tag
+from server.code.store import run_links
 from server.core.ch import get_client, own_write_reads, query_tag
 from server.core.ch_names import database
 from server.core.datetimes import naive_utc_now_ms
 from server.tasks.store import run_checks
+from server.tasks.store.run_intents import overlap_hits
 from server.tasks.store.run_state import fetch_state, namespace_states
 
 _BATCH = 10_000
@@ -90,6 +116,27 @@ _CHECK_NAMES = ("pytest", "ruff", "mypy", "eslint", "go test")
 _CHECK_RESULTS = ("fail", "fail", "fail", "pass", "pass", "skipped", "error", "pass")
 # A prime step that scatters the runs over the whole window, a year included.
 _SPREAD = 104_729
+# The query tags of the overlap reads, with and without their live filter.
+_OVERLAP_TAG = "bench.run_intents_overlap"
+_UNFILTERED_TAG = "bench.run_intents_unfiltered"
+# The file every seeded run changes, and the repository it is in.
+_SHARED = "src/billing/shared.py"
+_INTENT_REPO = "github.com/acme/billing"
+# Finished runs a day, and the radius rows each holds on the shared file.
+_FINISHED_PER_DAY = 50
+_FINISHED_RADIUS = 40
+# The overlap read's statement without the live filter, for comparison: the store's
+# file arm, grouped and ordered as the store reads it.
+_UNFILTERED_SQL = """
+SELECT repo_id, path, symbol, namespace, run_id, kind, source,
+       argMax(summary, last_seen) AS o_summary, max(last_seen) AS seen_last
+FROM loom.run_intents
+PREWHERE org = {org:String} AND (repo_id, path) IN {files:Array(Tuple(String, String))}
+WHERE NOT (namespace = {ns:String} AND run_id = {rid:String})
+GROUP BY repo_id, path, symbol, namespace, run_id, kind, source
+ORDER BY seen_last DESC, repo_id, path, symbol, namespace, run_id, kind, source
+LIMIT 5000
+"""
 
 
 def state_rows(
@@ -185,6 +232,118 @@ def check_rows(
                 }
             )
     return rows
+
+
+def link_rows(
+    org: str,
+    runs: int,
+    namespaces: int,
+    per_run: int,
+    *,
+    now: datetime,
+    days: int = 365,
+    pending: int = 0,
+) -> list[dict[str, Any]]:
+    """The links of `runs` runs of one repository of `org`, `per_run` commits each, every
+    commit resolved: a `linked` row under the run's pull request and the `moved` version
+    of its pending row, both with the commit's first `recorded_at` inside the last `days`
+    days. Then `pending` commits of other runs, recorded in the last 29 days and left
+    pending. Each row carries every column."""
+    span_s = max(days * 86_400 - 3600, 3600)
+    version = time.time_ns()
+    repo_id = repo_tag(f"github.com/{org}/repo").removeprefix("repo:")
+
+    def row(i: int, n: int, sha: str, state: str, source: str, at: datetime) -> dict[str, Any]:
+        return {
+            "org": org,
+            "repo_id": repo_id,
+            "pr_number": n,
+            "namespace": f"ns-{i % max(namespaces, 1)}",
+            "run_id": f"run-{i:08d}",
+            "sha": sha,
+            "agent": f"agent-{i % 8}",
+            "user_id": "-",
+            "session_id": f"s-{i}",
+            "actor": f"human:dev-{i % 50}@acme.test",
+            "source_class": "asserted",
+            "client": _CLIENTS[i % len(_CLIENTS)],
+            "presence": "on" if i % 3 else "off",
+            "repo_name": f"{org}/repo",
+            "branch": f"feat/{i}",
+            "subject": f"Change {sha[:7]}",
+            "committed_at": at,
+            "state": state,
+            "source": source,
+            "merged": state == "linked",
+            "merge_sha": "",
+            "merged_at": None,
+            "recorded_at": at,
+            "resolved_at": None if state == "pending" else at,
+            "version": version,
+        }
+
+    rows: list[dict[str, Any]] = []
+    for i in range(runs):
+        started = now - timedelta(seconds=(i * _SPREAD) % span_s + 3600)
+        for k in range(per_run):
+            sha = uuid.uuid5(uuid.NAMESPACE_OID, f"{org}/{i}/{k}").hex + f"{k:08x}"
+            at = started + timedelta(seconds=k * 60)
+            rows.append(row(i, i + 1, sha, "linked", "branch", at))
+            rows.append(row(i, 0, sha, "moved", "", at))
+    recent_s = 29 * 86_400
+    for j in range(pending):
+        i = runs + j // max(per_run, 1)
+        sha = uuid.uuid5(uuid.NAMESPACE_OID, f"{org}/pending/{j}").hex + f"{j:08x}"
+        rows.append(
+            row(i, 0, sha, "pending", "", now - timedelta(seconds=(j * _SPREAD) % recent_s))
+        )
+    return rows
+
+
+async def _seed_code_run_links(args: argparse.Namespace) -> dict[str, Any]:
+    ch = get_client()
+    rows = link_rows(
+        args.org,
+        args.runs,
+        args.namespaces,
+        args.commits_per_run,
+        now=naive_utc_now_ms(),
+        days=args.days,
+        pending=args.pending,
+    )
+    rows.sort(key=lambda r: r["recorded_at"])
+    started = time.perf_counter()
+    for at in range(0, len(rows), _BATCH):
+        await ch.insert("loom.code_run_links", rows[at : at + _BATCH], settings={"async_insert": 0})
+    await _merges_idle("code_run_links")
+    table = await ch.query_one(
+        "SELECT count() AS rows, uniqExact(_part) AS parts, uniqExact(_partition_id) AS "
+        "partitions FROM loom.code_run_links WHERE org = {org:String}",
+        {"org": args.org},
+    )
+    repo_id, out = str(rows[0]["repo_id"]), {}
+    since = time.time()
+    with query_tag("bench.run_links_pending"):
+        page = await run_links.pending(ch, args.org, repo_id, None)
+    out["bench.run_links_pending"] = {
+        "rows": len(page),
+        **await _logged("bench.run_links_pending", since, time.time()),
+    }
+    keys = sorted({(str(r["namespace"]), str(r["run_id"])) for r in rows})
+    sample = random.Random(0).sample(keys, min(args.point_reads, len(keys)))
+    since = time.time()
+    with query_tag("bench.run_links_for_run"):
+        for namespace, run_id in sample:
+            await run_links.for_run(ch, args.org, namespace, run_id, repo_id)
+    out["bench.run_links_for_run"] = await _logged("bench.run_links_for_run", since, time.time())
+    return {
+        "org": args.org,
+        "table": "code_run_links",
+        "rows_written": len(rows),
+        "seconds": round(time.perf_counter() - started, 2),
+        **{k: int(v) for k, v in (table or {}).items()},
+        "reads": out,
+    }
 
 
 async def _seed_run_checks(args: argparse.Namespace) -> dict[str, Any]:
@@ -361,6 +520,168 @@ async def _fleet_reads(org: str, namespaces: list[str], n: int) -> dict[str, Any
     return {"rows": answered, **logged, "explain": [str(r["explain"]) for r in plan]}
 
 
+def _state_row(org: str, ns: str, run_id: str, status: str, last: datetime) -> dict[str, Any]:
+    """A live-state row with the columns the overlap read's live filter reads."""
+    return {
+        "org": org,
+        "namespace": ns,
+        "agent": "agent",
+        "run_id": run_id,
+        "actor": f"human:{run_id}@acme.test",
+        "status": status,
+        "closed_at": None if status == "active" else last,
+        "last_activity_at": last,
+        "started_at": last - timedelta(minutes=30),
+        "updated_at": last,
+        "version": time.time_ns(),
+    }
+
+
+def _intent_row(
+    org: str, repo_id: str, ns: str, run_id: str, path: str, symbol: str, kind: str, seen: datetime
+) -> dict[str, Any]:
+    return {
+        "org": org,
+        "repo_id": repo_id,
+        "path": path,
+        "symbol": symbol,
+        "namespace": ns,
+        "run_id": run_id,
+        "source": "edited",
+        "kind": kind,
+        "agent": "agent",
+        "user_id": "-",
+        "session_id": f"s-{run_id}",
+        "actor": f"human:{run_id}@acme.test",
+        "source_class": "observed",
+        "branch": f"feature/{run_id}",
+        "summary": "",
+        "subagent": "",
+        "first_seen": seen,
+        "last_seen": seen,
+    }
+
+
+def intent_rows(
+    org: str, repo_id: str, live: int, paths: int, finished_days: int, *, now: datetime
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The live-state rows and the intent rows of `live` live runs, each with `paths` path
+    rows (the first on the shared file), and of 50 finished runs a day for
+    `finished_days` days, each with 40 radius rows on the shared file seen that day."""
+    states: list[dict[str, Any]] = []
+    intents: list[dict[str, Any]] = []
+    for i in range(live):
+        ns, run_id = f"ns-{i % 5}", f"live-{i:04d}"
+        last = now - timedelta(seconds=(i * 37) % 3000)
+        states.append(_state_row(org, ns, run_id, "active", last))
+        for j in range(paths):
+            path = _SHARED if j == 0 else f"src/mod-{(i * paths + j) % 5000:04d}.py"
+            intents.append(_intent_row(org, repo_id, ns, run_id, path, "", "path", last))
+    for day in range(finished_days):
+        for k in range(_FINISHED_PER_DAY):
+            ns, run_id = f"ns-{k % 5}", f"done-{day:02d}-{k:02d}"
+            seen = now - timedelta(days=day, hours=2)
+            states.append(_state_row(org, ns, run_id, "completed", seen))
+            for r in range(_FINISHED_RADIUS):
+                symbol = f"pkg.mod{k}.f{r}"
+                intents.append(
+                    _intent_row(org, repo_id, ns, run_id, _SHARED, symbol, "radius", seen)
+                )
+    return states, intents
+
+
+async def _seed_run_intents(args: argparse.Namespace) -> dict[str, Any]:
+    ch = get_client()
+    repo_id = repo_tag(_INTENT_REPO).removeprefix("repo:")
+    states, intents = intent_rows(
+        args.org, repo_id, args.live, args.paths, args.finished_days, now=naive_utc_now_ms()
+    )
+    started = time.perf_counter()
+    for table, rows in (("loom.run_state", states), ("loom.run_intents", intents)):
+        for at in range(0, len(rows), _BATCH):
+            await ch.insert(table, rows[at : at + _BATCH], settings={"async_insert": 0})
+    out: dict[str, Any] = {
+        "org": args.org,
+        "table": "run_intents",
+        "runs_written": len(states),
+        "rows_written": len(intents),
+        "seconds": round(time.perf_counter() - started, 2),
+    }
+    out |= await _overlap_reads(args.org, repo_id, args.live, args.overlap_reads)
+    out["run_get_explain"] = await _explain_for_run(args.org, repo_id)
+    return out
+
+
+async def _overlap_reads(org: str, repo_id: str, live: int, n: int) -> dict[str, Any]:
+    """`n` overlap reads of the shared file by a run that is not seeded, with and without
+    the live filter, what the filtered read returned, and what the query log says each
+    read."""
+    ch = get_client()
+    files = [(repo_id, _SHARED)]
+    base = {"org": org, "files": files, "ns": "probe", "rid": "probe"}
+    since = time.time()
+    rows: list[dict[str, Any]] = []
+    with own_write_reads():
+        with query_tag(_OVERLAP_TAG):
+            for _ in range(max(n, 1)):
+                rows, cut = await overlap_hits(
+                    ch, org, repo_id, files, [], ns="probe", run_id="probe"
+                )
+        with query_tag(_UNFILTERED_TAG):
+            for _ in range(max(n, 1)):
+                unfiltered = await ch.query_all(_UNFILTERED_SQL, base)
+    until = time.time()
+    runs = {str(r["run_id"]) for r in rows}
+    return {
+        "live_runs_returned": sum(1 for r in runs if r.startswith("live-")),
+        "live_runs_expected": live,
+        "finished_runs_returned": sum(1 for r in runs if r.startswith("done-")),
+        "cut": cut,
+        "unfiltered_rows_returned": len(unfiltered),
+        "overlap_read": await _logged(_OVERLAP_TAG, since, until),
+        "overlap_read_without_live_filter": await _logged(_UNFILTERED_TAG, since, until),
+    }
+
+
+async def _logged(tag: str, since: float, until: float) -> dict[str, Any]:
+    """Per-statement figures of the statements tagged `tag` in the window."""
+    ch = get_client()
+    await ch.execute("SYSTEM FLUSH LOGS query_log")
+    row = await ch.query_one(
+        """
+        SELECT count() AS statements,
+               quantile(0.5)(query_duration_ms) AS p50_ms,
+               quantile(0.99)(query_duration_ms) AS p99_ms,
+               avg(read_rows) AS read_rows,
+               avg(read_bytes) AS read_bytes,
+               max(memory_usage) AS max_memory
+        FROM system.query_log
+        WHERE type = 'QueryFinish'
+          AND event_time BETWEEN toDateTime({since:UInt32}) AND toDateTime({until:UInt32})
+          AND startsWith(log_comment, {tag:String})
+        """,
+        {"since": int(since), "until": int(until) + 2, "tag": tag},
+    )
+    return {k: round(float(v), 1) for k, v in (row or {}).items()}
+
+
+async def _explain_for_run(org: str, repo_id: str) -> list[str]:
+    """`EXPLAIN indexes = 1` of `run.get`'s read of one live run's intents."""
+    rows = await get_client().query_all(
+        """
+        EXPLAIN indexes = 1
+        SELECT path, symbol, source, kind, min(first_seen), max(last_seen)
+        FROM loom.run_intents
+        PREWHERE org = {org:String} AND repo_id = {repo_id:String}
+        WHERE namespace = 'ns-0' AND run_id = 'live-0000'
+        GROUP BY path, symbol, source, kind
+        LIMIT 500
+        """,
+        {"org": org, "repo_id": repo_id},
+    )
+    return [str(next(iter(r.values()))) for r in rows]
+
+
 def _percentile(values: list[float], q: float) -> float:
     if not values:
         return 0.0
@@ -534,6 +855,10 @@ async def _main(args: argparse.Namespace) -> dict[str, Any]:
             return await _seed_run_state(args)
         if args.table == "run_checks":
             return await _seed_run_checks(args)
+        if args.table == "run_intents":
+            return await _seed_run_intents(args)
+        if args.table == "code_run_links":
+            return await _seed_code_run_links(args)
         raise SystemExit(f"unknown table {args.table!r}")
     finally:
         await get_client().disconnect()
@@ -541,7 +866,11 @@ async def _main(args: argparse.Namespace) -> dict[str, Any]:
 
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    p.add_argument("--table", default="run_state", choices=["run_state", "run_checks"])
+    p.add_argument(
+        "--table",
+        default="run_state",
+        choices=["run_state", "run_checks", "run_intents", "code_run_links"],
+    )
     p.add_argument("--org", default="", help="the org the rows go under (run-coord-<run>)")
     p.add_argument("--runs", type=int, default=10_000, help="runs to write (--table)")
     p.add_argument("--active", type=int, default=5_000, help="of them, active (--table)")
@@ -558,8 +887,27 @@ def main(argv: list[str] | None = None) -> None:
         "--checks-per-run", type=int, default=20, help="checks a run (--table run_checks)"
     )
     p.add_argument(
-        "--days", type=int, default=30, help="days the checks ran over (--table run_checks)"
+        "--days",
+        type=int,
+        default=30,
+        help="days the checks ran or the links were recorded over (--table run_checks, "
+        "code_run_links)",
     )
+    p.add_argument(
+        "--commits-per-run", type=int, default=50, help="commits a run (--table code_run_links)"
+    )
+    p.add_argument(
+        "--pending", type=int, default=0, help="commits left pending (--table code_run_links)"
+    )
+    p.add_argument("--live", type=int, default=50, help="live runs (--table run_intents)")
+    p.add_argument("--paths", type=int, default=200, help="path rows a live run holds")
+    p.add_argument(
+        "--finished-days",
+        type=int,
+        default=0,
+        help="days of finished runs, 50 a day (at most 30, the TTL)",
+    )
+    p.add_argument("--overlap-reads", type=int, default=50, help="overlap reads to measure")
     p.add_argument("--namespaces", type=int, default=20)
     p.add_argument("--repos", type=int, default=10)
     p.add_argument("--progress-rate", type=float, default=0.0, help="run.progress calls a second")

@@ -2059,6 +2059,32 @@ version; `memory.set`'s answer names the degradation. Under the Postgres authori
 no fence: a delete since the write read the key's head refuses its commit, and the write
 starts over with a version drawn after it ([storage authority](storage-authority.md#the-write-path)).
 
+A copy of the row a write replaces is passed over the same way. `memory.apply`'s label and
+demotion, and the other writes that carry a row's value forward, draw their version when
+they run and check the head they copy, which a write still embedding has not replaced yet:
+the copy would land above the write and keep serving the value the write replaced. A
+version above the write that keeps the `content_sha256` of the live row the write read,
+and differs from it only in the columns a write of a new value replaces from its input or
+its insert whatever it read (`COPY_FREE_COLUMNS` in `memory/store/reads.py`: version,
+`updated_at`, `tags`, `confidence`, the entity worker's `entities`, the value, and the
+retention stamps `ch.insert` sets),
+counts as a delete's tombstone, before the insert and, for one that landed after the fence
+read, right after it. The fence reads the hash of each version above with the rest; only
+when one holds the read row's hash does it read a hash of every other column of that
+version and of the read row (`copy_hashes`) and compare them. A write with
+`if_match_sha256` is moved over a copy as well: no delete removed the row its check read.
+A version that keeps the value but changed anything else, such as a pin, a lock, a
+`memory.touch` expiry or a status, refuses the write before its insert
+with a retryable 503 (`ADMISSION_CONTENDED`, nothing stored), so the retry reads it; in
+`memory.bulk_set` that refuses the whole batch, and a conditional write meeting a delete
+answers 409 first. One that lands after the insert leaves the write under it. Under the
+Postgres authority a version above the write that keeps the value refuses the commit, and
+the write starts over above it. A write whose newest row restates the value it read is not
+moved, since the copy holds that value. A later write that restates the value read and
+changes only those columns cannot be told from a copy and is passed over too. When two
+writes race one copy, which of them wins is not defined, as with one delete. A version
+with another value is a concurrent write, and the later-drawn one wins.
+
 `memory.delete_version` removes one version a caller read (`memory.get` and the list ops
 return it as `version` and, exact for a JavaScript caller, as the decimal string
 `version_text`) and nothing when the row has moved on; the key lock orders it against

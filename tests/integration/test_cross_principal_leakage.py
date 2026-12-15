@@ -2382,6 +2382,67 @@ def test_the_fleet_read_lists_no_run_of_an_unreadable_namespace(
             assert seed.run_id not in r.text and not seed.leaked(r.text), (who, named)
 
 
+def test_an_intent_names_no_run_of_a_namespace_the_caller_cannot_read(
+    control_plane_url, seed, tokens, mint_test_token
+) -> None:
+    """run.intent names its run inside the call's namespace: B's writer naming A's run
+    from namespace B, and another org's token naming it in A, are answered as for a run
+    that does not exist. And B's own run, changing the file A's run changes in the same
+    repository, hears of no overlap: A's run is in a namespace B cannot read. A writer
+    of both namespaces, changing the same file, hears of A's run."""
+    assert seed.run_id, "the seed began no run"
+    probe = {"run_id": seed.run_id, "paths": ["src/canary.py"]}
+    for who, namespace, statuses in (
+        ("b_writer", seed.ns_b, {404}),
+        ("other_org", seed.ns_a, {403, 404}),
+    ):
+        r = _post(
+            control_plane_url,
+            tokens[who],
+            "run.intent",
+            {"org": seed.org, "namespace": namespace, **probe},
+        )
+        assert r.status_code in statuses, (who, r.status_code, r.text[:200])
+        assert not seed.leaked(r.text)
+    repo = f"github.com/acme/intents-{uuid.uuid4().hex[:8]}"
+    both = mint_test_token(
+        org=seed.org, namespaces=[seed.ns_a, seed.ns_b], roles=["writer"], subject="erin"
+    )
+    callers = (("a_writer", tokens["a_writer"]), ("b_writer", tokens["b_writer"]), ("both", both))
+    runs, heard = {}, {}
+    for who, token in callers:
+        namespace = seed.ns_a if who == "a_writer" else seed.ns_b
+        begun = _post(
+            control_plane_url,
+            token,
+            "run.begin",
+            {"org": seed.org, "namespace": namespace, "agent": "a", "goal": "g", "repo": repo},
+        )
+        assert begun.status_code == 200, begun.text[:200]
+        runs[who] = begun.json()["run_id"]
+        r = _post(
+            control_plane_url,
+            token,
+            "run.intent",
+            {
+                "org": seed.org,
+                "namespace": namespace,
+                "run_id": runs[who],
+                "paths": ["src/shared.py"],
+            },
+        )
+        assert r.status_code == 200, r.text[:200]
+        out = r.json()
+        # The file is recorded, so a later run's read meets it.
+        assert (out["recorded"], out["cause"]) == (1, "repo_not_indexed"), r.text[:300]
+        heard[who] = r
+    assert heard["b_writer"].json()["overlaps"] == [], heard["b_writer"].text[:300]
+    assert runs["a_writer"] not in heard["b_writer"].text
+    assert not seed.leaked(heard["b_writer"].text)
+    named = {o.get("run_id") for o in heard["both"].json()["overlaps"]}
+    assert runs["a_writer"] in named, heard["both"].text[:300]
+
+
 def test_guarded_write_names_nothing_across_namespaces(control_plane_url, seed, tokens) -> None:
     """A guarded knowledge write's `conflict` names the live revision, its hash, its
     writer and its time: a caller without the role on namespace A gets a refusal with
@@ -11463,3 +11524,175 @@ def test_a_draft_is_decided_only_in_its_namespace_by_its_writers(
     r = _post(base, h.tokens["a_person"], "knowledge.get", at)
     assert r.status_code == 200 and r.json()["revision"] == 1, r.text
     assert [(d["draft_id"], d["state"]) for d in r.json()["drafts"]] == [(h.draft_id, "open")]
+
+
+def _seed_hold(ch_client: Any, org: str, ns: str, reason: str, uri: str) -> None:
+    """Hold H-1 of `ns` over one document, as the server writes a hold: this build places
+    none."""
+    now = datetime.now(UTC).replace(tzinfo=None)
+    ch_client.insert(
+        "loom.legal_holds",
+        [
+            [
+                org,
+                ns,
+                1,
+                "active",
+                reason,
+                [("document", uri, "")],
+                "human:ana@acme.com",
+                now,
+                "human:ana@acme.com",
+                now,
+                time.time_ns(),
+            ]
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "hold_no",
+            "state",
+            "reason",
+            "targets",
+            "placed_by",
+            "placed_at",
+            "updated_by",
+            "updated_at",
+            "version",
+        ],
+    )
+
+
+def _restricted(ch_client: Any, org: str, ns: str, admin_subject: str) -> None:
+    """`ns` restricted, its one grant an admin's."""
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    ch_client.insert(
+        "loom.namespaces",
+        [[org, ns, admin_subject, "restricted", True, "private", "restricted", now, now]],
+        column_names=[
+            "org",
+            "namespace",
+            "owner_email",
+            "description",
+            "active",
+            "visibility",
+            "classification",
+            "created_at",
+            "updated_at",
+        ],
+    )
+    ch_client.insert(
+        "loom.namespace_grants",
+        [[org, ns, admin_subject, "admin", now, admin_subject, None, 1, "active"]],
+        column_names=[
+            "org",
+            "namespace",
+            "subject",
+            "role",
+            "granted_at",
+            "granted_by",
+            "revoked_at",
+            "version",
+            "status",
+        ],
+    )
+
+
+def test_legal_holds_are_admin_only_and_namespace_bound(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """A legal hold names a matter, the documents it preserves and its placer. An admin of
+    its namespace reads it (the positive control); an admin of another namespace or org,
+    and a viewer or writer of its own, read neither the hold, nor its fields on a
+    document, nor its id in a refused delete. An org admin's list of every namespace
+    leaves out the holds of a restricted namespace and of a collection it is not a member
+    of, and says the list is partial; with the restricted namespace's grant it lists it."""
+    nonce = _canary()
+    org = unique_org("leak-holds")
+    a, b = f"a-{uuid.uuid4().hex[:8]}", f"b-{uuid.uuid4().hex[:8]}"
+    vault, collection = f"vault-{uuid.uuid4().hex[:8]}", f"col-{uuid.uuid4().hex[:8]}"
+    # The nonce is the matter's: a refusal may echo its caller and the address it sent.
+    tag = uuid.uuid4().hex[:6]
+    uri = f"doc://held-{tag}.md"
+
+    def person(name: str, namespaces: list[str], roles: list[str], org_: str = org) -> str:
+        return mint_test_token(
+            org=org_,
+            namespaces=namespaces,
+            roles=roles,
+            subject=f"{name}-{tag}@example.com",
+            is_service_account=False,
+        )
+
+    def call(token: str, namespace: str, op: str, **body: Any) -> httpx.Response:
+        return _post(control_plane_url, token, op, {"org": org, "namespace": namespace, **body})
+
+    # Before the org's first call: the server reads its directory once and keeps it.
+    vault_admin = f"vera-{tag}@example.com"
+    _restricted(ch_client, org, vault, vault_admin)
+    admin_a = person("alice", [a], ["admin", "writer"])
+    owner = person("owen", ["*"], ["admin", "writer"])
+    r = call(admin_a, a, "knowledge.add", source_uri=uri, content="Held text.", title="Held")
+    assert r.status_code == 200, r.text[:300]
+    assert call(owner, collection, "collection.create").status_code == 200
+    for ns in (a, vault, collection):
+        _seed_hold(ch_client, org, ns, f"Matter {nonce} {ns}", uri)
+
+    got = call(admin_a, a, "knowledge.legal_hold.get", hold_id="H-1")
+    assert got.status_code == 200 and nonce in got.text, got.text[:300]
+    doc = call(admin_a, a, "knowledge.get", source_uri=uri)
+    assert doc.json()["hold_ids"] == ["H-1"], doc.text[:300]
+
+    others = {
+        "b_admin": person("bob", [b], ["admin", "writer"]),
+        "other_org": person("mallory", ["*"], ["admin", "writer"], f"{org}-other"),
+    }
+    for who, token in others.items():
+        for op, extra in (
+            ("knowledge.legal_hold.get", {}),
+            ("knowledge.legal_hold.update", {"reason": "Matter 1"}),
+            ("knowledge.legal_hold.release", {}),
+        ):
+            r = call(token, a, op, hold_id="H-1", **extra)
+            assert r.status_code in (403, 404), f"{who} {op}: {r.status_code}"
+            assert nonce not in r.text, f"{who} {op}: {r.text[:300]}"
+    for op in ("knowledge.legal_hold.get", "knowledge.legal_hold.release"):
+        r = call(others["b_admin"], b, op, hold_id="H-1")
+        assert r.status_code == 404 and nonce not in r.text, f"{op}: {r.text[:300]}"
+    r = call(others["b_admin"], b, "knowledge.legal_hold.list", namespaces=["*"])
+    assert r.status_code == 403, r.text[:300]
+
+    for role in ("viewer", "writer"):
+        token = person(role, [a], [role])
+        for op in ("knowledge.legal_hold.list", "knowledge.legal_hold.get"):
+            r = call(token, a, op, hold_id="H-1")
+            assert r.status_code == 403 and nonce not in r.text, f"{role} {op}: {r.text[:300]}"
+        doc = call(token, a, "knowledge.get", source_uri=uri)
+        listed = call(token, a, "knowledge.list")
+        for r in (doc, listed):
+            assert r.status_code == 200, r.text[:300]
+            assert '"on_hold"' not in r.text and '"hold_ids"' not in r.text, r.text[:300]
+    refused = call(person("writer", [a], ["writer"]), a, "knowledge.delete", source_uri=uri)
+    assert refused.status_code == 423, refused.text[:300]
+    assert "hold_ids" not in refused.json()["detail"] and nonce not in refused.text
+
+    boss = person("boss", ["*"], ["org_admin"])
+    listed = call(boss, a, "knowledge.legal_hold.list", namespaces=["*"])
+    assert listed.status_code == 200, listed.text[:300]
+    body = listed.json()
+    assert {h["namespace"] for h in body["holds"]} == {a}, listed.text[:500]
+    assert body["partial"] is True
+    assert f"{nonce} {vault}" not in listed.text and f"{nonce} {collection}" not in listed.text
+    r = call(boss, vault, "knowledge.legal_hold.get", hold_id="H-1")
+    assert r.status_code in (403, 404) and nonce not in r.text, r.text[:300]
+
+    vera = mint_test_token(
+        org=org,
+        namespaces=[a, vault],
+        roles=["org_admin"],
+        subject=vault_admin,
+        is_service_account=False,
+    )
+    listed = call(vera, a, "knowledge.legal_hold.list", namespaces=["*"])
+    assert listed.status_code == 200, listed.text[:300]
+    assert {h["namespace"] for h in listed.json()["holds"]} == {a, vault}, listed.text[:500]

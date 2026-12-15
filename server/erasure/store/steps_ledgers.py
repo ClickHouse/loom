@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -16,6 +17,7 @@ from uuid import UUID
 from server.core import jobs, lease_writes, leases, pg, rmt_carry
 from server.core.ch import class_timeout_s, sequential_reads, statement_timeout, write_limit_s
 from server.core.ch_params import chunks
+from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import BackendUnavailableError
 from server.core.lease_writes import fenced
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -1256,10 +1258,17 @@ async def _delete_run_claims(
 
 
 # What Loom keeps about runs beside their run row. Each row carries the run's identity
-# tuple, and in `actor` the run's person (live state) or the principal that reported the
-# row (a check: the run's person, or a CI job's token). A plugin run's `user_id` is '-', so
-# the `actor` arm of `CODE_CALLER` is what finds a person's rows.
-_RUN_LEDGER_TABLES = ("loom.run_state", "loom.run_checks")
+# tuple, and in `actor` the run's person (live state, a commit link whoever reported it) or
+# the principal that reported the row (a check: the run's person, or a CI job's token; an
+# intent: the run's person, or any writer on a service run, each in a row of their own). A
+# plugin run's `user_id` is '-', so the `actor` arm of `CODE_CALLER` is what finds a
+# person's rows.
+_RUN_LEDGER_TABLES = (
+    "loom.run_state",
+    "loom.run_checks",
+    "loom.run_intents",
+    "loom.code_run_links",
+)
 
 
 async def delete_run_ledger_by_namespace(
@@ -1374,3 +1383,71 @@ async def delete_embedding_cache_for_org(org: str, *, ch: _CHClient | None = Non
     query text (a cache: the cost is misses). Rows a build before `org` wrote
     carry '', which this build's reads never find; the 30-day TTL takes them."""
     return await delete_scoped("loom.embedding_cache", org=org, scope_where="1", params={}, ch=ch)
+
+
+async def scrub_released_holds_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    placed_before: datetime,
+    ch: _CHClient | None = None,
+) -> int:
+    """Each released legal hold placed in or before the second `placed_before`, scrubbed
+    to its number and times: a newer version with no matter name, targets or subjects,
+    then its older versions deleted. Per hold, never per row: deleting only the released
+    versions would let FINAL bring back an active one, and deleting every version would
+    let the number be taken again. An active hold is never in the list (it outlives the
+    erasure, marked `erased_at`), and a released one never changes again. A resumed run
+    writes the holds again with a newer version and deletes the older: the same end."""
+    client = ch or _default_client()
+    names = namespaces_of(namespace)
+    with sequential_reads():
+        rows = await client.query_all(
+            "SELECT namespace, hold_no, placed_at, released_at, erased_at, version "
+            "FROM loom.legal_holds FINAL WHERE org = {org:String} AND namespace IN "
+            "{ns:Array(String)} AND state = 'released' "
+            "AND toStartOfSecond(placed_at) <= {cut:DateTime64(3)}",
+            params={"org": org, "ns": names, "cut": placed_before},
+        )
+    if not rows:
+        return 0
+    version = max(time.time_ns(), max(int(r["version"]) for r in rows) + 1)
+    now = naive_utc_now_ms()
+    await client.insert(
+        "loom.legal_holds",
+        [
+            {
+                "org": org,
+                "namespace": str(r["namespace"]),
+                "hold_no": int(r["hold_no"]),
+                "agent": "-",
+                "user_id": "-",
+                "session_id": "-",
+                "state": "released",
+                "reason": "",
+                "targets": [],
+                "placed_by": "",
+                "placed_at": r["placed_at"],
+                "updated_by": "",
+                "updated_at": now,
+                "released_by": "",
+                "released_at": r["released_at"],
+                "erased_at": r["erased_at"],
+                "version": version,
+            }
+            for r in rows
+        ],
+    )
+    held = [(str(r["namespace"]), int(r["hold_no"])) for r in rows]
+    for chunk in chunks(held):
+        await delete_scoped(
+            "loom.legal_holds",
+            org=org,
+            scope_where=(
+                f"{NS_IN} AND (namespace, hold_no) IN {{nos:Array(Tuple(String, UInt32))}} "
+                "AND version < {v:UInt64}"
+            ),
+            params={"ns": names, "nos": chunk, "v": version},
+            ch=ch,
+        )
+    return len(rows)

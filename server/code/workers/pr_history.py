@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from server.code.app import run_links
 from server.core import org_registry
 from server.core.datetimes import naive_utc_now
 from server.core.errors import caller_text
@@ -51,6 +52,13 @@ class CodePrHistoryResult:
     reviews_upserted: int = 0
     prs_backfilled: int = 0
     cursor: str = ""
+    # Pending run commits this pass resolved, and those it read and left pending.
+    links_resolved: int = 0
+    links_pending: int = 0
+    # Markers written for the runs a merged PR's `Loom-Run:` trailer names, and the run
+    # ids a trailer named that more than one namespace holds, which link nothing.
+    trailer_markers: int = 0
+    trailers_ambiguous: int = 0
     errors: list[str] = field(default_factory=list)
     note: str = ""
 
@@ -65,10 +73,20 @@ async def run_pass() -> CodePrHistoryResult:
             "reviews_upserted": result.reviews_upserted,
             "prs_backfilled": result.prs_backfilled,
             "heads_filled": result.heads_filled,
+            "links_resolved": result.links_resolved,
+            "links_pending": result.links_pending,
+            "trailer_markers": result.trailer_markers,
+            "trailers_ambiguous": result.trailers_ambiguous,
             "cursor": result.cursor,
             "errors": len(result.errors),
             "note": result.note,
         }
+        pass_context.public_counts(
+            links_resolved=result.links_resolved,
+            links_pending=result.links_pending,
+            trailer_markers=result.trailer_markers,
+            trailers_ambiguous=result.trailers_ambiguous,
+        )
     return result
 
 
@@ -118,6 +136,8 @@ async def _run(result: CodePrHistoryResult) -> None:
             if cfg.pr_source == "github":  # issues, PR heads and reviews are GitHub's alone
                 await _sync_items(cfg, repo, result)
                 await _fill_pr_heads(cfg, repo, result)
+            # After the ledger and the PR heads are current; the trunk entry's alone.
+            await run_links.resolve_pending(cfg, repo, result)
         except Exception as e:
             result.errors.append(f"{cfg.label}: {type(e).__name__}: {e}")
             logger.exception("code_pr_history: repo %s failed", cfg.label)
@@ -163,6 +183,8 @@ async def _backfill_windows(
             logger.exception("code_pr_history: backfill of %s failed", cfg.label)
             pass_context.note_failure(e, cfg.namespace)
             continue
+        result.trailer_markers += step.trailer_markers
+        result.trailers_ambiguous += step.trailers_ambiguous
         if isinstance(step.error, RateLimited):
             limited.add(cfg.github_token)
             result.note = f"{cfg.label} backfill: {step.error}"
@@ -200,6 +222,9 @@ class WindowStep:
     prs: int = 0
     resume_day: str = ""  # the day the next step reads first
     error: Exception | None = None  # the GitHub read that stopped the step, cursor kept
+    # What the PRs' `Loom-Run:` trailers wrote, and the run ids several namespaces hold.
+    trailer_markers: int = 0
+    trailers_ambiguous: int = 0
 
 
 async def walk_window(
@@ -256,7 +281,11 @@ async def walk_window(
         if read:
             rows = await pr_rows(repo, org, ns, read)
             pass_context.check_stop()  # after the reads: a lost lease writes nothing
+            # While the full bodies are in hand: the ledger keeps an excerpt.
+            marks = await run_links.record_trailers(cfg, read)
             await repo.insert_rows("code_pr_history", rows)
+            out.trailer_markers += marks.written
+            out.trailers_ambiguous += marks.ambiguous
             out.prs += len(rows)
             wrote(len(rows))
         if not whole:
@@ -387,7 +416,11 @@ async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult) -> bool:
 
     rows = await pr_rows(repo, org, ns, prs)
     pass_context.check_stop()  # after the GitHub reads: a lost lease writes nothing
+    # While the full bodies are in hand: the ledger keeps an excerpt.
+    marks = await run_links.record_trailers(cfg, prs)
     await repo.insert_rows("code_pr_history", rows)
+    result.trailer_markers += marks.written
+    result.trailers_ambiguous += marks.ambiguous
     result.prs_upserted = len(rows)
     if token and settings.code_pr_reviews_enabled and cfg.pr_source == "github":
         result.reviews_upserted += await _sync_reviews(

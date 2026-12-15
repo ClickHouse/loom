@@ -4319,6 +4319,167 @@ export interface DecisionRecordOutput {
   next?: string;
 }
 
+export interface EntityDecideInput {
+  org: string;
+  namespace: string;
+  decision: "same" | "different" | "not_entity" | "revoke";
+  entity?: string;
+  other?: string;
+  keep?: string | null;
+  decision_id?: string | null;
+  reason?: string;
+  dry_run?: boolean;
+  allow_identifier_mismatch?: boolean;
+  allow_unknown?: boolean;
+}
+
+export interface DecisionView {
+  decision_id: string;
+  decision: "same" | "different" | "not_entity";
+  names: string[];
+  display_name?: string | null;
+  reason?: string;
+  actor: string;
+  decided_at: string; // date-time
+  revoked_by?: string | null;
+  revoked_at?: string | null;
+  revoke_reason?: string | null;
+}
+
+export interface ClusterView {
+  display_name: string;
+  members?: ClusterMember[];
+  members_total?: number;
+}
+
+export interface ClusterMember {
+  name: string;
+  source?: "automatic" | "person" | null;
+  strategy_label?: string | null;
+  confidence_band?: "high" | "medium" | "low" | null;
+  confidence?: number | null;
+  decision_id?: string | null;
+  hidden?: HiddenRef | null;
+  degree?: number;
+}
+
+export interface HiddenRef {
+  decision_id: string;
+  by: string;
+  at: string; // date-time
+  reason?: string;
+}
+
+export interface FactCounts {
+  triples?: number;
+  rows?: number;
+}
+
+export interface NoLongerCurrent {
+  subject: string;
+  relation: string;
+  losing_value: string;
+  winning_value: string;
+}
+
+export interface EntityDecideOutput {
+  dry_run: boolean;
+  decision_id?: string | null;
+  applied?: boolean;
+  next?: string;
+  known?: Record<string, boolean>;
+  decision?: DecisionView | null;
+  cluster_before?: ClusterView | null;
+  cluster_after?: ClusterView | null;
+  facts_by_name?: Record<string, FactCounts> | null;
+  facts_no_longer_current?: NoLongerCurrent[];
+  facts_no_longer_current_total?: number | null;
+  rows_not_separated?: number | null;
+  type_conflict?: Record<string, string[]> | null;
+  preview_incomplete?: Array<"facts_by_name" | "facts_no_longer_current" | "rows_not_separated" | "type_conflict">;
+  warnings?: Array<"identifier_mismatch" | "unknown_name" | "type_conflict" | "identity_capped">;
+  did_you_mean?: Record<string, string[]>;
+}
+
+export interface EntityHistoryInput {
+  org: string;
+  namespace: string;
+  entity?: string | null;
+  prefix?: string | null;
+  decided_by?: "person" | "automatic" | "all" | null;
+  gate_reason?: "digit_runs" | "file_paths" | "urls" | "error_names" | "identifiers" | null;
+  exclude_restored?: boolean;
+  exclude_decided?: boolean;
+  include_revoked?: boolean;
+  only?: "decisions" | "automatic_joins" | "upgrade_separated" | "matches" | null;
+  limit?: number;
+  cursor?: string | null;
+}
+
+export interface EntityView {
+  name: string;
+  display_name: string;
+  known?: boolean | null;
+  hidden?: HiddenRef | null;
+  entity_type?: string;
+  degree?: number;
+  members?: ClusterMember[] | null;
+  members_total?: number | null;
+}
+
+export interface NameMatch {
+  name: string;
+  display_name: string;
+  degree?: number;
+  hidden?: boolean;
+  members?: NameMember[] | null;
+  members_total?: number | null;
+}
+
+export interface NameMember {
+  name: string;
+  hidden?: boolean;
+}
+
+export interface AutomaticJoin {
+  mention: string;
+  canonical: string;
+  strategy: string;
+  strategy_label: string;
+  confidence: number;
+  confidence_band: "high" | "medium" | "low";
+  created_at?: string | null;
+  person_decision?: PersonDecisionRef | null;
+}
+
+export interface PersonDecisionRef {
+  decision_id: string;
+  decision: "same" | "different" | "not_entity";
+  actor: string;
+  decided_at: string; // date-time
+}
+
+export interface UpgradeSeparated {
+  decision_id: string;
+  mention: string;
+  former_canonical: string;
+  gate_reason: string;
+  separated_at: string; // date-time
+  joinable: boolean;
+  restored?: PersonDecisionRef | null;
+}
+
+export interface EntityHistoryOutput {
+  entity?: EntityView | null;
+  matches?: NameMatch[] | null;
+  decisions?: DecisionView[];
+  automatic_joins?: AutomaticJoin[] | null;
+  automatic_joins_capped?: boolean;
+  upgrade_separated?: UpgradeSeparated[] | null;
+  upgrade_separated_counts?: Record<string, number> | null;
+  next_cursor?: string | null;
+}
+
 export interface ErasureExportInput {
   org: string;
   scope_type: "user_id" | "namespace" | "namespace_list";
@@ -6215,6 +6376,29 @@ export interface DraftOut {
   created_at: string; // date-time
   updated_at: string; // date-time
   content?: string | null;
+  review?: DraftReviewOut | null;
+}
+
+export interface DraftReviewOut {
+  clears_marks?: MarkRef[];
+  after_draft_marks?: MarkRef[];
+  outdates?: OpenDraftOut[];
+  synced_from?: string;
+  live_revision?: number;
+  published_author?: string;
+  published_author_kind?: "person" | "agent" | "worker" | "";
+  published_at?: string | null;
+}
+
+export interface OpenDraftOut {
+  draft_id: string;
+  author: string;
+  author_kind: "person" | "agent";
+  age_s: number;
+  clears_marks?: string[];
+  change_note?: string;
+  base_revision?: number;
+  bytes_delta?: number;
 }
 
 export interface KnowledgeDraftDecideOutput {
@@ -6372,6 +6556,8 @@ export interface KnowledgeGetOutput {
   hidden_omitted?: number;
   hidden_note?: string;
   hidden_passages?: HiddenPassageOut[];
+  on_hold?: boolean | null;
+  hold_ids?: string[] | null;
 }
 
 export interface KnowledgeGrepInput {
@@ -6632,6 +6818,8 @@ export interface DocumentRevision {
   recorded_at: string; // date-time
   retired_at?: string | null;
   passages: number;
+  change_note?: string;
+  published_by?: string;
 }
 
 export interface DerivedIntoOut {
@@ -6915,6 +7103,148 @@ export interface KnowledgeInspectOutput {
   skipped?: string[];
 }
 
+export interface KnowledgeLegalHoldGetInput {
+  org: string;
+  namespace: string;
+  hold_id: string;
+  documents?: boolean;
+  limit?: number;
+  cursor?: string | null;
+}
+
+export interface Hold {
+  hold_id: string;
+  namespace: string;
+  state: "active" | "released";
+  reason: string;
+  targets: HoldTargetOut[];
+  placed_by: string;
+  placed_at: string | null;
+  updated_by?: string;
+  updated_at?: string | null;
+  released_by?: string;
+  released_at?: string | null;
+  coverage: TargetCoverage[];
+  documents: number;
+}
+
+export interface HoldTargetOut {
+  kind: "source" | "document";
+  value: string;
+  source_state?: "live" | "retired" | null;
+  title?: string | null;
+}
+
+export interface TargetCoverage {
+  target: string;
+  documents: number;
+}
+
+export interface HeldDocument {
+  source_uri: string;
+  title: string;
+  item_time?: string | null;
+  target: string;
+  deferred_cause?: string | null;
+}
+
+export interface KnowledgeLegalHoldGetOutput {
+  hold: Hold;
+  documents?: HeldDocument[];
+  next_cursor?: string | null;
+}
+
+export interface KnowledgeLegalHoldListInput {
+  org: string;
+  namespace: string;
+  namespaces?: string[];
+  include_released?: boolean;
+  limit?: number;
+  cursor?: string | null;
+}
+
+export interface KnowledgeLegalHoldListOutput {
+  holds: Hold[];
+  next_cursor?: string | null;
+  partial?: boolean;
+  placement: "open" | "not_in_release" | "rolling_out";
+}
+
+export interface HoldTargetInput {
+  kind: "source" | "document";
+  value: string;
+}
+
+export interface KnowledgeLegalHoldPlaceInput {
+  org: string;
+  namespace: string;
+  reason: string;
+  targets: HoldTargetInput[];
+  dry_run?: boolean;
+}
+
+export interface KnowledgeLegalHoldPlaceOutput {
+  hold: Hold;
+  placed: boolean;
+}
+
+export interface KnowledgeLegalHoldReleaseInput {
+  org: string;
+  namespace: string;
+  hold_id: string;
+  dry_run?: boolean;
+  confirm?: string;
+  preview_sha256?: string;
+}
+
+export interface WouldRun {
+  deferred_deletions?: Record<string, number>;
+  decisions_deleted?: number;
+  decisions_retired?: number;
+  decisions_kept?: number;
+  erasures?: WouldRunErasure[];
+  still_held?: StillHeld[];
+  truncated?: boolean;
+  documents_let_go?: number;
+  let_go_kept?: StillHeld[];
+  preview_sha256?: string;
+}
+
+export interface WouldRunErasure {
+  erasure_id: string;
+  reference: string;
+  documents: number;
+}
+
+export interface StillHeld {
+  hold_id: string;
+  documents: number;
+}
+
+export interface KnowledgeLegalHoldReleaseOutput {
+  released: boolean;
+  would_run: WouldRun;
+  hold: Hold;
+}
+
+export interface KnowledgeLegalHoldUpdateInput {
+  org: string;
+  namespace: string;
+  hold_id: string;
+  add_targets?: HoldTargetInput[];
+  remove_targets?: HoldTargetInput[];
+  reason?: string | null;
+  dry_run?: boolean;
+  confirm?: string;
+  preview_sha256?: string;
+}
+
+export interface KnowledgeLegalHoldUpdateOutput {
+  hold: Hold;
+  would_run: WouldRun;
+  changed: boolean;
+}
+
 export interface KnowledgeListInput {
   org: string;
   namespace: string;
@@ -6970,11 +7300,14 @@ export interface KnowledgeListEntry {
   tracks_code_in?: string[];
   steward?: string | null;
   responsible?: string | null;
+  open_drafts?: OpenDraftOut[] | null;
   hidden_checked?: boolean | null;
   holds_hidden_text?: boolean;
   hidden_new_since_review?: boolean;
   hidden_reviewed_by?: string;
   replaced_by?: ReplacedByOut | null;
+  on_hold?: boolean | null;
+  hold_ids?: string[] | null;
 }
 
 export interface DirectoryPrefix {
@@ -7954,6 +8287,8 @@ export interface KnowledgeSourceDocument {
   source_revision?: string;
   ingested_at?: string;
   document_id?: string;
+  on_hold?: boolean | null;
+  hold_ids?: string[] | null;
 }
 
 export interface KnowledgeSourceWorker {
@@ -8020,6 +8355,9 @@ export interface KnowledgeSourceInspectOutput {
   channels?: KnowledgeSourceChannel[];
   backfill_days?: number | null;
   notice?: string;
+  on_hold?: boolean | null;
+  hold_ids?: string[] | null;
+  documents_on_hold?: number | null;
 }
 
 export interface KnowledgeSourceListInput {
@@ -8057,6 +8395,9 @@ export interface KnowledgeSourceEntry {
   channels?: KnowledgeSourceChannel[];
   backfill_days?: number | null;
   notice?: string;
+  on_hold?: boolean | null;
+  hold_ids?: string[] | null;
+  documents_on_hold?: number | null;
 }
 
 export interface KnowledgeSourceCopyCounts {
@@ -14536,6 +14877,7 @@ export interface NamespaceWorklistInput {
   limit?: number;
   kinds?: string[] | null;
   upstream_key?: string | null;
+  count_only?: boolean;
 }
 
 export interface WorklistKind {
@@ -14597,6 +14939,7 @@ export interface WorklistEntry {
   upstream?: UpstreamChange | null;
   upstream_changed_rows?: number | null;
   upstream_dependents_flagged?: number | null;
+  open_drafts?: OpenDraftOut[] | null;
 }
 
 export interface WorklistNotListed {
@@ -14916,6 +15259,71 @@ export interface Org {
   deleting_at?: string | null;
   /** When nothing of the org was left and it became `deleted` (ISO 8601); null before. */
   deleted_at?: string | null;
+}
+
+export interface OrgDomainAddInput {
+  /** The org whose domain this is: the caller's own. */
+  org: string;
+  /** A mail domain, such as example.com; an internationalized one is taken too. */
+  domain: string;
+}
+
+export interface OrgDomainAddOutput {
+  org: string;
+  /** The domain as stored: lowercase, its IDNA ASCII form, no trailing dot. */
+  domain: string;
+  /** The DNS name to publish the TXT record at. */
+  txt_name: string;
+  /** The TXT record's value; then call org.domain.verify with the same domain. */
+  txt_value: string;
+}
+
+export interface OrgDomainListInput {
+  /** The org whose verified domains to list: the caller's own. */
+  org: string;
+}
+
+export interface OrgDomain {
+  /** The domain as stored: lowercase, its IDNA ASCII form, no trailing dot. */
+  domain: string;
+  /** When the org's claim of the domain was recorded. */
+  verified_at: string;
+}
+
+export interface OrgDomainListOutput {
+  org: string;
+  /** The org's verified domains, by name. */
+  domains: OrgDomain[];
+}
+
+export interface OrgDomainRemoveInput {
+  /** The org whose domain this is: the caller's own. */
+  org: string;
+  /** A mail domain, such as example.com; an internationalized one is taken too. */
+  domain: string;
+}
+
+export interface OrgDomainRemoveOutput {
+  org: string;
+  /** The domain as stored: lowercase, its IDNA ASCII form, no trailing dot. */
+  domain: string;
+  /** Whether the org held the domain. */
+  removed: boolean;
+}
+
+export interface OrgDomainVerifyInput {
+  /** The org whose domain this is: the caller's own. */
+  org: string;
+  /** A mail domain, such as example.com; an internationalized one is taken too. */
+  domain: string;
+}
+
+export interface OrgDomainVerifyOutput {
+  org: string;
+  /** The domain as stored: lowercase, its IDNA ASCII form, no trailing dot. */
+  domain: string;
+  /** When the org's claim of the domain was recorded. */
+  verified_at: string;
 }
 
 export interface OrgGetInput {
@@ -15840,6 +16248,13 @@ export interface CheckIn {
   subagent?: string;
 }
 
+export interface CommitIn {
+  sha: string;
+  branch?: string;
+  subject?: string;
+  committed_at?: string | null;
+}
+
 export interface RunCompleteInput {
   org: string;
   namespace: string;
@@ -15861,6 +16276,8 @@ export interface RunCompleteInput {
   retain?: "" | "keep" | "demote" | "expire";
   summary?: RunSummary | null;
   checks?: CheckIn[];
+  commits?: CommitIn[];
+  pr_number?: number | null;
 }
 
 export interface RunCompleteOutput {
@@ -15881,6 +16298,7 @@ export interface RunCompleteOutput {
   demoted?: number;
   expiring?: number;
   checks_recorded?: number;
+  commits_recorded?: number;
 }
 
 export interface RunGetInput {
@@ -15961,6 +16379,50 @@ export interface CheckRowView {
   actor?: string;
 }
 
+export interface IntentView {
+  repo_id: string;
+  path: string;
+  symbol?: string;
+  source: string;
+  kind: string;
+  first_seen: string;
+  last_seen: string;
+}
+
+export interface RunCode {
+  commits?: RunCommit[];
+  prs?: RunPr[];
+  pending?: RunPending[];
+}
+
+export interface RunCommit {
+  sha: string;
+  repo_id: string;
+  branch?: string;
+  subject?: string;
+  committed_at?: string;
+  pr_number?: number;
+  state: "pending" | "linked" | "direct";
+  source?: string;
+  merged?: boolean;
+  merged_at?: string;
+}
+
+export interface RunPr {
+  repo_id: string;
+  pr_number: number;
+  source?: string;
+  merged?: boolean;
+  merged_at?: string;
+  merge_sha?: string;
+}
+
+export interface RunPending {
+  sha: string;
+  repo_id: string;
+  cause: "pr_history_off" | "repo_not_indexed" | "not_merged";
+}
+
 export interface RunGetOutput {
   found: boolean;
   run?: RunRow | null;
@@ -15980,6 +16442,9 @@ export interface RunGetOutput {
   own?: boolean;
   checks?: CheckSummaryView[];
   check_runs?: CheckRowView[];
+  intents?: IntentView[];
+  intents_expired?: boolean;
+  code?: RunCode;
 }
 
 export interface RunGradeInput {
@@ -16007,6 +16472,57 @@ export interface RunGradeOutput {
   unchanged?: number;
   memories_counted?: number;
   proposals_decided?: RunGradeProposal[];
+}
+
+export interface RunIntentInput {
+  org: string;
+  namespace: string;
+  agent?: string;
+  user_id?: string;
+  session_id?: string;
+  run_id?: string;
+  repo?: string;
+  branch?: string;
+  paths?: string[];
+  symbols?: string[];
+  diff?: string;
+  summary?: string;
+  source?: "edited" | "declared";
+  subagent?: string;
+}
+
+export interface Overlap {
+  kind: "same_path" | "same_symbol" | "radius";
+  direction?: "" | "calls" | "called_by";
+  path?: string;
+  symbol?: string;
+  hidden?: boolean;
+  presence_only?: boolean;
+  run_id?: string | null;
+  namespace?: string | null;
+  agent?: string | null;
+  client?: string | null;
+  actor?: string | null;
+  branch?: string | null;
+  last_activity_at?: string | null;
+  their_paths?: string[] | null;
+  summary?: string | null;
+  own?: boolean | null;
+}
+
+export interface TrunkChange {
+  path: string;
+  pr_number?: number;
+  merged_at?: string;
+}
+
+export interface RunIntentOutput {
+  recorded?: number;
+  run_id: string;
+  overlaps?: Overlap[];
+  changed_on_trunk?: TrunkChange[];
+  cause?: "" | "repo_not_indexed" | "no_repository" | "run_not_active" | "off_record";
+  truncated?: boolean;
 }
 
 export interface RunListInput {
@@ -16049,12 +16565,15 @@ export interface RunProgressInput {
   base_commit?: string | null;
   task_id?: string | null;
   checks?: CheckIn[];
+  commits?: CommitIn[];
+  pr_number?: number | null;
 }
 
 export interface RunProgressOutput {
   run_id: string;
   state_recorded?: boolean;
   checks_recorded?: number;
+  commits_recorded?: number;
   live_signal_at?: string;
   skipped?: string[];
 }
@@ -16833,6 +17352,7 @@ export interface StewardshipItem {
   last_review?: StewardshipReview | null;
   rewritten_since_review?: boolean;
   open_marks?: number | null;
+  open_drafts?: number | null;
 }
 
 export interface StewardshipReview {
@@ -17951,6 +18471,8 @@ export type OpName =
   | "decision.outcome"
   | "decision.precedents"
   | "decision.record"
+  | "entity.decide"
+  | "entity.history"
   | "erasure.export"
   | "erasure.list"
   | "erasure.request"
@@ -18018,6 +18540,11 @@ export type OpName =
   | "knowledge.ingest_cancel"
   | "knowledge.ingest_status"
   | "knowledge.inspect"
+  | "knowledge.legal_hold.get"
+  | "knowledge.legal_hold.list"
+  | "knowledge.legal_hold.place"
+  | "knowledge.legal_hold.release"
+  | "knowledge.legal_hold.update"
   | "knowledge.list"
   | "knowledge.move"
   | "knowledge.outline"
@@ -18226,6 +18753,10 @@ export type OpName =
   | "ops.projection_failures.retry"
   | "org.create"
   | "org.delete"
+  | "org.domain.add"
+  | "org.domain.list"
+  | "org.domain.remove"
+  | "org.domain.verify"
   | "org.get"
   | "org.issuers.delete"
   | "org.issuers.get"
@@ -18267,6 +18798,7 @@ export type OpName =
   | "run.complete"
   | "run.get"
   | "run.grade"
+  | "run.intent"
   | "run.list"
   | "run.progress"
   | "run.reliance"
@@ -18463,6 +18995,8 @@ export interface OpMap {
   "decision.outcome": { input: DecisionOutcomeInput; output: DecisionOutcomeOutput };
   "decision.precedents": { input: DecisionPrecedentsInput; output: DecisionPrecedentsOutput };
   "decision.record": { input: DecisionRecordInput; output: DecisionRecordOutput };
+  "entity.decide": { input: EntityDecideInput; output: EntityDecideOutput };
+  "entity.history": { input: EntityHistoryInput; output: EntityHistoryOutput };
   "erasure.export": { input: ErasureExportInput; output: ErasureExportOutput };
   "erasure.list": { input: ErasureListInput; output: ErasureListOutput };
   "erasure.request": { input: ErasureRequestInput; output: ErasureRequestOutput };
@@ -18530,6 +19064,11 @@ export interface OpMap {
   "knowledge.ingest_cancel": { input: KnowledgeIngestCancelInput; output: KnowledgeIngestCancelOutput };
   "knowledge.ingest_status": { input: KnowledgeIngestStatusInput; output: KnowledgeIngestStatusOutput };
   "knowledge.inspect": { input: KnowledgeInspectInput; output: KnowledgeInspectOutput };
+  "knowledge.legal_hold.get": { input: KnowledgeLegalHoldGetInput; output: KnowledgeLegalHoldGetOutput };
+  "knowledge.legal_hold.list": { input: KnowledgeLegalHoldListInput; output: KnowledgeLegalHoldListOutput };
+  "knowledge.legal_hold.place": { input: KnowledgeLegalHoldPlaceInput; output: KnowledgeLegalHoldPlaceOutput };
+  "knowledge.legal_hold.release": { input: KnowledgeLegalHoldReleaseInput; output: KnowledgeLegalHoldReleaseOutput };
+  "knowledge.legal_hold.update": { input: KnowledgeLegalHoldUpdateInput; output: KnowledgeLegalHoldUpdateOutput };
   "knowledge.list": { input: KnowledgeListInput; output: KnowledgeListOutput };
   "knowledge.move": { input: KnowledgeMoveInput; output: KnowledgeMoveOutput };
   "knowledge.outline": { input: KnowledgeOutlineInput; output: KnowledgeOutlineOutput };
@@ -18738,6 +19277,10 @@ export interface OpMap {
   "ops.projection_failures.retry": { input: OpsProjectionFailuresRetryInput; output: OpsProjectionFailuresRetryOutput };
   "org.create": { input: OrgCreateInput; output: OrgClaimed };
   "org.delete": { input: OrgDeleteInput; output: Org };
+  "org.domain.add": { input: OrgDomainAddInput; output: OrgDomainAddOutput };
+  "org.domain.list": { input: OrgDomainListInput; output: OrgDomainListOutput };
+  "org.domain.remove": { input: OrgDomainRemoveInput; output: OrgDomainRemoveOutput };
+  "org.domain.verify": { input: OrgDomainVerifyInput; output: OrgDomainVerifyOutput };
   "org.get": { input: OrgGetInput; output: Org };
   "org.issuers.delete": { input: OrgIssuersDeleteInput; output: OrgIssuersDeleteOutput };
   "org.issuers.get": { input: OrgIssuersGetInput; output: OrgIssuersOutput };
@@ -18779,6 +19322,7 @@ export interface OpMap {
   "run.complete": { input: RunCompleteInput; output: RunCompleteOutput };
   "run.get": { input: RunGetInput; output: RunGetOutput };
   "run.grade": { input: RunGradeInput; output: RunGradeOutput };
+  "run.intent": { input: RunIntentInput; output: RunIntentOutput };
   "run.list": { input: RunListInput; output: RunListOutput };
   "run.progress": { input: RunProgressInput; output: RunProgressOutput };
   "run.reliance": { input: RunRelianceInput; output: RunRelianceOutput };
@@ -18975,6 +19519,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "decision.outcome", group: "decision", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
   { name: "decision.precedents", group: "decision", method: "precedents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"namespaces": ""} },
   { name: "decision.record", group: "decision", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"depends_on": ""} },
+  { name: "entity.decide", group: "entity", method: "decide", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
+  { name: "entity.history", group: "entity", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "erasure.export", group: "erasure", method: "export", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "erasure.list", group: "erasure", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "erasure.request", group: "erasure", method: "request", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
@@ -19042,6 +19588,11 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.ingest_cancel", group: "knowledge", method: "ingestCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },
   { name: "knowledge.ingest_status", group: "knowledge", method: "ingestStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true },
   { name: "knowledge.inspect", group: "knowledge", method: "inspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true, appliedFields: {"check_texts": "", "document_budget_bytes": "", "finding": "", "sample_cursor": "", "section_budget_bytes": ""} },
+  { name: "knowledge.legal_hold.get", group: "knowledge", method: "legalHoldGet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false },
+  { name: "knowledge.legal_hold.list", group: "knowledge", method: "legalHoldList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
+  { name: "knowledge.legal_hold.place", group: "knowledge", method: "legalHoldPlace", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
+  { name: "knowledge.legal_hold.release", group: "knowledge", method: "legalHoldRelease", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
+  { name: "knowledge.legal_hold.update", group: "knowledge", method: "legalHoldUpdate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "knowledge.list", group: "knowledge", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"delimiter": "", "exclude_replaced": "", "has_open_draft": "", "hidden_not_checked": "", "holds_hidden_text": "", "mine": "", "my_drafts": "", "property_equals": "", "protected": "", "repo": "", "stale": ""} },
   { name: "knowledge.move", group: "knowledge", method: "move", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 8000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "knowledge.outline", group: "knowledge", method: "outline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"include_hidden": ""} },
@@ -19250,6 +19801,10 @@ export const OPS: readonly OpSpec[] = [
   { name: "ops.projection_failures.retry", group: "ops", method: "projectionFailuresRetry", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "org.create", group: "org", method: "create", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "org.delete", group: "org", method: "delete", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
+  { name: "org.domain.add", group: "org", method: "domainAdd", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
+  { name: "org.domain.list", group: "org", method: "domainList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
+  { name: "org.domain.remove", group: "org", method: "domainRemove", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
+  { name: "org.domain.verify", group: "org", method: "domainVerify", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
   { name: "org.get", group: "org", method: "get", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
   { name: "org.issuers.delete", group: "org", method: "issuersDelete", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
   { name: "org.issuers.get", group: "org", method: "issuersGet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
@@ -19291,6 +19846,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "run.complete", group: "run", method: "complete", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.get", group: "run", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "run.grade", group: "run", method: "grade", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
+  { name: "run.intent", group: "run", method: "intent", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "run.list", group: "run", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "run.progress", group: "run", method: "progress", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "run.reliance", group: "run", method: "reliance", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },

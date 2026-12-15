@@ -57,7 +57,16 @@ Commands fall into two kinds:
     `not applied by the server: <field>, ...` for a field the server served the call without
     and one `degraded: <entry>` line for each part the answer is missing; with `--json` the
     answer printed holds both, and `knowledge source search --json`, which prints the `live`
-    section alone, prints the lines too.
+    section alone, prints the lines too. `ingest-transcript`, `import-native-memory`,
+    `export-okf`, `import-okf` and `reextract`, and `import-recall` and `import-brain` with
+    `--base-url`, send many calls and print counts, so each prints, on standard error
+    after its own output, one line for each distinct note its answers carried and the
+    number of calls that carried it,
+    `not applied by the server: <field>, ... (in <n> calls)` or
+    `degraded: <entry> (in <n> calls)`, the highest number of calls first and then by text,
+    at most 20 lines and then `and <n> more distinct notes not shown`;
+    `dry run: nothing was written; re-run with --apply to write`, where a dry run ends with
+    it, follows them.
 
   For an agent (`LOOM_CLIENT_ID` with a workload token) they use only `--token` or
   `LOOM_API_KEY`, never a saved token or a `loom login` session, and refuse (exit 2) without
@@ -80,6 +89,21 @@ any operation or route with that session (`--run-id` labels an op call with a
 id on stderr as `request-id: <id>` and leaves stdout as it is), and `loom token create|list|revoke`
 makes, lists and revokes your own tokens for CI and agents. See
 [use Loom without the dashboard](../guides/without-the-dashboard.md).
+
+Identity decisions have no verb of their own: `loom call` reaches
+[`entity.decide`](operations/entity.md#entitydecide) and
+[`entity.history`](operations/entity.md#entityhistory). A decision is previewed first: the
+dry run, the default, takes no reason and writes nothing; the commit sends the reason and
+`dry_run:=false`. Every example names `--namespace`, since without it `loom call` uses the
+token's first namespace, and sends a value that is not text as JSON with `:=`.
+
+```bash
+loom call entity.decide --namespace NS decision=same entity=billing-svc other=payments-ledger keep=other
+loom call entity.decide --namespace NS decision=same entity=billing-svc other=payments-ledger \
+  keep=other reason="the service was renamed" dry_run:=false
+loom call entity.decide --namespace NS decision=revoke decision_id=ID reason="joined by mistake" dry_run:=false
+loom call entity.history --namespace NS entity=billing-svc decided_by=person
+```
 
 ## Conventions
 
@@ -483,6 +507,7 @@ python scripts/codegen/docs_reference.py
 | `loom corrections` | List a namespace's corrections, read one, cancel an open one, and accept or reject a change plan (`loom corrections --help`). |  |
 | `loom reports` | List a namespace's reports on memories and documents, read, file and settle one (`loom reports --help`; `loom report` prints a bug report about Loom itself). |  |
 | `loom worklist` | Print what waits for a person's decision in a namespace, by kind, and one kind's rows (`loom worklist --help`). |  |
+| `loom holds` | Place, change, list, read and release a namespace's legal holds, with what each covers and what a release lets run (`loom holds --help`). |  |
 | `loom memory` | Preview one change over a set of memories and apply a plan file; preview the merges of an agent's near-duplicates and merge the clusters named by hash; make a memory kept for one session, branch or… |  |
 | `loom namespace` | List the namespaces you reach, show and set a namespace's settings, list and apply its tune drafts, and take a namespace up (`loom namespace --help`). |  |
 | `loom instructions` | Render one instruction file into the files other coding agents read, and check the copies for drift (`loom instructions --help`). |  |

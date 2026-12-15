@@ -920,7 +920,9 @@ the documents a draft of `namespace.tune` names leave it out. `knowledge.reads` 
 address as it reports those at an address that holds nothing. `namespace.worklist` lists
 an open report about a withheld copy with no address, as for a document the namespace no
 longer holds
-([reports in the worklist](../features/namespaces-and-sharing.md#reports-in-the-worklist)).
+([reports in the worklist](../features/namespaces-and-sharing.md#reports-in-the-worklist)),
+and neither lists nor counts its stale sections or the agents' drafts of it; the weekly
+reminder and `namespace.list_mine`'s review counts leave those drafts out too.
 The rows are not changed,
 so the copies are served again once a turn ends without an error, with no upload and no
 embedding: by the next request on the process that took the worker's commit, and within
@@ -1931,8 +1933,14 @@ the public fallback. No reranking provider receives the provisional pools.
     without a store raises `ArgumentError` when the client is built. The Rust client
     declares when the application calls `declare_session_protection(true)` on the
     builder with a `session_protection` store; a store alone sends no declaration, and
-    the declaration without a store fails `build`. The Java and .NET clients send no
-    declaration.
+    the declaration without a store fails `build`. The Java client declares when the
+    application calls `declareSessionProtection(true)` on the builder with a
+    `sessionProtection` store; a store alone sends no declaration, the declaration
+    without a store throws when the client is built, and its chat memory's writes stop
+    once the store reads protected. The .NET client declares when the application sets
+    `DeclareSessionProtection` with a `SessionProtection` store in `LoomClientOptions`;
+    a store alone sends no declaration, and the declaration without a store throws when
+    the client is built.
   - The plugins' hooks send no declaration.
   - The assistant's answer token declares the flag only when its caller's request did: a
     caller that does not declare gets no mirrored text through the assistant, and the

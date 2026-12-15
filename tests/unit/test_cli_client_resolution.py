@@ -19,6 +19,7 @@ import re
 import sys
 import threading
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -26,7 +27,7 @@ from typing import Any
 import pytest
 
 from server.cli import _client
-from tests.unit.cli_notes import NOTED, NOTES
+from tests.unit.cli_notes import DEGRADED_NOTE, IGNORED_NOTE, NOTED, NOTES, in_calls
 from tests.unit.login_session import bearer_server, empty_home, refreshes, sign_in
 
 
@@ -713,16 +714,14 @@ def test_no_client_command_module_resolves_on_its_own(module: str) -> None:
     assert not names & {"resolve_token", "resolve_server_url", "default_base_url"}
 
 
-# A module of `server/cli` that sends an op and prints no note of its answers, with why.
+# A module of `server/cli` that sends an op and neither prints the notes of its answers
+# nor counts them into a run's tally, with why.
 _NO_NOTES = {
-    "_ingest_http.py": "a transfer that prints counts and stops on the two fields it cannot lose",
-    "_ingest_sessions.py": "a transfer that prints counts and stops on the two fields it "
-    "cannot lose",
-    "import_native_memory.py": "a transfer: one line a row or a count, not an answer",
-    "okf.py": "a transfer: one line a row or a count, not an answer",
-    "import_recall.py": "a transfer: one line a row or a count, not an answer",
-    "demo.py": "a walkthrough that prints its own steps",
-    "doctor.py": "hands the call to the client checks, which grade each probe",
+    "_ingest_sessions.py": "sends only through `_ingest_http`, whose senders count the run's notes",
+    "demo.py": "a walkthrough of one document that prints each step as it is answered: a "
+    "fixed set of ops, not a transfer",
+    "doctor.py": "hands the call to the client checks, which grade each probe: a fixed set "
+    "of probes, not a transfer",
     "up.py": "prints an example and sends nothing",
 }
 # In a module that prints the notes, the one function that puts an op on the wire.
@@ -731,6 +730,23 @@ _SENDERS = {
     "knowledge_source.py": {"_call"},
     "knowledge_schema_checks.py": {"_Calls._post"},
     "shell.py": {"_search_post"},
+}
+# The functions whose own body counts an answer's notes into the run's tally
+# (`count_notes`): the senders of the commands that send many calls and print counts.
+_COUNTING = {
+    "_ingest_http.py": {"post_op", "post_turn"},
+    "import_native_memory.py": {"OpCaller.send"},
+    "okf.py": {"_Client.post"},
+    "import_recall.py": {"_make_http_writer._http_writer"},
+}
+# The commands that end with the run's tally: each entry function under `@run_notes()`.
+_RUNS = {
+    "shell.py": {"_cmd_ingest_transcript"},
+    "import_native_memory.py": {"cmd_import_native_memory"},
+    "okf.py": {"_cmd_export_okf", "_cmd_import_okf"},
+    "import_recall.py": {"_cmd_import_recall"},
+    "import_brain.py": {"_cmd_import_brain"},
+    "maintenance.py": {"_cmd_reextract"},
 }
 # `/v1/<group>.<op>` with nothing of a path after it: `/v1/health`, `/v1/admin/...`,
 # `/v1/auth/...` and `/cells/v1/...` are routes, not ops.
@@ -782,10 +798,18 @@ def _scopes(scope: ast.AST, prefix: str = "") -> Iterator[tuple[str, ast.AST]]:
             yield from _scopes(node, f"{prefix}{node.name}.")
 
 
-def _sends(tree: ast.Module) -> tuple[bool, bool, set[str]]:
+def _named(node: ast.AST, name: str) -> bool:
+    """Whether an expression is `name` or an attribute called `name`."""
+    return (isinstance(node, ast.Name) and node.id == name) or (
+        isinstance(node, ast.Attribute) and node.attr == name
+    )
+
+
+def _sends(tree: ast.Module) -> tuple[bool, bool, bool, set[str]]:
     """Whether a module sends an op (it names or defines `post_op`, or holds a string
-    that names an op), whether it names or defines `print_notes`, and the functions whose
-    own body calls `post_op` or holds such a string."""
+    that names an op), whether it names or defines `print_notes`, whether it names or
+    defines `count_notes`, and the functions whose own body calls `post_op` or holds such
+    a string."""
     docstrings = _docstrings(tree)
     names: set[str] = set()
     sends = False
@@ -802,30 +826,51 @@ def _sends(tree: ast.Module) -> tuple[bool, bool, set[str]]:
     senders = set()
     for name, scope in _scopes(tree):
         for node in _own(scope):
-            called = node.func if isinstance(node, ast.Call) else None
-            calls = (isinstance(called, ast.Name) and called.id == "post_op") or (
-                isinstance(called, ast.Attribute) and called.attr == "post_op"
-            )
+            calls = isinstance(node, ast.Call) and _named(node.func, "post_op")
             if calls or _names_an_op(node, docstrings):
                 senders.add(name)
-    return sends or "post_op" in names, "print_notes" in names, senders
+    return sends or "post_op" in names, "print_notes" in names, "count_notes" in names, senders
+
+
+def _run_notes_sites(tree: ast.Module) -> tuple[set[str], set[str]]:
+    """The functions whose own body calls `count_notes`, and the functions decorated with
+    a call of `run_notes`."""
+    counting, runs = set(), set()
+    for name, scope in _scopes(tree):
+        if any(isinstance(n, ast.Call) and _named(n.func, "count_notes") for n in _own(scope)):
+            counting.add(name)
+        decorators = getattr(scope, "decorator_list", [])
+        if any(isinstance(d, ast.Call) and _named(d.func, "run_notes") for d in decorators):
+            runs.add(name)
+    return counting, runs
 
 
 def test_a_module_that_sends_an_op_prints_the_notes_or_says_why() -> None:
     """Fails when a module of `server/cli` sends an op and neither prints the notes of
-    its answers (`print_notes`) nor is named in `_NO_NOTES` with its reason, when a module
-    named there no longer sends or now prints them, and when a module that prints them
-    sends from a second function, whose answers then reach no printer."""
-    scanned = {
-        path.name: _sends(ast.parse(path.read_text(encoding="utf-8")))
+    its answers (`print_notes`), nor counts them into the run's tally (`count_notes`), nor
+    is named in `_NO_NOTES` with its reason; when a module named there no longer sends or
+    now reports them; when a module that prints them sends from a second function, whose
+    answers then reach no printer; when a sender of a command that sends many calls stops
+    counting, or another function starts; and when one of those commands no longer ends
+    with the run's tally (`@run_notes()`), or another function does."""
+    trees = {
+        path.name: ast.parse(path.read_text(encoding="utf-8"))
         for path in Path(_client.__file__).parent.glob("*.py")
     }
-    silent = {name for name, (sends, prints, _) in scanned.items() if sends and not prints}
+    scanned = {name: _sends(tree) for name, tree in trees.items()}
+    silent = {
+        name
+        for name, (sends, prints, counts, _) in scanned.items()
+        if sends and not (prints or counts)
+    }
     unexplained, stale = sorted(silent - set(_NO_NOTES)), sorted(set(_NO_NOTES) - silent)
     assert not unexplained, f"send an op and print no note of its answers: {unexplained}"
     assert not stale, f"named in _NO_NOTES, and send no op or print the notes: {stale}"
-    senders = {name: sent for name, (sends, prints, sent) in scanned.items() if sends and prints}
+    senders = {name: sent for name, (sends, prints, _, sent) in scanned.items() if sends and prints}
     assert senders == _SENDERS
+    sites = {name: _run_notes_sites(tree) for name, tree in trees.items()}
+    assert {name: counting for name, (counting, _) in sites.items() if counting} == _COUNTING
+    assert {name: runs for name, (_, runs) in sites.items() if runs} == _RUNS
 
 
 # Answers whose notes the two packages must word alike.
@@ -913,6 +958,181 @@ class _Recording(io.StringIO):
     def write(self, text: str) -> int:
         self.events.append(f"{self.name} written")
         return super().write(text)
+
+
+def test_run_notes_prints_each_distinct_line_with_its_calls(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when a run of many calls prints a note once a call, or without the number of
+    calls that carried it, words one call as "1 calls", prints a line before the block
+    ends or on standard output, or writes it ahead of what standard output holds."""
+    other = {"degraded": ["zz_other: skipped (timeout)"]}
+    with _client.run_notes():
+        print("the command's counts")
+        for answer in (NOTED, other, NOTED):
+            _client.count_notes(answer)
+        assert capsys.readouterr() == ("the command's counts\n", "")
+    assert capsys.readouterr() == (
+        "",
+        in_calls(DEGRADED_NOTE, 2)
+        + in_calls(IGNORED_NOTE, 2)
+        + "degraded: zz_other: skipped (timeout) (in 1 call)\n",
+    )
+
+    events: list[str] = []
+    out, err = _Recording(events, "out"), _Recording(events, "err")
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), _client.run_notes():
+        print("the command's counts")
+        _client.count_notes(NOTED)
+    first = events.index("err written")
+    assert events[first - 1] == "out flushed" and "out written" not in events[first:]
+    assert out.getvalue() == "the command's counts\n"
+    assert err.getvalue() == in_calls(DEGRADED_NOTE, 1) + in_calls(IGNORED_NOTE, 1)
+
+
+def test_run_notes_orders_by_calls_then_text(capsys: pytest.CaptureFixture[str]) -> None:
+    """Fails when the lines follow the order the answers arrived in, so a run that sends
+    from threads prints them otherwise each time: the highest number of calls comes
+    first, and lines with the same number are ordered by their text."""
+    answers: list[object] = [
+        {"degraded": ["b"]},
+        {"degraded": ["a", "c"]},
+        {"degraded": ["c"]},
+        {"ignored_args": ["z"]},
+        {"degraded": ["c"], "ignored_args": ["z"]},
+    ]
+    printed = []
+    for order in (answers, answers[::-1]):
+        with _client.run_notes():
+            for answer in order:
+                _client.count_notes(answer)
+        printed.append(capsys.readouterr().err)
+    assert (
+        printed[0]
+        == printed[1]
+        == (
+            "degraded: c (in 3 calls)\n"
+            "not applied by the server: z (in 2 calls)\n"
+            "degraded: a (in 1 call)\n"
+            "degraded: b (in 1 call)\n"
+        )
+    )
+
+
+def test_a_line_counts_once_an_answer(capsys: pytest.CaptureFixture[str]) -> None:
+    """Fails when an answer that holds one entry twice counts as two calls."""
+    with _client.run_notes():
+        _client.count_notes({"degraded": ["zz_part", "zz_part"]})
+        _client.count_notes({"degraded": ["zz_part"]})
+    assert capsys.readouterr().err == in_calls(DEGRADED_NOTE, 2)
+
+
+def test_run_notes_shows_twenty_lines_and_counts_the_rest(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when a run whose every answer carries another reason fills the terminal,
+    when the closing line miscounts the distinct notes it left out or words one as
+    "1 more distinct notes", or when a run of exactly twenty gets a closing line."""
+    assert _client.NOTE_LINES_SHOWN == 20
+
+    def run(distinct: int) -> list[str]:
+        with _client.run_notes():
+            for i in range(distinct):
+                _client.count_notes({"degraded": [f"part {i:02d}"]})
+            _client.count_notes({"degraded": ["part 00"]})
+        return capsys.readouterr().err.splitlines()
+
+    shown = ["degraded: part 00 (in 2 calls)"]
+    shown += [f"degraded: part {i:02d} (in 1 call)" for i in range(1, 20)]
+    assert run(20) == shown
+    assert run(21) == [*shown, "and 1 more distinct note not shown"]
+    assert run(23) == [*shown, "and 3 more distinct notes not shown"]
+
+
+@pytest.mark.parametrize(
+    "leave",
+    [None, SystemExit(4), KeyboardInterrupt(), RuntimeError("boom"), asyncio.CancelledError()],
+    ids=["return", "exit", "interrupt", "error", "cancelled"],
+)
+def test_run_notes_prints_on_every_way_out(
+    leave: BaseException | None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a command that returns, exits, is interrupted or raises ends without
+    the notes of the calls answered before it, when the block changes what the command
+    returns or raises, or when a second run of the command starts from the first one's
+    tally. The decorated function keeps its name, which the command-line snapshot reads."""
+
+    @_client.run_notes()
+    def command() -> int:
+        """A command's entry."""
+        _client.count_notes(NOTED)
+        if leave is not None:
+            raise leave
+        return 3
+
+    assert (command.__name__, command.__doc__) == ("command", "A command's entry.")
+    assert command.__qualname__.endswith("<locals>.command")
+    for _ in range(2):
+        if leave is None:
+            assert command() == 3
+        else:
+            with pytest.raises(type(leave)) as raised:
+                command()
+            assert raised.value is leave
+        assert capsys.readouterr() == (
+            "",
+            in_calls(DEGRADED_NOTE, 1) + in_calls(IGNORED_NOTE, 1),
+        )
+
+
+def test_run_notes_counts_from_a_thread_pool(capsys: pytest.CaptureFixture[str]) -> None:
+    """Fails when the run's tally is kept where the threads of a pool do not see it (a
+    context variable is not inherited by them), so an import that sends from four threads
+    would lose every note: 4 threads that each feed 250 answers give 1,000 calls."""
+    together = threading.Barrier(4)
+
+    def feed(_: int) -> None:
+        together.wait(timeout=30)
+        for _ in range(250):
+            _client.count_notes(NOTED)
+
+    with _client.run_notes(), ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(feed, range(4)))
+    assert capsys.readouterr().err == (in_calls(DEGRADED_NOTE, 1000) + in_calls(IGNORED_NOTE, 1000))
+
+
+def test_no_note_and_no_block_print_nothing(capsys: pytest.CaptureFixture[str]) -> None:
+    """Fails when a run whose answers hold neither key, or are no object, prints a line
+    or flushes a stream the command did not, or when a call counted while no run is open
+    is kept for the next one."""
+    with _client.run_notes():
+        for answer in ({"results": []}, {"ignored_args": [], "degraded": []}, None, ["degraded"]):
+            _client.count_notes(answer)
+    _client.count_notes(NOTED)
+    with _client.run_notes():
+        print("counts")
+    assert capsys.readouterr() == ("counts\n", "")
+
+    events: list[str] = []
+    out, err = _Recording(events, "out"), _Recording(events, "err")
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), _client.run_notes():
+        _client.count_notes({"results": []})
+    assert events == []
+
+
+def test_an_inner_block_gives_the_outer_one_back(capsys: pytest.CaptureFixture[str]) -> None:
+    """Fails when a block opened inside another counts into the outer one, prints the
+    outer one's lines, or leaves no collector behind it, so the outer run loses the
+    notes of its later calls."""
+    with _client.run_notes():
+        _client.count_notes({"degraded": ["outer"]})
+        with _client.run_notes():
+            _client.count_notes({"degraded": ["inner"]})
+        assert capsys.readouterr().err == "degraded: inner (in 1 call)\n"
+        _client.count_notes({"degraded": ["outer"]})
+    assert capsys.readouterr().err == "degraded: outer (in 2 calls)\n"
+    _client.count_notes(NOTED)
+    assert capsys.readouterr() == ("", "")
 
 
 def test_no_refusal_prints_a_token(

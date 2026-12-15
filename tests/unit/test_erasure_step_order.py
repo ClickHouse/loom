@@ -131,6 +131,13 @@ def _usage_events(
     return (step, (*takes, write, *((D, "loom._migration_lock"),) * namespaces))
 
 
+def _release_erased(namespaces: int) -> tuple[str, tuple[tuple[str, str], ...]]:
+    """Each namespace's holds lease taken and released while its active holds are marked
+    (the stub answers none), then the released holds' older versions deleted."""
+    lease = (("OTHER", "INSERT"), (D, "loom._migration_lock"))
+    return ("legal_holds.release_erased", (*lease * namespaces, (D, "loom.legal_holds")))
+
+
 def _push_delete(namespaces: int) -> tuple[str, tuple[tuple[str, str], ...]]:
     return (
         "knowledge_source_push.delete",
@@ -194,6 +201,12 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.memory_record_versions"),
         ),
     ),
+    # the namespace's edges deleted, then the other namespaces' edges quoting its
+    # documents stamped and their older versions deleted
+    (
+        "decision_sources.delete",
+        ((L, "loom.decision_sources"), ("OTHER", "INSERT"), (L, "loom.decision_sources")),
+    ),
     ("entity_communities.delete", ((D, "loom.entity_communities"),)),
     ("ask_precedents.delete", ((D, "loom.memory_ask_precedents"),)),
     ("llm_response_cache.delete", ((D, "loom.llm_response_cache"),)),
@@ -225,6 +238,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     _DOCUMENT_DRAFTS,
     _LIVING_DOCUMENTS_NS,
+    _release_erased(1),
     (
         "conversations.tombstone",
         (
@@ -299,7 +313,15 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("agent_runs.delete", ((D, "loom.agent_run_claims"), (D, "loom.agent_runs"))),
-    ("run_ledger.delete", ((L, "loom.run_state"), (L, "loom.run_checks"))),
+    (
+        "run_ledger.delete",
+        (
+            (L, "loom.run_state"),
+            (L, "loom.run_checks"),
+            (L, "loom.run_intents"),
+            (L, "loom.code_run_links"),
+        ),
+    ),
     (
         "curation.tombstone",
         ((D, "loom.operator_edges"), (D, "loom.conflict_allowlist"), (D, "loom.memory_categories")),
@@ -463,6 +485,8 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("chunks.supersede", ((L, "loom.chunks"),)),
     _CHUNK_TERMS,
     _CHUNK_VECTORS_USER,
+    # the edges quoting the user's documents stamped, their older versions deleted
+    ("decision_sources.scrub", (("OTHER", "INSERT"), (L, "loom.decision_sources"))),
     (
         "documents.tombstone",
         (
@@ -563,7 +587,15 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.agent_runs"),
         ),
     ),
-    ("run_ledger.delete", ((L, "loom.run_state"), (L, "loom.run_checks"))),
+    (
+        "run_ledger.delete",
+        (
+            (L, "loom.run_state"),
+            (L, "loom.run_checks"),
+            (L, "loom.run_intents"),
+            (L, "loom.code_run_links"),
+        ),
+    ),
     ("learnings_queue.delete", ((D, "loom.learnings_supporters"),)),
     ("consolidation_runs.delete", ((D, "loom.consolidation_runs"),)),
     ("projection_failures.delete", ((D, "loom.memory_projection_failures"),)),
@@ -596,10 +628,14 @@ def _with_tail(
 def _claims(
     trace: list[tuple[str, tuple[tuple[str, str], ...]]], namespaces: int
 ) -> list[tuple[str, tuple[tuple[str, str], ...]]]:
-    """`trace` with the usage events' delete under one claim per erased namespace."""
+    """`trace` with the usage events' delete under one claim per erased namespace, and the
+    legal holds' marks under one lease per erased namespace."""
     step = "memory_usage_events.delete"
     usage = _usage_events(step, (D, "loom.memory_usage_events"), namespaces)
-    return [usage if name == step else (name, w) for name, w in trace]
+    holds = _release_erased(namespaces)
+    return [
+        usage if name == step else holds if name == holds[0] else (name, w) for name, w in trace
+    ]
 
 
 async def test_user_saga_trace(run: Any) -> None:

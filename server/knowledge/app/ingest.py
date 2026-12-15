@@ -29,7 +29,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeIngestStatusInput,
     KnowledgeIngestStatusOutput,
 )
-from server.knowledge.app import document_rules, hidden_visible, ingest_jobs
+from server.knowledge.app import document_rules, hidden_visible, ingest_jobs, legal_holds
 from server.knowledge.app.extractors import format_availability
 from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.ingest_states import OPEN_STATES
@@ -150,6 +150,10 @@ async def handle_knowledge_ingest(input: KnowledgeIngestInput) -> KnowledgeInges
         actor=author["actor"],
         prior=prior,
         write_tags=input.tags,
+    )
+    # So is one dropping a held document's source:* tag (423), checked again at the publish.
+    await legal_holds.assert_tags_kept(
+        input.org, input.namespace, {input.source_uri: (prior, input.tags)}
     )
     room = await org_quota.room(input.org, org_quota.DOCUMENTS)
     if room is not None and room <= 0:

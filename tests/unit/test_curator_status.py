@@ -24,6 +24,7 @@ import uuid
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, get_args
 
 import pytest
@@ -464,6 +465,7 @@ def _store(
     open_reports: tuple[int, int, int] | Exception = (0, 0, 0),
     oldest: datetime | None = None,
     targets: list[ReportedTarget] | Exception | None = None,
+    kept: list[Any] | Exception | None = None,
 ) -> list[str]:
     """Answer the handler's reads from lists: `open_reports` as the namespace's open
     reports that are missing knowledge, incorrect and outdated, filed since `oldest`, or
@@ -711,6 +713,13 @@ def _store(
         return {key: head for key, head in (heads or {}).items() if key in keys}
 
     monkeypatch.setattr(curator_citing, "head_states", head_states)
+
+    async def kept_edges(org: str, ns: str, limit: int, **_: Any) -> list[Any]:
+        if isinstance(kept, Exception):
+            raise kept
+        return (kept or [])[:limit]
+
+    monkeypatch.setattr(curator_citing.decision_sources, "kept_edges", kept_edges)
 
     async def revisions_for(
         org: str, ns: str, samples: list[dict[str, Any]], *, scope: Any
@@ -1582,6 +1591,7 @@ _READS = (
     (store, "citing_rows"),
     (store, "cited_evidence"),
     (curator_citing, "head_states"),
+    (curator_citing.decision_sources, "kept_edges"),
     (store, "usage_labelled"),
     (store, "used_since"),
     (curator_status, "statuses_by_ids"),
@@ -3037,6 +3047,53 @@ async def test_the_citing_facts_are_judged_against_the_heads_newest_write_first(
         (_id(4), "source_gone", "document:docs/erased"),
         (_id(5), "source_gone", "document:docs/deleted"),
     ]
+
+
+async def test_a_decision_kept_after_its_document_left_is_listed_source_gone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a decision whose lineage edge is kept is not listed `source_gone`
+    under its document, named with its namespace when that is another, or when a fact
+    already listed for its citation is listed twice."""
+    _store(
+        monkeypatch,
+        citing=[_cites(3, ("docs/deleted", _sha(3)), version=7)],
+        heads={"docs/deleted": HeadState(3, _sha(3), True)},
+        kept=[
+            _kept(_id(8), "meetings/standup.md"),
+            _kept(_id(3), "docs/deleted"),
+            _kept(_id(9), "design/cache.md", doc_namespace="design-docs"),
+        ],
+    )
+    findings, cut = await curator_citing.stale_citing(ORG, NS, store.SCAN_CAP)
+    assert cut is False
+    assert [(f.memory_id, f.code, f.ref) for f in findings] == [
+        (_id(3), "source_gone", "document:docs/deleted"),
+        (_id(8), "source_gone", "document:meetings/standup.md"),
+        (_id(9), "source_gone", "knowledge:design-docs/design/cache.md"),
+    ]
+
+
+def _kept(memory_id: str, source_uri: str, doc_namespace: str = NS) -> SimpleNamespace:
+    """A kept lineage edge as `kept_edges` reads it, of the fields the citing check reads."""
+    return SimpleNamespace(memory_id=memory_id, source_uri=source_uri, doc_namespace=doc_namespace)
+
+
+async def test_kept_edges_past_the_cap_cut_the_citing_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when more kept edges than the cap answer a list read as whole."""
+    _store(
+        monkeypatch,
+        kept=[_kept(_id(i), f"d{i}.md") for i in range(1, 4)],
+    )
+    findings, cut = await curator_citing.stale_citing(ORG, NS, 2)
+    assert cut is True
+    assert [f.memory_id for f in findings] == [_id(1), _id(2)]
+
+
+async def test_an_unread_lineage_fails_the_citing_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    _store(monkeypatch, kept=ConnectionError("the store did not answer"))
+    with pytest.raises(ConnectionError):
+        await curator_citing.stale_citing(ORG, NS, store.SCAN_CAP)
 
 
 async def test_a_definition_whose_source_value_names_no_document_is_not_listed(

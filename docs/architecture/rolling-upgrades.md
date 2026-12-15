@@ -5706,7 +5706,93 @@ full stop covers it.
      of them. A rollback leaves the copied rows, which N-1 enforces as rules 285 and 291
      say.
 
-294. **A Go module the tier moved past without building** (no migration): N's
+294. **Intents are recorded by N only, and the plugins call `run.intent` only when health
+     advertises it** (`loom.run_intents`, migration `243_run_intents.sql`): N-1 serves no
+     `run.intent` and answers it 404, reads no `X-Loom-Run-Id` claim, and answers
+     `run.get` with no `intents`. A coding plugin calls `run.intent` only while
+     `GET /v1/health` answers `run_intent_hook: true` and reads a missing key (an N-1
+     answer) as off, and any client treats a 404 from a call that reached N-1 as no
+     overlap: an intent is advisory, and the next call on N records it again. N-1's
+     erasure has no step for `loom.run_intents`:
+     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes the rows
+     in its scope. A rollback leaves the rows, which N-1 neither reads nor writes and
+     which expire 30 days after a key was last reported. `tests/unit/test_run_intent.py`
+     checks the answer of a run with no live-state row; the mixed-version gate does not
+     check this rule.
+
+295. **Legal holds** (`loom.legal_holds`, migration `244_legal_holds.sql`): N reads,
+     changes and releases holds and places none. `knowledge.legal_hold.place`, and
+     `knowledge.legal_hold.update` with `add_targets`, answer 409 `PRECONDITION_FAILED`
+     `detail.reason` `holds_not_in_release` (a dry run is answered), and
+     `knowledge.legal_hold.list` answers `placement` `not_in_release`. `update` without
+     `add_targets` and `release` answer 503 `OVERLOADED` until every server is at
+     `LEGAL_HOLDS_MIGRATION` (`machines.fleet_at`). N-1 never reads the table and has no
+     hold ops; with no hold placed, its deletes lose nothing. N's erasure step
+     `legal_holds.release_erased` has no N-1 counterpart, and a namespace with no hold
+     needs none. A rollback below the migration leaves rows nothing reads and held
+     documents deletable, so release holds before rolling back. The numbers rule: the file takes
+     the number one above the highest on `origin/main` when it merges, never a lower
+     unused one, since a lower number would read as reached on an N-1 replica whose
+     build carries a higher migration merged earlier. `tests/unit/test_legal_hold_ops.py`
+     checks the gates; the mixed-version gate does not check this rule.
+
+296. **Lineage edges of mined decisions** (`loom.decision_sources`, migration
+     `245_decision_sources.sql`): nothing is gated. N's extractor writes an edge for each
+     decision it records and reads its rows on a document through their edges; N-1 neither
+     writes nor reads the table. N's `decision_cascade` worker backfills an edge for every
+     standing extractor row without one of its own: a namespace with no edge yet is found
+     by a discovery read every six hours, and a namespace is backfilled after a write there
+     or every six hours, 2,000 rows a pass. N's extractor writes the same edge for a
+     document's rows that have none before it reads its rows there, so a row N-1 mined is
+     revised or retired as the extractor's own from N's first run on its document; a dry
+     run, which writes no edge, refuses until the edge is there. A frozen row whose
+     document was gone at the backfill gets a `kept` edge, which nothing in N releases
+     when the document comes back. A row N-1 revises keeps its edge, whose quotes and
+     section stay those of N's last run until N mines the document again; a row N-1
+     deletes keeps its edge, which names no served row and is replaced when the key is
+     mined again. N reads a quote field the JSON lacks as empty, so a later build may add
+     fields. N-1's erasure has no `decision_sources.delete` or `decision_sources.scrub`
+     step, so an erasure it completes leaves the edges in its scope:
+     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes a
+     namespace's edges, stamps the other namespaces' edges quoting its documents and, for a
+     user, stamps the edges quoting the user's documents, found by `doc_user_id` since N-1
+     deleted the documents (rule 249), each up to the saga's census, and counts them again.
+     Every rewrite of a stored edge lands only over the version its writer read, and only N
+     writes edges. A rollback leaves the table, which N-1 ignores
+     ([decision lineage](decision-lineage.md)).
+
+297. **Draft review** (no migration): nothing is gated and nothing stored changes. N's
+     `knowledge.list` rows and `namespace.worklist` `stale_section` entries carry
+     `open_drafts`, its `knowledge.get` `draft` carries `review` for a writer who names
+     it, its `stewardship.list` document items carry `open_drafts`, and its
+     `knowledge.inspect` revisions `change_note` and `published_by`; N-1 serves none of
+     them, and the dashboard and `loom docs` read an absent field as not served. N-1's
+     `namespace.worklist` names `count_only` in `ignored_args` and answers the whole
+     worklist, with `document_draft` in `unknown_kinds`, so the Review queue's badge
+     counts no document draft from it. A reminder N-1 posts has no
+     `document_drafts_pending` and `document_drafts_oldest_days` keys and is not posted
+     for a waiting draft alone; the week's create key is the same, so the fleet posts one
+     reminder a week either way. A rollback leaves nothing behind.
+
+298. **Commit and PR links are written and resolved by N only** (`loom.code_run_links`,
+     migration `246_code_run_links.sql`): N-1 stores the other fields of a
+     `run.progress` or `run.complete` and names `commits` and `pr_number` in
+     `ignored_args`, so the commits a client reports to N-1 are lost unless it sends them
+     again once N answers, which stores each sha once. N-1's `run.get` answers no
+     `code`, which a client reads as none. The release carries a migration, so an N
+     replica takes the worker lease (rule 6) and only N's `code_pr_history` pass records
+     trailers and resolves pending commits. A pull request N-1 synced before the
+     hand-over has no trailer marker, and its body is not read again; the run's commits
+     still resolve by branch, by head or as a direct push. A commit stays pending for
+     its 30 days, so one recorded while N-1 led is resolved by N's next pass. N-1's
+     erasure has no step for `loom.code_run_links`, and `loom erasure-re-verify` runs no
+     step of a completed saga again, so file an erasure N-1 ran again once every process
+     runs N: that deletes the links in its scope. A rollback leaves the rows, which N-1
+     neither reads nor writes, and an erasure N-1 completes after the rollback leaves the
+     links in its scope too: once N serves again, file again every erasure N-1 ran since
+     the rollback. The mixed-version gate does not check this rule.
+
+299. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
@@ -5720,7 +5806,7 @@ full stop covers it.
      until a delta applies it, and a module the base build moves past is not marked. N's
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
-     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 295)
+     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 300)
      before that read, then inside the fence reads the rows stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -5751,7 +5837,7 @@ full stop covers it.
      the marks, and `tests/unit/test_code_scip_go_delta_worker.py` the deleted-since key;
      the mixed-version gate does not check this rule.
 
-295. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+300. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta marks each file it applied whose fast-tier row, no newer than the
      tier's watermark, was indexed at a commit the delta's commit does not contain, with
      a blob other than the file's there, by the entry's mirror

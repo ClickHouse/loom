@@ -71,6 +71,7 @@ from server.knowledge.app import (
     drafts,
     hidden_reads,
     hidden_visible,
+    legal_holds,
     link_targets,
     marks_confirm,
     protection,
@@ -784,6 +785,10 @@ async def prepare_text(
     verdict = await _verdict(review_route, body, stamp, prior, publish, links)
     fresh_sha = _fresh_sha(body)
     plan = _plan(prior, body, stamp, fresh_sha)
+    # Before the claim, so a refused write spends no embedding; again under it.
+    await legal_holds.assert_tags_kept(
+        body.org, body.namespace, {body.source_uri: (prior, body.tags)}
+    )
     if settled := _settle_text(body, prior, stamp, fresh_sha):
         return settled
     if verdict == "draft":
@@ -936,6 +941,7 @@ async def commit_text(
     org, ns, uri = body.org, body.namespace, body.source_uri
     heads = await source_claims.heads_under_claim(org, ns, {uri: p.prior})
     head = heads.rows[uri]
+    await legal_holds.assert_tags_kept(org, ns, {uri: (head, body.tags)})  # a hold placed since
     over = documents_repo.version_of(head)
     if read_version is not None and over != read_version:
         raise HeadMoved(uri)
@@ -1398,6 +1404,7 @@ async def handle_knowledge_delete(
     document is refused (423); `review_route` is the internal route
     (`document_review.ROUTES`) an in-process deleter is judged as. Never a field of the op.
     """
+    await legal_holds.assert_not_held(input.org, input.namespace, [input.source_uri], verb="delete")
     with own_write_reads():
         async with source_claims.holding_source(input.org, input.namespace, input.source_uri):
             return await _delete(input, review_route)
@@ -1770,6 +1777,9 @@ async def _edit_under_claim(
     if shown is not None:
         edited |= shown.fields
         changed = changed or bool(shown.fields) or shown.flags is not None
+    await legal_holds.assert_tags_kept(
+        org, ns, {uri: (live, edited["tags"])}
+    )  # a hold placed since
     settled = write_outcome.settle(
         input.expected_revision,
         write_outcome.live_of(live),
@@ -2000,6 +2010,9 @@ async def handle_knowledge_update_metadata(
         raise _not_found(input)
     _refuse_ingested_reindex(input, existing)
     edited, changed = _edits(input, existing)
+    await legal_holds.assert_tags_kept(
+        input.org, input.namespace, {input.source_uri: (existing, edited["tags"])}
+    )
     links = await link_targets.resolve(
         input.org,
         input.namespace,
@@ -2541,6 +2554,9 @@ async def _store_bulk_under_claim(
     heads = await source_claims.heads_under_claim(
         org, ns, {e.source_uri: b.priors.get(e.source_uri) for e in every}
     )
+    await legal_holds.assert_tags_kept(  # a hold placed since the check before the claims
+        org, ns, {e.source_uri: (heads.rows[e.source_uri], e.tags) for e in every}
+    )
     judged = await _judged(b.input, every, heads.rows, b.stamp["actor"], b.links)
     b.outcomes.update(judged.refused)
     moved = [e for e in every if e.source_uri in heads.moved and e.source_uri not in judged.refused]
@@ -2691,6 +2707,9 @@ async def handle_knowledge_bulk_add(
     judged = await _judged(input, input.entries, priors, stamp["actor"], links)
     kept = [e for e in input.entries if e.source_uri not in judged.refused]
     plans = _bulk_plans(input, kept, priors, stamp)
+    await legal_holds.assert_tags_kept(
+        org, ns, {e.source_uri: (priors.get(e.source_uri), e.tags) for e in kept}
+    )
     outcomes, admission = await _kept_back(
         input, kept, priors, embedder.model_name, stamp, judged.drafts
     )
@@ -2751,13 +2770,13 @@ async def handle_knowledge_bulk_delete(
     (`_retire_orphans`), as `knowledge.delete` does. Answers per-uri chunk counts, and deletes
     the datasets of the versions the tombstones retire. It holds every source's claim, as
     `knowledge.delete` holds one, and every read is sequentially consistent, as
-    `knowledge.delete`'s. An agent's call naming a protected document is refused whole
-    before anything goes (423, naming up to ten refused sources); `review_route` as
-    `knowledge.delete`'s."""
+    `knowledge.delete`'s. A document under legal hold refuses the whole call first, and
+    an agent's call naming a protected document is refused whole before anything goes
+    (423, naming up to ten refused sources); `review_route` as `knowledge.delete`'s."""
+    uris = list(dict.fromkeys(input.source_uris))
+    await legal_holds.assert_not_held(input.org, input.namespace, uris, verb="delete")
     with own_write_reads():
-        async with source_claims.holding_sources(
-            input.org, input.namespace, list(dict.fromkeys(input.source_uris))
-        ):
+        async with source_claims.holding_sources(input.org, input.namespace, uris):
             return await _bulk_delete(input, review_route)
 
 

@@ -726,7 +726,7 @@ async def _publish_batch(
 # Who publishes the batch that meets a native pass's write, and whether the watermark row
 # that pass read is ahead of ClickHouse's clock, so the batch's write takes the version
 # floor (`_ahead_of_the_clock`). The previous build's floor is the row's version plus one,
-# the one the pass writes too (rolling-upgrades rule 295).
+# the one the pass writes too (rolling-upgrades rule 300).
 _PUBLISHERS = pytest.mark.parametrize(
     ("build", "floor"),
     [("this", False), ("previous", False), ("this", True)],

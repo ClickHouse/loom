@@ -201,8 +201,9 @@ async def test_the_idle_close_closes_the_live_state_one_version_above(
 ) -> None:
     """A run its client never completed: the sweep closes its run row and its live
     state, the state one version above the row it read, so a begin since would stand."""
+    from server.tasks.api.models_run import RunGetInput
     from server.tasks.app import run as run_handlers
-    from server.tasks.app.run_progress import state_view
+    from server.tasks.app.run_progress import run_story
     from server.tasks.store.run_state import fetch_state
     from server.tasks.store.runs import fetch_run
 
@@ -251,9 +252,10 @@ async def test_the_idle_close_closes_the_live_state_one_version_above(
         assert state["closed_at"] is not None
         run = await fetch_run(ch, org, "ns", run_id)
         assert run is not None
-        view, own = await state_view(ch, run)
+        story = await run_story(ch, run, RunGetInput(org=org, namespace="ns", run_id=run_id))
+        view = story["state"]
         assert view is not None and (view.state, view.reason) == ("completed", "completed")
-        assert own is False
+        assert story["own"] is False
     finally:
         for table in ("agent_runs", "run_state"):
             await ch.execute(

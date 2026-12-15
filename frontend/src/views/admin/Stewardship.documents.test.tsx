@@ -600,3 +600,27 @@ describe("a document whose text was stored again since its review", () => {
     expect(useStore.getState().pendingDocSourceUri).toBeNull();
   });
 });
+
+describe("a document with agent drafts waiting", () => {
+  // Fails when a writer's row hides the drafts that wait, or a row whose count is absent or
+  // zero (a viewer's, or a server one release behind) draws one.
+  it("says how many drafts wait on the document's row", async () => {
+    vi.mocked(listStewardship).mockResolvedValue({
+      items: [
+        item({ target_key: "handbook/a.md", state: "current", open_drafts: 2 }),
+        item({ target_key: "handbook/b.md", state: "current", open_drafts: 0 }),
+        item({ target_key: "handbook/c.md", state: "current" }),
+      ],
+      truncated: false,
+      counts: { total: 3, by_state: {}, by_problem: {} },
+      fallback_steward: "",
+      fallback_problem: null,
+    });
+    seed("writer");
+    render(<StewardshipPanel />);
+    const table = await screen.findByRole("table", { name: "Stewardship" });
+    const row = within(table).getByRole("row", { name: /handbook\/a\.md/ });
+    expect(within(row).getByText("2 drafts waiting")).toBeVisible();
+    expect(within(table).getAllByText(/drafts? waiting/)).toHaveLength(1);
+  });
+});

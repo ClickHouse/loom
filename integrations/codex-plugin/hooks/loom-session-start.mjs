@@ -602,6 +602,7 @@ function cacheNamespaceState(scope, serverUrl, state) {
     ownWithPersonalToken: state.ownWithPersonalToken,
     setAt: state.setAt,
     neverSet: state.neverSet,
+    documentRulesNote: state.documentRulesNote,
   });
 }
 

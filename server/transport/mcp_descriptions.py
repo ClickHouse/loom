@@ -368,6 +368,15 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "live answers `reason: live` and restores nothing.\n"
         "ARGS: `source_uri`; `if_revision` restores only that deleted revision."
     ),
+    "knowledge.legal_hold.place": (
+        "WHAT: Preserve a namespace's documents for a legal matter: a source's documents "
+        "or named documents stay undeletable and unmovable until a namespace admin "
+        "releases the hold.\n"
+        "WHEN: 'put a legal hold on', 'preserve these meetings for the matter'.\n"
+        "WHEN NOT: protecting one memory is memory.lock.\n"
+        "ARGS: reason, targets [{kind: source|document, value}], dry_run first to see "
+        "what it covers."
+    ),
     "knowledge.delete": (
         "WHAT: Tombstone a document by `source_uri`. Searches stop "
         "returning it immediately; the row is preserved for audit.\n"
@@ -687,7 +696,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Guarded ops answer 423 LOCKED with the reason. Only an admin loosens.\n"
         "WHEN: 'make sure this never changes', 'freeze the deploy window', "
         "'this must not be deleted / forgotten', 'protect this fact', "
-        "'legal hold on X', 'keep this exactly as is'.\n"
+        "'keep this exactly as is'.\n"
         "WHEN NOT: Keeping a fact ahead of later conflicting writes is "
         "memory.pin; sharing it is memory.promote. Never lock on inferred "
         "intent.\n"
@@ -877,6 +886,21 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "node carries `path` — the stored chain to it, from the seed or "
         "another spelling of it the graph holds — so you can "
         "cite the route, not just the endpoint."
+    ),
+    "entity.history": (
+        "Which stored names read as the same entity: aliases, merges and splits, names marked "
+        "not an entity, and wrong joins a person undid. Identity is per namespace: a decision "
+        "applies only in the namespace it names. The `identity` block on a read names the "
+        "stored names it widened an asked name to, or that a person hid.\n"
+        "WHEN: The user asks why two names read as one, why a name is missing from the graph, "
+        "or who decided it. Send `entity` for one name's cluster (`members` lists at most 50 "
+        "names, with `members_total`), `prefix` to find names, or neither for the namespace's "
+        'lists. Send `decided_by: "person"` to answer who decided something: the default '
+        "`all` with `entity` adds the automatic joins and the joins the upgrade separated.\n"
+        "WHEN NOT: Changing identity: a namespace admin decides it. Tell the user which "
+        "names and what is wrong.\n"
+        "ARGS: entity or prefix; decided_by; only (one list); limit; cursor (the previous "
+        "`next_cursor`, sent with the same filters)."
     ),
     "facts.path": (
         "Find HOW two named entities are connected: the shortest chain of "
@@ -1585,7 +1609,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "other writers' too. `swept_truncated: true` or a non-empty `sweep_error` means it did "
         "not finish: tell the user, and do not add the pattern again.\n"
         "WHEN NOT: Forgetting one saved fact is memory.delete; many, "
-        "memory.apply with action=delete.\n"
+        "memory.apply with action=delete. To keep a name out of the entity graph, a "
+        "namespace admin marks it not an entity; blacklist.add refuses every memory write "
+        "that contains the pattern.\n"
         "ARGS: pattern; optional pattern_type (substring | regex); scope: "
         "namespace (default), org (needs org admin) or global (needs platform "
         "admin); reason; sweep."

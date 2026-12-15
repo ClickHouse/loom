@@ -172,9 +172,10 @@ def test_assign_then_list_reads_back_every_field(control_plane_url: str, mint_te
         "problem": None,
         "next_review_at": None,
         "last_review": None,
-        # The mark and the count are a document's: a memory never carries them.
+        # The mark and the counts are a document's: a memory never carries them.
         "rewritten_since_review": False,
         "open_marks": None,
+        "open_drafts": None,
     }
     again = team.assign("glossary/sla", steward="ana@example.com")
     assert again["changed"] is False
@@ -902,7 +903,18 @@ class _Library:
     def item(self, uri: str) -> dict[str, Any]:
         items = self.team.call("stewardship.list")["items"]
         (item,) = (i for i in items if (i["target_kind"], i["target_key"]) == ("document", uri))
-        return dict(item)
+        return _as_answered(item)
+
+
+# The count only stewardship.list reads; an assign, a review and a get answer it null.
+_LIST_COUNTS = ("open_drafts",)
+
+
+def _as_answered(item: dict[str, Any]) -> dict[str, Any]:
+    """A listed document item as an assign or a review answers it: the list's count of
+    open drafts, none here, read as null."""
+    assert all(item[k] == 0 for k in _LIST_COUNTS), item
+    return {**item, **dict.fromkeys(_LIST_COUNTS)}
 
 
 def test_a_document_takes_a_steward_and_a_review_of_its_stored_hash(
@@ -1164,7 +1176,7 @@ def test_rewrites_during_lists_never_read_out_of_date(
         r = past_rate_limit_sync(lambda: team.refused("stewardship.list"))
         assert r.status_code == 200, r.text
         (item,) = r.json()["items"]
-        return dict(item)
+        return _as_answered(item)
 
     def reads() -> list[dict[str, Any]]:
         seen = [listed()]

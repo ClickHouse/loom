@@ -112,6 +112,10 @@ See [identities and namespaces](concepts/identities-and-namespaces.md).
 **Inbox** — a named queue of tasks owned by a namespace (`task.*`, `inbox.*`).
 See [tasks and decisions](features/tasks-and-decisions.md).
 
+**Intent** — what an active run reports it is changing, recorded by `run.intent` in
+`loom.run_intents`: the files, the symbols, and the files that call a changed symbol,
+each `edited` or `declared`. See [intents and overlaps](features/runs.md#intents-and-overlaps).
+
 **Knowledge document** — a document added with `knowledge.add`, chunked and embedded for
 retrieval. Distinct from a memory: it is reference material, not a belief.
 See [knowledge documents](features/knowledge.md).
@@ -160,6 +164,11 @@ See [operations reference](reference/operations.md).
 
 **Org** — the top-level tenant; the first element of the identity tuple.
 
+**Overlap** — another active run whose intents meet a run's on the same code: the same
+file (`same_path`), the same symbol (`same_symbol`), or a file that calls a symbol the
+other changes (`radius`). Advisory: Loom never locks a file. See
+[intents and overlaps](features/runs.md#intents-and-overlaps).
+
 **Pinned** — a memory marked by `memory.pin`. A conflicting write against a pinned memory
 is rejected with `409 PINNED_CONFLICT`.
 
@@ -199,6 +208,11 @@ privilege. Each op declares the minimum it needs.
 
 **Run** — one agent execution, bracketed by `run.begin` and `run.complete`, recording what
 it recalled and wrote and, while it is active, its live state. See [runs](features/runs.md).
+
+**Run link** — a row of `loom.code_run_links` that ties a commit a run made to the pull
+request it landed in, or to the trunk for a direct push. A commit stays pending until
+the run names its pull request or the PR history resolves it. See
+[commits and pull requests](features/runs.md#commits-and-pull-requests).
 
 **Run state** — what a run's client reports while it works, one row a run in
 `loom.run_state`: its repository, branch and head, whether a turn is open, a prompt

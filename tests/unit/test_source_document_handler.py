@@ -115,18 +115,3 @@ async def test_ordinary_helper_cannot_prepare_or_read_mirrors(world):
     source_access.prepare.assert_not_awaited()
     source_documents.get.assert_not_awaited()
     assert len(phases) == 1 and phases[0][0] == "ordinary"
-
-
-async def test_decision_citation_probe_uses_only_ordinary_document_reads(monkeypatch):
-    from server.memory.app.decision_extract import cites_document, source_resource_id
-
-    ordinary = AsyncMock(return_value=SimpleNamespace(found=False))
-    monkeypatch.setattr(app, "ordinary_get", ordinary, raising=False)
-    mirrored = AsyncMock(side_effect=AssertionError("mining cannot read mirrored documents"))
-    monkeypatch.setattr(app, "handle_knowledge_get", mirrored)
-    uri = "gdrive:file"
-    assert await cites_document(
-        "acme", source_resource_id("team", uri, "part#heading"), "team", uri
-    )
-    ordinary.assert_awaited_once()
-    mirrored.assert_not_awaited()

@@ -49,16 +49,23 @@ COLUMNS = [
 ACTIONS: dict[str, list[str]] = {
     "runs": [
         "Begin a run with repository, branch, head, task and presence",
-        "Report live state, waits and checks",
+        "Report live state, waits, checks, commits and a pull request",
         "Read one run",
         "Report checks from CI",
         "List active runs with their state",
         "Change the deployment's run settings",
+        "Record what a run is changing and hear of overlaps",
     ],
 }
 BEFORE = {"runs": "## Before you start"}
 BEFORE_COLUMNS = ["Capability", "Needs", "Without it"]
-BEFORE_ROWS: dict[str, list[str]] = {"runs": ["Live state of a run"]}
+BEFORE_ROWS: dict[str, list[str]] = {
+    "runs": [
+        "Live state of a run",
+        "Radius overlaps and `changed_on_trunk`",
+        "Commits and PRs linked to merged pull requests",
+    ]
+}
 # The hand-written Python SDK classes a cell may name, by module.
 PY_CLASSES = {
     "RunClient": "loom.run",
@@ -266,5 +273,11 @@ def test_settings_the_pages_name_exist() -> None:
 
 
 def test_the_sections_the_pages_link_to_exist() -> None:
-    for heading in ("## Live state", "### States", "### Client coverage"):
+    for heading in (
+        "## Live state",
+        "### How a call names its run",
+        "### States",
+        "### Client coverage",
+        "## Intents and overlaps",
+    ):
         assert section(PAGES["runs"], heading).strip(), heading

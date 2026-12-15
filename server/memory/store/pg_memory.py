@@ -44,7 +44,7 @@ from server.core.errors import (
     NotFoundError,
     ValidationError,
 )
-from server.core.hashing import served_row_value
+from server.core.hashing import hash_text, served_row_value
 from server.core.numbers import FLOAT32_MAX, float32
 from server.core.pg_lease import lease_deadline
 from server.identity.domain.read_scope import ReadFilters
@@ -288,13 +288,15 @@ def write_recheck(
     value the same as the one read. A compare-and-set, and a pin that changes the value or
     adds the pin, need that very head when one was read. A pin restating a pinned row needs
     its value and protection, so restatements do not refuse each other; any other write
-    needs its protection. A tombstone other than `read` refuses each one. Raises
-    HeadMoved."""
+    needs its protection. A tombstone other than `read` refuses each one, and so does a
+    copy of the live row read, above the row's version, under a write that changes
+    its value (`_copy_above`). Raises HeadMoved."""
     pins = bool(row["pinned"])
     restates_pin = (
         restates and pins and protection(read) is not None and bool(_field(read, "pinned"))
     )
     exact = read is not None and (compare or (pins and not restates_pin))
+    replaces = read is not None and not restates and _field(read, "tombstoned_at") is None
 
     def recheck(head: dict[str, Any] | None) -> None:
         if exact:
@@ -305,10 +307,28 @@ def write_recheck(
                 or (restates_pin and _value(read) != _value(head))
                 or _deleted_since(read, head)
             )
-        if moved:
+        if moved or (replaces and _copy_above(read, head, row)):
             raise HeadMoved()
 
     return recheck
+
+
+def _copy_above(read: Any, head: Any, row: Mapping[str, Any]) -> bool:
+    """Whether `head` is a live version above `row`'s that keeps the content_sha256 `read`
+    held: a copy of the row the write replaces (memory.apply's label or demotion, a pin),
+    drawn after the write's version, that would leave the write under it serving the
+    value it replaced. A head with another value is a concurrent write, and the
+    later-drawn one wins."""
+    version = row.get("version")
+    sha = hash_text(_field(read, "content_sha256"))
+    return (
+        head is not None
+        and version is not None
+        and len(sha) == 64
+        and _field(head, "tombstoned_at") is None
+        and int(_field(head, "version")) > int(version)
+        and hash_text(_field(head, "content_sha256")) == sha
+    )
 
 
 def _deleted_since(read: Any, head: Any) -> bool:
@@ -344,7 +364,9 @@ class AdmissionContendedError(LoomServerError):
 
 class ContendedBeforeCommitError(AdmissionContendedError):
     """503 — a write that stored no version: a `memory.set` that gave up before its
-    commit, at its rounds or its verdict deadline, or a revision (`memory.update`,
+    commit, at its rounds or its verdict deadline, a `memory.set` or `memory.bulk_set`
+    whose ClickHouse write fence found the row it replaces changed in place
+    (`write_fence.lift_before_insert`), or a revision (`memory.update`,
     `memory.update_by_id`) refused because the head it read, or under Postgres a policy
     its guard ran at, changed before its write. An op that wrote nothing before it can
     mark the error retryable."""

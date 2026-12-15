@@ -663,10 +663,12 @@ extraction that fails outright is not a drop: `set_from_messages` answers 502
 
 ### Run coordination
 
-| Metric                    | Type    | Meaning                                                                                                                                                                                                                 |
-| ------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.run.progress.parts` | counter | the parts of `run.progress` calls, by `part` (`state`, `check`) and `accepted` (`true` or `false`); a rising share not applied means clients report on runs that are closed or not theirs, or checks past a run's limit |
-| `loom.run.active.rows`    | counter | the runs `run.active` answers, by `state` and `tier` (`full`: a run of a namespace the caller reads); how many runs the boards and orchestrators polling the fleet see waiting or stuck                                 |
+| Metric                     | Type    | Meaning                                                                                                                                                                                                                                                       |
+| -------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.run.progress.parts`  | counter | the parts of `run.progress` calls, by `part` (`state`, `check`, `commit`, `pr`) and `accepted` (`true` or `false`); a rising share not applied means clients report on runs that are closed, not theirs or without a repository, or checks past a run's limit |
+| `loom.run.active.rows`     | counter | the runs `run.active` answers, by `state` and `tier` (`full`: a run of a namespace the caller reads); how many runs the boards and orchestrators polling the fleet see waiting or stuck                                                                       |
+| `loom.run.intent.overlaps` | counter | the overlaps `run.intent` answered, by `kind` (`same_path`, `same_symbol`, `radius`) and `tier` (`full`: the other run shown in full); a run in a namespace the caller does not read is never counted                                                         |
+| `loom.run.links.resolved`  | counter | the pending run commits the `code_pr_history` worker resolved, by `source` (`explicit`, `trailer`, `branch`, `sha`, `direct`); none while runs report commits means the resolver is failing                                                                   |
 
 ### Backlogs and process state
 

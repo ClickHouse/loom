@@ -73,7 +73,7 @@ import { CREATE_ONLY, type WriteConflict, changedSinceListed, conflictOf, overRe
 import { IconButton } from "../components/IconButton";
 import { LeaveOutOfChecks } from "../components/LeaveOutOfChecks";
 import { ListRow, Loading, LoadingSkeleton, PageHeader, TagList, Tip, Unavailable } from "../components/ui";
-import { needsRole, useNamespaceRoleRead } from "../lib/namespaceRole";
+import { canWrite, needsRole, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { ROLE_LOADING, callReason, needsLine } from "../lib/callReason";
 import { BusyButton } from "../components/ui/BusyButton";
 import { ListState } from "../components/ui/ListState";
@@ -86,6 +86,7 @@ import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import { DatasetsDialog } from "../flows/DatasetsDialog";
 import { isRepositoryDocument, LockBadge } from "../components/docs/LockBadge";
+import { DraftList } from "./library/DraftList";
 import { setDocumentProtection } from "../api/documentRules";
 import { Modal } from "../components/ui/Modal";
 import {
@@ -136,6 +137,17 @@ import { calloutId, JumpList, jumpToCallout, MarkedText } from "../components/do
 import { useLinkTemplates } from "../components/docs/MarkCallout";
 import { ReplacedByBadge } from "../components/docs/ReplacedByBadge";
 import { TrustLine } from "../components/docs/TrustLine";
+import { LegalHoldBadge, orderedHolds } from "../components/LegalHoldBadge";
+import {
+  canPlace,
+  holdErrorCopy,
+  holdLink,
+  openHoldAction,
+  openHoldItems,
+  useHoldFacts,
+  usePlacement,
+} from "../lib/legalHolds";
+import type { LegalHold } from "../api/legalHolds";
 import { useWriterReason } from "../lib/namespaceRole";
 import { notApplied, refusedField } from "../lib/notApplied";
 import { mergeChecks, type TrustPart, trustWord } from "../lib/trust";
@@ -168,11 +180,16 @@ const ProtectDialog = lazy(() =>
 );
 // The item dialog opens on a click: its chunk loads on the first open, as in the memory
 // drawer and on the Review queue's Stewardship tab.
+const PlaceLegalHoldDialog = lazy(() =>
+  import("../flows/PlaceLegalHoldDialog").then((m) => ({ default: m.PlaceLegalHoldDialog })),
+);
 const StewardshipDialog = lazy(() =>
   import("../flows/StewardshipDialog").then((m) => ({ default: m.StewardshipDialog })),
 );
 // Loaded when the Checks button opens the namespace's document check.
 const LibraryChecks = lazy(() => import("./LibraryChecks").then((m) => ({ default: m.LibraryChecks })));
+// Loaded when an address names a draft to review (`?draft=`).
+const DraftReview = lazy(() => import("./library/DraftReview").then((m) => ({ default: m.DraftReview })));
 // Loaded when a document's preview opens: the section reads only once it is unfolded.
 const ServedRevisionsSection = lazy(() =>
   import("../flows/ServedRevisions").then((m) => ({ default: m.ServedRevisionsSection })),
@@ -549,6 +566,34 @@ export function Documents() {
     setProtectedOnly(false);
     toast(docsText("ui.review.protected_ignored"), "info");
   };
+  // The Has draft filter: only documents with an agent's draft waiting for review (a writer's
+  // list). A link may set it (`?has_draft=1`); a server a release behind ignores it as it
+  // does Protected. A known viewer of the place shown has no draft listed, so neither the
+  // filter nor its button applies; All documents spans places the person may write.
+  const [draftAsked, setDraftAsked] = useState(() => urlParam("has_draft") === "1");
+  const listsDrafts = shown ? shown.role !== "viewer" : all || canWrite(roleRead.role);
+  const draftOnly = draftAsked && listsDrafts;
+  const draftSent = draftOnly ? { has_open_draft: true } : {};
+  const dropIgnoredDraft = () => {
+    setDraftAsked(false);
+    toast(docsText("ui.review.has_draft_ignored"), "info");
+  };
+  const draftButton = (className: string) =>
+    listsDrafts && (
+      <span className={className}>
+        <IconButton
+          icon="pencil"
+          type={draftOnly ? "secondary" : "ghost"}
+          label={docsText("ui.review.has_draft")}
+          tooltip={docsText("ui.review.has_draft_hint")}
+          aria-pressed={draftOnly}
+          onClick={() => {
+            setDraftAsked((v) => !v);
+            setViewParam("has_draft", null);
+          }}
+        />
+      </span>
+    );
   const protectedButton = (className: string) => (
     <span className={className}>
       <IconButton
@@ -634,6 +679,8 @@ export function Documents() {
   // The document whose steward is shown: every reader of the row opens it, and the dialog
   // says the role a change needs.
   const [stewardOf, setStewardOf] = useState<KnowledgeEntry | null>(null);
+  // The document a namespace admin places a legal hold on from its menu.
+  const [holding, setHolding] = useState<KnowledgeEntry | null>(null);
 
   // `nextCursor` is the server's continuation, null once the namespace is fully loaded.
   // `scopeRef` stamps each first-page load so a "Load more" that resolves after the scope
@@ -661,6 +708,27 @@ export function Documents() {
   // answer for a namespace the page has left is aborted and dropped.
   const [reloads, setReloads] = useState(0);
   const reload = () => setReloads((n) => n + 1);
+  // The draft reviewed over the open preview (`?draft=`; the server's review link and the
+  // Review queue name it beside `?doc=`). It shows once the preview of its document has
+  // read it, a render after the preview opened, so it stacks over it: two dialogs opened
+  // in one render each hide the other from assistive technology. Closing it leaves the
+  // preview open.
+  const draftId = useUrlParam("draft");
+  const docParam = useUrlParam("doc");
+  const reviewed =
+    draftId && previewEntry && !previewLoading && (docParam === null || docParam === previewEntry.source_uri)
+      ? previewEntry
+      : null;
+  const [, setDraftMoves] = useState(0);
+  const setDraft = (id: string | null) => {
+    setViewParam("draft", id);
+    // The address moved without a navigation: the page reads it again.
+    setDraftMoves((n) => n + 1);
+  };
+  // A preview closed, or a document a link named that did not open, takes its draft with it.
+  useEffect(() => {
+    if (draftId && !docParam && !previewEntry) setViewParam("draft", null);
+  }, [draftId, docParam, previewEntry]);
   const reloadAfterWrite = () => {
     reload();
     invalidateSharedCollections();
@@ -716,7 +784,7 @@ export function Documents() {
   const shownScope = useRef("");
   // The tags, the date range and the filters the rows on screen were read for, and why the
   // last read failed.
-  const readStamp = `${serverTags}\n${readRange}\n${living.stale}/${living.mine}/${hiddenOnly}/${protectedOnly}`;
+  const readStamp = `${serverTags}\n${readRange}\n${living.stale}/${living.mine}/${hiddenOnly}/${protectedOnly}/${draftOnly}`;
   const [rowsFor, setRowsFor] = useState("");
   const [loadError, setLoadError] = useState<unknown>(null);
   // The namespace the failed read was for: an error belongs to the place it came from.
@@ -778,6 +846,7 @@ export function Documents() {
         holdsHiddenText: hiddenOnly,
         ...rangeSent,
         ...protectedSent,
+        ...draftSent,
         ...(tags.length ? { tags } : {}),
         ...livingOptions(filter),
       },
@@ -807,6 +876,7 @@ export function Documents() {
             toast(HIDDEN_FILTER_IGNORED, "info");
           }
           if (protectedOnly && r.protectedIgnored) dropIgnoredProtected();
+          if (draftOnly && r.draftIgnored) dropIgnoredDraft();
           setLoadError(null);
           setRows(ignored.length ? [] : r.rows);
           setRowsScope(scope);
@@ -818,7 +888,8 @@ export function Documents() {
           // range comes with the address, so the first read of a place can be inside one:
           // one that returned none says nothing of the library, and its passages are offered.
           if (r.rows?.length || readIsRanged) setListedScope(at);
-          else if (!tags.length && !filter.stale && !filter.mine && !hiddenOnly && !protectedOnly) setListedScope("");
+          else if (!tags.length && !filter.stale && !filter.mine && !hiddenOnly && !protectedOnly && !draftOnly)
+            setListedScope("");
           // A collection that answers again earns a fresh re-read if it is refused later.
           reReadFor.current = "";
           setRowsFor(stamp);
@@ -847,6 +918,7 @@ export function Documents() {
     serverTags,
     readRange,
     protectedOnly,
+    draftOnly,
     serverOrder,
     living,
     hiddenOnly,
@@ -889,6 +961,7 @@ export function Documents() {
     serverTags === "[]" &&
     tagKey === serverTags &&
     !protectedOnly &&
+    !draftOnly &&
     !ranged &&
     readRange === rangeKey &&
     !livingOn &&
@@ -937,6 +1010,7 @@ export function Documents() {
           holdsHiddenText: hiddenOnly,
           ...rangeSent,
           ...protectedSent,
+          ...draftSent,
           ...(readTags.length ? { tags: readTags } : {}),
           ...livingOptions(living),
         },
@@ -1080,6 +1154,11 @@ export function Documents() {
       }
       toast(`Deleted ${source_uri}`, "ok", undoNotice(place, source_uri));
     } catch (e) {
+      const held = holdErrorCopy(e, "delete");
+      if (held) {
+        toast(held.text, "error", { action: openHoldAction(held, place.namespace) });
+        return;
+      }
       if (!isPublicationPending(e)) {
         toastError("Delete failed", e);
         return;
@@ -1163,6 +1242,24 @@ export function Documents() {
 
   // Bumped by each open and by leaving the place: what an older open reads arrives too late.
   const openSeq = useRef(0);
+  // The previewed document as read for open `opened`: at a record time, the passages of
+  // then; else with the passages its original hid, which a person reads to review them;
+  // null, said, when the read fails.
+  const readPreview = (r: KnowledgeEntry, opened: number) =>
+    getKnowledge(
+      placeOf(r),
+      r.source_uri,
+      then ? { knownAsOf: then } : r.holds_hidden_text ? { includeHidden: true } : {},
+    )
+      .then((d) => {
+        // No block: today's document from a server that did not read the time.
+        if (then && !d.history_coverage) throw new Error(NOT_ANSWERED);
+        return d;
+      })
+      .catch((e) => {
+        if (opened === openSeq.current) toastError("Open failed", e, { read: true });
+        return null;
+      });
   const onOpen = async (r: KnowledgeEntry) => {
     linkRead.current?.abort();
     // The open document is the page's URL (`?doc=`): a reload or Back reopens it. One of
@@ -1187,21 +1284,7 @@ export function Documents() {
     const opened = ++openSeq.current;
     try {
       // At a record time the passages of then are read, and never the original file.
-      // A person reads the passages the original hid, to review them.
-      const docPromise = getKnowledge(
-        at,
-        r.source_uri,
-        then ? { knownAsOf: then } : r.holds_hidden_text ? { includeHidden: true } : {},
-      )
-        .then((d) => {
-          // No block: today's document from a server that did not read the time.
-          if (then && !d.history_coverage) throw new Error(NOT_ANSWERED);
-          return d;
-        })
-        .catch((e) => {
-          if (opened === openSeq.current) toastError("Open failed", e, { read: true });
-          return null;
-        });
+      const docPromise = readPreview(r, opened);
       const blobPromise =
         r.has_blob && !then ? fetchKnowledgePreview(at, r.source_uri).catch(() => null) : Promise.resolve(null);
       const [d, blob] = await Promise.all([docPromise, blobPromise]);
@@ -1252,6 +1335,17 @@ export function Documents() {
     } finally {
       setChoosingHidden(false);
     }
+  };
+  // The open document read again where it stands, after a decision on one of its drafts:
+  // its text and drafts list follow the decision, and the review over it stays open (no
+  // loading state).
+  const rereadPreview = () => {
+    const r = previewEntry;
+    if (!r) return;
+    const opened = ++openSeq.current;
+    void readPreview(r, opened).then((d) => {
+      if (d && opened === openSeq.current) setPreviewDoc(d);
+    });
   };
   // One revision of the open document, chosen in the panel's list.
   const openRevision = async (revision: number) => {
@@ -1575,6 +1669,21 @@ export function Documents() {
           answered = true;
           gone.push(...keys);
         } catch (e) {
+          // A legal hold refused the whole call: the rows it holds can be deselected and the
+          // rest deleted.
+          const held = holdErrorCopy(e, "delete", uris.length);
+          if (held) {
+            const rest = inPlace.filter((x) => !held.held.includes(x.source_uri));
+            const action =
+              rest.length > 0 && rest.length < inPlace.length
+                ? {
+                    label: `Deselect ${inPlace.length - rest.length === 1 ? "it" : "them"} and delete ${rest.length}`,
+                    run: () => void deleteTheRest(ns, inPlace, rest),
+                  }
+                : undefined;
+            toast(held.text, "error", { action });
+            continue;
+          }
           // Deleted, with only lists and search behind: the selection goes, so none is sent again.
           const lead = groups.size > 1 ? `Bulk delete failed in ${placeLabel(ns)}` : "Bulk delete failed";
           if (committedAnyway(lead, e)) gone.push(...keys);
@@ -1621,6 +1730,31 @@ export function Documents() {
     }
   };
   const selectedRows = () => [...selectedByPlace().values()].flat();
+  // After a legal hold refused a bulk delete: its held rows leave the selection, and the
+  // rest of that place's rows are deleted.
+  const deleteTheRest = async (ns: string, inPlace: KnowledgeEntry[], rest: KnowledgeEntry[]) => {
+    selection.drop(inPlace.filter((x) => !rest.includes(x)).map((x) => rowKeyOf(x, across)));
+    const keys = rest.map((x) => rowKeyOf(x, across));
+    setBulkBusy(true);
+    try {
+      const r = await bulkDeleteKnowledge(
+        { org: identity.org, namespace: ns },
+        rest.map((x) => x.source_uri),
+      );
+      toast(`Deleted ${r.total_tombstoned} document${r.total_tombstoned === 1 ? "" : "s"}`, "ok");
+      selection.drop(keys);
+      reloadAfterWrite();
+    } catch (e) {
+      const held = holdErrorCopy(e, "delete", rest.length);
+      if (held) toast(held.text, "error");
+      else if (committedAnyway("Bulk delete failed", e)) {
+        selection.drop(keys);
+        reloadAfterWrite();
+      }
+    } finally {
+      setBulkBusy(false);
+    }
+  };
   // The selected rows, by the place each is in, in the list's order.
   const selectedByPlace = () => {
     const out = new Map<string, KnowledgeEntry[]>();
@@ -1756,6 +1890,17 @@ export function Documents() {
     </Select>
   );
   const toggleRow = selection.toggle;
+  // The facts behind the held rows' badges: one read of the holds of their namespaces.
+  const holdFacts = useHoldFacts(
+    identity.org,
+    (rows ?? []).filter((r) => r.on_hold).map((r) => r.namespace || identity.namespace),
+  );
+  // Whether this place's admin may place a legal hold from a document's menu.
+  const { placement, ask: askPlacement } = usePlacement(
+    { org: identity.org, namespace: identity.namespace },
+    sourcesAdmin,
+  );
+  const placesHolds = sourcesAdmin && canPlace(placement);
   const rowActions = useMemo<DocRowActions>(
     () => ({
       open: (r) => void handlers.current.onOpen(r),
@@ -1772,8 +1917,19 @@ export function Documents() {
       openDocument: openPassage,
       dragStart: (r, key, e) => handlers.current.startDrag(r, key, e),
       dragEnd: endDrag,
+      holdNamespace: (r) => r.namespace || identity.namespace,
+      openHold: (r, id) =>
+        useStore
+          .getState()
+          .navigate("admin:legal_holds", holdLink({ hold_id: id, namespace: r.namespace || identity.namespace })),
+      holdFacts,
+      menuOpened: askPlacement,
+      // A hold is placed in this place: a row of another place has no item.
+      placeHold: placesHolds
+        ? (r) => (!r.namespace || r.namespace === identity.namespace ? () => setHolding(r) : null)
+        : () => null,
     }),
-    [toggleRow, goTo, endDrag, openPassage],
+    [toggleRow, goTo, endDrag, openPassage, identity.namespace, holdFacts, askPlacement, placesHolds],
   );
   // Each place's line on a row, once per place, so a memoised row keeps its props.
   const whereOf = useMemo(() => {
@@ -2196,6 +2352,7 @@ export function Documents() {
                 room for it; a phone has it under the toolbar. */}
             {datesButton("hidden sm:inline-flex")}
             {protectedButton("hidden sm:inline-flex")}
+            {draftButton("hidden sm:inline-flex")}
             {share.button}
             {/* The empty state's own Add is the one primary while it shows. */}
             {!emptyLibrary && !resolving && (
@@ -2365,6 +2522,7 @@ export function Documents() {
         {sortSelect("w-32 shrink sm:w-40")}
         {datesButton("inline-flex shrink-0")}
         {protectedButton("inline-flex shrink-0")}
+        {draftButton("inline-flex shrink-0")}
       </div>
       {phone && hiddenFilter && <div className="-mt-1 mb-3">{hiddenFilter}</div>}
       {!emptyLibrary && !resolving && livingShown && <LivingFilters filter={living} onChange={setLiving} />}
@@ -2461,6 +2619,14 @@ export function Documents() {
             sourceLink: replacing.entry.source_link,
             sourceModifiedAt: replacing.entry.source_modified_at,
             text: replacing.text,
+            openDrafts: replacing.entry.open_drafts ?? undefined,
+          }}
+          onReviewDraft={(id) => {
+            // The review opens over the document's preview, as from its drafts list.
+            const entry = replacing.entry;
+            setReplacing(null);
+            void onOpen(entry);
+            setDraft(id);
           }}
           onReload={(live) => reloadDocument(replacing.entry, live)}
         />
@@ -2498,6 +2664,25 @@ export function Documents() {
                 .map((r) => rowKeyOf(r, across));
               selection.drop(keys);
               reload();
+            }}
+          />
+        </Suspense>
+      )}
+      {holding && (
+        <Suspense fallback={null}>
+          <PlaceLegalHoldDialog
+            {...placeOf(holding)}
+            from={{ kind: "document", value: holding.source_uri, title: holding.title || holding.source_uri }}
+            onClose={() => setHolding(null)}
+            onPlaced={(placed) => {
+              setHolding(null);
+              toast(`${holding.title || holding.source_uri} is on legal hold ${placed.hold_id}`, "ok", {
+                action: {
+                  label: "Open the hold",
+                  run: () => useStore.getState().navigate("admin:legal_holds", holdLink(placed)),
+                },
+              });
+              reloadAfterWrite();
             }}
           />
         </Suspense>
@@ -2717,6 +2902,10 @@ export function Documents() {
               </>
             )}
             <TagList tags={previewEntry?.tags || []} max={4} />
+            {/* Answered to a namespace admin alone: a link to the hold, with a tab stop. */}
+            {previewEntry?.on_hold && previewEntry.hold_ids?.length ? (
+              <LegalHoldBadge holdIds={previewEntry.hold_ids} namespace={previewNs} facts={holdFacts} />
+            ) : null}
             {!pastPanel && (
               <ReplacedByBadge replacedBy={previewDoc?.replaced_by} pageNs={previewNs} onOpen={openPassage} />
             )}
@@ -2918,6 +3107,7 @@ export function Documents() {
               onChoose={(visible) => void chooseHidden(visible)}
             />
           )}
+          {previewDoc?.drafts && <DraftList drafts={previewDoc.drafts} onOpen={setDraft} />}
           <button
             type="button"
             aria-expanded={showText}
@@ -2943,6 +3133,8 @@ export function Documents() {
               onUpload={() => replaceFromPreview(previewEntry)}
               onReplace={() => replaceFromPreview(previewEntry, previewDoc.content ?? "")}
               onOpenSource={openPassage}
+              openDrafts={previewEntry.open_drafts ?? undefined}
+              onReviewDraft={setDraft}
               onConfirmed={reopenPreview}
               onReload={reopenPreview}
             />
@@ -3044,6 +3236,33 @@ export function Documents() {
           />
         )}
       </Modal>
+      {/* After the preview, so the review draws over it. */}
+      <Modal
+        open={!!reviewed}
+        onOpenChange={(v) => {
+          if (!v) setDraft(null);
+        }}
+        title={docsText("ui.review.title", { uri: reviewed?.source_uri ?? "" })}
+        className="max-w-[1100px] w-full"
+        initialFocus="dialog"
+      >
+        {reviewed && draftId && (
+          <Suspense fallback={<Loading label={docsText("ui.review.draft_loading")} className="h-24" />}>
+            <DraftReview
+              org={identity.org}
+              namespace={previewNs}
+              sourceUri={reviewed.source_uri}
+              draftId={draftId}
+              // A decision changes the document's drafts, a publish its text and its row's
+              // badge: the list and the preview under the review are read again.
+              onDecided={() => {
+                reload();
+                rereadPreview();
+              }}
+            />
+          </Suspense>
+        )}
+      </Modal>
       {tablesFor && (
         <DatasetsDialog
           identity={{ ...identity, ...placeOf(tablesFor) }}
@@ -3097,6 +3316,16 @@ interface DocRowActions {
   /** A drag of the row (by its key) onto the tree starts, or ends. */
   dragStart: (r: KnowledgeEntry, key: string, e: DragEvent) => void;
   dragEnd: () => void;
+  /** The namespace that holds the row's document, whose legal holds preserve it. */
+  holdNamespace: (r: KnowledgeEntry) => string;
+  /** Open one of the legal holds that preserve the row's document. */
+  openHold: (r: KnowledgeEntry, holdId: string) => void;
+  /** The page's read of the held rows' holds, by `<namespace>/<hold id>`. */
+  holdFacts: ReadonlyMap<string, LegalHold>;
+  /** A row's menu opens: its **Place legal hold…** waits for the placement read here. */
+  menuOpened: () => void;
+  /** What **Place legal hold…** opens for the row; null when it has no such item. */
+  placeHold: (r: KnowledgeEntry) => (() => void) | null;
 }
 
 /** Where a row's document lives, on a list of several places: the place's name and the
@@ -3214,6 +3443,8 @@ const DocRow = memo(function DocRow({
   const { replace, edit, remove, move } = actions;
   const toggle = writeReason === null ? actions.toggle : undefined;
   const drags = draggable && writeReason === null;
+  const holds = r.on_hold ? orderedHolds(r.hold_ids ?? []) : [];
+  const placeHold = actions.placeHold(r);
   const menu: RowMenuItem[] = [
     { label: "Preview", icon: "eye", onSelect: () => actions.open(r) },
     { label: downloadLabel(r), icon: "download", onSelect: () => actions.download(r) },
@@ -3228,6 +3459,8 @@ const DocRow = memo(function DocRow({
       onSelect: () => move(r, "add-to-collection"),
     },
     { label: "Stewardship…", icon: "user", onSelect: () => actions.steward(r) },
+    ...(placeHold ? [{ label: "Place legal hold…", icon: "lock", onSelect: placeHold } satisfies RowMenuItem] : []),
+    ...openHoldItems(holds, (id) => actions.openHold(r, id)),
     {
       label: "Copy URI",
       icon: "copy",
@@ -3261,7 +3494,7 @@ const DocRow = memo(function DocRow({
       draggable={drags || undefined}
       onDragStart={drags ? (e) => actions.dragStart(r, rowKey, e) : undefined}
       onDragEnd={drags ? actions.dragEnd : undefined}
-      trailing={<RowMenu name={name} items={menu} />}
+      trailing={<RowMenu name={name} items={menu} onOpen={actions.menuOpened} />}
       leading={
         toggle && (
           <Checkbox
@@ -3322,6 +3555,12 @@ const DocRow = memo(function DocRow({
               </span>
             )}
             {r.protected && <LockBadge compact protection={r} />}
+            {(r.open_drafts?.length ?? 0) > 0 && (
+              <span className="inline-flex shrink-0">
+                <Badge text={docsText("ui.review.draft_waiting")} state="warning" size="sm" aria-hidden="true" />
+                <span className="sr-only">{docsText("ui.review.draft_waiting_sr")}</span>
+              </span>
+            )}
           </span>
           {/* The meta slot: flush right; under 640 px its own line. */}
           <span className="basis-full text-xs text-text-muted tabular sm:ml-auto sm:basis-auto sm:shrink-0">
@@ -3352,6 +3591,11 @@ const DocRow = memo(function DocRow({
         onOpen={actions.openDocument}
         className="list-row-control mt-1 block w-fit"
       />
+      {holds.length > 0 && (
+        <span className="mt-1 flex">
+          <LegalHoldBadge holdIds={holds} namespace={actions.holdNamespace(r)} facts={actions.holdFacts} inRow />
+        </span>
+      )}
       {/* Where it lives, a link to that place, on a list of several places. */}
       {where && (
         <span className="mt-1 flex min-w-0 items-center gap-1 text-xs text-text-muted">
