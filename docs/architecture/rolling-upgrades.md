@@ -5925,6 +5925,30 @@ full stop covers it.
      written, so N-1's erasure misses nothing and a rollback leaves nothing behind. The
      mixed-version gate does not check this rule.
 
+308. **Drafts that carry links** (`loom.document_drafts` `replaces` and `derived_from`;
+     no migration): nothing is gated. N holds as drafts that carry their links an agent's
+     write judged `draft` that sends `derived_from` or `replaces`, an unchanged one that
+     sends them, and a new document whose `replaces`, or frontmatter `replaces` or
+     `supersedes`, names a live document; N-1 refuses each with 403 `review_required` but
+     the frontmatter one, which it does not judge and publishes. N-1 reads N's drafts as
+     N does: it derives a base-0 draft with stored `replaces` as open while nothing is
+     live at its address. N-1 serves no `replaces` in `DraftOut` or `DraftReviewOut` and
+     no `derived_from`, `ends_replaces`, `ends_derived_from` or `writes_revision` in
+     `DraftReviewOut` (a client reads a missing `writes_revision` as a publish that
+     writes one, and missing ended links as none), and its `knowledge.draft_decide`
+     publishes such a draft without its links: the text of an edit or a new document
+     lands and the links do not, and a draft of the live text answers 409 `draft_live`.
+     An author's next write that builds on such a draft and leaves its links out keeps
+     them on N; on N-1 it stores a version without them, and the next write of a new
+     document's draft, which then names nothing live, publishes there unreviewed and
+     unlinked. Publish the drafts that carry links once every replica runs N, or re-send
+     their links after a publish through N-1. N publishes a draft of the live text by its
+     links alone and records it `published` at its base revision; N-1's revision history
+     reads every published draft as the one that wrote its revision, so on N-1
+     `knowledge.inspect` gives that base revision the links draft's change note and
+     publisher while the row is kept (30 days). A rollback leaves both kinds of row
+     stored, so list them before rolling back ([upgrades](../operations/upgrades.md)).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
