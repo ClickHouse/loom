@@ -51,9 +51,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "knowledge.delete": {"expected_revision": "outcome"},
     # Reads, whose fields `ignored_args` alone tells: a missing document answers
-    # `line_count` null whether or not `lines` was applied, and a document without
-    # hidden passages answers alike with or without `include_hidden`.
-    "knowledge.get": {"draft": "", "draft_id": "", "include_hidden": "", "lines": ""},
+    # `line_count` null whether or not `lines` was applied, a document without hidden
+    # passages answers alike with or without `include_hidden`, and a document that is no
+    # meeting or chat answers no turns with or without `include_turns`.
+    "knowledge.get": {
+        "draft": "",
+        "draft_id": "",
+        "include_hidden": "",
+        "include_turns": "",
+        "lines": "",
+        "turns_cursor": "",
+    },
     "knowledge.grep": {"include_hidden": ""},
     "knowledge.inspect": {
         "check_texts": "",
@@ -108,4 +116,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.set_from_messages": {"source_class": ""},
     # No answer field proves it was applied: `ignored_args` alone tells.
     "namespace.worklist": {"upstream_key": ""},
+    # A server a release behind lists every run of the namespaces read, as though each
+    # were the pull request's, and names `pr_number` in `ignored_args`.
+    "run.active": {"pr_number": ""},
 }

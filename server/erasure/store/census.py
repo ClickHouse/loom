@@ -145,6 +145,46 @@ _HOLDS_TEXT = "(answer != '' OR citations != '')"
 # A negative entry holds only the question it was asked.
 _HOLDS_QUESTION = "(answer != '' OR citations != '' OR question != '')"
 
+# Every `loom.code_*` table keyed by (org, namespace) that `code_index.purge` deletes from:
+# symbols, edges, files, forge mirrors, watermarks, caches. The step reads the set from
+# `system.columns` at run time; this tuple is the static twin the registry classifies, and a
+# unit test holds the two to the schema so a new code table is classified the day it lands.
+# All of them are counted: the step closes when ClickHouse reports its mutation done, and a
+# part restored from a backup can report done without deleting its rows, so the census is
+# the only check that the rows are gone.
+CODE_INDEX_TABLES: tuple[str, ...] = (
+    "loom.code_call_sites_unresolved",
+    "loom.code_caller_guards",
+    "loom.code_chunks",
+    "loom.code_chunks_prefix",
+    "loom.code_commit_cache",
+    "loom.code_context_packs",
+    "loom.code_contract_facets",
+    "loom.code_coverage_files",
+    "loom.code_coverage_watches",
+    "loom.code_doc_stats",
+    "loom.code_edges",
+    "loom.code_files",
+    "loom.code_gh_items",
+    "loom.code_index_state",
+    "loom.code_pr_history",
+    "loom.code_pr_reviews",
+    "loom.code_review_briefs",
+    "loom.code_scip_batches",
+    "loom.code_scip_parts",
+    "loom.code_search_memo",
+    "loom.code_summaries",
+    "loom.code_symbol_ids",
+    "loom.code_symbol_names",
+    "loom.code_symbol_stats",
+    "loom.code_symbols",
+    "loom.code_term_freq",
+    "loom.code_test_facets",
+    "loom.code_test_map",
+    "loom.code_unit_risk",
+    "loom.code_unit_signal",
+)
+
 _CENSUS: tuple[Substrate, ...] = (
     # Sealed provider setup is namespace configuration; retirement fences writers
     # before the settled deletion, including historical credential versions.
@@ -636,12 +676,9 @@ _CENSUS: tuple[Substrate, ...] = (
         "projection_failures.delete",
         "projection_failures.delete",
     ),
-    # The repository index's two content tables — chunked
-    # source text and file/directory summaries — are counted for a namespace
-    # scope and owned by `code_index.purge`; no user axis (the rows are the
-    # repository's, not a subject's).
-    Substrate("loom.code_chunks", None, "code_index.purge", None),
-    Substrate("loom.code_summaries", None, "code_index.purge", None),
+    # The repository index, counted for a namespace scope and owned by `code_index.purge`; no
+    # user axis (the rows are the repository's, not a subject's).
+    *(Substrate(table, None, "code_index.purge", None) for table in CODE_INDEX_TABLES),
     # The knowledge plane: chunk text, and the whole documents with their uploaded
     # originals, every version. A user's are the ones they wrote (`user_id`), and the
     # documents that name them as the person who published a revision from a draft,
@@ -678,6 +715,14 @@ _CENSUS: tuple[Substrate, ...] = (
     # keys go whole, so every version counts.
     Substrate("loom.document_parses", UID, "living_documents.delete", "living_documents.delete"),
     Substrate("loom.document_anchors", UID, "living_documents.delete", "living_documents.delete"),
+    # Turn maps: speaker labels, participants and their emails per document revision; a
+    # user's keys go whole, so every version counts.
+    Substrate(
+        "loom.discussion_turns",
+        user_pred=UID,
+        ns_step="discussion_turns.delete",
+        user_step="discussion_turns.delete_by_user",
+    ),
     # The marks of sections that may be stale: their parts hold declarations (document
     # text) and commit authors. A user's open keys and episodes go whole; the events hold
     # no text and go by the user's rows.
@@ -783,53 +828,12 @@ _CENSUS: tuple[Substrate, ...] = (
 #                                       The spelling counts that
 #                                       term_aggregates.delete also deletes
 #                                       are read by a search: a census row.
-#   code_index.purge                 — the repository index; its two
-#                                       content tables are census rows, the
-#                                       rest are derived from them.
-# Every other `loom.code_*` table keyed by (org, namespace) —
-# symbols, edges, files, forge mirrors, watermarks, caches. `code_index.purge`
-# reads the set from `system.columns` at run time; this tuple is the static
-# twin the registry classifies, and a unit test holds the two to the schema
-# so a new code table is classified the day it lands. Not counted
-# by the census: they hold names, ids, counters and cursors derived from the
-# two content tables above, and every one of them is a plain mutation.
-# One kind of row is not derived from them: a document source's exclusion list
-# (`knowledge_source_exclusions:<source name>` in `loom.code_index_state`) holds
-# each excluded document's address, upstream id and title. The step deletes it
-# with the table's other rows, and it stays uncounted: a table this step owns
-# has one home, and the census rows are the lightweight-delete tables.
-CODE_INDEX_STEP_ONLY_TABLES: tuple[str, ...] = (
-    "loom.code_call_sites_unresolved",
-    "loom.code_caller_guards",
-    "loom.code_chunks_prefix",
-    "loom.code_commit_cache",
-    "loom.code_context_packs",
-    "loom.code_contract_facets",
-    "loom.code_coverage_files",
-    "loom.code_coverage_watches",
-    "loom.code_doc_stats",
-    "loom.code_edges",
-    "loom.code_files",
-    "loom.code_gh_items",
-    "loom.code_index_state",
-    "loom.code_pr_history",
-    "loom.code_pr_reviews",
-    "loom.code_review_briefs",
-    "loom.code_scip_batches",
-    "loom.code_scip_parts",
-    "loom.code_search_memo",
-    "loom.code_symbol_ids",
-    "loom.code_symbol_names",
-    "loom.code_symbol_stats",
-    "loom.code_symbols",
-    "loom.code_term_df",
-    "loom.code_term_freq",
-    "loom.code_test_facets",
-    "loom.code_test_map",
-    "loom.code_unit_risk",
-    "loom.code_unit_signal",
-)
-
+#   code_index.purge                 — loom.code_term_df, which a refreshable view
+#                                       replaces whole from the tables the step
+#                                       purges; `refresh_code_views` rebuilds it,
+#                                       and a count before the rebuild finishes
+#                                       would fail an erasure that is done. Every
+#                                       other code table is a census row.
 STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # A `loom authority migrate` pre-copy's Postgres rows: counted, while the copy
     # exists, by `authority_copy.residue` with the Postgres substrates, not by this
@@ -863,7 +867,7 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "session_outcomes.delete": SESSION_OUTCOME_TABLES,
     # The spelling counts are a census row; the other aggregates are not.
     "term_aggregates.delete": tuple(t for t in TERM_AGGREGATE_TABLES if t != SPELLING_TABLE),
-    "code_index.purge": CODE_INDEX_STEP_ONLY_TABLES,
+    "code_index.purge": ("loom.code_term_df",),
     # Who began each still-open run (KeeperMap: ids and user ids, no run text);
     # dropped beside the runs, not counted.
     "agent_runs.delete": ("loom.agent_run_claims",),

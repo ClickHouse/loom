@@ -123,20 +123,8 @@ EXEMPT: dict[str, str] = {
         "the last unattended run of a rule: times, counts and codes, read only beside a "
         "live rule of the name, and a run that started before its rule was saved is ignored"
     ),
-    # the code index
-    **{
-        f"loom.{t}": _CODE
-        for t in (
-            "code_call_sites_unresolved code_caller_guards code_chunks_prefix "
-            "code_commit_cache code_context_packs code_contract_facets code_coverage_files "
-            "code_coverage_watches code_doc_stats code_edges code_files code_gh_items "
-            "code_index_state code_pr_history "
-            "code_pr_reviews code_review_briefs code_scip_batches code_scip_parts "
-            "code_search_memo code_symbol_ids code_symbol_names code_symbol_stats "
-            "code_symbols code_term_df code_term_freq code_test_facets code_test_map "
-            "code_unit_risk code_unit_signal"
-        ).split()
-    },
+    # the code index: every purged table is a census row but the one a view rebuilds
+    "loom.code_term_df": _CODE,
 }
 
 PG_EXEMPT: dict[str, str] = {
@@ -185,6 +173,13 @@ def test_every_clickhouse_table_keyed_by_namespace_is_read_or_exempt() -> None:
     assert not missing, f"read by the in-use check, or exempt with a reason: {sorted(missing)}"
     assert not (read & set(EXEMPT)), "a table is both read and exempt"
     assert set(EXEMPT) <= keyed, f"exempt but gone: {sorted(set(EXEMPT) - keyed)}"
+
+
+def test_the_in_use_check_reads_no_org_admin_row() -> None:
+    """A personal org's owner whose account write failed retakes the name its admin row
+    names (`jit.free_name`). If the check counted that row, the retry would take another."""
+    read = set(namespace_tables()) | set(STATE_TABLES) | set(PG_IN_USE_TABLES)
+    assert "loom.org_admins" not in read
 
 
 def test_every_postgres_table_keyed_by_namespace_is_read_or_exempt() -> None:

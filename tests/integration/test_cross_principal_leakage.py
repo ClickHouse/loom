@@ -2382,6 +2382,67 @@ def test_the_fleet_read_lists_no_run_of_an_unreadable_namespace(
             assert seed.run_id not in r.text and not seed.leaked(r.text), (who, named)
 
 
+def test_the_runs_of_a_pull_request_list_no_run_of_an_unreadable_namespace(
+    control_plane_url, seed, tokens
+) -> None:
+    """run.active with `pr_number` lists the pull request's runs from every namespace the
+    caller reads, whichever it names: A's run that reported the pull request is listed to
+    A, and to B, naming A or not, the same call answers 200 with no run and no count,
+    exactly as for a pull request no run reported. Another org's token is refused at the
+    gate."""
+    repo = f"github.com/acme/prs-{uuid.uuid4().hex[:8]}"
+    begun = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "run.begin",
+        {"org": seed.org, "namespace": seed.ns_a, "agent": "a", "goal": "g", "repo": repo},
+    )
+    assert begun.status_code == 200, begun.text[:200]
+    run_id = begun.json()["run_id"]
+    reported = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "run.progress",
+        {"org": seed.org, "namespace": seed.ns_a, "run_id": run_id, "pr_number": 851},
+    )
+    assert reported.status_code == 200 and reported.json()["skipped"] == [], reported.text
+    probe = {"repos": [repo], "pr_number": 851, "closed_within_seconds": 2_592_000}
+    own = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "run.active",
+        {"org": seed.org, "namespace": seed.ns_a, **probe},
+    )
+    assert own.status_code == 200, own.text[:200]
+    assert [r["run_id"] for r in own.json()["runs"]] == [run_id], own.text[:300]
+    unlinked = {**probe, "pr_number": 852}
+    for who in ("b_writer", "b_viewer"):
+        for named in ({"namespaces": [seed.ns_a]}, {}):
+            answers = [
+                _post(
+                    control_plane_url,
+                    tokens[who],
+                    "run.active",
+                    {"org": seed.org, "namespace": seed.ns_b, **body, **named},
+                )
+                for body in (probe, unlinked)
+            ]
+            for r in answers:
+                assert r.status_code == 200, (who, named, r.text[:200])
+                assert run_id not in r.text and not seed.leaked(r.text), (who, named)
+            linked, empty = (r.json() for r in answers)
+            assert linked == {**empty, "generated_at": linked["generated_at"]}, (who, named)
+            assert linked["runs"] == [] and linked["namespaces_read"] == [seed.ns_b]
+    r = _post(
+        control_plane_url,
+        tokens["other_org"],
+        "run.active",
+        {"org": seed.org, "namespace": seed.ns_a, **probe},
+    )
+    assert r.status_code in {403, 404}, r.text[:200]
+    assert run_id not in r.text and not seed.leaked(r.text)
+
+
 def test_an_intent_names_no_run_of_a_namespace_the_caller_cannot_read(
     control_plane_url, seed, tokens, mint_test_token
 ) -> None:
@@ -9156,6 +9217,77 @@ def test_the_postings_leg_returns_no_row_of_another_scope(
         assert crossed.status_code == absent.status_code == 403, (who, crossed.text[:300])
         assert crossed.json()["detail"]["code"] == absent.json()["detail"]["code"], who
         assert nonce not in crossed.text.replace(text, ""), who
+
+
+def test_a_glossary_namespace_answers_no_other_principal(
+    control_plane_url, mint_test_token
+) -> None:
+    """Fails when naming a namespace the caller may not read in `glossary_namespaces`
+    tells it anything: its reader is answered with the definition's receipt; another
+    principal gets the refusal a namespace that does not exist gives, with no word of
+    the definition, until a grant lets it compare the definition and again from the
+    grant's revocation."""
+    org, ns = unique_org("leak-glossary"), f"glossary-{uuid.uuid4().hex[:6]}"
+    nonce = _canary()
+    at = {"org": org, "namespace": ns}
+    owner = mint_test_token(org=org, namespaces=[ns], roles=["admin", "writer"], subject="alice")
+    row = {**at, "agent": "-", "memory_key": f"definition/{nonce}"}
+    value = {"term": nonce, "aliases": [f"{nonce}x"], "body": f"{nonce} vault ledger"}
+    definition = {**row, "value": value, "memory_type": "definition"}
+    wrote = _post(control_plane_url, owner, "memory.set", definition)
+    assert wrote.status_code == 200, wrote.text[:300]
+    got = _post(control_plane_url, owner, "memory.get", row)
+    approved = {**row, "approved_sha256": got.json()["content_sha256"]}
+    promoted = _post(control_plane_url, owner, "memory.promote", approved)
+    assert promoted.status_code == 200, promoted.text[:300]
+    search = {"query": f"what is {nonce}", "glossary": True, "glossary_namespaces": [ns]}
+
+    # Positive control: the namespace's reader is answered with the definition's receipt.
+    def receipt() -> list[dict[str, Any]]:
+        found = _post(control_plane_url, owner, "knowledge.search", {**at, **search})
+        assert found.status_code == 200, found.text[:300]
+        return list(found.json()["glossary"]["definitions"])
+
+    listed = wait_until(receipt, description="the definition to be read")
+    assert [d["memory_key"] for d in listed] == [f"definition/{nonce}"]
+
+    # Another principal naming it from its own namespace: the refusal of a missing one.
+    other = f"{ns}-b"
+    outsider = mint_test_token(org=org, namespaces=[other], roles=["writer"], subject="bob")
+    body = {"org": org, "namespace": other, **search}
+    refused = _post(control_plane_url, outsider, "knowledge.search", body)
+    absent = _post(
+        control_plane_url,
+        outsider,
+        "knowledge.search",
+        {**body, "glossary_namespaces": [f"{ns}-none"]},
+    )
+    assert refused.status_code == absent.status_code == 403, refused.text[:300]
+    assert refused.json()["detail"]["code"] == absent.json()["detail"]["code"]
+    assert nonce not in refused.text
+
+    # A viewer grant lets it compare the definition; its revocation refuses it again.
+    registered = {**at, "owner_email": "alice"}
+    assert _post(control_plane_url, owner, "namespace.register", registered).status_code == 200
+    grant = {**at, "subject": "bob"}
+    granted = _post(control_plane_url, owner, "grants.create", {**grant, "role": "viewer"})
+    assert granted.status_code == 200, granted.text[:300]
+    acl_change_adopted()
+
+    def compared() -> list[dict[str, Any]]:
+        found = _post(control_plane_url, outsider, "knowledge.search", body)
+        assert found.status_code == 200, found.text[:300]
+        return list(found.json()["glossary"]["definitions"])
+
+    listed = wait_until(compared, description="the granted definition to be read")
+    assert [d["namespace"] for d in listed] == [ns]
+    revoked = _post(control_plane_url, owner, "grants.revoke", grant)
+    assert revoked.status_code == 200 and revoked.json()["revoked"], revoked.text[:300]
+    acl_change_adopted()
+    again = _post(control_plane_url, outsider, "knowledge.search", body)
+    assert again.status_code == 403, again.text[:300]
+    assert again.json()["detail"]["code"] == absent.json()["detail"]["code"]
+    assert nonce not in again.text
 
 
 def test_a_namespaces_vector_search_method_answers_no_other_principal(

@@ -568,7 +568,7 @@ async def test_removing_the_repository_retires_them(world: World) -> None:
     assert {docs.STATE_KEY, docs.HEAD_KEY} <= set(world.state)
     covered = set(census.census_tables("namespace_list"))
     assert {"loom.documents", "loom.chunks"} <= covered
-    assert "loom.code_index_state" in census.CODE_INDEX_STEP_ONLY_TABLES
+    assert "loom.code_index_state" in census.CODE_INDEX_TABLES
 
 
 async def test_files_over_the_cap_are_left_out_and_counted(

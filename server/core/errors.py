@@ -132,6 +132,22 @@ class OrderRecentNeedsAWordError(ValidationError):
     status_code = 422
 
 
+class GlossaryNeedsLexicalError(ValidationError):
+    """422 — a `knowledge.search` sends `glossary` with `search_mode: "semantic"`: send
+    `"hybrid"` or `"lexical"`, or leave `glossary` out."""
+
+    code = "GLOSSARY_NEEDS_LEXICAL"
+    status_code = 422
+
+
+class GlossaryOrderRecentError(ValidationError):
+    """422 — a `knowledge.search` sends `glossary` with `order: "recent"`: send
+    `order: "relevance"`, or leave `glossary` out."""
+
+    code = "GLOSSARY_ORDER_RECENT"
+    status_code = 422
+
+
 class TooManyTokensError(ValidationError):
     """422 — a `knowledge.search` asks for `match: "all"` with more words in its query
     than one statement takes a term for: shorten the query, or send `contains` for an
@@ -266,6 +282,14 @@ class RunNotYoursError(LoomServerError):
 
     code = "RUN_NOT_YOURS"
     status_code = 409
+
+
+class OneRepoRequiredError(LoomServerError):
+    """422 — `run.active` was sent `pr_number` with no entry in `repos`, or with several:
+    name exactly the one repository the pull request belongs to."""
+
+    code = "ONE_REPO_REQUIRED"
+    status_code = 422
 
 
 class DocumentLockedError(LoomServerError):

@@ -81,6 +81,7 @@ _DATA_TABLES = frozenset(
         "loom.datasets",
         "loom.delete_version_checks",
         "loom.derived_facts",
+        "loom.discussion_turns",
         "loom.document_anchors",
         "loom.document_blobs",
         "loom.document_drafts",

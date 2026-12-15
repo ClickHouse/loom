@@ -1,7 +1,7 @@
 """`run.active`: the runs it lists and in what order, the filters it binds, the window
 of closed runs, the idle window of one call, what it marks truncated, the runs it leaves
-out (erased, closed by their run row, of a namespace the caller does not read) and the
-statements it sends."""
+out (erased, closed by their run row, of a namespace the caller does not read), the runs
+of a pull request, and the statements it sends."""
 
 from __future__ import annotations
 
@@ -12,10 +12,12 @@ from typing import Any
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
-from server.core.errors import ValidationError
+from server.code.app import run_links
+from server.core.errors import OneRepoRequiredError, ValidationError
+from server.operations.base import Role
 from server.settings import settings
 from server.tasks.api.models_run import RunActiveInput, RunActiveOutput
-from server.tasks.app import repo_ref, run_active
+from server.tasks.app import linked_runs, repo_ref, run_active
 from server.tasks.domain.repo_ref import NO_REPO, RepoRef
 from server.tasks.store import run_state as state_store
 from tests.unit.ch_fake import RecordingCH
@@ -377,9 +379,9 @@ async def test_the_limit_cuts_the_sorted_list(monkeypatch: pytest.MonkeyPatch) -
     built: list[str] = []
     view = run_active._view
 
-    def counted(run: Any) -> dict[str, Any]:
+    def counted(run: Any, pr_number: int) -> dict[str, Any]:
         built.append(run.stored["run_id"])
-        return view(run)
+        return view(run, pr_number)
 
     monkeypatch.setattr(run_active, "_view", counted)
     out = await _active(limit=1)
@@ -391,3 +393,209 @@ def test_at_most_twenty_named_namespaces() -> None:
     RunActiveInput(org="o", namespace="n", namespaces=[f"n{i}" for i in range(20)])
     with pytest.raises(PydanticValidationError):
         RunActiveInput(org="o", namespace="n", namespaces=[f"n{i}" for i in range(21)])
+
+
+# ------------------------------------------------------------------ the runs of a PR
+
+PR = 851
+
+
+def _link(row: dict[str, Any], source: str = "explicit", **over: Any) -> dict[str, Any]:
+    """The `for_prs` row of the run of live-state row `row` on PR 851."""
+    return {
+        "pr_number": PR,
+        "namespace": row["namespace"],
+        "run_id": row["run_id"],
+        "link_source": source,
+        "link_actor": row["actor"],
+        "link_client": row["client"],
+        "link_presence": "on",
+        **over,
+    }
+
+
+def _linked(
+    monkeypatch: pytest.MonkeyPatch, links: list[dict[str, Any]], *, code_ns: str = "code-api"
+) -> list[tuple[str, str, list[int]]]:
+    """PR 851 of `acme/api` holds `links`; the caller reads every namespace but `secret`,
+    and the repository's code namespace when `code_ns` is set. Answers the link reads."""
+    read: list[tuple[str, str, list[int]]] = []
+
+    async def resolve(org: str, ref: str) -> RepoRef:
+        return RepoRef(REPO_ID, "acme/api") if ref == "acme/api" else NO_REPO
+
+    async def for_prs(org: str, repo_id: str, prs: Sequence[int]) -> list[dict[str, Any]]:
+        read.append((org, repo_id, list(prs)))
+        return links
+
+    async def readable_code(org: str, repo_id: str, *, noted_as: str) -> str:
+        return code_ns
+
+    async def in_scope(org: str, namespace: str, role: Role = Role.VIEWER) -> bool:
+        assert role is Role.VIEWER
+        return namespace != "secret"
+
+    monkeypatch.setattr(repo_ref, "resolve", resolve)
+    monkeypatch.setattr(repo_ref, "readable_code_namespace", readable_code)
+    monkeypatch.setattr(run_links, "for_prs", for_prs)
+    monkeypatch.setattr(linked_runs, "row_in_scope", in_scope)
+    return read
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repos", [[], ["acme/api", "acme/web"]])
+async def test_a_pull_request_needs_exactly_one_repository(
+    monkeypatch: pytest.MonkeyPatch, repos: list[str]
+) -> None:
+    ch = _install(monkeypatch, [])
+    with pytest.raises(OneRepoRequiredError, match="name exactly one repository") as raised:
+        await _active(repos=repos, pr_number=PR)
+    assert (raised.value.status_code, raised.value.code) == (422, "ONE_REPO_REQUIRED")
+    assert ch.calls == []
+
+
+@pytest.mark.asyncio
+async def test_the_runs_of_a_pull_request_are_those_the_caller_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every namespace the caller reads, named or not, and none it does not, uncounted;
+    the namespaces' read is not sent, and closed runs of 30 days need no task."""
+    mine = _state("mine", namespace="team", status="completed", closed_at=NOW - timedelta(days=9))
+    hidden = _state("hidden", namespace="secret", actor=BEN)
+    links = [_link(mine), _link(hidden)]
+    read = _linked(monkeypatch, links)
+    closed = _head(mine, "completed", completed_at=NOW - timedelta(days=9))
+    ch = _install(monkeypatch, [mine, hidden], heads=[closed, _head(hidden)])
+    out = await _active(repos=["acme/api"], pr_number=PR, closed_within_seconds=30 * 86_400)
+    assert read == [("o", REPO_ID, [PR])]
+    (run,) = out.runs
+    assert (run.run_id, run.namespace, run.state, run.pr_numbers) == (
+        "mine",
+        "team",
+        "completed",
+        [PR],
+    )
+    assert (out.truncated, out.namespaces_read) == (False, ["n"])
+    assert "hidden" not in out.model_dump_json()
+    (states,) = ch.statements("FROM loom.run_state FINAL")
+    assert [tuple(p) for p in states.params["pairs"]] == [("team", "mine")]
+    assert "nss" not in states.params, "the namespaces' read is not sent"
+    for read_by_pair in ("FROM loom.agent_runs FINAL", "FROM loom.run_checks FINAL"):
+        (pairs,) = ch.statements(read_by_pair)
+        assert [tuple(p) for p in pairs.params["pairs"]] == [("team", "mine")]
+    # Inside the window it applies, and with no pull request the list carries no number.
+    assert (await _active(repos=["acme/api"], pr_number=PR)).runs == []
+    assert "pr_numbers" not in (await _active()).model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_the_filters_apply_to_the_runs_of_a_pull_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ana = _state("ana-run", task_id="t-1")
+    ben = _state("ben-run", actor=BEN, client="codex")
+    _linked(monkeypatch, [_link(ana), _link(ben)])
+    _install(monkeypatch, [ana, ben])
+
+    async def ids(**fields: Any) -> list[str]:
+        out = await _active(repos=["acme/api"], pr_number=PR, **fields)
+        return [run.run_id for run in out.runs]
+
+    assert await ids() == ["ana-run", "ben-run"]
+    assert await ids(mine=True) == ["ana-run"]
+    assert await ids(actors=["Human:Ben@X.io"]) == ["ben-run"]
+    assert await ids(clients=["codex"]) == ["ben-run"]
+    assert await ids(task_id="t-1") == ["ana-run"]
+    assert await ids(states=["unknown"]) == []
+
+
+@pytest.mark.asyncio
+async def test_a_linked_run_with_no_live_state_is_built_from_its_links(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run whose live-state row has expired, or that never had one, takes its person and
+    client from its links, its identity, status and times from its run row, and the pull
+    request's repository."""
+    gone = _state("gone", actor=BEN, client="codex")
+    _linked(monkeypatch, [_link(gone)])
+    head = _head(
+        gone,
+        "completed",
+        completed_at=NOW - timedelta(days=20),
+        user_id="u-7",
+        session_id="s-7",
+        environment="sdk-python",
+    )
+    ch = _install(monkeypatch, [], heads=[head])
+    (run,) = (
+        await _active(repos=["acme/api"], pr_number=PR, closed_within_seconds=30 * 86_400)
+    ).runs
+    assert (run.run_id, run.actor, run.client, run.agent, run.user_id, run.session_id) == (
+        "gone",
+        BEN,
+        "codex",
+        "claude",
+        "u-7",
+        "s-7",
+    )
+    assert (run.repo, run.repo_id, run.branch, run.state, run.reason) == (
+        "acme/api",
+        REPO_ID,
+        "",
+        "completed",
+        "completed",
+    )
+    assert (run.closed_at, run.own, run.pr_numbers) == ("2029-12-12T12:00:00.000Z", False, [PR])
+    (heads,) = ch.statements("FROM loom.agent_runs FINAL")
+    assert "user_id" in heads.sql and "session_id" in heads.sql
+    (checks,) = ch.statements("FROM loom.run_checks FINAL")
+    assert [tuple(p) for p in checks.params["pairs"]] == [("n", "gone")]
+
+
+@pytest.mark.asyncio
+async def test_a_repository_the_caller_cannot_read_lists_the_runs_that_named_the_pr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The resolver links the other runs from that repository's PR history, which would
+    tell the caller its pull requests: only a run's own `pr_number` links it."""
+    named, guessed = _state("named"), _state("guessed")
+    links = [_link(named, "explicit"), _link(guessed, "branch")]
+    _linked(monkeypatch, links, code_ns="")
+    ch = _install(monkeypatch, [named, guessed])
+    out = await _active(repos=["acme/api"], pr_number=PR)
+    assert [run.run_id for run in out.runs] == ["named"]
+    (states,) = ch.statements("FROM loom.run_state FINAL")
+    assert [tuple(p) for p in states.params["pairs"]] == [("n", "named")]
+    # A caller who reads the code namespace is answered every link.
+    _linked(monkeypatch, links)
+    out = await _active(repos=["acme/api"], pr_number=PR)
+    assert {run.run_id for run in out.runs} == {"named", "guessed"}
+
+
+@pytest.mark.asyncio
+async def test_a_pull_request_no_readable_run_is_linked_to_answers_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nothing tells that unreadable runs are linked: no count, and no read of their rows."""
+    _linked(monkeypatch, [_link(_state("hidden", namespace="secret"))])
+    ch = _install(monkeypatch, [])
+    out = await _active(repos=["acme/api"], pr_number=PR)
+    assert (out.runs, out.truncated) == ([], False)
+    assert "secret" not in out.model_dump_json() and ch.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_repository_that_names_no_id_reads_no_link(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    read = _linked(monkeypatch, [])
+    ch = _install(monkeypatch, [])
+    assert (await _active(repos=["nope/x"], pr_number=PR)).runs == []
+    assert read == [] and ch.calls == []
+
+
+def test_a_pull_request_number_is_bounded() -> None:
+    RunActiveInput(org="o", namespace="n", pr_number=2_147_483_647)
+    for bad in (-1, 2_147_483_648):
+        with pytest.raises(PydanticValidationError):
+            RunActiveInput(org="o", namespace="n", pr_number=bad)

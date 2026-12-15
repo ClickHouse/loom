@@ -78,6 +78,7 @@ _hidden_reads: Any = None
 _hidden_spans_stale: Any = None
 _person_only_refusals: Any = None
 _hidden_recheck: Any = None
+_turn_map_writes: Any = None
 _enumeration_shaped: Any = None
 _attribute_tagged: Any = None
 _graph_support_rereads: Any = None
@@ -154,6 +155,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_memory_instruments(meter)
         _init_anchor_instruments(meter)
         _init_hidden_text_instruments(meter)
+        _init_discussion_instruments(meter)
         _init_procedure_instruments(meter)
         _init_run_instruments(meter)
         _init_build_cost_instruments(meter)
@@ -411,6 +413,17 @@ def _init_hidden_text_instruments(meter: Any) -> None:
         description="Hidden-text recheck runs of live documents, by outcome: checked, "
         "reflagged, text_changed, conflict, failed, cancelled, retried (the job runs again) "
         "or published (the row landed and a later step failed)",
+        unit="1",
+    )
+
+
+def _init_discussion_instruments(meter: Any) -> None:
+    """The instruments of meeting and chat documents."""
+    global _turn_map_writes
+    _turn_map_writes = meter.create_counter(
+        name="loom.knowledge.turn_map.writes",
+        description="Turn maps written beside a stored meeting or chat document, by outcome: "
+        "written, or deferred when the map insert failed after the document's row",
         unit="1",
     )
 
@@ -1233,6 +1246,18 @@ def record_hidden_read(*, op: str, stale: bool) -> None:
         return
     try:
         instrument.add(1, attributes={"op": str(op)[:40]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_turn_map_write(*, outcome: str, n: int = 1) -> None:
+    """`n` ticks of `loom.knowledge.turn_map.writes`; `outcome` is written or deferred.
+    Never raises."""
+    if _turn_map_writes is None:
+        return
+    try:
+        _turn_map_writes.add(n, attributes={"outcome": str(outcome)[:16]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

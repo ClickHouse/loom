@@ -167,6 +167,7 @@ ROW_TYPES: list[tuple[str, str, str]] = [
     ("server.knowledge.store.document_marks", "OpenMarkRow", "loom.document_open_marks"),
     ("server.knowledge.store.document_rules", "RulesRow", "loom.document_rules"),
     ("server.knowledge.store.document_links", "LinkRow", "loom.document_links"),
+    ("server.knowledge.store.discussion_turns", "TurnRow", "loom.discussion_turns"),
 ]
 
 

@@ -1394,6 +1394,12 @@ type DigestRow = wire.DigestRow
 // DirectoryPrefix is a model used by Loom operations.
 type DirectoryPrefix = wire.DirectoryPrefix
 
+// DiscussionDocument is a model used by Loom operations.
+type DiscussionDocument = wire.DiscussionDocument
+
+// DiscussionParticipant is a model used by Loom operations.
+type DiscussionParticipant = wire.DiscussionParticipant
+
 // DocumentChecksHeld is a model used by Loom operations.
 type DocumentChecksHeld = wire.DocumentChecksHeld
 
@@ -1585,6 +1591,12 @@ type FindingSection = wire.FindingSection
 
 // Gap is a model used by Loom operations.
 type Gap = wire.Gap
+
+// GlossaryDefinition is a model used by Loom operations.
+type GlossaryDefinition = wire.GlossaryDefinition
+
+// GlossaryResult is a model used by Loom operations.
+type GlossaryResult = wire.GlossaryResult
 
 // GrantEntry is a model used by Loom operations.
 type GrantEntry = wire.GrantEntry
@@ -2668,6 +2680,9 @@ type LiveSourceRef = wire.LiveSourceRef
 
 // LostName is a model used by Loom operations.
 type LostName = wire.LostName
+
+// LowConfidenceSpan is a model used by Loom operations.
+type LowConfidenceSpan = wire.LowConfidenceSpan
 
 // LowPrecision is a model used by Loom operations.
 type LowPrecision = wire.LowPrecision
@@ -5092,6 +5107,9 @@ type TuneProposal = wire.TuneProposal
 
 // TuneUndo is a model used by Loom operations.
 type TuneUndo = wire.TuneUndo
+
+// Turn is a model used by Loom operations.
+type Turn = wire.Turn
 
 // TurnUsage is a model used by Loom operations.
 type TurnUsage = wire.TurnUsage

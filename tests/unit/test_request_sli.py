@@ -1357,6 +1357,11 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A document's anchors are stored and served either way; this picks whether a
         # repository's code is read for them (`knowledge: code_reader_unverified`).
         ("server/knowledge/app/code_readers.py", "reads", never),
+        # A listed document and a stewardship item are served either way; this picks
+        # whether their open drafts are shown, and whether a list row's mark says a draft
+        # already changes its section, which only a writer of the namespace sees.
+        ("server/knowledge/app/list_living.py", "_page_drafts", never),
+        ("server/memory/app/stewardship.py", "_with_open_drafts", never),
         # A namespace's user-correction totals are answered either way; this picks whether
         # every author's events are listed with them.
         ("server/memory/app/user_corrections_ops.py", "_shown", never),

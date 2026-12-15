@@ -4309,6 +4309,11 @@ fn knowledge_search() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.search:code_note"
     );
+    assert_eq!(
+        encoded["glossary"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.search:glossary"
+    );
 }
 #[test]
 fn knowledge_delete() {
@@ -4786,6 +4791,11 @@ fn knowledge_get() {
         encoded["hidden_passages"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.get:hidden_passages"
+    );
+    assert_eq!(
+        encoded["discussion"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:discussion"
     );
     assert_eq!(
         encoded["on_hold"],

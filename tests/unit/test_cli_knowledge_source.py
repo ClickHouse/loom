@@ -389,8 +389,8 @@ def test_sync_now_accept_absent_sends_a_full_acceptance(
     assert printed.err == ""
     # `kept` is the answer of an assigned source and of a registration alike.
     assert printed.out.splitlines()[3:] == [
-        "An assigned source's next full turn retires every copy its listing no longer "
-        "names; a source worker's registration keeps its copies."
+        "An assigned source's next full sync pass retires every copy its listing no "
+        "longer names; a source worker's registration keeps its copies."
     ]
     assert _run(SYNC_NOW) == 0 and "accept_absent" not in sent[-1]
     assert capsys.readouterr().out.splitlines()[3:] == ["Stored copies are kept."]
@@ -413,7 +413,7 @@ def test_sync_now_accept_absent_sends_a_full_acceptance(
 def test_list_names_each_held_retirement_on_stderr(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when a source whose turn held a retirement is not named with its two
+    """Fails when a source whose sync pass held a retirement is not named with its two
     counts and the command that accepts it, when a source that holds none or an answer
     without the fields is named, or when stdout is no longer the op's answer."""
     held = {"name": "wiki notes", "sync": {"status": "ok", "absent_held": 500, "copies": 1000}}
