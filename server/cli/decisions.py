@@ -188,6 +188,9 @@ def _cmd_extract_pr(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 1
+        if not cfg.pr_source:
+            print(f"error: {cfg.repo} has no PR source (GitHub or Forgejo)", file=sys.stderr)
+            return 1
         try:
             pr = await pr_history.merged_pr(cfg, args.pr)
         except GitHubError as e:
@@ -250,6 +253,15 @@ def print_report(report: ExtractReport) -> None:
     """The run as a human reads it before pinning: every record with its code-link
     signals, and its body in a dry run or when a human must act on it; then what was
     dropped and why."""
+    from server.memory.domain.lineage import is_pr_address
+
+    # Only a later run on a PR writes an edge its run left missing: the lineage worker
+    # reads documents' citations alone.
+    backfilled_by = (
+        "a later run with --apply writes a missing one"
+        if is_pr_address(report.source_uri)
+        else "a later run or the lineage worker writes a missing one"
+    )
     if report.error:
         print(f"error: {report.error}", file=sys.stderr)
         if not report.dropped:
@@ -286,7 +298,7 @@ def print_report(report: ExtractReport) -> None:
         print(f"- image-only, rationale not extracted: {section or '(untitled)'}")
     retire = "would delete" if report.dry_run else "deleted"
     for key in report.retired:
-        print(f"- {retire} {key}: the document no longer states it")
+        print(f"- {retire} {key}: the source no longer states it")
     for pair in report.replaced:
         print(f"- {retire} {pair}: no longer stated, recorded under the new key")
     tag = "would tag" if report.dry_run else "tagged"
@@ -295,21 +307,18 @@ def print_report(report: ExtractReport) -> None:
     for line in report.refused + report.races:
         print(f"- not changed {line}")
     for line in report.edges_unwritten:
-        print(
-            f"- lineage edge may not be written {line}; "
-            "a later run or the lineage worker writes a missing one"
-        )
+        print(f"- lineage edge may not be written {line}; {backfilled_by}")
     for key in report.edges_moved:
         print(
             f"- lineage edge left as stored {key}: it changed since the run read it; "
-            "another run on the document updates it, unless an erasure marked it"
+            "another run on the source updates it, unless an erasure marked it"
         )
     in_records = {r.memory_key for r in report.records}
     for key in report.flagged:
         if key not in in_records:
             print(
                 f"- {tag} {key} source-changed: pinned, attested or with a recorded outcome, "
-                "the document no longer states it"
+                "the source no longer states it"
             )
 
 

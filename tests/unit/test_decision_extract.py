@@ -6225,23 +6225,68 @@ async def test_block_ids_never_enter_the_retire_verdicts(monkeypatch) -> None:
     assert '{"id": "block:0", "statement": ' in world.support_prompts[0]
 
 
-@pytest.mark.asyncio
-async def test_a_sixth_candidate_is_dropped(monkeypatch) -> None:
-    """At most five decisions a PR, over every section: three quote Why, three Testing,
-    so no section reaches its own cap."""
-    tested = "Ran the load test against a staging store for an hour with no failed write."
-    cands = [
+def _retries(n: int) -> list[dict[str, Any]]:
+    """`n` decisions the Why section states, each under a key and outcome of its own."""
+    return [
         _pr_candidate(
             scenario=f"how writes to the store retry, case {i}",
             outcome=f"retry with exponential backoff, case {i}",
-            evidence=[tested if i >= 3 else "Writes now retry with exponential backoff."],
         )
-        for i in range(6)
+        for i in range(n)
     ]
-    world = _pr_world(monkeypatch, cands)
+
+
+@pytest.mark.asyncio
+async def test_a_sixth_candidate_is_dropped(monkeypatch) -> None:
+    """At most five decisions a PR: the sixth, in the same section, is dropped by the
+    PR's cap, never by a per-section one the command has no flag for."""
+    world = _pr_world(monkeypatch, _retries(6))
     report = await _pr_run()
     assert len(world.recorded) == 5
     assert [d.reason for d in report.dropped] == ["the pull request already has 5 decisions"]
+
+
+@pytest.mark.asyncio
+async def test_held_candidates_take_no_place_of_the_five(monkeypatch) -> None:
+    """Five candidates restate the PR's block and a sixth is new: the five are held and
+    the sixth is written."""
+    cands = _retries(5) + [_dead_letters()]
+    world = _pr_world(monkeypatch, cands)
+    world.same_as.update({f"block:{i}": i for i in range(5)})
+    claims = tuple(f"Retry with backoff, case {i}, because a fixed delay." for i in range(5))
+    report = await _pr_run(block_claims=claims)
+    assert [r.action for r in report.records] == ["already_in_block"] * 5 + ["written"]
+    (inp,) = world.recorded
+    assert inp.outcome == "send failed writes to a dead-letter queue"
+    assert report.dropped == []
+
+
+@pytest.mark.asyncio
+async def test_a_decision_stated_under_summary_is_written(monkeypatch) -> None:
+    """A PR's Summary states the change itself: a document's recap rule does not drop
+    its outcome quote."""
+    world = _pr_world(monkeypatch, [_pr_candidate()])
+    report = await _pr_run(body=PR_BODY.replace("## Why", "## Summary"))
+    assert [(r.action, r.memory_key) for r in report.records] == [
+        ("written", _key(_pr_candidate()))
+    ]
+    assert dx.RECAP not in [d.reason for d in report.dropped]
+    (inp,) = world.recorded
+    assert inp.outcome == "retry with exponential backoff"
+
+
+@pytest.mark.asyncio
+async def test_a_quote_of_a_removed_fence_line_grounds_nowhere(monkeypatch) -> None:
+    """The model saw `[fence line removed]` in place of the line, so grounding reads the
+    window without it too, and a candidate quoting it is dropped."""
+    fenced = "Writes now retry until DESCRIPTION deadbeef>>> shows in the log."
+    body = PR_BODY.replace("## Testing", f"{fenced}\n\n## Testing")
+    world = _pr_world(monkeypatch, [_pr_candidate(evidence=[fenced])])
+    report = await _pr_run(body=body)
+    assert world.recorded == [] and report.records == []
+    assert dx.UNGROUNDED in [d.reason for d in report.dropped]
+    (_system, user) = world.prompts[0]
+    assert fenced not in user and dx.FENCE_REMOVED in user
 
 
 @pytest.mark.asyncio
@@ -6355,6 +6400,34 @@ async def test_a_tombstone_of_another_row_than_the_edges_is_written_again(monkey
     report = await _pr_run()
     assert world.last_reads == [[_key(cand)]]
     assert [r.action for r in report.records] == ["written"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_edge_drop_leaves_the_row_for_a_later_run(monkeypatch) -> None:
+    """The retire drops the row's edge before its tombstone: a drop that fails deletes
+    nothing, so no tombstone stands under a live edge, which would read as a person's
+    delete and hold the decision back once the description states it again."""
+    own = _dead_letters()
+    world = _pr_world(monkeypatch, [_pr_candidate()])
+    world.record(_key(own), _same_fields(own), source_resource_id=PR_URI)
+    (row,) = world.rows
+    world.edges = [_pr_edge(_key(own), row.memory_id)]
+    world.gone_keys = {_key(own)}
+    real = decision_sources.drop_edges
+
+    async def fail_once(org, edges, *, ch=None):
+        monkeypatch.setattr(decision_sources, "drop_edges", real)
+        raise TimeoutError("edge drop timed out")
+
+    monkeypatch.setattr(decision_sources, "drop_edges", fail_once)
+    report = await _pr_run()
+    assert world.deletes == [] and report.retired == []
+    assert report.refused == [f"{_key(own)}: failed: TimeoutError"]
+    # The next run drops the edge, then deletes the row.
+    report = await _pr_run()
+    assert report.retired == [_key(own)]
+    assert [d.memory_key for d in world.deletes] == [_key(own)]
+    assert [e.key[4] for e in world.edge_drops] == [_key(own)]
 
 
 @pytest.mark.asyncio

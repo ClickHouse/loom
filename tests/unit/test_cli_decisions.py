@@ -68,11 +68,15 @@ class _Cli:
     """The CLI's reads, stubbed: the registry, the trunk check, the forge and the
     extractor, which records each call."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, trunk: str = TRUNK) -> None:
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, *, trunk: str = TRUNK, remote: str = ""
+    ) -> None:
         self.extracted: list[Any] = []
         self.forge_reads = 0
         self.body = BLOCK
-        cfg = repo_config(org=ORG, namespace=TRUNK, repo="acme/shop", github_token="tok")
+        cfg = repo_config(
+            org=ORG, namespace=TRUNK, repo="acme/shop", git_remote=remote, github_token="tok"
+        )
 
         async def refresh(**_: Any) -> list[Any]:
             return [cfg]
@@ -119,6 +123,35 @@ def test_extract_pr_branch_namespace_exits_1(
     assert stub.forge_reads == 0 and stub.extracted == []
 
 
+def test_extract_pr_without_a_pr_source_exits_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A GitLab trunk has no PR source: its `owner/name` would name another repository on
+    GitHub, so the command refuses before it reads any forge."""
+    stub = _Cli(monkeypatch, remote="https://gitlab.com/acme/shop.git")
+    assert cli._cmd_extract_pr(_args("--apply")) == 1
+    assert "acme/shop has no PR source (GitHub or Forgejo)" in capsys.readouterr().err
+    assert stub.forge_reads == 0 and stub.extracted == []
+
+
 def test_extract_pr_parses_dry_run_by_default() -> None:
     assert _args().dry_run is True and _args().pr == 7
     assert _args("--apply").dry_run is False
+
+
+def test_a_pr_report_names_its_own_repair(capsys: pytest.CaptureFixture[str]) -> None:
+    """Only a later run on the PR writes an edge its run left missing: the lineage worker
+    reads documents' citations alone."""
+    from server.memory.app.decision_extract import ExtractReport
+
+    report = ExtractReport(
+        "pr:github.com/acme/shop#7",
+        False,
+        retired=["decision:b"],
+        edges_unwritten=["decision:a: failed: TimeoutError"],
+    )
+    cli.print_report(report)
+    out = capsys.readouterr().out
+    assert "decision:a: failed: TimeoutError; a later run with --apply writes a missing one" in out
+    assert "lineage worker" not in out
+    assert "- deleted decision:b: the source no longer states it" in out

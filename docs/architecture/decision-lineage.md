@@ -81,11 +81,15 @@ hundred long addresses never exceed a field.
   source. The sync worker's `may_write` is asked before that write only when there is an
   edge to write, so a run with none is not stopped by it. A row's own `kept` edge stays,
   and so does its `retired` edge while the row is not served; a `refused` edge or one an
-  erasure stamped is never rewritten; an edge at another address is never touched. When it
-  deletes its own row it drops the row's `live` edge, unless an erasure stamped it
-  (`drop_edges` keeps the stamp). A failed edge step lists its keys in the run's
-  `edges_unwritten`, as edges that may not be written: the row stays written, and the next
-  run or the lineage worker writes a missing edge. A rewrite that found the stored edge
+  erasure stamped is never rewritten; an edge at another address is never touched. Before
+  it deletes its own row it drops the row's `live` edge, unless an erasure stamped it
+  (`drop_edges` keeps the stamp): a tombstone under a `live` edge naming the row reads as
+  a person's delete ([pull request descriptions](#pull-request-descriptions)). A drop that
+  fails leaves the row, reported as refused, and one whose tombstone then fails stands
+  without an edge until the next run's backfill gives it one. A failed edge step lists its
+  keys in the run's `edges_unwritten`, as edges that may not be written: the row stays
+  written, and the next run (or, for a document, the lineage worker) writes a missing
+  edge. A rewrite that found the stored edge
   changed since the run read it (an erasure stamp, or another writer's rewrite) lists its
   key in `edges_moved`: the edge stays as stored, since nothing rewrites a stamped edge and
   the lineage worker never rewrites a row's own edge, so only another run on the document
@@ -194,7 +198,7 @@ knowledge document, so `extract_document` loads a document into an `ExtractSourc
   rows, so the retire step never judges them.
 - **Deleted by a person.** A tombstone carries the deleted row's own actor, so the
   edge and the trace tell who deleted the row: the extractor's own retire drops the
-  row's edge, the cascade turns it `retired` or stamps its tombstone
+  row's edge before its tombstone, the cascade turns it `retired` or stamps its tombstone
   `decision_cascade:`, and the decision purge blanks its address. A key whose newest
   version (`decision_sources.last_versions`) is a tombstone of the row its `live` edge at
   the source names, under any other trace (`lineage.deleted_by_principal`), and whose
@@ -205,8 +209,9 @@ knowledge document, so `extract_document` loads a document into an `ExtractSourc
   tombstone extractor rows must drop or mark their edges, or its deletes read as a
   person's. Documents follow the same rule.
 - **Never gone.** A merged PR's description stays where it is and no knowledge document
-  backs a `pr:` address (`lineage.is_pr_address`). The cascade's candidate statement
-  reads such an edge live, as does its batch, so a row with a PR edge is never retired
+  backs a `pr:` address (`lineage.is_pr_address`; a statement tests the prefix alone, and
+  no writer stores another `pr:` address). The cascade's candidate statement and its
+  batch, and the M1 check, read such an edge live, so a row with a PR edge is never retired
   for a removed document, and R4 leaves the PR edge when another hand tombstoned the row,
   so read-back still tells that delete. `removal_effects` counts a row that also has a
   PR edge as live elsewhere, with no head read.
@@ -379,8 +384,9 @@ count the cascade's edges by state.
 is the oldest of: a gone document a served decision still answers for, a namespace left
 with work, a namespace no pass reached since its last visit. `loom.decision.purge.lag_s`
 is the longest wait of a decision removed for privacy for its purge. M1, the served
-extractor decisions with an own `live` edge whose every own document is gone, is
-`decision_sources.orphans(org)` (namespace → count); it should read 0 once a pass ran.
+extractor decisions with an own `live` edge whose every own document is gone (a PR's
+address reads live), is `decision_sources.orphans(org)` (namespace → count); it should
+read 0 once a pass ran.
 Under Postgres `loom.documents` lags the heads by the delivery time: read it twice a
 pass apart before trusting a count above 0.
 

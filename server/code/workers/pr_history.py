@@ -410,15 +410,19 @@ async def pr_rows(repo: Any, org: str, ns: str, prs: list[Any]) -> list[dict[str
 
 
 def _forge_repo(cfg: Any) -> tuple[ModuleType, str]:
-    """The client of the entry's PR source and the repository as that client names it."""
+    """The client of the entry's PR source and the repository as that client names it.
+    An entry with no PR source raises: its `repo` names no GitHub repository, and the
+    deployment's GitHub token would read another's PRs."""
     if cfg.pr_source == "forgejo":
         from server.clients import forgejo
         from server.code.domain.index.remote import forgejo_api_repo
 
         return forgejo, forgejo_api_repo(cfg.git_remote)
-    from server.clients import github
+    if cfg.pr_source == "github":
+        from server.clients import github
 
-    return github, cfg.repo
+        return github, cfg.repo
+    raise ValueError(f"{cfg.label} has no PR source")
 
 
 async def _merged_prs(cfg: Any, since: datetime) -> list[Any]:

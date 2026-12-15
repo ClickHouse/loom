@@ -3,7 +3,8 @@ clickhouse-local against the real `loom.decision_sources`, `loom.documents`,
 `loom.memory` and `loom.document_removals`: each arm selects a key with work and only
 such a key, so a settled namespace selects nothing; a deferred privacy record selects
 nothing; an earlier incarnation's edge is selected only through the privacy mark; fresh
-keys come first and the rest in an order the rotation re-seeds.
+keys come first and the rest in an order the rotation re-seeds. The M1 check
+(`decision_sources.orphans`) reads a PR's address live as the statement does.
 
 A defect these fail on: an arm that reselects a key the cascade settled (every pass
 then rereads it, and a namespace stays behind for good), one that never selects a key
@@ -314,6 +315,24 @@ async def test_a_pr_edge_never_reads_gone() -> None:
     )
     assert [c.memory_key for c in got] == ["mixed"]
     assert {e.source_uri: e.live for e in got[0].edges} == {pr: True, "m.md": False}
+
+
+async def test_a_served_pr_row_is_no_orphan() -> None:
+    """M1 (`orphans`) reads a PR's address live as the candidate statement does: a served
+    row whose only edge is at a PR, or that also cites a gone document, is no orphan; one
+    whose only document is gone is."""
+    pr = "pr:github.com/acme/shop#7"
+    rows = [
+        edge("pr_only", pr, "live"),
+        head("pr_only"),
+        edge("pr_and_gone", pr, "live"),
+        edge("pr_and_gone", "g.md", "live"),
+        head("pr_and_gone"),
+        edge("gone", "g.md", "live"),
+        head("gone"),
+        doc("g.md", gone=True),
+    ]
+    assert await decision_sources.orphans(ORG, ch=LocalCH(*TABLES, *rows)) == {NS: 1}
 
 
 async def test_fresh_keys_come_first_and_the_rotation_reorders_the_rest() -> None:

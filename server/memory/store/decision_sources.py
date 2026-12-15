@@ -948,8 +948,9 @@ async def source_decisions(
 async def orphans(org: str, *, ch: _CHClient | None = None) -> dict[str, int]:
     """namespace → served extractor decisions with a live own edge whose every own
     document is gone: neither retired, deleted nor kept (the cascade's M1 check; a missing
-    document reads gone). Under Postgres `loom.documents` trails the authority by its
-    delivery: read twice a pass interval apart before trusting a count."""
+    document reads gone, except at a PR's address, as in `candidates`). Under Postgres
+    `loom.documents` trails the authority by its delivery: read twice a pass interval apart
+    before trusting a count."""
     rows = await (ch or _default_client()).query_all(
         f"""SELECT k.namespace AS namespace, count() AS orphans
         FROM (
@@ -957,7 +958,8 @@ async def orphans(org: str, *, ch: _CHClient | None = None) -> dict[str, int]:
                    e.memory_id AS memory_id
             FROM (
                 SELECT namespace, memory_key, toString(memory_id) AS memory_id,
-                       doc_namespace, source_uri, state
+                       doc_namespace, source_uri, state,
+                       startsWith(source_uri, {{pr:String}}) AS pr
                 FROM loom.decision_sources FINAL
                 WHERE org = {{org:String}} AND agent = '{EXTRACTOR_AGENT}'
                   AND user_id = '-' AND session_id = '-' AND state != 'deleted'
@@ -968,7 +970,8 @@ async def orphans(org: str, *, ch: _CHClient | None = None) -> dict[str, int]:
                 WHERE org = {{org:String}}
             ) AS d ON d.namespace = e.doc_namespace AND d.source_uri = e.source_uri
             GROUP BY e.namespace, e.memory_key, e.memory_id
-            HAVING countIf(e.state = 'live') > 0 AND max(d.live) = 0
+            -- a PR's description has no document row and never reads gone
+            HAVING countIf(e.state = 'live') > 0 AND max(toUInt8(d.live = 1 OR e.pr)) = 0
         ) AS k
         INNER JOIN (
             SELECT namespace, memory_key, toString(memory_id) AS memory_id
@@ -980,7 +983,7 @@ async def orphans(org: str, *, ch: _CHClient | None = None) -> dict[str, int]:
               AND m.memory_id = k.memory_id
         GROUP BY k.namespace
         SETTINGS join_use_nulls = 0""",
-        {"org": org, "decidable": list(DECIDABLE_STATUSES)},
+        {"org": org, "decidable": list(DECIDABLE_STATUSES), "pr": PR_CITATION_PREFIX},
     )
     return {str(r["namespace"]): int(r["orphans"]) for r in rows}
 

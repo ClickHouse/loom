@@ -235,10 +235,11 @@ def parse_pr_citation(resource_id: str) -> PrCitation | None:
 
 
 def is_pr_address(source_uri: str) -> bool:
-    """Whether an edge's address is a PR description's (`pr_citation`). A merged PR's
-    description stays where it is and no knowledge document backs it, so the edge never
-    reads gone."""
-    return source_uri.startswith(PR_CITATION_PREFIX)
+    """Whether an edge's address is a PR description's (`parse_pr_citation`). A merged
+    PR's description stays where it is and no knowledge document backs it, so the edge
+    never reads gone. A statement tests the prefix alone: no writer stores another
+    `pr:` address."""
+    return parse_pr_citation(source_uri) is not None
 
 
 def pick_cited(candidates: Sequence[str], known: Collection[str]) -> str:
@@ -307,10 +308,10 @@ def deleted_by_principal(edge: _EdgeOfRow, memory_id: str, tombstoned: bool, tra
     """Whether a key's newest version (its `memory_id`, whether it is a tombstone, its
     `source_trace`) is a principal's delete of the row `edge` names. A tombstone carries
     the deleted row's own actor, so the edge and the trace tell who deleted it: the
-    extractor's own retire drops the row's edge, the cascade turns it `retired` or stamps
-    its tombstone `decision_cascade:`, and the decision purge blanks its address. A `live`
-    edge naming the row under any other tombstone is memory.delete, memory.apply,
-    memory.move or a blacklist sweep."""
+    extractor's own retire drops the row's edge before its tombstone, the cascade turns it
+    `retired` or stamps its tombstone `decision_cascade:`, and the decision purge blanks
+    its address. A `live` edge naming the row under any other tombstone is memory.delete,
+    memory.apply, memory.move or a blacklist sweep."""
     return (
         tombstoned
         and edge.state == "live"

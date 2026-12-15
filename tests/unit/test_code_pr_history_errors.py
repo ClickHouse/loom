@@ -193,6 +193,18 @@ async def test_hydrate_reads_author_association() -> None:
     assert bare is not None and bare.author_association == ""
 
 
+@pytest.mark.asyncio
+async def test_merged_pr_of_an_entry_without_a_pr_source_reads_no_forge() -> None:
+    """A GitLab entry's `owner/name` would name another repository on GitHub."""
+    from server.clients import github as gh
+
+    cfg = repo_config(repo="acme/shop", git_remote="https://gitlab.com/acme/shop.git")
+    urls: list[str] = []
+    with patch.object(gh, "_get", _pr_get(_PR, urls)), pytest.raises(ValueError):
+        await w.merged_pr(cfg, 7)
+    assert urls == []
+
+
 def test_items_cursor_is_positional_not_the_page_maximum() -> None:
     from datetime import datetime
 

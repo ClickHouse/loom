@@ -266,14 +266,22 @@ def fence_line(line: str, token: str) -> bool:
     return "<<<description" in folded or bool(_CLOSE_LIKE.search(folded)) or token in folded
 
 
+def unfenced(text: str, token: str) -> str:
+    """`text` with every line `fence_line` reads as a fence emptied: what grounding reads
+    of a PR description's window, so a quote of a line the model saw as FENCE_REMOVED
+    (or of FENCE_REMOVED itself) is in no text."""
+    return "\n".join("" if fence_line(line, token) else line for line in text.split("\n"))
+
+
 def pr_user_prompt(window: Window, title: str, *, token: str) -> str:
     """`user_prompt` for a PR description: its window between FENCE_OPEN and FENCE_CLOSE
     with `token` (8 hex the caller draws per window). Every line that `fence_line` reads
     as a fence, a `[document: ...]` or `[section: ...]` line included, is written
     FENCE_REMOVED, so the description cannot close the fence early, also not with a
     look-alike, spaced or guessed close or a heading spelled as one. A removed line loses
-    its quotes only: grounding drops a candidate quoting it. The extraction call and the
-    support check send the same text."""
+    its quotes only: grounding reads the window through `unfenced` with the same token,
+    so it drops a candidate quoting it. The extraction call and the support check send
+    the same text."""
     lines = [
         FENCE_REMOVED if fence_line(line, token) else line
         for line in user_prompt(window, title).split("\n")

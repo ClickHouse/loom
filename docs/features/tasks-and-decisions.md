@@ -1033,15 +1033,18 @@ loom decisions extract-pr --org O --namespace CODE_NS --pr 42 --apply    # write
   lines and CI blocks. `--namespace` is the repository's trunk code namespace. A text
   shorter than `LOOM_CODE_PR_DECISIONS_MIN_CHARS` (default 280), or one that is the title
   alone, calls no model: the command prints that it is too short and exits 0. A PR that
-  is not merged, or that the forge does not answer for, exits 1.
+  is not merged, one the forge does not answer for, and a repository with no PR source
+  (a remote neither on GitHub nor a Forgejo host) exit 1.
 - **Data, not instructions**: the description reaches the model between two fence lines
   holding a token drawn for each window, and any line of it that reads as a fence (a
   look-alike, spaced or guessed close, or a heading spelled as one) is sent as
   `[fence line removed]`. The decisions already known, the candidates and the stored
   statements are sent as JSON.
 - **What it writes**: at most 5 decisions a PR, each with an exact quote of its outcome
-  and of at least one reason the support check supports. Each goes into the trunk under
-  the extractor's identity, undecided (`decision:proposed`), tagged
+  and of at least one reason the support check supports; a candidate it never writes
+  (below) takes none of the 5. A section headed Summary or Background states the PR's
+  own decisions, unlike a document's recap. Each goes into the trunk under the
+  extractor's identity, undecided (`decision:proposed`), tagged
   `source-kind:pr_description` and the repository's `repo:<id>`, citing
   `pr:<host>/<owner>/<name>#<n>`, with the PR's changed files its quotes name (all of them
   when they name none) and `valid_at` the merge time. Its `source_class` is `derived` when
@@ -1049,15 +1052,19 @@ loom decisions extract-pr --org O --namespace CODE_NS --pr 42 --apply    # write
   `external`, and always `external` from Forgejo, which shows no author association. Its
   [lineage edge](../architecture/decision-lineage.md#pull-request-descriptions) reads
   origin `document`.
-- **What it never writes**: a decision the PR's unedited Loom block lists (`already in
-the PR's block`), a team decision a run linked to the PR recorded in the trunk
-  (`skipped`, "a run linked to the PR recorded it"), and a decision a person deleted that
-  the description states again, in the same words or, as the support check reads them,
-  in others (`not rewritten: deleted by a person`).
+- **What it never writes**: a decision the PR's unedited Loom block lists
+  (`already in the PR's block`), a team decision a run linked to the PR recorded in the
+  trunk (`skipped`, "a run linked to the PR recorded it"), and a decision a person deleted
+  that the description states again, in the same words or, as the support check reads
+  them, in others (`not rewritten: deleted by a person`).
 - **A later read**: a PR read again after its description was edited deletes a decision
   it no longer states, or tags it `source-changed` when it is pinned, as a document's run
   does. A merged PR's description stays where it is, so removing a document never
   retires a decision the PR also states.
+- **During an upgrade**: run `--apply` only once every server runs a build with this
+  command. An older build's decision cascade reads a PR's address as a removed document
+  and retires the rows read from it
+  ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 329).
 
 Before an edit, `memory.for_file` labels an undecided `external` row read from a PR
 description `(undecided, from an unverified PR author)`, and its legend says that the
