@@ -141,8 +141,9 @@ With a store:
 - What the application sends on its own (a framework callback, a scheduled job, a hook) goes
   through `loom.WithAutomaticCapture()`. Every call of that client throws
   `AutomaticCaptureSuppressedException` and sends nothing in three cases: the store reads
-  anything but `Clean`; the store cannot be read; this client or a copy of it marked the store or
-  withheld an answer before, whatever the store reads then. Calls of the plain client go on.
+  anything but `Clean`; the store cannot be read, at this call or at an earlier one of this
+  client or a copy of it; this client or a copy of it marked the store or withheld an answer
+  before, whatever the store reads then. Calls of the plain client go on.
 - The client waits for the store no longer than the call's `Timeout`. A call of the automatic
   client whose store read outlasts it throws `LoomException` with code `TIMEOUT` and sends
   nothing, and the next call reads the store again.

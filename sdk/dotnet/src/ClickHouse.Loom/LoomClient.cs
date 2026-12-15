@@ -154,9 +154,9 @@ public sealed class LoomClient : IDisposable
     /// A client for what the application sends on its own (a framework callback, a scheduled job, a
     /// hook), not what an agent chose. Each of its calls throws
     /// <see cref="AutomaticCaptureSuppressedException"/> and sends nothing when the store reads
-    /// anything but <see cref="SessionProtectionState.Clean"/>, when the store cannot be read, and
-    /// after this client or a copy of it marked the store or withheld an answer, whatever the store
-    /// reads then.
+    /// anything but <see cref="SessionProtectionState.Clean"/>, when the store cannot be read, at
+    /// this call or at an earlier one of this client or a copy of it, and after this client or a
+    /// copy of it marked the store or withheld an answer, whatever the store reads then.
     /// </summary>
     /// <remarks>
     /// A store read that outlasts <see cref="LoomClientOptions.Timeout"/> throws
@@ -347,13 +347,14 @@ public sealed class LoomClient : IDisposable
             {
                 try
                 {
-                    // The body is read after the head, so the HttpClient's limit is applied here: a
-                    // body over it fails the read. The load takes no token, so the wait ends at the
-                    // deadline and the response's disposal ends the load.
-                    await SessionProtectionLatch.Watched(response.Content.LoadIntoBufferAsync(_http.MaxResponseContentBufferSize))
+                    // The body is read after the head, under the call's token and the HttpClient's
+                    // limit: the token ends the read on its connection, and a body over the limit
+                    // fails it. The wait ends at the deadline for a content that does not read its token.
+                    var held = new AnswerBuffer(_http.MaxResponseContentBufferSize);
+                    await SessionProtectionLatch.Watched(response.Content.CopyToAsync(held, deadline.Token))
                         .WaitAsync(deadline.Token).ConfigureAwait(false);
                     // The bytes as they came: the check decodes them itself.
-                    bytes = await response.Content.ReadAsByteArrayAsync(deadline.Token).ConfigureAwait(false);
+                    bytes = held.ToArray();
                 }
                 catch (Exception)
                 {

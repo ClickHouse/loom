@@ -309,6 +309,31 @@ public class SessionProtectionTests
         Assert.Equal(0, store.Marks);
     }
 
+    // The limit holds however a content writes its body: a body of exactly the limit is read, and
+    // a limit one byte under it withholds the answer.
+    [Theory]
+    [InlineData("byte")]
+    [InlineData("span")]
+    [InlineData("array")]
+    [InlineData("array-async")]
+    [InlineData("memory-async")]
+    public async Task TheLimitOfTheHttpClientHoldsHoweverTheBodyIsWritten(string how)
+    {
+        var store = new RecordingStore();
+        LoomClient Limited(long limit) => new(
+            Protection.Options(store),
+            new HttpClient(new Head(new WrittenContent(how))) { MaxResponseContentBufferSize = limit });
+
+        Assert.True((await Limited(WrittenContent.Body.Length).GetAsync("k")).Found);
+        Assert.Equal(0, store.Marks);
+
+        var e = await Assert.ThrowsAsync<SessionProtectionUnavailableException>(
+            () => Limited(WrittenContent.Body.Length - 1).GetAsync("k"));
+        CarriesNothing(e);
+        Assert.Equal(1, store.Marks);
+        Assert.Equal(SessionProtectionState.Protected, store.State);
+    }
+
     [Fact(Timeout = 10_000)]
     public async Task ABodyThatDoesNotArriveBeforeTheTimeoutIsWithheldAndMarksTheStore()
     {
@@ -323,6 +348,27 @@ public class SessionProtectionTests
         Assert.Equal(1, store.Marks);
         Assert.Equal(SessionProtectionState.Protected, store.State);
         Assert.Equal(1, handler.Requests);
+        // The read of the body ran under the call's token, which ended it.
+        await handler.Body.Ended.Task;
+    }
+
+    // The head and half of a body of a declared length, then nothing, over a connection. The
+    // handler never ends a drain by itself, so a connection the peer sees closed was closed by the
+    // call's token.
+    [Fact(Timeout = 10_000)]
+    public async Task ABodyCutOffByTheTimeoutEndsItsReadOnTheConnection()
+    {
+        var store = new RecordingStore();
+        using var server = new HoldingServer("HTTP/1.1 200 OK\r\nContent-Length: 64\r\n\r\n{\"value\":\"private words");
+        using var http = new HttpClient(new SocketsHttpHandler { ResponseDrainTimeout = Timeout.InfiniteTimeSpan });
+        // One second: the head has to arrive inside it, over a socket.
+        using var client = new LoomClient(Protection.Options(store, baseUrl: server.Url, timeout: TimeSpan.FromSeconds(1)), http);
+        var e = await Assert.ThrowsAsync<SessionProtectionUnavailableException>(() => client.GetAsync("k"));
+
+        CarriesNothing(e);
+        Assert.Equal(1, store.Marks);
+        Assert.Equal(SessionProtectionState.Protected, store.State);
+        await server.Closed.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
     [Fact(Timeout = 10_000)]
@@ -345,6 +391,8 @@ public class SessionProtectionTests
         await Assert.ThrowsAsync<AutomaticCaptureSuppressedException>(() => client.WithAutomaticCapture().SetAsync("k", "v"));
         Assert.Equal(reads, store.Reads);
         Assert.Equal(1, handler.Requests);
+        // The read of the body ran under the call's token, which ended it.
+        await handler.Body.Ended.Task;
     }
 
     [Fact(Timeout = 10_000)]
@@ -451,7 +499,7 @@ public class SessionProtectionTests
     [Theory]
     [InlineData("""{"found":true,"value":"a\ud800b"}""", "a\uFFFDb")]
     [InlineData("""{"found":true,"value":"\ud83d\ude00"}""", "\U0001F600")]
-    [InlineData("""{"found":true,"value":"A\ud83d\ude00"}""", "A\U0001F600")]
+    [InlineData("""{"found":true,"value":"A\uD83D\uDE00"}""", "A\U0001F600")]
     [InlineData("""{"found":true,"value":"A\uDBFFB"}""", "A\ufffdB")]
     [InlineData("""{"found":true,"value":"\\ud800"}""", "\\ud800")]
     public async Task TheCallerGetsTheTextTheCheckRead(string body, string value)
@@ -926,6 +974,41 @@ internal sealed class Head(HttpContent body) : HttpMessageHandler
         Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = body });
 }
 
+/// <summary>A body that its content writes to the stream in the way named.</summary>
+internal sealed class WrittenContent(string how) : HttpContent
+{
+    public static byte[] Body { get; } = Encoding.ASCII.GetBytes("""{"found":true,"value":"private words"}""");
+
+    protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+    {
+        switch (how)
+        {
+            case "byte":
+                foreach (var one in Body)
+                {
+                    stream.WriteByte(one);
+                }
+                return Task.CompletedTask;
+            case "span":
+                stream.Write(Body.AsSpan());
+                return Task.CompletedTask;
+            case "array":
+                stream.Write(Body, 0, Body.Length);
+                return Task.CompletedTask;
+            case "array-async":
+                return stream.WriteAsync(Body, 0, Body.Length);
+            default:
+                return stream.WriteAsync(Body.AsMemory()).AsTask();
+        }
+    }
+
+    protected override bool TryComputeLength(out long length)
+    {
+        length = 0;
+        return false;
+    }
+}
+
 /// <summary>
 /// A transport that waits until its call is cancelled and then fails as a cancelled call whose
 /// cause is an answer that is not HTTP.
@@ -1019,19 +1102,80 @@ internal sealed class StalledContent : HttpContent
 {
     public TaskCompletionSource Began { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    /// <summary>Completes when the token of the read has ended it.</summary>
+    public TaskCompletionSource Ended { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
         SerializeToStreamAsync(stream, context, CancellationToken.None);
 
     protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
     {
         Began.TrySetResult();
-        await Task.Delay(Timeout.Infinite, cancellationToken);
+        try
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+        }
+        finally
+        {
+            Ended.TrySetResult();
+        }
     }
 
     protected override bool TryComputeLength(out long length)
     {
         length = 0;
         return false;
+    }
+}
+
+/// <summary>
+/// A local socket that reads one request, sends its canned bytes, then sends nothing and keeps the
+/// connection open until the peer closes it.
+/// </summary>
+internal sealed class HoldingServer : IDisposable
+{
+    private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+
+    public HoldingServer(string answer)
+    {
+        _listener.Start();
+        Closed = ServeAsync(Encoding.ASCII.GetBytes(answer));
+    }
+
+    public string Url => $"http://127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}";
+
+    /// <summary>Completes when the peer has closed the connection; faults when it sent no request.</summary>
+    public Task Closed { get; }
+
+    public void Dispose() => _listener.Stop();
+
+    private async Task ServeAsync(byte[] answer)
+    {
+        using var connection = await _listener.AcceptTcpClientAsync();
+        var stream = connection.GetStream();
+        var buffer = new byte[4096];
+        var head = new StringBuilder();
+        while (!head.ToString().Contains("\r\n\r\n"))
+        {
+            var n = await stream.ReadAsync(buffer);
+            if (n == 0)
+            {
+                throw new IOException("the peer closed the connection before it sent a request");
+            }
+            head.Append(Encoding.ASCII.GetString(buffer, 0, n));
+        }
+        await stream.WriteAsync(answer);
+        try
+        {
+            // What is left of the request, then nothing until the peer closes: a read of nothing.
+            while (await stream.ReadAsync(buffer) > 0)
+            {
+            }
+        }
+        catch (IOException)
+        {
+            // A reset closes the connection too.
+        }
     }
 }
 

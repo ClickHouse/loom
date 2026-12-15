@@ -57,14 +57,44 @@ public sealed class SessionProtectionUnavailableException : Exception
 
 /// <summary>
 /// A call of a <see cref="LoomClient.WithAutomaticCapture"/> client was not sent: the store does
-/// not read <see cref="SessionProtectionState.Clean"/>, the store could not be read, or the client
-/// or a copy of it marked the store or withheld an answer before, whatever the store reads then.
+/// not read <see cref="SessionProtectionState.Clean"/>, the store could not be read, at this call
+/// or at an earlier one of the client or a copy of it, or the client or a copy of it marked the
+/// store or withheld an answer before, whatever the store reads then.
 /// </summary>
 public sealed class AutomaticCaptureSuppressedException : Exception
 {
     internal AutomaticCaptureSuppressedException()
         : base("Automatic session capture is suppressed")
     {
+    }
+}
+
+/// <summary>
+/// The bytes of one answer as its body is read. A write that would take them past the limit
+/// throws, which fails the read.
+/// </summary>
+internal sealed class AnswerBuffer(long limit) : MemoryStream
+{
+    // MemoryStream sends a write of a span or of memory, and each asynchronous write, of a
+    // derived type through this overload.
+    public override void Write(byte[] buffer, int offset, int count)
+    {
+        Fits(count);
+        base.Write(buffer, offset, count);
+    }
+
+    public override void WriteByte(byte value)
+    {
+        Fits(1);
+        base.WriteByte(value);
+    }
+
+    private void Fits(int count)
+    {
+        if (count > limit - Length)
+        {
+            throw new IOException("The answer is over the limit of the HttpClient's response buffer");
+        }
     }
 }
 
