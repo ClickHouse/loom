@@ -1543,7 +1543,8 @@ def _convert_document(doc, run: _Run) -> dict | None:
     #    noise only for globals between function bodies). Spans win when
     #    present: the fallback misattributes calls between nested defs.
     fn_defs: list[tuple[int, int, str, str]] = []  # (line, column, qname, sig)
-    all_def_lines: list[int] = []  # every definition, any kind — a barrier for the fallback
+    # every definition's (line, column), any kind — a barrier for the fallback
+    all_defs: list[tuple[int, int]] = []
     fn_spans: list[tuple[int, int, str, str]] = []  # (start, end, qname, sig)
     refs: list[tuple[int, int, str]] = []
     type_refs: list[tuple[int, int, str]] = []  # TypeScript only
@@ -1577,7 +1578,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
                 if factory is not None:
                     factory_refs.append((factory[0] + 1, factory[1], qname))
         if occ.symbol_roles & 0x1:  # SymbolRole.Definition
-            all_def_lines.append(line)
+            all_defs.append((line, _col_of(occ.range)))
             if occ.symbol in seen_defs:
                 continue
             seen_defs.add(occ.symbol)
@@ -1636,7 +1637,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
         raise _OverloadsIncomplete("a factory call, and the constructor scan skipped a document")
     fn_defs.sort()
     fn_starts = [(d_line, d_col) for d_line, d_col, _dq, _dsig in fn_defs]
-    all_def_lines.sort()
+    all_defs.sort()
     # innermost-first when spans exist: sort widest-first per start so a
     # later (narrower) containing span overwrites a wider one
     fn_spans.sort(key=lambda t: (t[0], -t[1]))
@@ -1656,13 +1657,15 @@ def _convert_document(doc, run: _Run) -> dict | None:
             # but an intervening definition of ANY kind (a field with an
             # initializer, a nested type) means the reference is not inside
             # the preceding callable — decline the edge rather than guess.
-            # Both lookups bisect the sorted positions, whatever order the
-            # producer wrote its occurrences in.
+            # Both lookups bisect the sorted (line, column) positions, so a
+            # definition between the callable and the reference on one line
+            # is a barrier too, whatever order the producer wrote its
+            # occurrences in.
             i = bisect.bisect_right(fn_starts, (line, col))
             if i:
-                d_line, _d_col, dq, dsig = fn_defs[i - 1]
-                j = bisect.bisect_right(all_def_lines, d_line)  # the next definition line
-                if not (run.is_jvm and j < len(all_def_lines) and all_def_lines[j] <= line):
+                d_line, d_col, dq, dsig = fn_defs[i - 1]
+                j = bisect.bisect_right(all_defs, (d_line, d_col))  # the next definition
+                if not (run.is_jvm and j < len(all_defs) and all_defs[j] < (line, col)):
                     encl = (dq, dsig)
         return encl
 

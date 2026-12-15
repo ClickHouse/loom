@@ -478,6 +478,29 @@ def test_same_line_methods_attribute_calls_by_column():
     assert edge["to_qualified_name"].endswith("::A.target")
 
 
+def test_a_field_after_a_method_on_its_line_is_a_barrier_by_column():
+    """`class P { int size() { return count(); } private final java.util.List<X> xs =
+    build(); }` on one line: `count()` is inside `size`, `build()` is in the field's
+    initializer. The field defined between `size` and `build()` declines that edge,
+    though it sits on `size`'s line."""
+    occs = [
+        _occ(_JAVA + "example/P#", 3, 6, 7, 1),
+        _occ(_JAVA + "example/P#size().", 3, 14, 18, 1),
+        _occ(_JAVA + "example/P#count().", 3, 30, 35, 0),
+        _occ(_JAVA + "example/P#xs.", 3, 73, 75, 1),
+        _occ(_JAVA + "example/P#build().", 3, 78, 83, 0),
+        _occ(_JAVA + "example/P#count().", 5, 6, 11, 1),
+        _occ(_JAVA + "example/P#build().", 6, 6, 11, 1),
+    ]
+    doc = _document("src/main/java/example/P.java", occs)
+    run = c._prepare(
+        _index(doc), pb, source_root=None, exclude_generated=False, path_prefix="", skips=c._Skips()
+    )
+    (edge,) = c._convert_document(doc, run)["edges"]
+    assert edge["from_qualified_name"].endswith("::P.size")
+    assert edge["to_qualified_name"].endswith("::P.count")
+
+
 def test_call_attribution_does_not_depend_on_the_producers_occurrence_order():
     """The SemanticDB format promises no occurrence order, and the Scala converter
     keeps the payload's. A call inside `b` binds to `b`, and a call in a field
