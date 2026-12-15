@@ -1181,6 +1181,32 @@ class DecisionOps:
         )
 
 
+class EntityOps:
+    """The `entity.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def decide(
+        self, body: _ops.EntityDecideBody | None = None, /, **options: Any
+    ) -> _ops.EntityDecideOutput:
+        """`entity.decide`."""
+        return cast(
+            "_ops.EntityDecideOutput", await self._agent.call("entity.decide", body, **options)
+        )
+
+    async def history(
+        self, body: _ops.EntityHistoryBody | None = None, /, **options: Any
+    ) -> _ops.EntityHistoryOutput:
+        """`entity.history`."""
+        return cast(
+            "_ops.EntityHistoryOutput", await self._agent.call("entity.history", body, **options)
+        )
+
+
 class ErasureOps:
     """The `erasure.*` operations."""
 
@@ -4762,6 +4788,7 @@ class OpsClient:
         self.cost: CostOps = CostOps(agent)
         self.curator: CuratorOps = CuratorOps(agent)
         self.decision: DecisionOps = DecisionOps(agent)
+        self.entity: EntityOps = EntityOps(agent)
         self.erasure: ErasureOps = ErasureOps(agent)
         self.extraction_policy: ExtractionPolicyOps = ExtractionPolicyOps(agent)
         self.facts: FactsOps = FactsOps(agent)

@@ -69,6 +69,7 @@ from server.memory.api import ops_copy_rules as copy_rules
 from server.memory.api import ops_curator as curator
 from server.memory.api import ops_decision as decision
 from server.memory.api import ops_demonstrate as demonstrate
+from server.memory.api import ops_entity as entity
 from server.memory.api import ops_extraction_policy as extraction_policy
 from server.memory.api import ops_facts as facts
 from server.memory.api import ops_learnings as learnings
@@ -168,6 +169,7 @@ _OPERATION_MODULES = (
     knowledge_covering,
     knowledge_drafts,
     user_corrections,
+    entity,
 )
 
 

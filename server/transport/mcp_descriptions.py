@@ -878,6 +878,21 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "another spelling of it the graph holds — so you can "
         "cite the route, not just the endpoint."
     ),
+    "entity.history": (
+        "Which stored names read as the same entity: aliases, merges and splits, names marked "
+        "not an entity, and wrong joins a person undid. Identity is per namespace: a decision "
+        "applies only in the namespace it names. The `identity` block on a read names the "
+        "stored names it widened an asked name to, or that a person hid.\n"
+        "WHEN: The user asks why two names read as one, why a name is missing from the graph, "
+        "or who decided it. Send `entity` for one name's cluster (`members` lists at most 50 "
+        "names, with `members_total`), `prefix` to find names, or neither for the namespace's "
+        'lists. Send `decided_by: "person"` to answer who decided something: the default '
+        "`all` with `entity` adds the automatic joins and the joins the upgrade separated.\n"
+        "WHEN NOT: Changing identity: a namespace admin decides it. Tell the user which "
+        "names and what is wrong.\n"
+        "ARGS: entity or prefix; decided_by; only (one list); limit; cursor (the previous "
+        "`next_cursor`, sent with the same filters)."
+    ),
     "facts.path": (
         "Find HOW two named entities are connected: the shortest chain of "
         "graph edges from entity_a to entity_b within a hop budget, with the "
@@ -1585,7 +1600,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "other writers' too. `swept_truncated: true` or a non-empty `sweep_error` means it did "
         "not finish: tell the user, and do not add the pattern again.\n"
         "WHEN NOT: Forgetting one saved fact is memory.delete; many, "
-        "memory.apply with action=delete.\n"
+        "memory.apply with action=delete. To keep a name out of the entity graph, a "
+        "namespace admin marks it not an entity; blacklist.add refuses every memory write "
+        "that contains the pattern.\n"
         "ARGS: pattern; optional pattern_type (substring | regex); scope: "
         "namespace (default), org (needs org admin) or global (needs platform "
         "admin); reason; sweep."

@@ -143,8 +143,8 @@ class TooManyTokensError(ValidationError):
 
 class CursorInvalidError(ValidationError):
     """422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`,
-    `code.session_timeline`) cannot be read as one this op issued: start again without a
-    cursor."""
+    `code.session_timeline`, `entity.history`) cannot be read as one this op issued: start
+    again without a cursor."""
 
     code = "CURSOR_INVALID"
     status_code = 422
@@ -152,8 +152,8 @@ class CursorInvalidError(ValidationError):
 
 class CursorVersionUnknownError(ValidationError):
     """422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`,
-    `code.session_timeline`) was issued in a form this build does not read: start again
-    without a cursor."""
+    `code.session_timeline`, `entity.history`) was issued in a form this build does not
+    read: start again without a cursor."""
 
     code = "CURSOR_VERSION_UNKNOWN"
     status_code = 422
@@ -161,8 +161,8 @@ class CursorVersionUnknownError(ValidationError):
 
 class CursorFiltersChangedError(ValidationError):
     """422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`,
-    `code.session_timeline`) was made for another query or filters: send those, or start
-    again without it."""
+    `code.session_timeline`, `entity.history`) was made for another query or filters:
+    send those, or start again without it."""
 
     code = "CURSOR_FILTERS_CHANGED"
     status_code = 422
@@ -350,6 +350,13 @@ class PreconditionFailedError(LoomServerError):
     `knowledge.update_metadata` answers it for `protected: true` on a repository's
     document (`reason: "mirrored_from_repository"`, with `repo` and `repo_path`): it is
     read-only in Loom already; protect the file in the repository.
+    `entity.decide` answers it with `blocking_decisions`, each `{decision_id, decision,
+    names, actor, decided_at, reason}`: for a `same` or a `different` a decision in force
+    refuses (`reason: "blocking_decisions"`; revoke the one named, then decide again),
+    and for a revoke by names that matches several decisions in force (`reason:
+    "ambiguous_decision"`; send `decision_id`). It answers it with `reason:
+    "cluster_too_large"` when the names' clusters are larger than one identity read
+    gathers, which no retry changes.
     `knowledge.draft_decide` answers it with `reason: "draft_decided"` and the `state` of
     a draft already decided the other way, and with `reason: "draft_live"` for a draft
     whose text the live revision already holds: reject it with a note. Any other op that
@@ -1057,6 +1064,14 @@ class BackendUnavailableError(LoomServerError):
     shared memory or at its limit of simultaneous queries. The session-content gate runs
     it before the body is validated, so resending that refusal is safe on any op.
 
+    `entity.decide` answers it with `reason: "identity_unavailable"` when the identity
+    of its names could not be read with sequential consistency in its slice, and nothing
+    was decided. Once the decision's audit row is written, a failure of the identity key,
+    the graph mark or the decision's rows answers it with `outcome_unknown: true`: resend
+    the same call, which writes the same decision. `entity.history` answers it with
+    `reason: "identity_unavailable"` to a continuation by `entity` whose identity could
+    not be read: resend the same cursor.
+
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.
 
@@ -1074,12 +1089,14 @@ class BackendUnavailableError(LoomServerError):
         operation: str = "",
         outcome_unknown: bool = False,
         retry_after_s: int = 1,
+        reason: str = "",
     ) -> None:
         super().__init__(
             message,
             operation=operation,
             outcome_unknown=outcome_unknown,
             retry_after_s=retry_after_s,
+            **({"reason": reason} if reason else {}),
         )
 
 

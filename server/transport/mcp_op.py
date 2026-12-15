@@ -247,12 +247,14 @@ DESCRIPTOR: dict[str, Any] = {
 def catalog(
     query: str = "", *, toolset: str | None = None, limit: int = _CATALOG_LIMIT
 ) -> dict[str, Any]:
-    """The ops `loom_op` reaches that match any word of `query`, ranked by
-    the words their NAME carries (twice) plus those their purpose carries,
-    capped at `limit`. "tracker similar flaky test_signal" asks for three
-    ops at once, so a word need not match every op."""
+    """The ops `loom_op` reaches that match any word of `query`, ranked by how
+    many of its words they carry, then by the words their NAME carries (twice)
+    plus those their purpose carries, capped at `limit`. "tracker similar
+    flaky test_signal" asks for three ops at once, so a word need not match
+    every op; "merge names" ranks the op whose purpose carries both words over
+    every `namespace.*` op, whose name carries "names"."""
     words = [w for w in re.split(r"[^\w.]+", query.lower()) if w]
-    hits: list[tuple[int, str, dict[str, Any]]] = []
+    hits: list[tuple[int, int, str, dict[str, Any]]] = []
     writes = routes_writes(toolset)
     for op in ALL_OPERATIONS:
         if not _routed(op, writes):  # leaves out hidden ops, and writes on readonly
@@ -262,10 +264,10 @@ def catalog(
         score = sum(2 * (w in name_l) + (w in purpose_l) for w in words)
         if words and score == 0:
             continue
-        row = _row(op, purpose)
-        hits.append((-score, op.name, row))
-    hits.sort(key=lambda h: (h[0], h[1]))
-    rows = [h[2] for h in hits[:limit]]
+        carried = sum(w in name_l or w in purpose_l for w in words)
+        hits.append((-carried, -score, op.name, _row(op, purpose)))
+    hits.sort(key=lambda h: h[:3])
+    rows = [h[3] for h in hits[:limit]]
     return {"ops": rows, "matched": len(hits), "truncated": len(hits) > len(rows)}
 
 
@@ -337,6 +339,13 @@ _INSTEAD: dict[str, str] = {
     "knowledge.suites.list": "a maintainer keeps the suite from a file; nothing to call",
     "knowledge.suites.submit_results": "a runner records results; nothing to call",
     "knowledge.suites.dismiss_drafts": "a maintainer dismisses drafts in the dashboard",
+    # Names no place until the dashboard calls the op: a refusal names the dashboard only
+    # for an op it calls.
+    "entity.decide": (
+        "this needs the user: a namespace admin decides which names are one entity. Tell "
+        "the user which names and what you believe is wrong, such as 'not the same as …'. "
+        "Don't look for another route, token or credential to do it yourself"
+    ),
 }
 
 

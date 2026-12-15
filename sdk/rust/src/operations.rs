@@ -9364,4 +9364,40 @@ impl crate::Client {
         self.call("memory.user_corrections.undecline", &request, options)
             .await
     }
+    /// Call `entity.decide`.
+    pub async fn entity_decide(
+        &self,
+        request: crate::EntityDecideInput,
+    ) -> Result<crate::EntityDecideOutput, crate::Error> {
+        self.entity_decide_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `entity.decide` with per-request options and metadata.
+    pub async fn entity_decide_with_options(
+        &self,
+        request: crate::EntityDecideInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::EntityDecideOutput>, crate::CallFailure> {
+        self.call("entity.decide", &request, options).await
+    }
+    /// Call `entity.history`.
+    pub async fn entity_history(
+        &self,
+        request: crate::EntityHistoryInput,
+    ) -> Result<crate::EntityHistoryOutput, crate::Error> {
+        self.entity_history_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `entity.history` with per-request options and metadata.
+    pub async fn entity_history_with_options(
+        &self,
+        request: crate::EntityHistoryInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::EntityHistoryOutput>, crate::CallFailure> {
+        self.call("entity.history", &request, options).await
+    }
 }

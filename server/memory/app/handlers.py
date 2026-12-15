@@ -1379,7 +1379,7 @@ async def _after_checked(
     )
     same_delete: list[int] = []
     others: list[int] = []
-    for v, deleted, target in above:
+    for v, deleted, target, _sha in above:
         if v != tombstone or not deleted or target != checked:
             (same_delete if deleted and target == checked else others).append(v)
     return same_delete, others

@@ -293,6 +293,13 @@ async def _record_write(org: str, namespace: str) -> None:
         note_write(org, namespace)
 
 
+async def record_write_now(org: str, namespace: str) -> None:
+    """(org, namespace)'s graph changed now: the write is recorded, so remembered walks
+    drop on every replica. Raises when it cannot be: for a change that must not answer
+    before every replica would see it (`entity.decide`)."""
+    await graph_projections.note_writes([(org, namespace)])
+
+
 def end_pending(
     org: str, namespace: str, token: str | None, begun: float, certain: bool = True
 ) -> None:
@@ -396,6 +403,7 @@ __all__ = [
     "note_revision",
     "note_rows",
     "note_write",
+    "record_write_now",
     "settle_revision",
     "settle_rows",
     "track",

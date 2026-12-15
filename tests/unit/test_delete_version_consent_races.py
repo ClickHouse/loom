@@ -261,7 +261,7 @@ async def test_a_foreign_row_at_the_intended_tombstone_version_is_preserved(
         "versions_above",
         AsyncMock(
             return_value={
-                ("agent", "-", "-", "key"): [(20, deleted, 9 if deleted else None)],
+                ("agent", "-", "-", "key"): [(20, deleted, 9 if deleted else None, "")],
             }
         ),
     )

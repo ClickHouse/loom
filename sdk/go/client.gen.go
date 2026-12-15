@@ -113,6 +113,9 @@ type AuditListOutput = wire.AuditListOutput
 // AuditListRow is a model used by Loom operations.
 type AuditListRow = wire.AuditListRow
 
+// AutomaticJoin is a model used by Loom operations.
+type AutomaticJoin = wire.AutomaticJoin
+
 // AutomaticOut is a model used by Loom operations.
 type AutomaticOut = wire.AutomaticOut
 
@@ -304,6 +307,12 @@ type CitedDocument = wire.CitedDocument
 
 // CloseOut is a model used by Loom operations.
 type CloseOut = wire.CloseOut
+
+// ClusterMember is a model used by Loom operations.
+type ClusterMember = wire.ClusterMember
+
+// ClusterView is a model used by Loom operations.
+type ClusterView = wire.ClusterView
 
 // CodeAgentSessionsInput is the request to code.agent_sessions.
 type CodeAgentSessionsInput = wire.CodeAgentSessionsInput
@@ -1328,6 +1337,9 @@ type DecisionStage = wire.DecisionStage
 // DecisionTotals is a model used by Loom operations.
 type DecisionTotals = wire.DecisionTotals
 
+// DecisionView is a model used by Loom operations.
+type DecisionView = wire.DecisionView
+
 // DedupCluster is a model used by Loom operations.
 type DedupCluster = wire.DedupCluster
 
@@ -1411,6 +1423,21 @@ type DocumentTotals = wire.DocumentTotals
 
 // DraftOut is a model used by Loom operations.
 type DraftOut = wire.DraftOut
+
+// EntityDecideInput is the request to entity.decide.
+type EntityDecideInput = wire.EntityDecideInput
+
+// EntityDecideOutput is the response from entity.decide.
+type EntityDecideOutput = wire.EntityDecideOutput
+
+// EntityHistoryInput is the request to entity.history.
+type EntityHistoryInput = wire.EntityHistoryInput
+
+// EntityHistoryOutput is the response from entity.history.
+type EntityHistoryOutput = wire.EntityHistoryOutput
+
+// EntityView is a model used by Loom operations.
+type EntityView = wire.EntityView
 
 // ErasureExportInput is the request to erasure.export.
 type ErasureExportInput = wire.ErasureExportInput
@@ -1507,6 +1534,9 @@ type ExtractionTotals = wire.ExtractionTotals
 
 // ExtractorRoute is a model used by Loom operations.
 type ExtractorRoute = wire.ExtractorRoute
+
+// FactCounts is a model used by Loom operations.
+type FactCounts = wire.FactCounts
 
 // FactRow is a model used by Loom operations.
 type FactRow = wire.FactRow
@@ -1660,6 +1690,9 @@ type HiddenPassageOut = wire.HiddenPassageOut
 
 // HiddenReasonCount is a model used by Loom operations.
 type HiddenReasonCount = wire.HiddenReasonCount
+
+// HiddenRef is a model used by Loom operations.
+type HiddenRef = wire.HiddenRef
 
 // HiddenTextTotals is a model used by Loom operations.
 type HiddenTextTotals = wire.HiddenTextTotals
@@ -3338,6 +3371,12 @@ type ModelMemoryGetOutput = wire.ModelMemoryGetOutput
 // ModelNamespaceGuideGetOutput is a model used by Loom operations.
 type ModelNamespaceGuideGetOutput = wire.ModelNamespaceGuideGetOutput
 
+// NameMatch is a model used by Loom operations.
+type NameMatch = wire.NameMatch
+
+// NameMember is a model used by Loom operations.
+type NameMember = wire.NameMember
+
 // NamespaceAuditFinding is a model used by Loom operations.
 type NamespaceAuditFinding = wire.NamespaceAuditFinding
 
@@ -3553,6 +3592,9 @@ type NamespaceWorklistInput = wire.NamespaceWorklistInput
 
 // NamespaceWorklistOutput is the response from namespace.worklist.
 type NamespaceWorklistOutput = wire.NamespaceWorklistOutput
+
+// NoLongerCurrent is a model used by Loom operations.
+type NoLongerCurrent = wire.NoLongerCurrent
 
 // NotLive is a model used by Loom operations.
 type NotLive = wire.NotLive
@@ -3808,6 +3850,9 @@ type PathEdge = wire.PathEdge
 
 // PendingForMeEntry is a model used by Loom operations.
 type PendingForMeEntry = wire.PendingForMeEntry
+
+// PersonDecisionRef is a model used by Loom operations.
+type PersonDecisionRef = wire.PersonDecisionRef
 
 // PlaceOut is a model used by Loom operations.
 type PlaceOut = wire.PlaceOut
@@ -4970,6 +5015,9 @@ type UIVitalsInput = wire.UIVitalsInput
 // UIVitalsOutput is the response from ui.vitals.
 type UIVitalsOutput = wire.UIVitalsOutput
 
+// UpgradeSeparated is a model used by Loom operations.
+type UpgradeSeparated = wire.UpgradeSeparated
+
 // UpstreamChange is a model used by Loom operations.
 type UpstreamChange = wire.UpstreamChange
 
@@ -5241,6 +5289,7 @@ type Client struct {
 	Cost             CostService
 	Curator          CuratorService
 	Decision         DecisionService
+	Entity           EntityService
 	Erasure          ErasureService
 	ExtractionPolicy ExtractionPolicyService
 	Facts            FactsService
@@ -5293,6 +5342,7 @@ func (c *Client) initServices() {
 	c.Cost = CostService{client: c.clientTransport}
 	c.Curator = CuratorService{client: c.clientTransport}
 	c.Decision = DecisionService{client: c.clientTransport}
+	c.Entity = EntityService{client: c.clientTransport}
 	c.Erasure = ErasureService{client: c.clientTransport}
 	c.ExtractionPolicy = ExtractionPolicyService{client: c.clientTransport}
 	c.Facts = FactsService{client: c.clientTransport}
@@ -5373,6 +5423,9 @@ type CuratorService struct{ client *clientTransport }
 
 // DecisionService provides the operations on Client.Decision.
 type DecisionService struct{ client *clientTransport }
+
+// EntityService provides the operations on Client.Entity.
+type EntityService struct{ client *clientTransport }
 
 // ErasureService provides the operations on Client.Erasure.
 type ErasureService struct{ client *clientTransport }
@@ -7223,6 +7276,33 @@ func (s DecisionService) Record(ctx context.Context, in DecisionRecordInput) (*D
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[DecisionRecordOutput](s.client, ctx, "decision.record", in)
+}
+
+// Decide calls entity.decide.
+// Use WithInput to supply additional request fields.
+func (s EntityService) Decide(ctx context.Context, decision string, opts ...Option[EntityDecideInput]) (*EntityDecideOutput, error) {
+	in := applyOptions(opts)
+	in.Decision = decision
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[EntityDecideOutput](s.client, ctx, "entity.decide", in)
+}
+
+// History calls entity.history.
+// Use WithInput to supply additional request fields.
+func (s EntityService) History(ctx context.Context, opts ...Option[EntityHistoryInput]) (*EntityHistoryOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[EntityHistoryOutput](s.client, ctx, "entity.history", in)
 }
 
 // Export calls erasure.export.
@@ -12539,6 +12619,8 @@ var operationPolicies = map[string]operationPolicy{
 	"decision.outcome":                       {idempotent: false, readOnly: false},
 	"decision.precedents":                    {idempotent: true, readOnly: true},
 	"decision.record":                        {idempotent: true, readOnly: false},
+	"entity.decide":                          {idempotent: true, readOnly: false},
+	"entity.history":                         {idempotent: true, readOnly: true},
 	"erasure.export":                         {idempotent: true, readOnly: false},
 	"erasure.list":                           {idempotent: true, readOnly: true},
 	"erasure.request":                        {idempotent: true, readOnly: false},

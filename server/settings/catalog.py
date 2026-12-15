@@ -7411,6 +7411,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "decision.outcome": 1500,
     "decision.precedents": 800,
     "decision.record": 1500,
+    # A strict identity read of the names (150 ms), the preview counts in the 150 ms
+    # left; a commit adds the audit row, the identity key and the decision's rows.
+    "entity.decide": 300,
+    # The cluster's identity read, then its decisions by name; namespace-wide, one page
+    # of each list the call answers.
+    "entity.history": 150,
     # Multi-table scan; not on hot path.
     "erasure.export": 2000,
     "erasure.list": 150,
