@@ -450,6 +450,138 @@ async fn invalid_arguments_and_identity_overrides_never_send_requests() {
 }
 
 #[tokio::test]
+async fn recall_returns_working_notes_after_note() {
+    let notes = "下一步：核对用户的座位偏好";
+    for results in [
+        json!([]),
+        json!([{"memory_key":"seat","memory_type":"preference","distance":0,
+            "content_excerpt":"The user prefers an aisle seat","similarity":1}]),
+    ] {
+        let server = Server::new(vec![
+            response(200, note_receipt(), ""),
+            response(
+                200,
+                json!({"results":results,"embedding_model":"test",
+                "scratchpad":notes,"scratchpad_blocks":1}),
+                "",
+            ),
+        ]);
+        let tools = Client::builder("org", "ns", "bot")
+            .base_url(&server.url)
+            .api_key("")
+            .user_id("user")
+            .session_id("session")
+            .build()
+            .unwrap()
+            .tools();
+        tools
+            .execute("loom_note", &json!({"addition":notes}))
+            .await
+            .unwrap();
+        let written = server.request().await;
+        assert!(written.line.starts_with("POST /v1/working_memory.append "));
+        assert_eq!(written.body["addition"], notes);
+        let out: Value = serde_json::from_str(
+            &tools
+                .execute("loom_recall", &json!({"query":"seat preference"}))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let read = server.request().await;
+        assert!(read.line.starts_with("POST /v1/memory.search "));
+        for key in ["org", "namespace", "agent", "user_id", "session_id"] {
+            assert_eq!(read.body[key], written.body[key], "{key}");
+        }
+        assert_eq!(out["scratchpad"], notes);
+        assert_eq!(out["scratchpad_blocks"], 1);
+        assert_eq!(
+            out["memories"].as_array().unwrap().len(),
+            results.as_array().unwrap().len()
+        );
+    }
+}
+
+#[cfg(feature = "blocking")]
+#[test]
+fn blocking_recall_returns_working_notes_after_note() {
+    let notes = "Check the seat preference";
+    let server = Server::new(vec![
+        response(200, note_receipt(), ""),
+        response(
+            200,
+            json!({"results":[],"embedding_model":"test",
+            "scratchpad":notes,"scratchpad_blocks":1}),
+            "",
+        ),
+    ]);
+    let tools = clickhouse_loom::blocking::Client::builder("org", "ns", "bot")
+        .base_url(&server.url)
+        .api_key("")
+        .user_id("user")
+        .session_id("session")
+        .build()
+        .unwrap()
+        .tools();
+    tools
+        .execute("loom_note", &json!({"addition":notes}))
+        .unwrap();
+    let out: Value = serde_json::from_str(
+        &tools
+            .execute("loom_recall", &json!({"query":"seat preference"}))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(out["scratchpad"], notes);
+    assert_eq!(out["scratchpad_blocks"], 1);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let written = runtime.block_on(server.request());
+    let read = runtime.block_on(server.request());
+    for key in ["org", "namespace", "agent", "user_id", "session_id"] {
+        assert_eq!(read.body[key], written.body[key], "{key}");
+    }
+}
+
+#[tokio::test]
+async fn recall_working_notes_respect_the_result_budget() {
+    for notes in ["完整笔记".to_owned(), "笔".repeat(1000)] {
+        let server = Server::new(vec![response(
+            200,
+            json!({"results":[{
+            "memory_key":"large","memory_type":"semantic","distance":0,
+            "content_excerpt":"x".repeat(1000),"similarity":1}],
+            "embedding_model":"test","scratchpad":notes,"scratchpad_blocks":1}),
+            "",
+        )]);
+        let text = server
+            .client()
+            .tools()
+            .max_result_chars(220)
+            .unwrap()
+            .execute("loom_recall", &json!({"query":"q"}))
+            .await
+            .unwrap();
+        assert!(text.chars().count() <= 220);
+        let out: Value = serde_json::from_str(&text).unwrap();
+        if notes.chars().count() < 220 {
+            assert_eq!(out["scratchpad"], notes);
+            assert_eq!(out["scratchpad_blocks"], 1);
+            assert_eq!(out["memories"], json!([]));
+            assert_eq!(out["omitted"], 1);
+        } else {
+            assert_eq!(
+                out,
+                json!({"insufficient":true,"metadata_omitted":true,
+                "reason":"max_result_chars"})
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn recall_keeps_provenance_and_undecided_labels() {
     let hit = json!({"memory_key":"k", "memory_type":"semantic","distance":0,"content_excerpt":"whole content", "similarity":1,
         "namespace":"ns", "version":VERSION, "verified":false,"source_class":"external",

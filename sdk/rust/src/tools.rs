@@ -301,6 +301,8 @@ const RECALL_FIELDS: &[&str] = &[
     "next_page",
     "next",
     "bodies_elided",
+    "scratchpad",
+    "scratchpad_blocks",
 ];
 const HIT_FIELDS: &[&str] = &[
     "namespace",
