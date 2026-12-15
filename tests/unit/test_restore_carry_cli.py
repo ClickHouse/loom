@@ -1846,9 +1846,9 @@ def test_the_export_carries_the_session_erasures_the_ledger_no_longer_holds(
 def test_the_export_carries_the_census_time_of_a_session_erasure_the_ledger_holds(
     tmp_path: Path,
 ) -> None:
-    """Its completed row's census found the session empty then: the bound of its deletes.
-    One whose census left a store uncounted names none, and neither does any other
-    scope's."""
+    """Read from its receipts, as one the ledger no longer holds: once the ledger's parts
+    merge it keeps one row of a saga, which a run the recovery worker took over may have
+    written last. One with no receipt names none, and neither does any other scope's."""
     scope = json.dumps({"namespace": "n", "session_id": "s1"})
 
     def row(erasure_id: str, verified: str | None) -> dict[str, Any]:
@@ -1868,12 +1868,16 @@ def test_the_export_carries_the_census_time_of_a_session_erasure_the_ledger_hold
         }
 
     out = tmp_path / "carry.jsonl"
-    # As `FORMAT JSONEachRow` streams the column, a `Nullable(DateTime)`.
-    ch = _store(ledger=[row("e-s", "1999-12-31 23:59:58"), row("e-u", None)])
+    receipt = {"id": "e-s", "org": "o", "scope_value": scope, "requester": "u1"}
+    receipt |= {"requested_at": "", "completed_at": "2000-01-01 00:00:00.000"}
+    # As `FORMAT JSONEachRow` streams a `DateTime64(6, 'UTC')`; the ledger row's is stale.
+    receipt |= {"verified_at": "1999-12-31 23:59:58.125000"}
+    ledger = [row("e-s", "1999-12-31 23:00:00"), row("e-u", "1999-12-31 23:59:00")]
+    ch = _store(ledger=ledger, sessions=[receipt])
     assert asyncio.run(restore_carry.export(ch, out, orgs={"o"})) == 0
     lines = [json.loads(line) for line in out.read_text().splitlines()[1:]]
     erasures = {e["id"]: e for e in lines if e["kind"] == "erasure"}
-    assert erasures["e-s"]["verified_at"] == "1999-12-31T23:59:58+00:00"
+    assert erasures["e-s"]["verified_at"] == "1999-12-31T23:59:58.125000+00:00"
     assert erasures["e-u"]["verified_at"] == ""
     assert "verified_at" not in erasures["e-1"]
 
@@ -3114,8 +3118,9 @@ def test_the_session_receipts_read_keeps_the_last_run_of_each_id() -> None:
     """On clickhouse-local, against audit_log as schema.sql has it. A completed row that
     failed after a session saga's receipt, or an apply's rerun, runs the saga again, which
     deletes the turns written since and writes another receipt under its id: the last
-    stands, with the requester and request time the first names and its own census
-    time. One an older build wrote names none."""
+    stands, with the requester and request time the first names. Its census time is the
+    latest of any run's: a run the recovery worker took over may write its receipt last.
+    One an older build wrote names none, and neither does a saga that has one."""
     from server.observability.audit import audit_row
     from tests.unit import clickhouse_local
 
@@ -3153,6 +3158,26 @@ def test_the_session_receipts_read_keeps_the_last_run_of_each_id() -> None:
         ),
         receipt("e-2", "2026-01-01 00:10:00", ""),
         receipt("e-3", "2026-01-01 00:20:00", "", kind="user_id"),
+        # The run that took over writes its receipt first, the paused one after it.
+        receipt(
+            "e-4",
+            "2026-01-03 10:00:00",
+            "2026-01-03T09:00:00+00:00",
+            verified="2026-01-03T09:59:00+00:00",
+        ),
+        receipt(
+            "e-4",
+            "2026-01-03 10:05:00",
+            "2026-01-03T09:00:00+00:00",
+            verified="2026-01-03T09:50:00+00:00",
+        ),
+        receipt(
+            "e-5",
+            "2026-01-04 10:00:00",
+            "2026-01-04T09:00:00+00:00",
+            verified="2026-01-04T09:59:00+00:00",
+        ),
+        receipt("e-5", "2026-01-04 10:05:00", ""),
     ]
     rows = clickhouse_local.run(setup, restore_carry._SESSION_ERASURES)
     got = [
@@ -3160,14 +3185,22 @@ def test_the_session_receipts_read_keeps_the_last_run_of_each_id() -> None:
         for r in rows
     ]
     assert got == [
-        ("e-2", "u1", "", "2026-01-01 00:10:00", ""),
+        ("e-2", "u1", "", "2026-01-01 00:10:00", None),
         (
             "e-1",
             "u1",
             "2025-12-28T09:00:00+00:00",
             "2026-01-02 00:00:00",
-            "2026-01-01T23:59:58+00:00",
+            "2026-01-01 23:59:58.000000",
         ),
+        (
+            "e-4",
+            "u1",
+            "2026-01-03T09:00:00+00:00",
+            "2026-01-03 10:05:00",
+            "2026-01-03 09:59:00.000000",
+        ),
+        ("e-5", "u1", "2026-01-04T09:00:00+00:00", "2026-01-04 10:05:00", None),
     ]
 
 

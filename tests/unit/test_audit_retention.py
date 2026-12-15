@@ -372,12 +372,13 @@ async def test_a_part_written_under_the_shorter_retention_drops_at_its_expiry(
         await retention_overrides.apply(settings_obj, ch, namespace_overrides=[], leader=True)
 
     await run(7)
-    old = datetime.now(UTC) - 7 * DAY + timedelta(seconds=4)
+    # Due 10 seconds on: longer than the insert and the pass to 30 take on a loaded runner.
+    old = datetime.now(UTC) - 7 * DAY + timedelta(seconds=10)
     await ch.insert("loom.audit_log", [audit_row("erasure.completed", "o", "n", "a", {}, ts=old)])
     receipts = "SELECT count() AS n FROM loom.audit_log WHERE event_type = 'erasure.completed'"
     await run(30)
     assert await ch.query_all(receipts) == [{"n": 1}]  # still there once 30 are installed
-    await asyncio.sleep(4)
+    await asyncio.sleep(max(0.0, (old + 7 * DAY - datetime.now(UTC)).total_seconds()) + 1)
     await ch.execute("OPTIMIZE TABLE loom.audit_log")
     assert await ch.query_all(receipts) == [{"n": 0}]
     rows = await audit_retention.notes(ch)

@@ -255,22 +255,25 @@ _BLACKLIST = (
 # export appends `LIVE_LEDGER` to this `WHERE`.
 _ERASURES = (
     "SELECT id, org, scope_type, scope_value, purge, requester, urgency, mirror_marked, "
-    "requested_at, status, completed_at, verified_at FROM loom.erasure_requests FINAL WHERE "
+    "requested_at, status, completed_at FROM loom.erasure_requests FINAL WHERE "
 )
 # The session erasures each org completed, by the audit row of their completion, which
 # outlives the ledger's rows. A session saga writes it before its completed row, and fails
 # when it is not written. A run again writes another under its id, with the request it
 # names: one after a completed row that failed, or an apply's rerun, deletes the turns
-# written since the last run, so the last stands, with the time its census found the
-# session empty ('' in one an older build wrote).
+# written since the last run, so the last stands. Its census time is the latest of any
+# run's, whose deletes came before it, as a run the recovery worker took over may write
+# its receipt last; none when a receipt names none (an older build's).
 _SESSION_ERASURES = (
     "SELECT JSONExtractString(subject, 'erasure_id') AS id, org, "
     "JSONExtractString(subject, 'scope_value') AS scope_value, "
     "argMin(JSONExtractString(subject, 'requester'), ts) AS requester, "
     "argMin(JSONExtractString(subject, 'requested_at'), ts) AS requested_at, "
-    "max(ts) AS completed_at, argMax(JSONExtractString(subject, 'verified_at'), ts) AS verified_at "
-    "FROM loom.audit_log WHERE event_type = 'erasure.completed' "
-    "AND JSONExtractString(subject, 'scope_type') = 'session' "
+    "max(ts) AS completed_at, if(countIf(isNull(census)) > 0, NULL, max(census)) AS verified_at "
+    "FROM (SELECT *, parseDateTime64BestEffortOrNull(JSONExtractString(subject, "
+    "'verified_at'), 6, 'UTC') AS census FROM loom.audit_log "
+    "WHERE event_type = 'erasure.completed' "
+    "AND JSONExtractString(subject, 'scope_type') = 'session') "
     "GROUP BY id, org, scope_value ORDER BY completed_at"
 )
 # The orgs of the deployment's own directory that are not active (no router).
@@ -430,7 +433,8 @@ def _add_restore_carry_parser(sub: Any) -> None:
         "--checkpoints-after-point",
         action="store_true",
         help="run again from the steps done before the point (a session's saga from its "
-        "first) each carried erasure the copy holds a later checkpoint of, which is "
+        "first, or from none when the copy is later than its last census) each carried "
+        "erasure the copy holds a later checkpoint of, which is "
         "refused otherwise: for a backup that copied "
         "the erasure ledger after a saga's later steps, which a checkpoint at or before "
         "the backup's end time shows. A store that is not a restored copy, or a point "
@@ -651,29 +655,39 @@ async def _session_erasures(
     a session saga's rows for a reader 6 days (`LIVE_SESSION_ROWS`), its completion's
     audit row as long as the audit log's retention (`sessions_from`). The row names the
     request's time; one an older build wrote names none, and its own time stands for it.
-    A session's turns always leave the parts."""
+    A session's turns always leave the parts. The ledger's own session erasures take
+    their census time from the receipts too: once its parts merge the ledger keeps one
+    row of a saga, which a run the recovery worker took over may have written last."""
     from server.cli.instance_export import stream_rows
 
     read = {str(r["id"]) for r in held}
+    sessions = {str(r["id"]): r for r in held if r["scope_type"] == "session"}
+    for r in sessions.values():
+        r["verified_at"] = None
+    carried: list[dict[str, Any]] = []
     # The whole audit log, streamed: a read under the read limit could fail the export.
-    return [
-        {
-            "id": str(r["id"]),
-            "org": str(r["org"]),
-            "scope_type": "session",
-            "scope_value": str(r["scope_value"]),
-            "purge": True,
-            "requester": str(r["requester"]),
-            "urgency": "normal",
-            "mirror_marked": False,
-            "requested_at": r["requested_at"] or r["completed_at"],
-            "status": "completed",
-            "completed_at": r["completed_at"],
-            "verified_at": r["verified_at"] or None,
-        }
-        async for r in stream_rows(ch, _SESSION_ERASURES, {})
-        if str(r["id"]) not in read and kept(str(r["org"]))
-    ]
+    async for r in stream_rows(ch, _SESSION_ERASURES, {}):
+        if (own := sessions.get(str(r["id"]))) is not None:
+            own["verified_at"] = r["verified_at"]
+        if str(r["id"]) in read or not kept(str(r["org"])):
+            continue
+        carried.append(
+            {
+                "id": str(r["id"]),
+                "org": str(r["org"]),
+                "scope_type": "session",
+                "scope_value": str(r["scope_value"]),
+                "purge": True,
+                "requester": str(r["requester"]),
+                "urgency": "normal",
+                "mirror_marked": False,
+                "requested_at": r["requested_at"] or r["completed_at"],
+                "status": "completed",
+                "completed_at": r["completed_at"],
+                "verified_at": r["verified_at"],
+            }
+        )
+    return carried
 
 
 async def _open_sessions(
@@ -1824,15 +1838,15 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     if await run.ch.query_one(_APPLY_COMPLETED, params=applied):
         return "skipped: completed in the copy by an earlier apply"
     done = set(trusted["done"]) if trusted is not None and e["scope_type"] != "session" else set()
-    census = _census_before_point(run, e, trusted)
+    verified_at = _verified_before_point(run, e, trusted)
     if not run.apply:
-        if census is not None:
+        if verified_at is not None:
             return f"{WOULD}, {_UNRUN}"
         return f"{WOULD} ({len(done)} steps done in the copy)" if done else WOULD
     input_obj, row = _ledger_row(e, run.actor)
     namespace = audit_namespace(input_obj.scope_type, input_obj.scope_value)
-    if census is not None:
-        await complete_session_carried(input_obj, row, erasure_id, to_naive_utc(census))
+    if verified_at is not None:
+        await complete_session_carried(input_obj, row, erasure_id, to_naive_utc(verified_at))
         await _audit("erasure.request", org, namespace, input_obj)
         return f"{ISSUED}, {_UNRUN}"
     out = await _rerun(input_obj, row, done)
@@ -1842,11 +1856,12 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     return f"{ISSUED}, residue {out.residue_count}"
 
 
-def _census_before_point(
+def _verified_before_point(
     run: _Apply, e: dict[str, Any], trusted: dict[str, Any] | None
 ) -> datetime | None:
-    """When the copy holds what the last run of session erasure `e` deleted and no step of
-    it need run there, the time its census found the session empty; else None. The census
+    """When the copy holds what the runs of session erasure `e` deleted and no step of it
+    need run there, the latest time a census of it found the session empty; else None. The
+    census
     saw its deletes land, so no write bound applies, only the clocks' skew: its time is the
     server's, the point the backup's, read to the second as `trusted_row` reads it. Each
     step checkpoints before the census, so while the copy's ledger can hold the saga's
@@ -1859,15 +1874,15 @@ def _census_before_point(
 
     if e["scope_type"] != "session" or not e.get("verified_at"):
         return None
-    census = datetime.fromisoformat(e["verified_at"])
-    if census >= run.point.replace(microsecond=0) - timedelta(seconds=CLOCK_MARGIN_S):
+    verified_at = datetime.fromisoformat(e["verified_at"])
+    if verified_at >= run.point.replace(microsecond=0) - timedelta(seconds=CLOCK_MARGIN_S):
         return None
     window = datetime.now(UTC) - timedelta(days=SESSION_ROW_DAYS)
     if datetime.fromisoformat(e["requested_at"]) > window:
         steps = {name for name, _ in SESSION_STEPS}
         if trusted is None or not steps <= set(trusted["done"]):
             return None
-    return census
+    return verified_at
 
 
 def _not_restored() -> set[str]:

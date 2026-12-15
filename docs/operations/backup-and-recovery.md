@@ -661,9 +661,11 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   ([one session](../features/memory/retention-and-erasure.md#one-session)). A run again of
   the saga, as after a completed row that failed, writes another, and the file holds the
   last: that run deleted the turns written to the session since the one before. Each
-  names the time the run's census found the session empty, as the ledger's completed row
-  does, and the file carries it as the erasure's `verified_at`; a receipt an older build
-  wrote names none. The export also
+  names the time the run's census found the session empty, and the file carries the
+  latest of them as the erasure's `verified_at`, for one the ledger holds too: a run the
+  recovery worker took over may write its receipt last, and the ledger keeps one row of a
+  saga once its parts merge. A receipt an older build wrote names none, and the erasure
+  then has none. The export also
   refuses while the ledger no longer holds a session saga that wrote its `erasure.started`
   row and that no receipt closes: one whose receipt failed until the recovery worker
   abandoned it, one the ledger dropped unfinished, or a request that failed after the row,
@@ -741,14 +743,14 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   saga's later steps: pass `--checkpoints-after-point`, and each runs again from the
   steps done before the point. A session's saga runs every step again: it fences no
   write, so the copy holds the turns written after a step ran, which its last run
-  deleted. One whose last run's census, the file's `verified_at`, found the session empty
-  more than 5 seconds, the bound on two clocks' skew, before `--point` runs no step: the
-  copy holds that run's deletes and the turns written to the session since, which the
-  run kept. Each step checkpoints before the census, so while the copy's ledger can hold
-  the saga's rows, 6 days from its request, the copy must also hold a checkpoint from
-  before `--point` naming every step; past them `--point` alone decides. A census 5
-  seconds or less before `--point`, or after it, or a copy without that checkpoint, runs
-  every step again, which deletes a turn written since that the copy holds. The apply
+  deleted. One whose latest census, the file's `verified_at`, found the session empty
+  more than 5 seconds, the bound on two clocks' skew, before `--point`'s whole second
+  runs no step: the copy holds the saga's deletes and the turns written to the session
+  since, which it kept. Each step checkpoints before the census, so while the copy's
+  ledger can hold the saga's rows, 6 days from its request, the copy must also hold a
+  checkpoint from before `--point` naming every step; past them `--point` alone decides.
+  A later census, a copy without that checkpoint, or no `verified_at` runs every step
+  again, which deletes a turn written since that the copy holds. The apply
   writes its receipt and completed row in the copy, so the recovery worker resumes no
   checkpoint the backup copied, whose census would count those turns and run the steps
   again. A checkpoint after the backup's end says the store is not
