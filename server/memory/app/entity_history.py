@@ -9,8 +9,9 @@ with `only` pages one list without moving another.
 
 Every read of decisions follows the identity-key rule, so a read on any replica that
 starts after `entity.decide` answered shows the decision: by name, the decision reads
-are sequential when the cluster's were (`EntityIdentity.sequential`); namespace-wide,
-when the namespace's identity key landed within the window. Map reads stay plain."""
+are sequential when the cluster's were (`EntityIdentity.sequential`); namespace-wide, or
+by a name whose cluster could not be read, when the namespace's identity key landed
+within the window. Map reads stay plain."""
 
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ from typing import Any, Final
 from server.core.ch import get_client, sequential_reads
 from server.core.cursor_envelope import filters_digest
 from server.core.datetimes import as_aware_utc
-from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.errors import ValidationError
 from server.memory.api.models_entity import (
     AutomaticJoin,
     EntityHistoryInput,
@@ -222,19 +223,18 @@ async def _by_entity(
     after: Mapping[str, Position],
 ) -> dict[str, Position]:
     """The name's cluster and the lists of it: its decisions newest first, the joins the
-    gather read, the upgrade's entries naming its names."""
+    gather read, the upgrade's entries naming its names. When the identity cannot be
+    read, the name as written: no cluster and no joins, and the decisions and entries
+    naming the name itself (`degraded` names `identity_unavailable`)."""
     identity = await identity_app.resolve_stored(input.org, input.namespace, [entity], op=OP, ch=ch)
-    if identity.degraded:
-        raise BackendUnavailableError(
-            "identity could not be read; retry",
-            operation=OP,
-            reason="identity_unavailable",
-            retry_after_s=1,
-        )
     facts = identity.facts
-    cluster = identity.by_name[entity]
-    names = cluster.names
-    with _reads(identity.sequential):
+    names: Sequence[str] = (entity,)
+    sequential = identity.sequential
+    if identity.degraded:
+        sequential = await identity_app.decisions_in_window(input.org, input.namespace, ch=ch)
+    else:
+        names = identity.by_name[entity].names
+    with _reads(sequential):
         made, separated, types = await asyncio.gather(
             _naming(ch, input, names, include_revoked=input.include_revoked)
             if "decisions" in lists
@@ -244,20 +244,15 @@ async def _by_entity(
             else _empty(),
             cluster_types(ch, input, [entity], identity, op=OP),
         )
+        if identity.degraded and separated:
+            # The `same` decisions a gather reads, for each entry's `restored`.
+            sames = await _naming(ch, input, names, kinds=("same",))
+            facts = Facts(decisions=decisions(r.decision() for r in sames))
     reasons = {r.decision_id: r.reason for r in made}
-    known = entity in facts.forward
-    listed = shown(cluster, [entity], facts.degree) if known or len(names) > 1 else []
-    hidden = cluster.hidden.get(entity)
-    out.entity = EntityView(
-        name=entity,
-        display_name=cluster.display_name,
-        known=known,
-        hidden=hidden_ref(hidden, reasons) if hidden else None,
-        entity_type=types.get(entity, ""),
-        degree=facts.degree.get(entity, 0),
-        members=members(facts, cluster, listed, reasons),
-        members_total=len(names) if listed else 0,
-    )
+    if identity.degraded:
+        out.entity = EntityView(name=entity, display_name=entity, entity_type=types.get(entity, ""))
+    else:
+        out.entity = _entity_view(identity, entity, types, reasons)
     positions: dict[str, Position] = {}
     limit = input.limit
     if "decisions" in lists:
@@ -268,7 +263,7 @@ async def _by_entity(
         out.decisions = [decision_view(r) for r in page]
         if more:
             positions["decisions"] = (_ms(page[-1]), page[-1].decision_id)
-    if "automatic_joins" in lists:
+    if "automatic_joins" in lists and not identity.degraded:
         joins = sorted(
             (
                 row
@@ -288,6 +283,30 @@ async def _by_entity(
     if "upgrade_separated" in lists:
         positions.update(_entity_separated(out, input, facts, set(names), separated, after))
     return positions
+
+
+def _entity_view(
+    identity: identity_app.EntityIdentity,
+    entity: str,
+    types: Mapping[str, str],
+    reasons: Mapping[str, str],
+) -> EntityView:
+    """The cluster of `entity` as the gather read it."""
+    facts = identity.facts
+    cluster = identity.by_name[entity]
+    known = entity in facts.forward
+    listed = shown(cluster, [entity], facts.degree) if known or len(cluster.names) > 1 else []
+    hidden = cluster.hidden.get(entity)
+    return EntityView(
+        name=entity,
+        display_name=cluster.display_name,
+        known=known,
+        hidden=hidden_ref(hidden, reasons) if hidden else None,
+        entity_type=types.get(entity, ""),
+        degree=facts.degree.get(entity, 0),
+        members=members(facts, cluster, listed, reasons),
+        members_total=len(cluster.names) if listed else 0,
+    )
 
 
 async def _empty() -> list[store.DecisionRow]:

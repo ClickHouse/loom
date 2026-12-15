@@ -35,6 +35,7 @@ from server.memory.api.models_facts import (
 )
 from server.memory.app import identity as identity_app
 from server.memory.app.identity import EntityIdentity
+from server.memory.domain.entity_identity import not_current_across_names
 from server.memory.domain.graph_quality import entity_spellings
 from server.memory.store import entity_type_rows, fact_relations
 from server.memory.store.fact_graph import (
@@ -304,23 +305,20 @@ async def _one_current_across_names(
     from server.identity.app.namespace_ontology import load_relation_cardinality
     from server.memory.domain.graph_quality import is_single_valued_relation
 
-    groups: dict[tuple[str, str], list[FactRow]] = {}
-    for row in rows:
-        if row.subject in identity.by_name:
-            groups.setdefault((identity.display(row.subject), row.relation), []).append(row)
-    joined = {k: g for k, g in groups.items() if len({r.subject for r in g}) > 1}
-    if not joined:
+    replaced = not_current_across_names(
+        ((r.subject, r.relation, r.object, r.last_seen) for r in rows), identity.by_name
+    )
+    if not replaced:
         return
     declared = await load_relation_cardinality(input.org, input.namespace)
-    for (display, relation), group in joined.items():
-        if not is_single_valued_relation(relation, declared):
+    for row in rows:
+        current = replaced.get((row.subject, row.relation, row.object))
+        if current is None or not is_single_valued_relation(row.relation, declared):
             continue
-        newest = max(group, key=lambda r: (r.last_seen, r.subject))
-        for row in group:
-            if row.subject != newest.subject and row.object != newest.object:
-                other = display if display != row.subject else newest.subject
-                row.current = False
-                row.not_current_reason = f"identity: {row.subject} is the same entity as {other}"
+        display = identity.display(row.subject)
+        other = display if display != row.subject else current[0]
+        row.current = False
+        row.not_current_reason = f"identity: {row.subject} is the same entity as {other}"
 
 
 def _triple_of(r: Mapping[str, Any]) -> tuple[str, str, str]:
@@ -459,27 +457,34 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
     )
 
 
-async def cluster_types(
-    ch: Any, input: Any, entities: Collection[str], identity: EntityIdentity, *, op: str
+async def read_cluster_types(
+    ch: Any, input: Any, entities: Collection[str], identity: EntityIdentity
 ) -> dict[str, str]:
     """The type of each of `entities` that has one (`entity_type_rows.entity_types`), from
     the votes of every name of its cluster that `identity` gathered; no read when the
-    namespace accepts no entity type, and none when a read fails."""
+    namespace accepts no entity type. Raises when a read fails."""
     from server.identity.app.namespace_ontology import load_ontology
 
     if not entities:
         return {}
+    ontology = await load_ontology(input.org, input.namespace)
+    if not any(e.kind == "entity_type" for e in ontology):
+        return {}
+    return await entity_type_rows.entity_types(
+        ch,
+        org=input.org,
+        namespace=input.namespace,
+        entities=entities,
+        clusters={e: identity.names_for(e) for e in entities},
+    )
+
+
+async def cluster_types(
+    ch: Any, input: Any, entities: Collection[str], identity: EntityIdentity, *, op: str
+) -> dict[str, str]:
+    """`read_cluster_types`, and none when a read fails."""
     try:
-        ontology = await load_ontology(input.org, input.namespace)
-        if not any(e.kind == "entity_type" for e in ontology):
-            return {}
-        return await entity_type_rows.entity_types(
-            ch,
-            org=input.org,
-            namespace=input.namespace,
-            entities=entities,
-            clusters={e: identity.names_for(e) for e in entities},
-        )
+        return await read_cluster_types(ch, input, entities, identity)
     except Exception as e:  # noqa: BLE001 — a type labels a fact; the read answers without it
         degradations.partial(op, "entity_types_unread", e)
         log.warning("%s: entity types unread (%s); answering without them", op, e)

@@ -73,7 +73,7 @@ A name's cluster, the decisions people made and the automatic joins: by name (`e
 | `entity` | `EntityView \| None` | With `entity`: the name's cluster. |
 | `matches` | `list[NameMatch] \| None` | With `prefix`: up to 20 stored names, whole-name matches first, then by graph degree. |
 | `decisions` | `list[DecisionView]` | Person decisions, newest first with `entity`, else by name. |
-| `automatic_joins` | `list[AutomaticJoin] \| None` | Automatic joins, lowest confidence first; null when not listed (`decided_by`, `only`, `prefix`). |
+| `automatic_joins` | `list[AutomaticJoin] \| None` | Automatic joins, lowest confidence first; null when not listed (`decided_by`, `only`, `prefix`), and with `entity` when identity could not be read. |
 | `automatic_joins_capped` | `bool` | True when the joins listed cover only the namespace's first 100,000 map rows by name. |
 | `upgrade_separated` | `list[UpgradeSeparated] \| None` | The joins the upgrade separated; null when not listed. |
 | `upgrade_separated_counts` | `dict[str, int] \| None` | `upgrade_separated` entries per gate reason under every filter but `gate_reason`. |

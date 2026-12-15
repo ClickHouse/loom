@@ -13612,12 +13612,12 @@ class EntityHistoryOutput(TypedDict, total=False):
 class EntityView(TypedDict, total=False):
     name: Required[str]
     display_name: Required[str]
-    known: Required[bool]
+    known: NotRequired[Optional[bool]]
     hidden: NotRequired[Optional["HiddenRef"]]
     entity_type: NotRequired[str]
     degree: NotRequired[int]
-    members: NotRequired[list["ClusterMember"]]
-    members_total: NotRequired[int]
+    members: NotRequired[Optional[list["ClusterMember"]]]
+    members_total: NotRequired[Optional[int]]
 
 
 class NameMatch(TypedDict, total=False):

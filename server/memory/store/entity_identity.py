@@ -28,6 +28,7 @@ from server.memory.domain.entity_blocking import TOKEN_SPLIT, WINDOW_KINDS, name
 from server.memory.domain.entity_identity import PERSON_KINDS, Decision, MapRow
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.trust import fold_principal
+from server.memory.store import fact_relations
 from server.memory.store.graph_support import read_once_sql
 
 DECISIONS = "loom.entity_decisions"
@@ -545,23 +546,24 @@ SUBJECT_FACTS_CAP: Final = 10_000
 
 
 async def subject_facts(
-    ch: _CHClient, *, org: str, namespace: str, names: Sequence[str]
+    ch: _CHClient, *, org: str, namespace: str, names: Sequence[str], supported: bool
 ) -> list[tuple[str, str, str, datetime]]:
-    """The open relations whose subject is one of `names`: (subject, relation, object,
-    last seen), at most `SUBJECT_FACTS_CAP`."""
+    """The relations `facts.list` serves now whose subject is one of `names`: (subject,
+    relation, object, last seen), read by its own statement
+    (`fact_relations.list_sql`), at most `SUBJECT_FACTS_CAP` + 1, so a caller can tell a
+    full read from a cut one. `supported`: only those a live row stands behind, as
+    `facts.list` reads them once the relink pass has gone past the namespace."""
     if not names:
         return []
+    where = [
+        "org = {org:String}",
+        "namespace = {ns:String}",
+        "subject IN {names:Array(String)}",
+        fact_relations.interval_sql(past=False),
+    ]
     rows = await ch.query_all(
-        f"""
-        SELECT subject, relation, object, max(last_seen) AS last_seen
-        FROM loom.entity_triples
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND subject IN {{names:Array(String)}} AND (valid_to IS NULL OR valid_to > now())
-        GROUP BY subject, relation, object
-        ORDER BY subject, relation, object
-        LIMIT {SUBJECT_FACTS_CAP}
-        """,
-        params={"org": org, "ns": namespace, "names": list(names)},
+        fact_relations.list_sql(where, having="", sort_by="recency", supported=supported),
+        params={"org": org, "ns": namespace, "names": list(names), "lim": SUBJECT_FACTS_CAP + 1},
     )
     return [(str(r["subject"]), str(r["relation"]), str(r["object"]), r["last_seen"]) for r in rows]
 

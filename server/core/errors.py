@@ -161,8 +161,8 @@ class CursorVersionUnknownError(ValidationError):
 
 class CursorFiltersChangedError(ValidationError):
     """422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`,
-    `code.session_timeline`, `entity.history`) was made for another query or filters
-    (for `entity.history`, another `only` too): send those, or start again without it."""
+    `code.session_timeline`, `entity.history`) was made for another query or filters:
+    send those, or start again without it."""
 
     code = "CURSOR_FILTERS_CHANGED"
     status_code = 422
@@ -1029,10 +1029,9 @@ class BackendUnavailableError(LoomServerError):
 
     `entity.decide` answers it with `reason: "identity_unavailable"` when the identity
     of its names could not be read with sequential consistency in its slice, and nothing
-    was decided; `entity.history` answers it so when the cluster of `entity` could not be
-    read. Once the decision's audit row is written, a failure of the identity key, the
-    graph mark or the decision's rows answers it with `outcome_unknown: true`: resend the
-    same call, which writes the same decision.
+    was decided. Once the decision's audit row is written, a failure of the identity key,
+    the graph mark or the decision's rows answers it with `outcome_unknown: true`: resend
+    the same call, which writes the same decision.
 
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.

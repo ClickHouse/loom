@@ -20,10 +20,12 @@ version, a map row or a graph row."""
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 import uuid
 from collections.abc import Awaitable, Mapping, Sequence
 from dataclasses import fields
+from datetime import datetime
 from typing import Any, Final
 
 from server.core import namespace_write_marks
@@ -42,9 +44,9 @@ from server.memory.api.models_entity import (
     NoLongerCurrent,
     PreviewCount,
 )
-from server.memory.app import graph_write_marks
+from server.memory.app import graph_support, graph_write_marks
 from server.memory.app import identity as identity_app
-from server.memory.app.entity_resolution import entity_similarity
+from server.memory.app.entity_resolution import entity_similarity, sharing_a_key
 from server.memory.app.entity_views import (
     by_id,
     by_parts,
@@ -52,16 +54,23 @@ from server.memory.app.entity_views import (
     decision_view,
     stored_name,
 )
-from server.memory.app.facts import cluster_types
+from server.memory.app.facts import read_cluster_types
 from server.memory.app.provenance import label_actor
 from server.memory.domain import entity_identity as algebra
-from server.memory.domain.entity_blocking import matched, query_keys
-from server.memory.domain.entity_identity import Cluster, Decision, Facts, clusters
+from server.memory.domain.entity_identity import (
+    Cluster,
+    Decision,
+    Facts,
+    clusters,
+    not_current_across_names,
+)
 from server.memory.domain.graph_quality import identifier_mismatch, is_single_valued_relation
 from server.memory.domain.provenance import source_class_for
 from server.memory.store import entity_identity as store
-from server.observability import audit
+from server.observability import audit, degradations
 from server.settings import settings
+
+log = logging.getLogger(__name__)
 
 OP: Final = "entity.decide"
 # not a setting: the preview counts' slice once the strict read is done, the other half
@@ -177,13 +186,8 @@ async def _made(ch: Any, org: str, namespace: str, names: Sequence[str]) -> list
 async def _did_you_mean(ch: Any, org: str, namespace: str, name: str) -> list[str]:
     """The stored names nearest an unknown name: those sharing a blocking key with it,
     and those whose whole name or a word of it starts with it, by `entity_similarity`."""
-    keys = query_keys(name)
-    windowed = sorted(
-        {(k.kind, k.key, n) for k in keys if k.windowed for n in range(k.lo, k.hi + 1)}
-    )
-    plain = sorted({(k.kind, k.key) for k in keys if not k.windowed})
-    filed, whole, parts = await asyncio.gather(
-        store.candidates_by_point(ch, org=org, namespace=namespace, windowed=windowed, plain=plain),
+    shared, whole, parts = await asyncio.gather(
+        sharing_a_key(ch, org, namespace, name),
         store.prefix_names(
             ch, org=org, namespace=namespace, kind="w", prefix=name, limit=_SPELLINGS_READ
         ),
@@ -191,7 +195,7 @@ async def _did_you_mean(ch: Any, org: str, namespace: str, name: str) -> list[st
             ch, org=org, namespace=namespace, kind="t", prefix=name, limit=_SPELLINGS_READ
         ),
     )
-    near = (matched(keys, filed) | set(whole) | set(parts)) - {name}
+    near = (shared | set(whole) | set(parts)) - {name}
     return sorted(near, key=lambda n: (-entity_similarity(name, n), n))[:DID_YOU_MEAN]
 
 
@@ -255,9 +259,11 @@ async def _decide(input: EntityDecideInput, entity: str, other: str, ch: Any) ->
     if kind == "same":
         blocking = algebra.blocking_for_same(identity.facts, identity.by_name, entity, other)
         if blocking:
+            ids = ", ".join(d.decision_id for d in blocking)
             raise _blocked(
                 await _rows_of(ch, org, ns, blocking),
-                "a decision in force refuses this; revoke it first (decision: revoke, decision_id)",
+                f"a decision in force refuses this; revoke {ids} first "
+                "(decision: revoke, decision_id)",
                 "blocking_decisions",
             )
     elif kind == "different":
@@ -519,7 +525,7 @@ async def _preview(
     org, ns = input.org, input.namespace
     reads: dict[PreviewCount, Awaitable[Any]] = {
         "facts_by_name": store.link_counts(ch, org=org, namespace=ns, names=shown),
-        "facts_no_longer_current": _no_longer_current(ch, org, ns, spanned, before, after),
+        "facts_no_longer_current": _no_longer_current(ch, org, ns, identity, spanned, after),
     }
     if kind == "same":
         reads["type_conflict"] = _type_conflict(ch, input, names, identity)
@@ -561,8 +567,15 @@ async def _counted(reads: Mapping[PreviewCount, Awaitable[Any]]) -> dict[Preview
         task.cancel()
     out: dict[PreviewCount, Any] = {}
     for name, task in tasks.items():
-        if task in done and task.exception() is None:
-            out[name] = task.result()
+        if task not in done:
+            continue
+        if (e := task.exception()) is not None:
+            # A read that fails at every call (a statement error) must not pass for one
+            # the slice cut.
+            degradations.partial(OP, f"{name}_unread", e)
+            log.warning("%s: preview count %s unread (%s)", OP, name, type(e).__name__)
+            continue
+        out[name] = task.result()
     return out
 
 
@@ -570,54 +583,59 @@ async def _no_longer_current(
     ch: Any,
     org: str,
     namespace: str,
+    identity: identity_app.EntityIdentity,
     names: Sequence[str],
-    before: Mapping[str, Cluster],
     after: Mapping[str, Cluster],
 ) -> list[NoLongerCurrent]:
-    """The values of single-valued relations that are current before the decision and
-    not after: in each (cluster, relation) the value seen last stays current."""
+    """The values of single-valued relations whose subject is one of `names` that
+    `facts.list` serves as current before the decision and not after: its relations,
+    read as it reads them (under its support test once that applies), less those naming
+    a name hidden on that side, judged by its rule (`not_current_across_names`). Raises
+    past the read's cap, so the count is named incomplete rather than answered short."""
     from server.identity.app.namespace_ontology import load_relation_cardinality
 
+    supported = await graph_support.applies(org, namespace)
     parts, declared = await asyncio.gather(
         by_parts(
-            lambda part: store.subject_facts(ch, org=org, namespace=namespace, names=part), names
+            lambda part: store.subject_facts(
+                ch, org=org, namespace=namespace, names=part, supported=supported
+            ),
+            names,
         ),
         load_relation_cardinality(org, namespace),
     )
+    if any(len(part) > store.SUBJECT_FACTS_CAP for part in parts):
+        raise OverflowError(f"more than {store.SUBJECT_FACTS_CAP} relations name the clusters")
     single = [f for part in parts for f in part if is_single_valued_relation(f[1], declared)]
-    was = _not_current(single, before)
-    return [
-        NoLongerCurrent(subject=s, relation=r, losing_value=o, winning_value=w)
-        for (s, r, o), w in _not_current(single, after).items()
+    before = identity.by_name
+    # The objects the gather did not reach: their hidden state is the same on both sides.
+    far = await identity_app.hidden_among(
+        identity, {f[2] for f in single if f[2] not in before}, op=OP, ch=ch
+    )
+
+    def served(by_name: Mapping[str, Cluster]) -> list[tuple[str, str, str, datetime]]:
+        def hidden(name: str) -> bool:
+            cluster = by_name.get(name)
+            return name in cluster.hidden if cluster else name in far
+
+        return [f for f in single if not hidden(f[0]) and not hidden(f[2])]
+
+    was = not_current_across_names(served(before), before)
+    gone = [
+        NoLongerCurrent(subject=s, relation=r, losing_value=o, winning_value=current)
+        for (s, r, o), (_, current) in not_current_across_names(served(after), after).items()
         if (s, r, o) not in was
     ]
-
-
-def _not_current(
-    facts: Sequence[tuple[str, str, str, Any]], by_name: Mapping[str, Cluster]
-) -> dict[tuple[str, str, str], str]:
-    """Each (subject, relation, value) that `facts.list` serves as not current under the
-    clusters `by_name`, with the value that stays current: per (cluster, relation), the
-    value seen last wins over a different value stated under another name."""
-    groups: dict[tuple[str, str], list[tuple[str, str, str, Any]]] = {}
-    for f in facts:
-        cluster = by_name.get(f[0])
-        groups.setdefault((cluster.display_name if cluster else f[0], f[1]), []).append(f)
-    out: dict[tuple[str, str, str], str] = {}
-    for group in groups.values():
-        newest = max(group, key=lambda f: (f[3], f[0]))
-        for s, r, o, _ in group:
-            if s != newest[0] and o != newest[2]:
-                out[(s, r, o)] = newest[2]
-    return out
+    return sorted(gone, key=lambda f: (f.subject, f.relation, f.losing_value))
 
 
 async def _type_conflict(
     ch: Any, input: EntityDecideInput, names: Sequence[str], identity: identity_app.EntityIdentity
 ) -> dict[str, list[str]] | None:
     """Each entity type of a `same`'s two sides and the names of it, when both sides
-    have a type and they differ; None otherwise."""
-    types = await cluster_types(ch, input, names, identity, op=OP)
+    have a type and they differ; None otherwise. Raises when the read fails, so the
+    count is named incomplete rather than read as types that agree."""
+    types = await read_cluster_types(ch, input, names, identity)
     if len(types) < len(names) or len(set(types.values())) < 2:
         return None
     out: dict[str, list[str]] = {}

@@ -250,6 +250,29 @@ def with_decisions(
     return replace(facts, decisions=decisions([*kept, *added]))
 
 
+def not_current_across_names(
+    facts: Iterable[tuple[str, str, str, datetime]], by_name: Mapping[str, Cluster]
+) -> dict[tuple[str, str, str], tuple[str, str]]:
+    """The values a read serves as not current because the identity joins their subject
+    to another stored name: in each (cluster, relation) of `facts` (subject, relation,
+    object, last seen), the value seen last stays current, and a different value stated
+    under another name of the cluster is not. Maps each such (subject, relation, object)
+    to the (subject, object) that stays current. A subject `by_name` lacks is joined to
+    no other name; the caller keeps only the single-valued relations."""
+    groups: dict[tuple[str, str], list[tuple[str, str, str, datetime]]] = {}
+    for fact in facts:
+        cluster = by_name.get(fact[0])
+        if cluster is not None:
+            groups.setdefault((cluster.display_name, fact[1]), []).append(fact)
+    out: dict[tuple[str, str, str], tuple[str, str]] = {}
+    for group in groups.values():
+        newest = max(group, key=lambda f: (f[3], f[0]))
+        for subject, relation, value, _ in group:
+            if subject != newest[0] and value != newest[2]:
+                out[(subject, relation, value)] = (newest[0], newest[2])
+    return out
+
+
 def decision_id(
     org: str, namespace: str, kind: str, names: Iterable[str], kept: str, n: int
 ) -> str:

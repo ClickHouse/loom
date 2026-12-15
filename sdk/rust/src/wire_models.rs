@@ -28505,7 +28505,8 @@ impl EntityDecideInput {
 pub struct EntityView {
     pub name: String,
     pub display_name: String,
-    pub known: bool,
+    #[serde(default = "default_entity_view_known")]
+    pub known: Option<bool>,
     #[serde(default = "default_entity_view_hidden")]
     pub hidden: Option<HiddenRef>,
     #[serde(default = "default_entity_view_entity_type")]
@@ -28513,9 +28514,9 @@ pub struct EntityView {
     #[serde(default = "default_entity_view_degree")]
     pub degree: Integer,
     #[serde(default = "default_entity_view_members")]
-    pub members: Vec<ClusterMember>,
+    pub members: Option<Vec<ClusterMember>>,
     #[serde(default = "default_entity_view_members_total")]
-    pub members_total: Integer,
+    pub members_total: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -94377,6 +94378,9 @@ fn default_entity_decide_output_warnings() -> Vec<EntityDecideOutputWarningsItem
 fn default_entity_decide_output_did_you_mean() -> std::collections::HashMap<String, Vec<String>> {
     serde_json::from_str("{}").expect("schema default")
 }
+fn default_entity_view_known() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_entity_view_hidden() -> Option<HiddenRef> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -94386,11 +94390,11 @@ fn default_entity_view_entity_type() -> String {
 fn default_entity_view_degree() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_entity_view_members() -> Vec<ClusterMember> {
-    serde_json::from_str("[]").expect("schema default")
+fn default_entity_view_members() -> Option<Vec<ClusterMember>> {
+    serde_json::from_str("null").expect("schema default")
 }
-fn default_entity_view_members_total() -> Integer {
-    serde_json::from_str("0").expect("schema default")
+fn default_entity_view_members_total() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_entity_history_output_entity() -> Option<EntityView> {
     serde_json::from_str("null").expect("schema default")

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
 from typing import Any
 
@@ -329,3 +329,195 @@ async def test_a_preview_counts_what_the_decision_changes(admin: Any, ch: Any) -
         admin, decision="different", entity="billing-svc", other="payments-ledger"
     )
     assert apart["rows_not_separated"] == 1 and apart["preview_incomplete"] == []
+
+
+@pytest.fixture
+def swept(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The relink worker's cursor as this process reads it: one finished sweep that
+    keyed links, so relation reads apply the support test."""
+    from server.memory.app import graph_support
+    from server.memory.domain.graph_relink import Cursor
+    from server.workers import status_store
+
+    async def cursor_rows(worker: str, **_: Any) -> list[str]:
+        return [Cursor(1, keyed=1).text()]
+
+    monkeypatch.setattr(status_store, "read_resume_cursors", cursor_rows)
+    monkeypatch.setattr(graph_support, "_REFRESH_SECONDS", 0.0)
+    graph_support.forget()
+    yield
+    graph_support.forget()
+
+
+async def _preview(org: str, ns: str, **fields: Any) -> Any:
+    """A dry run in this process, which reads the cursor `swept` reports."""
+    from server.memory.api.models_entity import EntityDecideInput
+    from server.memory.app.entity_decide import handle_entity_decide
+
+    return await handle_entity_decide(EntityDecideInput(org=org, namespace=ns, **fields))
+
+
+async def test_a_preview_judges_the_values_facts_list_serves(ch: Any, swept: None) -> None:
+    """The values a preview judges are those `facts.list` serves: a value whose row was
+    deleted, and a value naming a hidden name, neither stops being current nor stays."""
+    from tests.integration.same_key._rows import NS
+    from tests.integration.test_graph_relations_support import _delete, _set
+
+    org = unique_org("edecide")
+    await _map(ch, org, NS, *((n, n) for n in ("sarah", "sarah chen", "umbrella")))
+    same = {"decision": "same", "entity": "sarah", "other": "sarah chen"}
+
+    def listed(answer: Any) -> list[tuple[str, str, str]]:
+        assert answer.preview_incomplete == []
+        assert answer.facts_no_longer_current_total == len(answer.facts_no_longer_current)
+        return [
+            (f.subject, f.losing_value, f.winning_value) for f in answer.facts_no_longer_current
+        ]
+
+    await _set(org, "job", "sarah works at globex", ("sarah", "works_at", "globex"))
+    await _set(org, "chen", "sarah chen works at initech", ("sarah chen", "works_at", "initech"))
+    assert listed(await _preview(org, NS, **same)) == [("sarah", "globex", "initech")]
+
+    await _delete(org, "chen")
+    # The deleted row's value is still an open triple: only the support test leaves it out.
+    held = await identity.subject_facts(
+        ch, org=org, namespace=NS, names=["sarah chen"], supported=False
+    )
+    assert [o for _, _, o, _ in held] == ["initech"]
+    assert listed(await _preview(org, NS, **same)) == []
+
+    await _set(org, "next", "sarah chen works at umbrella", ("sarah chen", "works_at", "umbrella"))
+    assert listed(await _preview(org, NS, **same)) == [("sarah", "globex", "umbrella")]
+    await identity.insert_decision_rows(
+        ch,
+        identity.decision_rows(
+            org=org,
+            namespace=NS,
+            decision_id=str(uuid.uuid4()),
+            kind="not_entity",
+            entity="umbrella",
+            actor="human:ana",
+            source_class="asserted",
+            decided_at=datetime.now(UTC),
+            version=1,
+        ),
+    )
+    assert listed(await _preview(org, NS, **same)) == []
+
+
+async def test_rows_not_separated_counts_served_heads(admin: Any, ch: Any) -> None:
+    """The residue count reads each key's head: a deleted row, and a row whose newer
+    version names the name it is stored under, are not counted."""
+    ns = admin.namespace
+    residue = "payments-ledger owns refunds"
+    await admin.memory.bulk_set(
+        [
+            {
+                "memory_key": k,
+                "value": residue,
+                "memory_type": "semantic",
+                "entities": ["billing-svc"],
+            }
+            for k in ("live", "gone", "moved")
+        ]
+    )
+    assert await admin.memory.delete("gone")
+    await admin.memory.set("moved", "billing-svc owns refunds", entities=["billing-svc"])
+    await _map(
+        ch, "test-org", ns, ("billing-svc", "billing-svc"), ("payments-ledger", "payments-ledger")
+    )
+
+    async def counted() -> bool:
+        apart = await _decide(
+            admin, decision="different", entity="billing-svc", other="payments-ledger"
+        )
+        return apart["rows_not_separated"] == 1 and apart["preview_incomplete"] == []
+
+    await eventually(counted, description="one served head is residue")
+
+
+async def test_a_join_a_person_decided_carries_the_decision(admin: Any, ch: Any) -> None:
+    ns = admin.namespace
+    await _map(ch, "test-org", ns, ("payment-ledger", "payment-ledger"))
+    await _map(ch, "test-org", ns, ("pay ledger", "payment-ledger"), confidence=0.93)
+    await _map(ch, "test-org", ns, ("payment ledgr", "payment-ledger"), confidence=0.92)
+    await _map(ch, "test-org", ns, ("paymt ledger", "payment-ledger"), confidence=0.91)
+    apart = await _decide(
+        admin,
+        decision="different",
+        entity="pay ledger",
+        other="payment-ledger",
+        reason="another ledger",
+        dry_run=False,
+    )
+    typo = await _decide(
+        admin, decision="not_entity", entity="payment ledgr", reason="a typo", dry_run=False
+    )
+    confirmed = await _decide(
+        admin,
+        decision="same",
+        entity="paymt ledger",
+        other="payment-ledger",
+        reason="one ledger",
+        dry_run=False,
+    )
+
+    joins = await admin.call("entity.history", only="automatic_joins")
+    assert {
+        j["mention"]: j["person_decision"]["decision_id"] for j in joins["automatic_joins"]
+    } == {
+        "pay ledger": apart["decision_id"],
+        "payment ledgr": typo["decision_id"],
+        "paymt ledger": confirmed["decision_id"],
+    }
+    undecided = await admin.call("entity.history", only="automatic_joins", exclude_decided=True)
+    assert undecided["automatic_joins"] == []
+    by_entity = await admin.call("entity.history", entity="pay ledger")
+    assert [
+        (j["canonical"], j["person_decision"]["decision"]) for j in by_entity["automatic_joins"]
+    ] == [("payment-ledger", "different")]
+    by_entity = await admin.call("entity.history", entity="pay ledger", exclude_decided=True)
+    assert by_entity["automatic_joins"] == []
+
+
+async def test_members_stop_at_50_and_a_prefix_match_lists_its_members(admin: Any, ch: Any) -> None:
+    ns = admin.namespace
+    head = "svc-head"
+    many = [f"svc-head-{chr(97 + i // 26)}{chr(97 + i % 26)}" for i in range(60)]
+    await _map(ch, "test-org", ns, (head, head), ("todo", "todo"))
+    await _map(ch, "test-org", ns, *((m, head) for m in many), ("to-do", "todo"))
+
+    view = await admin.call("entity.history", entity=head, decided_by="person")
+    assert view["entity"]["members_total"] == 61 and len(view["entity"]["members"]) == 50
+    assert view["entity"]["members"][0]["name"] == head
+    found = await admin.call("entity.history", prefix="todo", only="matches")
+    assert [
+        (m["name"], [x["name"] for x in m["members"]], m["members_total"]) for m in found["matches"]
+    ] == [("todo", ["to-do"], 2)]
+
+
+async def test_a_hidden_name_refuses_a_same_and_a_revoke_by_name_needs_the_id(
+    admin: Any, ch: Any
+) -> None:
+    ns = admin.namespace
+    await _map(
+        ch, "test-org", ns, *((n, n) for n in ("acme-corp", "acme corporation", "acme-studio"))
+    )
+    hidden = await _decide(
+        admin, decision="not_entity", entity="acme-corp", reason="a placeholder", dry_run=False
+    )
+    view = await admin.call("entity.history", entity="acme-corp")
+    assert view["entity"]["hidden"]["decision_id"] == hidden["decision_id"]
+    # the 409 names the decision to revoke
+    with pytest.raises(Exception, match=hidden["decision_id"]):
+        await _decide(admin, decision="same", entity="acme corporation", other="acme-corp")
+    await _decide(
+        admin,
+        decision="different",
+        entity="acme-corp",
+        other="acme-studio",
+        reason="two companies",
+        dry_run=False,
+    )
+    with pytest.raises(Exception, match="send decision_id"):
+        await _decide(admin, decision="revoke", entity="acme-corp", reason="wrong", dry_run=False)

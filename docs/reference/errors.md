@@ -507,7 +507,7 @@ Raised in `server/main.py`.
 
 #### `CURSOR_FILTERS_CHANGED`
 
-HTTP 422, raised as `server.core.errors.CursorFiltersChangedError`. 422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`, `code.session_timeline`, `entity.history`) was made for another query or filters (for `entity.history`, another `only`… Category `input`, retryable: no.
+HTTP 422, raised as `server.core.errors.CursorFiltersChangedError`. 422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`, `code.session_timeline`, `entity.history`) was made for another query or filters: send those, or start again without it. Category `input`, retryable: no.
 
 #### `CURSOR_INVALID`
 

@@ -4380,12 +4380,12 @@ export interface EntityHistoryInput {
 export interface EntityView {
   name: string;
   display_name: string;
-  known: boolean;
+  known?: boolean | null;
   hidden?: HiddenRef | null;
   entity_type?: string;
   degree?: number;
-  members?: ClusterMember[];
-  members_total?: number;
+  members?: ClusterMember[] | null;
+  members_total?: number | null;
 }
 
 export interface NameMatch {

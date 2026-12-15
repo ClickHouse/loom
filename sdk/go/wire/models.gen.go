@@ -6074,14 +6074,14 @@ type EntityHistoryOutput struct {
 
 // EntityView is a model used by Loom operations.
 type EntityView struct {
-	Name         string              `json:"name"`
-	DisplayName  string              `json:"display_name"`
-	Known        bool                `json:"known"`
-	Hidden       Optional[HiddenRef] `json:"hidden,omitempty"`
-	EntityType   *string             `json:"entity_type,omitempty"`
-	Degree       *int64              `json:"degree,omitempty"`
-	Members      *[]ClusterMember    `json:"members,omitempty"`
-	MembersTotal *int64              `json:"members_total,omitempty"`
+	Name         string                    `json:"name"`
+	DisplayName  string                    `json:"display_name"`
+	Known        Optional[bool]            `json:"known,omitempty"`
+	Hidden       Optional[HiddenRef]       `json:"hidden,omitempty"`
+	EntityType   *string                   `json:"entity_type,omitempty"`
+	Degree       *int64                    `json:"degree,omitempty"`
+	Members      Optional[[]ClusterMember] `json:"members,omitempty"`
+	MembersTotal Optional[int64]           `json:"members_total,omitempty"`
 }
 
 // ErasureExportInput is the request to erasure.export.

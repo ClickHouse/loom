@@ -185,8 +185,9 @@ class EntityView(BaseModel):
     name: str
     # The name its cluster is shown under.
     display_name: str
-    # Whether the name has stored rows; false with empty members for a name never seen.
-    known: bool
+    # Whether the name has stored rows; false with empty members for a name never seen,
+    # null with null members when identity could not be read (the name as written).
+    known: bool | None = None
     # The `not_entity` that hides the asked name; null when it is not hidden.
     hidden: HiddenRef | None = None
     # The cluster's entity type, from the type votes of its names; empty when none.
@@ -194,9 +195,10 @@ class EntityView(BaseModel):
     # The asked name's graph degree.
     degree: int = 0
     # At most 50: the asked name first, then by graph degree. Hidden names are listed.
-    members: list[ClusterMember] = Field(default_factory=list)
-    # How many stored names the cluster holds.
-    members_total: int = 0
+    # Null when identity could not be read.
+    members: list[ClusterMember] | None = None
+    # How many stored names the cluster holds; null when identity could not be read.
+    members_total: int | None = None
 
 
 class NameMember(BaseModel):
@@ -296,7 +298,7 @@ class EntityHistoryOutput(BaseModel):
     # Person decisions, newest first with `entity`, else by name.
     decisions: list[DecisionView] = Field(default_factory=list)
     # Automatic joins, lowest confidence first; null when not listed (`decided_by`,
-    # `only`, `prefix`).
+    # `only`, `prefix`), and with `entity` when identity could not be read.
     automatic_joins: list[AutomaticJoin] | None = None
     # True when the joins listed cover only the namespace's first 100,000 map rows by name.
     automatic_joins_capped: bool = False
