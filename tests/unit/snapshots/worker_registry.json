@@ -938,7 +938,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.document_purge:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 30,
@@ -2045,7 +2046,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.document_purge:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 30,
@@ -3441,7 +3443,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.document_purge:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 30,
@@ -4633,7 +4636,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.document_purge:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": 30,

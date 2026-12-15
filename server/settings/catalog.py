@@ -1634,7 +1634,8 @@ class CodeSettings(BaseModel):
     # zero) during which the pods starting with it join before their mirror warm-up and
     # wait, running no entry, so each clones only its share; set it above the pods' start
     # spread (scheduling, image pulls, added nodes). A pod starting later warms up first.
-    # 0 = every pod warms up before it joins, as a single workers pod should (0 to 3600).
+    # 0 = every pod warms up before it joins, as a single workers pod should; the chart sets
+    # 0 with workers.replicaCount 1 (0 to 3600).
     code_shard_forming_s: int = Field(default=300, ge=0, le=3600)
     # TypeScript compiler-tier deltas: scip-typescript over an entry with
     # `scip_producer` "typescript" when git_head outruns scip_commit_ts. The

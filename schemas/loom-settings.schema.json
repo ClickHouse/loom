@@ -2577,7 +2577,7 @@
           "maximum": 3600,
           "minimum": 0,
           "type": "integer",
-          "description": "Postgres mode, with workers pods: seconds after the first workers pod of a cell with no shard member joins (a stop longer than code_shard_grace_s, a restore, a scale from zero) during which the pods starting with it join before their mirror warm-up and wait, running no entry, so each clones only its share; set it above the pods' start spread (scheduling, image pulls, added nodes). A pod starting later warms up first. 0 = every pod warms up before it joins, as a single workers pod should (0 to 3600)."
+          "description": "Postgres mode, with workers pods: seconds after the first workers pod of a cell with no shard member joins (a stop longer than code_shard_grace_s, a restore, a scale from zero) during which the pods starting with it join before their mirror warm-up and wait, running no entry, so each clones only its share; set it above the pods' start spread (scheduling, image pulls, added nodes). A pod starting later warms up first. 0 = every pod warms up before it joins, as a single workers pod should; the chart sets 0 with workers.replicaCount 1 (0 to 3600)."
         },
         "code_shard_grace_s": {
           "default": 600,

@@ -33,9 +33,10 @@ The wrapper hands its command the lease's holder (`HOLDER_ENV`); an upload that 
 entry, so a batch completes only while its pass held the lease.
 
 In Postgres mode the other code passes hold an entry's lease the same way,
-without the host's file (`tier_lease`, `fenced`): the Python, TypeScript and Go tiers
-take `code_tier:<tier>:<org>/<namespace>`, and the ingest pass the lease `code.refresh`
-takes, `code_refresh:<org>/<namespace>`.
+without the host's file (`pass_lease`, `fenced`): the Python, TypeScript and Go tiers
+take `code_tier:<tier>:<org>/<namespace>`, the PR history pass
+`code_pr_history:<org>/<namespace>`, and the ingest pass the lease `code.refresh` takes,
+`code_refresh:<org>/<namespace>`.
 
 `python -m server.cli code scip-lock-path --org ORG --namespace NS` prints the
 file's path.
@@ -234,7 +235,16 @@ async def tier_lease(tier: str, org: str, namespace: str) -> AsyncIterator[None]
     """Hold the entry's `code_tier:<tier>:` lease for the block, the lease a compiler tier
     that takes no entry lock holds in Postgres mode: without waiting and without the
     host's file, `EntryLockHeld` at once when another process holds it."""
-    name = f"code_tier:{tier}:{_part(org)}/{_part(namespace)}"
+    async with pass_lease(f"code_tier:{tier}", org, namespace):
+        yield
+
+
+@contextlib.asynccontextmanager
+async def pass_lease(kind: str, org: str, namespace: str) -> AsyncIterator[None]:
+    """Hold the entry's `<kind>:<org>/<namespace>` lease for the block, renewed and fencing
+    the code store's writes: without waiting and without the host's file, `EntryLockHeld`
+    at once when another process holds it."""
+    name = f"{kind}:{_part(org)}/{_part(namespace)}"
     lease = await _take_lease(org, namespace, wait=False, name=name)
     async with _holding(lease):
         yield

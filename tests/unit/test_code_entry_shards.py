@@ -4,8 +4,8 @@ whose presence row was renewed within `code_shard_grace_s`. A pod that does not 
 starts only those workers, which run while it does not stand aside, whatever the workers
 lease says, and resume at its own cursor. A pod keeps only its shard's mirrors, and those
 of an entry a run here still works on. The pods of a forming cell join before their
-warm-ups. Of the PR history pass, each pod syncs its own entries and only the leader
-walks history.
+warm-ups. Of the PR history pass, each pod syncs its own entries, each under its lease,
+and only the leader walks history.
 ClickHouse-only, and an operator command in a workers pod, run every entry and send no
 statement for it (server/code/app/index/shards.py)."""
 
@@ -23,7 +23,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from server.code.app.index import compiler_tier, mirrors, shards
+from server.code.app.index import compiler_tier, entry_lock, mirrors, shards
 from server.code.app.index import ingest_pass as ingest_worker
 from server.code.workers.scip_py_delta import CodeScipPyDeltaResult
 from server.core import leases, pg
@@ -741,15 +741,22 @@ async def test_members_that_all_restarted_keep_their_join_time_and_the_cell_is_n
     """A rolling restart, or a Postgres outage past the presence TTL: each member's next
     process takes its expired row again, which keeps the time the host joined, so a pod
     added then joins after its warm-up rather than into a cell it takes for forming."""
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(leader, "stand_aside_reason", lambda: "")
     for pod in PODS:
-        table.seed(shards.MEMBER_PREFIX + pod, f"{pod}:1", held_s=FORMING_S + 100)
-        table.age(shards.MEMBER_PREFIX + pod, shards._PRESENCE_TTL_S + 1)
-    for pod in PODS:
-        lease = await leases.take_presence(
-            shards.MEMBER_PREFIX + pod, ttl_s=shards._PRESENCE_TTL_S, keeps_within_s=GRACE_S
-        )
-        assert lease is not None
-        lease.let_expire()  # stops its renewal task; the row stays
+        name = shards.MEMBER_PREFIX + pod
+        table.seed(name, f"{pod}:1", held_s=FORMING_S + 100)
+        table.age(name, shards._PRESENCE_TTL_S + 1)
+        # The pod's next process: its presence loop takes the row after the warm-up.
+        _on(monkeypatch, pod)
+        task = shards.start_presence()
+        assert task is not None
+        try:
+            shards.warmed()
+            await _until(lambda name=name: table.live(name))
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
     assert await _starts(monkeypatch, table, "loom-workers-3") is None
     assert not shards._warm.is_set()
 
@@ -822,9 +829,12 @@ async def test_a_link_recheck_runs_only_the_repositories_of_its_shard(
     assert ran == ["code-b"]
 
 
-async def _pr_history_legs(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+async def _pr_history_legs(
+    monkeypatch: pytest.MonkeyPatch, holders: list[str] | None = None
+) -> list[tuple[str, str]]:
     """One PR history pass over two GitHub entries: (leg, namespace) for each leg it ran,
-    the history walk as ("walk", the namespaces it was handed)."""
+    the history walk as ("walk", the namespaces it was handed). `holders` gets the entry
+    lease each leg ran under ('' for none)."""
     from server.code.app.index import bootstrap
     from server.code.workers import pr_history
 
@@ -837,6 +847,8 @@ async def _pr_history_legs(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, s
     def leg(name: str, answer: Any = None) -> Callable[..., Any]:
         async def run(cfg: Any, *_a: Any) -> Any:
             ran.append((name, cfg.namespace))
+            if holders is not None:
+                holders.append(entry_lock.current_holder())
             return answer
 
         return run
@@ -876,12 +888,38 @@ async def test_a_workers_pod_syncs_its_shards_entries_in_order_and_walks_only_as
 
 
 @pytest.mark.asyncio
+async def test_a_pr_history_entry_runs_under_its_lease_and_one_another_pod_holds_is_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two pods whose reads of the members differ may both reach an entry, so its sync,
+    items sync, head fill and link resolution run under its `code_pr_history:` lease: a
+    head fill never writes back an open PR the other pod's items sync wrote merged."""
+    table = lease_rows(monkeypatch)
+    table.seed("code_pr_history:o/code-a", "loom-workers-1:1")
+    _mine(monkeypatch, "code-a", "code-b")
+    monkeypatch.setattr(leader, "_CURRENT", _StaleLease())
+    holders: list[str] = []
+    assert await _pr_history_legs(monkeypatch, holders) == [
+        ("sync", "code-b"),
+        ("items", "code-b"),
+        ("heads", "code-b"),
+        ("links", "code-b"),
+        ("walk", ""),
+    ]
+    assert len(set(holders)) == 1 and holders[0], "one lease held through the four legs"
+    assert table.holder("code_pr_history:o/code-b") is None, "released after them"
+    assert table.holder("code_pr_history:o/code-a") == "loom-workers-1:1"
+
+
+@pytest.mark.asyncio
 async def test_clickhouse_only_a_pr_history_pass_runs_every_leg_for_every_entry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    rows = install_lease_rows(monkeypatch)
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(leader, "_CURRENT", None)
-    assert await _pr_history_legs(monkeypatch) == [
+    holders: list[str] = []
+    assert await _pr_history_legs(monkeypatch, holders) == [
         ("sync", "code-a"),
         ("items", "code-a"),
         ("heads", "code-a"),
@@ -892,6 +930,7 @@ async def test_clickhouse_only_a_pr_history_pass_runs_every_leg_for_every_entry(
         ("links", "code-b"),
         ("walk", "code-a,code-b"),
     ]
+    assert set(holders) == {""} and rows.sent == [], "no entry lease"
 
 
 @pytest.mark.asyncio

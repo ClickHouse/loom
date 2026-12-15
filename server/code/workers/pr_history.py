@@ -8,8 +8,9 @@ deterministic RMT upserts), then walks GitHub entries back through
 or 5xx leaves the cursor it hit unmoved.
 
 In Postgres mode every workers pod runs the pass over the entries its shard owns, whose
-mirrors the head fill and the link resolution read after the sync, and the holder of the
-workers lease alone walks every GitHub entry back (`_walks`).
+mirrors the head fill and the link resolution read after the sync, each entry under its
+lease (`_entry_lease`), and the holder of the workers lease alone walks every GitHub entry
+back (`_walks`).
 """
 
 from __future__ import annotations
@@ -24,7 +25,8 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from server.code.app import run_links
-from server.core import org_registry
+from server.code.app.index.entry_lock import EntryLockHeld, pass_lease
+from server.core import org_registry, pg
 from server.core.datetimes import naive_utc_now
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
@@ -139,13 +141,16 @@ async def _run(result: CodePrHistoryResult) -> None:
             if await awaits_first_index(cfg, repo):
                 result.note = f"{cfg.label}: no git_head watermark yet; run `loom code backfill`"
                 continue
-            if await _sync_repo(cfg, repo, result):
-                walkable.append(cfg)
-            if cfg.pr_source == "github":  # issues, PR heads and reviews are GitHub's alone
-                await _sync_items(cfg, repo, result)
-                await _fill_pr_heads(cfg, repo, result)
-            # After the ledger and the PR heads are current; the trunk entry's alone.
-            await run_links.resolve_pending(cfg, repo, result)
+            async with _entry_lease(cfg):
+                if await _sync_repo(cfg, repo, result):
+                    walkable.append(cfg)
+                if cfg.pr_source == "github":  # issues, PR heads and reviews are GitHub's alone
+                    await _sync_items(cfg, repo, result)
+                    await _fill_pr_heads(cfg, repo, result)
+                # After the ledger and the PR heads are current; the trunk entry's alone.
+                await run_links.resolve_pending(cfg, repo, result)
+        except EntryLockHeld:
+            logger.info("code_pr_history: %s runs in another process; skipped", cfg.label)
         except Exception as e:
             result.errors.append(f"{cfg.label}: {type(e).__name__}: {e}")
             logger.exception("code_pr_history: repo %s failed", cfg.label)
@@ -155,6 +160,17 @@ async def _run(result: CodePrHistoryResult) -> None:
         # synced on this pod or not, and the other pods walk none.
         walkable = configured if _walks() else []
     await _backfill_windows(walkable, repo, budget, result)
+
+
+def _entry_lease(cfg: Any) -> contextlib.AbstractAsyncContextManager[object]:
+    """What an entry's syncs, head fill and link resolution hold: in Postgres mode its
+    `code_pr_history:` lease, taken without waiting, since two pods whose reads of the
+    members differ may both reach the entry, and a head fill that read an open PR before
+    the other pod's items sync wrote it merged would write it back open. ClickHouse-only
+    nothing: one process runs the pass."""
+    if pg.enabled():
+        return pass_lease("code_pr_history", cfg.org, cfg.namespace)
+    return contextlib.nullcontext()
 
 
 def _walks() -> bool:
