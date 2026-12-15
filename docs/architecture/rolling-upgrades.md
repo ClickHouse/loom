@@ -6271,7 +6271,19 @@ full stop covers it.
      `tests/integration/test_source_states_postgres.py` all of them on a live ClickHouse and
      Postgres; the mixed-version gate does not check this rule.
 
-323. **A validation refusal's error list is bounded by N only** (no migration, no stored
+323. **A delete's owed check is a Postgres job** (Postgres migration
+     `053_jobs_delete_checks_open.sql`, the index `jobs_delete_checks_open`): under the
+     Postgres authority N records the check a memory.delete_version owes after its tombstone
+     as a `loom.jobs` row of kind `delete_version_check` that the tombstone's commit
+     inserts, and its delete and worker neither write nor read `loom.delete_version_checks`,
+     where erasure still deletes rows an earlier build left; N-1 records and reads every
+     check there. Neither build would run the other's checks. N is the first release after
+     1.4, whose upgrade is a full stop, so no N-1 process serves beside N and the full stop
+     covers the move. Under the ClickHouse authority nothing changes. A rollback is the full
+     stop's restore: the checks N left owed are in Postgres jobs alone, which N-1 does not
+     read. The mixed-version gate does not check this rule.
+
+324. **A validation refusal's error list is bounded by N only** (no migration, no stored
      form): N lists the first 20 errors of a 422 `VALIDATION_FAILED` in `detail.errors`,
      of the MCP tool error of the same call in `structuredContent.errors` and of a
      route's own 422 in `detail`. Each has `type`, `loc`, `msg` and the scalar values of

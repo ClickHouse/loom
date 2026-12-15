@@ -214,7 +214,7 @@ are on `agent.account` and `agent.deployment`.
 | Repositories: Markdown documents  | `loom docs enable --repo <repository>` (`--paths <glob>`), as an admin of the repository: a person at a terminal answers before anything changes ([Markdown files](../features/code-index/repositories.md#markdown-files-as-documents))          | `agent.client.code.repo_set_documents(...)`                                                                                                              |
 | Repositories: groups              | `loom repo-group list`, `loom repo-group set <name>`, `loom repo-group delete <name>` (it asks at a terminal; `--yes` deletes without asking) ([repository groups](../features/code-index/repository-groups.md))                                 | `agent.client.code.repo_group_list()`, `.repo_group_set(...)`, `.repo_group_delete(...)`                                                                 |
 | Repositories: how agents use it   | `loom agent-use`; `code.agent_use` ([agent use](../features/code-index/agent-use.md))                                                                                                                                                            | `agent.client.code.agent_use(...)`                                                                                                                       |
-| Repositories: Catch up            | `loom catch-up server/tasks/ --repo <owner/name>` lists what merged there since your last catch-up; `--remember` marks it as caught up; `code.catch_up` ([catch up on an area](../features/code-index/history-and-prs.md#catch-up-on-an-area))   | `agent.code.catch_up(prefix=...)`, with `remember=True` to mark it                                                                                       |
+| Repositories: Catch up            | `loom catch-up server/tasks/ --repo <owner/name>` lists what merged since your last catch-up and marks it at your terminal or with `--remember`; `code.catch_up` ([catch up](../features/code-index/history-and-prs.md#catch-up-on-an-area))     | `agent.code.catch_up(prefix=...)`, with `remember=True` to mark it                                                                                       |
 | Repositories: a PR's review brief | `loom call code.review_brief pr_number:=<n> order=reading --namespace <code-ns>`, with `open:=true` for an open pull request ([reading order](../features/code-index/history-and-prs.md#reading-order))                                          | `agent.code.review_brief(pr_number, order="reading")`, with `open=True` for an open pull request                                                         |
 | Repositories: Why on a step       | `loom why <path>:<start>-<end> --repo <owner/name>`; `code.why` ([why a line exists](../features/code-index/history-and-prs.md#why-a-line-exists))                                                                                               | `agent.code.why(path, start_line, end_line)`                                                                                                             |
 | Erasure, forgetting               | `erasure.request`, `erasure.status`, `erasure.list`, `erasure.export`, `memory.clear`                                                                                                                                                            | `agent.erasure.*`                                                                                                                                        |
@@ -399,6 +399,12 @@ cluster answered `not_reached` again, until none is left or a call reaches none 
 clusters it was sent. It exits 0 when every cluster named is `applied` or
 `already_applied`, and 1 otherwise.
 
+With `--out`, three flags set what the preview reads: `--limit` is how many of the
+agent's newest memories it clusters (10 to 1,000, 200 by default), `--min-age-seconds`
+leaves out the memories written less than that many seconds ago (3,600 by default), and
+`--similarity-threshold` is the similarity at which two memories may cluster (0 to 1,
+0.85 by default).
+
 The same two calls with `loom call`:
 
 ```console
@@ -416,7 +422,29 @@ nothing of it is written; preview again. A cluster answered `not_reached` is sen
 
 `namespace.tune` drafts changes to a namespace's guide and categories.
 `namespace.tune_apply` applies the drafts a person chose from that answer, each named by
-its `target`, `id` and `current_revision`, never by a value:
+its `target`, `id` and `current_revision`, never by a value.
+
+`loom namespace tune` makes the two calls as two commands, with the drafts kept in a
+file between them:
+
+```console
+$ loom namespace tune <ns> --out drafts.json
+$ loom namespace tune <ns> --from drafts.json --only 2
+$ loom namespace tune <ns> --from drafts.json --only 2 --apply
+```
+
+The first prints one line for each draft, with its index, its target, its title and
+whether the command applies it, and keeps the drafts in the file with the values they
+were read with. The file holds the guide's text and memory keys, so only its owner can
+read it. `--from` reads the file and asks the server for no drafts: it prints the chosen
+drafts, a guide draft as a diff of the current and the proposed text, and sends nothing.
+`--only` takes a draft's index in the file and repeats; with none, every draft the
+command applies is chosen. With `--apply` it sends the ids of the chosen drafts and the
+values they were read with, never a text. The command applies guide drafts and category
+drafts, at most 20 in one call, and names the operation and the role that apply any
+other draft.
+
+The same calls through `loom call`, for a script:
 
 ```console
 $ loom call namespace.tune namespace=<ns> > drafts.json
@@ -447,6 +475,37 @@ $ loom call namespace.guide_set --data @undo.json
 An admin of the namespace lists every report and acts on it. Anyone else lists and reads
 the reports they filed and adds evidence to them. A list answers at most `limit` reports,
 200 at the most, newest change first, and says `truncated` when more match.
+
+```console
+$ loom reports list --namespace <ns> --state open --state taken --state needs_evidence
+$ loom reports list --namespace <ns> --mine
+$ loom reports list --namespace <ns> --filed-by-me
+$ loom reports list --namespace <ns> group_by=target
+$ loom reports show <id> --namespace <ns>
+$ loom reports take <id> --namespace <ns>
+$ loom reports release <id> --namespace <ns>
+$ loom reports dismiss <id> --namespace <ns> --reason "The page already says so."
+$ loom reports ask-evidence <id> --namespace <ns> --reason "Which run showed it?"
+$ loom reports reopen <id> --namespace <ns> --reason "The page changed back."
+$ loom reports evidence <id> --namespace <ns> --run <run_id>
+$ loom reports resolve <id> --namespace <ns> --revision <revision>
+$ loom reports resolve <id> --namespace <ns> --resolution-kind memory --resolution-key <key> --resolution-agent <agent>
+$ loom reports file --namespace <ns> --kind missing --problem "<text>"
+```
+
+`list` prints one line a report: its id, its state, its kind, what it is about, who
+holds it and how long ago it last changed. `group_by=target` is a field of
+`knowledge.reports.list` written after the flags, as `loom call` writes it: the list
+then prints one line a reported revision, with the reports, reporters and runs that
+name it. `take`, `release`, `dismiss`, `ask-evidence`, `reopen` and `resolve` read the
+report, write at once with the version they read and print the new state; when someone
+else changed the report in between, nothing is written. `file` takes `--kind missing`,
+`incorrect` or `outdated`, and a report about a memory or a document adds
+`--target-kind` and `--target-key`. A related report is linked while resolving, with
+`--related <id>` on `loom reports resolve`; linking one at any other time is the
+`knowledge.reports.update` line with `related` below.
+
+The same calls through `loom call`, for a script:
 
 ```console
 $ loom call knowledge.reports.list states:='["open","taken","needs_evidence"]'
@@ -492,6 +551,20 @@ missing-knowledge report leaves the report open; a second call resolves it with 
 accepted fact:
 
 ```console
+$ loom learnings show <id> --namespace <ns> --source-kind curator_draft
+$ loom learnings accept <id> --namespace <ns> --sha256 <hash> --apply
+$ loom reports resolve <report_id> --namespace <ns> --resolution-kind memory --resolution-key <memory_key> --resolution-agent <agent>
+```
+
+`loom learnings show` prints the draft whole, with its hash and the command that accepts
+it. `--sha256` takes that hash as you read it: `--apply` never sends a hash the same run
+read, and without `--apply` the command prints what it would decide and sends nothing.
+An accepted draft that answers a report prints the `loom reports resolve` command that
+resolves it with the fact.
+
+The same calls through `loom call`, for a script:
+
+```console
 $ loom call learnings.review candidate_id=<id> decision=promote approved_sha256=<hash>
 $ loom call knowledge.reports.update report_id=<report_id> action=resolve resolution_kind=memory resolution_key=<memory_key> resolution_agent=<agent>
 ```
@@ -507,6 +580,15 @@ whole namespace as accepted, and the report then stays as it was
 
 The same person stores their own text in place of a draft's with `decision` `rewrite`,
 the text as `value` and the hash `learnings.list` served for the draft:
+
+```console
+$ loom learnings rewrite <id> --namespace <ns> --from <file> --sha256 <hash> --apply
+```
+
+`--from` names the file that holds the text, at most 2,000 characters, or `-` for
+standard input, and `--sha256` the hash `loom learnings show` printed for the draft.
+
+The same call through `loom call`, for a script:
 
 ```console
 $ cat rewrite.json
@@ -672,6 +754,18 @@ the passage around its quotes, and `learnings.list` serves the drafted answer an
 hash. To decide a draft, pass that hash to `learnings.review` as `approved_sha256`,
 signed in as a person ([drafted answers](../architecture/curator.md#the-review)).
 
+`--section` computes and prints only the sections named, and repeats: `proposals`,
+`flagged`, `stale`, `primer`, `pin`, `unpin`, `opinions`, `budget`, `stewardship` or
+`drafts`. The lines on whether the curator runs, what it still needs and its newest pass
+are printed with every choice. `--limit` is the most findings, reported documents and
+opinions a section lists, 1 to 50, and 20 when it is not given; it does not cut the
+drafts. A list as long as the limit says that it shows the first of them and that there
+may be more:
+
+```console
+$ loom curator status --namespace support --section flagged --limit 5
+```
+
 In Python the report is `await agent.client.curator.status()`.
 [Curator status](../architecture/curator.md) describes what each section reads.
 
@@ -783,34 +877,62 @@ to agents, never its value.
 $ loom worklist --namespace support
 conflict: 12 waiting, settled by admin (conflicts.resolve)
   The row contradicts another live row of the namespace; both stay marked as conflicted until the pair is settled. An admin of the namespace settles it; in an agent's own namespace that agent settles it too.
+  settle one with `loom call conflicts.resolve --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)
 definition_dispute: 1 waiting, settled by writer (memory.update_by_id)
   Two or more current definitions of one name in the namespace disagree and none is preferred, so a reader is served one of them or told to ask. A writer revises the definition that is wrong; an admin can instead record that both apply.
+  read one with `loom definitions disputes --term REF --namespace support` (REF: a row's first cell, listed with `--kind definition_dispute`)
+user_contradicted: 1 waiting, settled by writer (memory.update_by_id)
+  Two or more people said in coding sessions that were served this memory that it is wrong, and it still holds the text they saw. A writer revises it, which clears the mark; if it still holds, an admin dismisses the corrections with memory.user_corrections.dismiss.
+  settle one with `loom call memory.update_by_id --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)
 evidence_changed: 1 waiting, settled by writer (memory.update_by_id)
   The fact cites a document whose title or text has changed since it was cited, or that was deleted. Read the document and save the fact's text, changed or not: the save stands behind the text as it is now.
+  settle one with `loom call memory.update_by_id --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)
+upstream_changed: 3 waiting on 2 changed upstreams, settled by writer (memory.link)
+  The memory rests on another through a depends_on or derived_from edge, and that memory was revised, superseded, retired or expired after this one was written or last confirmed. Read the change first. A writer settles the note on the edge by writing the edge again with memory.link, which settles it for every row at the memory's key; when the upstream was replaced at another key, point the edge at the replacement instead, since an edge left on the old key never raises a note again. Revising the memory (memory.update_by_id) or verifying it (memory.verify) also settles its note and leaves its edges where they are. The settle applies to the memory that rests on the change, never to the upstream.
+  settle one with `loom call memory.link --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)
 stale_section: 4 waiting, settled by writer (knowledge.update_metadata)
   A document section may no longer match what it describes: code it is anchored to changed, moved or went, or a document it was built from changed. A writer fixes the text where it is owned (knowledge.upsert; a repository document's file, which the mirror copies) or, after reading the change, confirms it with knowledge.update_metadata.
+  settle one with `loom call knowledge.update_metadata --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)
 report: 2 waiting, settled by admin (knowledge.reports.update)
   Someone reported that knowledge is missing, incorrect or outdated, and the report is open, taken or waits for evidence. A namespace admin takes it, then resolves it with the revision that corrected the target or dismisses it with a reason.
+  read one with `loom reports show REF --namespace support` (REF: a row's first cell, listed with `--kind report`)
 stale_verification: 0 waiting, settled by writer (memory.verify)
   The row's verification went stale: its content changed after someone verified it, or its stored content hash cannot confirm the verification. Verifying it again stands behind the content as it is, and revoking withdraws the verification.
+  settle one with `loom call memory.verify --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)
 review: 2 waiting, settled by writer (stewardship.review)
   The item is under stewardship and its review needs a person: no review is recorded, the content changed since the last one, the last one asked for a correction or for evidence, the review ran out, or the item is unavailable. A signed-in person who can write the namespace records a review; an agent's token cannot. An unavailable item leaves the list when it is live again or an admin ends its stewardship.
+  read one with `loom stewardship show --kind KIND REF --namespace support` (REF: a row's first cell, listed with `--kind review`; KIND: its target's kind, memory or document; a memory also takes `--agent AGENT`, the agent in its brackets)
 proposal: 3 waiting, settled by writer (memory.proposal_decide)
   The row was written as a proposal and waits for a person to accept or reject it. An admin of the namespace decides it; in a namespace that is its writer's own, the writer keeps or drops a session memory it wrote. Its served count holds the reads of every live copy of its key; 0 means no read returned the key, and a read returns a proposal only when it asks for proposals.
+  read one with `loom proposals show REF --namespace support` (REF: a row's first cell, listed with `--kind proposal`)
 curator_draft: 2 waiting, settled by admin (learnings.review)
   The curator drafted an answer to a repeated question or to a missing-knowledge report from a shared document. It is a candidate, not a fact, and no reader is served it until an admin accepts or rejects it.
+  read one with `loom learnings show REF --source-kind curator_draft --namespace support` (REF: a row's first cell, listed with `--kind curator_draft`)
 skill_draft: 1 waiting, settled by admin (skill.decide)
   A saved revision of one of the namespace's skills is a draft: no reader is served it until an admin publishes it or sends it back.
+  read one with `loom skill show support/REF --revision N` (REF: a row's first cell, listed with `--kind skill_draft`; N: its revision)
 document_draft: 1 waiting, settled by writer (knowledge.draft_decide)
   An agent's edit to a published document, or its new document that replaces one, is held as a draft: readers get the published revision until a person with writer role publishes the draft, or rejects it with a note.
+  settle one with `loom call knowledge.draft_decide --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)
+suite_draft: 1 waiting, settled by admin (knowledge.suites.publish)
+  An agent filed a draft case for the regression suite, and nobody has taken or dismissed it. A draft is in no revision of the suite until an admin publishes a case under its id; an admin who dismisses it ends the wait too.
+  read one with `loom suites show REF --namespace support` (REF: a row's first cell, listed with `--kind suite_draft`)
+question: 2 waiting, settled by writer (question.answer)
+  An agent asked a person a question and waits for the answer. A writer of the namespace answers it with question.answer, or dismisses it with task.cancel; the list holds the questions for the caller and for anyone.
+  settle one with `loom call question.answer --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)
 correction: 1 waiting, settled by admin (knowledge.corrections.apply)
   The correction stopped before it ended, or ended with a change plan that waits for review. A signed-in admin of the namespace who did not prepare the plan accepts it; the correction's opener or an admin rejects it, or cancels a correction that stopped.
+  read one with `loom corrections show REF --namespace support` (REF: a row's first cell, listed with `--kind correction`)
 $ loom worklist --namespace support --kind conflict --limit 2
 ...
 conflict: 2 of 12 listed
   deploy/window  by sre-agent  served 9 times to 2 agents  written 3d ago
   oncall/rota  by sre-agent, user ada  served 0 times to 0 agents  written 3d ago
 ```
+
+A kind's third line names the command that reads one of its rows, or `loom call` on the
+operation that settles one where no command reads it. `REF` stands for a row's first
+cell as `--kind` lists it.
 
 A kind that was not read for you is printed under `not listed` with its cause, `not
 shown to your role` or `could not be read`, and never with a number. `--json` prints the
@@ -869,7 +991,7 @@ reader of another namespace. A writer on the namespace reads it on the dashboard
 **Tasks** page, or from a terminal:
 
 ```console
-$ loom call task.list --namespace support inbox=support-reviews kinds:='["namespace_reminder"]' statuses:='["blocked"]'
+$ loom tasks list --namespace support --inbox support-reviews --status blocked kinds=namespace_reminder
 ```
 
 - **What the task holds.** A title, an objective such as "Waiting in support: 3 overdue,
@@ -882,8 +1004,10 @@ $ loom call task.list --namespace support inbox=support-reviews kinds:='["namesp
 - **No agent takes it.** The task is `blocked` on a human, which `task.pull` does not
   claim. An inbox with a webhook delivers it as it delivers any task.
 
-A writer on the namespace closes a reminder with `task.wont_do` or `task.cancel` once
-the reviews are recorded; it is not posted again in its week
+A writer on the namespace closes a reminder with
+`loom tasks dismiss <task_id> --namespace support --reason "<why>"`, which sends
+`task.wont_do`, or with `task.cancel`, once the reviews are recorded; it is not posted
+again in its week
 ([reminders](../architecture/stewardship.md#reminders)).
 
 ## Copy rules from a terminal
@@ -892,6 +1016,23 @@ the reviews are recorded; it is not posted again in its week
 lists each copy rule action with its operation, command and SDK method. `loom call`
 prints the operation's answer as JSON, which is what a script reads. The three answers
 below are of one rule, `runbooks`, that copies from `alice-notes` into `team-support`.
+
+`loom copy-rule` saves, pauses, resumes and deletes a rule and lists its past previews
+and runs. `save` reads the rule from a JSON file and prints what a save would change
+until `--apply` sends it; `pause` and `resume` write at once; `delete` is a dry run
+until `--apply` and deletes no memory; `runs` reads the previews and runs of the last
+90 days from the namespace's audit log, newest first, and with `--rule` prints one
+rule's:
+
+```console
+$ loom copy-rule save --namespace team-support --from rule.json
+$ loom copy-rule save --namespace team-support --from rule.json --apply
+$ loom copy-rule pause runbooks --namespace team-support
+$ loom copy-rule resume runbooks --namespace team-support
+$ loom copy-rule delete runbooks --namespace team-support
+$ loom copy-rule delete runbooks --namespace team-support --apply
+$ loom copy-rule runs --namespace team-support --rule runbooks
+```
 
 A preview, `loom call memory.copy_rule.run --namespace team-support rule_id=runbooks`,
 by a writer who reads the source:
@@ -1172,6 +1313,30 @@ reason: the counts over a namespace are that namespace's data
 An administrator of a namespace keeps each of its
 [regression suites](../features/regression-suites.md) in a JSON file. Fetch the current
 revision into a file, edit it, and publish it:
+
+```console
+$ loom suites list --namespace <ns>
+$ loom suites show finance --namespace <ns> --out suite.json
+$ loom suites publish suite.json --namespace <ns>
+$ loom suites publish suite.json --namespace <ns> --apply
+$ loom suites results --key <key> --sha256 <hash> --namespace <ns>
+$ loom suites results --source-uri <address> --sha256 <hash> --namespace <ns>
+$ loom suites submit results.json --namespace <ns> --apply
+$ loom suites drafts dismiss finance draft-3f9a1c0b7e42 --namespace <ns> --apply
+$ loom suites retire finance --namespace <ns> --apply
+```
+
+`show --out` writes the file `publish` takes, readable by its owner alone: it holds the
+expectations an agent under test is graded against. Without `--apply`, `publish` prints
+what the file adds to, removes from and changes in the suite's current revision and
+whether `--apply` would be refused, and `submit`, `drafts dismiss` and `retire` print
+what they would do and send nothing; each writes with `--apply`. `results` prints how
+the cases went for one content of a memory key (`--key`) or of a document
+(`--source-uri`), named by the hash the server served for it. `retire` publishes the
+suite's cases with nothing covered, and a dismissed draft cannot be brought back. Every
+action needs the admin role on the namespace.
+
+The same calls through `loom call`, for a script:
 
 ```console
 $ loom call knowledge.suites.list

@@ -66,7 +66,9 @@ covered by at most one suite of its namespace, and a publish that overlaps anoth
 suite's is refused with 409 in the same way. Keys and addresses are separate: a memory
 key equal to an address overlaps nothing. A suite may cover documents only, with both
 key lists empty. A selection may name an address no document has yet. Results are
-recorded for memory keys: a suite's documents take no result set and no draft case.
+recorded for a memory key or for the address of a document the suite covers
+([read the results of a document](#read-the-results-of-a-document)); a draft case is
+filed for a memory key only.
 
 A case:
 
@@ -266,6 +268,13 @@ An administrator of the namespace finds its suites on the dashboard's
 [Regression suites](dashboard.md#regression-suites) page (`/admin/suites`, in the admin
 drawer's Review group on a memory namespace). The page lists each suite with what it
 covers, its cases by kind and its revision, and marks a suite that covers nothing.
+
+From a terminal, `loom suites list --namespace <ns>` lists the suites and
+`loom suites show <suite> --out suite.json` writes one to a file, which
+`loom suites publish suite.json` publishes after an edit. `loom suites drafts dismiss`
+dismisses draft cases and `loom suites retire` retires a suite. `publish`,
+`drafts dismiss` and `retire` are dry runs until `--apply`
+([regression suites from a terminal](../guides/without-the-dashboard.md#regression-suites)).
 
 **New suite** creates a suite from a name, at least one memory key, key prefix, document
 address or address prefix, and a first case. The name cannot be changed afterwards. A name the namespace already uses is

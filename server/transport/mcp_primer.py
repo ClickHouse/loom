@@ -179,6 +179,7 @@ async def _render_primer_and_emit(
             success=True,
             error_code="",
             request_id=request_id,
+            connection=True,
         )
     except Exception as _log_err:  # noqa: BLE001 — event emission must never fail a tool call
         log.warning("%s event emission failed: %s", op_name, _log_err)
@@ -567,6 +568,7 @@ async def _emit_initialize_event(auth: Any, client_name: str | None) -> None:
             success=True,
             error_code="",
             request_id=str(uuid.uuid4()),
+            connection=True,
         )
     except Exception as e:  # noqa: BLE001 — telemetry never fails the handshake
         log.warning("initialize ledger row failed (non-fatal): %s", e)

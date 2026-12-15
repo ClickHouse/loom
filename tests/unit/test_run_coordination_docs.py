@@ -1,7 +1,8 @@
 """The run coordination pages against the code: each page's table of every action on
 every surface names operations or admin routes, MCP tools, SDK methods, commands and
-dashboard controls that exist; its "Before you start" table lists its capabilities; every
-run setting the pages name exists."""
+dashboard controls that exist; its "Before you start" list names its capabilities, both
+"Across people" ones included; every run setting the pages name exists; the TypeScript
+wait loop the questions section shows is the example `npm run check` compiles."""
 
 from __future__ import annotations
 
@@ -34,10 +35,12 @@ ROOT = Path(__file__).resolve().parents[2]
 DOCS = ROOT / "docs"
 PAGES = {
     "runs": DOCS / "features" / "runs.md",
+    "tasks": DOCS / "features" / "tasks-and-decisions.md",
     "history": DOCS / "features" / "code-index" / "history-and-prs.md",
 }
 SURFACES = {
     "runs": "## Every action on every surface",
+    "tasks": "### Every action on every surface",
     "history": "## Every action on every surface",
 }
 COLUMNS = [
@@ -66,6 +69,17 @@ ACTIONS: dict[str, list[str]] = {
         "Fill a run's summary from a saved brief",
         "Choose who sees a run's presence",
         "Compare runs",
+        "Add a Loom-Run trailer to commits",
+    ],
+    "tasks": [
+        "Ask a person, and wait",
+        "Answer a question",
+        "Dismiss a question",
+        "List the questions for you",
+        "Find precedents across namespaces",
+        "Record a decision asked in the session",
+        "Post a task's result to its issue",
+        "Change the question settings",
     ],
     "history": [
         "Read a review brief in call order",
@@ -76,23 +90,30 @@ ACTIONS: dict[str, list[str]] = {
         "Mark an area as caught up",
     ],
 }
-BEFORE = {"runs": "## Before you start", "history": "## Before you start"}
+BEFORE = {
+    "runs": "## Before you start",
+    "tasks": "### Before you start",
+    "history": "## Before you start",
+}
 BEFORE_COLUMNS = ["Capability", "Needs", "Without it"]
-# The row both pages hold for reading another person's run in full.
+# The two capabilities every page's list names, which reach another person's run.
+OVERLAPS_ROW = "Across people: overlaps with a teammate's run in a namespace you do not read"
 FULL_RUN_ROW = "Across people: a teammate's run in full (goal, summary, decisions, commands)"
+# The pages whose list is a table, by its first cells. The questions list is bullets.
 BEFORE_ROWS: dict[str, list[str]] = {
     "runs": [
         "Live state of a run",
         "Radius overlaps and `changed_on_trunk`",
         "Commits and PRs linked to merged pull requests",
         "Runs of a PR by number",
-        "Across people: overlaps with a teammate's run in a namespace you do not read",
+        OVERLAPS_ROW,
         FULL_RUN_ROW,
     ],
     "history": [
         "Reading order of a review brief",
         "Why a line exists",
         "Catch up on an area",
+        OVERLAPS_ROW,
         FULL_RUN_ROW,
     ],
 }
@@ -103,6 +124,9 @@ PY_CLASSES = {
     "DeploymentClient": "loom.deployment",
     "CodeClient": "loom.code",
     "BriefsClient": "loom.briefs",
+    "QuestionsClient": "loom.questions",
+    "Question": "loom.questions",
+    "DecisionClient": "loom.decision",
 }
 # The sentences the pages quote, each printed by a surface as one literal.
 SURFACE_SENTENCES = (
@@ -123,6 +147,7 @@ _SURFACE_SOURCES = (
     ROOT / "integrations" / "claude-code-plugin",
 )
 _ARCHITECTURE = DOCS / "architecture" / "run-coordination.md"
+_QUESTION_EXAMPLE = ROOT / "sdk" / "typescript" / "examples" / "question-ask-and-wait" / "index.ts"
 _HOOKS = ROOT / "integrations" / "claude-code-plugin" / "hooks" / "HOOKS.md"
 # The dashboard's sidebar, which names each admin page, and the client of its admin routes.
 _SIDEBAR = ROOT / "frontend" / "src" / "layout" / "Sidebar.tsx"
@@ -313,6 +338,17 @@ def test_before_you_start_rows() -> None:
     for page, first_cells in BEFORE_ROWS.items():
         rows = table(PAGES[page], BEFORE[page], BEFORE_COLUMNS)
         assert [row["Capability"] for row in rows] == first_cells, page
+
+
+def test_the_questions_list_names_the_rows_across_people() -> None:
+    listed = section(PAGES["tasks"], BEFORE["tasks"])
+    for row in (OVERLAPS_ROW, FULL_RUN_ROW):
+        assert f"- **{row}.**" in listed, row
+
+
+def test_the_questions_section_embeds_the_typescript_example() -> None:
+    blocks = re.findall(r"```ts\n(.*?)```", section(PAGES["tasks"], "## Questions"), re.S)
+    assert blocks == [_QUESTION_EXAMPLE.read_text()]
 
 
 def test_settings_the_pages_name_exist() -> None:

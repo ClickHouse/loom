@@ -83,7 +83,8 @@ import { IconButton } from "../components/IconButton";
 import { LeaveOutOfChecks } from "../components/LeaveOutOfChecks";
 import { ListRow, Loading, LoadingSkeleton, PageHeader, TagList, Tip, Unavailable } from "../components/ui";
 import { canWrite, needsRole, useNamespaceRoleRead } from "../lib/namespaceRole";
-import { ROLE_LOADING, callReason, needsLine } from "../lib/callReason";
+import { ROLE_LOADING, callReason, needsLine, roleReason } from "../lib/callReason";
+import { useTrunkRepository, useTrunkWriterReason } from "../lib/trunkRepository";
 import { BusyButton } from "../components/ui/BusyButton";
 import { ListState } from "../components/ui/ListState";
 import { DropZone } from "../components/ui/DropZone";
@@ -160,7 +161,6 @@ import {
   usePlacement,
 } from "../lib/legalHolds";
 import type { LegalHold } from "../api/legalHolds";
-import { useWriterReason } from "../lib/namespaceRole";
 import { notApplied, refusedField } from "../lib/notApplied";
 import { mergeChecks, type TrustPart, trustWord } from "../lib/trust";
 import {
@@ -408,9 +408,16 @@ export function Documents() {
   const headerCollection = collection ? (byName.get(collection) ?? null) : null;
   const treeCurrent = all ? ALL_DOCUMENTS : (shown?.namespace ?? (resolving ? collection : null));
   // A code or tracker namespace, or none, holds no documents: the Library then reads only a
-  // collection picked here.
+  // collection picked here. A repository's trunk is the exception, shown for its review
+  // (list, open, publish or reject) once code.repos says it is one; All documents keeps to
+  // the memory namespaces and collections it reads.
   const mine = useStore((s) => s.myNamespaces);
-  const ownShelf = isMemoryNamespace(picked.namespace, mine);
+  const memoryShelf = isMemoryNamespace(picked.namespace, mine);
+  const trunk = useTrunkRepository(picked.org, picked.namespace, mine, true);
+  const ownShelf = memoryShelf || (!all && trunk.repository !== "");
+  // The trunk's own shelf is shown, by its `owner/name`; "" anywhere else. Every write but
+  // the review's is not drawn there, for a reader and a maintainer alike.
+  const repository = !all && !collection ? trunk.repository : "";
   const { takenUp, takeUp: takeUpCollection } = useCollectionTakeUp(picked.org, collections.kept);
   const noPlace = !all && !shown && !resolving && !ownShelf;
   // With no namespace in the header, the Library opens the person's own files; a token that
@@ -464,7 +471,12 @@ export function Documents() {
   const subject = whoami?.subject ?? "";
   const viewerOfShown = shown && shown.role === "viewer" ? needsRole("writer", collectionTitle(shown)) : null;
   const roleLoading = !shown && (roleRead.loading || !whoami);
-  const viewerHere = roleLoading ? ROLE_LOADING : needsLine("knowledge.delete", roleRead, whoami, picked.namespace);
+  // A repository grants no writer: on its trunk a write needs its maintainer.
+  const viewerHere = trunk.repository
+    ? roleReason("writer", roleRead, whoami, picked.namespace, trunk.repository)
+    : roleLoading
+      ? ROLE_LOADING
+      : needsLine("knowledge.delete", roleRead, whoami, picked.namespace);
   // The writes to `identity` (Add, the empty state): the collection shown, My files or the
   // header's namespace; each row's own are `reasonFor`'s.
   // `waits`: not known yet (a role or the collections still loading), rather than refused.
@@ -1628,10 +1640,11 @@ export function Documents() {
     },
     [identity.namespace, then, writeReason, byName, picked.namespace, roleRead.loading, whoami, viewerHere],
   );
-  // Only rows whose place takes the writes can be selected: the selection holds bulk writes.
+  // Only rows whose place takes the writes can be selected: the selection holds bulk writes,
+  // which a trunk's review has none of.
   const rowKeys = useMemo(
-    () => (visibleRows ?? []).filter((r) => reasonFor(r) === null).map((r) => rowKeyOf(r, across)),
-    [visibleRows, across, reasonFor],
+    () => (repository ? [] : (visibleRows ?? []).filter((r) => reasonFor(r) === null).map((r) => rowKeyOf(r, across))),
+    [repository, visibleRows, across, reasonFor],
   );
   // A reason that appears while Edit details is open closes it. Add and Replace stay: they
   // hold an upload in flight, which the server refuses if the role no longer reaches it.
@@ -1644,7 +1657,9 @@ export function Documents() {
   const previewNs = previewEntry ? placeOf(previewEntry).namespace : identity.namespace;
   // The repositories' link templates for View change, and who may confirm a mark.
   const templateOf = useLinkTemplates(identity.org, checked);
-  const writerReason = useWriterReason();
+  // A namespace's writer, as Still accurate, the document's panels and the stale list's group
+  // confirms ask it: on a trunk its maintainer.
+  const writerReason = useTrunkWriterReason(repository ? picked.namespace : "", repository);
   const previewCollection = byName.get(previewNs);
   const previewIn = previewCollection ? collectionTitle(previewCollection) : previewNs;
   const previewLink = displayLink(previewEntry?.source_link);
@@ -2120,7 +2135,7 @@ export function Documents() {
             kind: "documents" as const,
             takeUp: () => takeUpCollection(headerCollection.namespace),
           }
-      : ownShelf && !collection
+      : memoryShelf && !collection
         ? {
             entry: mine?.find((r) => r.namespace === picked.namespace),
             kind: "memory" as const,
@@ -2146,6 +2161,7 @@ export function Documents() {
       claimCreateVersion={claimCreateVersion}
       onCreated={openCreated}
       besideTree={besideTree}
+      makes={!repository}
       takenUp={takenUp}
       onTakeUp={(c) =>
         void takeUpCollection(c.namespace).catch((e) =>
@@ -2163,7 +2179,7 @@ export function Documents() {
       : undefined;
   // Where documents can go from the place they are in: the header's namespace when the person
   // adds there, and the collections they write, in tree order; not their own place.
-  const addsToHeader = ownShelf && canCall("knowledge.add", roleRead.role, whoami);
+  const addsToHeader = memoryShelf && canCall("knowledge.add", roleRead.role, whoami);
   const placesFrom = useCallback(
     (from: string): MovePlace[] => {
       const out: MovePlace[] = [];
@@ -2216,6 +2232,7 @@ export function Documents() {
       claimCreateVersion={claimCreateVersion}
       onCreated={openCreated}
       documentDrop={documentDrop}
+      makes={!repository}
     />
   );
   const moveDialog = moving && (
@@ -2313,6 +2330,28 @@ export function Documents() {
     </>
   );
 
+  const listSkeleton = (
+    <LoadingSkeleton label="Loading documents">
+      <div className="space-y-2">
+        <RowSkeleton kind="document" />
+        <RowSkeleton kind="document" />
+        <RowSkeleton kind="document" />
+      </div>
+    </LoadingSkeleton>
+  );
+  // A code namespace may be a repository's trunk: neither its shelf nor "holds no documents"
+  // shows until code.repos says which.
+  if (noPlace && trunk.loading) {
+    return libraryPage(
+      <PageContainer>
+        <PageHeader title="Library">
+          <ScopeBadge kind="namespace" value={picked.namespace} />
+        </PageHeader>
+        {listSkeleton}
+      </PageContainer>,
+    );
+  }
+
   if (noPlace) {
     // Where this namespace's data lives instead, as the memory views' empty page says.
     const kind = kindOf(picked.namespace, mine);
@@ -2386,14 +2425,15 @@ export function Documents() {
     return libraryPage(
       <PageContainer>
         <PageHeader
-          title="Library"
-          tab={placeTitle(shown, repeated, ownShelf && !resolving ? picked.namespace : null)}
+          title={repository ? `Documents in ${repository}` : "Library"}
+          tab={repository || placeTitle(shown, repeated, ownShelf && !resolving ? picked.namespace : null)}
         />
         <Suspense fallback={<Loading label="Loading the deleted documents" />}>
           <RecentlyDeleted
             place={{ org: identity.org, namespace: identity.namespace }}
-            placeName={placeLabel(identity.namespace)}
+            placeName={repository || placeLabel(identity.namespace)}
             writeReason={writeReason}
+            restores={!repository}
             onBack={() => setDeletedFor(null)}
             onRestore={onRestore}
           />
@@ -2405,13 +2445,18 @@ export function Documents() {
   return libraryPage(
     <PageContainer>
       <PageHeader
-        title="Library"
+        title={repository ? `Documents in ${repository}` : "Library"}
         description={collection === null ? "Browse documents and find the passages your agents can cite." : undefined}
-        tab={all ? "All documents" : placeTitle(shown, repeated, ownShelf && !resolving ? picked.namespace : null)}
+        tab={
+          all
+            ? "All documents"
+            : repository || placeTitle(shown, repeated, ownShelf && !resolving ? picked.namespace : null)
+        }
         actions={
           <>
-            {/* A place's own sources; All documents is no one place. */}
-            {!resolving && !all && !shown?.personal && (
+            {/* A place's own sources; All documents is no one place, and a trunk's are its
+                repository's. */}
+            {!resolving && !all && !shown?.personal && !repository && (
               // Where this place's documents are pulled from; SourcesList decides when its
               // button shows, and opens the list below the header.
               <Suspense fallback={null}>
@@ -2476,7 +2521,7 @@ export function Documents() {
             {draftButton("hidden sm:inline-flex")}
             {share.button}
             {/* The empty state's own Add is the one primary while it shows. */}
-            {!emptyLibrary && !resolving && (
+            {!emptyLibrary && !resolving && !repository && (
               <Unavailable reason={writeReason}>
                 <Button
                   type="primary"
@@ -2824,15 +2869,7 @@ export function Documents() {
         </Suspense>
       )}
 
-      {rows === null && (
-        <LoadingSkeleton label="Loading documents">
-          <div className="space-y-2">
-            <RowSkeleton kind="document" />
-            <RowSkeleton kind="document" />
-            <RowSkeleton kind="document" />
-          </div>
-        </LoadingSkeleton>
-      )}
+      {rows === null && listSkeleton}
 
       {/* A refused range is said under its fields, where it is changed: a Retry would send it again. */}
       {failed && !rangeRefused && <ListState kind="error" things="documents" error={loadError} onRetry={reload} />}
@@ -2862,23 +2899,29 @@ export function Documents() {
                 : "No documents in the places read"
               : shown
                 ? "This collection is empty"
-                : "Your library is empty"
+                : repository
+                  ? `No documents in ${repository} yet`
+                  : "Your library is empty"
           }
+          // Nobody adds a document to a trunk here: it says where they come from, the same for
+          // a reader and a maintainer.
           description={
-            all && knownReadOnly
-              ? "Nothing has been added to the places you read yet. Open a collection you write to add documents there."
-              : knownReadOnly
-                ? "Nothing has been added yet. Its members who write can add documents."
-                : all
-                  ? `Upload a PDF, Word, slide deck, spreadsheet, Markdown or text file to ${placeLabel(identity.namespace)}, or open a collection and add it there: the server extracts each, and your agents search them.`
-                  : folderTree
-                    ? "Upload a PDF, Word, slide deck, spreadsheet, Markdown or text file, or a folder of them: the server extracts each, your agents search them, and you can download the originals back any time."
-                    : "Upload a PDF, Word, slide deck, spreadsheet, Markdown or text file: the server extracts it, your agents search it, and you can download the original back any time."
+            repository
+              ? "Documents appear here from the repository's Markdown files when Markdown files as documents is on (the repository card, under Docs), from documents drafted from its code (the Explore tab, or loom docs from-code), and from what agents write here."
+              : all && knownReadOnly
+                ? "Nothing has been added to the places you read yet. Open a collection you write to add documents there."
+                : knownReadOnly
+                  ? "Nothing has been added yet. Its members who write can add documents."
+                  : all
+                    ? `Upload a PDF, Word, slide deck, spreadsheet, Markdown or text file to ${placeLabel(identity.namespace)}, or open a collection and add it there: the server extracts each, and your agents search them.`
+                    : folderTree
+                      ? "Upload a PDF, Word, slide deck, spreadsheet, Markdown or text file, or a folder of them: the server extracts each, your agents search them, and you can download the originals back any time."
+                      : "Upload a PDF, Word, slide deck, spreadsheet, Markdown or text file: the server extracts it, your agents search it, and you can download the original back any time."
           }
           // One Add, unavailable with why to a role that cannot add or is still loading, so it
           // keeps its focus as the role resolves.
           actions={
-            emptyDropAllowed ? (
+            repository ? undefined : emptyDropAllowed ? (
               <DropZone
                 data-testid="library-empty-drop"
                 onDrop={(e) => {
@@ -2907,7 +2950,7 @@ export function Documents() {
       )}
 
       {living.stale && rows !== null && !failed && !notSupported && (
-        <StaleHeader org={identity.org} checks={checked} rows={rows} onChanged={reload} />
+        <StaleHeader org={identity.org} checks={checked} rows={rows} writerReason={writerReason} onChanged={reload} />
       )}
 
       {livingOn && rows !== null && rows.length === 0 && !failed && (
@@ -2958,6 +3001,7 @@ export function Documents() {
               activeTags={activeTags}
               actions={rowActions}
               writeReason={reasonFor(r)}
+              reviewOnly={!!repository}
               where={across ? (whereOf.get(placeOf(r).namespace) ?? null) : null}
               draggable={besideTree}
               trust={trustByRow.get(rowKeyOf(r, across)) ?? NO_TRUST}
@@ -3040,7 +3084,7 @@ export function Documents() {
                 protection={previewEntry}
                 // A repository's document is protected in the repository, not here.
                 onRemove={
-                  previewReason || isRepositoryDocument(previewEntry)
+                  previewReason || repository || isRepositoryDocument(previewEntry)
                     ? undefined
                     : () => void onRemoveProtection([previewEntry])
                 }
@@ -3057,32 +3101,38 @@ export function Documents() {
                   Tables
                 </Button>
               )}
-              <Unavailable reason={previewReason} tip="Upload a new file version of this document">
-                <Button
-                  type="secondary"
-                  htmlType="button"
-                  iconLeft="refresh"
-                  onClick={() => replaceFromPreview(previewEntry)}
-                >
-                  Edit content
-                </Button>
-              </Unavailable>
+              {/* A trunk's review publishes and rejects drafts; its documents' other writes are
+                  not drawn there. */}
+              {!repository && (
+                <Unavailable reason={previewReason} tip="Upload a new file version of this document">
+                  <Button
+                    type="secondary"
+                    htmlType="button"
+                    iconLeft="refresh"
+                    onClick={() => replaceFromPreview(previewEntry)}
+                  >
+                    Edit content
+                  </Button>
+                </Unavailable>
+              )}
               {/* A server that serves no replaces has no list to edit. */}
-              {!pastPanel && previewDoc?.found && previewDoc.replaces && (
+              {!repository && !pastPanel && previewDoc?.found && previewDoc.replaces && (
                 <Unavailable reason={previewReason}>
                   <Button type="secondary" htmlType="button" onClick={() => setLinkingReplaced(true)}>
                     {docsText("ui.links.replaces")}
                   </Button>
                 </Unavailable>
               )}
-              <LeaveOutOfChecks
-                org={identity.org}
-                namespace={previewNs}
-                sourceUri={previewEntry.source_uri}
-                reason={previewReason}
-                left={leftOutOfChecks.has(`${previewNs}/${previewEntry.source_uri}`)}
-                onLeft={(uri) => setLeftOutOfChecks((s) => new Set(s).add(`${previewNs}/${uri}`))}
-              />
+              {!repository && (
+                <LeaveOutOfChecks
+                  org={identity.org}
+                  namespace={previewNs}
+                  sourceUri={previewEntry.source_uri}
+                  reason={previewReason}
+                  left={leftOutOfChecks.has(`${previewNs}/${previewEntry.source_uri}`)}
+                  onLeft={(uri) => setLeftOutOfChecks((s) => new Set(s).add(`${previewNs}/${uri}`))}
+                />
+              )}
               <AskAboutThis
                 what="document"
                 // A collection's document is not in the namespace the answer reads: said by title.
@@ -3104,7 +3154,7 @@ export function Documents() {
               />
               {/* At a record time nothing is offered until the document of that time is on
                   screen: the dialog's own read would name today's revision. */}
-              {(!then || previewDoc?.found) && (
+              {!repository && (!then || previewDoc?.found) && (
                 <ReportProblemButton
                   place={placeOf(previewEntry)}
                   target={{ kind: "document", uri: previewEntry.source_uri }}
@@ -3194,17 +3244,19 @@ export function Documents() {
                   <strong>Download text (.md)</strong> above saves its text as Markdown; re-upload it to attach an
                   original file.
                 </div>
-                <Unavailable reason={previewReason}>
-                  <Button
-                    type="secondary"
-                    htmlType="button"
-                    iconLeft="refresh"
-                    className="mt-4"
-                    onClick={() => replaceFromPreview(previewEntry)}
-                  >
-                    Re-upload
-                  </Button>
-                </Unavailable>
+                {!repository && (
+                  <Unavailable reason={previewReason}>
+                    <Button
+                      type="secondary"
+                      htmlType="button"
+                      iconLeft="refresh"
+                      className="mt-4"
+                      onClick={() => replaceFromPreview(previewEntry)}
+                    >
+                      Re-upload
+                    </Button>
+                  </Unavailable>
+                )}
               </div>
             </div>
           )}
@@ -3266,8 +3318,8 @@ export function Documents() {
               }}
               owner={previewDoc.text_owner}
               writeReason={writerReason(previewNs)}
-              onUpload={() => replaceFromPreview(previewEntry)}
-              onReplace={() => replaceFromPreview(previewEntry, previewDoc.content ?? "")}
+              onUpload={repository ? undefined : () => replaceFromPreview(previewEntry)}
+              onReplace={repository ? undefined : () => replaceFromPreview(previewEntry, previewDoc.content ?? "")}
               onOpenSource={openPassage}
               openDrafts={previewEntry.open_drafts ?? undefined}
               onReviewDraft={setDraft}
@@ -3290,7 +3342,9 @@ export function Documents() {
               text={previewDoc.content ?? ""}
             />
           )}
-          {previewEntry && previewDoc?.found && (
+          {/* A schema check binds, runs and reports through stewardship, which a trunk's
+              review leaves out. */}
+          {!repository && previewEntry && previewDoc?.found && (
             // Keyed by the document, as the quote check is: another one opened reads its own.
             <SchemaCheckSection
               key={`schema-check:${placeOf(previewEntry).namespace}/${previewEntry.source_uri}`}
@@ -3394,6 +3448,10 @@ export function Documents() {
               namespace={reviewed.namespace}
               sourceUri={reviewed.uri}
               draftId={draftId}
+              // On a trunk Publish and Reject need its maintainer, and a draft withheld from a
+              // reader says so.
+              writeReason={repository ? writeReason : null}
+              repository={repository}
               // A decision changes the document's drafts, a publish its text and its row's
               // badge: the list and the preview under the review are read again.
               onDecided={() => {
@@ -3556,6 +3614,9 @@ interface DocRowProps {
   /** Why the row's writes are unavailable (its place's role, or still loading), or null; they
    *  stay in the menu with it, and the row has no checkbox. */
   writeReason: string | null;
+  /** A repository's trunk: the row is listed, opened and copied, and its writes are not
+   *  drawn. */
+  reviewOnly: boolean;
   /** Where the document lives, on a list of several places. */
   where: DocPlace | null;
   /** The tree is beside the list: a row whose writes are available drags onto it. */
@@ -3575,6 +3636,7 @@ const DocRow = memo(function DocRow({
   activeTags,
   actions,
   writeReason,
+  reviewOnly,
   where,
   draggable,
   trust,
@@ -3582,25 +3644,30 @@ const DocRow = memo(function DocRow({
   const name = r.title || r.original_filename || r.source_uri;
   const file = r.title ? r.original_filename || r.source_uri : "";
   const { replace, edit, remove, move } = actions;
-  const toggle = writeReason === null ? actions.toggle : undefined;
-  const drags = draggable && writeReason === null;
+  const toggle = writeReason === null && !reviewOnly ? actions.toggle : undefined;
+  const drags = draggable && !!toggle;
   const holds = r.on_hold ? orderedHolds(r.hold_ids ?? []) : [];
   const placeHold = actions.placeHold(r);
+  const writes: RowMenuItem[] = reviewOnly
+    ? []
+    : [
+        // Uploading a file into a text-only document is the same replace flow.
+        { label: "Replace content", icon: "refresh", reason: writeReason, onSelect: () => replace(r) },
+        { label: "Edit details", icon: "pencil", reason: writeReason, onSelect: () => edit(r) },
+        { label: "Move to…", icon: "arrow-right", reason: writeReason, onSelect: () => move(r) },
+        {
+          label: "Add to collection…",
+          icon: "folder-closed",
+          reason: writeReason,
+          onSelect: () => move(r, "add-to-collection"),
+        },
+        { label: "Stewardship…", icon: "user", onSelect: () => actions.steward(r) },
+        ...(placeHold ? [{ label: "Place legal hold…", icon: "lock", onSelect: placeHold } satisfies RowMenuItem] : []),
+      ];
   const menu: RowMenuItem[] = [
     { label: "Preview", icon: "eye", onSelect: () => actions.open(r) },
     { label: downloadLabel(r), icon: "download", onSelect: () => actions.download(r) },
-    // Uploading a file into a text-only document is the same replace flow.
-    { label: "Replace content", icon: "refresh", reason: writeReason, onSelect: () => replace(r) },
-    { label: "Edit details", icon: "pencil", reason: writeReason, onSelect: () => edit(r) },
-    { label: "Move to…", icon: "arrow-right", reason: writeReason, onSelect: () => move(r) },
-    {
-      label: "Add to collection…",
-      icon: "folder-closed",
-      reason: writeReason,
-      onSelect: () => move(r, "add-to-collection"),
-    },
-    { label: "Stewardship…", icon: "user", onSelect: () => actions.steward(r) },
-    ...(placeHold ? [{ label: "Place legal hold…", icon: "lock", onSelect: placeHold } satisfies RowMenuItem] : []),
+    ...writes,
     ...openHoldItems(holds, (id) => actions.openHold(r, id)),
     {
       label: "Copy URI",
@@ -3613,7 +3680,7 @@ const DocRow = memo(function DocRow({
       },
     },
     // Only a source's copy: a delete of one is undone by the next sync, an exclusion is not.
-    ...(sourceOfTags(r.tags)
+    ...(sourceOfTags(r.tags) && !reviewOnly
       ? [
           {
             label: EXCLUDE_FROM_SOURCE,
@@ -3624,7 +3691,17 @@ const DocRow = memo(function DocRow({
           } satisfies RowMenuItem,
         ]
       : []),
-    { label: "Delete", icon: "trash", danger: true, reason: writeReason, onSelect: () => remove(r) },
+    ...(reviewOnly
+      ? []
+      : [
+          {
+            label: "Delete",
+            icon: "trash",
+            danger: true,
+            reason: writeReason,
+            onSelect: () => remove(r),
+          } satisfies RowMenuItem,
+        ]),
   ];
   return (
     <ListRow

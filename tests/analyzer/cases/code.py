@@ -186,6 +186,18 @@ async def _edges(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     # The review brief's reading order: the calls among its touched definitions
     await repo.call_edges_among(ORG, NS, ["s1", "s2"], limit=2000)
+    # A module document's callers from outside it, and its call sites per callee
+    await repo.edges_for_symbols(
+        ORG,
+        NS,
+        ["s1", "s2"],
+        direction="callers",
+        per_match=5,
+        production_only=True,
+        min_confidence=0.8,
+        outside=("", "src/"),
+    )
+    await repo.callee_site_counts(ORG, NS, ["s1", "s2"], min_confidence=0.8, limit=5000)
     await repo.live_edges_to_symbols(
         ORG,
         NS,
@@ -312,6 +324,17 @@ async def _prs(ch: RecordingCH, c: dict[str, Any]) -> None:
         bot_suffixes=["[bot]"],
     )
     await repo.test_map_for(ORG, NS, ["src/a.py"])
+    # A module document's scope reads: its files, entry points, tests, the index
+    # page's module groups, and the names closest to a path the index does not hold
+    await repo.test_map_in_scope(ORG, NS, prefix="src/", exact="src")
+    await repo.files_in_scope(ORG, NS, prefix="src/", exact="src", limit=5001)
+    await repo.live_paths_at_depth(ORG, NS, "src/", depth=2, limit=2000)
+    await repo.facets_in_scope(
+        ORG, NS, prefix="src/", exact="src", kinds=["entry_point", "http_route", "command"]
+    )
+    await repo.scope_groups(
+        ORG, NS, prefix="", root_group="", non_code=["", "doc"], after="", limit=501
+    )
 
 
 async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:

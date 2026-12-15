@@ -19,6 +19,9 @@ from server.observability import degradations
 from server.observability.event_args import bounded_error, validation_error_text
 from server.settings import settings
 
+# The identity a refusal's ledger row is filed under, which its trace row names.
+_FILED = {"org": "o", "namespace": "n", "agent": "-", "user_id": "-", "session_id": "-"}
+
 # ---- pure helpers ----------------------------------------------------------------
 
 
@@ -331,7 +334,7 @@ async def test_the_422_row_names_the_failing_field_the_knobs_and_a_query_digest(
             "input": 3,
         }
     ]
-    cc.schedule_code_trace_validation_failure("code.impact", body, errors)
+    cc.schedule_code_trace_validation_failure("code.impact", body, errors, _FILED)
     await _flush()
     (row,) = rows
     assert reads == [], "a refused request names no index: no as_of read"
@@ -374,7 +377,7 @@ async def test_the_422_row_names_the_at_commit_the_model_refused(capture, op) ->
     body = {"org": "o", "namespace": "n", **body}
     with pytest.raises(PydanticValidationError) as e:
         model.model_validate(body)
-    cc.schedule_code_trace_validation_failure(op, body, validation_errors(e.value))
+    cc.schedule_code_trace_validation_failure(op, body, validation_errors(e.value), _FILED)
     await _flush()
     (row,) = rows
     assert row["error_text"].startswith("at_commit: ")
@@ -385,9 +388,9 @@ async def test_the_422_row_names_the_at_commit_the_model_refused(capture, op) ->
 async def test_the_422_row_is_written_for_code_ops_only(capture) -> None:
     rows, _, _ = capture
     cc.schedule_code_trace_validation_failure(
-        "memory.search", {"org": "o"}, [{"loc": ["top_k"], "msg": "x"}]
+        "memory.search", {"org": "o"}, [{"loc": ["top_k"], "msg": "x"}], _FILED
     )
-    cc.schedule_code_trace_validation_failure("code.grep", "not a body", [])  # type: ignore[arg-type]
+    cc.schedule_code_trace_validation_failure("code.grep", "not a body", [], _FILED)  # type: ignore[arg-type]
     await _flush()
     assert rows == []
 
@@ -409,7 +412,7 @@ def test_http_422_emits_the_field_on_the_event_and_a_code_trace_row(
     monkeypatch.setattr(
         http_mod,
         "schedule_code_trace_validation_failure",
-        lambda op, body, errs: traced.append((op, body, errs)),
+        lambda op, body, errs, filed: traced.append((op, body, errs)),
     )
     app = FastAPI()
     app.include_router(build_router())

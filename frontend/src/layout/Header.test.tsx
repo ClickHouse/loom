@@ -148,6 +148,40 @@ describe("Header", () => {
     expect(listMine.mock.calls.length).toBeLessThanOrEqual(1);
   });
 
+  // Fails if a repository's trunk offers a memory or a document its review leaves out, to a
+  // maintainer as a live menu, or to a reader as "Needs writer", a role a repository never
+  // grants.
+  for (const role of ["viewer", "admin"] as const) {
+    it(`leaves New out on a repository's trunk (${role})`, async () => {
+      const trunk: MyNamespaceEntry = { ...jwtOnly[0], namespace: "code-shop", role, kind: "code" };
+      listMine.mockResolvedValue([trunk]);
+      useStore.setState({
+        identity: { ...identity, namespace: "code-shop" },
+        myNamespaces: [trunk],
+        whoami: { authenticated: true, subject: "maya", org: "dev", roles: [], namespaces: ["code-shop"] },
+      });
+      render(<Header />);
+      // The role comes from the store's rows at once: no list_mine read to wait for.
+      await act(async () => {});
+      expect(screen.queryByRole("button", { name: "New" })).toBeNull();
+      expect(screen.queryByText(/Needs writer/)).toBeNull();
+    });
+  }
+
+  // Fails if a dialog opened on a memory namespace stays open, adding there, after a switch
+  // to a code namespace.
+  it("closes an open New dialog on a switch to a code namespace", async () => {
+    listMine.mockResolvedValue(jwtOnly);
+    useStore.setState({ whoami: { authenticated: true, subject: "w@example.com", org: "dev", roles: ["WRITER"] } });
+    useNewDialogs.setState({ memory: true });
+    render(<Header />);
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    const code: MyNamespaceEntry = { ...jwtOnly[0], namespace: "code-shop", kind: "code" };
+    act(() => useStore.setState({ identity: { ...identity, namespace: "code-shop" }, myNamespaces: [code] }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(useNewDialogs.getState().memory).toBe(false);
+  });
+
   it("never locks New while the role is unknown", async () => {
     listMine.mockRejectedValue(new Error("offline"));
     useStore.setState({ whoami: { authenticated: true, subject: "w@example.com", org: "dev", roles: ["WRITER"] } });

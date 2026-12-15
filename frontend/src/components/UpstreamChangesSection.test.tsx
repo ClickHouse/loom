@@ -57,6 +57,7 @@ const section = (over: Partial<Parameters<typeof UpstreamChangesSection>[0]> = {
       linkReason={null}
       repointBoxes={null}
       stillTrue={null}
+      readOnly={false}
       onOpen={onOpen}
       onSettled={onSettled}
       {...over}
@@ -73,6 +74,27 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("the drawer's Upstream changes section", () => {
+  // Fails if a trunk's review is offered a link write, or loses the notice that a row this
+  // one rests on changed.
+  it("read only keeps the lines, Open upstream and Compare, and draws no settle", () => {
+    section({
+      readOnly: true,
+      repointBoxes: <p>Re-point first</p>,
+      stillTrue: (
+        <button type="button" onClick={() => {}}>
+          Still true
+        </button>
+      ),
+    });
+    expect(screen.getByText(/assumption\/x was superseded on 12 Dec by bob; replaced by/)).toBeInTheDocument();
+    expect(screen.getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual([
+      "assumption/x2",
+      U.lineNames.openUpstream("assumption/x"),
+      U.lineNames.compare("assumption/x"),
+    ]);
+    expect(screen.queryByText("Re-point first")).toBeNull();
+  });
+
   it("words each change as the tab's header, with the successor one click away", async () => {
     const { container } = section();
     expect(screen.getByText(/assumption\/x was superseded on 12 Dec by bob; replaced by/)).toBeInTheDocument();
@@ -136,6 +158,7 @@ describe("the drawer's Upstream changes section", () => {
         linkReason={null}
         repointBoxes={null}
         stillTrue={null}
+        readOnly={false}
         onOpen={onOpen}
         onSettled={onSettled}
       />,
