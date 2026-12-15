@@ -504,7 +504,6 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
   local -a semdirs=()
   while IFS= read -r -d '' semdir; do
     semdirs+=("$semdir")
-    echo "DEBUG collected semdir=$semdir" >&2
   done < <(
     # Only a build's own target/ output is a payload. A tracked fixture
     # under META-INF/semanticdb is repository data, not compiler output.
@@ -533,9 +532,7 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
       done
   )
   local semdir found=0
-  echo "DEBUG converting: ${#semdirs[@]} semdirs" >&2
   for semdir in "${semdirs[@]}"; do
-    echo "DEBUG converting semdir=$semdir" >&2
     found=1
     # File-level, not directory-level: a directory can hold a tracked fixture
     # beside fresh output. Skip each tracked payload file; convert the rest.
@@ -561,7 +558,6 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
   # tombstoning a live child; unrecognisable (synthetic) payload names are
   # left alone rather than guessed at.
   if ((n_scala > 0)); then
-    echo "DEBUG retirement: n_scala=$n_scala found=$found semdirs=${#semdirs[@]}" >&2
     : >"$work/emitted.txt"
     for semdir in "${semdirs[@]}"; do
       (cd "$CHECKOUT/$dir" && find "$semdir" -name '*.semanticdb' -print0) 2>/dev/null \
@@ -579,23 +575,16 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
     # retire when: nothing was emitted (the whole directory was tracked), or
     # the emitted paths are verifiable source paths.
     if [[ ! -s "$work/emitted.txt" ]] || grep -qz '\.scala$' "$work/emitted.txt" || ((found == 0)); then
-      echo "DEBUG retiring: found=$found" >&2
       if ((found == 0)); then
         echo "skip $dir: no semanticdb payloads (is the plugin declared? Java-only)"
       fi
-      echo "DEBUG sources:" >&2
-      module_sources "$dir" scala >&2
-      echo "DEBUG emitted:" >&2
-      cat "$work/emitted.txt" >&2
       local -A emitted=()
       local e
       while IFS= read -r -d '' e; do emitted["$e"]=1; done <"$work/emitted.txt"
       while IFS= read -r -d '' src; do
         mod_src=$src
         [[ "$dir" != "." ]] && mod_src=${src#"$dir"/}
-        echo "DEBUG check [$mod_src] in emitted?" >&2
         if [[ -z "${emitted["$mod_src"]+set}" ]]; then
-          echo "DEBUG retire $src" >&2
           printf '%s\0' "$src" >>"$WORK/deleted.txt"
         fi
       done < <(module_sources "$dir" scala)

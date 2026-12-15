@@ -228,6 +228,17 @@ def test_scala_sources_run_the_build_and_the_semanticdb_converter(scala_repos) -
     assert "scip-java index" not in calls
 
 
+def test_a_scala_pass_logs_no_line_per_payload_or_source(scala_repos) -> None:
+    """The payload scan, the conversion and the retirement print no line per
+    directory, file or source: the stderr of a pass over a large tree is its
+    failures and skips."""
+    r = scala_repos
+    done = _script(r, FAKE_IDENT=f"org code-x {r['c1']} {r['c2']} {r['bare']} manual")
+    done.check_returncode()
+    assert "semanticdb_to_scip.py" in Path(str(r["calls"])).read_text()
+    assert "DEBUG" not in done.stderr
+
+
 def test_delta_out_mode_converts_without_uploading(repos) -> None:
     delta = Path(str(repos["calls"])).parent / "delta.json"
     done = _script(repos, str(repos["checkout"]), "--full", str(repos["c2"]), DELTA_OUT=str(delta))
