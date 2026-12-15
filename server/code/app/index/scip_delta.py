@@ -630,12 +630,14 @@ async def move_watermark(
     (`settle_file_rows`; a held fence raises `FileRowsHeld`, the watermark unmoved). A
     pass passes `past`, the version of the watermark it read before it built
     (`read_watermark`): the move lands one version past it, and a batch that moved the
-    watermark since keeps it."""
+    watermark since keeps it. A pass claims its tier's rows before it reads the marks, as
+    its first apply does, also when it applied nothing (`claim_tier_rows`)."""
     from server.core.datetimes import naive_utc_now_seconds
 
     if stamp is None:
         stamp = naive_utc_now_seconds() - CLOCK_MARGIN
         await settle_file_rows(org, ns)
+    await claim_tier_rows(repo, org, ns)
     await mark_uncovered(repo, org, ns, tier, commit, until=stamp)
     check_held()
     await repo.set_state(org, ns, _WATERMARKS[tier], commit, updated_at=stamp, past=past)

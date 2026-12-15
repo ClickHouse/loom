@@ -82,7 +82,7 @@ from server.code.app.index.compiler_tier import (
     run_tier,
     target_stamp,
 )
-from server.code.app.index.entry_lock import built_from
+from server.code.app.index.entry_lock import built_from, claim_tier_rows
 from server.code.app.index.gitrepo import (
     UNQUOTED_PATHS,
     auth_env,
@@ -493,9 +493,11 @@ async def _move_watermark(
     one wrote them); every file row stamped before `stamp` has landed by then (`_target`).
     The move lands one version past `past`, the watermark's row as the pass read it
     before it built (`read_watermark`): a batch that moved the watermark while the pass
-    built keeps it, and the next pass runs every module from it."""
+    built keeps it, and the next pass runs every module from it. A pass that applied
+    nothing claims the tier's rows before it reads the marks (`claim_tier_rows`)."""
     from server.code.app.index.scip_delta import mark_uncovered
 
+    await claim_tier_rows(repo, cfg.org, cfg.namespace)
     await mark_uncovered(repo, cfg.org, cfg.namespace, PRODUCER, target, until=stamp)
     if set(owed) - set(kept):
         await _keep_owed(repo, cfg, kept, both := sorted({*kept, *owed}))
@@ -808,7 +810,9 @@ async def _mark_unbuilt(
     stands, a skipped document's, which ends only when its file is applied, or an unbuilt
     one from another base, but not a build's for a row it did not compile
     (`REVISION_MARK`): the move ends that mark once the row holds the build's bytes again
-    (`end_tied_marks`), while the module's rows still miss a change no build compiled."""
+    (`end_tied_marks`), while the module's rows still miss a change no build compiled. The
+    pass claims the tier's rows first, also when it applied nothing (`claim_tier_rows`)."""
+    await claim_tier_rows(repo, cfg.org, cfg.namespace)
     dirs = await _module_dirs(checkout)
     if base:
         changed = set(await _changed_paths(checkout, base, target))
@@ -842,11 +846,14 @@ async def _end_unbuilt(
     change to a module that would not build names none of its files, and one that changes
     the module's `go.mod` or `go.sum` applies every file of it (`run_go_monorepo_delta.sh`).
     One whose fast-tier row holds other bytes (`uncovered_of`) is marked as a build marks
-    a row it did not compile (`REVISION_MARK`), a mark the unbuilt one may have replaced."""
+    a row it did not compile (`REVISION_MARK`), a mark the unbuilt one may have replaced.
+    The pass claims the tier's rows first, also when the run applied nothing
+    (`claim_tier_rows`)."""
     from server.code.app.index import scip_delta
 
     if not built:
         return
+    await claim_tier_rows(repo, cfg.org, cfg.namespace)
     # The run's apply may have just marked a file it skipped over one of these: a read
     # that missed that write would end the skipped document's mark.
     with own_write_reads():

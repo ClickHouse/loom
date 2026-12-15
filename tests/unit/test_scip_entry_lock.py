@@ -814,6 +814,40 @@ async def test_a_pass_whose_watermark_a_batch_moved_while_it_built_applies_nothi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("moved", [False, True], ids=["unmoved", "moved"])
+async def test_a_native_move_that_applied_nothing_claims_the_tier_first(
+    monkeypatch: pytest.MonkeyPatch, moved: bool
+) -> None:
+    """A pass whose window held no change of its tier applies nothing, and its move still
+    ends and writes marks (`mark_uncovered`): it takes the claim before them, so a batch
+    waits from there, and a batch that published since the pass read the watermark
+    supersedes the move, which then writes no mark and leaves the batch's watermark."""
+    from datetime import datetime
+
+    from server.code.app.index import entry_lock as el
+    from server.code.app.index import scip_delta
+
+    marked = AsyncMock()
+    monkeypatch.setattr(scip_delta, "mark_uncovered", marked)
+    repo = AsyncMock()
+    repo.get_state_entry.return_value = {"value": "a" * 40, "version": 5}
+    cfg = repo_config(org="o", namespace="n")
+    with el.tier_rows("scip_commit_ts", "o", "n"):
+        await compiler_tier.read_watermark(repo, cfg, "scip_commit_ts")
+        if moved:  # a batch published while the pass read its window
+            repo.get_state_entry.return_value = {"value": "b" * 40, "version": 9}
+        move = scip_delta.move_watermark(
+            repo, "o", "n", "typescript", "c" * 40, stamp=datetime(2026, 1, 1), past=5
+        )
+        with pytest.raises(el.BuildSuperseded) if moved else contextlib.nullcontext():
+            await move
+        assert (marked.await_count, repo.set_state.await_count) == ((0, 0) if moved else (1, 1))
+        with pytest.raises(EntryLockHeld):
+            with el.batch_held("typescript", "o", "n"):
+                pass
+
+
+@pytest.mark.asyncio
 async def test_a_watermark_the_pass_wrote_itself_is_the_one_it_builds_from() -> None:
     """A Go pass clears the watermark for a module failure before it builds
     (`_clear_for_module_failure`): its apply finds the row it wrote, not a batch's."""

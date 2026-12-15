@@ -1956,6 +1956,75 @@ async def test_a_go_pass_that_owes_deletions_claims_its_tiers_rows_only_after_it
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["no Go change", "module failed", "superseded"])
+async def test_a_go_pass_that_applies_nothing_claims_its_tiers_rows_before_its_marks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str
+) -> None:
+    """A window that changes no Go file, or whose only module fails to build, applies
+    nothing, but the pass still writes and ends marks (`_mark_unbuilt`, `mark_uncovered`):
+    it claims the tier's rows first, so a batch of the entry waits from there to the move,
+    and a batch that moved the watermark after the pass read it supersedes the pass, which
+    then changes no mark and keeps that watermark."""
+    from server.code.app.index import entry_lock, scip_delta
+
+    state = {"git_head": _T, w.WATERMARK: _B}
+    repo = _stateful_repo(state)
+    versions = {w.WATERMARK: 1}
+    read_entry = repo.get_state_entry.side_effect
+
+    async def get_state_entry(org, ns, key):
+        entry = await read_entry(org, ns, key)
+        return entry and {**entry, "version": versions.get(key, 0)}
+
+    repo.get_state_entry.side_effect = get_state_entry
+    repo.scip_covered_paths.return_value = ["a/x.go"]
+    repo.scip_stale_marks.return_value = set()
+    repo.scip_revision_marks.return_value = {}
+    seen: list[tuple[str, bool]] = []
+
+    def a_batch_applies(step: str) -> None:
+        try:
+            with entry_lock.batch_held("go", "org", "code-go"):
+                seen.append((step, True))
+        except entry_lock.EntryLockHeld:
+            seen.append((step, False))
+
+    async def changed(co, base, head, *, deleted_only: bool = False) -> list[str]:
+        if case == "superseded":
+            versions[w.WATERMARK] = 2  # a batch published while the pass read the window
+        return [] if deleted_only else ["README.md" if case != "module failed" else "a/x.go"]
+
+    async def harness(co, base, head, out_dir, modules, cfg):
+        return Unmasked(b"skip a: scip-go failed: exit 1\n")
+
+    async def marks(repo_, org, ns, tier, commit, **_):
+        a_batch_applies("move's marks")
+
+    async def set_states(org, ns, rows):
+        a_batch_applies("unbuilt marks")
+
+    repo.set_states.side_effect = set_states
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["a"]))
+    monkeypatch.setattr(w, "_changed_paths", changed)
+    monkeypatch.setattr(scip_delta, "mark_uncovered", marks)
+    p1, p2 = _patched(repo, [_Cfg()])
+    with p1, p2:
+        result = await w.run_pass()
+    assert not result.errors, result.errors
+    if case == "superseded":
+        assert seen == [] and state[w.WATERMARK] == _B
+        assert result.skipped and "moved while the pass built" in result.skipped[0]
+    else:
+        unbuilt = [("unbuilt marks", False)] if case == "module failed" else []
+        assert seen == [*unbuilt, ("move's marks", False)] and state[w.WATERMARK] == _T
+    a_batch_applies("after")
+    assert seen[-1] == ("after", True)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("detail", ["batch-2", ""], ids=["upload", "native"])
 async def test_a_watermark_written_after_a_clear_still_retires_the_kept_deletions(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, detail: str
