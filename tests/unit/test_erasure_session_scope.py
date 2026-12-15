@@ -456,14 +456,18 @@ async def test_a_session_saga_writes_its_receipt_before_its_completed_row(
 ) -> None:
     """The ledger drops a session saga's rows 7 days after its request, and then its
     receipt is its only record: written before the completed row, and one not written
-    fails the run, which the recovery worker runs again."""
+    fails the run, which the recovery worker runs again. It names the time the census
+    found the session empty, as the completed row does: a turn written after it stays."""
     saga_runner(monkeypatch)
     written: list[str] = []
     receipts: list[dict[str, Any]] = []
+    completed: list[Any] = []
     down = [True]
 
     async def checkpoint_row(row: Any) -> None:
         written.append(str(row["status"]))
+        if row["status"] == "completed":
+            completed.append(row)
 
     async def receipt(event_type: str, **kw: Any) -> str:
         if down[0] and event_type == "erasure.completed":
@@ -498,6 +502,58 @@ async def test_a_session_saga_writes_its_receipt_before_its_completed_row(
     assert result.completed == 1 and written[-2:] == ["erasure.completed", "completed"]
     # It names the request's time, which the ledger's rows take with them.
     assert [r["requested_at"] for r in receipts] == [now.replace(tzinfo=UTC).isoformat()]
+    (done,) = completed
+    assert done["verified_at"] is not None
+    assert [r["verified_at"] for r in receipts] == [
+        done["verified_at"].replace(tzinfo=UTC).isoformat()
+    ]
+
+
+async def test_a_carried_session_saga_completes_with_no_step_after_its_receipt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`loom restore-carry apply` on a copy later than the saga's last census: no step,
+    and no census, which would count the turns written since and reopen the steps. The
+    receipt names the census's time and is written first; one not written raises, and
+    no completed row follows."""
+    ran = _recorded_steps(monkeypatch)
+    written: list[tuple[str, Any]] = []
+    down = [True]
+
+    async def checkpoint_row(row: Any) -> None:
+        written.append((str(row["status"]), row))
+
+    async def strict(event_type: str, **kw: Any) -> str:
+        if down[0]:
+            raise BackendUnavailableError("audit log unavailable")
+        written.append((event_type, kw["subject"]))
+        return ""
+
+    monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", checkpoint_row)
+    monkeypatch.setattr(saga.audit, "emit_strict", strict)
+    input = _request(_scope(), purge=True)
+    asked = datetime(2026, 1, 9, 12, 0, 0)
+    row = saga.request_row_template(
+        erasure_id="e-carried",
+        input=input,
+        actor="process:cli:restore-carry/x",
+        requested_at=asked,
+        attempts=1,
+    )
+    verified = datetime(2026, 1, 2, 3, 4, 5, 678000)
+    with pytest.raises(BackendUnavailableError):
+        await saga.complete_session_carried(input, row, "e-carried", verified)
+    assert written == []
+    down[0] = False
+    await saga.complete_session_carried(input, row, "e-carried", verified)
+    assert ran == [] and [kind for kind, _ in written] == ["erasure.completed", "completed"]
+    (_, receipt), (_, done) = written
+    assert receipt["verified_at"] == "2026-01-02T03:04:05.678000+00:00"
+    assert receipt["requested_at"] == "2026-01-09T12:00:00+00:00" and receipt["steps"] == []
+    names = [name for name, _ in SESSION_STEPS] + ["verify.residue"]
+    assert done["steps_completed"] == sorted(names) and done["current_step"] == 99
+    assert done["verified_at"] == verified and done["residue_count"] == 0
+    assert done["actor"] == "process:cli:restore-carry/x" and done["completed_at"] is not None
 
 
 async def test_a_session_saga_run_again_writes_its_start_before_any_step(
@@ -839,8 +895,20 @@ async def test_open_session_saga_keeps_name_in_use(tmp_path: Path) -> None:
 
 def test_the_session_receipts_migration_constant_names_its_file() -> None:
     """The heartbeats tell a build that writes the receipts strictly by this number: a
-    renumbered file must take the constant with it."""
-    from server.core.paths import MIGRATIONS_DIR
+    renumbered file must take the constant with it, and the docs that name the last
+    build before it, the number less one."""
+    import re
+
+    from server.core.paths import MIGRATIONS_DIR, REPO_ROOT
 
     name = f"{saga.SESSION_RECEIPTS_MIGRATION:03d}_session_erasure_receipts.sql"
     assert (MIGRATIONS_DIR / name).exists()
+    docs = (
+        "docs/architecture/rolling-upgrades.md",
+        "docs/features/memory/retention-and-erasure.md",
+        "docs/operations/backup-and-recovery.md",
+    )
+    for doc in docs:
+        text = (REPO_ROOT / doc).read_text()
+        named = re.findall(r"`205_session_erasure\.sql`[^.`]*? to (\d+)", text)
+        assert named == [str(saga.SESSION_RECEIPTS_MIGRATION - 1)], (doc, named)

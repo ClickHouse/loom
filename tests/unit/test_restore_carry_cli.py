@@ -84,12 +84,12 @@ def _instances(
     audit_ttl: str | None = None,
 ) -> RecordingCH:
     """`ch` with the heartbeats' answer, the last beat of a process that wrote session
-    receipts best effort (a build from migration 205 to 239) `older_build` before `NOW`,
-    by default none ever (the epoch), the server's clock, `clock[0]` when it is read
-    (`NOW` by default), the audit log's installed TTL, `audit_days` (0 for none) or the
-    clause `audit_ttl`, and the record of its retention changes, `changes`: by default
-    a pass's proof of the installed days again an hour ago, after the first pass's at
-    `PROVED` for a log kept for good."""
+    receipts best effort (a build from the session scope's migration to the receipts')
+    `older_build` before `NOW`, by default none ever (the epoch), the server's clock,
+    `clock[0]` when it is read (`NOW` by default), the audit log's installed TTL,
+    `audit_days` (0 for none) or the clause `audit_ttl`, and the record of its retention
+    changes, `changes`: by default a pass's proof of the installed days again an hour ago,
+    after the first pass's at `PROVED` for a log kept for good."""
     beat = NOW - older_build if older_build is not None else EPOCH
     if changes is None:  # the first pass's proof, and one again an hour ago
         again = _change(NOW - timedelta(hours=1), LANDED, audit_days, held=audit_days)
@@ -116,15 +116,17 @@ def _store(
     clock: list[datetime] | None = None,
     changes: list[dict[str, Any]] | None = None,
     audit_ttl: str | None = None,
+    ledger: list[dict[str, Any]] | None = None,
 ) -> RecordingCH:
     """A current store holding one removal of each kind and no running erasure; with
     `patterns` false, its blacklist read fails. `tombstone` overrides columns of the
-    delete's; `sessions` are the audit rows of session erasures the ledger no longer
-    holds, `started` those of sessions no receipt follows; `states` the directory's orgs
-    that are not active; `audit_days` the audit log's installed retention;
-    `older_build` how long ago a process of a build from migration 205 to 239 last beat
-    (none ever, by default); `clock` the server's, and `changes` and `audit_ttl` the
-    record of the audit log's retention changes and its clause (`_instances`)."""
+    delete's; `sessions` are the audit rows of session erasures the ledger no longer holds,
+    `started` those of sessions no receipt follows; `states` the directory's orgs that are
+    not active; `audit_days` the audit log's installed retention; `older_build` how long ago
+    a process of a build from the session scope's migration to the receipts' last beat (none
+    ever, by default); `clock` the server's, and `changes` and `audit_ttl` the record of the
+    audit log's retention changes and its clause (`_instances`); `ledger` the live ledger's
+    rows after its one completed erasure."""
     ch = _instances(_authority(RecordingCH()), older_build, clock, audit_days, changes, audit_ttl)
     ch.on("FROM loom.org_directory", [{"org": o, "state": st} for o, st in (states or {}).items()])
     ch.on("event_type = 'erasure.started'", started or [])
@@ -144,7 +146,9 @@ def _store(
                 "requested_at": "1999-12-31T23:59:00Z",
                 "status": "completed",
                 "completed_at": "2000-01-01T00:00:00Z",
+                "verified_at": "1999-12-31 23:59:30",
             },
+            *(ledger or []),
         ],
     )
     ch.on("SELECT DISTINCT org FROM (", [{"org": "o"}])
@@ -1777,12 +1781,16 @@ def test_the_export_carries_the_session_erasures_the_ledger_no_longer_holds(
 ) -> None:
     """The ledger keeps a session saga's rows for a reader 6 days; its completion's audit
     row stays, and a rerun writes another under its id. The row names the request's
-    time; one an older build wrote names none, and its own time stands for it."""
+    time and its census's; one an older build wrote names neither, and its own time
+    stands for the request's."""
     scope = json.dumps({"namespace": "n", "session_id": "s1"})
     done = "2000-01-01T00:00:05Z"
     asked = "1999-12-28T09:00:00+00:00"  # a saga resumed days after its request
+    verified = "2000-01-01T00:00:03.250000+00:00"
 
-    def row(erasure_id: str, org: str, value: str, requester: str, at: str) -> dict[str, Any]:
+    def row(
+        erasure_id: str, org: str, value: str, requester: str, at: str, census: str = verified
+    ) -> dict[str, Any]:
         return {
             "id": erasure_id,
             "org": org,
@@ -1790,13 +1798,14 @@ def test_the_export_carries_the_session_erasures_the_ledger_no_longer_holds(
             "requester": requester,
             "requested_at": at,
             "completed_at": done,
+            "verified_at": census,
         }
 
     sessions = [
         row("e-s", "o", scope, "u1", asked),
         row("e-1", "o", "u1", "ops", asked),
         row("e-x", "x", scope, "u9", asked),
-        row("e-t", "o", scope, "u2", ""),
+        row("e-t", "o", scope, "u2", "", ""),
     ]
     out = tmp_path / "carry.jsonl"
     ch = _store(sessions=sessions)
@@ -1808,6 +1817,7 @@ def test_the_export_carries_the_session_erasures_the_ledger_no_longer_holds(
     assert [e["id"] for e in erasures] == ["e-1", "e-s", "e-t"]
     (older,) = [e for e in erasures if e["id"] == "e-t"]
     assert older["requested_at"] == older["at"] == "2000-01-01T00:00:05+00:00"
+    assert older["verified_at"] == ""
     (session,) = [e for e in erasures if e["id"] == "e-s"]
     assert session == {
         "kind": "erasure",
@@ -1821,6 +1831,7 @@ def test_the_export_carries_the_session_erasures_the_ledger_no_longer_holds(
         "urgency": "normal",
         "mirror_marked": False,
         "requested_at": asked,
+        "verified_at": verified,
     }
     # Whatever their age, streamed: the audit log keeps them for good at its default
     # retention, and a read of all of it has no time limit.
@@ -1830,6 +1841,41 @@ def test_the_export_carries_the_session_erasures_the_ledger_no_longer_holds(
     assert "ts >=" not in read.sql
     # From the first pass's proof of the TTL, and a saga's 7 days.
     assert datetime.fromisoformat(header["sessions_from"]) == PROVED + timedelta(days=7)
+
+
+def test_the_export_carries_the_census_time_of_a_session_erasure_the_ledger_holds(
+    tmp_path: Path,
+) -> None:
+    """Its completed row's census found the session empty then: the bound of its deletes.
+    One whose census left a store uncounted names none, and neither does any other
+    scope's."""
+    scope = json.dumps({"namespace": "n", "session_id": "s1"})
+
+    def row(erasure_id: str, verified: str | None) -> dict[str, Any]:
+        return {
+            "id": erasure_id,
+            "org": "o",
+            "scope_type": "session",
+            "scope_value": scope,
+            "purge": True,
+            "requester": "u1",
+            "urgency": "normal",
+            "mirror_marked": False,
+            "requested_at": "1999-12-31T23:59:10Z",
+            "status": "completed",
+            "completed_at": "2000-01-01T00:00:00Z",
+            "verified_at": verified,
+        }
+
+    out = tmp_path / "carry.jsonl"
+    # As `FORMAT JSONEachRow` streams the column, a `Nullable(DateTime)`.
+    ch = _store(ledger=[row("e-s", "1999-12-31 23:59:58"), row("e-u", None)])
+    assert asyncio.run(restore_carry.export(ch, out, orgs={"o"})) == 0
+    lines = [json.loads(line) for line in out.read_text().splitlines()[1:]]
+    erasures = {e["id"]: e for e in lines if e["kind"] == "erasure"}
+    assert erasures["e-s"]["verified_at"] == "1999-12-31T23:59:58+00:00"
+    assert erasures["e-u"]["verified_at"] == ""
+    assert "verified_at" not in erasures["e-1"]
 
 
 def test_the_export_refuses_a_session_erasure_no_receipt_follows(
@@ -2019,10 +2065,10 @@ def test_a_point_before_a_longer_audit_retention_landed_is_refused_unless_asked(
 def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A build from migration 205 to 239 wrote a session erasure's audit rows best
-    effort, so one it ran may have neither once the ledger drops the saga, whatever the
-    audit log keeps. The record holds session erasures from that build's last beat and
-    the time it may have run on after it; a point before then is refused."""
+    """A build from the session scope's migration to the receipts' wrote a session erasure's
+    audit rows best effort, so one it ran may have neither once the ledger drops the saga,
+    whatever the audit log keeps. The record holds session erasures from that build's last
+    beat and the time it may have run on after it; a point before then is refused."""
     from server.core import instances
 
     out = tmp_path / "carry.jsonl"
@@ -2259,6 +2305,49 @@ def test_a_carried_session_erasure_runs_again(
     assert saga["row"]["actor"].startswith(f"{restore_carry.ACTOR}/")
     assert saga["requested_at"] >= NOW.replace(tzinfo=None)
     assert saga["row"]["requested_at"] == saga["requested_at"]
+
+
+def test_a_session_erasure_whose_last_census_is_before_the_point_runs_no_step(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A backup between the census of the saga's last run, which found the session empty,
+    and its receipt: the copy holds the deletes, the turns written to the session since,
+    which the saga kept, and its unfinished checkpoint. No step runs, and the receipt and
+    completed row are written, so the recovery worker resumes no checkpoint, whose census
+    would count those turns and reopen the steps. A census within the write bound before
+    the point runs the saga again, as an erasure completed then does."""
+    from server.erasure.app import saga
+    from server.erasure.app.saga_steps import SESSION_STEPS
+
+    ledger = _ledger("in_progress", [n for n, _ in SESSION_STEPS]) | {"saga_scope": "session"}
+    copy = _Copy(
+        monkeypatch,
+        _copy(RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", [ledger])),
+    )
+    unrun: list[tuple[Any, ...]] = []
+
+    async def complete(*args: Any) -> None:
+        unrun.append(args)
+
+    monkeypatch.setattr(saga, "complete_session_carried", complete)
+    entry = _erasure(AFTER) | _SESSION | {"verified_at": _iso(BEFORE)}
+    path = _record(tmp_path, entry)
+    assert _run(path, apply=False, ch=copy.ch) == 0
+    line = f"{entry['id']} (o session) at {_iso(AFTER)}: would issue, {restore_carry._UNRUN}\n"
+    assert line in capsys.readouterr().out and unrun == []
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    assert f"at {_iso(AFTER)}: issued, {restore_carry._UNRUN}\n" in capsys.readouterr().out
+    assert copy.issued == []
+    ((input_obj, row, erasure_id, verified),) = unrun
+    assert erasure_id == entry["id"] and input_obj.scope_type == "session"
+    assert verified == BEFORE.replace(tzinfo=None)
+    assert row["actor"].startswith(f"{restore_carry.ACTOR}/")
+    assert row["requested_at"] >= NOW.replace(tzinfo=None)
+    assert [op for op, _ in copy.audits] == ["erasure.request"]
+    bound = POINT - restore_carry.margin() + timedelta(seconds=1)
+    late = _erasure(AFTER) | _SESSION | {"verified_at": _iso(bound)}
+    assert _run(_record(tmp_path, late), apply=True, ch=copy.ch) == 0
+    assert [name for name, _ in copy.issued] == ["erasure"] and len(unrun) == 1
 
 
 def test_a_skipped_session_erasure_is_required_while_the_ledger_holds_its_rows(
@@ -2922,13 +3011,14 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
     reason="clickhouse binary not installed",
 )
 def test_the_best_effort_beat_is_of_a_session_build_or_an_older_one_after_the_scope() -> None:
-    """On clickhouse-local, against instances as schema.sql has it (on MergeTree: the
-    engine has no Keeper) and the migrations ledger, `_receipts_from` itself. 1.4's beat,
-    before the session scope's migration was applied, sets no bound. A build from 205 to
-    239 does, whenever it beat: a server that does not migrate at boot serves before the
-    ledger records 205. So does an older one that beat after 205 was applied: one before
-    176 pruned the newer beats an hour old after a rollback. This build's does not, and a
-    ledger with no 205 row counts every older beat."""
+    """On clickhouse-local, against instances as schema.sql has it (on MergeTree: the engine
+    has no Keeper) and the migrations ledger, `_receipts_from` itself. 1.4's beat, before
+    the session scope's migration was applied, sets no bound. A build from the session
+    scope's migration to the receipts' does, whenever it beat: a server that does not
+    migrate at boot serves before the ledger records 205. So does an older one that beat
+    after 205 was applied: one before 176 pruned the newer beats an hour old after a
+    rollback. This build's does not, and a ledger with no 205 row counts every older
+    beat."""
     from server.core import instances
     from server.erasure.app.saga import SESSION_RECEIPTS_MIGRATION
     from server.erasure.domain.scopes import SESSION_ERASURE_MIGRATION
@@ -2977,34 +3067,60 @@ def test_the_session_receipts_read_keeps_the_last_run_of_each_id() -> None:
     """On clickhouse-local, against audit_log as schema.sql has it. A completed row that
     failed after a session saga's receipt, or an apply's rerun, runs the saga again, which
     deletes the turns written since and writes another receipt under its id: the last
-    stands, with the requester and request time the first names. One an older build
-    wrote names none."""
+    stands, with the requester and request time the first names and its own census
+    time. One an older build wrote names none."""
     from server.observability.audit import audit_row
     from tests.unit import clickhouse_local
 
     scope = json.dumps({"namespace": "n", "session_id": "s1"})
 
     def receipt(
-        erasure_id: str, at: str, asked: str, requester: str = "u1", kind: str = "session"
+        erasure_id: str,
+        at: str,
+        asked: str,
+        requester: str = "u1",
+        kind: str = "session",
+        verified: str = "",
     ) -> str:
         subject = {"erasure_id": erasure_id, "scope_type": kind, "scope_value": scope}
         subject |= {"requester": requester} | ({"requested_at": asked} if asked else {})
+        subject |= {"verified_at": verified or None} if asked else {}
         when = datetime.fromisoformat(at).replace(tzinfo=UTC)
         row = audit_row("erasure.completed", "o", "n", "human:a", subject, ts=when)
         return _insert("audit_log", json.dumps(row | {"ts": at}, default=str))
 
     setup = [
         clickhouse_local.ddl("audit_log"),
-        receipt("e-1", "2026-01-01 00:00:05", "2025-12-28T09:00:00+00:00"),
-        receipt("e-1", "2026-01-02 00:00:00", "2026-01-02T00:00:00+00:00", "restore-carry"),
+        receipt(
+            "e-1",
+            "2026-01-01 00:00:05",
+            "2025-12-28T09:00:00+00:00",
+            verified="2026-01-01T00:00:04.500000+00:00",
+        ),
+        receipt(
+            "e-1",
+            "2026-01-02 00:00:00",
+            "2026-01-02T00:00:00+00:00",
+            "restore-carry",
+            verified="2026-01-01T23:59:58+00:00",
+        ),
         receipt("e-2", "2026-01-01 00:10:00", ""),
         receipt("e-3", "2026-01-01 00:20:00", "", kind="user_id"),
     ]
     rows = clickhouse_local.run(setup, restore_carry._SESSION_ERASURES)
-    got = [(r["id"], r["requester"], r["requested_at"], r["completed_at"][:19]) for r in rows]
+    got = [
+        (r["id"], r["requester"], r["requested_at"], r["completed_at"][:19], r["verified_at"])
+        for r in rows
+    ]
     assert got == [
-        ("e-2", "u1", "", "2026-01-01 00:10:00"),
-        ("e-1", "u1", "2025-12-28T09:00:00+00:00", "2026-01-02 00:00:00"),
+        ("e-2", "u1", "", "2026-01-01 00:10:00", ""),
+        (
+            "e-1",
+            "u1",
+            "2025-12-28T09:00:00+00:00",
+            "2026-01-02 00:00:00",
+            "2026-01-01T23:59:58+00:00",
+        ),
     ]
 
 

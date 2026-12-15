@@ -40,6 +40,7 @@ _TABLES = (
     "blacklist",
     "namespace_grants",
     "erasure_requests",
+    "conversations",
 )
 _DELETED = "the vault code is 4417"
 _PATTERN = "forbidden-phrase-carried"
@@ -242,17 +243,31 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
         "requester": "drill",
     }
 
-    def receipt() -> None:
+    def receipt(subject: dict[str, Any] = completion) -> None:
         ch_client.insert(
             "loom.audit_log",
             [
                 [datetime.now(UTC), "erasure.completed", o.org, o.ns, "drill"]
-                + [json.dumps(completion), old_session]
+                + [json.dumps(subject), subject["erasure_id"]]
             ],
             column_names=["ts", "event_type", "org", "namespace", "actor", "subject", "request_id"],
         )
 
     receipt()
+    # Another session's saga, whose census found the session empty before the point and
+    # whose receipt lands after it: the backup holds its deletes and the turn written
+    # since, which it kept.
+    kept_session = str(uuid.uuid4())
+    kept_scope = json.dumps({"namespace": o.ns, "session_id": "s-kept"}, sort_keys=True)
+    verified = datetime.now(UTC) - timedelta(seconds=1)
+    kept_completion = completion | {"erasure_id": kept_session, "scope_value": kept_scope}
+    kept_completion |= {"verified_at": verified.isoformat()}
+    turn = [o.org, o.ns, "a", "s-kept", "m-kept", "user", "a turn after the census"]
+    ch_client.insert(
+        "loom.conversations",
+        [[*turn, datetime.now(UTC)]],
+        column_names=["org", "namespace", "agent", "thread_id", "msg_id", "role", "content", "ts"],
+    )
     await asyncio.sleep(2.1)  # before the point less the bound
     point = datetime.now(UTC).replace(microsecond=0)
     await asyncio.sleep(1.1)  # every later write is after the point's second
@@ -294,6 +309,7 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     # after the 6 days it keeps a session saga's for a reader: the audit rows of its
     # completions, as its saga writes them, are what the store holds of it.
     receipt()
+    receipt(kept_completion)
 
     # The store's refusal rows and the pattern as written, to read back from the copy.
     refusals_sql = (
@@ -322,6 +338,8 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     assert carried_session["scope_value"] == session_scope
     # Its last run: the point falls between its receipts.
     assert datetime.fromisoformat(carried_session["at"]) > point
+    (kept,) = [e for e in entries if e["kind"] == "erasure" and e["id"] == kept_session]
+    assert datetime.fromisoformat(kept["verified_at"]) < point < datetime.fromisoformat(kept["at"])
     assert _DELETED not in record.read_text()
     redactions = {(e["memory_id"], e["version"]): e for e in entries if e["kind"] == "redaction"}
     # The head of k11's own key serves the version's text, not the restored namespace's.
@@ -478,6 +496,20 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     # The session's saga ran again in the copy under its own id.
     (session_rerun,) = [line for line in out.splitlines() if f" erasure {old_session} " in line]
     assert session_rerun.endswith(": issued, residue 0"), out
+    # The other ran no step: the copy keeps the turn written after its census, and reads
+    # it completed, so the recovery worker resumes nothing that would count the turn.
+    (unrun,) = [line for line in out.splitlines() if f" erasure {kept_session} " in line]
+    assert unrun.endswith(f": issued, {restore_carry._UNRUN}"), out
+    kept_turn = (
+        "SELECT count() FROM loom.conversations WHERE org = {o:String} "
+        "AND thread_id = 's-kept' AND msg_id = 'm-kept'"
+    )
+    assert _count(ch_client, kept_turn, o.org) == 1
+    kept_status = await o.call("erasure.status", {"erasure_id": kept_session})
+    assert kept_status["status"] == "completed" and kept_status["residue_count"] == 0
+    # The ledger's `DateTime` keeps the census's second.
+    census = datetime.fromisoformat(kept_status["verified_at"])
+    assert census.replace(tzinfo=census.tzinfo or UTC) == verified.replace(microsecond=0)
     status = await o.call("erasure.status", {"erasure_id": erasure["erasure_id"]})
     assert status["status"] == "completed" and status["residue_count"] == 0, status
     verified = datetime.fromisoformat(status["verified_at"])

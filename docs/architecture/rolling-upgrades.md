@@ -5650,7 +5650,10 @@ full stop covers it.
      `in_progress` row and fails the request when the write fails, another before the
      steps of each run again, failing that run, and its
      `erasure.completed` row before the completed ledger row, recording the saga `failed`
-     when that write fails, which the recovery worker runs again.
+     when that write fails, which the recovery worker runs again. N's receipt names the
+     time the saga's census found the session empty, which `loom restore-carry apply`
+     reads to run no step in a copy taken after it; N-1's names none, and the apply runs
+     such an erasure's every step again.
      `loom restore-carry export` refuses while the ledger no longer holds a session saga whose
      last `erasure.started` row neither its own later `erasure.completed` row nor another
      request's of the session from 7 days after that start on closes. N-1 writes

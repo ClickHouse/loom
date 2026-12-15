@@ -728,7 +728,8 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
         input.org, _erased_namespaces(input.scope_type, run.scope_value), erasure_id
     )
     census = _census(run.verify)
-    receipt = (input, row, erasure_id, run.steps, census, run.requested_at)
+    verified = run.verify.get("verified_at")
+    receipt = (input, row, erasure_id, run.steps, census, run.requested_at, verified)
     session = input.scope_type == "session"
     if session:
         # The ledger drops a session saga's rows 7 days after its request, and then the
@@ -776,11 +777,13 @@ async def _audit_completed(
     steps: list[_ErasureStepResult],
     census: dict[str, int] | None,
     requested_at: datetime,
+    verified_at: datetime | None,
     *,
     strict: bool = False,
 ) -> None:
     """The durable receipt is safe for the namespace administrator who reads it. `strict`
-    raises when its row is not written."""
+    raises when its row is not written. `verified_at` is when the census found the scope
+    empty: a session's turns written after it stay (`restore_carry._erasure`)."""
     emit = audit.emit_strict if strict else audit.emit
     await emit(
         event_type="erasure.completed",
@@ -799,9 +802,32 @@ async def _audit_completed(
                 "steps": [s.model_dump() for s in steps],
                 # Counts only: a copy of the receipt that outlives the ledger row.
                 "census": census,
+                "verified_at": as_aware_utc(verified_at).isoformat() if verified_at else None,
             },
         ),
         request_id=erasure_id,
+    )
+
+
+async def complete_session_carried(
+    input: ErasureRequestInput, row: RequestRow, erasure_id: str, verified_at: datetime
+) -> None:
+    """A session saga's receipt and completed row with no step run, for `loom
+    restore-carry apply` on a copy later than its last census, which found the session
+    empty at `verified_at`: the copy holds its deletes and the turns written since, which
+    the saga kept. A run would delete those, and so would the recovery worker's resume of
+    a checkpoint the copy holds, whose census reopens the steps. The receipt is written
+    first, as `_record_completed` writes it, and raises when it is not."""
+    requested = row["requested_at"]
+    await _audit_completed(input, row, erasure_id, [], None, requested, verified_at, strict=True)
+    names = [name for name, _ in SESSION_STEPS] + ["verify.residue"]
+    await checkpoint(
+        row=row,
+        status="completed",
+        steps_completed=sorted(names),
+        current_step=99,
+        completed_at=datetime.now(UTC).replace(tzinfo=None),
+        extra={"residue_count": 0, "residue": "{}", "verified_at": verified_at},
     )
 
 

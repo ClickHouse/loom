@@ -55,6 +55,8 @@ ACTOR = cli_actor("restore-carry")
 END = "end"
 WOULD = "would issue"
 ISSUED = "issued"
+# A session erasure whose last census is before the point (`_erasure`).
+_UNRUN = "no step: the copy is later than its last census, which found the session empty"
 SCRUBBED_WITH = "skipped: scrubbed with an earlier entry's redaction"
 # The apply's exit code when nothing failed and it names an erasure it does not carry, or
 # the point is older than the session erasures the record holds.
@@ -253,19 +255,20 @@ _BLACKLIST = (
 # export appends `LIVE_LEDGER` to this `WHERE`.
 _ERASURES = (
     "SELECT id, org, scope_type, scope_value, purge, requester, urgency, mirror_marked, "
-    "requested_at, status, completed_at FROM loom.erasure_requests FINAL WHERE "
+    "requested_at, status, completed_at, verified_at FROM loom.erasure_requests FINAL WHERE "
 )
 # The session erasures each org completed, by the audit row of their completion, which
 # outlives the ledger's rows. A session saga writes it before its completed row, and fails
 # when it is not written. A run again writes another under its id, with the request it
 # names: one after a completed row that failed, or an apply's rerun, deletes the turns
-# written since the last run, so the last stands.
+# written since the last run, so the last stands, with the time its census found the
+# session empty ('' in one an older build wrote).
 _SESSION_ERASURES = (
     "SELECT JSONExtractString(subject, 'erasure_id') AS id, org, "
     "JSONExtractString(subject, 'scope_value') AS scope_value, "
     "argMin(JSONExtractString(subject, 'requester'), ts) AS requester, "
     "argMin(JSONExtractString(subject, 'requested_at'), ts) AS requested_at, "
-    "max(ts) AS completed_at "
+    "max(ts) AS completed_at, argMax(JSONExtractString(subject, 'verified_at'), ts) AS verified_at "
     "FROM loom.audit_log WHERE event_type = 'erasure.completed' "
     "AND JSONExtractString(subject, 'scope_type') = 'session' "
     "GROUP BY id, org, scope_value ORDER BY completed_at"
@@ -560,9 +563,12 @@ async def _entries(
         if kept(r["org"]):
             yield {"kind": "blacklist", "at": _when(r.pop("created_at")), **r}
     for r in erasures:  # each completed: the export refused an unfinished one
-        left = ("status", "completed_at")
+        left = ("status", "completed_at", "verified_at")
         scope = {c: v for c, v in r.items() if c not in left}
         scope["requested_at"] = _when(r["requested_at"])
+        if r["scope_type"] == "session":
+            # The census of its last run found the session empty then: its deletes' bound.
+            scope["verified_at"] = _when(r["verified_at"]) if r["verified_at"] else ""
         yield {"kind": "erasure", "at": _when(r["completed_at"]), **scope}
     async for r in stream_rows(ch, _REVOKED, {}):
         if kept(r["org"]):
@@ -663,6 +669,7 @@ async def _session_erasures(
             "requested_at": r["requested_at"] or r["completed_at"],
             "status": "completed",
             "completed_at": r["completed_at"],
+            "verified_at": r["verified_at"] or None,
         }
         async for r in stream_rows(ch, _SESSION_ERASURES, {})
         if str(r["id"]) not in read and kept(str(r["org"]))
@@ -1802,8 +1809,10 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     copied before it reached the ledger may lack a later step's deletes. A session saga's
     run skips none: it fences no write, so the turns written after a step ran are in the
     copy, and its last run deleted them. The copy's ledger row then reads completed, with
-    a census of the copy."""
-    from server.erasure.app.saga import audit_namespace, input_from_ledger_row
+    a census of the copy. A copy later than that run's census, which found the session
+    empty, holds its deletes and the turns written since, which it kept: no step runs,
+    and its receipt and completed row are written (`saga.complete_session_carried`)."""
+    from server.erasure.app.saga import audit_namespace, complete_session_carried
     from server.erasure.store.ledger import trusted_row
 
     org, erasure_id = str(e["org"]), str(e["id"])
@@ -1815,11 +1824,22 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     if await run.ch.query_one(_APPLY_COMPLETED, params=applied):
         return "skipped: completed in the copy by an earlier apply"
     done = set(trusted["done"]) if trusted is not None and e["scope_type"] != "session" else set()
+    # Before `since`, as `_steps` judges a completion: a census in the bound before the
+    # point runs the saga again.
+    verified = datetime.fromisoformat(e["verified_at"]) if e.get("verified_at") else None
+    if verified is not None and verified >= run.since:
+        verified = None
     if not run.apply:
+        if verified is not None:
+            return f"{WOULD}, {_UNRUN}"
         return f"{WOULD} ({len(done)} steps done in the copy)" if done else WOULD
-    out = await _rerun(e, done, run.actor)
-    input_obj = input_from_ledger_row(e)
+    input_obj, row = _ledger_row(e, run.actor)
     namespace = audit_namespace(input_obj.scope_type, input_obj.scope_value)
+    if verified is not None:
+        await complete_session_carried(input_obj, row, erasure_id, to_naive_utc(verified))
+        await _audit("erasure.request", org, namespace, input_obj)
+        return f"{ISSUED}, {_UNRUN}"
+    out = await _rerun(input_obj, row, done)
     await _audit("erasure.request", org, namespace, input_obj)
     if out.status != "completed":
         return f"failed: the saga ended {out.status}: {out.failure_reason[:160]}"
@@ -1837,15 +1857,10 @@ def _not_restored() -> set[str]:
     return set(CH_AUTHORITY_STEPS) | {f"{b.name}.{verb}" for b in all_backends() for verb in verbs}
 
 
-async def _rerun(e: dict[str, Any], done: set[str], actor: str) -> Any:
-    """The saga of erasure `e` run past the steps `done` and those `_not_restored`, its
-    ledger rows written as `actor`."""
-    from server.erasure.app.saga import (
-        input_from_ledger_row,
-        request_row_template,
-        run_saga,
-        saga_session,
-    )
+def _ledger_row(e: dict[str, Any], actor: str) -> tuple[Any, Any]:
+    """The request of erasure `e` and the ledger row its run in the copy writes as
+    `actor`."""
+    from server.erasure.app.saga import input_from_ledger_row, request_row_template
 
     input_obj = input_from_ledger_row(e)
     requested = _naive(e["requested_at"])
@@ -1862,12 +1877,20 @@ async def _rerun(e: dict[str, Any], done: set[str], actor: str) -> Any:
         attempts=1,
         mirror_marked=bool(e["mirror_marked"]),
     )
+    return input_obj, row
+
+
+async def _rerun(input_obj: Any, row: Any, done: set[str]) -> Any:
+    """The saga of the request `input_obj` run past the steps `done` and those
+    `_not_restored`, its ledger rows as `row`."""
+    from server.erasure.app.saga import run_saga, saga_session
+
     async with saga_session():
         return await run_saga(
             input=input_obj,
             row=row,
-            erasure_id=str(e["id"]),
-            requested_at=requested,
+            erasure_id=str(row["id"]),
+            requested_at=row["requested_at"],
             previously_completed=done | _not_restored(),
         )
 

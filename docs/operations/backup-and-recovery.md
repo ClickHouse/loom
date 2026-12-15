@@ -660,7 +660,9 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   fails when the write fails
   ([one session](../features/memory/retention-and-erasure.md#one-session)). A run again of
   the saga, as after a completed row that failed, writes another, and the file holds the
-  last: that run deleted the turns written to the session since the one before. The export also
+  last: that run deleted the turns written to the session since the one before. Each
+  names the time the run's census found the session empty, as the ledger's completed row
+  does, and the file carries it as the erasure's `verified_at`. The export also
   refuses while the ledger no longer holds a session saga that wrote its `erasure.started`
   row and that no receipt closes: one whose receipt failed until the recovery worker
   abandoned it, one the ledger dropped unfinished, or a request that failed after the row,
@@ -738,7 +740,12 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   saga's later steps: pass `--checkpoints-after-point`, and each runs again from the
   steps done before the point. A session's saga runs every step again: it fences no
   write, so the copy holds the turns written after a step ran, which its last run
-  deleted. A checkpoint after the backup's end says the store is not
+  deleted. One whose last run's census, the file's `verified_at`, found the session empty
+  more than twice the write limit before `--point` runs no step: the copy holds that
+  run's deletes and the turns written to the session since, which the run kept. The apply
+  writes its receipt and completed row in the copy, so the recovery worker resumes no
+  checkpoint the backup copied, whose census would count those turns and run the steps
+  again. A checkpoint after the backup's end says the store is not
   that backup's copy, and a Lite copy of a stopped directory shows none. One an apply of
   the file completed is not counted. The dry run does not run the erasures, so it lists
   an entry a carried erasure removes as it would issue it; the apply runs the erasures
