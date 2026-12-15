@@ -620,6 +620,34 @@ def _trees(fake: FakeRepo) -> dict[str, dict[str, str]]:
     return {H[ns]: {p: b for p, (b, _) in fake.files[ns].items()} for ns in (TRUNK, FEATURE)}
 
 
+@pytest.mark.parametrize("namespace", [TRUNK, OTHER])
+@pytest.mark.asyncio
+async def test_a_file_retired_between_the_manifest_and_definitions_makes_the_diff_unstable(
+    world, monkeypatch, namespace: str
+) -> None:
+    fake, _ = world
+    trees = _trees(fake)
+    fake.head_set_at[namespace] = fake.clock + 10
+    old = PreviousBuild(fake, namespace, "e" * 40, [{"lib.py": None}])
+    original = fake.definition_capture
+
+    async def tree(org, ns, head, paths):
+        return trees.get(head)
+
+    async def capture(org, ns, paths, model, tier):
+        if ns == namespace and "lib.py" in fake.files[ns]:
+            old.round(0)
+            fake.symbols[ns].pop("lib.py")
+        return await original(org, ns, paths, model, tier)
+
+    monkeypatch.setattr(branch_diff, "_head_tree", tree)
+    monkeypatch.setattr(fake, "definition_capture", capture)
+    out = await branch_diff.handle_code_branch_diff(call(overlaps=namespace == OTHER))
+    assert fake.row_writes[namespace][-1][2] < fake.head_set_at[namespace]
+    assert "lib.py" in out.files_changed
+    assert not out.heads_stable
+
+
 @pytest.mark.asyncio
 async def test_a_deletion_the_head_tree_still_holds_is_fenced_by_the_tree(
     world, monkeypatch

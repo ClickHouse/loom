@@ -1333,20 +1333,17 @@ to date with `against`, and its removals are its own; otherwise some may be addi
 on `against` after the fork. The divergence is read from the git mirror both namespaces
 share, never cloned or fetched for this: two git reads, each bounded at 2 s. Without that
 mirror on the serving process, with a head the mirror lacks, or when git fails or runs out
-of time, it is `unknown` with a `reason`, and the rest of the answer stands. If a head moves, the definition reads disagree, or
+of time, it is `unknown` with a `reason`, and the rest of the answer stands. If a head moves, repeated file or definition reads disagree, or
 the checks find an unfinished publish, `heads_stable` is false. This applies to both
 sides and to overlap rows. A deletion can retire all of a file's chunks before changing
 its file row. On a compared path, and for an overlap row on every path the diff names,
 a live file row that still records chunks over an entirely tombstoned cohort is evidence
 of that retirement. Live chunks without a
 definition tag also count, including those of a file that has settled on a constant.
-A heal, a repair or a reconcile pass at the published head can tombstone rows without
-moving `git_head`. Those tombstones read as an unfinished publish until the repair
-records that it ran to its end with no failed file, and then the pair settles with no
-new commit. A repair that aborts, or fails a file after it retired a row, records no such
-end, so its tombstones keep the pair unstable. A tombstone written after that record, or
-a record for another head, does not settle it. A reconcile pass settles only when it read
-the head's tree: a pass whose `ls-tree` failed records that, and settles nothing.
+A repair at the published head can tombstone rows while `git_head` stays fixed. A
+finished heal, backfill batch, or path retirement records the identity and version
+of the tombstones it wrote. The branch diff settles those rows at that head. A retry
+that writes no tombstones leaves earlier unverified tombstones unsettled.
 
 The git checks compare captured commits with the pinned head and file blobs with its
 tree. The tree check skips a missing mirror or a head it has yet to fetch. A tree

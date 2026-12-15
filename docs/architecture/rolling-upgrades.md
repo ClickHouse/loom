@@ -6112,7 +6112,7 @@ behind does not check:
 306. **A commit an N-1 ingest worker is publishing** (`code.branch.diff`'s `heads_stable`):
      N sets a slice cursor before the first row and clears it after `git_head` moves.
      N-1 may omit that cursor for a one-round commit and clear it before publishing the
-     head. The reader repeats the definition reads to detect changes during the call.
+     head. The reader repeats the file and definition reads to detect changes during the call.
      For a deletion already in progress, a live file row that records chunks and has
      only tombstones under the served model shows a retirement. This check is scoped
      to the paths whose definitions were read and, for an overlap sibling, every path

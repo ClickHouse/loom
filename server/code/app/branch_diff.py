@@ -379,8 +379,8 @@ async def _settled(
     """Check the pinned heads and look for changes or unfinished publications.
 
     N's active commit has a slice cursor. An earlier writer can lack one: a newer
-    row version sometimes exposes its publish, and the repeated definition reads
-    detect changes during the call even on a slower writer. Before the first read,
+    row version sometimes exposes its publish, and the repeated file and definition
+    reads detect changes during the call even on a slower writer. Before the first read,
     a full deletion can retire all chunks before its live file row goes away.
     The live file row and the entirely tombstoned chunk cohort expose this case.
 
@@ -424,7 +424,25 @@ async def _settled(
                 if n in manifests
             )
         )
-        return all(held)
+        if not all(held):
+            return False
+        scoped = sorted(paths) if paths is not None else None
+        fresh_manifests = await asyncio.gather(
+            *(
+                repo.file_manifest(
+                    org,
+                    n,
+                    prefix=prefix if scoped is None else "",
+                    paths=scoped,
+                    limit=len(captured) + 1,
+                )
+                for n, captured in manifests.items()
+            )
+        )
+        return all(
+            fresh == captured
+            for fresh, captured in zip(fresh_manifests, manifests.values(), strict=True)
+        )
     return True
 
 
