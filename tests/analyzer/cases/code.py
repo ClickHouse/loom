@@ -432,6 +432,24 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The linked fixes' merge commits, one statement; the fix a bisect blames from
     await repo.merge_commits_of(ORG, NS, [1, 2])
     await repo.merge_commit_of(ORG, NS, 1)
+    # The oldest merge a why answer's blame starts from, on any branch and on one
+    await repo.ledger_horizon_row(ORG, NS, branch="" if tests_flag else "main")
+    # code.catch_up's list after a position, of files or of a folder: up to a time or to
+    # the head, on one branch or any; and the stored merged briefs of the pull requests
+    # it lists
+    for paths, dirs in ((["src/a.py"], []), ([], ["src/"])):
+        await repo.prs_merged_after(
+            ORG,
+            NS,
+            paths=paths,
+            dirs=dirs,
+            since_at=datetime(2026, 1, 1),
+            since_pr=3,
+            until_at=datetime(2026, 2, 1) if tests_flag else None,
+            branch="" if tests_flag else "main",
+            limit=101,
+        )
+    await repo.review_brief_heads(ORG, NS, [1, 2])
     # The history walk's held PRs for one UTC day
     await repo.pr_numbers_merged_on(ORG, NS, date(2026, 1, 1))
     # The bisect scan's window over the ledger

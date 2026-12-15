@@ -102,8 +102,6 @@ def served_row_value(row: Mapping[str, Any]) -> Any:
     verbatim and reads as that object (null members and strings as written); any other
     value is the column when the column holds an object and the text itself otherwise."""
     encoded = row.get("value_json") or "{}"
-    if isinstance(encoded, dict):
-        encoded = json.dumps(encoded)
     text = row.get("value")
     # A cast to the JSON type is the object check, not `isValidJSON`: a cast refuses a
     # repeated key and a scalar, so only a complete object serves its text verbatim.
@@ -114,6 +112,12 @@ def served_row_value(row: Mapping[str, Any]) -> Any:
             parsed = None
         if isinstance(parsed, dict):
             return parsed
+    if isinstance(encoded, dict):
+        try:
+            encoded = json.dumps(encoded)
+        except RecursionError:
+            # A decoded column nested deeper than the encoder writes: served as the text.
+            return text or None
     # The native JSON column holds objects, while strings and other scalar values live
     # in the text column.
     column = len(str(encoded)) > 2
@@ -122,10 +126,15 @@ def served_row_value(row: Mapping[str, Any]) -> Any:
         return None
     try:
         value = json.loads(raw)
-    except (json.JSONDecodeError, ValueError, TypeError):
-        return raw
+    except (json.JSONDecodeError, ValueError, TypeError, RecursionError):
+        return raw  # no JSON, or nested deeper than the parser reads: served as the text
     if column and isinstance(text, str) and text != raw:
-        return _spell_as_written(value, text, raw)
+        try:
+            return _spell_as_written(value, text, raw)
+        except RecursionError:
+            # The column nests to the depth the parser reads, and its second parse runs
+            # a call further down: served as the text, as one nested deeper is.
+            return raw
     return value
 
 

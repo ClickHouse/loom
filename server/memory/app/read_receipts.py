@@ -31,9 +31,10 @@ import functools
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextvars import ContextVar
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from server.core import instances, request_work
+from server.core.ch import own_write_reads
 from server.core.diagnostics import public_diagnostics
 from server.core.hashing import as_valid_unicode, hash_text
 from server.core.naming import is_reserved_name, named
@@ -41,6 +42,7 @@ from server.core.past_time import Coverage, record_bound_ns
 from server.memory.app import read_batch, recall_credit
 from server.memory.app.served_reads import reader, stack_keys
 from server.memory.domain.read_receipts import (
+    CODE_CATCH_UP,
     DOCUMENT,
     MEMORY,
     SKILL,
@@ -55,6 +57,7 @@ from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.search_types import hit_row
 from server.memory.domain.trust import row_content_sha256
 from server.memory.store import read_receipts as store
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -315,6 +318,54 @@ async def recorded(
     if not settings.read_receipts_enabled or not items:
         return set()
     return await store.request_items(org, namespace, request_id, _caller_subject(), items)
+
+
+# ------------------------------------------------------------- catch-up positions
+
+
+async def catch_up_watermark(org: str, namespace: str, item_key: str) -> int:
+    """The caller's newest catch-up position for the scope `item_key` in the code
+    namespace, 0 for none, for one older than the table's TTL, and with read receipts
+    off. Read with sequential consistency: a "mark as caught up, then reload" lands on any
+    replica and must see the position it just kept. A failed read raises."""
+    if not settings.read_receipts_enabled:
+        return 0
+    with own_write_reads():
+        return await store.cursor_watermark(
+            org, namespace, CODE_CATCH_UP, item_key, _caller_subject()
+        )
+
+
+# Why a catch-up position was not kept.
+NotKept = Literal["", "receipts_off", "replicas_behind", "already_past", "write_failed"]
+
+
+async def note_catch_up(
+    input: Any, org: str, namespace: str, item_key: str, watermark: int, *, past_kept: bool
+) -> tuple[bool, NotKept]:
+    """Keep `watermark` as the caller's catch-up position for the scope `item_key` in the
+    code namespace: one receipt row, its `actor` the token's subject (the column user
+    erasure matches) and its run `-`, so no run's reads list it. The insert is waited on,
+    never queued with the read batch, which can drop rows under load: a caller told the
+    position is kept reads it back next. A position not past the kept one is not written
+    (`already_past`), since the read takes the highest; `past_kept` says the caller listed
+    from the kept position, so its newest is past it without a read. (kept, why not):
+    `receipts_off`, `replicas_behind`, `already_past` or `write_failed`."""
+    if not settings.read_receipts_enabled:
+        return False, "receipts_off"
+    if not _replicas_can_erase():
+        return False, "replicas_behind"
+    try:
+        if not past_kept and await catch_up_watermark(org, namespace, item_key) >= watermark:
+            return False, "already_past"
+        reader = dataclasses.replace(_request_reader(input), org=org, run_id="", as_of_ns=0)
+        item = Item(CODE_CATCH_UP, namespace, item_key)
+        await store.insert_cursor(store.build_rows(reader, [(item, Noted(version=watermark))]))
+    except Exception as e:  # noqa: BLE001 — the list was served; the position stays where it was
+        degradations.partial("code_catch_up", "cursor_write_failed", e)
+        log.warning("catch-up position of %s not kept (non-fatal): %s", namespace, e)
+        return False, "write_failed"
+    return True, ""
 
 
 def _request_reader(input: Any) -> store.Reader:

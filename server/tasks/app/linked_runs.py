@@ -9,8 +9,9 @@ whole to a reader of its namespace and left out for anyone else, uncounted on th
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from collections.abc import Awaitable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
@@ -32,7 +33,7 @@ from server.tasks.store import run_checks as checks_store
 from server.tasks.store import runs as runs_store
 
 # Slices of a pair list read at once by the run and check reads.
-_CONCURRENCY = 4
+_CONCURRENCY = 4  # not a setting: one request's fan-out; the ClickHouse pool bounds the total
 _LINKED = TypeAdapter(list[LinkedRun])
 _SUMMARY = TypeAdapter(RunSummary)
 
@@ -41,12 +42,14 @@ _SUMMARY = TypeAdapter(RunSummary)
 class LinkedViews:
     """The linked runs a caller may read, by PR number (0 for direct pushes), each a
     `LinkedRun` dump; how many linked runs were left out for the caller (telemetry,
-    never on the wire); and why a part is missing (`checks_unread`, `decisions_unread`,
-    `decisions_cut`)."""
+    never on the wire); why a part is missing (`checks_unread`, `decisions_unread`,
+    `decisions_cut`); and, by PR, how many runs the caller reads the per-PR and total
+    bounds left out (a PR with none is absent)."""
 
     by_pr: dict[int, list[dict[str, Any]]]
     hidden: int
     causes: tuple[str, ...]
+    left_out: Mapping[int, int] = field(default_factory=dict)
 
 
 Pair = tuple[str, str]
@@ -87,8 +90,9 @@ async def views_for_links(
     kept = sorted(key for key in by_pair if key[1] in readable)
     full = _cut(kept, per_pr=per_pr, most=most)
     hidden = len(by_pair) - len(kept)
+    left_out = Counter(pr for pr, _, _ in kept) - Counter(pr for pr, _, _ in full)
     if not full:
-        return LinkedViews({}, hidden, ())
+        return LinkedViews({}, hidden, (), left_out)
     pairs = list(dict.fromkeys((ns, rid) for _, ns, rid in full))
     ch, causes = get_client(), list[str]()
     heads = {
@@ -129,7 +133,7 @@ async def views_for_links(
     by_pr: dict[int, list[dict[str, Any]]] = {}
     for view in _LINKED.validate_python(rows):
         by_pr.setdefault(view.pr_number, []).append(view.model_dump(mode="json"))
-    return LinkedViews(by_pr, hidden, tuple(causes))
+    return LinkedViews(by_pr, hidden, tuple(causes), left_out)
 
 
 def _cut(

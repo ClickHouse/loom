@@ -157,6 +157,21 @@ async def _overlapping(r: CodeRepo) -> Any:
     )
 
 
+async def _merged_after(r: CodeRepo) -> Any:
+    rows = await r.prs_merged_after(
+        ORG,
+        NS,
+        paths=[],
+        dirs=["src/"],
+        since_at=_START - timedelta(days=365),
+        since_pr=0,
+        until_at=None,
+        branch="",
+        limit=10,
+    )
+    return _numbers(rows)
+
+
 async def _co_change_rows(r: CodeRepo) -> Any:
     rows = await r.co_change_rows(ORG, NS, prs=10, min_together=2, min_conf=0.0, limit=100)
     return sorted((row["a"], row["b"], int(row["together"])) for row in rows)
@@ -198,6 +213,7 @@ _READS: list[tuple[str, _Read, Any, Any]] = [
         ],
     ),
     ("prs_overlapping_paths", _overlapping, [1, 2], [1, 2, 3, 4]),
+    ("prs_merged_after", _merged_after, [1, 2], [1, 2, 3, 4]),
     (
         "co_change_rows",
         _co_change_rows,

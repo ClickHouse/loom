@@ -158,6 +158,18 @@ type BlacklistSweepInput = wire.BlacklistSweepInput
 // BlacklistSweepOutput is the response from blacklist.sweep.
 type BlacklistSweepOutput = wire.BlacklistSweepOutput
 
+// BranchDiffDefinition is a model used by Loom operations.
+type BranchDiffDefinition = wire.BranchDiffDefinition
+
+// BranchDiffDivergence is a model used by Loom operations.
+type BranchDiffDivergence = wire.BranchDiffDivergence
+
+// BranchDiffOverlap is a model used by Loom operations.
+type BranchDiffOverlap = wire.BranchDiffOverlap
+
+// BranchDiffSide is a model used by Loom operations.
+type BranchDiffSide = wire.BranchDiffSide
+
 // BriefCheckout is a model used by Loom operations.
 type BriefCheckout = wire.BriefCheckout
 
@@ -229,6 +241,21 @@ type CatalogColumn = wire.CatalogColumn
 
 // CatalogTable is a model used by Loom operations.
 type CatalogTable = wire.CatalogTable
+
+// CatchUpCaller is a model used by Loom operations.
+type CatchUpCaller = wire.CatchUpCaller
+
+// CatchUpChecks is a model used by Loom operations.
+type CatchUpChecks = wire.CatchUpChecks
+
+// CatchUpCoverage is a model used by Loom operations.
+type CatchUpCoverage = wire.CatchUpCoverage
+
+// CatchUpGroup is a model used by Loom operations.
+type CatchUpGroup = wire.CatchUpGroup
+
+// CatchUpPr is a model used by Loom operations.
+type CatchUpPr = wire.CatchUpPr
 
 // CategoryEntry is a model used by Loom operations.
 type CategoryEntry = wire.CategoryEntry
@@ -356,6 +383,12 @@ type CodeBlameRangeInput = wire.CodeBlameRangeInput
 // CodeBlameRangeOutput is the response from code.blame_range.
 type CodeBlameRangeOutput = wire.CodeBlameRangeOutput
 
+// CodeBranchDiffInput is the request to code.branch.diff.
+type CodeBranchDiffInput = wire.CodeBranchDiffInput
+
+// CodeBranchDiffOutput is the response from code.branch.diff.
+type CodeBranchDiffOutput = wire.CodeBranchDiffOutput
+
 // CodeCalibrateInput is the request to code.calibrate.
 type CodeCalibrateInput = wire.CodeCalibrateInput
 
@@ -382,6 +415,12 @@ type CodeCandidateSiteWire = wire.CodeCandidateSiteWire
 
 // CodeCandidateSitesWire is a model used by Loom operations.
 type CodeCandidateSitesWire = wire.CodeCandidateSitesWire
+
+// CodeCatchUpInput is the request to code.catch_up.
+type CodeCatchUpInput = wire.CodeCatchUpInput
+
+// CodeCatchUpOutput is the response from code.catch_up.
+type CodeCatchUpOutput = wire.CodeCatchUpOutput
 
 // CodeChangedPathsInput is the request to code.changed_paths.
 type CodeChangedPathsInput = wire.CodeChangedPathsInput
@@ -445,6 +484,9 @@ type CodeCoverageWatchInput = wire.CodeCoverageWatchInput
 
 // CodeCoverageWatchOutput is the response from code.coverage.watch.
 type CodeCoverageWatchOutput = wire.CodeCoverageWatchOutput
+
+// CodeDecisionRef is a model used by Loom operations.
+type CodeDecisionRef = wire.CodeDecisionRef
 
 // CodeDiagramInput is the request to code.diagram.
 type CodeDiagramInput = wire.CodeDiagramInput
@@ -791,6 +833,12 @@ type CodeVerifyInput = wire.CodeVerifyInput
 // CodeVerifyOutput is the response from code.verify.
 type CodeVerifyOutput = wire.CodeVerifyOutput
 
+// CodeWhyInput is the request to code.why.
+type CodeWhyInput = wire.CodeWhyInput
+
+// CodeWhyOutput is the response from code.why.
+type CodeWhyOutput = wire.CodeWhyOutput
+
 // CodeWorkerStatus is a model used by Loom operations.
 type CodeWorkerStatus = wire.CodeWorkerStatus
 
@@ -946,6 +994,9 @@ type ConsolidationsListOutput = wire.ConsolidationsListOutput
 
 // ContextBlock is a model used by Loom operations.
 type ContextBlock = wire.ContextBlock
+
+// ContextDiscussion is a model used by Loom operations.
+type ContextDiscussion = wire.ContextDiscussion
 
 // ContextFetchInput is the request to context.fetch.
 type ContextFetchInput = wire.ContextFetchInput
@@ -1396,6 +1447,9 @@ type DirectoryPrefix = wire.DirectoryPrefix
 
 // DiscussionDocument is a model used by Loom operations.
 type DiscussionDocument = wire.DiscussionDocument
+
+// DiscussionHit is a model used by Loom operations.
+type DiscussionHit = wire.DiscussionHit
 
 // DiscussionParticipant is a model used by Loom operations.
 type DiscussionParticipant = wire.DiscussionParticipant
@@ -1897,6 +1951,9 @@ type InstructionsSyncInput = wire.InstructionsSyncInput
 
 // InstructionsSyncOutput is a model used by Loom operations.
 type InstructionsSyncOutput = wire.InstructionsSyncOutput
+
+// IntentSummary is a model used by Loom operations.
+type IntentSummary = wire.IntentSummary
 
 // IntentView is a model used by Loom operations.
 type IntentView = wire.IntentView
@@ -2665,6 +2722,12 @@ type LineageSupporter = wire.LineageSupporter
 
 // LinkWarningOut is a model used by Loom operations.
 type LinkWarningOut = wire.LinkWarningOut
+
+// LinkedRequirement is a model used by Loom operations.
+type LinkedRequirement = wire.LinkedRequirement
+
+// LinkedRun is a model used by Loom operations.
+type LinkedRun = wire.LinkedRun
 
 // LiveSearchHit is a model used by Loom operations.
 type LiveSearchHit = wire.LiveSearchHit
@@ -4208,6 +4271,39 @@ type QueryResultColumn = wire.QueryResultColumn
 // QuerySnapshot is a model used by Loom operations.
 type QuerySnapshot = wire.QuerySnapshot
 
+// QuestionAnswer is a model used by Loom operations.
+type QuestionAnswer = wire.QuestionAnswer
+
+// QuestionAnswerInput is the request to question.answer.
+type QuestionAnswerInput = wire.QuestionAnswerInput
+
+// QuestionAnswerOutput is the response from question.answer.
+type QuestionAnswerOutput = wire.QuestionAnswerOutput
+
+// QuestionAskInput is the request to question.ask.
+type QuestionAskInput = wire.QuestionAskInput
+
+// QuestionAskOutput is the response from question.ask.
+type QuestionAskOutput = wire.QuestionAskOutput
+
+// QuestionCount is a model used by Loom operations.
+type QuestionCount = wire.QuestionCount
+
+// QuestionLinks is a model used by Loom operations.
+type QuestionLinks = wire.QuestionLinks
+
+// QuestionOption is a model used by Loom operations.
+type QuestionOption = wire.QuestionOption
+
+// QuestionPrecedent is a model used by Loom operations.
+type QuestionPrecedent = wire.QuestionPrecedent
+
+// QuestionRef is a model used by Loom operations.
+type QuestionRef = wire.QuestionRef
+
+// QuestionSummary is a model used by Loom operations.
+type QuestionSummary = wire.QuestionSummary
+
 // Ratio is a model used by Loom operations.
 type Ratio = wire.Ratio
 
@@ -4270,6 +4366,9 @@ type RepoGroup = wire.RepoGroup
 
 // RepoPrecision is a model used by Loom operations.
 type RepoPrecision = wire.RepoPrecision
+
+// RepoRead is a model used by Loom operations.
+type RepoRead = wire.RepoRead
 
 // ReportCoverage is a model used by Loom operations.
 type ReportCoverage = wire.ReportCoverage
@@ -5210,6 +5309,9 @@ type VectorSearchStatusInput = wire.VectorSearchStatusInput
 // VectorSearchStatusOutput is a model used by Loom operations.
 type VectorSearchStatusOutput = wire.VectorSearchStatusOutput
 
+// VisibleTo is a model used by Loom operations.
+type VisibleTo = wire.VisibleTo
+
 // WebhookDeliveriesInput is the request to webhook.deliveries.
 type WebhookDeliveriesInput = wire.WebhookDeliveriesInput
 
@@ -5239,6 +5341,9 @@ type WebhookRemoveInput = wire.WebhookRemoveInput
 
 // WebhookRemoveOutput is the response from webhook.remove.
 type WebhookRemoveOutput = wire.WebhookRemoveOutput
+
+// WhyPr is a model used by Loom operations.
+type WhyPr = wire.WhyPr
 
 // WorkerAccountChoice is a model used by Loom operations.
 type WorkerAccountChoice = wire.WorkerAccountChoice
@@ -5423,6 +5528,7 @@ type Client struct {
 	Procedure        ProcedureService
 	Profile          ProfileService
 	ProfileSchema    ProfileSchemaService
+	Question         QuestionService
 	Run              RunService
 	Session          SessionService
 	Skill            SkillService
@@ -5476,6 +5582,7 @@ func (c *Client) initServices() {
 	c.Procedure = ProcedureService{client: c.clientTransport}
 	c.Profile = ProfileService{client: c.clientTransport}
 	c.ProfileSchema = ProfileSchemaService{client: c.clientTransport}
+	c.Question = QuestionService{client: c.clientTransport}
 	c.Run = RunService{client: c.clientTransport}
 	c.Session = SessionService{client: c.clientTransport}
 	c.Skill = SkillService{client: c.clientTransport}
@@ -5603,6 +5710,9 @@ type ProfileService struct{ client *clientTransport }
 
 // ProfileSchemaService provides the operations on Client.ProfileSchema.
 type ProfileSchemaService struct{ client *clientTransport }
+
+// QuestionService provides the operations on Client.Question.
+type QuestionService struct{ client *clientTransport }
 
 // RunService provides the operations on Client.Run.
 type RunService struct{ client *clientTransport }
@@ -5854,6 +5964,23 @@ func (s CodeService) BlameRange(ctx context.Context, in CodeBlameRangeInput) (*C
 	return callOperation[CodeBlameRangeOutput](s.client, ctx, "code.blame_range", in)
 }
 
+// BranchDiff calls code.branch.diff.
+// Use WithInput to supply additional request fields.
+func (s CodeService) BranchDiff(ctx context.Context, against string, opts ...Option[CodeBranchDiffInput]) (*CodeBranchDiffOutput, error) {
+	in := applyOptions(opts)
+	in.Against = against
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeBranchDiffOutput](s.client, ctx, "code.branch.diff", in)
+}
+
 // Calibrate calls code.calibrate.
 // Use WithInput to supply additional request fields.
 func (s CodeService) Calibrate(ctx context.Context, opts ...Option[CodeCalibrateInput]) (*CodeCalibrateOutput, error) {
@@ -5900,6 +6027,22 @@ func (s CodeService) Callers(ctx context.Context, opts ...Option[CodeCallersInpu
 		in.Org = Ptr(s.client.identity.Org)
 	}
 	return callOperation[CodeCallersOutput](s.client, ctx, "code.callers", in)
+}
+
+// CatchUp calls code.catch_up.
+// Use WithInput to supply additional request fields.
+func (s CodeService) CatchUp(ctx context.Context, opts ...Option[CodeCatchUpInput]) (*CodeCatchUpOutput, error) {
+	in := applyOptions(opts)
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeCatchUpOutput](s.client, ctx, "code.catch_up", in)
 }
 
 // ChangedPaths calls code.changed_paths.
@@ -6732,6 +6875,20 @@ func (s CodeService) VerifyCitations(ctx context.Context, text string, opts ...O
 		in.Org = Ptr(s.client.identity.Org)
 	}
 	return callOperation[CodeVerifyCitationsOutput](s.client, ctx, "code.verify_citations", in)
+}
+
+// Why calls code.why.
+func (s CodeService) Why(ctx context.Context, in CodeWhyInput) (*CodeWhyOutput, error) {
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeWhyOutput](s.client, ctx, "code.why", in)
 }
 
 // BudgetSet calls collection.budget_set.
@@ -11561,6 +11718,36 @@ func (s ProfileSchemaService) Set(ctx context.Context, in ProfileSchemaSetInput)
 	return callOperation[ProfileSchemaSetOutput](s.client, ctx, "profile_schema.set", in)
 }
 
+// Answer calls question.answer.
+func (s QuestionService) Answer(ctx context.Context, in QuestionAnswerInput) (*QuestionAnswerOutput, error) {
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[QuestionAnswerOutput](s.client, ctx, "question.answer", in)
+}
+
+// Ask calls question.ask.
+// Use WithInput to supply additional request fields.
+func (s QuestionService) Ask(ctx context.Context, opts ...Option[QuestionAskInput]) (*QuestionAskOutput, error) {
+	in := applyOptions(opts)
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[QuestionAskOutput](s.client, ctx, "question.ask", in)
+}
+
 // Active calls run.active.
 // Use WithInput to supply additional request fields.
 func (s RunService) Active(ctx context.Context, opts ...Option[RunActiveInput]) (*RunActiveOutput, error) {
@@ -12708,9 +12895,11 @@ var operationPolicies = map[string]operationPolicy{
 	"code.backport_gaps":                     {idempotent: true, readOnly: true},
 	"code.bisect_candidates":                 {idempotent: true, readOnly: true},
 	"code.blame_range":                       {idempotent: true, readOnly: true},
+	"code.branch.diff":                       {idempotent: true, readOnly: true},
 	"code.calibrate":                         {idempotent: false, readOnly: false},
 	"code.callees":                           {idempotent: true, readOnly: true},
 	"code.callers":                           {idempotent: true, readOnly: true},
+	"code.catch_up":                          {idempotent: true, readOnly: true},
 	"code.changed_paths":                     {idempotent: true, readOnly: true},
 	"code.context_pack":                      {idempotent: true, readOnly: true},
 	"code.context_packs":                     {idempotent: true, readOnly: true},
@@ -12767,6 +12956,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.trace":                             {idempotent: true, readOnly: true},
 	"code.verify":                            {idempotent: true, readOnly: true},
 	"code.verify_citations":                  {idempotent: true, readOnly: true},
+	"code.why":                               {idempotent: true, readOnly: true},
 	"collection.budget_set":                  {idempotent: true, readOnly: false},
 	"collection.create":                      {idempotent: true, readOnly: false},
 	"collection.delete":                      {idempotent: true, readOnly: false},
@@ -13133,6 +13323,8 @@ var operationPolicies = map[string]operationPolicy{
 	"profile_schema.clear":                   {idempotent: true, readOnly: false},
 	"profile_schema.get":                     {idempotent: true, readOnly: true},
 	"profile_schema.set":                     {idempotent: true, readOnly: false},
+	"question.answer":                        {idempotent: false, readOnly: false},
+	"question.ask":                           {idempotent: true, readOnly: false},
 	"run.active":                             {idempotent: true, readOnly: true},
 	"run.begin":                              {idempotent: true, readOnly: false},
 	"run.compare_revisions":                  {idempotent: true, readOnly: true},

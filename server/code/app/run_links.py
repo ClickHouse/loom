@@ -1,8 +1,9 @@
 """The commits and pull requests a run produced (`loom.code_run_links`): what a run reports
 (`record`), what `run.get` shows of them (`for_run`), the runs linked to pull requests and
-direct pushes (`for_prs`, `direct_for_shas`, `linked_runs`), and the PR history worker's
-two steps, the markers a PR body's `Loom-Run:` trailer writes (`record_trailers`) and the
-resolution of pending commits to pull requests (`resolve_pending`).
+direct pushes (`for_prs`, `direct_for_shas`, `linked_runs`, and `linked_runs_in` for a code
+answer), and the PR history worker's two steps, the markers a PR body's `Loom-Run:`
+trailer writes (`record_trailers`) and the resolution of pending commits to pull requests
+(`resolve_pending`).
 
 A link row copies its run's identity tuple whoever writes it, and as `actor` the run's
 person: from the run's live state, else the writer's `label_actor()`. A trailer marker
@@ -21,14 +22,17 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
 from server.auth.authz import row_reach
+from server.code.api.models_common import CodeDecisionRef
 from server.code.app.repo_scope import (
+    namespace_repo_tag,
     readable_repo_namespace,
     repositories_by_id,
     trunk_namespace_of,
 )
+from server.code.app.spans import code_span, span_attrs
 from server.code.domain.index.blame_range import landed_pr_of
 from server.code.domain.index.remote import repo_tag
-from server.code.domain.index.repos import RegistryUnread
+from server.code.domain.index.repos import RegistryUnread, require_registry_read
 from server.code.domain.run_links import (
     SOURCE_CLASS,
     TRAILER_MARKER_VERSION,
@@ -48,11 +52,13 @@ from server.code.store import run_links as store
 from server.code.store.run_links import RunLinkRow
 from server.core.ch import get_client, own_write_reads, query_tag
 from server.core.datetimes import iso_utc_ms, naive_utc_now_ms, parse_iso_dt, to_naive_utc
+from server.core.errors import caller_text
+from server.identity.app.request_scope import request_narrowed
 from server.memory.domain.provenance import source_class_for
 from server.observability import degradations, metrics
 from server.operations.base import Role
 from server.settings import settings
-from server.tasks.api.models_run import RunCode, RunCommit, RunPending, RunPr
+from server.tasks.api.models_run import LinkedRun, RunCode, RunCommit, RunPending, RunPr
 from server.tasks.app.linked_runs import LinkedViews, views_for_links
 from server.tasks.app.run import run_sessions
 from server.workers import pass_context
@@ -66,6 +72,7 @@ CURSOR_KEY = "run_links_cursor"
 # The trunk's first-parent commits the resolver reads, newest first.
 FIRST_PARENT_DEPTH = 5000
 # How long one mirror read of the resolver may take.
+# not a setting: a read that runs out leaves the links pending for the next pass
 MIRROR_TIMEOUT_S = 20.0
 # Run ids one trailer step locates at once.
 _SESSION_READS = 8
@@ -527,6 +534,57 @@ async def linked_runs(
     return await views_for_links(org, [*linked.result(), *direct.result()], **view)
 
 
+async def linked_runs_in(
+    org: str, ns: str, prs: Sequence[int], *, op: str, **view: Any
+) -> LinkedViews:
+    """The runs linked to `prs` of the repository configured for code namespace `ns`, as
+    `linked_runs` reads them for the caller, for code answer `op`. Empty, with no link
+    read, for a narrowed token, whose scope run goals and decisions are not filtered by,
+    and for a namespace with no repository. A failed read, an unread repository registry
+    included, is noted `<op>: runs_unread` and answers empty: the answer serves without
+    its runs."""
+    if not prs or request_narrowed():
+        return LinkedViews({}, 0, ())
+    with code_span(f"{op.removeprefix('code.')}.runs", seeds=len(prs)) as sp:
+        try:
+            # `namespace_repo_tag` answers '' while the registry is unread, as for no repository
+            require_registry_read()
+            repo_id = namespace_repo_tag(org, ns).removeprefix("repo:")
+            views = await linked_runs(org, repo_id, prs=prs, **view)
+        except Exception as e:  # noqa: BLE001 — the code answer serves without its runs
+            degradations.partial(op, "runs_unread", e)
+            return LinkedViews({}, 0, ())
+        span_attrs(sp, results=sum(map(len, views.by_pr.values())))
+    return views
+
+
+def run_decision_refs(
+    runs: Iterable[LinkedRun], seen: set[tuple[str, str]], limit: int
+) -> list[dict[str, Any]]:
+    """The decisions `runs` recorded as `CodeDecisionRef` dumps (`via: run`, in the run's
+    namespace), runs in their order and each run's newest first, at most `limit`. A
+    (namespace, key) in `seen` is left out; each one listed is added to it."""
+    out: list[dict[str, Any]] = []
+    for run in runs:
+        for d in run.decisions or ():
+            key = (run.namespace, d.memory_key)
+            if key in seen:
+                continue
+            if len(out) >= limit:
+                return out
+            seen.add(key)
+            line = f"{d.scenario} -> {d.outcome}" if d.outcome else d.scenario
+            ref = CodeDecisionRef(
+                memory_key=d.memory_key,
+                namespace=run.namespace,
+                line=line[:300],
+                via="run",
+                run_id=run.run_id,
+            )
+            out.append(ref.model_dump())
+    return out
+
+
 # ------------------------------------------------------------------ worker
 
 
@@ -699,7 +757,7 @@ async def resolve_pending(cfg: Any, repo: Any, result: Any) -> None:
         with query_tag(LINKS_TAG):
             done = await _resolve(cfg, repo)
     except Exception as e:  # noqa: BLE001 — link resolution never fails the PR history pass
-        result.errors.append(f"{cfg.label} run links: {type(e).__name__}: {e}")
+        result.errors.append(f"{cfg.label} run links: {caller_text(e)}")
         logger.warning("code_pr_history: run links of %s left pending: %s", cfg.label, e)
         return
     result.links_resolved += done.resolved

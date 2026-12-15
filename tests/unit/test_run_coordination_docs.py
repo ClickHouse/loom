@@ -32,8 +32,14 @@ from tests.unit._docs_tables import (
 
 ROOT = Path(__file__).resolve().parents[2]
 DOCS = ROOT / "docs"
-PAGES = {"runs": DOCS / "features" / "runs.md"}
-SURFACES = {"runs": "## Every action on every surface"}
+PAGES = {
+    "runs": DOCS / "features" / "runs.md",
+    "history": DOCS / "features" / "code-index" / "history-and-prs.md",
+}
+SURFACES = {
+    "runs": "## Every action on every surface",
+    "history": "## Every action on every surface",
+}
 COLUMNS = [
     "Action",
     "Op and fields",
@@ -56,9 +62,20 @@ ACTIONS: dict[str, list[str]] = {
         "Change the deployment's run settings",
         "Record what a run is changing and hear of overlaps",
         "Find the runs of a pull request",
+        "Close a run with a summary, checks and commits",
+        "Fill a run's summary from a saved brief",
+        "Choose who sees a run's presence",
+    ],
+    "history": [
+        "Read a review brief in call order",
+        "List the runs linked to merged pull requests",
+        "Review an open pull request with its runs' evidence",
+        "Why a line exists",
+        "Catch up on an area",
+        "Mark an area as caught up",
     ],
 }
-BEFORE = {"runs": "## Before you start"}
+BEFORE = {"runs": "## Before you start", "history": "## Before you start"}
 BEFORE_COLUMNS = ["Capability", "Needs", "Without it"]
 BEFORE_ROWS: dict[str, list[str]] = {
     "runs": [
@@ -66,14 +83,35 @@ BEFORE_ROWS: dict[str, list[str]] = {
         "Radius overlaps and `changed_on_trunk`",
         "Commits and PRs linked to merged pull requests",
         "Runs of a PR by number",
-    ]
+        "Across people: overlaps with a teammate's run in a namespace you do not read",
+    ],
+    "history": ["Reading order of a review brief", "Why a line exists", "Catch up on an area"],
 }
 # The hand-written Python SDK classes a cell may name, by module.
 PY_CLASSES = {
     "RunClient": "loom.run",
     "RunScope": "loom.run",
     "DeploymentClient": "loom.deployment",
+    "CodeClient": "loom.code",
 }
+# The sentences the pages quote, each printed by a surface as one literal.
+SURFACE_SENTENCES = (
+    "No run you can read is linked. Runs are shared through a team namespace or a grant.",
+    "No run you can read has this id.",
+    "Couldn't read this run's live state.",
+    "Written when the run ends.",
+    "Not recorded: conversation recording is off for this session.",
+    "No summary recorded.",
+    "Couldn't read this run's checks, or which requirements they cover.",
+    "Edited paths are kept for 30 days.",
+    "It waits on a question in an inbox you do not read.",
+)
+# Where a surface prints them: the Python SDK's commands, the dashboard and the plugin.
+_SURFACE_SOURCES = (
+    ROOT / "sdk" / "python" / "loom",
+    ROOT / "frontend" / "src",
+    ROOT / "integrations" / "claude-code-plugin",
+)
 _ARCHITECTURE = DOCS / "architecture" / "run-coordination.md"
 # The dashboard's sidebar, which names each admin page, and the client of its admin routes.
 _SIDEBAR = ROOT / "frontend" / "src" / "layout" / "Sidebar.tsx"
@@ -274,6 +312,14 @@ def test_settings_the_pages_name_exist() -> None:
         assert named <= known, f"{page.name}: {sorted(named - known)}"
 
 
+def test_client_coverage() -> None:
+    """The runs page holds the client coverage; every other page links to it."""
+    assert section(PAGES["runs"], "### Client coverage").strip()
+    for page, path in PAGES.items():
+        if page != "runs":
+            assert "runs.md#client-coverage" in path.read_text(), page
+
+
 def test_the_sections_the_pages_link_to_exist() -> None:
     for heading in (
         "## Live state",
@@ -282,5 +328,30 @@ def test_the_sections_the_pages_link_to_exist() -> None:
         "### Client coverage",
         "### Runs of a pull request",
         "## Intents and overlaps",
+        "### Overlaps you cannot see in full",
+        "## Who sees a run",
     ):
         assert section(PAGES["runs"], heading).strip(), heading
+
+
+def _surface_literals() -> str:
+    """Every non-test source of the surfaces, joined, with Python's implicit string
+    joins undone so a sentence split over lines reads as one literal."""
+    texts = []
+    for root in _SURFACE_SOURCES:
+        for path in root.rglob("*"):
+            if path.suffix not in {".py", ".ts", ".tsx", ".mjs"} or ".test." in path.name:
+                continue
+            if "tests" in path.parts or "node_modules" in path.parts:
+                continue
+            texts.append(path.read_text(encoding="utf-8"))
+    return re.sub(r'"\s*\n\s*"', "", "\n".join(texts))
+
+
+def test_quoted_sentences_are_printed_by_a_surface() -> None:
+    printed = _surface_literals()
+    for page in PAGES.values():
+        text = " ".join(page.read_text(encoding="utf-8").split())
+        for sentence in SURFACE_SENTENCES:
+            if sentence in text:
+                assert sentence in printed, f"{page.name}: no surface prints {sentence!r}"
