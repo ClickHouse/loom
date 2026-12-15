@@ -1016,6 +1016,62 @@ publishes an agent's write and writes no drafts effect. Turning Agent drafts on 
 refused until every live replica runs migration 241 (`require_review_ready`), and the
 drafts an N-1 write overtook read outdated ([rule 291](rolling-upgrades.md)).
 
+## Review: where rules live
+
+A namespace's and a collection's rules are one `loom.document_rules` row each, keyed by
+`(org, namespace)`. A namespace's rules are set through `namespace.register`; a
+collection's through `collection.document_rules_set`, which takes a `col-` name and
+answers 422 `not_a_collection` for any other. Both write through
+`document_rules.set_namespace_rules` under the namespace's account claim and the rules
+lease, with the same person, sign-in and fleet checks, and the same audit rows.
+`collection.document_rules_set` also needs ADMIN on the collection and records one
+`collection.document_rules` row with the fields it changed (`from`, `to`, `channel`).
+
+**A collection's rules cover it alone.** The judge reads one row, the document's
+namespace's, by key; nothing is inherited down the collection tree. Inheriting would make
+every agent write read its collection's ancestors with sequential consistency, and a
+moved collection would change the rules of its documents without anyone setting them.
+`collection.document_rules_set` answers `children_without`: the collections below it, at
+any depth (the cached sharing tree, `sharing.MAX_DEPTH` levels, nearest first), that the
+caller's token reaches (`sharing.roles`) and that lack a rule the call set, read with
+sequential consistency, at most 100. A child lacks a prefix it does not hold, Agent
+drafts when the call turned them on and it holds them off, or another automatic-anchors
+switch or repository; a child holding more than the call set lacks nothing. The
+dashboard's **Apply to child collections** reads each child's rules just before and sends
+one call per child the person administers with what it lacks added to what it holds: the
+prefixes it does not hold after its own, and Agent drafts when the parent holds them. It
+never removes a prefix or turns Agent drafts off on a child.
+
+**A new child copies its parent.** `collection.create` copies the parent's row to the
+child (`document_rules.copy_rules`) under the child's rules lease and the account claim
+it already holds, before the collection's tree row. The tree row lists the collection and
+lets the parent's grants reach it, so nothing admits a write to it before it holds its
+rules. A failed copy fails the create with nothing in the tree, and a retry copies again;
+a rules row for a name in no tree admits nothing. Such a row stays under a name that is
+free again; the name's next create, at the top level or inside a collection without
+rules, writes the defaults over it, so a new collection never starts with another
+parent's rules. The copy keeps who set each rule and is audited as a set prefix or
+policy, with `copied_from`.
+
+**Reads.** `collection.list` reads the rules of the page's collections in one statement
+with sequential consistency (`document_rules.served_rows`), so a list read again after a
+save shows it, and answers each row's `document_rules`; a failed read answers the list
+without them, noted as a degradation. `namespace.get` reads one namespace's or
+collection's rules with sequential consistency too (`document_rules.served_of`): the
+dashboard's prefix edits, Apply to child collections and Protect every document send a
+whole prefix list built on that read, taken just before each call, which would drop a
+prefix set a moment earlier if the read missed it. `knowledge.list` with `protected`
+reads the listed namespaces' rules with sequential consistency (503 `rules_unread` when
+they cannot be read) and keeps a document protected one by one or under one of their
+prefixes (`documents.protected_term`). A mirrored copy holds no protection of its own,
+but a prefix covers its address as it covers a document's: the mirrored leg keeps the
+copies a prefix of their namespace covers before it cuts the page. `namespace.list_mine`
+with `include_review_counts` counts open drafts and open marks only on the namespaces
+where the gate admits the caller at writer, asked for every active row, since a viewer
+grant may sit under an ancestor collection's or a group's writer grant: no weekly
+reminder covers a collection, so the Review rail is where a collection's drafts are
+counted.
+
 ## Clearing and history
 
 **What a write answers.** Each document write's plan knows the open marks it read under

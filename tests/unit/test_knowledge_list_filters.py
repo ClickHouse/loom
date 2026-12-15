@@ -202,6 +202,26 @@ async def test_list_filters_by_date_under_a_mirror(mirror: tuple[Any, Any]) -> N
     assert len(await _selected(plan)) == 5
 
 
+async def test_covered_keeps_a_copy_before_the_page_is_cut(mirror: tuple[Any, Any]) -> None:
+    """With `covered` (`knowledge.list protected`), only the copies it holds by their
+    served address are selected, before the page is cut: a page of one still finds the
+    one covered copy behind two newer ones. Fails when the mirrored leg ignores it or
+    filters after the cut."""
+    plan, add = mirror
+    for uri in ("adr/001", "notes/a", "notes/b"):
+        add(uri, SINCE)
+    input = KnowledgeListInput(org="acme", namespace="team", limit=1)
+    items = await source_listing.select(
+        plan,
+        input,
+        None,
+        namespaces=["team"],
+        covered=lambda namespace, uri: namespace == "team" and uri.startswith("adr/"),
+    )
+    assert [source_listing._family(item)[1] for item in items] == ["adr/001"]
+    assert len(await _selected(plan, limit=1)) == 2
+
+
 def _tagged(uri: str, tags: list[str], *, written: str) -> str:
     listed = ", ".join(f"'{tag}'" for tag in tags)
     return (

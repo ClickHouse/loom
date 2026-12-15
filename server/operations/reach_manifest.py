@@ -250,6 +250,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "collection.document_rules_set": (
+        "sdk_method",
+        "dashboard",
+    ),
     "collection.list": (
         "sdk_method",
         "plugin_hook",

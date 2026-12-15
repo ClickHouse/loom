@@ -637,6 +637,7 @@ class KnowledgeClient:
         exclude_replaced: bool = False,
         has_open_draft: bool = False,
         my_drafts: bool = False,
+        protected: bool = False,
     ) -> dict[str, Any]:
         """Paginated listing of this namespace's documents, or several namespaces' as one.
 
@@ -682,10 +683,12 @@ class KnowledgeClient:
         row of one carries `replaced_by` otherwise). `has_open_draft=True` keeps the
         documents with an open draft (in the namespaces you write) and `my_drafts=True`
         those you hold a draft of from the last 30 days; either answers the drafts in
-        `drafts`, and neither combines with `delimiter`. Raises `NotAppliedError` when the
-        server that answered does not know `delimiter`, `stale`, `repo`, `mine`,
-        `holds_hidden_text`, `hidden_not_checked`, `exclude_replaced`, `has_open_draft` or
-        `my_drafts`."""
+        `drafts`, and neither combines with `delimiter`. `protected=True` keeps the
+        protected documents: those a person protected one by one and those under a
+        protected prefix; it does not combine with `delimiter`. Raises `NotAppliedError`
+        when the server that answered does not know `delimiter`, `stale`, `repo`, `mine`,
+        `holds_hidden_text`, `hidden_not_checked`, `exclude_replaced`, `has_open_draft`,
+        `my_drafts` or `protected`."""
         payload = self._scope()
         payload.update(
             {
@@ -726,6 +729,8 @@ class KnowledgeClient:
             payload["has_open_draft"] = True
         if my_drafts:
             payload["my_drafts"] = True
+        if protected:
+            payload["protected"] = True
         payload.update(_date_range(since, until))
         return await self._agent.transport.post("/v1/knowledge.list", payload)
 

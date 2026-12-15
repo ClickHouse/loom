@@ -68,6 +68,23 @@ class RulesRow(TypedDict):
     review_channel: str
 
 
+def default_rules() -> dict[str, Any]:
+    """The rule columns, with who set each, of a namespace that holds no row."""
+    return {
+        "document_repo": "",
+        "document_repo_ref": "",
+        "document_auto_anchors": 1,
+        "auto_anchors_set_by": "",
+        "auto_anchors_set_at": None,
+        "auto_anchors_channel": "",
+        "protected_prefixes": [],
+        "document_review": "off",
+        "review_set_by": "",
+        "review_set_at": None,
+        "review_channel": "",
+    }
+
+
 def rules_row(org: str, namespace: str, existing: RulesRow | None, **fields: Any) -> RulesRow:
     """The next version of the namespace's row: every column of `existing` (the defaults
     for none), then `fields`, at a version past the one read."""
@@ -77,18 +94,8 @@ def rules_row(org: str, namespace: str, existing: RulesRow | None, **fields: Any
         "agent": "-",
         "user_id": "-",
         "session_id": "-",
-        "document_repo": "",
-        "document_repo_ref": "",
-        "document_auto_anchors": 1,
-        "auto_anchors_set_by": "",
-        "auto_anchors_set_at": None,
-        "auto_anchors_channel": "",
         "updated_by": "",
-        "protected_prefixes": [],
-        "document_review": "off",
-        "review_set_by": "",
-        "review_set_at": None,
-        "review_channel": "",
+        **default_rules(),
     }
     if existing is not None:
         row.update(existing)

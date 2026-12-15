@@ -3,6 +3,8 @@
  *  `reason_text`, a finding's `detail` and `remedy`, a place's `detail`, a `skipped`
  *  reason) are printed as served and never rebuilt here. A `{name}` is filled by
  *  `docsText`. */
+import { fmtInt } from "./format";
+
 export const DOCS_TEXT = {
   // InYourSessions: what taking a namespace or a collection up gives the caller's sessions.
   "ui.sessions.memory_taken": "In your sessions: its guide and pinned memories at session start.",
@@ -159,7 +161,7 @@ export const DOCS_TEXT = {
   // Settings: the namespace's document rules and the repository's Markdown form.
   "ui.settings.group": "Documents",
   "ui.settings.auto_anchors": "Automatic anchors",
-  "ui.settings.auto_anchors_hint": "Names written as code in this namespace's documents become anchors.",
+  "ui.settings.auto_anchors_hint": "Names written as code in documents here become anchors.",
   "ui.settings.document_repo": "Documents here describe repository",
   "ui.settings.none": "None",
   "ui.settings.exclusions": "The repository leaves these documents out of automatic anchors:",
@@ -277,8 +279,97 @@ export const DOCS_TEXT = {
   "ui.checks.repo_not_run_one": "1 check not run",
   "ui.checks.open_library": "Open in Library",
   "ui.checks.switched": "Switched to {namespace}",
+  // A place's document rules (Agent drafts, protected prefixes), a collection's Document
+  // rules dialog, a document's protection and the Library's Protected filter.
+  "ui.review.agent_drafts": "Agent drafts (documents)",
+  "ui.review.agent_drafts_off": "Off",
+  "ui.review.agent_drafts_on": "Agent drafts",
+  "ui.review.agent_drafts_hint":
+    "Agent edits to existing documents wait for a person. New documents an agent creates publish at once unless a protected prefix covers them or they replace an existing document; agent deletes, moves and metadata edits are refused. The repository mirror and source sync are exempt. Protected documents refuse agents even when drafts are on. Standard and My coding agent tokens count as agents; sign-in, loom login and --user-token count as people, and an agent that can run commands as a person acts as that person. Keep pages agents maintain in a namespace without Agent drafts.",
+  "ui.review.single_user_hint": "On this single-user server only MCP calls count as agents.",
+  "ui.review.sign_in_off": "Sign-in is off on this server, so document review would not hold.",
+  "ui.review.not_a_person": "Only a person changes document rules. Sign in as a person.",
+  "ui.review.drafts_on": "With Agent drafts on:",
+  "ui.review.drafts_on_held":
+    "An agent's edit of a published document waits as a draft until a person publishes or rejects it.",
+  "ui.review.drafts_on_readers": "Readers keep getting the published revision meanwhile.",
+  "ui.review.drafts_on_refused": "Agents cannot delete, move or retag published documents here.",
+  "ui.review.prefixes": "Protected prefixes",
+  "ui.review.prefixes_hint":
+    "Agents cannot create or change a document whose address starts with one of these, now or later; a person still can.",
+  "ui.review.prefixes_none": "No protected prefixes.",
+  "ui.review.prefix_all": "every document here",
+  "ui.review.prefix_set_by": "set by {name}",
+  "ui.review.prefix_set_by_day": "set by {name}, {day}",
+  "ui.review.prefix_remove": "Remove {prefix}",
+  "ui.review.prefix_add": "Add a prefix",
+  "ui.review.prefix_held": "That prefix is protected already.",
+  "ui.review.prefix_too_long": "A prefix holds at most {n} characters.",
+  "ui.review.prefixes_max": "At most {n} prefixes.",
+  "ui.review.protect_all_here": "Protect every document here",
+  "ui.review.remove": "Remove",
+  "ui.review.add": "Add",
+  "ui.review.saved": "Document rules saved",
+  "ui.review.rules_unknown": "This server does not set document rules yet.",
+  "ui.review.dialog_title": "Document rules · {collection}",
+  "ui.review.loading": "Loading document rules",
+  "ui.review.one_collection": "Applies to this collection only.",
+  "ui.review.no_reminder": "No weekly reminder covers a collection; its drafts are counted on the Review rail.",
+  "ui.review.children": "Collections inside it",
+  "ui.review.children_none": "None.",
+  "ui.review.summary_drafts": "Agent drafts on",
+  "ui.review.summary_prefixes": "{n} protected prefixes",
+  "ui.review.summary_prefixes_one": "1 protected prefix",
+  "ui.review.summary_none": "No document rules",
+  "ui.review.lacks": "lacks these rules",
+  "ui.review.not_administered": "you do not administer this collection",
+  "ui.review.apply": "Apply to child collections",
+  "ui.review.apply_adds":
+    "Adds these protected prefixes and Agent drafts to each collection inside it that you administer; nothing they hold is removed.",
+  "ui.review.apply_skipped": "{name}: skipped, you do not administer it",
+  "ui.review.apply_done": "{name}: applied",
+  "ui.review.apply_held": "{name}: holds these rules already",
+  "ui.review.failed": "{name}: {reason}",
+  "ui.review.not_served": "This server does not set a collection's document rules yet.",
+  "ui.review.menu_rules": "Document rules…",
+  "ui.review.menu_protect_all": "Protect every document…",
+  "ui.review.protected_by": "Protected by {name}",
+  "ui.review.protected_by_day": "Protected by {name}, {day}",
+  "ui.review.protected_under": "Under {prefix} (protected)",
+  "ui.review.protected_all": "Every document here is protected",
+  "ui.review.remove_protection": "Remove protection",
+  "ui.review.protect": "Protect",
+  "ui.review.protect_selected": "Protect…",
+  "ui.review.protect_title": "Protect {n} documents?",
+  "ui.review.protect_title_one": "Protect 1 document?",
+  "ui.review.protect_text": "Agents cannot change or delete these documents; a person still can.",
+  "ui.review.protect_repo_skipped":
+    "{n} repository documents are skipped: they are read-only here already; protect their files in the repository.",
+  "ui.review.protect_repo_skipped_one":
+    "1 repository document is skipped: it is read-only here already; protect its file in the repository.",
+  "ui.review.protect_already": "{n} of them are protected already.",
+  "ui.review.protect_collection_title": "Protect every document in {collection}?",
+  "ui.review.protect_collection_text":
+    "Agents cannot create or change any document in {collection}, now and later; a person still can.",
+  "ui.review.protect_not_covered": "Not covered: the collections inside it ({collections}). Each takes its own rules.",
+  "ui.review.protected_collection": "Every document in {collection} is protected",
+  "ui.review.protected_done": "Protected {n} documents",
+  "ui.review.protected_done_one": "Protected 1 document",
+  "ui.review.protected_only": "Protected only",
+  "ui.review.protected_only_hint": "Only the documents an agent cannot change",
+  "ui.review.protected_ignored": "The Protected filter is not available on this deployment yet.",
+  "ui.review.none_protected": "None of the selected documents was protected one by one.",
+  "ui.review.remove_failed": "Couldn't remove protection from {name}",
+  "ui.review.removed": "Removed protection from {n} documents",
+  "ui.review.removed_one": "Removed protection from 1 document",
+  "ui.review.tree_prefixes": "Protects documents from agents",
+  "ui.review.tree_prefixes_named": "{place} protects documents from agents",
+  "ui.review.tree_drafts": "Agent edits wait as drafts",
+  "ui.review.tree_drafts_named": "In {place}, agent edits wait as drafts",
   // Dialog words.
   "ui.dialog.cancel": "Cancel",
+  "ui.dialog.close": "Close",
+  "ui.dialog.save": "Save",
   "ui.dialog.load_more": "Load more",
 } as const;
 
@@ -287,6 +378,14 @@ export type DocsTextKey = keyof typeof DOCS_TEXT;
 /** The string under `key`, each `{name}` replaced by `fields[name]`. */
 export function docsText(key: DocsTextKey, fields: Record<string, string> = {}): string {
   return DOCS_TEXT[key].replace(/\{(\w+)\}/g, (whole, name: string) => fields[name] ?? whole);
+}
+
+/** A key worded for a count, with an `_one` form for one thing. */
+type CountedKey = { [K in DocsTextKey]: `${K}_one` extends DocsTextKey ? K : never }[DocsTextKey];
+
+/** The string under `key` for `n` things: its `_one` form for one, else `key` with `{n}`. */
+export function docsCount(key: CountedKey, n: number): string {
+  return n === 1 ? docsText(`${key}_one` as DocsTextKey) : docsText(key, { n: fmtInt(n) });
 }
 
 /** How many hex characters of a commit every surface prints. */

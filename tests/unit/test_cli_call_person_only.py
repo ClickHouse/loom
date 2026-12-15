@@ -40,6 +40,9 @@ def test_person_only_fields_name_what_the_call_does() -> None:
     assert reason("knowledge.draft_decide", {}) == (
         "it publishes or rejects an agent's document draft"
     )
+    assert reason("collection.document_rules_set", {"document_repo": ""}) == (
+        "it changes a collection's document rules"
+    )
     assert reason("knowledge.update_metadata", {"title": "x", "protected": None}) == ""
     assert reason("knowledge.upsert", {"protected": True}) == ""
 

@@ -631,6 +631,7 @@ _CATALOGUE = frozenset(
         "protection_person_only",
         "review_required",
         "rules_changed",
+        "rules_person_only",
         "rules_unread",
         "rules_unread_many",
         "scope_person_only",

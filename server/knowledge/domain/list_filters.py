@@ -1,8 +1,8 @@
 """Which knowledge.list filters combine (FR-43). Pure: no I/O.
 
 `delimiter` lists one folder in path order. A filter that orders the list another way or
-selects by marks, drafts, properties or hidden text does not combine with it; every other
-filter combines with every other one and with the cursor."""
+selects by marks, drafts, protection, properties or hidden text does not combine with it;
+every other filter combines with every other one and with the cursor."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ DELIMITER_EXCLUSIVE: tuple[str, ...] = (
     "hidden_not_checked",
     "has_open_draft",
     "my_drafts",
+    "protected",
 )
 
 ONE_FOLDER = "delimiter lists one folder: send at most one uri_prefix"

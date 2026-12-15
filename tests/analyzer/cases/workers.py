@@ -427,7 +427,7 @@ async def _held_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The delivery pass's read of the search documents ClickHouse already holds."""
     from server.memory.store import pg_publish
 
-    await pg_publish.held_documents(ORG, NS, [("a", "-", "-", "k1", 7)], ch=ch)
+    await pg_publish.held_document_keys([(ORG, NS, "a", "-", "-", "k1", 7)], ch=ch)
 
 
 async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:

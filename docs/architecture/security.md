@@ -1017,7 +1017,11 @@ namespace the caller cannot read (`judge_scope_change`) answers 403 `person_only
 one text for every cause, naming no namespace, prefix, person or date. A refusal text
 never names a tool a person uses to get past it; it tells the agent to tell the user.
 Every protection change and prefix change is an audit row (`knowledge.protection`,
-`knowledge.protected_prefixes`) with the actor and the client channel.
+`knowledge.protected_prefixes`) with the actor and the client channel. A collection's
+rules (`collection.document_rules_set`) are the same person's act, for an administrator
+of the collection, and add one `collection.document_rules` row naming each field it
+changed; the rules a new child collection copies are audited as set ones, with
+`copied_from`.
 
 What this does not stop: an agent that runs commands in a shell holding a person's
 `loom login` session acts as that person. `loom call` sends a person's act, or a

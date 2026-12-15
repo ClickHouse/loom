@@ -718,6 +718,7 @@ Paginated listing of the documents of one namespace or several, for curation too
 | `fields` | `list[str] \| None` | `None` | The output fields the caller reads (a whitelist resolved against the row model, as memory.list's is); unset, every field. |
 | `has_open_draft` | `bool` | `False` | Only documents with an open draft (writers of their namespace only); `drafts` then lists every author's drafts of the last 30 days. |
 | `my_drafts` | `bool` | `False` | Only documents you hold a draft of from the last 30 days; `drafts` then lists your drafts (open, outdated, published or rejected) with their notes. |
+| `protected` | `bool` | `False` | Only protected documents: protected one by one, or under a protected prefix. |
 | `stale` | `bool` | `False` | Only documents with an open mark: a section whose described code changed, moved or went, or a source it was built from changed. |
 | `repo` | `str` | `''` | With `stale`: the stale sections of this repository (its id, owner/name or a code namespace), in its trunk code namespace and every namespace you can read, in place of `namespace` and `namespaces`; an unknown repository lists nothing. ''… |
 | `mine` | `bool` | `False` | Only documents you are responsible for, as stewardship.list's `mine` means it. |
