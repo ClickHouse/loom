@@ -69,6 +69,9 @@ Pass `namespace` when the session primer names it. The MCP code tools infer
   when the warning names it. A warning marked "details hidden" names no run: never guess one.
 - With no person attending (a headless run), make only the change that keeps that signature,
   and name the overlap in your final summary; ask with `question.ask` only if you cannot.
+- A decision you cannot make alone: when your person is in this conversation, ask them here.
+  Use `question.ask` only when no person is attending (a headless or orchestrated run) or when
+  your person asks you to queue the question, and never answer a question meant for your person.
 
 ## Stop rules
 

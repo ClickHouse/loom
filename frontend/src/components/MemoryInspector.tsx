@@ -67,7 +67,7 @@ import { SkillsLink } from "./SkillsLink";
 import { MemoryDraftStart } from "../views/skills/StartDraft";
 import { type SuiteHold, SuiteHoldNotice, suiteHold } from "./SuiteHoldNotice";
 import { DiffView } from "./DiffView";
-import { OriginBadge, SaidBy, SourceGoneBanner } from "./DecisionTrust";
+import { ConfirmationLabel, OriginBadge, ReviewHistory, SaidBy, SourceGoneBanner } from "./DecisionTrust";
 import { RevisionCompare } from "./RevisionCompare";
 import { keepOpenOnToasts, toast, toastError, toastWithId } from "./Toast";
 import { committedAnyway, errorLine, toastCommitted } from "../lib/errorWords";
@@ -1845,6 +1845,9 @@ export function MemoryInspector({
                   {!editing && detail.memory_type === "decision" && detail.quote && detail.origin && (
                     <SaidBy quote={detail.quote} origin={detail.origin} />
                   )}
+                  {!editing && detail.memory_type === "decision" && detail.memory_id && (
+                    <ReviewHistory key={detail.memory_id} org={identity.org} memoryId={detail.memory_id} />
+                  )}
                 </section>
 
                 <section>
@@ -1854,8 +1857,14 @@ export function MemoryInspector({
                   <dl className="grid grid-cols-[110px_1fr] gap-y-2 text-sm">
                     <Row label="Type" value={detail.memory_type || "—"} mono />
                     {detail.memory_type === "decision" && detail.origin && (
-                      <dd className="col-start-2">
+                      <dd className="col-start-2 flex flex-wrap gap-1">
                         <OriginBadge origin={detail.origin} />
+                        <ConfirmationLabel
+                          origin={detail.origin}
+                          confirmation={detail.confirmation}
+                          status={detail.status}
+                          degraded={detail.degraded}
+                        />
                       </dd>
                     )}
                     {/* A procedure an agent saved is a memory; the ones packaged as folders

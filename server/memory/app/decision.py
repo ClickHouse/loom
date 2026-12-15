@@ -257,9 +257,7 @@ async def decisions_for_runs(
 ) -> dict[str, list[DecisionRow]]:
     """The decisions recorded under each of `run_ids` in the namespace, the `per_run` made
     last a run, newest made first (`made_at`, as the key read caps them); a run with none
-    has no entry. A record names its run only in its JSON, so the read parses every
-    decision record of the namespace: call this once per namespace with all of its runs,
-    never once per run."""
+    has no entry. Call this once per namespace with all of its runs, never once per run."""
     if not run_ids:
         return {}
     ch = get_client()

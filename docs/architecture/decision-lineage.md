@@ -330,13 +330,17 @@ namespace, in groups of at most 500 keys:
 2. Inside the rule-256 fence a forget takes (the namespace's gate and every stripe), the
    Postgres authority's heads, revisions, deliveries, unconfirmed markers, followers,
    usage counters and content keys of every id, in one transaction with the commit's lock order (heads,
-   generations, deliveries), each id kept as evidence; then the embeddings and the
+   generations, deliveries), each id kept as evidence, and the wait for the removed
+   deliveries' leases (a delivery's send holds no stripe); then the embeddings and the
    memory index's purge request, records, conflicts, chunks, statistics, the entity rows,
    the graph rows no other key links, the key links, entity vectors, by-id references,
    cached answers and precedents, the history and the heads last.
 3. Outside the fence: the consolidated summaries that cited a key are downgraded, a
    `memory.tombstoned` webhook for each live head, then the residue check, bound a part
    of the group at a time as the deletes are, so its keys and ids fit one form field.
+   Under Postgres it also reads the keys' heads in the authority: a delivery's send holds
+   no stripe, so a key committed again during the deletes, or under an id step 1 missed,
+   can land between them, and its head keeps the key unconfirmed.
 
 A transfer job whose payload carries one of the ids loses it in the same Postgres
 transaction, every pair in one statement (`jobs.scrub_memories`).

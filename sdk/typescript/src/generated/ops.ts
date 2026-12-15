@@ -965,6 +965,7 @@ export interface CheckSummaryView {
 
 export interface DecisionRow {
   origin?: "meeting" | "chat" | "document" | "recorded";
+  confirmation?: Confirmation;
   check_flags?: CheckFlagOut[];
   memory_key: string;
   namespace?: string;
@@ -989,6 +990,37 @@ export interface DecisionRow {
   addressed_to?: string;
   question_id?: string;
   record_id?: string;
+}
+
+export interface Confirmation {
+  /** unconfirmed: no person stands behind the decision at its current content; confirmed: one or more people do; corrected: the current content is a reviewer's corre */
+  state?: "unconfirmed" | "confirmed" | "corrected";
+  /** The people who confirmed the current content and have not withdrawn, newest first, one entry each. */
+  by?: ConfirmedBy[];
+  /** A service account checked the current content; not a confirmation. */
+  process_checked?: boolean;
+  /** A person confirmed an earlier content of this decision: read it again and confirm. */
+  stale_review?: boolean;
+  /** A steward asked for evidence after the newest confirmation. */
+  needs_evidence?: boolean;
+  /** The standing mark that keeps this decision out: who marked it wrong and when; null when no mark stands. */
+  marked_wrong?: MarkedWrong | null;
+}
+
+export interface ConfirmedBy {
+  /** Who confirmed: human:<subject> or process:<subject>, case-folded; <erased> once a user erasure reached them. */
+  actor: string;
+  /** When they confirmed, UTC. */
+  at: string; // date-time
+  /** True when their verified email was on the item's participant list. */
+  participant: boolean;
+}
+
+export interface MarkedWrong {
+  /** Who marked the decision wrong, case-folded, or <erased>. */
+  actor: string;
+  /** When, UTC. */
+  at: string; // date-time
 }
 
 export interface CheckFlagOut {
@@ -3378,6 +3410,7 @@ export interface ConflictsListInput {
 
 export interface ConflictRow {
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   memory_id: string;
   memory_key: string;
@@ -3632,6 +3665,7 @@ export interface ContextBlock {
 
 export interface ContextUseGuidance {
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   section: string;
   citation: string;
@@ -10533,6 +10567,7 @@ export interface MemoryAskInput {
 
 export interface MemorySearchHit {
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   memory_key: string;
   memory_type: string;
@@ -10829,6 +10864,7 @@ export interface MemoryBulkGetInput {
 
 export interface MemoryGetOutput {
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   verdict?: "value" | "no_recorded_assertion" | "not_retained" | "withdrawn" | "ended" | "redacted" | "pending" | null;
   recorded_at?: string | null;
@@ -10874,6 +10910,7 @@ export interface MemoryGetOutput {
   upstream_changes_more?: number;
   quote?: QuoteOut | null;
   source_gone?: boolean;
+  reviews?: ReviewEntry[] | null;
   superseded_by?: string;
   duplicate_of?: string;
   conflict_verdict?: string;
@@ -10965,6 +11002,21 @@ export interface KeepCallArguments {
   relation: "depends_on" | "derived_from";
   reaffirm?: true;
   successor_key?: string | null;
+}
+
+export interface ReviewEntry {
+  review_id: string;
+  action: string;
+  via: string;
+  actor: string;
+  at: string; // date-time
+  participant: boolean;
+  fields?: string[];
+  before?: string | null;
+  after?: string | null;
+  reason?: string;
+  note?: string;
+  withdraws?: string;
 }
 
 export interface RecallByAgent {
@@ -11647,6 +11699,7 @@ export interface MemoryEvidenceItem {
 
 export interface MemoryEvidenceOutput {
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   found: boolean;
   memory_key?: string;
@@ -11813,6 +11866,7 @@ export interface MemoryForFileInput {
 
 export interface MemoryForFileHit {
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   memory_key: string;
   memory_type: string;
@@ -11976,6 +12030,7 @@ export interface MemoryGetInput {
   stated_dates_only?: boolean;
   fields?: string[];
   follow?: boolean;
+  include_reviews?: boolean;
 }
 
 export interface MemoryGetByIdInput {
@@ -11987,10 +12042,12 @@ export interface MemoryGetByIdInput {
   as_of?: string | null;
   stated_dates_only?: boolean;
   omit_high_value?: boolean;
+  include_reviews?: boolean;
 }
 
 export interface MemoryGetByIdOutput {
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   verdict?: "value" | "no_recorded_assertion" | "not_retained" | "withdrawn" | "ended" | "redacted" | "pending" | null;
   recorded_at?: string | null;
@@ -12038,6 +12095,7 @@ export interface MemoryGetByIdOutput {
   upstream_changes_more?: number;
   quote?: QuoteOut | null;
   source_gone?: boolean;
+  reviews?: ReviewEntry[] | null;
 }
 
 export interface MemoryHealthInput {
@@ -12339,6 +12397,7 @@ export interface InspectCount {
 
 export interface InspectRow {
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   memory_key: string;
   memory_id: string;
@@ -12665,6 +12724,7 @@ export interface MemoryListInput {
 
 export interface MemoryListEntry {
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   verdict?: "value" | "no_recorded_assertion" | "not_retained" | "withdrawn" | "ended" | "redacted" | "pending" | null;
   recorded_at?: string | null;
@@ -13412,6 +13472,7 @@ export interface MemoryRelatedInput {
 
 export interface MemoryRelatedHit {
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   memory_key: string;
   memory_type: string;
@@ -13849,6 +13910,7 @@ export interface MemoryStackInput {
 
 export interface StackEntry {
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   use_guidance?: UseGuidance | null;
   section: "profile" | "pinned" | "recent_recall" | "procedure" | "knowledge";
@@ -13926,6 +13988,7 @@ export interface MemoryTimelineInput {
 
 export interface MemoryTimelineEntry {
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   memory_key: string;
   memory_type: string;
@@ -15373,6 +15436,7 @@ export interface WorklistKind {
 
 export interface WorklistItem {
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   kind: string;
   memory_key: string;
@@ -16564,6 +16628,7 @@ export interface QuestionAskInput {
 
 export interface QuestionPrecedent {
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   memory_key: string;
   namespace: string;

@@ -69,7 +69,8 @@ from server.memory.api.models_stewardship import (
     StewardshipReviewOutput,
     StewardshipReviewRow,
 )
-from server.memory.app.provenance import label_actor
+from server.memory.app import decision_review
+from server.memory.app.provenance import deciding_actor, label_actor
 from server.memory.app.search import pg_validation
 from server.memory.app.verify import current_content_sha256, handle_memory_verify
 from server.memory.domain import stewardship as rules
@@ -836,20 +837,28 @@ async def _attest_or_revoke(input: StewardshipReviewInput, target: _Target) -> i
             # A refusal leaves no audit row, so it carries no hash of a `high` row.
             current_sha256="" if row.sensitivity == "high" else sha,
         )
+    repeat = False
+    if row.memory_type == "decision" and await decision_review.review_fleet_ready():
+        # The review's records, under the decision's review lease; the verify below writes
+        # the attestation they project.
+        repeat = await decision_review.on_stewardship(
+            row, result=input.result, actor=trust.fold_principal(deciding_actor() or "-")
+        )
     attested = trust.verification_state(row.verified_by, row.verified_sha256, sha)
     confirm = input.result == "confirmed"
     if not confirm and attested not in ("human", "process"):
         return int(row.version)
-    verified = await handle_memory_verify(
-        MemoryVerifyInput(
-            org=input.org,
-            namespace=input.namespace,
-            agent=agent,
-            memory_key=key,
-            revoke=not confirm,
-            if_match_sha256=input.if_match_sha256,
+    with decision_review.via(repeat=repeat):
+        verified = await handle_memory_verify(
+            MemoryVerifyInput(
+                org=input.org,
+                namespace=input.namespace,
+                agent=agent,
+                memory_key=key,
+                revoke=not confirm,
+                if_match_sha256=input.if_match_sha256,
+            )
         )
-    )
     if not verified.found:
         raise ValidationError(_UNAVAILABLE.format(key=key))
     return int(verified.version)

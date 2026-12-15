@@ -15,14 +15,17 @@
 // After a tool call the launcher (or the Codex hook) decides once whether a
 // report is due (`progressDue`): at once when it clears a wait, follows a
 // Stop, ran a check (lib/run-checks.mjs), made a commit, a push or a pull
-// request (lib/run-code.mjs), or changed files no run.intent recorded yet
-// (lib/run-intent.mjs), else at most once a minute. That decision is on
-// every tool call's host path, so it reads the marker and, for an edit or a
-// `git mv` or `git rm`, the run flags and the intent state, and nothing else.
+// request (lib/run-code.mjs), changed files no run.intent recorded yet
+// (lib/run-intent.mjs) or got the person's answer to a question the agent
+// asked in the session (lib/asked-decisions.mjs, which the report step records
+// as a decision), else at most once a minute. That decision is on every tool
+// call's host path, so it reads the marker and, for an edit or a `git mv` or
+// `git rm`, the run flags and the intent state, and nothing else.
 
 import os from "node:os";
 import path from "node:path";
 
+import { askedDecisions } from "./asked-decisions.mjs";
 import { hookClient } from "./hook-client.mjs";
 import {
   FILE_TOOLS,
@@ -186,14 +189,17 @@ export function jobSignal(payload) {
 /** What of a tool call is due a report at once, outside the throttle, or
  *  null for nothing: a check it ran, as its report will carry it
  *  (`ranCheck`; `statusByEvent` as there), a commit, push or pull request
- *  it made (`codeSignalOf`), and files it changed or moved that no run.intent
+ *  it made (`codeSignalOf`), files it changed or moved that no run.intent
  *  recorded (`intentDue`, which reads the run flags and the intent state for
- *  an edit or a move only). Read on every tool call's host path. */
+ *  an edit or a move only), and an answered question the agent asked
+ *  (`asked`: a host that sent no PreToolUse for it noted no wait). Read on
+ *  every tool call's host path. */
 export function signalOf(event, payload, { env = process.env, statusByEvent = false, tmp = os.tmpdir() } = {}) {
   const check = ranCheck(event, payload, { env, statusByEvent });
   const code = codeSignalOf(event, payload);
   const intent = intentDue(payload, { moved: movedOperands(event, payload).length > 0, tmp });
-  return check || code || intent ? { check, code, intent } : null;
+  const asked = event === "PostToolUse" && payload.tool_name === "AskUserQuestion";
+  return check || code || intent || asked ? { check, code, intent, asked } : null;
 }
 
 /** Whether a tool call is due a run.progress: it reads the marker and, for
@@ -315,12 +321,6 @@ async function sendChecks(body, opts) {
   if (again) await postBoundedResult("run.progress", again, opts);
 }
 
-/** Send a run.intent the way sendProgress sends a report with no checks. */
-async function sendIntent(body, { token, serverUrl, wait = false }) {
-  if (wait) await postBoundedResult("run.intent", body, { token, serverUrl });
-  else postFireAndForget("run.intent", body, { token, serverUrl });
-}
-
 /** Send a run.progress. `wait` holds the process for the answer, within
  *  `timeoutMs`, where it would otherwise exit before the request is written
  *  (a Codex hook with a one-second budget) or before a refused report goes
@@ -344,7 +344,9 @@ export async function sendProgress(body, { token, serverUrl, wait = false, timeo
  *  session's log, which the close sends again, and so do the commits and the
  *  pull request it made (lib/run-code.mjs). Beside the report, while the
  *  server serves run.intent, the files the call edited or moved that no
- *  earlier call recorded (lib/run-intent.mjs). `view`: the session's offView, as
+ *  earlier call recorded (lib/run-intent.mjs), and the person's answers to the
+ *  questions an AskUserQuestion call asked, as decisions
+ *  (lib/asked-decisions.mjs). `view`: the session's offView, as
  *  the caller read it: while the session is off it sends no check, commit or
  *  pull request and logs none, and once it went off it sends no range of
  *  commits, which could hold one made while it was off, and reads back only a
@@ -375,6 +377,7 @@ export async function afterToolProgress(
   const scope = checkout.scope();
   const fields = {};
   let intent = null;
+  let decisions = [];
   if (!off) {
     fields.last_action = lastActionOf(payload, { root });
     const checks = checksOf(event, payload, { env, now, sessionId: sid, statusByEvent: !inHook });
@@ -389,23 +392,32 @@ export async function afterToolProgress(
       const files = [...editedFiles(payload), ...movedPaths(event, payload, root)];
       intent = files.length ? pendingIntent(payload, files, { root, scope, now }) : null;
     }
+    decisions = askedDecisions(event, payload, { env, serverUrl, scope });
   }
   // Claude Code's copy, which nothing waits on, holds for the answers: its
   // process exits a grace after its scripts return (runHooksTogether), which
   // would cut short the resend of a report the run's limit of checks refused.
   const wait = !inHook;
+  // The intent and the decisions go as a report with no checks does (sendProgress).
+  const post = wait ? postBoundedResult : postFireAndForget;
   await Promise.all([
     sendProgress(progressBody(scope, sid, fields, { marker, turns, off }), { token, serverUrl, wait }),
-    intent && sendIntent(intent, { token, serverUrl, wait }),
+    intent && post("run.intent", intent, { token, serverUrl }),
+    ...decisions.map((body) => post("decision.record", body, { token, serverUrl })),
   ]);
 }
 
 /** The context line that gives a Codex agent its session's run id: Codex's
  *  MCP connection names no session, so the agent passes the id itself to the
  *  run's own ops. Another op reads a `run_id` as a filter or a scope, not as
- *  the session's run, so the line names only these. */
-export function codexRunLine(runId) {
-  return `# Loom: this session's run id is ${runId}; pass it as run_id to run.complete, run.progress and run.intent.`;
+ *  the session's run, so the line names only these, and question.ask only
+ *  where no person attends the session (`unattended`): a person in the
+ *  conversation is asked there. */
+export function codexRunLine(runId, { unattended = false } = {}) {
+  const ask = unattended
+    ? "This run is unattended: ask with question.ask, passing it."
+    : "Pass it to question.ask only in a headless run; when your person is in this conversation, ask them here.";
+  return `# Loom: this session's run id is ${runId}; pass it as run_id to run.complete, run.progress and run.intent. ${ask}`;
 }
 
 /** Remove the session's live-state files at its end. */

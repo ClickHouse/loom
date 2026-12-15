@@ -7,7 +7,7 @@
 // recorded.
 //
 //   node run-ledger-session.mjs --plugin claude-code|codex --server <url>
-//     --org <org> --namespace <ns> --scenario ledger|overlap-a|overlap-b
+//     --org <org> --namespace <ns> --scenario ledger|overlap-a|overlap-b|questions
 //     [--branch <name>] --report <file>
 //
 // LOOM_API_KEY holds the token; the checkout is on `--branch` (default fix/f1).
@@ -30,6 +30,11 @@
 // end. Their report also has `edits: {billing, notes}`, what the hooks
 // printed before each edit (PreToolUse), and `marks: {billing, notes}`, the
 // ms each edit's PreToolUse started and `<file>_after` its PostToolUse.
+//
+// Scenario `questions`: five session starts, whose outputs are the report's
+// `starts`, then a prompt; under Claude Code the agent asks the person one
+// question with AskUserQuestion, which the person answers, and the run's
+// decisions are read after it (`decisions: {asked}`); then the session's end.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -48,10 +53,21 @@ const CX = path.join(CC, "..", "codex-plugin");
 export const ORIGIN = "https://github.com/loom-e2e/app.git";
 // A flusher job, or a payload handed to the recording launcher.
 const JOB_RE = /^loom-(?:record-\w+|flush)-\d+-\d+\.json$/;
-const SCENARIOS = ["ledger", "overlap-a", "overlap-b"];
+const SCENARIOS = ["ledger", "overlap-a", "overlap-b", "questions"];
 const USAGE =
   "usage: run-ledger-session.mjs --plugin claude-code|codex --server <url> --org <org> --namespace <ns> " +
-  "--scenario ledger|overlap-a|overlap-b [--branch <name>] --report <file>";
+  "--scenario ledger|overlap-a|overlap-b|questions [--branch <name>] --report <file>";
+// The question of the `questions` scenario and the label the person picks.
+const ASKED = {
+  question: "Which retry policy should the export job use?",
+  header: "Retries",
+  options: [
+    { label: "Exponential backoff", description: "spreads the load the upstream rate-limits" },
+    { label: "Fixed 30 s", description: "simpler to reason about" },
+  ],
+  multiSelect: false,
+};
+const PICKED = "Exponential backoff";
 
 function parseArgs(argv) {
   const out = {};
@@ -206,6 +222,8 @@ async function main() {
   const states = {};
   const checks = {};
   const codes = {};
+  const decisions = {};
+  const starts = [];
   let active = null;
   let runId = "";
   // An op asked of the server straight, not through the session's recorder.
@@ -224,6 +242,7 @@ async function main() {
     states[step] = got.state ?? null;
     checks[step] = { checks: got.checks ?? [], check_runs: got.check_runs ?? [] };
     codes[step] = got.code ?? null;
+    decisions[step] = got.decisions ?? [];
   };
   const shellOf = (command) =>
     cx
@@ -297,6 +316,23 @@ async function main() {
   };
 
   try {
+    if (opts.scenario === "questions") {
+      // One notice for the person a start: those due before the questions' go first.
+      for (let i = 0; i < 5; i++) starts.push(await fire("SessionStart", { source: "startup" }));
+      await fire("UserPromptSubmit", { prompt: "add retries to the export job" });
+      if (!cx) {
+        row("user", { role: "user", content: "add retries to the export job" });
+        await snapshot("prompt");
+        const call = { tool_name: "AskUserQuestion", tool_input: { questions: [ASKED] }, tool_use_id: "toolu_e2e_ask" };
+        await fire("PreToolUse", call, "AskUserQuestion");
+        const response = { questions: [ASKED], answers: { [ASKED.question]: PICKED } };
+        await fire("PostToolUse", { ...call, tool_response: response }, "AskUserQuestion");
+        await snapshot("asked");
+      }
+      await fire("SessionEnd", { reason: "exit" });
+      await snapshot("end");
+      return;
+    }
     if (opts.scenario === "overlap-a") {
       await prompted("raise the billing rate");
       await edit("billing", "RATE = 1", "RATE = 2");
@@ -370,6 +406,8 @@ async function main() {
         active,
         edits,
         marks,
+        decisions,
+        starts,
       }),
     );
     fs.rmSync(box.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
