@@ -27794,7 +27794,7 @@
     "call": {
      "prog": "loom call",
      "usage": null,
-     "description": "`loom login | logout | whoami | call | token | connect | pointers | curator | skill |\ncopy-rule | proposals | history | corrections | reports | worklist | holds | memory |\nnamespace | instructions | repo-group | docs | agent-use | rename-plan | suites |\ndefinitions | learnings | stewardship | tasks | git-hook | runs | guardrails | why |\ncatch-up`:\nuse the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it\nwith only the SDK installed; the server's `loom` command hands these commands to it.\n\n`loom call` reaches the whole API with the stored session (or LOOM_API_KEY):\n\n  loom call grants.pending_for_me\n  loom call grants.approve namespace=support subject=bob@example.com decision=approve\n  loom call memory.search query=\"deploy window\" top_k=5 --namespace support\n  loom call /v1/me/service_accounts\n  loom call /v1/me/service_accounts.create --data '{\"name\": \"ci\", \"namespaces\": [\"support\"]}'\n\n`loom call <op> --help` prints the op's reference as the server documents it, and the\nfields the installed SDK knows when the server cannot be asked. `loom call --list\n[PREFIX]` lists the server's operations with the role each needs and marks the ones\nthis SDK lacks.\n\n`loom token` makes, lists and revokes your own tokens (`loom token --help`).\n\n`loom pointers` reads a task prompt on standard input and prints the code pointer\nblock to put above it (`loom pointers --help`).\n\n`loom curator status` reports a namespace's proposal queue and the facts that need a\nsecond look (`loom curator --help`).\n\n`loom skill list` and `loom skill show` read the skills the server holds,\n`loom skill check <dir>` checks a skill folder against the server's package rules,\n`loom skill save <dir>` saves one as a namespace's draft, `loom skill delete` deletes\na revision or a whole skill, `loom skill pull` writes a published skill to a folder and\n`loom skill status` compares such folders with the server (`loom skill --help`).\n\n`loom copy-rule run <rule_id>` previews a namespace's copy rule, and with `--apply`\nproposes each new match; `loom copy-rule schedule <rule_id>` stores the owner's consent\nthat the rule runs unattended at the revision previewed, and `loom copy-rule list`\nprints a namespace's rules with their schedules (`loom copy-rule --help`).\n\n`loom proposals list` prints a namespace's pending proposals, `loom proposals show`\nprints one whole with the hash of that read, and `loom proposals accept` and\n`loom proposals reject` decide by that hash (`loom proposals --help`).\n\n`loom history get <memory_key>` reads what a key held at another time and prints what\nthe answer covers (`loom history --help`).\n\n`loom corrections list` prints a namespace's corrections with the interrupted ones\nmarked, `loom corrections show` prints one with its inputs and the review calls the\ncaller may make, `loom corrections cancel` ends an open one with a reason, and\n`loom corrections accept` publishes a change plan named by its hash\n(`loom corrections --help`).\n\n`loom reports list` prints a namespace's reports on memories and documents, `loom\nreports show` prints one, `loom reports file` files one and `loom reports evidence` adds\nreferences to it, and `loom reports take`, `release`, `ask-evidence`, `resolve`,\n`dismiss` and `reopen` settle one under the version they read (`loom reports --help`).\n`loom report`, without the `s`, prints a bug report about Loom itself.\n\n`loom worklist` prints what waits for a person's decision in a namespace, by kind, and\nwith `--kind` one kind's rows (`loom worklist --help`).\n\n`loom memory apply` previews one change over a set of memories, with the pinned and\nverified rows counted, saves the rows that would change as a plan file with `--out`, and\napplies a plan file with `--from` and `--apply`. `loom memory consolidate` previews the\nmerges of one agent's near-duplicate memories to a file with `--out`, and merges the\nclusters named with `--apply <file> --only <hash>` (`loom memory --help`).\n\n`loom namespace list` prints the namespaces you reach and whether each is in your\nsessions (`loom namespace --help`).\n\n`loom instructions sync` renders one instruction file into the files other coding agents\nread, and with `--check` names each copy that drifted (`loom instructions --help`).\n\n`loom repo-group list` prints the repository groups you can see, `loom repo-group set`\ncreates a group or sets or changes its members, and `loom repo-group delete` deletes one\n(`loom repo-group --help`).\n\n`loom docs ls` lists a folder of a namespace's documents, `loom docs cat` prints a\ndocument or a range of its lines, and `loom docs grep` prints the lines that match a\npattern as `path:line:text`. `loom docs stale` lists the sections whose code changed since\nthey were written, `loom docs confirm` records that one still holds, `loom docs enable`\nturns a repository's Markdown files into documents, and `loom docs check` checks stored\ndocuments, or a branch's Markdown files before they merge (`loom docs --help`).\n\n`loom agent-use` prints how coding agents used the code index, one line per repository,\nfor every repository you can read, a repository group or one repository\n(`loom agent-use --help`).\n\n`loom rename-plan NAME NEW_NAME` prints the code index's plan to rename a definition, a\npage at a time, and with `--patch` the whole diff for `git apply`, made without the files\nthe checkout changed (`loom rename-plan --help`).\n\n`loom suites list` prints a namespace's regression suites and `loom suites show` one\nwith its cases and waiting drafts, or with `--out` the file `loom suites publish`\ntakes; `publish` prints what a suite file would change and with `--apply` publishes it,\n`loom suites retire` publishes a suite's cases with nothing covered, `loom suites\ndrafts dismiss` dismisses waiting drafts, `loom suites results` prints how the cases\nwent for one content and `loom suites submit` records a result set\n(`loom suites --help`).\n\n`loom definitions disputes` prints the names whose definitions in a namespace differ,\n`loom definitions allow` and `loom definitions confirm` record, under the hashes of the\ntwo texts read, that two definitions both apply or that they disagree, and\n`loom definitions withdraw` removes such a record (`loom definitions --help`).\n\n`loom learnings list` prints the candidates that wait for review in a namespace,\n`loom learnings show` prints one whole with the hash the server serves for a curator's\ndraft, and `loom learnings accept`, `reject` and `rewrite` decide a pending one, a draft\nby that hash (`loom learnings --help`).\n\n`loom stewardship list` prints who answers for a namespace's shared memories and\ndocuments, `loom stewardship show` prints one item with its reviews and the content\nunder review, `loom stewardship assign` names a steward and a review interval, and\n`loom stewardship review` records a review by the hash of the content read\n(`loom stewardship --help`).\n\n`loom tasks list` prints the tasks of an inbox or the ones you posted, `loom tasks show`\nprints one, a weekly reminder with its counts as lines, `loom tasks accept`, `complete`,\n`dismiss` and `reassign` move one, and `loom tasks inboxes` lists a namespace's inboxes\n(`loom tasks --help`).\n\n`loom git-hook install` adds a block to a repository's prepare-commit-msg hook that\nwrites `Loom-Run: <run id>` into a commit message while LOOM_RUN_ID holds a run id,\n`loom git-hook uninstall` removes it and `loom git-hook status` says whether it is\ninstalled (`loom git-hook --help`).\n`loom runs list` prints a namespace's runs, `loom runs show` prints one with its\nfigures, its grade and, with `--served`, what it was served, `loom runs grade` records\nwhether a closed run's result held up, and `loom runs retract-credit` cancels a run's\nmemory credit (`loom runs --help`).\n\n`loom guardrails rules show` prints the extraction rules an org or a namespace runs\nunder, `loom guardrails rules set` and `clear` change them, and `loom guardrails\nnever-save list`, `add`, `remove` and `sweep` manage the patterns a namespace never\nsaves (`loom guardrails --help`).\n\n`loom why PATH:L1-L2` prints why lines of a file exist: the merged pull requests that last\nchanged them, the runs you can read linked to each, with their goal, decisions and\nchecks, and the decisions linked to the file (`loom why --help`).\n\n`loom catch-up SCOPE` prints what merged in a folder, a file or a symbol since your last\ncatch-up there: the merged pull requests, oldest first by module, with the runs you can\nread behind each; at your terminal it remembers where you got to (`loom catch-up --help`).\n\nAn op name is POSTed to /v1/<op> with org and namespace filled in from the\ntoken (`--org`, `--namespace` override). Its fields are typed from the op table of\nthe installed SDK. `name=text` sends a number or a boolean where the field takes\nonly that (`top_k=5`, `explain=true`; the booleans are `true` and `false`) and the\ntext as typed where it takes text (`memory_key=2024` stays text). A list field\ntakes one token per element (`tags=a tags=b`), and `lines.start=10` sets the key\n`start` inside the object `lines`. `name:=json` sends a JSON value and replaces what\nthe body holds there (`tags:='[\"a\"]'`); an object or a list of objects is written\nthat way. `value=@notes.txt` reads the text from a file, less one trailing newline,\nand `value=@-` reads it from standard input, which one field or `--data -` may read;\n`name:=@file` reads JSON. A text that starts with `@` is written as JSON\n(`name:='\"@x\"'`). A text another program supplies is passed as JSON (`name:=`) or in\n`--data`, never as `name=$TEXT`, which reads a file when the text starts with `@`.\n`--data` is the body the fields are applied to: a field wins over it, a list field\nappends to its list, and its keys are sent as given. A name the op lacks, a field\nthat is not a list given twice, and text where the field takes a number, a boolean\nor JSON are refused before any request (exit 2); a field this SDK does not know goes\nin `--data`.\n\nA path starting with `/` is sent as given: GET without a body, POST with one. Its\n`key=value` sends text as it is and `key:=json` a JSON value: nothing is typed, read\nfrom a file or checked.\n\nA field the server served the call without is named on standard error after the\nanswer: `not applied by the server: <field>`.\n\n`--run-id ID` labels an op call with a run through the `X-Loom-Run-Id` header, so\nthe run lists what the call read; it adds nothing to the body and filters nothing.\n`--show-request-id` prints `request-id: <id>` on standard error after the answer:\nthe id that names the call in the server's ledger and in a report about a search.\n\nA command declares session protection when its standard output is a terminal and it\ndoes not run as a workload agent, so the worker source operations answer a person at a\nterminal. A host that sets LOOM_SESSION_PROTECTION decides instead: `v1` declares, with\noutput piped too, and any other non-empty value does not. `loom call --list` sends no\ndeclaration.\n",
+     "description": "`loom login | logout | whoami | call | token | connect | pointers | curator | skill |\ncopy-rule | proposals | history | corrections | reports | worklist | holds | memory |\nnamespace | instructions | repo-group | docs | agent-use | rename-plan | suites |\ndefinitions | learnings | stewardship | tasks | git-hook | runs | guardrails | why |\ncatch-up | questions`:\nuse the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it\nwith only the SDK installed; the server's `loom` command hands these commands to it.\n\n`loom call` reaches the whole API with the stored session (or LOOM_API_KEY):\n\n  loom call grants.pending_for_me\n  loom call grants.approve namespace=support subject=bob@example.com decision=approve\n  loom call memory.search query=\"deploy window\" top_k=5 --namespace support\n  loom call /v1/me/service_accounts\n  loom call /v1/me/service_accounts.create --data '{\"name\": \"ci\", \"namespaces\": [\"support\"]}'\n\n`loom call <op> --help` prints the op's reference as the server documents it, and the\nfields the installed SDK knows when the server cannot be asked. `loom call --list\n[PREFIX]` lists the server's operations with the role each needs and marks the ones\nthis SDK lacks.\n\n`loom token` makes, lists and revokes your own tokens (`loom token --help`).\n\n`loom pointers` reads a task prompt on standard input and prints the code pointer\nblock to put above it (`loom pointers --help`).\n\n`loom curator status` reports a namespace's proposal queue and the facts that need a\nsecond look (`loom curator --help`).\n\n`loom skill list` and `loom skill show` read the skills the server holds,\n`loom skill check <dir>` checks a skill folder against the server's package rules,\n`loom skill save <dir>` saves one as a namespace's draft, `loom skill delete` deletes\na revision or a whole skill, `loom skill pull` writes a published skill to a folder and\n`loom skill status` compares such folders with the server (`loom skill --help`).\n\n`loom copy-rule run <rule_id>` previews a namespace's copy rule, and with `--apply`\nproposes each new match; `loom copy-rule schedule <rule_id>` stores the owner's consent\nthat the rule runs unattended at the revision previewed, and `loom copy-rule list`\nprints a namespace's rules with their schedules (`loom copy-rule --help`).\n\n`loom proposals list` prints a namespace's pending proposals, `loom proposals show`\nprints one whole with the hash of that read, and `loom proposals accept` and\n`loom proposals reject` decide by that hash (`loom proposals --help`).\n\n`loom history get <memory_key>` reads what a key held at another time and prints what\nthe answer covers (`loom history --help`).\n\n`loom corrections list` prints a namespace's corrections with the interrupted ones\nmarked, `loom corrections show` prints one with its inputs and the review calls the\ncaller may make, `loom corrections cancel` ends an open one with a reason, and\n`loom corrections accept` publishes a change plan named by its hash\n(`loom corrections --help`).\n\n`loom reports list` prints a namespace's reports on memories and documents, `loom\nreports show` prints one, `loom reports file` files one and `loom reports evidence` adds\nreferences to it, and `loom reports take`, `release`, `ask-evidence`, `resolve`,\n`dismiss` and `reopen` settle one under the version they read (`loom reports --help`).\n`loom report`, without the `s`, prints a bug report about Loom itself.\n\n`loom worklist` prints what waits for a person's decision in a namespace, by kind, and\nwith `--kind` one kind's rows (`loom worklist --help`).\n\n`loom memory apply` previews one change over a set of memories, with the pinned and\nverified rows counted, saves the rows that would change as a plan file with `--out`, and\napplies a plan file with `--from` and `--apply`. `loom memory consolidate` previews the\nmerges of one agent's near-duplicate memories to a file with `--out`, and merges the\nclusters named with `--apply <file> --only <hash>` (`loom memory --help`).\n\n`loom namespace list` prints the namespaces you reach and whether each is in your\nsessions (`loom namespace --help`).\n\n`loom instructions sync` renders one instruction file into the files other coding agents\nread, and with `--check` names each copy that drifted (`loom instructions --help`).\n\n`loom repo-group list` prints the repository groups you can see, `loom repo-group set`\ncreates a group or sets or changes its members, and `loom repo-group delete` deletes one\n(`loom repo-group --help`).\n\n`loom docs ls` lists a folder of a namespace's documents, `loom docs cat` prints a\ndocument or a range of its lines, and `loom docs grep` prints the lines that match a\npattern as `path:line:text`. `loom docs stale` lists the sections whose code changed since\nthey were written, `loom docs confirm` records that one still holds, `loom docs enable`\nturns a repository's Markdown files into documents, and `loom docs check` checks stored\ndocuments, or a branch's Markdown files before they merge (`loom docs --help`).\n\n`loom agent-use` prints how coding agents used the code index, one line per repository,\nfor every repository you can read, a repository group or one repository\n(`loom agent-use --help`).\n\n`loom rename-plan NAME NEW_NAME` prints the code index's plan to rename a definition, a\npage at a time, and with `--patch` the whole diff for `git apply`, made without the files\nthe checkout changed (`loom rename-plan --help`).\n\n`loom suites list` prints a namespace's regression suites and `loom suites show` one\nwith its cases and waiting drafts, or with `--out` the file `loom suites publish`\ntakes; `publish` prints what a suite file would change and with `--apply` publishes it,\n`loom suites retire` publishes a suite's cases with nothing covered, `loom suites\ndrafts dismiss` dismisses waiting drafts, `loom suites results` prints how the cases\nwent for one content and `loom suites submit` records a result set\n(`loom suites --help`).\n\n`loom definitions disputes` prints the names whose definitions in a namespace differ,\n`loom definitions allow` and `loom definitions confirm` record, under the hashes of the\ntwo texts read, that two definitions both apply or that they disagree, and\n`loom definitions withdraw` removes such a record (`loom definitions --help`).\n\n`loom learnings list` prints the candidates that wait for review in a namespace,\n`loom learnings show` prints one whole with the hash the server serves for a curator's\ndraft, and `loom learnings accept`, `reject` and `rewrite` decide a pending one, a draft\nby that hash (`loom learnings --help`).\n\n`loom stewardship list` prints who answers for a namespace's shared memories and\ndocuments, `loom stewardship show` prints one item with its reviews and the content\nunder review, `loom stewardship assign` names a steward and a review interval, and\n`loom stewardship review` records a review by the hash of the content read\n(`loom stewardship --help`).\n\n`loom tasks list` prints the tasks of an inbox or the ones you posted, `loom tasks show`\nprints one, a weekly reminder with its counts as lines, `loom tasks accept`, `complete`,\n`dismiss` and `reassign` move one, and `loom tasks inboxes` lists a namespace's inboxes\n(`loom tasks --help`).\n\n`loom git-hook install` adds a block to a repository's prepare-commit-msg hook that\nwrites `Loom-Run: <run id>` into a commit message while LOOM_RUN_ID holds a run id,\n`loom git-hook uninstall` removes it and `loom git-hook status` says whether it is\ninstalled (`loom git-hook --help`).\n`loom runs list` prints a namespace's runs, `loom runs show` prints one with its\nfigures, its grade and, with `--served`, what it was served, `loom runs grade` records\nwhether a closed run's result held up, and `loom runs retract-credit` cancels a run's\nmemory credit (`loom runs --help`).\n\n`loom guardrails rules show` prints the extraction rules an org or a namespace runs\nunder, `loom guardrails rules set` and `clear` change them, and `loom guardrails\nnever-save list`, `add`, `remove` and `sweep` manage the patterns a namespace never\nsaves (`loom guardrails --help`).\n\n`loom why PATH:L1-L2` prints why lines of a file exist: the merged pull requests that last\nchanged them, the runs you can read linked to each, with their goal, decisions and\nchecks, and the decisions linked to the file (`loom why --help`).\n\n`loom catch-up SCOPE` prints what merged in a folder, a file or a symbol since your last\ncatch-up there: the merged pull requests, oldest first by module, with the runs you can\nread behind each; at your terminal it remembers where you got to (`loom catch-up --help`).\n\n`loom questions` lists the questions agents asked you in the namespaces you read,\n`loom questions show` prints one with its options numbered, and `loom questions answer`\nand `loom questions dismiss` answer or close one by its id or the first characters of it\n(`loom questions --help`).\n\nAn op name is POSTed to /v1/<op> with org and namespace filled in from the\ntoken (`--org`, `--namespace` override). Its fields are typed from the op table of\nthe installed SDK. `name=text` sends a number or a boolean where the field takes\nonly that (`top_k=5`, `explain=true`; the booleans are `true` and `false`) and the\ntext as typed where it takes text (`memory_key=2024` stays text). A list field\ntakes one token per element (`tags=a tags=b`), and `lines.start=10` sets the key\n`start` inside the object `lines`. `name:=json` sends a JSON value and replaces what\nthe body holds there (`tags:='[\"a\"]'`); an object or a list of objects is written\nthat way. `value=@notes.txt` reads the text from a file, less one trailing newline,\nand `value=@-` reads it from standard input, which one field or `--data -` may read;\n`name:=@file` reads JSON. A text that starts with `@` is written as JSON\n(`name:='\"@x\"'`). A text another program supplies is passed as JSON (`name:=`) or in\n`--data`, never as `name=$TEXT`, which reads a file when the text starts with `@`.\n`--data` is the body the fields are applied to: a field wins over it, a list field\nappends to its list, and its keys are sent as given. A name the op lacks, a field\nthat is not a list given twice, and text where the field takes a number, a boolean\nor JSON are refused before any request (exit 2); a field this SDK does not know goes\nin `--data`.\n\nA path starting with `/` is sent as given: GET without a body, POST with one. Its\n`key=value` sends text as it is and `key:=json` a JSON value: nothing is typed, read\nfrom a file or checked.\n\nA field the server served the call without is named on standard error after the\nanswer: `not applied by the server: <field>`.\n\n`--run-id ID` labels an op call with a run through the `X-Loom-Run-Id` header, so\nthe run lists what the call read; it adds nothing to the body and filters nothing.\n`--show-request-id` prints `request-id: <id>` on standard error after the answer:\nthe id that names the call in the server's ledger and in a report about a search.\n\nA command declares session protection when its standard output is a terminal and it\ndoes not run as a workload agent, so the worker source operations answer a person at a\nterminal. A host that sets LOOM_SESSION_PROTECTION decides instead: `v1` declares, with\noutput piped too, and any other non-empty value does not. `loom call --list` sends no\ndeclaration.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": false,
@@ -58350,7 +58350,7 @@
     "why": {
      "prog": "loom why",
      "usage": null,
-     "description": "`loom why`: why lines of a file exist, from the merged pull requests that last changed\nthem to the runs that made those changes and the decisions linked to the file.\n\n  loom why src/billing/rounding.py:40-60\n  loom why src/billing/rounding.py:42 --at 1a2b3c4d\n  loom why lib/x.py:10-12 --repo github.com/acme/api --json\n\nIn a checkout the repository is the checkout's origin, the path is read from the current\ndirectory, and the lines are read as of the newest commit of HEAD that the origin's\ndefault branch holds (`--at` names another commit). The server places those lines at the\ncommit it indexed, so lines your branch moved still name the right change. A file that\ndiffers from that commit in the checkout is named on standard error: its line numbers\nmay not be the ones read. When the indexed commit does not contain that commit yet, as\nright after a pull, the lines are read at the indexed commit, where the checkout's line\nnumbers may name other lines: standard error says so, and `--json` adds\n`at_commit_refused` to the answer. Outside a checkout, with `--namespace` and no\n`--repo`, or with a `--repo` that names another repository than the checkout's origin,\n`--repo` or `--namespace` (a code namespace, such as a release branch's) names the\nrepository, the path is the file's path in it, and the lines are read at the indexed\ncommit.\n\nThe answer names each pull request with the runs you can read linked to it: their goal,\nwhat they did and dropped, the decisions they recorded, their checks and the\nrequirements no check covered. A run in a namespace you cannot read is not shown or\ncounted. Then the decisions and constraints linked to the file. When no change can be\nnamed, each reason is printed. A part of the answer that could not be read, such as the\nruns of the pull requests, is named on standard error. `--json` prints the server's\nanswer as served, with `at_commit_refused` added as above.\n\nExit 0 for every answer, one that names no change included. Exit 2 when the command\ncould not run: a malformed range, no repository named outside a checkout, a refusal of\nthe server, a server out of reach, or a server that does not serve `code.why`.\n",
+     "description": "`loom why`: why lines of a file exist, from the merged pull requests that last changed\nthem to the runs that made those changes and the decisions linked to the file.\n\n  loom why src/billing/rounding.py:40-60\n  loom why src/billing/rounding.py:42 --at 1a2b3c4d\n  loom why lib/x.py:10-12 --repo github.com/acme/api --json\n\nIn a checkout the repository is the checkout's origin, the path is read from the current\ndirectory, and the lines are read as of the newest commit of HEAD that the origin's\ndefault branch holds (`--at` names another commit). The server places those lines at the\ncommit it indexed, so lines your branch moved still name the right change. A file that\ndiffers from that commit in the checkout is named on standard error: its line numbers\nmay not be the ones read. When the indexed commit does not contain that commit yet, as\nright after a pull, the lines are read at the indexed commit, where the checkout's line\nnumbers may name other lines: standard error says so, and `--json` adds\n`at_commit_refused` to the answer. Outside a checkout, with `--namespace` and no\n`--repo`, or with a `--repo` that names another repository than the checkout's origin,\n`--repo` or `--namespace` (a code namespace, such as a release branch's) names the\nrepository, the path is the file's path in it, and the lines are read at the indexed\ncommit.\n\nThe answer names each pull request with the runs linked to it that you read in full:\ntheir goal, what they did and dropped, the decisions they recorded, their checks and the\nrequirements no check covered. A run whose namespace you cannot read, but whose presence\nyou see (by default as a maintainer of the repository), is listed with its checks and\n\"Details hidden\" with whom to ask for read; any other is not shown or counted. Then the\ndecisions and constraints linked to the file. When no change can be\nnamed, each reason is printed. A part of the answer that could not be read, such as the\nruns of the pull requests, is named on standard error. `--json` prints the server's\nanswer as served, with `at_commit_refused` added as above.\n\nExit 0 for every answer, one that names no change included. Exit 2 when the command\ncould not run: a malformed range, no repository named outside a checkout, a refusal of\nthe server, a server out of reach, or a server that does not serve `code.why`.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -58536,7 +58536,7 @@
     "catch-up": {
      "prog": "loom catch-up",
      "usage": null,
-     "description": "`loom catch-up`: what merged in an area of a repository since you last caught up there:\nthe merged pull requests that touched a folder, a file or a symbol's definition files,\noldest first and grouped by module, with the runs behind each.\n\n  loom catch-up src/billing/\n  loom catch-up src/billing/rounding.py --since 2026-11-01\n  loom catch-up Invoice.total --kind symbol --repo github.com/acme/api\n  loom catch-up / --no-remember\n\nSCOPE is a folder, a file or a symbol. `--kind` says which; without it a trailing `/`\nor a folder of the checkout reads as a folder (`/` is the whole repository), an existing\nfile or a name holding a `/` as a file, and any other name as a symbol. In a checkout the\nrepository is the checkout's origin and a path is read from the current directory.\nOutside a checkout, with `--namespace` and no `--repo`, or with a `--repo` that names\nanother repository than the checkout's origin, `--repo` or `--namespace` (a code\nnamespace, such as a release branch's) names the repository and a path is sent as given.\n\nThe list starts after your last catch-up here, else 30 days back; `--since` names a\ndate, a date and time, a commit, or the token a long list prints for the rest. At your\nterminal the command remembers the newest pull request listed, so the next run starts\nafter it; a position past it, kept by an earlier run, stays. In an agent's shell (Claude\nCode, Codex, a run of the Loom plugins, a workload agent) or with its output piped it\nremembers nothing. `--remember` and `--no-remember` decide either way.\n\nEach pull request is printed under its module with its stored review brief's headline,\nthe runs you can read linked to it (those past the server's bounds are counted), its\ndecisions and its runs' checks. A run in a namespace you cannot read is not shown or\ncounted. A part of the answer that could not be read is named on standard error.\n`--json` prints the server's answer as served.\n\nExit 0 for every answer, an empty one included. Exit 2 when the command could not run:\na path outside the checkout, no repository named outside a checkout, a refusal of the\nserver, a server out of reach, or a server that does not serve `code.catch_up`.\n",
+     "description": "`loom catch-up`: what merged in an area of a repository since you last caught up there:\nthe merged pull requests that touched a folder, a file or a symbol's definition files,\noldest first and grouped by module, with the runs behind each.\n\n  loom catch-up src/billing/\n  loom catch-up src/billing/rounding.py --since 2026-11-01\n  loom catch-up Invoice.total --kind symbol --repo github.com/acme/api\n  loom catch-up / --no-remember\n\nSCOPE is a folder, a file or a symbol. `--kind` says which; without it a trailing `/`\nor a folder of the checkout reads as a folder (`/` is the whole repository), an existing\nfile or a name holding a `/` as a file, and any other name as a symbol. In a checkout the\nrepository is the checkout's origin and a path is read from the current directory.\nOutside a checkout, with `--namespace` and no `--repo`, or with a `--repo` that names\nanother repository than the checkout's origin, `--repo` or `--namespace` (a code\nnamespace, such as a release branch's) names the repository and a path is sent as given.\n\nThe list starts after your last catch-up here, else 30 days back; `--since` names a\ndate, a date and time, a commit, or the token a long list prints for the rest. At your\nterminal the command remembers the newest pull request listed, so the next run starts\nafter it; a position past it, kept by an earlier run, stays. In an agent's shell (Claude\nCode, Codex, a run of the Loom plugins, a workload agent) or with its output piped it\nremembers nothing. `--remember` and `--no-remember` decide either way.\n\nEach pull request is printed under its module with its stored review brief's headline,\nthe runs linked to it that you read in full, and those whose presence you see (by\ndefault as a maintainer of the repository), with their checks and \"Details hidden\" (the\nlinked runs past the server's bounds are counted), its decisions and its runs' checks. Any other run\nis not shown or counted. A part of the answer that could not be read is named on\nstandard error.\n`--json` prints the server's answer as served.\n\nExit 0 for every answer, an empty one included. Exit 2 when the command could not run:\na path outside the checkout, no repository named outside a checkout, a refusal of the\nserver, a server out of reach, or a server that does not serve `code.catch_up`.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -58771,6 +58771,805 @@
        "metavar": null
       }
      ]
+    },
+    "questions": {
+     "prog": "loom questions",
+     "usage": null,
+     "description": "`loom questions`: the questions agents asked a person, in the namespaces you read: list\nthem, read one, answer it or dismiss it.\n\n  loom questions\n  loom questions list --all --namespace team --namespace billing\n  loom questions show 1a2b3c4d\n  loom questions answer 1a2b3c4d 2 --note \"The upstream rate-limits bursts.\"\n  loom questions answer 1a2b3c4d recommended\n  loom questions answer 1a2b3c4d other --text \"Retry twice, then page the on-call.\"\n  loom questions dismiss 1a2b3c4d --reason \"Settled in the design review.\"\n\nThe namespaces read are every namespace you can read that can hold questions, at most\n20: your token's first namespace, then the rest by name. `--namespace`, which repeats,\nnames them instead.\n\n`list`, the default, prints the open questions for you and for anyone, oldest first:\nthe first 8 characters of each id, when it was asked, whom it is for, its inbox and the\nquestion. `--all` lists the questions for other people too. A namespace or an inbox that\ncould not be read is named on standard error.\n\nAn id is the full id, or its first 4 characters or more. A short id is matched against\nthe open questions of the namespaces read, up to 500 of each inbox, then against the 100\nmost recently asked closed questions of each inbox known: those that hold an open\nquestion, and each namespace's own question inbox. So the id `list` printed still\nreaches a question answered a moment ago. An older question, or one closed in another\ninbox, needs its full id.\n\n`show` prints the question, its context, its options numbered with the recommended one\nmarked, why it is recommended, its links and precedents, whom it is for, its status and\nits answer. While it is open, it says what an answer does and how to give one; in an\nagent's shell, that an answer from there is recorded as the agent's.\n\n`answer` takes an option's id, the option's number as `show` prints it, `recommended`,\nor `other` with `--text` in your own words; `--note` is recorded as the decision's\nreasoning. The answer is recorded as a decision in the namespace of the question's\ninbox, where you need the writer role, and it cannot be changed. At your terminal it is\nrecorded as answered in a terminal, and a later question like it is answered with your\nchoice. In an agent's shell (Claude Code, Codex, a run of the Loom plugins, a workload\nagent), or with its input or output piped, it is recorded as answered by an agent's\nshell, which settles later questions only where the server turns on\nLOOM_QUESTION_PRECEDENT_FROM_AGENTS.\n\n`dismiss` closes an open question with `--reason`: nobody answers it and no decision is\nrecorded.\n\n`--json` prints the operation's answer: for `list`, the questions with the namespaces\nand inboxes read; for `show`, the question's task.\n\nExit 0 when the command printed what was asked, an empty list included, or made the\nchange. Exit 1 when no question you can read has the id, when it was already answered\nor closed, or when answering or dismissing it needs the writer role you lack. Exit 2\nwhen the command could not run: a usage error, an id that names several questions, a\nchoice that names no option, a refusal of the server, a server out of reach, or a server\nthat does not serve `question.answer`.\n",
+     "epilog": null,
+     "formatter_class": "argparse:RawDescriptionHelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "action"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help",
+        "namespace",
+        "json",
+        "org",
+        "server",
+        "profile",
+        "all"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--namespace"
+       ],
+       "dest": "namespace",
+       "action": "_AppendAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "read this namespace's questions (repeatable; default: every namespace you read that can hold questions, at most 20)",
+       "metavar": "NS"
+      },
+      {
+       "option_strings": [
+        "--json"
+       ],
+       "dest": "json",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "print the operation's answer",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--org"
+       ],
+       "dest": "org",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "its org (default: the token's)",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--server"
+       ],
+       "dest": "server",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--profile"
+       ],
+       "dest": "profile",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--all"
+       ],
+       "dest": "all",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "also list the questions for other people",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "action",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": false,
+       "help": null,
+       "metavar": "{list,show,answer,dismiss}",
+       "subcommands": {
+        "list": {
+         "prog": "loom questions list",
+         "usage": null,
+         "description": "`loom questions`: the questions agents asked a person, in the namespaces you read: list\nthem, read one, answer it or dismiss it.\n\n  loom questions\n  loom questions list --all --namespace team --namespace billing\n  loom questions show 1a2b3c4d\n  loom questions answer 1a2b3c4d 2 --note \"The upstream rate-limits bursts.\"\n  loom questions answer 1a2b3c4d recommended\n  loom questions answer 1a2b3c4d other --text \"Retry twice, then page the on-call.\"\n  loom questions dismiss 1a2b3c4d --reason \"Settled in the design review.\"\n\nThe namespaces read are every namespace you can read that can hold questions, at most\n20: your token's first namespace, then the rest by name. `--namespace`, which repeats,\nnames them instead.\n\n`list`, the default, prints the open questions for you and for anyone, oldest first:\nthe first 8 characters of each id, when it was asked, whom it is for, its inbox and the\nquestion. `--all` lists the questions for other people too. A namespace or an inbox that\ncould not be read is named on standard error.\n\nAn id is the full id, or its first 4 characters or more. A short id is matched against\nthe open questions of the namespaces read, up to 500 of each inbox, then against the 100\nmost recently asked closed questions of each inbox known: those that hold an open\nquestion, and each namespace's own question inbox. So the id `list` printed still\nreaches a question answered a moment ago. An older question, or one closed in another\ninbox, needs its full id.\n\n`show` prints the question, its context, its options numbered with the recommended one\nmarked, why it is recommended, its links and precedents, whom it is for, its status and\nits answer. While it is open, it says what an answer does and how to give one; in an\nagent's shell, that an answer from there is recorded as the agent's.\n\n`answer` takes an option's id, the option's number as `show` prints it, `recommended`,\nor `other` with `--text` in your own words; `--note` is recorded as the decision's\nreasoning. The answer is recorded as a decision in the namespace of the question's\ninbox, where you need the writer role, and it cannot be changed. At your terminal it is\nrecorded as answered in a terminal, and a later question like it is answered with your\nchoice. In an agent's shell (Claude Code, Codex, a run of the Loom plugins, a workload\nagent), or with its input or output piped, it is recorded as answered by an agent's\nshell, which settles later questions only where the server turns on\nLOOM_QUESTION_PRECEDENT_FROM_AGENTS.\n\n`dismiss` closes an open question with `--reason`: nobody answers it and no decision is\nrecorded.\n\n`--json` prints the operation's answer: for `list`, the questions with the namespaces\nand inboxes read; for `show`, the question's task.\n\nExit 0 when the command printed what was asked, an empty list included, or made the\nchange. Exit 1 when no question you can read has the id, when it was already answered\nor closed, or when answering or dismissing it needs the writer role you lack. Exit 2\nwhen the command could not run: a usage error, an id that names several questions, a\nchoice that names no option, a refusal of the server, a server out of reach, or a server\nthat does not serve `question.answer`.\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "namespace_after_action",
+            "json",
+            "org",
+            "server",
+            "profile",
+            "all"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace_after_action",
+           "action": "_AppendAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "read this namespace's questions (repeatable; default: every namespace you read that can hold questions, at most 20)",
+           "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": "==SUPPRESS==",
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the operation's answer",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--all"
+           ],
+           "dest": "all",
+           "action": "_StoreTrueAction",
+           "default": "==SUPPRESS==",
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "also list the questions for other people",
+           "metavar": null
+          }
+         ]
+        },
+        "show": {
+         "prog": "loom questions show",
+         "usage": null,
+         "description": "`loom questions`: the questions agents asked a person, in the namespaces you read: list\nthem, read one, answer it or dismiss it.\n\n  loom questions\n  loom questions list --all --namespace team --namespace billing\n  loom questions show 1a2b3c4d\n  loom questions answer 1a2b3c4d 2 --note \"The upstream rate-limits bursts.\"\n  loom questions answer 1a2b3c4d recommended\n  loom questions answer 1a2b3c4d other --text \"Retry twice, then page the on-call.\"\n  loom questions dismiss 1a2b3c4d --reason \"Settled in the design review.\"\n\nThe namespaces read are every namespace you can read that can hold questions, at most\n20: your token's first namespace, then the rest by name. `--namespace`, which repeats,\nnames them instead.\n\n`list`, the default, prints the open questions for you and for anyone, oldest first:\nthe first 8 characters of each id, when it was asked, whom it is for, its inbox and the\nquestion. `--all` lists the questions for other people too. A namespace or an inbox that\ncould not be read is named on standard error.\n\nAn id is the full id, or its first 4 characters or more. A short id is matched against\nthe open questions of the namespaces read, up to 500 of each inbox, then against the 100\nmost recently asked closed questions of each inbox known: those that hold an open\nquestion, and each namespace's own question inbox. So the id `list` printed still\nreaches a question answered a moment ago. An older question, or one closed in another\ninbox, needs its full id.\n\n`show` prints the question, its context, its options numbered with the recommended one\nmarked, why it is recommended, its links and precedents, whom it is for, its status and\nits answer. While it is open, it says what an answer does and how to give one; in an\nagent's shell, that an answer from there is recorded as the agent's.\n\n`answer` takes an option's id, the option's number as `show` prints it, `recommended`,\nor `other` with `--text` in your own words; `--note` is recorded as the decision's\nreasoning. The answer is recorded as a decision in the namespace of the question's\ninbox, where you need the writer role, and it cannot be changed. At your terminal it is\nrecorded as answered in a terminal, and a later question like it is answered with your\nchoice. In an agent's shell (Claude Code, Codex, a run of the Loom plugins, a workload\nagent), or with its input or output piped, it is recorded as answered by an agent's\nshell, which settles later questions only where the server turns on\nLOOM_QUESTION_PRECEDENT_FROM_AGENTS.\n\n`dismiss` closes an open question with `--reason`: nobody answers it and no decision is\nrecorded.\n\n`--json` prints the operation's answer: for `list`, the questions with the namespaces\nand inboxes read; for `show`, the question's task.\n\nExit 0 when the command printed what was asked, an empty list included, or made the\nchange. Exit 1 when no question you can read has the id, when it was already answered\nor closed, or when answering or dismissing it needs the writer role you lack. Exit 2\nwhen the command could not run: a usage error, an id that names several questions, a\nchoice that names no option, a refusal of the server, a server out of reach, or a server\nthat does not serve `question.answer`.\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "id"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "namespace_after_action",
+            "json",
+            "org",
+            "server",
+            "profile"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace_after_action",
+           "action": "_AppendAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "read this namespace's questions (repeatable; default: every namespace you read that can hold questions, at most 20)",
+           "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": "==SUPPRESS==",
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the operation's answer",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "id",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the question's id, or its first 4 characters or more",
+           "metavar": "ID"
+          }
+         ]
+        },
+        "answer": {
+         "prog": "loom questions answer",
+         "usage": null,
+         "description": "`loom questions`: the questions agents asked a person, in the namespaces you read: list\nthem, read one, answer it or dismiss it.\n\n  loom questions\n  loom questions list --all --namespace team --namespace billing\n  loom questions show 1a2b3c4d\n  loom questions answer 1a2b3c4d 2 --note \"The upstream rate-limits bursts.\"\n  loom questions answer 1a2b3c4d recommended\n  loom questions answer 1a2b3c4d other --text \"Retry twice, then page the on-call.\"\n  loom questions dismiss 1a2b3c4d --reason \"Settled in the design review.\"\n\nThe namespaces read are every namespace you can read that can hold questions, at most\n20: your token's first namespace, then the rest by name. `--namespace`, which repeats,\nnames them instead.\n\n`list`, the default, prints the open questions for you and for anyone, oldest first:\nthe first 8 characters of each id, when it was asked, whom it is for, its inbox and the\nquestion. `--all` lists the questions for other people too. A namespace or an inbox that\ncould not be read is named on standard error.\n\nAn id is the full id, or its first 4 characters or more. A short id is matched against\nthe open questions of the namespaces read, up to 500 of each inbox, then against the 100\nmost recently asked closed questions of each inbox known: those that hold an open\nquestion, and each namespace's own question inbox. So the id `list` printed still\nreaches a question answered a moment ago. An older question, or one closed in another\ninbox, needs its full id.\n\n`show` prints the question, its context, its options numbered with the recommended one\nmarked, why it is recommended, its links and precedents, whom it is for, its status and\nits answer. While it is open, it says what an answer does and how to give one; in an\nagent's shell, that an answer from there is recorded as the agent's.\n\n`answer` takes an option's id, the option's number as `show` prints it, `recommended`,\nor `other` with `--text` in your own words; `--note` is recorded as the decision's\nreasoning. The answer is recorded as a decision in the namespace of the question's\ninbox, where you need the writer role, and it cannot be changed. At your terminal it is\nrecorded as answered in a terminal, and a later question like it is answered with your\nchoice. In an agent's shell (Claude Code, Codex, a run of the Loom plugins, a workload\nagent), or with its input or output piped, it is recorded as answered by an agent's\nshell, which settles later questions only where the server turns on\nLOOM_QUESTION_PRECEDENT_FROM_AGENTS.\n\n`dismiss` closes an open question with `--reason`: nobody answers it and no decision is\nrecorded.\n\n`--json` prints the operation's answer: for `list`, the questions with the namespaces\nand inboxes read; for `show`, the question's task.\n\nExit 0 when the command printed what was asked, an empty list included, or made the\nchange. Exit 1 when no question you can read has the id, when it was already answered\nor closed, or when answering or dismissing it needs the writer role you lack. Exit 2\nwhen the command could not run: a usage error, an id that names several questions, a\nchoice that names no option, a refusal of the server, a server out of reach, or a server\nthat does not serve `question.answer`.\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "id",
+            "choice"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "namespace_after_action",
+            "json",
+            "org",
+            "server",
+            "profile",
+            "text",
+            "note"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace_after_action",
+           "action": "_AppendAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "read this namespace's questions (repeatable; default: every namespace you read that can hold questions, at most 20)",
+           "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": "==SUPPRESS==",
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the operation's answer",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "id",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the question's id, or its first 4 characters or more",
+           "metavar": "ID"
+          },
+          {
+           "option_strings": [],
+           "dest": "choice",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "an option's id, the option's number as `show` prints it, recommended, or other",
+           "metavar": "CHOICE"
+          },
+          {
+           "option_strings": [
+            "--text"
+           ],
+           "dest": "text",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the answer in your own words; needed with other",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--note"
+           ],
+           "dest": "note",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "why you chose it, recorded as the decision's reasoning",
+           "metavar": null
+          }
+         ]
+        },
+        "dismiss": {
+         "prog": "loom questions dismiss",
+         "usage": null,
+         "description": "`loom questions`: the questions agents asked a person, in the namespaces you read: list\nthem, read one, answer it or dismiss it.\n\n  loom questions\n  loom questions list --all --namespace team --namespace billing\n  loom questions show 1a2b3c4d\n  loom questions answer 1a2b3c4d 2 --note \"The upstream rate-limits bursts.\"\n  loom questions answer 1a2b3c4d recommended\n  loom questions answer 1a2b3c4d other --text \"Retry twice, then page the on-call.\"\n  loom questions dismiss 1a2b3c4d --reason \"Settled in the design review.\"\n\nThe namespaces read are every namespace you can read that can hold questions, at most\n20: your token's first namespace, then the rest by name. `--namespace`, which repeats,\nnames them instead.\n\n`list`, the default, prints the open questions for you and for anyone, oldest first:\nthe first 8 characters of each id, when it was asked, whom it is for, its inbox and the\nquestion. `--all` lists the questions for other people too. A namespace or an inbox that\ncould not be read is named on standard error.\n\nAn id is the full id, or its first 4 characters or more. A short id is matched against\nthe open questions of the namespaces read, up to 500 of each inbox, then against the 100\nmost recently asked closed questions of each inbox known: those that hold an open\nquestion, and each namespace's own question inbox. So the id `list` printed still\nreaches a question answered a moment ago. An older question, or one closed in another\ninbox, needs its full id.\n\n`show` prints the question, its context, its options numbered with the recommended one\nmarked, why it is recommended, its links and precedents, whom it is for, its status and\nits answer. While it is open, it says what an answer does and how to give one; in an\nagent's shell, that an answer from there is recorded as the agent's.\n\n`answer` takes an option's id, the option's number as `show` prints it, `recommended`,\nor `other` with `--text` in your own words; `--note` is recorded as the decision's\nreasoning. The answer is recorded as a decision in the namespace of the question's\ninbox, where you need the writer role, and it cannot be changed. At your terminal it is\nrecorded as answered in a terminal, and a later question like it is answered with your\nchoice. In an agent's shell (Claude Code, Codex, a run of the Loom plugins, a workload\nagent), or with its input or output piped, it is recorded as answered by an agent's\nshell, which settles later questions only where the server turns on\nLOOM_QUESTION_PRECEDENT_FROM_AGENTS.\n\n`dismiss` closes an open question with `--reason`: nobody answers it and no decision is\nrecorded.\n\n`--json` prints the operation's answer: for `list`, the questions with the namespaces\nand inboxes read; for `show`, the question's task.\n\nExit 0 when the command printed what was asked, an empty list included, or made the\nchange. Exit 1 when no question you can read has the id, when it was already answered\nor closed, or when answering or dismissing it needs the writer role you lack. Exit 2\nwhen the command could not run: a usage error, an id that names several questions, a\nchoice that names no option, a refusal of the server, a server out of reach, or a server\nthat does not serve `question.answer`.\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "id"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "namespace_after_action",
+            "json",
+            "org",
+            "server",
+            "profile",
+            "reason"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace_after_action",
+           "action": "_AppendAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "read this namespace's questions (repeatable; default: every namespace you read that can hold questions, at most 20)",
+           "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": "==SUPPRESS==",
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the operation's answer",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "id",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the question's id, or its first 4 characters or more",
+           "metavar": "ID"
+          },
+          {
+           "option_strings": [
+            "--reason"
+           ],
+           "dest": "reason",
+           "action": "_StoreAction",
+           "default": "dismissed from the command line",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "why (default: 'dismissed from the command line')",
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "list": "loom questions list",
+        "show": "loom questions show",
+        "answer": "loom questions answer",
+        "dismiss": "loom questions dismiss"
+       },
+       "choices_help": [
+        {
+         "dest": "list",
+         "help": "the open questions for you and for anyone (the default)",
+         "metavar": "list"
+        },
+        {
+         "dest": "show",
+         "help": "one question with its options, status and answer",
+         "metavar": "show"
+        },
+        {
+         "dest": "answer",
+         "help": "answer an open question",
+         "metavar": "answer"
+        },
+        {
+         "dest": "dismiss",
+         "help": "close an open question with no answer",
+         "metavar": "dismiss"
+        }
+       ]
+      }
+     ]
     }
    },
    "aliases_of": {
@@ -58881,7 +59680,8 @@
     "runs": "loom runs",
     "guardrails": "loom guardrails",
     "why": "loom why",
-    "catch-up": "loom catch-up"
+    "catch-up": "loom catch-up",
+    "questions": "loom questions"
    },
    "choices_help": [
     {
@@ -59423,6 +60223,11 @@
      "dest": "catch-up",
      "help": "Print what merged in a folder, a file or a symbol since your last catch-up there, with the runs behind each pull request (`loom catch-up --help`).",
      "metavar": "catch-up"
+    },
+    {
+     "dest": "questions",
+     "help": "List the agent questions for you, read one, answer it or dismiss it (`loom questions --help`).",
+     "metavar": "questions"
     }
    ]
   }

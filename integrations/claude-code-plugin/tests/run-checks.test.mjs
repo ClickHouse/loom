@@ -417,7 +417,11 @@ test("a check is due a report at once, inside the minute, and never off the reco
   // read: Claude Code's launcher, or a result that carries it.
   const lint = shell("make lint")[1];
   assert.equal(due(["PostToolUse", lint], { statusByEvent: true }), true);
-  assert.deepEqual(signalOf("PostToolUse", lint, { env, statusByEvent: true }), { check: true, code: null });
+  assert.deepEqual(signalOf("PostToolUse", lint, { env, statusByEvent: true }), {
+    check: true,
+    code: null,
+    intent: false,
+  });
   assert.equal(due(["PostToolUse", lint]), false);
   assert.equal(due(["PostToolUse", { ...lint, tool_response: { exit_code: 0 } }]), true);
   assert.equal(due(["PostToolUse", { ...lint, tool_response: "make: Nothing to be done" }]), false);

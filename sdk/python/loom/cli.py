@@ -2,7 +2,7 @@
 copy-rule | proposals | history | corrections | reports | worklist | holds | memory |
 namespace | instructions | repo-group | docs | agent-use | rename-plan | suites |
 definitions | learnings | stewardship | tasks | git-hook | runs | guardrails | why |
-catch-up`:
+catch-up | questions`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -142,6 +142,11 @@ checks, and the decisions linked to the file (`loom why --help`).
 catch-up there: the merged pull requests, oldest first by module, with the runs you can
 read behind each; at your terminal it remembers where you got to (`loom catch-up --help`).
 
+`loom questions` lists the questions agents asked you in the namespaces you read,
+`loom questions show` prints one with its options numbered, and `loom questions answer`
+and `loom questions dismiss` answer or close one by its id or the first characters of it
+(`loom questions --help`).
+
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). Its fields are typed from the op table of
 the installed SDK. `name=text` sends a number or a boolean where the field takes
@@ -212,6 +217,7 @@ from loom import (
     cli_namespace,
     cli_output,
     cli_proposals,
+    cli_questions,
     cli_rename,
     cli_repo_groups,
     cli_reports,
@@ -270,6 +276,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("guardrails", cli_guardrails),
     ("why", cli_why),
     ("catch-up", cli_catch_up),
+    ("questions", cli_questions),
 )
 
 COMMANDS = (

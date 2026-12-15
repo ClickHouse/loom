@@ -335,6 +335,8 @@ _NO_NOTES = {
     "cli_holds._text_out": "chooses the stream of a person's lines and prints no answer",
     "cli_instructions._check": "compares local files and holds no answer",
     "cli_instructions._sync": "reads and writes local files and holds no answer",
+    "cli_questions._list": "prints the answer `QuestionsClient.list` composes, which holds no notes",
+    "cli_questions._show": "prints the task `TasksClient.get` returns, which holds no notes",
     "cli_stewardship._usage_error": "a refusal made before any request",
 }
 

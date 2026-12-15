@@ -4441,6 +4441,9 @@
           "limit",
           "newest_first"
         ],
+        "open_inboxes": [
+          "namespaces"
+        ],
         "wait": [
           "question_id",
           "inbox",

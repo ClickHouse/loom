@@ -1701,7 +1701,7 @@ List memory keys under this identity, optionally filtered.
 
 Lock one row, refusing a changed source with retryable 503 `ADMISSION_CONTENDED` without writing a memory version; read the current row before retrying.
 
-`POST /v1/memory.lock` · MCP `loom_memory_lock` · role `writer` · write · audited
+`POST /v1/memory.lock` · MCP `loom_memory_lock` · role `writer` · write · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1874,7 +1874,7 @@ The owner's view of their memory: what they own, who read it, how it was used.
 
 WHAT: Save a standing fact and protect it.
 
-`POST /v1/memory.pin` · MCP `loom_memory_pin` · role `writer` · idempotent
+`POST /v1/memory.pin` · MCP `loom_memory_pin` · role `writer` · idempotent · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1901,7 +1901,7 @@ WHAT: Save a standing fact and protect it.
 | `expire_reason` | `str` | `''` | Why the expiry is set (at most 512 chars, not starting with `blacklist.sweep:`); '' keeps the row's current reason. |
 | `valid_at` | `datetime \| None` | `None` | Real-world time the fact became true (distinct from created_at and from temporal_anchor). |
 | `valid_to` | `datetime \| None` | `None` | Closing bound of the fact's stated validity ("until 2024"); NULL = open interval. |
-| `pinned` | `bool` | `False` | True when written via memory.pin (explicit-save) |
+| `pinned` | `bool` | `False` | Keep a standing fact ('always remember X') over later conflicting writes; default false. |
 | `classify` | `bool` | `False` | Call the namespace's classify_endpoint to derive memory_type from `value`. |
 | `if_match_sha256` | `str` | `''` | Require the live row's SHA-256, or 'absent' for no unexpired row under this exact identity (concrete agent required); mismatch is 409, empty skips checking. |
 | `char_limit` | `int \| None` | `None` | Server-enforced char cap on the stringified value (422 on exceed). |
@@ -2603,7 +2603,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `expire_reason` | `str` | `''` | Why the expiry is set (at most 512 chars, not starting with `blacklist.sweep:`); '' keeps the row's current reason. |
 | `valid_at` | `datetime \| None` | `None` | Real-world time the fact became true (distinct from created_at and from temporal_anchor). |
 | `valid_to` | `datetime \| None` | `None` | Closing bound of the fact's stated validity ("until 2024"); NULL = open interval. |
-| `pinned` | `bool` | `False` | True when written via memory.pin (explicit-save) |
+| `pinned` | `bool` | `False` | Keep a standing fact ('always remember X') over later conflicting writes; default false. |
 | `classify` | `bool` | `False` | Call the namespace's classify_endpoint to derive memory_type from `value`. |
 | `if_match_sha256` | `str` | `''` | Require the live row's SHA-256, or 'absent' for no unexpired row under this exact identity (concrete agent required); mismatch is 409, empty skips checking. |
 | `char_limit` | `int \| None` | `None` | Server-enforced char cap on the stringified value (422 on exceed). |

@@ -422,7 +422,7 @@ def hidden_refusal(
 
 def _envelope_refusal(keys: list[str], reads: str, hint: str) -> dict[str, Any]:
     """The refusal of a `loom_op` call carrying `keys` beside the ones it `reads`. The keys
-    are named only when they can be echoed (`names_fit`), as a private op's are."""
+    are named only when they can be listed (`names_fit`)."""
     body: dict[str, Any] = {"code": "UNKNOWN_ARGUMENT", "hint": hint}
     if names_fit(keys):
         named = ", ".join(repr(k) for k in keys)

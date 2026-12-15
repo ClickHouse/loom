@@ -521,7 +521,7 @@ async def linked_runs(
     org: str, repo_id: str, *, prs: Sequence[int], direct_shas: Sequence[str] = (), **view: Any
 ) -> LinkedViews:
     """The runs linked to `prs` and to the direct-push commits `direct_shas` of one
-    repository, as the caller may read them (`views_for_links`). Empty for no repository
+    repository, as the caller may see them (`views_for_links`). Empty for no repository
     id or nothing asked."""
     if not repo_id or (not prs and not direct_shas):
         return LinkedViews({}, 0, ())
@@ -531,7 +531,7 @@ async def linked_runs(
             direct = tg.create_task(direct_for_shas(org, repo_id, direct_shas))
     except ExceptionGroup as eg:
         raise eg.exceptions[0] from None
-    return await views_for_links(org, [*linked.result(), *direct.result()], **view)
+    return await views_for_links(org, repo_id, [*linked.result(), *direct.result()], **view)
 
 
 async def linked_runs_in(

@@ -499,7 +499,11 @@ class MemorySetInput(_Identity):
     # interval. Read paths drop a row past its valid_to the way they drop one
     # past expires_at.
     valid_to: datetime | None = None
-    pinned: bool = False  # True when written via memory.pin (explicit-save)
+    pinned: bool = Field(
+        default=False,
+        description="Keep a standing fact ('always remember X') over later conflicting "
+        "writes; default false.",
+    )
     # Call the namespace's classify_endpoint to derive memory_type from `value`.
     # Classifier wins iff non-empty and inside tag_registry; else caller's value. Fail-open.
     classify: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)

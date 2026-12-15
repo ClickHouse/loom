@@ -673,15 +673,16 @@ const GIT_ELSEWHERE = /^--(?:git-dir|work-tree)(?:=|$)/;
 
 /** The subcommand of a git call whose words after `git` are `args`, the
  *  directory `-C` names ("" for none; each later relative one under the one
- *  before, as git reads them; gitBashPath) and the settings `-c` names, in
- *  order; null for no subcommand, or for a call that names its repository
- *  apart from a directory (`--git-dir`, `--work-tree`). */
+ *  before, as git reads them; gitBashPath), the settings `-c` names, in
+ *  order, and the subcommand's own words (`args`); null for no subcommand, or
+ *  for a call that names its repository apart from a directory
+ *  (`--git-dir`, `--work-tree`). */
 function gitArgs(args) {
   let dir = "";
   const config = [];
   for (let i = 0; i < args.length; i += 1) {
     const word = args[i];
-    if (!word.startsWith("-")) return { sub: word, dir, config };
+    if (!word.startsWith("-")) return { sub: word, dir, config, args: args.slice(i + 1) };
     if (GIT_ELSEWHERE.test(word)) return null;
     if (!GIT_VALUE_OPTIONS.has(word)) continue;
     i += 1;
@@ -696,8 +697,8 @@ function gitArgs(args) {
 }
 
 /** gitArgs of the git call the command part `part` runs (`git -C ../api -c
- *  user.name=t commit` → `{sub: "commit", dir: "../api", config:
- *  ["user.name=t"]}`); null for a part that runs no git. */
+ *  user.name=t commit -q` → `{sub: "commit", dir: "../api", config:
+ *  ["user.name=t"], args: ["-q"]}`); null for a part that runs no git. */
 export function gitCall(part) {
   const [program = "", ...args] = programWords(part);
   return basename(program) === "git" ? gitArgs(args) : null;

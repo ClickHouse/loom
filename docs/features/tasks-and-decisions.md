@@ -249,7 +249,9 @@ lease held by `loom-ui`; Mark done and Fail are `task.complete` / `task.fail`, f
 dragging a row or card onto another group, which runs the one-step move there (into To do accepts, unblocks, resumes
 or reopens; into In progress starts; into Waiting blocks; into Closed marks done or won't do). Groups a task cannot
 reach in one step are dimmed while it is held. Inbox settings pick posters from the identities Loom already knows in
-the org (`inbox.principals`, admin).
+the org (`inbox.principals`, admin). The page answers and dismisses questions too
+([answering on the Tasks page](#answering-on-the-tasks-page)), and a task's `origin` that is an `http(s)` address is
+a link.
 
 ### Settings
 
@@ -427,13 +429,13 @@ A decision record holds how its answer reached Loom and whom it was for, in thre
 `answered_via`, `addressed_to` and `question_id`. `decision.record` answers the first two, and `decision.precedents`,
 `decision.chain` and `run.get` read all three on each decision.
 
-| `answered_via`             | How the answer came                                                                               | Stored when                                                                                                                                |
-| -------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `in_session`               | The run's person answered in the agent's session                                                  | a `decision.record` call over HTTP with `answered_via: "in_session"` and a `run_id` that names a run of the caller in the call's namespace |
-| `mcp`                      | An agent recorded it over MCP                                                                     | every `decision.record` call over MCP, whatever the body says                                                                              |
-| `agent_http`               | A client recorded it as consumer `loom-cli-agent`, which speaks for an agent                      | every `decision.record` call whose consumer is `loom-cli-agent`, whatever the body says                                                    |
-| `dashboard`, `cli`, `http` | A person answered a question from the dashboard or a terminal, or another HTTP client answered it | never from a `decision.record` body                                                                                                        |
-| `''`                       | Not known                                                                                         | every other call                                                                                                                           |
+| `answered_via`             | How the answer came                                                                                                                                                                                                     | Stored when                                                                                                                                |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `in_session`               | The run's person answered in the agent's session                                                                                                                                                                        | a `decision.record` call over HTTP with `answered_via: "in_session"` and a `run_id` that names a run of the caller in the call's namespace |
+| `mcp`                      | An agent recorded it over MCP                                                                                                                                                                                           | every `decision.record` call over MCP, whatever the body says                                                                              |
+| `agent_http`               | A client recorded it as consumer `loom-cli-agent`, which speaks for an agent                                                                                                                                            | every `decision.record` call whose consumer is `loom-cli-agent`, whatever the body says                                                    |
+| `dashboard`, `cli`, `http` | A person answered a question from the dashboard or from a terminal (`cli`, consumer `loom-cli`, which [`loom questions`](#from-the-command-line) sends only at a person's terminal), or another HTTP client answered it | never from a `decision.record` body                                                                                                        |
+| `''`                       | Not known                                                                                                                                                                                                               | every other call                                                                                                                           |
 
 `dashboard`, `cli` and `in_session` mean a person answered; `mcp`, `agent_http` and `http` mean an agent or another
 program did. A reader reads a stored value it does not know as `''`.
@@ -940,7 +942,8 @@ The decision carries `question_id`, whom the question was for, and how the answe
 
 | Refusal                                                                                                   | Answer                                                                |
 | --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| Not a writer of the inbox's namespace, or not a question                                                  | 404, as for a missing question                                        |
+| Not a writer of the namespace the body names, such as the inbox's own                                     | 403 `AUTH_INSUFFICIENT`, before the handler runs                      |
+| Not a writer of the inbox's namespace, the body naming another, or not a question                         | 404, as for a missing question                                        |
 | Already answered                                                                                          | 409 `QUESTION_ANSWERED`, with `decision_key` and `decision_namespace` |
 | Dismissed                                                                                                 | 409 `QUESTION_DISMISSED`                                              |
 | Another answer is being recorded                                                                          | 409 `PRECONDITION_FAILED`; retry                                      |
@@ -951,6 +954,70 @@ The decision carries `question_id`, whom the question was for, and how the answe
 `text` sent with an option's id is named in `ignored_args` and stored nowhere. Where the namespace's review rule is on,
 an answer from a writer who is not a person, such as an agent's, is stored as a proposed decision, like any
 `decision.record` call of that writer.
+
+### Answering on the Tasks page
+
+The dashboard reads questions across the namespaces the person reads
+([which namespaces a person's view reads](runs.md#which-namespaces-a-persons-view-reads)), with one `task.counts`
+call a minute that the header's task bell and the Tasks page share.
+
+- **Counts.** The Tasks page's **Questions for you** tile counts the open questions for the person, says how long
+  the oldest has waited and how many wait in all, and opens the question inbox that holds the oldest, in its
+  namespace. With more than 20 namespaces it says "Counting 20 of N namespaces". The task bell counts the questions
+  for the person beside the tasks in triage and the tasks blocked on a person of the selected namespace, and names
+  each part ("2 questions for you, 1 task in triage"). Its list shows the questions for the person, oldest first;
+  choosing one opens it in its namespace.
+- **A question inbox.** The list shows the questions for the person (**For you**) or every one (**All questions in
+  this inbox**). A row says whom a question is for ("For you", "For maya", "For anyone"), and a closed one how
+  it ended: Answered, Settled by precedent or Dismissed. The open questions are read apart from the closed ones,
+  of which the list shows the 50 most recently asked, so a new question never falls past the list's limit.
+- **The panel.** A question's panel shows the question and its context, whom it is for, the options with the
+  recommendation, its links, up to three precedents like it and the run that asked. The precedents and the run are
+  read with the person's own grants, in the question's namespace and the run's namespace when the person reads it.
+  A closed question shows the option chosen and, when the person can read the decision, its own words, its
+  reasoning and who answered.
+- **Answer.** **Answer** opens a dialog with the whole question that starts on the recommended option: **Accept
+  recommendation** sends `recommended`; with another option or **Other** chosen, the button reads **Answer** and
+  sends that option, or the person's own words. An optional note becomes the decision's reasoning. The dialog says
+  whether the answer settles later questions: it does for a question for anyone or for the person, and not for a
+  teammate's. A question answered or dismissed meanwhile is refused with a sentence that says so.
+- **Dismiss.** **Dismiss…** cancels the question with a reason (`task.cancel`), and records no decision. When the
+  asking run has ended, **Dismiss** beside "Asking run ended" cancels it in one click.
+
+Both buttons need the writer role on the question's namespace.
+
+### From the command line
+
+`loom questions` lists the open questions for you and for anyone in the namespaces you read, picked as for every
+[person's view](runs.md#which-namespaces-a-persons-view-reads); `--namespace`, which repeats, names them instead.
+
+```bash
+loom questions                              # the open questions for you, oldest first
+loom questions list --all                   # and those for other people
+loom questions show 1a2b3c4d                # the question, its numbered options, links and precedents
+loom questions answer 1a2b3c4d 2 --note "The upstream rate-limits bursts."
+loom questions answer 1a2b3c4d other --text "Retry twice, then page the on-call."
+loom questions dismiss 1a2b3c4d --reason "Settled in the design review."
+```
+
+- **Ids.** A list prints the first 8 characters of each id. Four characters or more are enough: they are matched
+  against the open questions, up to 500 of each inbox, then against the 100 most recently asked closed questions of
+  each inbox known, so the id a list printed still reaches a question answered a moment ago. Several matches exit 2
+  and print them.
+- **Namespaces.** Each read is sent from a namespace of your memberships; with `--namespace`, from your token's. A
+  named namespace you cannot read is named on standard error, and the others are read.
+- **Choices.** `answer` takes an option's id, its number as `show` prints it (an option whose id is the same digit
+  wins), `recommended`, or `other` with `--text`. The answer goes to the question's inbox namespace, where you need the
+  writer role: a question you only read exits 1 and names that role, as `dismiss` does. A refusal the server marks
+  `retryable`, such as one whose grant check could not run, is printed as the server's, exit 2.
+- **Who answered.** At a terminal, with standard input and output both on it, the command sends consumer `loom-cli`
+  and the decision is `cli`, a person's answer that settles later questions. In an agent's shell or a pipe it sends
+  `loom-cli-agent` and the decision is `agent_http`, which settles none unless `LOOM_QUESTION_PRECEDENT_FROM_AGENTS` is
+  on; in an agent's shell `show` says the answer is recorded as the agent's.
+- **Closed questions.** An answered or dismissed question exits 1 and says which; the answered case names the
+  decision. `dismiss` calls `task.cancel`.
+
+`--json` prints each operation's answer. The [CLI reference](../reference/cli.md) lists the command.
 
 ### The question as a task
 

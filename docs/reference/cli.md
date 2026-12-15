@@ -802,6 +802,11 @@ python scripts/codegen/docs_reference.py
 | `loom guardrails never-save sweep` | delete the stored memories a pattern matches | `--json`, `--org`, `--server`, `--profile`, `<PATTERN_ID>`, `--namespace`, `--apply`, `--dry-run` |
 | `loom why` | Print why lines of a file exist: the merged pull requests that last changed them, the runs behind each and the decisions linked to the file (`loom why --help`). | `<PATH:L1[-L2]>`, `--repo`, `--at`, `--limit-prs`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
 | `loom catch-up` | Print what merged in a folder, a file or a symbol since your last catch-up there, with the runs behind each pull request (`loom catch-up --help`). | `<SCOPE>`, `--kind`, `--since`, `--until`, `--repo`, `--remember`, `--limit`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
+| `loom questions` | List the agent questions for you, read one, answer it or dismiss it (`loom questions --help`). | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--all` |
+| `loom questions list` | the open questions for you and for anyone (the default) | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--all` |
+| `loom questions show` | one question with its options, status and answer | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<ID>` |
+| `loom questions answer` | answer an open question | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<ID>`, `<CHOICE>`, `--text`, `--note` |
+| `loom questions dismiss` | close an open question with no answer | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<ID>`, `--reason` |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: cli -->

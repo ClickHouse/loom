@@ -22,7 +22,7 @@ from pydantic import BaseModel, ValidationError
 
 from server.core.errors import ValidationError as LoomValidationError
 from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
-from server.transport.arg_check import asks_namespace, did_you_mean, unknown_args
+from server.transport.arg_check import asks_namespace, did_you_mean, names_fit, unknown_args
 
 _MAX_ERRORS = 4
 _MAX_OPTIONAL = 14
@@ -106,6 +106,10 @@ def _walk_guesses(
     seen: frozenset[type[BaseModel]],
 ) -> None:
     keys = unknown_args(model, arguments) if not prefix else _unknown_nested_keys(model, arguments)
+    # A level's unknown keys are named whole or not at all: the top level's passed the
+    # refusal before validation, so this leaves out a nested object's.
+    if not names_fit(f"{prefix}{k}" for k in keys):
+        keys = []
     near = did_you_mean(model, keys)
     out.update({f"{prefix}{k}": (f"{prefix}{near[k]}" if k in near else None) for k in keys})
     for field, value in arguments.items():

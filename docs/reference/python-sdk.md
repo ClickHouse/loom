@@ -43,7 +43,13 @@ accounts, MCP client setup, the default namespace, the sharing summary) and
 `agent.deployment` (health, workers, model settings, claim release); see
 [use Loom without the dashboard](../guides/without-the-dashboard.md). A blank `LOOM_API_KEY` counts as unset. The key never appears in a
 `repr` or a log line: credential headers are redacted to their scheme and last
-four characters.
+four characters. A server address in the `repr` of a client or of its transport,
+an error message, the lines `loom.login()` prints and the `server` of
+`loom.whoami()` is written without any `user:password@`, query or fragment.
+`loom.login()` takes the server's address alone, an `@` in its path written
+`%40`, and refuses any other before it sends a request: the refusal names the
+address to give where it can tell one, and otherwise says how to write the
+address.
 
 ## Quick example
 
@@ -362,20 +368,20 @@ What an agent framework holds between turns:
   [code pointers for a task prompt](../guides/issue-code-pointers.md).
 - `await bot.code.why(path, start_line, end_line, repo=..., at_commit=...)` asks
   [`code.why`](operations/code.md#codewhy) why those lines exist: the merged pull requests
-  that last changed them, the runs you can read linked to each, and the decisions linked to
-  the file. `end_line` defaults to `start_line` and `limit_prs` to 3; `repo`, `at_commit`
-  and `namespace` are sent only when given, so the server reads the deployment's code
-  namespace by default. Read `verdict` and `causes`
+  that last changed them, the runs linked to each that you read or whose presence you see,
+  and the decisions linked to the file. `end_line` defaults to `start_line` and
+  `limit_prs` to 3; `repo`, `at_commit` and `namespace` are sent only when given, so the
+  server reads the deployment's code namespace by default. Read `verdict` and `causes`
   ([why a line exists](../features/code-index/history-and-prs.md#why-a-line-exists)).
 - `await bot.code.catch_up(prefix=..., since="last", remember=False)` asks
   [`code.catch_up`](operations/code.md#codecatch_up) what merged in an area since your
   last catch-up there: the merged pull requests that changed the folder (`prefix`, `/`
   for the whole repository), the file (`path`) or the files that define a `symbol`, by
-  module, each with the runs you can read linked to it. Name exactly one scope
-  (`ValueError` otherwise). `since` is `last`, a date, a date and time, an answer's
-  `next_since` or a commit; `remember=True` keeps the newest pull request listed as your
-  position, so pass it only when the person asks to mark the area as read. `repo`,
-  `until` and `namespace` are sent only when given
+  module, each with the runs linked to it that you read or whose presence you see. Name
+  exactly one scope (`ValueError` otherwise). `since` is `last`, a date, a date and time,
+  an answer's `next_since` or a commit; `remember=True` keeps the newest pull request
+  listed as your position, so pass it only when the person asks to mark the area as
+  read. `repo`, `until` and `namespace` are sent only when given
   ([catch up on an area](../features/code-index/history-and-prs.md#catch-up-on-an-area)).
 - `bot.run_scope(goal=...)` is an `async with` block that begins a run, stamps
   its `run_id` on the writes inside and labels every call inside with it (the
@@ -431,11 +437,12 @@ What an agent framework holds between turns:
   and `bot.questions.answer(question_id, choice, text=..., note=...)` answers one as a
   writer of its namespace.
   `bot.questions.list(namespaces=[...])` lists the open questions for you or for anyone
-  (`all=True`: every one) as rows of `view_of`, after one `task.counts` call names the
-  inboxes that hold one; for other `statuses` it reads `inboxes` when given, else each
-  namespace's default inbox. Its answer names the `inboxes_read`, the `unreadable`
-  ones, and `for_me_applied`, false when a server a release behind listed other
-  people's questions too ([questions](../features/tasks-and-decisions.md#questions)).
+  (`all=True`: every one) as rows of `view_of`, after
+  `bot.questions.open_inboxes(namespaces)` names the inboxes that hold one (one
+  `task.counts` call per 20 namespaces); for other `statuses` it reads `inboxes` when
+  given, else each namespace's default inbox. Its answer names the `inboxes_read`, the
+  `unreadable` ones, and `for_me_applied`, false when a server a release behind listed
+  other people's questions too ([questions](../features/tasks-and-decisions.md#questions)).
   In a `SyncAgent` scope, `ask` blocks and the caller waits with
   `sa.questions.wait(q.question_id, inbox=q.inbox)`.
 

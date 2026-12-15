@@ -508,7 +508,7 @@ routes read ops only.
 
 | Toolset     | Lists                                                                                                                                                                                                                                                                                                                                                                                                                                              | For                                            |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| `core`      | The memory loop: `memory.set/update/delete/pin/get/lock`, `blacklist.add`, `context.pack`. Every other op runs through `loom_op`; no tool listed on `core` logs conversation turns. The code tools join with `LOOM_MCP_CODE_TOOLS=true`.                                                                                                                                                                                                           | chat clients (the default)                     |
+| `core`      | The memory loop: `memory.set/update/delete/get`, `blacklist.add`, `context.pack`. A standing fact is `memory.set` with `pinned=true`. Every other op runs through `loom_op`; no tool listed on `core` logs conversation turns. The code tools join with `LOOM_MCP_CODE_TOOLS=true`.                                                                                                                                                                | chat clients (the default)                     |
 | `coding`    | `memory.set/update/get/delete`, `working_memory.set`, `context.pack`, the code tools (`code.search`, `grep`, `enclosing`, `ask`, `symbol`, `outline`, `callers`, `context_pack`), `tracker.duplicate_check`, `code.bisect_candidates`, `code.pr_check`, `code.impact`, `code.read`, `code.edit_context`, `code.rename_plan`.                                                                                                                       | coding agents                                  |
 | `tracker`   | `tracker.answer`, `binding`, `component`, `duplicate_check`, `flaky`, `item`, `links`, `release`, `similar`, `test_signal`, plus `code.bisect_candidates`, `code.pr_check`, `code.impact`.                                                                                                                                                                                                                                                         | sessions working a failing test, crash or PR   |
 | `tasks`     | `task.pull/create/complete/fail/wont_do/defer/heartbeat/updates/list/get`, `inbox.list`, `run.active`, `question.ask`.                                                                                                                                                                                                                                                                                                                             | a session acting as an agent with a task inbox |
@@ -670,7 +670,12 @@ arguments."` followed by each field error, every unknown key with the field
   validation (`UNKNOWN_ARGUMENT`, nothing written) with `did_you_mean` and the
   op's arguments. Any op given an argument that nests more than 100 arrays and
   objects is refused there too, with `VALIDATION_FAILED` and the argument as
-  `field` ([nesting](./http-api.md#request)).
+  `field` ([nesting](./http-api.md#request)). A call whose unread keys cannot
+  all be listed (one is empty or not valid UTF-8, or together they are too long)
+  is refused before validation with `VALIDATION_FAILED`: the refusal names no
+  key and nothing runs
+  ([unknown fields](./http-api.md#unknown-and-removed-fields)). A nested
+  object's unknown keys that cannot all be listed are left out of `unknown`.
 
 - **Refusals.** A handler's 4xx other than 401 (`LOCKED`, `PINNED_CONFLICT`,
   `BLACKLISTED`, `RESOURCE_NOT_FOUND`, `RATE_LIMITED`, …) is a tool result whose

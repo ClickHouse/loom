@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import fail_closed
 from server.code.app.repo_scope import Repository
 from server.code.domain.index.repos import RegistryUnread
 from server.core import request_work
@@ -104,6 +105,24 @@ async def test_a_namespace_whose_grant_could_not_be_verified_is_not_read_and_is_
         ("other", "r1"): Tier.PRESENCE
     }
     assert _unverified()
+
+
+@pytest.mark.asyncio
+async def test_an_unverified_namespace_marks_only_a_request_that_asked_for_its_runs(
+    grants: _Grants,
+) -> None:
+    """Runs Loom lists on its own mark nothing; runs the caller asked for
+    (`hides_answer`) mark the request the server's, from the verdict the request already
+    holds as from a new one."""
+    grants.verdicts = {("other", Role.VIEWER): None, ("third", Role.VIEWER): True}
+    request_work.begin()
+    await run_visibility.tiers("o", [_run()], scope="maintainers")
+    assert not fail_closed.answered_unverified()
+    await run_visibility.tiers("o", [_run(ns="third")], scope="maintainers", hides_answer=True)
+    assert not fail_closed.answered_unverified()
+    await run_visibility.tiers("o", [_run()], scope="maintainers", hides_answer=True)
+    assert fail_closed.answered_unverified()
+    assert grants.asked.count(("other", Role.VIEWER)) == 1
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,7 @@
 """A plugin eval case's scaffold script gives its session a saved credential and
-the file its prompt names, starts no session where a server answers, and
-replaces no credential it did not write.
+the files its conversation names (in a git checkout, for a case whose session needs a
+repository), starts no session where a server answers, and replaces no credential it did
+not write.
 
 A run executes a case's `context.scaffold_script` in the run's empty workspace
 before the session starts, with `HOME` set to the run's temporary home and an
@@ -90,7 +91,13 @@ def _run(
 
 
 def _files(directory: Path) -> set[str]:
-    return {p.relative_to(directory).as_posix() for p in directory.rglob("*") if p.is_file()}
+    """The files under `directory`, a git repository's own left out: a script may make
+    the workspace a checkout."""
+    return {
+        rel.as_posix()
+        for p in directory.rglob("*")
+        if p.is_file() and ".git" not in (rel := p.relative_to(directory)).parts
+    }
 
 
 def test_every_case_has_a_scaffold_script() -> None:
@@ -118,11 +125,19 @@ def test_a_scaffold_script_puts_only_the_file_its_prompt_names_in_the_workspace(
 ) -> None:
     """Fails when the alert case's model is missing or differs from the bench
     file, so the model under test looks for a file that is not there, and when a
-    script leaves any other file in a workspace."""
+    script leaves a file in a workspace that its case's prompt and prior turns do
+    not name."""
     done, _, workspace = _run(_SCRIPTS[case], tmp_path, port)
     assert done.returncode == 0, done.stderr
     if case != ALERT_CASE:
-        assert _files(workspace) == set()
+        case_dir = _SCRIPTS[case].parent
+        named = "".join(
+            path.read_text(encoding="utf-8")
+            for path in (case_dir / "prompt.md", case_dir / "history.jsonl")
+            if path.is_file()
+        )
+        unnamed = sorted(f for f in _files(workspace) if f not in named)
+        assert not unnamed, f"files no turn of {case} names: {unnamed}"
         return
     assert MODEL in (_SCRIPTS[case].parent / "prompt.md").read_text(encoding="utf-8")
     assert _files(workspace) == {MODEL}

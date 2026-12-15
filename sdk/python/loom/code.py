@@ -860,10 +860,11 @@ class CodeClient:
         namespace: str = "",
     ) -> dict[str, Any]:
         """Why lines `start_line`-`end_line` of `path` exist (`end_line` defaults to
-        `start_line`): the merged PRs that last changed them, the runs you can read
-        linked to each, with their goal, summary, decisions and checks, and the
-        decisions linked to the file. `repo` names the repository (owner/name, a remote
-        URL or a code namespace; '' = `namespace`, else the deployment's code
+        `start_line`): the merged PRs that last changed them; the runs linked to each
+        that you read, with their goal, summary, decisions and checks, and those whose
+        presence you see (`presence_only`: checks and requirement coverage alone); and
+        the decisions linked to the file. `repo` names the repository (owner/name, a
+        remote URL or a code namespace; '' = `namespace`, else the deployment's code
         namespace); `at_commit` the commit the line numbers were read at. `verdict` is
         `found`, `no_readable_run` or `unknown` with `causes`; PR history must be on."""
         body: dict[str, Any] = {
@@ -893,12 +894,13 @@ class CodeClient:
         """What merged in an area since you last caught up there: the merged PRs that
         touched a file (`path`), a folder (`prefix`, `/` for the whole repository) or a
         `symbol`'s definition files, oldest first and grouped by module, each with its
-        stored brief's headline, the runs you can read linked to it, its decisions and a
-        checks summary. Name exactly one scope (ValueError otherwise). `since` is `last`
-        (after your position here, else the last 30 days), a date, a date and time, an
-        answer's `next_since` or a commit; `until` '' is the indexed head. `remember`
-        keeps the newest PR listed as your position: pass it only when the person asks to
-        mark the area as read. `repo` and `namespace` are sent only when given."""
+        stored brief's headline, the runs linked to it that you read or whose presence you
+        see (`presence_only`), its decisions and a checks summary. Name exactly one scope
+        (ValueError otherwise). `since` is `last` (after your position here, else the last
+        30 days), a date, a date and time, an answer's `next_since` or a commit; `until`
+        '' is the indexed head. `remember` keeps the newest PR listed as your position:
+        pass it only when the person asks to mark the area as read. `repo` and
+        `namespace` are sent only when given."""
         scopes = {"path": path, "prefix": prefix, "symbol": symbol}
         named = {key: value for key, value in scopes.items() if value}
         if len(named) != 1:

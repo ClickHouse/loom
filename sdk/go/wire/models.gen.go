@@ -10871,7 +10871,7 @@ type LinkedRun struct {
 	RunID        string                        `json:"run_id"`
 	Namespace    string                        `json:"namespace"`
 	PrNumber     *int64                        `json:"pr_number,omitempty"`
-	Agent        *string                       `json:"agent,omitempty"`
+	Agent        Optional[string]              `json:"agent,omitempty"`
 	Client       *string                       `json:"client,omitempty"`
 	StartedBy    *string                       `json:"started_by,omitempty"`
 	StartedAt    *string                       `json:"started_at,omitempty"`

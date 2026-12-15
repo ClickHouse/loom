@@ -42,6 +42,7 @@ import {
 } from "../lib/after-tool.mjs";
 import { hookClient } from "../lib/hook-client.mjs";
 import {
+  checkoutAt,
   envNumber,
   extractFiles,
   gitToplevel,
@@ -60,7 +61,7 @@ import {
 import { readCache } from "../lib/repo-due.mjs";
 import { commandText, normalizeToolName } from "../lib/shell-command.mjs";
 import { appendRecalledStash, runLedgerEnabled, sessionRunId, servedMemoryKeys } from "../lib/run-hook.mjs";
-import { afterToolProgress, lookupCheckout } from "../lib/run-progress.mjs";
+import { afterToolProgress } from "../lib/run-progress.mjs";
 import { offView } from "../lib/session-switches.mjs";
 import { readJsonFile, removeFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
@@ -430,13 +431,12 @@ async function main() {
   // The checkout is looked up once, for the run's report and the
   // observation: a Codex hook runs alone, with no process that shares git's
   // answers between scripts.
-  let checkout;
-  const checkoutOf = () => (checkout ??= lookupCheckout(payload.cwd));
+  const checkout = checkoutAt(payload.cwd);
   // The run's live state first, also off the record, where only the wait it
   // clears or the turn it reopens is sent (lib/run-progress.mjs).
   if (afterTool && planeEnabled("ledger") && runLedgerEnabled()) {
     try {
-      await afterToolProgress(resolvedEvent, payload, { view, checkout: checkoutOf });
+      await afterToolProgress(resolvedEvent, payload, { view, checkout });
     } catch {
       /* a lost report heals at the next one */
     }
@@ -476,7 +476,7 @@ async function main() {
     return;
   }
 
-  const { scope } = checkoutOf();
+  const scope = checkout.scope();
   const opts = { token, serverUrl };
 
   if (afterTool && planeEnabled("code")) {

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from loom import cli_output
+from loom import _address, cli_output
 
 import server.cli
 from server.cli import _client, app, code_backfill, code_maintenance, login
@@ -212,7 +212,7 @@ def test_a_printed_server_address_holds_no_credential(address: str) -> None:
     assert own == sdk and len(own) == 2
     assert _client.session_words(args) == ["--server-url", sdk[1]]
     assert "s3cret" not in own[1] and "robot" not in own[1] and "cret" not in own[1]
-    assert _client.SERVER_PLACEHOLDER == cli_output.SERVER_PLACEHOLDER
+    assert _client.SERVER_PLACEHOLDER == _address.SERVER_PLACEHOLDER
     if not set("@?#") & set(address):
         assert own[1] == address
 

@@ -21,7 +21,17 @@ import pytest
 from loom import cli, cli_docs_marks
 
 from tests.unit.cli_notes import NOTED, NOTES
-from tests.unit.docs_cli import BASE_URL, ScriptedServer, Wire, docs, terminal, wiring
+from tests.unit.docs_cli import (
+    BASE_URL,
+    NoRepository,
+    ScriptedServer,
+    Wire,
+    checkout,
+    docs,
+    holds_user_info,
+    terminal,
+    wiring,
+)
 
 COMMIT = "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0"
 OTHER = "b" * 40
@@ -686,6 +696,37 @@ def test_commit_of_an_unknown_repository_exits_2(
     args = ["--commit", COMMIT, "--moved", "--repo", "nope", "--note", "x"]
     assert docs(capsys, "confirm", *args) == (2, note + "\n", "")
     assert docs(capsys, "confirm", *args, "--json") == (2, "", note + "\n")
+
+
+@pytest.mark.parametrize(
+    ("origin", "named"),
+    [
+        ("https://ci:made-up@git.example/acme/widgets.git", "https://git.example/acme/widgets.git"),
+        ("git@git.example:acme/widgets.git", "git@git.example:acme/widgets.git"),
+    ],
+    ids=["url-with-user-info", "login-at-host"],
+)
+def test_commit_asks_for_and_names_the_checkouts_repository_without_its_origins_user_info(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    origin: str,
+    named: str,
+) -> None:
+    """With no `--repo`, the checkout's origin names the repository. Fails when the
+    `repo` sent to `knowledge.list` or `code.repos`, or the note printed for a repository
+    the server does not know, holds the user info of the origin's URL, or when an origin
+    in the `user@host:path` form is not sent as git prints it."""
+    checkout(tmp_path / "widgets", origin, {"a.md": "# A\n"})
+    monkeypatch.chdir(tmp_path / "widgets")
+    server = wired(NoRepository())
+    note = f"{named}: not checked: unknown to this server, or you cannot read it"
+    code, out, err = docs(capsys, "confirm", "--commit", COMMIT, "--moved", "--note", "x")
+    assert [b["repo"] for b in server.sent("knowledge.list")] == [named]
+    assert [b["repo"] for b in server.sent("code.repos")] == [named]
+    assert (code, out, err) == (2, note + "\n", "")
+    assert not holds_user_info(server, out, err)
 
 
 def test_outputs_are_catalogue_keys(

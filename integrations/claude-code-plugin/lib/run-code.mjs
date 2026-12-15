@@ -18,7 +18,16 @@
 
 import path from "node:path";
 
-import { checkoutDir, checkoutRemote, git, gitToplevel, redactHead, repoIdentity } from "./loom-client.mjs";
+import {
+  checkoutDir,
+  checkoutRemote,
+  git,
+  gitToplevel,
+  isDirectory,
+  pathUnder,
+  redactHead,
+  repoIdentity,
+} from "./loom-client.mjs";
 import { callFailed } from "./run-checks.mjs";
 import { COMMIT_ID } from "./run-hook.mjs";
 import {
@@ -113,19 +122,9 @@ function namedCommitters(part, call) {
  * call's host path.
  */
 export function codeSignalOf(event, payload) {
-  if (normalizeToolName(payload.tool_name || "") !== "Bash") return null;
-  if (callFailed(event, payload, MISSING_STATUS_PASSES) === true) return null;
-  const input = payload.tool_input && typeof payload.tool_input === "object" ? payload.tool_input : {};
-  let dir = path.resolve(checkoutDir(payload), typeof input.workdir === "string" ? input.workdir : "");
+  if (!ranOk(event, payload)) return null;
   const signal = { commit: false, push: false, pr: false, dir: "", committers: [], head: "" };
-  for (const { part } of listParts(commandText(input))) {
-    const words = programWords(part);
-    if (words[0] === "cd") {
-      const to = dir === null ? null : cdTarget(words);
-      dir = to === null ? null : path.resolve(dir, to);
-      continue;
-    }
-    if (dir === null) continue;
+  for (const { part, words, dir } of placedParts(payload)) {
     const call = gitCall(part);
     if (call) signal.committers.push(...namedCommitters(part, call));
     if (call?.sub === "commit" || call?.sub === "push") {
@@ -138,6 +137,85 @@ export function codeSignalOf(event, payload) {
     }
   }
   return signal.commit || signal.push || signal.pr ? signal : null;
+}
+
+/** Whether `payload` is a shell call that did not fail (callFailed,
+ *  MISSING_STATUS_PASSES). */
+const ranOk = (event, payload) =>
+  normalizeToolName(payload.tool_name || "") === "Bash" && callFailed(event, payload, MISSING_STATUS_PASSES) !== true;
+
+/** The parts of the shell call of `payload`, each `{part, words, dir}` with
+ *  its program's words and the directory it runs in, as the command's `cd`
+ *  parts and Codex's `workdir` place it; a part after a `cd` whose directory
+ *  the shell would work out (cdTarget) is left out. */
+function* placedParts(payload) {
+  const input = payload.tool_input && typeof payload.tool_input === "object" ? payload.tool_input : {};
+  let dir = path.resolve(checkoutDir(payload), typeof input.workdir === "string" ? input.workdir : "");
+  for (const { part } of listParts(commandText(input))) {
+    const words = programWords(part);
+    if (words[0] === "cd") {
+      const to = dir === null ? null : cdTarget(words);
+      dir = to === null ? null : path.resolve(dir, to);
+    } else if (dir !== null) {
+      yield { part, words, dir };
+    }
+  }
+}
+
+// A git operand the shell expands or that names many files: not one path.
+const NOT_A_PATH = /[*?[\]$`{}~]/;
+const DRY_RUN = new Set(["-n", "--dry-run"]);
+
+/** The operands of the `git mv` and `git rm` calls of a shell call that did
+ *  not fail, each by its absolute path (both sides of a move), as git reads
+ *  them from the directory its call runs in; an option, a glob and an operand
+ *  the shell expands are left out, and so is a dry run. An operand may name a
+ *  directory (movedPaths reads its files). Read from the payload alone: the
+ *  launcher asks it on the host path. */
+export function movedOperands(event, payload) {
+  if (!ranOk(event, payload)) return [];
+  const operands = [];
+  for (const { part, dir } of placedParts(payload)) {
+    const call = gitCall(part);
+    if ((call?.sub !== "mv" && call?.sub !== "rm") || call.args.some((a) => DRY_RUN.has(a))) continue;
+    const at = path.resolve(dir, call.dir);
+    let afterDashes = false;
+    for (const word of call.args) {
+      if (!afterDashes && word === "--") afterDashes = true;
+      else if ((afterDashes || !word.startsWith("-")) && word && !NOT_A_PATH.test(word))
+        operands.push(path.resolve(at, word));
+    }
+  }
+  return [...new Set(operands)];
+}
+
+/** The files the shell call of `payload` moved or removed (movedOperands),
+ *  each by its absolute path, an operand that names a directory read as the
+ *  files git staged under it: run.intent matches files, so `git mv src/old
+ *  src/new` records each file on both sides. One git call in the checkout at
+ *  `root`, right after the call: the paths under the operands whose staged
+ *  state differs from HEAD. An operand git staged nothing under (the same
+ *  command committed, or the checkout has no commit yet) stands as it is,
+ *  unless it is a directory. */
+export function movedPaths(event, payload, root) {
+  const operands = movedOperands(event, payload);
+  // Repository-relative, "" for the checkout's top; null outside it.
+  const rels = root ? operands.map((abs) => pathUnder(root, abs)) : [];
+  const specs = rels.filter((rel) => rel !== null).map((rel) => rel || ".");
+  if (!specs.length) return operands;
+  const staged = git(
+    ["--literal-pathspecs", "diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD", "--", ...specs],
+    root,
+    { timeoutMs: GIT_MS, raw: true },
+  )
+    .split("\0")
+    .filter(Boolean);
+  const holds = (rel) => staged.some((f) => !rel || f === rel || f.startsWith(`${rel}/`));
+  const files = staged.map((rel) => path.join(root, rel));
+  operands.forEach((abs, i) => {
+    if (!(rels[i] !== null && holds(rels[i])) && !isDirectory(abs)) files.push(abs);
+  });
+  return [...new Set(files)];
 }
 
 /** The branch a `%D` list of ref names checks out (`HEAD -> fix/parser`), ""
@@ -301,7 +379,7 @@ function inRunRepository(dir, payload, { root, scope, timeoutMs }) {
  * branch, over a commit's in the same call, until the next report that
  * carries the checkout's (a Stop, a commit). A commit or push in a checkout
  * of another repository adds nothing. `root`, `scope`: the session's checkout
- * (lookupCheckout).
+ * (checkoutAt).
  */
 export function codeFields(
   event,

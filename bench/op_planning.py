@@ -34,8 +34,8 @@ tasks outside the main set; with `--tasks` it re-scores them, and with the
 main file's `legacy` cohort they make up the 37-task set earlier scores used,
 so a new score can be read against those. Both files
 are hand written; their unit test keeps the ids disjoint. No toolset this
-bench scores lists memory.apply or memory.history: `--with-tool memory.apply
---with-tool memory.history` appends them in the compact shape `--with-tool`
+bench scores lists memory.apply, memory.history, memory.pin or memory.lock:
+`--with-tool OP` for each appends it in the compact shape `--with-tool`
 builds, so those tasks' scores do not compare with runs whose listing carried
 them.
 

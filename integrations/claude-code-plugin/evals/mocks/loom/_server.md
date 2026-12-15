@@ -743,6 +743,25 @@ One answer:
 { "rendered": "", "sections": {}, "section_count": 0, "token_budget": 2500, "blocks": [] }
 ```
 
+### `run.intent`
+
+Records what the session's run is changing and answers the other active runs
+working on the same code. No other run is active in the session's repository,
+so the answer names no overlap and no file changed on trunk. `recorded` is the
+number of `paths` and `symbols` the call names, or 1 when it names none.
+`run_id` is the call's `run_id`, or `cc-eval-session` when it names none.
+
+```json
+{
+  "recorded": 3,
+  "run_id": "cc-eval-session",
+  "overlaps": [],
+  "changed_on_trunk": [],
+  "cause": "",
+  "truncated": false
+}
+```
+
 ### `namespace.validate`
 
 One answer, with the call's `namespace` in it:

@@ -41,6 +41,26 @@ def op_audit_actor(auth: AuthInfo | None) -> str:
 
 IDENTITY_FIELDS: tuple[str, ...] = ("org", "namespace", "agent", "user_id", "session_id")
 
+# The most characters of an `agent`, `user_id`, `session_id` or `memory_key` that the ledger
+# row of a call that did not succeed holds: no op's input that bounds one admits a longer one.
+ROW_NAME_CHARS = 1024
+
+
+def row_takes(field: str, value: Any) -> bool:
+    """Whether the ledger row of a call that did not succeed takes `value` as `field`, an
+    identity field or `memory_key`: a string within the field's bound, which is an org
+    name's bytes, a namespace name's characters and `ROW_NAME_CHARS` for the rest."""
+    from server.core.cell import ORG_MAX_BYTES
+    from server.core.naming import NAMESPACE_MAX_LEN
+
+    if not isinstance(value, str):
+        return False
+    if field == "org":
+        # A character is a byte at least, so a longer string is not encoded to be measured.
+        fits = len(value) <= ORG_MAX_BYTES
+        return fits and len(value.encode(errors="surrogatepass")) <= ORG_MAX_BYTES
+    return len(value) <= (NAMESPACE_MAX_LEN if field == "namespace" else ROW_NAME_CHARS)
+
 
 def request_identity(args: dict[str, Any]) -> dict[str, str]:
     """The identity tuple as a request's raw arguments state it, for the
@@ -54,7 +74,7 @@ def request_identity(args: dict[str, Any]) -> dict[str, str]:
     return out
 
 
-def ledger_identity(args: dict[str, Any]) -> dict[str, str]:
+def ledger_identity(args: dict[str, Any], *, failed: bool = False) -> dict[str, str]:
     """`request_identity` with the identity a narrowed token acts as: the user (and
     session) its read scope pins, and always its `read_user_id` pin, so a refused
     call naming another user is logged as the caller, never as that user. A history
@@ -63,10 +83,19 @@ def ledger_identity(args: dict[str, Any]) -> dict[str, str]:
     or "-") is the one the gate admitted the call against, so a call served on
     a default is the tenant's row; one refused before that names the token's
     own org, unless the token is org-wide (`*`). Whatever stays absent is "-";
-    a padded name is stripped."""
+    a padded name is stripped. On the row of a call that `failed` (it did not succeed:
+    it was refused, it ran and failed, or it was interrupted), a field the call sent is
+    absent unless `row_takes` it: the row holds no text of a list, an object or a number
+    the call sent in its place, and no `agent`, `user_id` or `session_id` the call sent
+    past the field's bound. An org or namespace absent that way is filled as one the body
+    left out, under the tenant the gate admitted the call in, so the bound on those two
+    holds for a call refused before admission. `ledger_arguments` gives what else that
+    row holds of the call."""
     from server.core import request_work
     from server.core.naming import SENTINEL, present
 
+    if failed:
+        args = {k: args[k] for k in IDENTITY_FIELDS if row_takes(k, args.get(k))}
     out = request_identity(args)
     admitted = request_work.admitted_scope()
     auth = current_auth()
@@ -87,6 +116,30 @@ def ledger_identity(args: dict[str, Any]) -> dict[str, str]:
     if auth.read_user_id:
         out["user_id"] = auth.read_user_id
     return out
+
+
+def ledger_arguments(args: dict[str, Any], *, failed: bool) -> dict[str, Any]:
+    """The arguments a call's ledger row is built from beside its identity
+    (`ledger_identity`): its `memory_key` column, its run and its `args` map. A
+    `memory_key` the column does not take is left out: a value that is not a string on
+    every row, and on the row of a call that `failed` a string `row_takes` refuses. The
+    row of a call that `failed` and does not take an identity field the call sent is
+    built from no argument, as the refusal of an identity UTF-8 cannot encode is. That
+    holds one invariant: a row the erasure of a user cannot find by the id the call sent
+    holds nothing of the call. The erasure selects a row by its `user_id` and clears
+    its `memory_key` and the identifier entries of its `args`
+    (`server.erasure.store.steps_memory.scrub_events_by_user`). A null field is one the
+    call did not send."""
+    if failed and any(
+        args.get(k) is not None and not row_takes(k, args[k]) for k in IDENTITY_FIELDS
+    ):
+        return {}
+    if "memory_key" not in args:
+        return args
+    key = args["memory_key"]
+    if row_takes("memory_key", key) if failed else isinstance(key, str):
+        return args
+    return {k: v for k, v in args.items() if k != "memory_key"}
 
 
 # The request id is the second word of the query tag, so a caller's id is used only
