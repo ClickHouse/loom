@@ -21,6 +21,7 @@ import {
   type StateFacts,
   summaryEmpty,
   UNREAD_QUESTION,
+  viaNamesMaker,
   visibleToLine,
   whoOf,
 } from "./runWords";
@@ -278,6 +279,11 @@ describe("the fixture's sentences", () => {
       "answered by an agent's shell (Factory bot)",
     );
     expect(decisionMaker("claude-code")).toBe("claude-code");
+    // A maker not known leaves no empty parentheses.
+    expect(answeredViaWords("mcp", "")).toBe("answered by an agent");
+    expect(answeredViaWords("dashboard", "")).toBe("answered in the dashboard");
+    expect(viaNamesMaker("mcp")).toBe(true);
+    expect(viaNamesMaker("dashboard")).toBe(false);
     expect(answeredViaWords("", "anyone")).toBe("");
     expect(answeredViaWords("carrier_pigeon", "anyone")).toBe("");
   });

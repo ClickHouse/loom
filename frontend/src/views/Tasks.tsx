@@ -9,10 +9,7 @@ import { Select } from "@clickhouse/click-ui/Select";
 import {
   acceptTask,
   claimTask,
-  getTask,
   listInboxes,
-  listTasks,
-  QUESTION_LIST_FIELDS,
   resumeTask,
   taskCountsKey,
   unblockTask,
@@ -23,28 +20,18 @@ import {
   type TaskListRow,
   type TaskRow,
 } from "../api/tasks";
-import { setViewParam, useStore, useIdentity } from "../lib/state";
+import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
 import { callReason } from "../lib/callReason";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
-import { useVisiblePoll } from "../lib/hooks";
 import { invalidateShared } from "../lib/sharedReads";
 import { useFleetTaskCounts } from "../lib/fleetTaskCounts";
 import { isQuestionInbox, questionCounts } from "../lib/taskBell";
-import {
-  QUESTION_KIND,
-  TASK_PANEL_FOCUS,
-  mergeQuestionReads,
-  openQuestionInbox,
-  questionBrief,
-  type QuestionBrief,
-} from "../lib/questions";
+import { TASK_PANEL_FOCUS, openQuestionInbox, questionBrief, type QuestionBrief } from "../lib/questions";
 import { humanizeError } from "../lib/errorWords";
 import {
   ACTION_LABEL,
-  CLOSED_STATUSES,
   DIALOG_ACTIONS,
   NO_FILTERS,
-  OPEN_STATUSES,
   QUESTION_ACTIONS,
   actionDone,
   actionsFor,
@@ -81,6 +68,8 @@ import { TaskList, type RowContext } from "./tasks/TaskList";
 import { TaskBoard } from "./tasks/TaskBoard";
 import { TaskPanel } from "./tasks/TaskPanel";
 import { copyTaskId } from "./tasks/TaskBits";
+import { CLOSED_QUESTIONS, useInboxRows, type QuestionScope } from "./tasks/useInboxRows";
+import { useTaskLink } from "./tasks/useTaskLink";
 import type { ReasonAction } from "../flows/TaskActionDialog";
 import { useMedia } from "../lib/useMedia";
 
@@ -116,9 +105,10 @@ const InboxSettingsDialog = lazy(() =>
  *
  * Reads on load: `inbox.list` once, `task.counts` once (the rail and the questions tile,
  * shared with the header's bell), and `task.list` once for the picked inbox (the list's
- * projection); a question inbox reads its open and its closed questions apart. A 60 s
- * poll while visible. "All inboxes" reads one `task.list` per inbox (the op needs an
- * inbox), on that click only. The panel reads `task.get` + `task.history` when it opens.
+ * projection); a question inbox reads its open and its closed questions apart
+ * (`useInboxRows`). A 60 s poll while visible. "All inboxes" reads one `task.list` per
+ * inbox (the op needs an inbox), on that click only. The panel reads `task.get` +
+ * `task.history` when it opens; a link to a task opens it (`useTaskLink`).
  *
  * Keys: the list is a grid (the arrows move, Enter opens), a board card opens on Enter or
  * Space, Esc closes the panel; every move on a task is a button or a menu item.
@@ -132,14 +122,6 @@ function ViewLabel({ icon, text }: { icon: "list-bulleted" | "services"; text: s
       {text}
     </span>
   );
-}
-
-function readQuery(key: string): string | null {
-  try {
-    return new URLSearchParams(window.location.search).get(key);
-  } catch {
-    return null;
-  }
 }
 
 // Below Click UI's xl breakpoint the panel is a modal sheet over the list, not a column
@@ -188,14 +170,6 @@ const ROW_MENU: readonly TaskAction[] = [
 
 /** The reason Dismiss records on a reminder: the move asks for none. */
 const DISMISSED = "dismissed";
-
-// A question inbox's two reads: its open questions in the queue order, and its most
-// recently asked closed ones. A closed question stays in its inbox, so one read in the
-// queue order would push a new open question past the limit once 200 have been asked.
-const OPEN_LIMIT = 200;
-const CLOSED_QUESTIONS = 50;
-
-type QuestionScope = "for_me" | "all";
 
 /** The page's inbox list with a fresh read merged in, as a save does: an entry the read
  *  has replaces the page's, a new one is appended, one it lacks stays (an inbox just
@@ -270,45 +244,17 @@ export function Tasks() {
   const [inboxError, setInboxError] = useState<unknown>(null);
   const [inboxReads, setInboxReads] = useState(0);
   // The rail's counts and the questions tile: the one task.counts the header's bell reads.
-  const fleetCounts = useFleetTaskCounts(true, { selectedAlone: true });
+  const fleetCounts = useFleetTaskCounts({ selectedAlone: true });
   const counts = fleetCounts.settled ? fleetCounts.selected : null;
   const questions = useMemo(() => questionCounts(fleetCounts.questions), [fleetCounts.questions]);
   const fleetNames = fleetCounts.fleet.namespaces;
   const [picked, setPicked] = useState<string | null>(null);
   const pickedRef = useRef(picked);
   pickedRef.current = picked;
-  const [rows, setRows] = useState<TaskListRow[] | null>(null);
-  const [truncated, setTruncated] = useState(false);
-  // The closed read of a question inbox held more than it returned.
-  const [closedCut, setClosedCut] = useState(false);
   const [questionScope, setQuestionScope] = useState<QuestionScope>("for_me");
-  // The server listed every question, not only the viewer's (a release behind).
-  const [forMeIgnored, setForMeIgnored] = useState(false);
-  // The questions this page answered or dismissed: each stays, closed, though the closed
-  // read (the most recently asked) no longer returns it, until another inbox is picked.
-  const justClosed = useRef(new Map<string, TaskListRow>());
-  /** The task a link asked to open: `?task=` at mount, then once per navigation. A new
-   *  object each time, so asking again for a task whose panel was closed is a new request. */
-  const [asked, setAsked] = useState<{ id: string } | null>(() => {
-    const id = readQuery("task");
-    return id ? { id } : null;
-  });
-  /** The `picked` value the current rows were read for. */
-  const [rowsFor, setRowsFor] = useState<string | null>(null);
-  /** The `?task=` id a navigation is still deciding on while the inbox list is read again. */
-  const [deciding, setDeciding] = useState<string | null>(null);
-  // Bumped by each navigation, pick, close and namespace switch: a read a later choice
-  // overtook opens nothing.
-  const choiceSeq = useRef(0);
   // The question inboxes of this namespace a fleet count named and the list lacked: each
   // read the list again once.
   const inboxesAsked = useRef(new Set<string>());
-  const [rowsError, setRowsError] = useState<unknown>(null);
-  // A failed poll or refresh after a good read keeps the rows and says it could not
-  // refresh; only a failed first read is the list's error state.
-  const [refreshError, setRefreshError] = useState<unknown>(null);
-  const rowsNow = useRef(rows);
-  rowsNow.current = rows;
   const [mode, setMode] = useState<Mode>(() => {
     try {
       return localStorage.getItem("loom_tasks_mode") === "board" ? "board" : "list";
@@ -364,31 +310,6 @@ export function Tasks() {
     useStore.setState((st) => ({ taskCountsSeq: st.taskCountsSeq + 1 }));
   }, [caller]);
 
-  // Only the latest task.list may write the rows: picking B while A's read (or A's poll)
-  // is in flight drops A's answer. A refresh after an action is the latest, so it lands.
-  const rowsSeq = useRef(0);
-  // Another namespace's task is not this one's: a switch closes it and clears the filters,
-  // during render, so the open panel never reads the old task under the new namespace.
-  const [openFor, setOpenFor] = useState(caller);
-  if (openFor !== caller) {
-    setOpenFor(caller);
-    setOpenRow(null);
-    setSelectedId(null);
-    setFilters(NO_FILTERS);
-    // The old inbox is read again only once the new namespace says it has one; its rows
-    // never draw under the new namespace's inbox.
-    setPicked(null);
-    setRows(null);
-    setRefreshError(null);
-    // No effect checks the old namespace's inboxes, or opens what it asked for.
-    setInboxes(null);
-    setQuestionScope("for_me");
-    setAsked(null);
-    setDeciding(null);
-    justClosed.current.clear();
-    inboxesAsked.current.clear();
-    choiceSeq.current += 1;
-  }
   // The caller as of the latest render, for an answer that lands after a switch.
   const callerNow = useRef(caller);
   callerNow.current = caller;
@@ -426,15 +347,13 @@ export function Tasks() {
   }, [caller]);
 
   useEffect(() => {
-    // A namespace switch restores only its own inboxes, and drops any row read in flight.
-    // `inboxReads` is the error state's Retry.
+    // A namespace switch restores only its own inboxes. `inboxReads` is the error state's Retry.
     void inboxReads;
     let live = true;
-    rowsSeq.current += 1;
     setInboxes(null);
     setInboxError(null);
     setPicked(null);
-    const want = readQuery("inbox");
+    const want = urlParam("inbox");
     listInboxes(caller)
       .then((list) => {
         if (!live) return;
@@ -478,80 +397,20 @@ export function Tasks() {
   const targets = useMemo(() => (targetNames ? targetNames.split("\n") : []), [targetNames]);
   const questionTargets = targets.filter(isQuestionInbox).length;
 
-  const refresh = useCallback(() => {
-    if (!picked || targets.length === 0) return;
-    const seq = ++rowsSeq.current;
-    const forMe = questionScope === "for_me";
-    const fields = QUESTION_LIST_FIELDS;
-    const reads = targets.map((inbox) =>
-      isQuestionInbox(inbox)
-        ? Promise.all([
-            listTasks(caller, { inbox, statuses: [...OPEN_STATUSES], forMe, limit: OPEN_LIMIT, fields }),
-            listTasks(caller, {
-              inbox,
-              statuses: [...CLOSED_STATUSES],
-              newestFirst: true,
-              forMe,
-              limit: CLOSED_QUESTIONS,
-              fields,
-            }),
-          ]).then(([open, closed]) => ({
-            tasks: mergeQuestionReads(open.tasks, closed.tasks),
-            truncated: open.truncated,
-            closedCut: closed.truncated,
-            ignored: [...(open.ignoredArgs ?? []), ...(closed.ignoredArgs ?? [])],
-          }))
-        : listTasks(caller, { inbox, limit: 200 }).then((r) => ({
-            tasks: r.tasks,
-            truncated: r.truncated,
-            closedCut: false,
-            ignored: [] as string[],
-          })),
-    );
-    Promise.all(reads)
-      .then((results) => {
-        if (seq !== rowsSeq.current) return;
-        const fresh = results.flatMap((r) => r.tasks);
-        const have = new Set(fresh.map((r) => r.task_id));
-        const kept = [...justClosed.current.values()].filter((r) => !have.has(r.task_id) && targets.includes(r.inbox));
-        setRows(kept.length > 0 ? [...fresh, ...kept] : fresh);
-        setRowsFor(picked);
-        setTruncated(results.some((r) => r.truncated));
-        setClosedCut(results.some((r) => r.closedCut));
-        setForMeIgnored(forMe && results.some((r) => r.ignored.includes("for_me")));
-        setRowsError(null);
-        setRefreshError(null);
-      })
-      .catch((e) => {
-        if (seq !== rowsSeq.current) return;
-        if (rowsNow.current !== null) {
-          setRefreshError(e);
-          return;
-        }
-        setRowsError(e);
-        setRows([]);
-        setRowsFor(picked);
-      });
-  }, [caller, picked, targets, questionScope]);
-
-  // A new pick shows the skeleton; a merged inbox list or another question scope reads the
-  // same inbox again in place.
-  const rowsPicked = useRef<string | null>(null);
-  useEffect(() => {
-    if (!picked) {
-      rowsPicked.current = null;
-      return;
-    }
-    if (rowsPicked.current !== picked) {
-      rowsPicked.current = picked;
-      setRows(null);
-      setRowsError(null);
-      setRefreshError(null);
-    }
-    setViewParam("inbox", picked);
-    refresh();
-  }, [picked, refresh]);
-  useVisiblePoll(refresh, 60_000, !!picked);
+  const {
+    rows,
+    setRows,
+    rowsFor,
+    truncated,
+    closedCut,
+    forMeIgnored,
+    rowsError,
+    refreshError,
+    refresh,
+    keepClosed,
+    forgetClosed,
+    reset: resetRows,
+  } = useInboxRows({ caller, picked, targets, questionScope });
 
   // The lease bars and ages tick while something runs.
   const anyRunning = !!rows?.some((r) => r.status === "in_progress");
@@ -561,98 +420,64 @@ export function Tasks() {
     return () => window.clearInterval(id);
   }, [anyRunning]);
 
-  // Each navigation to the page while it is shown (the bell's question, a run's "Answer in
-  // Tasks") names an inbox and a task in the URL: switch to the inbox, then open the task.
-  // The mount's own `?inbox=` and `?task=` are already read.
-  const navSeq = useStore((s) => s.navSeq);
-  const arriveFocus = useStore((s) => s.arriveFocus);
-  const navSeen = useRef(navSeq);
-  useEffect(() => {
-    if (!inboxes || navSeq === navSeen.current) return;
-    navSeen.current = navSeq;
-    const want = readQuery("inbox");
-    const id = readQuery("task");
-    const turn = ++choiceSeq.current;
-    const known = (list: Inbox[]) => want === ALL_INBOXES || list.some((i) => i.inbox === want);
-    const apply = (list: Inbox[]) => {
-      if (want && known(list) && want !== pickedRef.current) {
-        resetForPick();
-        setPicked(want);
-      }
-      if (id) {
-        // A panel from the old inbox never stays open over the new one.
-        if (openRowRef.current?.task_id !== id) {
-          setOpenRow(null);
-          setSelectedId(null);
-        }
-        setAsked({ id });
-      }
-    };
-    if (!want || known(inboxes)) {
-      apply(inboxes);
-      return;
-    }
-    // An inbox the page has not read (a namespace's first question): read the list first.
-    // The open panel stays meanwhile, so a failed read costs nothing.
-    setDeciding(id);
-    void readInboxesAgain().then((answer) => {
-      if (turn !== choiceSeq.current) return;
-      setDeciding(null);
-      if (!answer) {
-        toast(id ? "Couldn't open that task. Try again." : "Couldn't open that inbox. Try again.", "error");
-        return;
-      }
-      if (!known(answer) && !id) {
-        toast(`Couldn't find the inbox ${want} in ${caller.namespace}.`, "info");
-        return;
-      }
-      apply(answer);
-    });
-    // Once per navigation: the other values are read as of then.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [navSeq, inboxes]);
+  const openTask = useCallback((r: TaskListRow) => {
+    setSelectedId(r.task_id);
+    setOpenRow(r);
+    setReloadKey(0);
+    setViewParam("task", r.task_id);
+  }, []);
+  // What a new inbox resets: the panel, the selection, the filters and the question scope.
+  const resetForPick = useCallback(() => {
+    setFilters(NO_FILTERS);
+    setSelectedId(null);
+    setOpenRow(null);
+    setQuestionScope("for_me");
+    forgetClosed();
+  }, [forgetClosed]);
+  const switchTo = useCallback(
+    (i: string) => {
+      resetForPick();
+      setPicked(i);
+    },
+    [resetForPick],
+  );
+  const closePanel = useCallback(() => {
+    setOpenRow(null);
+    setSelectedId(null);
+  }, []);
+  const link = useTaskLink({
+    caller,
+    inboxes,
+    readInboxesAgain,
+    picked,
+    targets,
+    rows,
+    rowsFor,
+    openRow,
+    openTask,
+    switchTo,
+    closePanel,
+  });
+  const cancelLink = link.cancel;
 
-  // Opens the task a link asked for, once the picked inbox's rows are in: from the rows when
-  // they hold it, else from one task.get (a teammate's question under For you, or a row past
-  // the limit). A request that opens nothing says why.
-  const askedSent = useRef<{ id: string } | null>(null);
-  const askedNow = useRef(asked);
-  askedNow.current = asked;
-  useEffect(() => {
-    if (!asked || !rows || !picked || rowsFor !== picked) return;
-    if (openRow?.task_id === asked.id) {
-      setAsked(null);
-      return;
-    }
-    const r = rows.find((x) => x.task_id === asked.id);
-    if (r) {
-      openTask(r);
-      setAsked(null);
-      return;
-    }
-    if (askedSent.current === asked) return;
-    askedSent.current = asked;
-    const req = asked;
-    const shown = (inbox: string) => (picked === ALL_INBOXES ? targets.includes(inbox) : inbox === picked);
-    getTask(caller, req.id)
-      .then((t) => {
-        if (askedNow.current !== req) return;
-        setAsked(null);
-        // Not found and refused read alike, so nothing confirms an id exists.
-        if (!t) toast("No task you can read has this id.", "info");
-        else if (t.namespace && t.namespace !== caller.namespace)
-          toast(`That task is in the inbox ${t.inbox} of ${t.namespace}.`, "info");
-        else if (!shown(t.inbox)) toast(`That task is in the inbox ${t.inbox}.`, "info");
-        else openTask(t);
-      })
-      .catch(() => {
-        if (askedNow.current !== req) return;
-        setAsked(null);
-        toast("Couldn't open that task. Try again.", "error");
-      });
-    // openTask is stable; targets follow picked.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [asked, rows, rowsFor, picked, openRow, caller]);
+  // Another namespace's task is not this one's: a switch closes it and clears the filters,
+  // during render, so the open panel never reads the old task under the new namespace.
+  const [openFor, setOpenFor] = useState(caller);
+  if (openFor !== caller) {
+    setOpenFor(caller);
+    setOpenRow(null);
+    setSelectedId(null);
+    setFilters(NO_FILTERS);
+    // The old inbox is read again only once the new namespace says it has one; its rows
+    // never draw under the new namespace's inbox.
+    setPicked(null);
+    resetRows();
+    // No effect checks the old namespace's inboxes, or opens what it asked for.
+    setInboxes(null);
+    setQuestionScope("for_me");
+    cancelLink();
+    inboxesAsked.current.clear();
+  }
 
   // The open row follows the list: a refresh after an action carries the
   // new status into the panel's header before task.get answers.
@@ -688,31 +513,14 @@ export function Tasks() {
       /* fine */
     }
   };
-  // What a new inbox resets: the panel, the selection, the filters and the question scope.
-  const resetForPick = () => {
-    setFilters(NO_FILTERS);
-    setSelectedId(null);
-    setOpenRow(null);
-    setQuestionScope("for_me");
-    justClosed.current.clear();
-  };
   const pick = (i: string) => {
-    resetForPick();
-    setPicked(i);
+    switchTo(i);
     setViewParam("task", null);
-    setAsked(null);
-    setDeciding(null);
-    choiceSeq.current += 1;
+    cancelLink();
   };
   const toggleTile = (k: Attention) => setFilters((f) => ({ ...f, attention: f.attention === k ? null : k }));
   const toggleLane = useCallback((g: Group) => setCollapsed((c) => ({ ...c, [g]: !c[g] })), []);
 
-  const openTask = useCallback((r: TaskListRow) => {
-    setSelectedId(r.task_id);
-    setOpenRow(r);
-    setReloadKey(0);
-    setViewParam("task", r.task_id);
-  }, []);
   const closeTask = useCallback(() => {
     // Closing the side panel from inside it hands the focus back to its row (the sheet's
     // dialog does the same on its own close).
@@ -722,10 +530,8 @@ export function Tasks() {
       document.querySelector<HTMLElement>(`[data-task-id="${open.task_id}"]`)?.focus({ preventScroll: true });
     setOpenRow(null);
     setViewParam("task", null);
-    setAsked(null);
-    setDeciding(null);
-    choiceSeq.current += 1;
-  }, []);
+    cancelLink();
+  }, [cancelLink]);
 
   // Moving the selection (the arrow keys in the list) follows with the open
   // panel and takes the focus to the row.
@@ -759,11 +565,7 @@ export function Tasks() {
 
   const afterChange = useCallback(
     (t: TaskRow, replacement?: TaskRow) => {
-      // A question this page closed keeps its row, though the closed read may not return it.
-      if (t.kind === QUESTION_KIND && CLOSED_STATUSES.includes(t.status)) {
-        const was = rowsRef.current?.find((r) => r.task_id === t.task_id);
-        justClosed.current.set(t.task_id, { ...was, ...t });
-      }
+      keepClosed(t);
       setRows((cur) => {
         if (!cur) return cur;
         let next = cur.map((r) => (r.task_id === t.task_id ? { ...r, ...t } : r));
@@ -774,7 +576,7 @@ export function Tasks() {
       refresh();
       refreshCounts();
     },
-    [picked, refresh, refreshCounts],
+    [picked, refresh, refreshCounts, keepClosed, setRows],
   );
 
   const onAction = useCallback(
@@ -966,12 +768,6 @@ export function Tasks() {
       pick(target.inbox);
     })();
   };
-  // The panel a link asked for, while the page still decides whether it opens: the request,
-  // the inbox list read again, or, after a namespace switch, the new namespace's inboxes
-  // and the navigation that names it. The arrival waits for it (lib/place.ts arriveAt).
-  const arrivingPanel = arriveFocus?.startsWith(TASK_PANEL_FOCUS) ? arriveFocus.slice(TASK_PANEL_FOCUS.length) : null;
-  const pendingPanel =
-    asked?.id ?? deciding ?? (arrivingPanel && (inboxes === null || navSeen.current !== navSeq) ? arrivingPanel : null);
   const fleetShown = fleetNames.length > 0;
   const fleetCut = fleetShown ? fleetCutWords(fleetCounts.fleet) : null;
 
@@ -1108,7 +904,7 @@ export function Tasks() {
       </PageHeader>
 
       {/* The arrival waits for the panel a link asked for (lib/place.ts arriveAt). */}
-      {pendingPanel && <span hidden data-focus-pending={TASK_PANEL_FOCUS + pendingPanel} />}
+      {link.pendingPanel && <span hidden data-focus-pending={TASK_PANEL_FOCUS + link.pendingPanel} />}
       {inboxes === null && (
         <LoadingSkeleton label="Loading the inboxes">
           <div className="space-y-3">
@@ -1162,7 +958,9 @@ export function Tasks() {
                 kinds={kinds}
                 onChange={(next) => setFilters((f) => ({ ...f, ...next }))}
                 questions={
-                  fleetShown && fleetCounts.settled ? { forMe: questions.forMe, onPress: pressQuestions } : undefined
+                  fleetShown && fleetCounts.settled
+                    ? { forMe: questions.forMe, none: questions.inboxes.length === 0, onPress: pressQuestions }
+                    : undefined
                 }
               />
             </div>

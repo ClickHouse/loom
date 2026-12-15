@@ -76,6 +76,8 @@ export interface QuestionCounts {
 }
 
 const older = (a: string | null, b: string | null) => (a && (!b || a < b) ? a : b);
+/** The older time first, none last. */
+const byAge = (a: string | null, b: string | null) => (a === b ? 0 : a === null ? 1 : b === null ? -1 : a < b ? -1 : 1);
 
 /** The open questions of `task.counts`' `questions` rows, per namespace and inbox. */
 export function questionCounts(rows: readonly QuestionCountRow[]): QuestionCounts {
@@ -94,7 +96,7 @@ export function questionCounts(rows: readonly QuestionCountRow[]): QuestionCount
     }
   }
   const inboxes = [...by.values()].sort(
-    (a, b) => Number(b.forMe > 0) - Number(a.forMe > 0) || (a.oldestForMe ?? "￿").localeCompare(b.oldestForMe ?? "￿"),
+    (a, b) => Number(b.forMe > 0) - Number(a.forMe > 0) || byAge(a.oldestForMe, b.oldestForMe),
   );
   return {
     forMe: inboxes.reduce((n, q) => n + q.forMe, 0),

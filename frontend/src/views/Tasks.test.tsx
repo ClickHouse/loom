@@ -119,7 +119,7 @@ vi.mock("../api/tasks", async (importOriginal) => {
   return {
     ...actual,
     listInboxes: vi.fn(async () => [INBOX]),
-    listTasks: vi.fn(async () => ({ tasks: ROWS, truncated: false })),
+    listTasks: vi.fn(async () => ({ tasks: ROWS, truncated: false, ignoredArgs: [] })),
     getTask: vi.fn(async () => null),
     taskHistory: vi.fn(async () => []),
     listPolicies: vi.fn(async () => []),
@@ -206,7 +206,7 @@ describe("Tasks page", () => {
     window.history.replaceState(null, "", "/tasks");
     // Defaults again: a test that sets a lasting implementation must not leak.
     vi.mocked(listInboxes).mockImplementation(async () => [INBOX]);
-    vi.mocked(listTasks).mockImplementation(async () => ({ tasks: ROWS, truncated: false }));
+    vi.mocked(listTasks).mockImplementation(async () => ({ tasks: ROWS, truncated: false, ignoredArgs: [] }));
     vi.mocked(taskCounts).mockImplementation(async () => counted(COUNTS));
     vi.mocked(getTask).mockImplementation(async () => null);
     vi.mocked(listPolicies).mockImplementation(async () => []);
@@ -373,7 +373,7 @@ describe("Tasks page", () => {
   });
 
   it("an inbox with only closed tasks says nothing is open and offers to show them", async () => {
-    vi.mocked(listTasks).mockResolvedValue({ tasks: [ROWS[4], ROWS[5]], truncated: false });
+    vi.mocked(listTasks).mockResolvedValue({ tasks: [ROWS[4], ROWS[5]], truncated: false, ignoredArgs: [] });
     seed(admin, [row("admin")]);
     const user = userEvent.setup();
     render(<Tasks />);
@@ -390,7 +390,7 @@ describe("Tasks page", () => {
     }));
     localStorage.setItem("loom_tasks_mode", "board");
     try {
-      vi.mocked(listTasks).mockResolvedValue({ tasks: [ROWS[4], ROWS[5]], truncated: false });
+      vi.mocked(listTasks).mockResolvedValue({ tasks: [ROWS[4], ROWS[5]], truncated: false, ignoredArgs: [] });
       seed(admin, [row("admin")]);
       render(<Tasks />);
       expect(await screen.findByRole("heading", { name: "No open tasks" })).toBeInTheDocument();
@@ -404,7 +404,7 @@ describe("Tasks page", () => {
     const many = Array.from({ length: 25 }, (_, i) =>
       task(`t${String(i).padStart(2, "0")}`, { created_at: iso(100 - i) }),
     );
-    vi.mocked(listTasks).mockResolvedValue({ tasks: many, truncated: false });
+    vi.mocked(listTasks).mockResolvedValue({ tasks: many, truncated: false, ignoredArgs: [] });
     seed(admin, [row("admin")]);
     const user = userEvent.setup();
     render(<Tasks />);
@@ -420,7 +420,7 @@ describe("Tasks page", () => {
     const many = Array.from({ length: 25 }, (_, i) =>
       task(`t${String(i).padStart(2, "0")}`, { created_at: iso(100 - i) }),
     );
-    vi.mocked(listTasks).mockResolvedValue({ tasks: many, truncated: false });
+    vi.mocked(listTasks).mockResolvedValue({ tasks: many, truncated: false, ignoredArgs: [] });
     seed(admin, [row("admin")]);
     const user = userEvent.setup();
     render(<Tasks />);
@@ -440,7 +440,7 @@ describe("Tasks page", () => {
     const many = Array.from({ length: 25 }, (_, i) =>
       task(`t${String(i).padStart(2, "0")}`, { created_at: iso(100 - i) }),
     );
-    vi.mocked(listTasks).mockResolvedValue({ tasks: many, truncated: false });
+    vi.mocked(listTasks).mockResolvedValue({ tasks: many, truncated: false, ignoredArgs: [] });
     localStorage.setItem("loom_tasks_mode", "board");
     try {
       seed(admin, [row("admin")]);
@@ -462,7 +462,7 @@ describe("Tasks page", () => {
   });
 
   it("says its count covers the first 200 tasks when an inbox holds more", async () => {
-    vi.mocked(listTasks).mockResolvedValue({ tasks: ROWS, truncated: true });
+    vi.mocked(listTasks).mockResolvedValue({ tasks: ROWS, truncated: true, ignoredArgs: [] });
     seed(admin, [row("admin")]);
     render(<Tasks />);
     await screen.findByRole("row", { name: "Task urgent" });
@@ -503,7 +503,7 @@ describe("Tasks page", () => {
   // Picking another inbox from the bell while on Tasks changes the page, not only the URL.
   it("opens the inbox a navigation names while the page is already up", async () => {
     vi.mocked(listInboxes).mockResolvedValueOnce([INBOX, INBOX2]);
-    vi.mocked(listTasks).mockImplementation(async () => ({ tasks: ROWS, truncated: false }));
+    vi.mocked(listTasks).mockImplementation(async () => ({ tasks: ROWS, truncated: false, ignoredArgs: [] }));
     seed(admin, [row("admin")]);
     render(<Tasks />);
     await screen.findByRole("row", { name: "Task urgent" });
@@ -523,6 +523,7 @@ describe("Tasks page", () => {
           ? ROWS.map((r) => ({ ...r, task_id: `${r.task_id}-b`, inbox: INBOX2.inbox }))
           : ROWS,
       truncated: false,
+      ignoredArgs: [],
     }));
     seed(admin, [row("admin")]);
     const user = userEvent.setup();
@@ -549,10 +550,11 @@ describe("Tasks page", () => {
 
   it("clears a triage row inline: Accept calls task.accept and the row moves to To do after the re-read", async () => {
     vi.mocked(listTasks)
-      .mockResolvedValueOnce({ tasks: ROWS, truncated: false })
+      .mockResolvedValueOnce({ tasks: ROWS, truncated: false, ignoredArgs: [] })
       .mockResolvedValue({
         tasks: ROWS.map((r) => (r.task_id === "urgent" ? { ...r, status: "todo" as const } : r)),
         truncated: false,
+        ignoredArgs: [],
       });
     seed(admin, [row("admin")]);
     const user = userEvent.setup();
@@ -573,12 +575,13 @@ describe("Tasks page", () => {
 
   it("Won't do… from the row's menu asks for a reason, calls task.wont_do and the row lands in Closed", async () => {
     vi.mocked(listTasks)
-      .mockResolvedValueOnce({ tasks: ROWS, truncated: false })
+      .mockResolvedValueOnce({ tasks: ROWS, truncated: false, ignoredArgs: [] })
       .mockResolvedValue({
         tasks: ROWS.map((r) =>
           r.task_id === "urgent" ? { ...r, status: "wont_do" as const, reason: "duplicate of private#3990" } : r,
         ),
         truncated: false,
+        ignoredArgs: [],
       });
     seed(admin, [row("admin")]);
     const user = userEvent.setup();
@@ -615,10 +618,11 @@ describe("Tasks page", () => {
       from_subject: "process:namespace_reminder",
     });
     vi.mocked(listTasks)
-      .mockResolvedValueOnce({ tasks: [...ROWS, reminder], truncated: false })
+      .mockResolvedValueOnce({ tasks: [...ROWS, reminder], truncated: false, ignoredArgs: [] })
       .mockResolvedValue({
         tasks: [...ROWS, { ...reminder, status: "wont_do" as const, reason: "dismissed" }],
         truncated: false,
+        ignoredArgs: [],
       });
     seed(admin, [row("admin")]);
     const user = userEvent.setup();
@@ -656,7 +660,7 @@ describe("Tasks page", () => {
   it("a row opens the panel, which reads task.get and task.history once; a triage task adds the poster's record and the rule", async () => {
     vi.mocked(getTask).mockResolvedValueOnce(full(ROWS[1]));
     vi.mocked(listTasks)
-      .mockResolvedValueOnce({ tasks: ROWS, truncated: false })
+      .mockResolvedValueOnce({ tasks: ROWS, truncated: false, ignoredArgs: [] })
       .mockResolvedValueOnce({
         tasks: [
           task("a", { status: "done" }),
@@ -665,6 +669,7 @@ describe("Tasks page", () => {
           ROWS[1],
         ],
         truncated: false,
+        ignoredArgs: [],
       });
     vi.mocked(listPolicies).mockResolvedValueOnce([
       {
@@ -987,11 +992,11 @@ describe("Tasks page", () => {
   });
 
   it("picking inbox B while A's task.list is in flight drops A's answer", async () => {
-    let answerA: (v: { tasks: TaskListRow[]; truncated: boolean }) => void = () => {};
+    let answerA: (v: { tasks: TaskListRow[]; truncated: boolean; ignoredArgs: string[] }) => void = () => {};
     vi.mocked(listInboxes).mockResolvedValueOnce([INBOX, INBOX2]);
     vi.mocked(listTasks)
       .mockImplementationOnce(() => new Promise((r) => (answerA = r)))
-      .mockResolvedValueOnce({ tasks: [task("from-b", { inbox: INBOX2.inbox })], truncated: false });
+      .mockResolvedValueOnce({ tasks: [task("from-b", { inbox: INBOX2.inbox })], truncated: false, ignoredArgs: [] });
     seed(admin, [row("admin")]);
     const user = userEvent.setup();
     render(<Tasks />);
@@ -1001,7 +1006,7 @@ describe("Tasks page", () => {
     await waitFor(() => expect(listTasks).toHaveBeenCalledTimes(2));
     expect(vi.mocked(listTasks).mock.calls[1][1]?.inbox).toBe("public-bot");
     await screen.findByRole("row", { name: "Task from-b" });
-    answerA({ tasks: ROWS, truncated: false });
+    answerA({ tasks: ROWS, truncated: false, ignoredArgs: [] });
     await new Promise((r) => setTimeout(r, 0));
     expect(screen.queryByRole("row", { name: "Task urgent" })).toBeNull();
     expect(screen.getByRole("row", { name: "Task from-b" })).toBeInTheDocument();
@@ -1012,7 +1017,11 @@ describe("Tasks page", () => {
     vi.mocked(listInboxes)
       .mockImplementationOnce(() => new Promise((r) => (answerA = r)))
       .mockResolvedValueOnce([INBOX2]);
-    vi.mocked(listTasks).mockResolvedValue({ tasks: [task("from-b", { inbox: INBOX2.inbox })], truncated: false });
+    vi.mocked(listTasks).mockResolvedValue({
+      tasks: [task("from-b", { inbox: INBOX2.inbox })],
+      truncated: false,
+      ignoredArgs: [],
+    });
     seed(admin, [row("admin"), { ...row("admin"), namespace: "other" }]);
     render(<Tasks />);
     await waitFor(() => expect(listInboxes).toHaveBeenCalledTimes(1));
@@ -1031,12 +1040,12 @@ describe("Tasks page", () => {
     // Only the interval is faked: the 60 s poll fires on demand, waitFor keeps real timeouts.
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
-      let answerPoll: (v: { tasks: TaskListRow[]; truncated: boolean }) => void = () => {};
+      let answerPoll: (v: { tasks: TaskListRow[]; truncated: boolean; ignoredArgs: string[] }) => void = () => {};
       const accepted = ROWS.map((r) => (r.task_id === "urgent" ? { ...r, status: "todo" as const } : r));
       vi.mocked(listTasks)
-        .mockResolvedValueOnce({ tasks: ROWS, truncated: false })
+        .mockResolvedValueOnce({ tasks: ROWS, truncated: false, ignoredArgs: [] })
         .mockImplementationOnce(() => new Promise((r) => (answerPoll = r)))
-        .mockResolvedValue({ tasks: accepted, truncated: false });
+        .mockResolvedValue({ tasks: accepted, truncated: false, ignoredArgs: [] });
       seed(admin, [row("admin")]);
       const user = userEvent.setup();
       render(<Tasks />);
@@ -1048,7 +1057,7 @@ describe("Tasks page", () => {
       await user.click(screen.getByRole("button", { name: "Accept Task urgent" }));
       await waitFor(() => expect(listTasks).toHaveBeenCalledTimes(3));
       await waitFor(() => expect(groupRows(/^To do/)).toEqual(["Task urgent", "Task low-late"]));
-      answerPoll({ tasks: ROWS, truncated: false });
+      answerPoll({ tasks: ROWS, truncated: false, ignoredArgs: [] });
       await new Promise((r) => setTimeout(r, 0));
       expect(groupRows(/^To do/)).toEqual(["Task urgent", "Task low-late"]);
     } finally {
@@ -1073,7 +1082,11 @@ describe("Tasks page", () => {
   it("a namespace switch while A's task.counts is in flight shows only B's counts", async () => {
     let answerA: (v: ReturnType<typeof counted>) => void = () => {};
     vi.mocked(listInboxes).mockResolvedValueOnce([INBOX]).mockResolvedValueOnce([INBOX2]);
-    vi.mocked(listTasks).mockResolvedValue({ tasks: [task("from-b", { inbox: INBOX2.inbox })], truncated: false });
+    vi.mocked(listTasks).mockResolvedValue({
+      tasks: [task("from-b", { inbox: INBOX2.inbox })],
+      truncated: false,
+      ignoredArgs: [],
+    });
     vi.mocked(taskCounts)
       .mockImplementationOnce(() => new Promise((r) => (answerA = r)))
       .mockResolvedValueOnce(counted([{ inbox: "public-bot", status: "todo", blocked_on: "", n: 2, oldest: null }]));
@@ -1093,7 +1106,7 @@ describe("Tasks page", () => {
   });
 
   it("an inbox with nothing in it shows the empty state, whose New task is the page's one primary", async () => {
-    vi.mocked(listTasks).mockResolvedValueOnce({ tasks: [], truncated: false });
+    vi.mocked(listTasks).mockResolvedValueOnce({ tasks: [], truncated: false, ignoredArgs: [] });
     seed(admin, [row("admin")]);
     render(<Tasks />);
     await screen.findByRole("heading", { name: "No tasks in private-bot yet" });

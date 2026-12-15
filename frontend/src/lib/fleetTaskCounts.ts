@@ -44,14 +44,14 @@ function answerOf(out: TaskCounts): Answer {
  *  for a fleet the page has left is dropped. `selectedAlone`: with an empty fleet (no
  *  namespace that holds runs), the selected namespace's counts are still read, with no
  *  questions: the Tasks page's rail counts its inboxes on any namespace. */
-export function useFleetTaskCounts(enabled: boolean, opts: { selectedAlone?: boolean } = {}): FleetTaskCounts {
+export function useFleetTaskCounts(opts: { selectedAlone?: boolean } = {}): FleetTaskCounts {
   const identity = useStore((s) => s.identity);
   const myNamespaces = useStore((s) => s.myNamespaces);
   const membershipSettled = useStore((s) => s.membershipSettled);
   const seq = useStore((s) => s.taskCountsSeq);
   const view = identity ? fleetView(myNamespaces, membershipSettled, identity.namespace) : null;
   const fleet = view?.kind === "ready" ? view.fleet : NO_FLEET;
-  const ready = enabled && (view?.kind === "ready" || (!!opts.selectedAlone && view?.kind === "empty"));
+  const ready = view?.kind === "ready" || (!!opts.selectedAlone && view?.kind === "empty");
   const org = identity?.org ?? "";
   const namespace = identity?.namespace ?? "";
   // The read's whole identity as one string: names hold no comma (NAMESPACE_NAME).

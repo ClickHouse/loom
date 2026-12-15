@@ -87,6 +87,31 @@ const question = (extra: Partial<TaskRow> = {}): TaskRow =>
 const run = (status: string): RunGetResponse =>
   ({ found: true, run: { run_id: "run-1", goal: "Import the October files", status } }) as unknown as RunGetResponse;
 
+const DECISION = {
+  memory_key: "decision/retry",
+  namespace: "team",
+  scenario: "Which retry policy should the importer use?",
+  outcome: "Five tries",
+  reasoning: "The replica is slow on Mondays.",
+  decision_maker: "human:maya@example.com",
+  made_at: "2026-09-20T01:00:00",
+  record_id: "r-1",
+};
+
+/** The question answered with "Five tries", whose decision is DECISION. */
+const answered = (outcome: Record<string, unknown> = {}) =>
+  question({
+    status: "done",
+    outcome: {
+      choice: "b",
+      answered_via: "dashboard",
+      decision_key: "decision/retry",
+      decision_namespace: "team",
+      decision_record_id: "r-1",
+      ...outcome,
+    },
+  });
+
 function mount(task: TaskRow, fleet: string[] = ["team", "factory"], writeReason: string | null = null) {
   const onChanged = vi.fn();
   const view = render(
@@ -175,35 +200,57 @@ describe("QuestionPanel", () => {
   });
 
   it("an answered question shows the option's label, then the decision's words, reason and person", async () => {
-    vi.mocked(readDecision).mockResolvedValue({
-      memory_key: "decision/retry",
-      namespace: "team",
-      scenario: "Which retry policy should the importer use?",
-      outcome: "Five tries",
-      reasoning: "The replica is slow on Mondays.",
-      decision_maker: "human:maya@example.com",
-      made_at: "2026-09-20T01:00:00",
-      record_id: "r-1",
+    vi.mocked(readDecision).mockResolvedValue(DECISION);
+    // The search finds the question's own decision beside an earlier one.
+    vi.mocked(listPrecedents).mockResolvedValue({
+      precedents: [
+        { ...DECISION, similarity: 1 },
+        { ...DECISION, memory_key: "decision/older", outcome: "Seven tries", similarity: 0.8 },
+      ],
+      ignoredArgs: [],
     });
-    mount(
-      question({
-        status: "done",
-        outcome: {
-          choice: "b",
-          answered_via: "dashboard",
-          decision_key: "decision/retry",
-          decision_namespace: "team",
-          decision_record_id: "r-1",
-        },
-      }),
-    );
+    mount(answered());
     const answer = sectionOf("Answer");
     expect(within(answer).getByText("Five tries")).toBeInTheDocument();
     expect(await within(answer).findByText("The replica is slow on Mondays.")).toBeInTheDocument();
     expect(within(answer).getByText(/answered in the dashboard · by maya@example.com/)).toBeInTheDocument();
+    expect(within(answer).getByRole("button", { name: "Open decision" })).toBeInTheDocument();
     expect(readDecision).toHaveBeenCalledWith({ org: "dev", namespace: "team" }, "decision/retry");
     // Its own decision is its answer, never one of its precedents.
-    expect(vi.mocked(listPrecedents)).toHaveBeenCalledTimes(1);
+    const precedents = sectionOf("Precedents");
+    expect(await within(precedents).findByText("Seven tries")).toBeInTheDocument();
+    expect(within(precedents).queryByText("Five tries")).toBeNull();
+  });
+
+  it("an agent's answer names its maker once, and none when the decision can't be read", async () => {
+    vi.mocked(readDecision).mockResolvedValue({ ...DECISION, decision_maker: "process:sa:factory-a1b2c3" });
+    mount(answered({ answered_via: "mcp" }));
+    const answer = sectionOf("Answer");
+    expect(await within(answer).findByText(/^answered by an agent \(Factory bot\)$/)).toBeInTheDocument();
+    cleanup();
+    vi.mocked(readDecision).mockResolvedValue(null);
+    mount(answered({ answered_via: "mcp" }));
+    await waitFor(() => expect(readDecision).toHaveBeenCalledTimes(2));
+    expect(within(sectionOf("Answer")).getByText(/^answered by an agent$/)).toBeInTheDocument();
+  });
+
+  it("a decision a later answer revised leaves the label alone", async () => {
+    vi.mocked(readDecision).mockResolvedValue({ ...DECISION, record_id: "r-2" });
+    mount(answered());
+    await waitFor(() => expect(readDecision).toHaveBeenCalled());
+    const answer = sectionOf("Answer");
+    expect(within(answer).getByText("Five tries")).toBeInTheDocument();
+    expect(within(answer).queryByText("The replica is slow on Mondays.")).toBeNull();
+    expect(within(answer).queryByText(/by maya@example.com/)).toBeNull();
+  });
+
+  it("a decision in a namespace the viewer doesn't read is neither read nor linked", async () => {
+    mount(answered({ decision_namespace: "elsewhere" }));
+    await screen.findByText("No precedent");
+    const answer = sectionOf("Answer");
+    expect(within(answer).getByText("Five tries")).toBeInTheDocument();
+    expect(within(answer).queryByRole("button", { name: "Open decision" })).toBeNull();
+    expect(readDecision).not.toHaveBeenCalled();
   });
 
   it("a decision that is gone leaves the label alone, with no error", async () => {

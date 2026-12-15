@@ -114,7 +114,7 @@ vi.mock("../../api/tasks", async (importOriginal) => {
       ev(7, "lease_expired", "process:task_lease_sweep", 1, { reason: "lease of 'reporter' expired" }),
     ]),
     listPolicies: vi.fn(async () => []),
-    listTasks: vi.fn(async () => ({ tasks: [], truncated: false })),
+    listTasks: vi.fn(async () => ({ tasks: [], truncated: false, ignoredArgs: [] })),
   };
 });
 import { getTask, listPolicies, listTasks, taskHistory } from "../../api/tasks";
@@ -199,6 +199,33 @@ describe("TaskPanel", () => {
     expect(onAction).not.toHaveBeenCalled();
   });
 
+  it("a question offers Answer only once its brief reads; Dismiss… is there from the start", async () => {
+    let answer!: (t: TaskRow) => void;
+    vi.mocked(getTask).mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    const question = { kind: "question", status: "blocked" as const };
+    render(
+      <TaskPanel
+        identity={identity}
+        row={listRow("blocked", question)}
+        inboxes={[INBOX]}
+        now={NOW}
+        reloadKey={0}
+        onClose={noop}
+        onAction={vi.fn()}
+        onOpenTask={noop}
+        writeReason={null}
+      />,
+    );
+    const panel = await screen.findByRole("complementary", { name: "Task detail" });
+    // The options come with task.get.
+    expect(within(panel).queryByRole("button", { name: "Answer" })).toBeNull();
+    expect(within(panel).getByRole("button", { name: "Dismiss…" })).toBeInTheDocument();
+    await act(async () => answer(fullRow("blocked", { ...question, brief: { v: 2 } })));
+    await within(panel).findByText("This question's details can't be read.");
+    expect(within(panel).queryByRole("button", { name: "Answer" })).toBeNull();
+    expect(within(panel).getByRole("button", { name: "Dismiss…" })).toBeInTheDocument();
+  });
+
   it("renders the brief as sections with links and mono where the value asks for it, and the header names the handoff", async () => {
     mount("todo");
     const panel = await screen.findByRole("complementary", { name: "Task detail" });
@@ -272,6 +299,7 @@ describe("TaskPanel", () => {
     vi.mocked(listTasks).mockResolvedValueOnce({
       tasks: [listRow("done"), listRow("done"), listRow("wont_do"), listRow("triage")],
       truncated: false,
+      ignoredArgs: [],
     });
     mount("triage");
     const panel = await screen.findByRole("complementary", { name: "Task detail" });

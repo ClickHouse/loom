@@ -3,8 +3,11 @@ import type { Fleet } from "../../lib/fleet";
 import type { QuestionCounts } from "../../lib/taskBell";
 import { rel } from "../../lib/tasks";
 
+/** Why the tile, or a phone's menu item, goes nowhere: the fleet holds no open question. */
+export const NO_QUESTIONS = "No open questions in your namespaces";
+
 /** The tile's words: the count for the viewer, the age of the oldest, the count for anyone. */
-export function questionsTileWords(q: QuestionCounts, now: number): { oldest: string; inAll: string } {
+function questionsTileWords(q: QuestionCounts, now: number): { oldest: string; inAll: string } {
   return {
     oldest: q.oldestForMe ? `oldest ${rel(q.oldestForMe, now)}` : "",
     inAll: q.all > q.forMe ? `${q.all} in all` : "",
@@ -58,7 +61,7 @@ export function QuestionsTile({
       )}
     </button>
   );
-  return none ? <Tip content="No open questions in your namespaces">{tile}</Tip> : tile;
+  return none ? <Tip content={NO_QUESTIONS}>{tile}</Tip> : tile;
 }
 
 /** "Counting 20 of 34 namespaces": the fleet was cut at its limit. Null when it was not. */

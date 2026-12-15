@@ -142,6 +142,7 @@ vi.mock("../components/Toast", async (importOriginal) => {
   return { ...actual, toast: vi.fn() };
 });
 import { answerQuestion, getTask, listInboxes, listTasks } from "../api/tasks";
+import { taskCounts } from "../api/taskCounts";
 import { toast } from "../components/Toast";
 
 const admin: WhoAmI = {
@@ -181,6 +182,20 @@ const taskRows = (el: HTMLElement = document.body) =>
 const group = (name: RegExp) => screen.getByRole("rowgroup", { name });
 const listCalls = () => vi.mocked(listTasks).mock.calls.map(([, opts]) => opts ?? {});
 const panelTitle = () => document.querySelector(".tq-panel [data-panel-title]")?.textContent ?? null;
+const closePanel = () =>
+  userEvent
+    .setup()
+    .click(within(screen.getByRole("complementary", { name: "Task detail" })).getByRole("button", { name: "Close" }));
+/** Lets the reads a render started land. */
+const settle = () =>
+  act(async () => {
+    await new Promise((r) => setTimeout(r, 30));
+  });
+/** One minute of the page's polls. */
+const nextMinute = () =>
+  act(async () => {
+    vi.advanceTimersByTime(60_000);
+  });
 
 describe("Tasks page: questions", () => {
   beforeEach(() => {
@@ -229,7 +244,7 @@ describe("Tasks page: questions", () => {
     expect(within(screen.getByRole("row", { name: "Question q-old" })).getByText("For anyone")).toBeInTheDocument();
   });
 
-  it("another inbox reads once, as before", async () => {
+  it("another inbox reads once, with no for_me", async () => {
     INBOXES = [DEFAULT];
     DB = [question("t-1", 5, { inbox: "default", kind: "bug_report", status: "todo" })];
     seed();
@@ -422,6 +437,38 @@ describe("Tasks page: questions", () => {
     expect(new URLSearchParams(window.location.search).get("inbox")).toBe("questions-acme");
   });
 
+  it("a question whose panel was closed opens again on the next navigation; an id no row holds is read again", async () => {
+    DB = [
+      question("q-old", 30),
+      question("q-new", 5),
+      question("q-mate", 20, { q_addressed_to: "human:sam@example.com" }),
+    ];
+    // For you leaves the teammate's question out.
+    vi.mocked(listTasks).mockImplementation(async (id, opts) => {
+      const out = await listFromDb(id, opts);
+      return { ...out, tasks: out.tasks.filter((r) => r.task_id !== "q-mate") };
+    });
+    seed();
+    render(<Tasks />);
+    await screen.findByRole("row", { name: "Question q-old" });
+    act(() => openQuestion("team", "questions-team", "q-new"));
+    await waitFor(() => expect(panelTitle()).toBe("Question q-new"));
+    await closePanel();
+    expect(panelTitle()).toBeNull();
+    act(() => openQuestion("team", "questions-team", "q-new"));
+    await waitFor(() => expect(panelTitle()).toBe("Question q-new"));
+    await closePanel();
+    const reads = () => vi.mocked(getTask).mock.calls.filter(([, id]) => id === "q-mate").length;
+    act(() => openQuestion("team", "questions-team", "q-mate"));
+    await waitFor(() => expect(panelTitle()).toBe("Question q-mate"));
+    // The read that finds it, then the panel's own.
+    expect(reads()).toBe(2);
+    await closePanel();
+    act(() => openQuestion("team", "questions-team", "q-mate"));
+    await waitFor(() => expect(panelTitle()).toBe("Question q-mate"));
+    expect(reads()).toBe(4);
+  });
+
   it("a failed re-read of the inbox list says so and keeps the open panel", async () => {
     INBOXES = [DEFAULT];
     DB = [question("t-1", 5, { inbox: "default", kind: "bug_report", status: "todo" })];
@@ -454,11 +501,100 @@ describe("Tasks page: questions", () => {
     await waitFor(() => expect(new URLSearchParams(window.location.search).get("inbox")).toBe("questions-factory"));
   });
 
+  it("a fleet count naming a question inbox the page lacks adds it with one re-read, and the next minute reads none", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      INBOXES = [DEFAULT];
+      DB = [question("t-1", 5, { inbox: "default", kind: "bug_report", status: "todo" })];
+      seed();
+      render(<Tasks />);
+      await screen.findByRole("row", { name: "Question t-1" });
+      expect(listInboxes).toHaveBeenCalledTimes(1);
+      // An agent asks the namespace's first question: the server registers its inbox.
+      INBOXES = [DEFAULT, inboxOf("questions-acme")];
+      QUESTION_COUNTS = [{ namespace: "team", inbox: "questions-acme", for_me: true, n: 1, oldest: iso(1) }];
+      await nextMinute();
+      const rail = screen.getByRole("navigation", { name: "Inboxes" });
+      expect(await within(rail).findByRole("button", { name: /^questions-acme/ })).toBeInTheDocument();
+      expect(listInboxes).toHaveBeenCalledTimes(2);
+      await nextMinute();
+      await waitFor(() => expect(taskCounts).toHaveBeenCalledTimes(3));
+      await settle();
+      expect(listInboxes).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a failed re-read tries again on the next count; one that still lacks the inbox is not repeated", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      INBOXES = [DEFAULT];
+      DB = [question("t-1", 5, { inbox: "default", kind: "bug_report", status: "todo" })];
+      QUESTION_COUNTS = [{ namespace: "team", inbox: "questions-acme", for_me: true, n: 1, oldest: iso(1) }];
+      vi.mocked(listInboxes).mockResolvedValueOnce([DEFAULT]).mockRejectedValueOnce(new Error("down"));
+      seed();
+      render(<Tasks />);
+      await waitFor(() => expect(listInboxes).toHaveBeenCalledTimes(2));
+      // A replica behind answers the next one without the inbox.
+      await nextMinute();
+      await waitFor(() => expect(listInboxes).toHaveBeenCalledTimes(3));
+      await nextMinute();
+      await waitFor(() => expect(taskCounts).toHaveBeenCalledTimes(3));
+      await settle();
+      expect(listInboxes).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the tile whose inbox the page lacks reads the inbox list once, then picks it", async () => {
+    INBOXES = [DEFAULT];
+    DB = [
+      question("t-1", 5, { inbox: "default", kind: "bug_report", status: "todo" }),
+      question("q-acme", 4, { inbox: "questions-acme" }),
+    ];
+    QUESTION_COUNTS = [{ namespace: "team", inbox: "questions-acme", for_me: true, n: 1, oldest: iso(4) }];
+    // The count's own re-read meets a replica behind: the inbox is not listed yet.
+    vi.mocked(listInboxes).mockResolvedValueOnce([DEFAULT]).mockResolvedValueOnce([DEFAULT]);
+    seed();
+    const user = userEvent.setup();
+    render(<Tasks />);
+    const tile = await screen.findByRole("button", { name: /^Questions for you: 1,/ });
+    await waitFor(() => expect(listInboxes).toHaveBeenCalledTimes(2));
+    await settle();
+    INBOXES = [DEFAULT, inboxOf("questions-acme")];
+    await user.click(tile);
+    expect(await screen.findByRole("row", { name: "Question q-acme" })).toBeInTheDocument();
+    expect(listInboxes).toHaveBeenCalledTimes(3);
+    expect(new URLSearchParams(window.location.search).get("inbox")).toBe("questions-acme");
+  });
+
   it("with no open question the tile says so and goes nowhere", async () => {
     seed();
     render(<Tasks />);
     const tile = await screen.findByRole("button", { name: "Questions for you: 0" });
     await waitFor(() => expect(tile).toHaveAttribute("aria-disabled", "true"));
+  });
+
+  it("on a phone the menu's questions item with no open question stays listed, unavailable, with the tile's reason", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: /max-width: (639|767|1279)px/.test(query),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+    seed();
+    const user = userEvent.setup();
+    render(<Tasks />);
+    await screen.findByRole("row", { name: "Question q-old" });
+    await user.click(screen.getByRole("button", { name: "Filters" }));
+    const menu = await screen.findByRole("menu", { name: "Filters" });
+    const item = await within(menu).findByRole("menuitem", { name: "Questions for you · 0" });
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    expect(item).toHaveAccessibleDescription("No open questions in your namespaces");
+    await user.click(item);
+    expect(within(menu).getByRole("menuitem", { name: "Questions for you · 0" })).toBeInTheDocument();
+    expect(listInboxes).toHaveBeenCalledTimes(1);
   });
 
   it("under All inboxes with a question inbox, the toggle reads All questions without for_me", async () => {

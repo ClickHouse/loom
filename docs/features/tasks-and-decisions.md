@@ -888,7 +888,7 @@ call a minute that the header's task bell and the Tasks page share.
   each part ("2 questions for you, 1 task in triage"). Its list shows the questions for the person, oldest first;
   choosing one opens it in its namespace.
 - **A question inbox.** The list shows the questions for the person (**For you**) or every one (**All questions in
-  this inbox**). A row says whom a question is for ("For you", "For <person>", "For anyone"), and a closed one how
+  this inbox**). A row says whom a question is for ("For you", "For maya", "For anyone"), and a closed one how
   it ended: Answered, Settled by precedent or Dismissed. The open questions are read apart from the closed ones,
   of which the list shows the 50 most recently asked, so a new question never falls past the list's limit.
 - **The panel.** A question's panel shows the question and its context, whom it is for, the options with the
@@ -897,10 +897,10 @@ call a minute that the header's task bell and the Tasks page share.
   A closed question shows the option chosen and, when the person can read the decision, its own words, its
   reasoning and who answered.
 - **Answer.** **Answer** opens a dialog with the whole question that starts on the recommended option: **Accept
-  recommendation** sends `recommended`, another option or **Other** with the person's own words sends **Answer**,
-  and an optional note becomes the decision's reasoning. The dialog says whether the answer settles later questions:
-  it does for a question for anyone or for the person, and not for a teammate's. A question answered or dismissed
-  meanwhile is refused with a sentence that says so.
+  recommendation** sends `recommended`; with another option or **Other** chosen, the button reads **Answer** and
+  sends that option, or the person's own words. An optional note becomes the decision's reasoning. The dialog says
+  whether the answer settles later questions: it does for a question for anyone or for the person, and not for a
+  teammate's. A question answered or dismissed meanwhile is refused with a sentence that says so.
 - **Dismiss.** **Dismiss…** cancels the question with a reason (`task.cancel`), and records no decision. When the
   asking run has ended, **Dismiss** beside "Asking run ended" cancels it in one click.
 

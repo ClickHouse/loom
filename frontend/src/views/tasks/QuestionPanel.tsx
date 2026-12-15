@@ -9,7 +9,7 @@ import { Alert, ExternalLink, ListTime, Loading, Unavailable } from "../../compo
 import { useAbortableEffect } from "../../lib/hooks";
 import { questionBrief, questionState, type QuestionBrief } from "../../lib/questions";
 import { openRun } from "../../lib/runLinks";
-import { answeredViaWords, decisionMaker, prLabel, questionFor } from "../../lib/runWords";
+import { answeredViaWords, decisionMaker, prLabel, questionFor, viaNamesMaker } from "../../lib/runWords";
 import { useStore } from "../../lib/state";
 import { toastError } from "../../components/Toast";
 import { PanelSection as Section } from "./TaskBits";
@@ -162,16 +162,27 @@ function AskingRun({
 /** A closed question's answer: the chosen option from the brief, then what the decision it
  *  recorded says (an `other` answer's text, the reason, who answered). The task's outcome
  *  holds neither text nor answerer. A decision that is gone, unreadable or since revised by
- *  a later answer leaves the label alone. */
-function Answer({ brief, task, decision }: { brief: QuestionBrief; task: TaskRow; decision: DecisionRow | null }) {
+ *  a later answer leaves the label alone. `link`: the decision, when its namespace is one
+ *  the viewer reads. */
+function Answer({
+  brief,
+  task,
+  decision,
+  link,
+}: {
+  brief: QuestionBrief;
+  task: TaskRow;
+  decision: DecisionRow | null;
+  link: { key: string; namespace: string } | null;
+}) {
   const inspect = useStore((s) => s.inspect);
   const outcome = task.outcome;
   const choice = typeof outcome.choice === "string" ? outcome.choice : "";
   const label = choice ? chosenLabel(brief, choice) : (decision?.outcome ?? "");
-  const key = typeof outcome.decision_key === "string" ? outcome.decision_key : "";
-  const ns = typeof outcome.decision_namespace === "string" ? outcome.decision_namespace : task.namespace;
   const via = typeof outcome.answered_via === "string" ? outcome.answered_via : (decision?.answered_via ?? "");
   const how = answeredViaWords(via, decision ? decisionMaker(decision.decision_maker, decision.run_id) : "");
+  // An agent's words already name its maker.
+  const by = decision?.decision_maker && !viaNamesMaker(via) ? `by ${decisionMaker(decision.decision_maker)}` : "";
   return (
     <Section title="Answer">
       <p className="m-0 font-medium break-words">{label || "Answered"}</p>
@@ -182,17 +193,15 @@ function Answer({ brief, task, decision }: { brief: QuestionBrief; task: TaskRow
         <p className="m-0 text-text-muted whitespace-pre-wrap break-words">{decision.reasoning}</p>
       )}
       <p className="m-0 text-xs text-text-muted">
-        {[how, decision?.decision_maker ? `by ${decisionMaker(decision.decision_maker)}` : ""]
-          .filter(Boolean)
-          .join(" · ")}
-        {key && (
+        {[how, by].filter(Boolean).join(" · ")}
+        {link && (
           <>
             {" "}
             <Link
               component="button"
               type="button"
               size="sm"
-              onClick={() => inspect(key, { agent: "*", namespace: ns })}
+              onClick={() => inspect(link.key, { agent: "*", namespace: link.namespace })}
             >
               Open decision
             </Link>
@@ -315,7 +324,14 @@ export function QuestionPanel({
       </Section>
       <Options brief={brief} />
       <Links links={brief.links} />
-      {answered && <Answer brief={brief} task={task} decision={decision} />}
+      {answered && (
+        <Answer
+          brief={brief}
+          task={task}
+          decision={decision}
+          link={decisionKey && decisionReadable ? { key: decisionKey, namespace: decisionNs } : null}
+        />
+      )}
       <Precedents read={precedents} />
       <AskingRun
         brief={brief}

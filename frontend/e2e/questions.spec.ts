@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { installApi, NAMESPACE } from "./fixtures";
+import { installApi, NAMESPACE, TASK_INBOX } from "./fixtures";
 import { violations } from "./axe";
 import { installCoordination, questionTask, type QuestionSeed } from "./coordination";
 
@@ -117,6 +117,35 @@ test("the dialog accepts the recommendation, the row stays as Answered, and the 
   await expect(dismiss).toHaveCount(0);
   expect(calls["task.cancel"]?.[0]).toMatchObject({ task_id: "q-newer", reason: "Not ours to decide" });
   expect(calls["question.answer"]).toHaveLength(1);
+  const dismissed = page.getByRole("rowgroup", { name: /^Closed/ }).getByRole("row", { name: "Question q-newer" });
+  await expect(dismissed.getByText(/Dismissed/)).toBeVisible();
+});
+
+test("a namespace's first question, asked while the page is open, opens from the bell and joins the inbox picker", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await installApi(page, { mine: [memberRow(NAMESPACE)] });
+  // Mutable: the route answers from what the array holds at each call.
+  const questions: QuestionSeed[] = [];
+  await installCoordination(page, { questions });
+  await page.goto(`/tasks?inbox=${TASK_INBOX}&task=00000000-0000-4000-8000-000000000001`);
+  const panel = page.locator(".tq-panel");
+  await expect(panel.getByRole("heading", { name: /^Task 1:/ })).toBeVisible();
+  // An agent asks the namespace's first question: the server registers its inbox.
+  const inbox = `questions-${NAMESPACE}`;
+  questions.push({ namespace: NAMESPACE, task: questionTask("q-first", inbox, ago(1)) });
+  await page.clock.runFor(60_000);
+  await page.getByRole("button", { name: /^1 question for you/ }).click();
+  await page
+    .getByRole("dialog", { name: /^Tasks waiting/ })
+    .getByRole("button", { name: /Question q-first/ })
+    .click();
+  await expect(panel.getByRole("heading", { name: "Question q-first" })).toBeFocused();
+  await expect(
+    page.getByRole("navigation", { name: "Inboxes" }).getByRole("button", { name: new RegExp(`^${inbox}`) }),
+  ).toBeVisible();
 });
 
 test("on a phone the dialog fits the width", async ({ browser }) => {

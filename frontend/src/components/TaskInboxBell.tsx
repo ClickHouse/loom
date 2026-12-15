@@ -19,7 +19,7 @@ const TaskInboxList = lazy(() => import("./TaskInboxList").then((m) => ({ defaul
  */
 export function TaskInboxBell() {
   const identity = useStore((s) => s.identity);
-  const { ready, selected, questions: rows } = useFleetTaskCounts(true);
+  const { ready, selected, questions: rows } = useFleetTaskCounts();
   const [open, setOpen] = useState(false);
   // The list's chunk loads on the first open.
   const [opened, setOpened] = useState(false);

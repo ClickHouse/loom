@@ -41,7 +41,7 @@ import {
   type PosterRecord,
   type TaskAction,
 } from "../../lib/tasks";
-import { QUESTION_KIND, TASK_PANEL_FOCUS } from "../../lib/questions";
+import { QUESTION_KIND, TASK_PANEL_FOCUS, questionBrief } from "../../lib/questions";
 import { humanizeError } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
 import { actorName, displaySubject } from "../../lib/grantSubject";
@@ -535,10 +535,12 @@ export const TaskPanel = forwardRef<HTMLElement, Props>(function TaskPanel(
   const current: TaskRow | TaskListRow = task ?? row;
   const inbox = inboxes.find((i) => i.inbox === current.inbox);
   const handed = posterKind(current, inbox?.owner_agent) !== "me";
-  // A role that cannot move the task sees the moves its status allows, unavailable.
-  const allowed = new Set(actionsFor(current.status, current.kind));
   const reminder = current.kind === REMINDER_KIND;
   const question = current.kind === QUESTION_KIND;
+  // A role that cannot move the task sees the moves its status allows, unavailable.
+  const allowed = new Set(actionsFor(current.status, current.kind));
+  // Answer offers the brief's options: none until task.get answers, or when the brief can't be read.
+  if (question && !(task && questionBrief(task.brief))) allowed.delete("answer");
   const reasonFor = (a: TaskAction) => (QUESTION_ACTIONS.has(a) ? answerReason : writeReason);
   const brief = briefSections(task?.brief);
   const outcome = task?.outcome && Object.keys(task.outcome).length > 0 ? task.outcome : null;

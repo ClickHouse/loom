@@ -2426,12 +2426,12 @@ entry that would answer 403.
 | Deployment | **Deployment settings** | `/admin/settings`    | Platform admins only: every setting the deployment runs with, where each value comes from, and the live ones to override or reset, with their history.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | Deployment | **Instance transfers**  | `/admin/transfers`   | Platform admins only: exports of whole orgs, each stored bundle's download, an upload of a bundle exported elsewhere, and its import, planned first and applied as reviewed ([consolidation](../operations/consolidation.md#from-the-dashboard-the-api-or-the-sdk)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
-Usage warns when the namespace is over its 24-hour cap, Agents counts clients new in the last
-24 hours. The header
-carries a task bell (triage and blocked-on-person items) and a pending-approvals bell (grant
-requests the person can decide; for an org admin, also those on a namespace with no admin,
-marked "no admin", or "no maintainer" on a repository). The phone's More sheet lists the same admin entries with the same badges; a
-badge whose read fails is hidden.
+Usage warns when the namespace is over its 24-hour cap, Agents counts clients new in the last 24 hours. The header
+carries a task bell (the questions for the person across the namespaces they read, and the selected namespace's triage
+and blocked-on-person items; [answering on the Tasks page](tasks-and-decisions.md#answering-on-the-tasks-page)) and a
+pending-approvals bell (grant requests the person can decide; for an org admin, also those on a namespace with no
+admin, marked "no admin", or "no maintainer" on a repository). The phone's More sheet lists the same admin entries
+with the same badges; a badge whose read fails is hidden.
 
 On **Health**, each row of the **Workers** tab says what the worker does and its state:
 **Healthy**, **Degraded**, a count of consecutive failures, **Stalled — overdue for a

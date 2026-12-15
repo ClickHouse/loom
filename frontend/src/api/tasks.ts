@@ -285,6 +285,7 @@ export async function setPolicy(
 
 // ---------------------------------------------------------------- reads
 
+/** `task.list`. `ignoredArgs`: the arguments the server did not read (a release behind). */
 export async function listTasks(
   id: Caller,
   opts: {
@@ -301,8 +302,7 @@ export async function listTasks(
     /** Newest first instead of the queue order. */
     newestFirst?: boolean;
   } = {},
-  // `ignoredArgs`: the arguments the server did not read (absent in a stub that sends none).
-): Promise<{ tasks: TaskListRow[]; truncated: boolean; ignoredArgs?: string[] }> {
+): Promise<{ tasks: TaskListRow[]; truncated: boolean; ignoredArgs: string[] }> {
   const out = await post<{ tasks: TaskListRow[]; truncated: boolean; ignored_args?: string[] }>(
     "/v1/task.list",
     body(id, {
