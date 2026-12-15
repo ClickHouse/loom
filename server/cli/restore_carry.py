@@ -1054,6 +1054,7 @@ async def apply_record(
 ) -> int:
     """The apply's body; returns its exit code."""
     from server.core.ch import sequential_reads
+    from server.erasure.store.ledger import APPLY_ACTOR_PREFIX
 
     try:
         header = _checked(path)
@@ -1072,7 +1073,7 @@ async def apply_record(
             ch,
             apply,
             point,
-            actor=f"{ACTOR}/{header['exported_at']}",
+            actor=f"{APPLY_ACTOR_PREFIX}{header['exported_at']}",
             record=str(header["exported_at"]),
             exported=_instant(header, "exported_at", ""),
             since=_since(point),

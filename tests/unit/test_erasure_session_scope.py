@@ -274,7 +274,7 @@ async def test_a_delete_of_the_session_reuses_no_checkpoint_the_apply_wrote(
     its saga; an apply's checkpoint naming fewer steps, and a checkpoint of every step by
     another actor, are sagas that still delete."""
     ch = KeptCH(tmp_path, ddl("erasure_requests"))
-    applier = "process:cli:restore-carry/2026-01-09T12:00:00+00:00"
+    applier = f"{erasure_ledger.APPLY_ACTOR_PREFIX}2026-01-09T12:00:00+00:00"
 
     async def saga_row(erasure_id: str, actor: str, steps: list[str]) -> None:
         await ch.execute(

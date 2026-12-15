@@ -28,6 +28,10 @@ from server.erasure.store.rows import (
     RequestStatusRow,
     ResumeRow,
 )
+from server.memory.domain.provenance import cli_actor
+
+# `loom restore-carry apply` writes a record's rows as this and the record's export time.
+APPLY_ACTOR_PREFIX = cli_actor("restore-carry") + "/"
 
 # The ledger rows a read may act on: the table's TTL drops a saga's rows part by part 90
 # days after `requested_at` (a session saga's after 7), which every checkpoint of the saga
@@ -404,12 +408,12 @@ async def open_session_sagas(
     session and 3 of the requester's. Each row has `erasure_id`, `requester`, `state`,
     `namespace` and `session_id`. A session row older than 6 days is a straggler the TTL
     left (`LIVE_LEDGER`). Read with sequential consistency: the dedup must see a saga
-    another replica just registered. Left out: the checkpoint of every step `loom
-    restore-carry apply` writes for a saga it completes with no step, whose run after its
-    receipt deletes nothing (`saga.complete_session_carried`): a delete of the session then
-    opens a saga of its own."""
-    from server.erasure.store.census import step_owners
-    from server.memory.domain.provenance import cli_actor
+    another replica just registered. Left out: an `in_progress` row of an apply's run that
+    names every step, the checkpoint `loom restore-carry apply` writes for a saga it
+    completes with no step among them, whose run after its receipt deletes nothing
+    (`saga.complete_session_carried`): a delete of the session then opens a saga of its
+    own, which deletes as a second saga of a session does."""
+    from server.erasure.store.census import step_owners  # census imports this module
 
     ch = ch or _default_client()
     with sequential_reads():
@@ -433,7 +437,7 @@ async def open_session_sagas(
                 "sid": session_id,
                 "req": requester,
                 "abandoned": ABANDONED_REASON_PREFIX,
-                "applier": cli_actor("restore-carry") + "/",
+                "applier": APPLY_ACTOR_PREFIX,
                 "steps": sorted(step_owners("session")),
             },
         )
