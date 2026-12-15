@@ -16,7 +16,7 @@ const ROWS = 100;
 // The count is of the elements under `<body>`: `<head>` holds one `<link>` for each chunk
 // the page preloads, which no row costs. The Memories count varies by a node between runs
 // and the Library count by none, so each budget sits close to what this spec measures (its
-// `dom_nodes` annotation: 3,180 or 3,181 for Memories, 3,551 for Library): about one and a
+// `dom_nodes` annotation: 3,180 or 3,181 for Memories, 3,477 for Library): about one and a
 // half more nodes per row trip the Memories budget, and one more node trips the Library
 // budget. A Library row's More button is always drawn, since its menu shows without a hover.
 // The Library's Dates button is drawn in both places the page puts its controls, 15 elements

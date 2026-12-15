@@ -3548,71 +3548,67 @@ const DocRow = memo(function DocRow({
         type="button"
         data-row-open=""
         onClick={() => (selecting && toggle ? toggle(rowKey) : actions.open(r))}
-        className="list-row-open block w-full"
+        className="list-row-open flex w-full flex-wrap items-center gap-x-2 gap-y-1"
         aria-label={`Preview ${name}`}
       >
-        {/* Line 1: the document and its state; right, how much is indexed and when. */}
-        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          {/* The icon, the name and its state stay on one line; a long name is cut. */}
-          <span className="flex min-w-0 max-w-full items-center gap-2">
-            <Icon name="document" size="sm" aria-hidden="true" className="shrink-0" />
-            {/* An untitled document is named by its file name or URI, an identifier. */}
-            {r.title ? (
-              <span className="min-w-0 truncate text-text text-sm font-semibold">{name}</span>
-            ) : (
-              <code className="min-w-0 truncate text-text font-mono text-xs">{name}</code>
-            )}
-            {r.superseded && (
-              <span className="inline-flex shrink-0">
-                <Badge text="Superseded" state="neutral" size="sm" aria-hidden="true" />
-                <span className="sr-only">, superseded: a newer version of this URI was uploaded</span>
+        {/* The icon, the name and its state stay on one line; a long name is cut. */}
+        <span className="flex min-w-0 max-w-full items-center gap-2">
+          <Icon name="document" size="sm" aria-hidden="true" className="shrink-0" />
+          {/* An untitled document is named by its file name or URI, an identifier. */}
+          {r.title ? (
+            <span className="min-w-0 truncate text-text text-sm font-semibold">{name}</span>
+          ) : (
+            <code className="min-w-0 truncate text-text font-mono text-xs">{name}</code>
+          )}
+          {r.superseded && (
+            <span className="inline-flex shrink-0">
+              <Badge text="Superseded" state="neutral" size="sm" aria-hidden="true" />
+              <span className="sr-only">, superseded: a newer version of this URI was uploaded</span>
+            </span>
+          )}
+          {r.holds_hidden_text && (
+            <span className="inline-flex shrink-0">
+              <Badge
+                text={r.hidden_new_since_review ? "New hidden text" : "Hidden text"}
+                state="warning"
+                size="sm"
+                aria-hidden="true"
+              />
+              <span className="sr-only">
+                {r.hidden_new_since_review
+                  ? ", new hidden text since the last review"
+                  : ", holds text its original hid"}
               </span>
-            )}
-            {r.holds_hidden_text && (
-              <span className="inline-flex shrink-0">
-                <Badge
-                  text={r.hidden_new_since_review ? "New hidden text" : "Hidden text"}
-                  state="warning"
-                  size="sm"
-                  aria-hidden="true"
-                />
-                <span className="sr-only">
-                  {r.hidden_new_since_review
-                    ? ", new hidden text since the last review"
-                    : ", holds text its original hid"}
-                </span>
-              </span>
-            )}
-            {r.hidden_checked === false && (
-              <span className="inline-flex shrink-0">
-                <Badge text="Not checked for hidden text" state="neutral" size="sm" aria-hidden="true" />
-                <span className="sr-only">, not checked for text its original hid</span>
-              </span>
-            )}
-            {r.protected && <LockBadge compact protection={r} />}
-            {(r.open_drafts?.length ?? 0) > 0 && (
-              <span className="inline-flex shrink-0">
-                <Badge text={docsText("ui.review.draft_waiting")} state="warning" size="sm" aria-hidden="true" />
-                <span className="sr-only">{docsText("ui.review.draft_waiting_sr")}</span>
-              </span>
-            )}
-          </span>
-          {/* The meta slot: flush right; under 640 px its own line. */}
-          <span className="basis-full text-xs text-text-muted tabular sm:ml-auto sm:basis-auto sm:shrink-0">
-            {(r.chunk_count ?? 0).toLocaleString()} chunk{r.chunk_count === 1 ? "" : "s"} ·{" "}
-            {/* The date of its source when it has one, else when it was uploaded. */}
-            {r.source_modified_at ? (
-              <>
-                Source date <ListTime time={r.source_modified_at} quiet />
-              </>
-            ) : (
-              <ListTime time={r.ingested_at} quiet />
-            )}
-          </span>
+            </span>
+          )}
+          {r.hidden_checked === false && (
+            <span className="inline-flex shrink-0">
+              <Badge text="Not checked for hidden text" state="neutral" size="sm" aria-hidden="true" />
+              <span className="sr-only">, not checked for text its original hid</span>
+            </span>
+          )}
+          {r.protected && <LockBadge compact protection={r} />}
+          {(r.open_drafts?.length ?? 0) > 0 && (
+            <span className="inline-flex shrink-0">
+              <Badge text={docsText("ui.review.draft_waiting")} state="warning" size="sm" aria-hidden="true" />
+              <span className="sr-only">{docsText("ui.review.draft_waiting_sr")}</span>
+            </span>
+          )}
         </span>
-        {/* Line 2: the file it came from and what it is about. */}
+        {/* The meta slot: flush right; under 640 px its own line. */}
+        <span className="basis-full text-xs text-text-muted tabular sm:ml-auto sm:basis-auto sm:shrink-0">
+          {(r.chunk_count ?? 0).toLocaleString()} chunk{r.chunk_count === 1 ? "" : "s"} ·{" "}
+          {/* The date of its source when it has one, else when it was uploaded. */}
+          {r.source_modified_at ? (
+            <>
+              Source date <ListTime time={r.source_modified_at} quiet />
+            </>
+          ) : (
+            <ListTime time={r.ingested_at} quiet />
+          )}
+        </span>
         {(file || r.description) && (
-          <span className="mt-1 block truncate text-xs text-text-muted">
+          <span className="min-w-0 basis-full truncate text-xs text-text-muted">
             {file && <span className="font-mono">{file}</span>}
             {file && r.description && " · "}
             {r.description}
