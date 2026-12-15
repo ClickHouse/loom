@@ -181,6 +181,7 @@ call. Its `org` and `namespace` are the ones the gate admitted the call in, and 
 not read for them. A call addressed by a row's id is filed in the namespace that holds the
 row once the handler has admitted the caller on it: `memory.get_by_id`,
 `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by id, `memory.redact`,
+`decision.review`,
 `blacklist.remove` of a namespace's pattern, and `erasure.status` of the erasure of a
 namespace or of a session. `memory.copy_to` and `memory.cross_promote` are filed in the
 namespace they write to. The org of such a row is the admitted one. Until a handler has

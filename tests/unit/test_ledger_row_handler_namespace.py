@@ -340,8 +340,9 @@ def test_the_noted_namespace_names_the_row_of_a_call_by_id_in_the_admitted_org()
     the org the gate admitted it in, or of a call to an op whose namespace the gate
     checked and that is not addressed by a row's id; or when it does not name the row of
     a call the gate admitted under no namespace, or of `memory.verify` and
-    `memory.apply_everywhere`, whose `namespace` the handler reads only with a key; or
-    when a note changes the org of a row."""
+    `memory.apply_everywhere`, whose `namespace` the handler reads only with a key, or of
+    `decision.review`, whose `namespace` is the one the caller works in; or when a note
+    changes the org of a row."""
 
     def no_namespace_admitted() -> None:
         assert _namespace("memory.update_by_id") == "-"
@@ -367,7 +368,7 @@ def test_the_noted_namespace_names_the_row_of_a_call_by_id_in_the_admitted_org()
     def a_namespace_admitted() -> None:
         request_work.note_row_namespace("o", "n")
         body = {"org": "o", "namespace": "default-ns", "memory_id": _MID}
-        for name in ("memory.verify", "memory.apply_everywhere"):
+        for name in ("memory.verify", "memory.apply_everywhere", "decision.review"):
             assert _namespace(name, body) == "n", name
         assert _namespace("stewardship.review", body) == "default-ns"
 

@@ -323,7 +323,8 @@ admitted against `-`, or against the deployment's code namespace when it is a co
 so is every call to an op whose input has no `namespace` field. The history policy and a
 namespace's cost cap read no row filed under namespace `-`. A call addressed by a row's id
 (`memory.get_by_id`, `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by
-id, `memory.redact`, `blacklist.remove` of a namespace's pattern, `erasure.status` of the
+id, `memory.redact`, `decision.review`,
+`blacklist.remove` of a namespace's pattern, `erasure.status` of the
 erasure of a namespace or of a session) is recorded under the namespace that holds the row
 once the handler has admitted the caller on it, and `memory.copy_to` and
 `memory.cross_promote` under the namespace they write to, so that namespace's counts and
