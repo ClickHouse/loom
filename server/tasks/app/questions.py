@@ -144,7 +144,7 @@ ASK_FIELDS: Final = (
 CATEGORY: Final = "question"
 
 # The open questions of one namespace the worklist counts; past it the total is a floor.
-# Not a setting: it bounds one read.
+# not a setting: it bounds one read.
 COUNT_CAP: Final = 1000
 
 # The questions run.get lists for one run, newest first.

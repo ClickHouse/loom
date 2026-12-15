@@ -62,6 +62,7 @@ from server.code.domain.index.branch_diff import (
 from server.code.domain.index.state import IndexState
 from server.code.store.index import CodeRepo
 from server.core.ch import sequential_reads
+from server.observability import degradations
 from server.settings import settings
 
 COMPARES = (
@@ -557,6 +558,8 @@ async def _as_of(repo: CodeRepo, org: str, ns: str, commit: str) -> dict[str, An
         async with asyncio.timeout(settings.code_branch_diff_divergence_timeout_s):
             block = await index_as_of(repo, org, ns)
     except TimeoutError:
+        # an unknown freshness, as `index_as_of` notes a failed read
+        degradations.partial("code_index", "as_of_unread", "read past the divergence budget")
         return {}
     return block if block.get("commit") == commit else {}
 
