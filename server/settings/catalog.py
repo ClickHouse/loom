@@ -7272,10 +7272,17 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.callers": 400,
     # The caller's position (one key range of read_receipts) beside the scope's files,
     # then one ledger read of at most 201 PRs; then at once, cut at the budget: the stored
-    # briefs (one statement), the linked runs with their checks and decisions (one link
-    # read, one statement per run slice and one decision read per namespace), one
+    # briefs (one statement), the linked runs with their checks and decisions, one
     # `memory.for_file` read per file for at most 20 files, and the ledger horizon (cached
-    # 10 min). With `remember`, one waited receipt insert.
+    # 10 min). With `remember`, one waited receipt insert. The runs are one link read and
+    # one statement per run slice, then per namespace, side by side, three reads in turn:
+    # the keys and the records of at most 200 decisions, and their writers' rows (under
+    # FINAL, or the Postgres heads). A decision under the extractor's identity adds the
+    # trust read: its edges beside its cited documents' reach and facts. The answer keeps
+    # a run decision's key, scenario and outcome. The extractor records no run, so 40 PRs,
+    # each with one run of 5 decisions under its identity with a located meeting quote, in
+    # one namespace, is the worst case: timed in process on a local server, p95 340 ms;
+    # the runs 152 ms, of which the writers' rows 48 ms and the trust read 31 ms.
     "code.catch_up": 3000,
     # one cat-file and one diff --name-only on this host's mirror; cached per commit pair
     "code.changed_paths": 1500,
