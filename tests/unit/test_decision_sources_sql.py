@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse
 
 AGENT = "loom-decisions"
 M1 = "00000000-0000-0000-0000-0000000000a1"
+M2 = "00000000-0000-0000-0000-0000000000a2"
 V1 = 1_000
 
 
@@ -130,6 +132,44 @@ async def test_changed_at_moves_only_on_a_state_change(ch: KeptCH) -> None:
         )
     }
     assert after["doc.md"] == before["doc.md"] and after["b.md"] > before["b.md"]
+
+
+async def test_a_batch_of_rewrites_lands_only_over_the_versions_read(ch: KeptCH) -> None:
+    """Fails when one statement of a run's rewrites writes over a head that moved since
+    its read, or writes a value that is not the edge's own."""
+    read = _edge(uri="a.md", state="retired", cause="deleted")
+    stamped = _edge(uri="b.md")
+    for e in (read, stamped):
+        await _put(ch, e)
+    await _put(ch, replace(stamped, quotes=(), section="", cause="erasure"), V1 + 10**9)
+    fresh = replace(
+        read,
+        memory_id=M2,
+        state="live",
+        cause="",
+        section="Body",
+        doc_revision=5,
+        quotes=(Quote("ship it later", None, "", None, None, None, ""),),
+        item_time=datetime(2026, 1, 2, 3, 4, 5),  # read back naive, in UTC
+        source_name="wiki",
+        doc_user_id="u2",
+        judged_version=9,
+    )
+    missed = await store.rewrite_edges([(fresh, V1), (replace(stamped, memory_id=M2), V1)], ch=ch)
+    assert [e.source_uri for e in missed] == ["b.md"]
+    heads = {
+        e.source_uri: e for e in (await store.edges_of_decisions("o", [read.key], ch=ch))[read.key]
+    }
+    got = heads["a.md"]
+    assert got.version == V1 + 1
+    assert replace(got, version=fresh.version, changed_at=None) == replace(
+        fresh, outcome_quote_sha256=store._outcome_sha256(fresh), changed_at=None
+    )
+    assert (heads["b.md"].cause, heads["b.md"].quotes, heads["b.md"].memory_id) == (
+        "erasure",
+        (),
+        M1,
+    )
 
 
 class _Competing(KeptCH):

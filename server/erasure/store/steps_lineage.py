@@ -16,8 +16,11 @@ it. The sort-key columns are written out here: the erasure store imports no memo
 store.
 
 A repair after an erasure completed by a build with no step for the table (`before`)
-reaches only the versions written before its census: an edge whose head is older is
-stamped, and an edge written since keeps its newer versions.
+reaches only the versions numbered below its census time. A version is its writer's
+clock in nanoseconds, except a rewrite's, which is the version it read + 1: a rewrite
+made since the census of an edge first written before it counts as before, and is
+stamped or deleted as the saga's own step would have done. Of an edge whose head is
+numbered after the census, only the versions below the census are deleted.
 """
 
 from __future__ import annotations

@@ -17,6 +17,7 @@ from server.knowledge.app.document_state import HeadFacts
 from server.memory.app import decision_lineage
 from server.memory.domain.lineage import LineageEdge, Quote
 from server.memory.store import decision_sources
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 AGENT = "loom-decisions"
@@ -84,7 +85,7 @@ class _Store:
         self.landed = True
         monkeypatch.setattr(decision_sources, "edges_of_decisions", self.edges_of_decisions)
         monkeypatch.setattr(decision_sources, "write_edges", self.write_edges)
-        monkeypatch.setattr(decision_sources, "rewrite_edge", self.rewrite_edge)
+        monkeypatch.setattr(decision_sources, "rewrite_edges", self.rewrite_edges)
 
     async def edges_of_decisions(self, org: str, keys: Any, **kw: Any) -> dict[Any, Any]:
         self.reads += 1
@@ -98,9 +99,9 @@ class _Store:
         self.inserts += bool(edges)
         self.writes.extend(edges)
 
-    async def rewrite_edge(self, edge: LineageEdge, *, over: int, **kw: Any) -> bool:
-        self.rewrites.append((edge, over))
-        return self.landed
+    async def rewrite_edges(self, pairs: Any, **kw: Any) -> list[LineageEdge]:
+        self.rewrites.extend(pairs)
+        return [] if self.landed else [e for e, _over in pairs]
 
 
 def _fresh(row: Any, uri: str = "a.md", **md: Any) -> LineageEdge:
@@ -182,6 +183,53 @@ async def test_the_edges_of_a_run_are_one_read_and_one_insert(
     assert [(e.key[4], over) for e, over in st.rewrites] == [("decision:k2", 7)]
 
 
+async def test_a_remine_at_a_new_revision_is_one_read_one_rewrite_and_one_read_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the rewrites of a run's changed edges go one statement per edge: every
+    stored edge of a document re-mined at a new revision differs from the fresh one."""
+    rows = [
+        _row(f"decision:k{i}", memory_id=f"00000000-0000-0000-0000-00000000000{i}")
+        for i in range(3)
+    ]
+    stored = [_edge(row) for row in rows]
+    read = [decision_sources._row(e, e.version) | {"changed_at": None} for e in stored]
+    back = [
+        {
+            "namespace": "ns",
+            "agent": AGENT,
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": e.key[4],
+            "doc_namespace": "docs",
+            "source_uri": "a.md",
+            "version": e.version + 1,
+            "memory_id": e.memory_id,
+            "state": "live",
+            "cause": "",
+            "doc_revision": 3,
+            "pass_id": "",
+        }
+        for e in stored
+    ]
+    ch = RecordingCH().on("source_uri, memory_id", read).on("source_uri, version", back)
+    monkeypatch.setattr(decision_sources, "_default_client", lambda: ch)
+    missed = await decision_lineage.record_mined("o", [(row, _fresh(row)) for row in rows])
+    assert missed == []
+    assert [s.kind for s in ch.calls] == ["query_all", "execute", "query_all"]
+    assert len(ch.calls[1].params["keys"]) == 3
+
+
+async def test_record_mined_answers_the_rewrites_that_did_not_land(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = _row()
+    st = _Store(monkeypatch, [_edge(row, quotes=())])
+    st.landed = False
+    fresh = _fresh(row)
+    assert await decision_lineage.record_mined("o", [(row, fresh)]) == [fresh]
+
+
 async def test_an_earlier_edge_at_another_address_is_left(monkeypatch: pytest.MonkeyPatch) -> None:
     row = _row(uri="b.md")
     earlier = _edge(row, "a.md", memory_id=M1, state="retired", cause="deleted")
@@ -224,7 +272,7 @@ async def test_a_rewrite_over_a_version_stamped_since_lands_nothing(tmp_path: Pa
     await ch.insert(decision_sources.TABLE, [decision_sources._row(read, read.version)])
     await steps_lineage.scrub_user_edges("o", "u", ch=ch)
     fresh = replace(read, memory_id=M2, state="live", cause="", quotes=(QUOTE,))
-    assert not await decision_sources.rewrite_edge(fresh, over=read.version, ch=ch)
+    assert await decision_sources.rewrite_edges([(fresh, read.version)], ch=ch) == [fresh]
     (head,) = await ch.query_all("SELECT cause, quotes FROM loom.decision_sources FINAL")
     assert head == {"cause": "erasure", "quotes": "[]"}
 

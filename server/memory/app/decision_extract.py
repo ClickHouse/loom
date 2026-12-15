@@ -126,6 +126,8 @@ EXTRACTED_CONFIDENCE = 0.5
 # The edge states of a row the run reads as its own on this document: a deleted edge names
 # no address and a refused one a decision a person marked wrong.
 _OWN_EDGE_STATES = ("live", "kept", "retired")
+# Why an edge rewrite did not land, in `edges_unwritten`.
+_EDGE_MOVED = "its stored edge changed since the run read it"
 
 
 # What a candidate did to the namespace.
@@ -221,8 +223,10 @@ class ExtractReport:
     races: list[str] = field(default_factory=list)
     # "<key>: <error>" for each row written, revised or found unchanged whose lineage
     # edge may not be written: the edge step failed, possibly after writing some of its
-    # edges. The row stands, and a later run or the lineage worker writes a missing edge,
-    # so this is no refusal: the document is settled.
+    # edges, or "<key>: <_EDGE_MOVED>" when the stored edge its rewrite was to replace
+    # moved since its read (an erasure stamp, or another writer's rewrite). The row
+    # stands, and a later run or the lineage worker writes a missing edge, so this is no
+    # refusal: the document is settled.
     edges_unwritten: list[str] = field(default_factory=list)
     # The hold (`customer.HOLDS`) that stopped the run's model calls, its reads or its
     # writes: the org's calls are switched off or refused for now. A run held while
@@ -593,9 +597,10 @@ async def _record_edges(
 ) -> None:
     """The lineage edge of each row the run wrote, revised or found unchanged, where the
     edge read before the writes is missing or `edge_wanted` replaces it: one batch,
-    asked of `may_write` only when there is an edge to write. A failure lists every key
-    of the batch in `edges_unwritten`, since it may come after part of the batch landed:
-    the rows stand, and a later run or the lineage worker writes a missing edge."""
+    asked of `may_write` only when there is an edge to write. A rewrite that found the
+    stored edge moved since its read lists its key in `edges_unwritten`, and a failure
+    every key of the batch, since it may come after part of the batch landed: the rows
+    stand, and a later run or the lineage worker writes a missing edge."""
     cands = {svc.decision_key(c.category, c.scenario): c for c, _section, _texts in state.kept}
     keys = [
         r.memory_key
@@ -608,9 +613,10 @@ async def _record_edges(
         mined = await _wanted_edges(org, t, source_uri, doc, state, cands, keys)
         if mined and _may_go_on(report, may_write):
             owner = await _document_owner(org, t.doc_namespace, source_uri)
-            await decision_lineage.record_mined(
+            missed = await decision_lineage.record_mined(
                 org, [(row, replace(fresh, doc_user_id=owner)) for row, fresh in mined]
             )
+            report.edges_unwritten += [f"{e.key[4]}: {_EDGE_MOVED}" for e in missed]
     except Exception as e:  # noqa: BLE001 — the decisions are written; a later run or the lineage worker adds their edges
         log.warning("decisions extract: edges of %s not written: %s", source_uri, e)
         report.edges_unwritten += [f"{key}: {_refusal(e)}" for key in keys]
@@ -850,9 +856,12 @@ async def _read_own(
                 "them (with no --repo, or its --repo and --into), or delete them there first"
             )
     lineage.edges = {row.memory_key: edge for row, edge in paired}
-    lineage.authors = await decision_sources.content_authors(
-        org, t.rows_namespace, [(r.memory_key, row_content_sha256(r)) for r in rows]
-    )
+    # Sequential, as the rows were read: a replica without a row's newest version would
+    # answer no author, and the run would read its own row as frozen.
+    with own_write_reads():
+        lineage.authors = await decision_sources.content_authors(
+            org, t.rows_namespace, [(r.memory_key, row_content_sha256(r)) for r in rows]
+        )
     return await _own_records(org, t.rows_namespace, rows), ""
 
 
@@ -1965,9 +1974,10 @@ async def _delete_row(report: ExtractReport, row: MemoryRow, edge: LineageEdge |
 
 
 async def _drop_edge(row: MemoryRow, edge: LineageEdge | None) -> None:
-    """Drop the live edge of a row the run deleted: nothing it cites is served now. The
-    store keeps an erasure-stamped one, the mark that purges the key's versions."""
-    if edge is None or edge.state != "live":
+    """Drop the edge of a row the run deleted: nothing it cites is served now. The store
+    drops only a live edge, and keeps an erasure-stamped one, the mark that purges the
+    key's versions."""
+    if edge is None:
         return
     try:
         await decision_sources.drop_edges(row.org, [edge])

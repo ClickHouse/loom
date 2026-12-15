@@ -1,7 +1,7 @@
 """Every statement on `loom.decision_sources`, the lineage edges of the extractor's
 decisions (docs/architecture/decision-lineage.md).
 
-No writer rewrites a stored edge from its own copy: `set_edge_state` and `rewrite_edge`
+No writer rewrites a stored edge from its own copy: `set_edge_state` and `rewrite_edges`
 land only while the edge's head is still at the version its caller read, at that version
 + 1, and `drop_edges` deletes only up to it. The erasure scrubs stamp above every version
 they read (`server/erasure/store/steps_lineage.py`), so a stale act can neither bring an
@@ -189,7 +189,7 @@ async def write_edges(
     """New edges, one insert of full rows at `version` (`time_ns()` when None); quotes cut
     and capped. Only for a key with no stored head at the edge's address (none, or only an
     address-less `deleted` row): a stored edge is rewritten by `set_edge_state` or
-    `rewrite_edge`. A writer that read the absence a while before passes the time of that
+    `rewrite_edges`. A writer that read the absence a while before passes the time of that
     read, so an edge another writer added since outranks its own under FINAL."""
     if not edges:
         return
@@ -250,7 +250,7 @@ async def edges_of_documents(
     return out
 
 
-def _rewrite_widths(item: tuple[LineageEdge, int]) -> tuple[int, int, int]:
+def _state_widths(item: tuple[LineageEdge, int]) -> tuple[int, int, int]:
     """What one edge adds to {keys}, {vers} and {jvs}."""
     edge, jv = item
     return (
@@ -266,10 +266,12 @@ def _outer_columns(replaced: Mapping[str, str]) -> str:
     return ", ".join(replaced.get(c, c) for c in _TABLE_COLUMNS)
 
 
-def _rewrite_sql(replaced: Mapping[str, str]) -> str:
+def _rewrite_sql(replaced: Mapping[str, str], *, row: str = "") -> str:
+    """The rewrite of each head in {keys} still at its version in {vers}; `row` adds
+    columns to the inner read, which `replaced` may name."""
     return f"""INSERT INTO loom.decision_sources ({", ".join(_TABLE_COLUMNS)})
     SELECT {_outer_columns(replaced)}
-    FROM (SELECT *, indexOf({_KEYS}, {_KEY}) AS i
+    FROM (SELECT *, indexOf({_KEYS}, {_KEY}) AS i{row}
           FROM loom.decision_sources FINAL
           WHERE org = {{org:String}} AND {_KEY} IN {_KEYS})
     WHERE version = arrayElement({{vers:Array(UInt64)}}, i)"""
@@ -349,7 +351,7 @@ async def set_edge_state(
     _read_copies(edges)
     org = _one_org(edges)
     client = ch or _default_client()
-    if state == "deleted" and cause == "erasure":
+    if state == "deleted" and cause == ERASURE_CAUSE:
         return await _delete_keys(org, edges, client)
     if state == "deleted" and any(e.state == "deleted" for e in edges):
         raise ValueError("a deleted edge is already address-less")
@@ -367,7 +369,7 @@ async def set_edge_state(
         replaced |= _NO_TEXT
     written = 0
     pairs = list(zip(edges, jvs, strict=True))
-    for part in ch_params.chunks_multi(pairs, widths=_rewrite_widths):
+    for part in ch_params.chunks_multi(pairs, widths=_state_widths):
         bound = params | {
             "keys": [edge_key(e) for e, _ in part],
             "vers": [e.version for e, _ in part],
@@ -457,90 +459,102 @@ async def _delete_keys(org: str, edges: Sequence[LineageEdge], ch: _CHClient) ->
     return written
 
 
+# The columns a rewrite takes from the caller's edge, with their types: one tuple per
+# edge in {vals}, in this order. The rest are the stored head's.
+_REWRITTEN: Final = (
+    ("memory_id", "UUID"),
+    ("source_name", "String"),
+    ("doc_user_id", "String"),
+    ("section", "String"),
+    ("doc_revision", "UInt64"),
+    ("origin", "String"),
+    ("item_type", "String"),
+    ("item_time", "Nullable(DateTime64(3, 'UTC'))"),
+    ("quotes", "String"),
+    ("outcome_quote_sha256", "String"),
+    ("check_flags", "String"),
+    ("state", "String"),
+    ("cause", "String"),
+    ("kept_by", "String"),
+    ("pass_id", "String"),
+    ("judged_version", "UInt64"),
+)
+_AT: Final = {column: n for n, (column, _type) in enumerate(_REWRITTEN, 1)}
+# `v` is the edge's tuple, picked in the inner read beside `i`, so {vals} is bound once.
+_VALS_ROW: Final = (
+    f", arrayElement({{vals:Array(Tuple({', '.join(t for _, t in _REWRITTEN)}))}}, i) AS v"
+)
 _REWRITE_VALUES: Final = {
-    "org": "{org:String}",
-    "namespace": "{ns:String}",
-    "agent": "{agent:String}",
-    "user_id": "{user_id:String}",
-    "session_id": "{session_id:String}",
-    "memory_key": "{memory_key:String}",
-    "doc_namespace": "{dns:String}",
-    "source_uri": "{uri:String}",
-    "memory_id": "{memory_id:UUID}",
-    "source_name": "{source_name:String}",
-    "doc_user_id": "{doc_user_id:String}",
-    "section": "{section:String}",
-    "doc_revision": "{doc_revision:UInt64}",
-    "origin": "{origin:String}",
-    "item_type": "{item_type:String}",
-    "item_time": "{item_time:Nullable(DateTime64(3, 'UTC'))}",
-    "quotes": "{quotes:String}",
-    "outcome_quote_sha256": "{outcome_sha256:String}",
-    "check_flags": "{check_flags:String}",
-    "state": "{state:String}",
-    "cause": "{cause:String}",
-    "kept_by": "{kept_by:String}",
-    "pass_id": "{pass_id:String}",
-    "judged_version": "{judged_version:UInt64}",
-    "changed_at": "if(state != {state:String}, now64(3), changed_at)",
+    **{column: f"tupleElement(v, {n})" for column, n in _AT.items()},
+    "changed_at": f"if(state != tupleElement(v, {_AT['state']}), now64(3), changed_at)",
     "version": "version + 1",
 }
-_REWRITE_EDGE: Final = f"""INSERT INTO loom.decision_sources ({", ".join(_TABLE_COLUMNS)})
-    SELECT {_outer_columns(_REWRITE_VALUES)}
-    FROM (SELECT version, state, changed_at FROM loom.decision_sources FINAL
-          WHERE org = {{org:String}} AND {_KEY} = {{key:{_KEY_TYPE}}})
-    WHERE version = {{over:UInt64}}"""
-_REWRITE_BACK: Final = f"""SELECT version, memory_id, state, cause, doc_revision, pass_id
+_REWRITE_BACK: Final = f"""SELECT {_KEY_COLUMNS}, version, memory_id, state, cause, doc_revision,
+    pass_id
     FROM loom.decision_sources FINAL
-    WHERE org = {{org:String}} AND {_KEY} = {{key:{_KEY_TYPE}}}"""
+    WHERE org = {{org:String}} AND {_KEY} IN {_KEYS}"""
 
 
-async def rewrite_edge(edge: LineageEdge, *, over: int, ch: _CHClient | None = None) -> bool:
-    """Rewrite the stored edge at `edge`'s own address with `edge`'s values (a fresh
+def _rewritten(edge: LineageEdge) -> tuple[Any, ...]:
+    """The edge's values in `_REWRITTEN`'s order, as stored."""
+    row = _row(edge, 0)
+    return tuple(row[column] for column, _type in _REWRITTEN)
+
+
+def _rewrite_widths(item: tuple[LineageEdge, int, tuple[Any, ...]]) -> tuple[int, int, int]:
+    """What one (edge, over, values) item adds to {keys}, {vers} and {vals}."""
+    edge, over, values = item
+    return (
+        ch_params.rendered_width(edge_key(edge)),
+        ch_params.rendered_width(over),
+        ch_params.rendered_width(values),
+    )
+
+
+async def rewrite_edges(
+    pairs: Sequence[tuple[LineageEdge, int]], *, ch: _CHClient | None = None
+) -> list[LineageEdge]:
+    """Rewrite the stored edge at each edge's own address with the edge's values (a fresh
     memory id, quotes, revision, section, state), at `over` + 1, only while its head is
-    still at `over`. True when the read-back finds this call's row there. The address is
-    the sort key and is never rewritten: an edge at another address is another row."""
-    if over <= 0:
+    still at `over`: one INSERT ... SELECT and one read-back per slice. Answers the edges
+    whose rewrite did not land: the head moved since its read (an erasure stamp, or
+    another writer's rewrite). The address is the sort key and is never rewritten: an
+    edge at another address is another row."""
+    if not pairs:
+        return []
+    if any(over <= 0 for _edge, over in pairs):
         raise ValueError("a rewrite names the version it lands over")
-    params = {
-        "org": edge.org,
-        "ns": edge.key[0],
-        "agent": edge.key[1],
-        "user_id": edge.key[2],
-        "session_id": edge.key[3],
-        "memory_key": edge.key[4],
-        "dns": edge.doc_namespace,
-        "uri": edge.source_uri,
-        "memory_id": edge.memory_id,
-        "source_name": edge.source_name,
-        "doc_user_id": edge.doc_user_id,
-        "section": edge.section,
-        "doc_revision": edge.doc_revision,
-        "origin": edge.origin,
-        "item_type": edge.item_type,
-        "item_time": edge.item_time,
-        "quotes": quotes_to_json(edge.quotes),
-        "outcome_sha256": _outcome_sha256(edge),
-        "check_flags": flags_to_json(edge.check_flags),
-        "state": edge.state,
-        "cause": edge.cause,
-        "kept_by": edge.kept_by,
-        "pass_id": edge.pass_id,
-        "judged_version": edge.judged_version,
-        "key": edge_key(edge),
-        "over": over,
-    }
+    org = _one_org([e for e, _over in pairs])
     client = ch or _default_client()
-    with own_write_reads():
-        await client.execute(_REWRITE_EDGE, params)
-        got = await client.query_one(_REWRITE_BACK, {"org": edge.org, "key": edge_key(edge)})
-    return got is not None and (
-        int(got["version"]),
-        str(got["memory_id"]),
-        str(got["state"]),
-        str(got["cause"]),
-        int(got["doc_revision"]),
-        str(got["pass_id"]),
+    sql = _rewrite_sql(_REWRITE_VALUES, row=_VALS_ROW)
+    items = [(e, over, _rewritten(e)) for e, over in pairs]
+    missed: list[LineageEdge] = []
+    for part in ch_params.chunks_multi(items, widths=_rewrite_widths):
+        keys = [edge_key(e) for e, _over, _values in part]
+        bound = {
+            "org": org,
+            "keys": keys,
+            "vers": [over for _edge, over, _values in part],
+            "vals": [values for _edge, _over, values in part],
+        }
+        with own_write_reads():
+            await client.execute(sql, bound)
+            back = await client.query_all(_REWRITE_BACK, {"org": org, "keys": keys})
+        heads = {_key_of(r): r for r in back}
+        missed += [e for e, over, _values in part if not _landed(heads.get(edge_key(e)), e, over)]
+    return missed
+
+
+def _landed(head: Mapping[str, Any] | None, edge: LineageEdge, over: int) -> bool:
+    """The head read back is this call's row: two writers that read `over` both pass the
+    insert's check, and only the row that survived counts."""
+    return head is not None and (
+        int(head["version"]),
+        str(head["memory_id"]),
+        str(head["state"]),
+        str(head["cause"]),
+        int(head["doc_revision"]),
+        str(head["pass_id"]),
     ) == (over + 1, edge.memory_id, edge.state, edge.cause, edge.doc_revision, edge.pass_id)
 
 
@@ -714,7 +728,7 @@ __all__ = [
     "extractor_namespaces",
     "kept_edges",
     "kept_ids",
-    "rewrite_edge",
+    "rewrite_edges",
     "set_edge_state",
     "unbacked_keys",
     "write_edges",

@@ -196,6 +196,7 @@ class _World:
         self.edge_writes: list[lineage.LineageEdge] = []
         self.edge_rewrites: list[tuple[lineage.LineageEdge, int]] = []
         self.edge_drops: list[lineage.LineageEdge] = []
+        self.edges_moved: set[str] = set()  # keys whose stored edge moves before a rewrite
         # (namespace, document) of each read of rows with no edge of their own.
         self.unbacked_reads: list[tuple[str, tuple[str, str] | None]] = []
         # decision.record stores a row for what it records, which the edge step reads.
@@ -407,9 +408,9 @@ class _World:
                 and r.memory_key > after
             )[:limit]
 
-        async def rewrite_edge(edge, *, over, ch=None):
-            world.edge_rewrites.append((edge, over))
-            return True
+        async def rewrite_edges(pairs, *, ch=None):
+            world.edge_rewrites.extend(pairs)
+            return [e for e, _over in pairs if e.key[4] in world.edges_moved]
 
         async def drop_edges(org, edges, *, ch=None):
             world.edge_drops.extend(edges)
@@ -493,7 +494,7 @@ class _World:
             ("edges_of_decisions", edges_of_decisions),
             ("content_authors", content_authors),
             ("write_edges", write_edges),
-            ("rewrite_edge", rewrite_edge),
+            ("rewrite_edges", rewrite_edges),
             ("drop_edges", drop_edges),
             ("unbacked_keys", unbacked_keys),
         ):
@@ -5067,6 +5068,20 @@ async def test_an_unchanged_row_whose_edge_says_the_same_writes_none(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_a_rewrite_over_an_edge_that_moved_is_listed_unwritten(monkeypatch) -> None:
+    """Fails when a rewrite that found the stored edge moved since the run read it (the
+    lineage worker's backfill, or another run) drops the run's quotes without a trace."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(_key(c), _same_fields(c) | {"reasoning": "We spill like ORDER BY does."})
+    world.edges_moved = {_key(c)}
+    report = await _run()
+    assert [r.action for r in report.records] == ["revised"]
+    assert report.edges_unwritten == [f"{_key(c)}: {de._EDGE_MOVED}"]
+    assert not report.refused and not report.write_stopped and report.error == ""
+
+
+@pytest.mark.asyncio
 async def test_a_run_with_no_edge_to_write_settles_when_writes_stop_after_its_candidates(
     monkeypatch,
 ) -> None:
@@ -5272,6 +5287,30 @@ async def test_the_edges_are_read_back_sequentially_after_the_backfill(monkeypat
     monkeypatch.setattr(decision_sources, "edges_of_documents", read)
     report = await _run()
     assert len(world.edge_writes) == 1 and world.edge_writes[0].quotes == ()
+    assert sequential and all(sequential)
+    assert [r.action for r in report.records] == ["revised"]
+
+
+@pytest.mark.asyncio
+async def test_the_authors_of_the_runs_rows_are_read_sequentially(monkeypatch) -> None:
+    """Fails when the run reads who wrote its rows' current content with a plain read: a
+    replica without a row's newest version answers no author, and the run reads its own
+    row as frozen and tags it instead of revising it."""
+    from server.core.ch import sequential_reads_active
+    from server.memory.store import decision_sources
+
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(_key(c), _same_fields(c) | {"reasoning": "We spill like ORDER BY does."})
+    real = decision_sources.content_authors
+    sequential: list[bool] = []
+
+    async def read(*a: Any, **kw: Any) -> Any:
+        sequential.append(sequential_reads_active())
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(decision_sources, "content_authors", read)
+    report = await _run()
     assert sequential and all(sequential)
     assert [r.action for r in report.records] == ["revised"]
 

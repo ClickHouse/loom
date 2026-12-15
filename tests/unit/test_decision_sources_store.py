@@ -176,22 +176,40 @@ async def test_the_erasure_form_deletes_the_keys_then_reads_what_is_left() -> No
     assert "FINAL" not in read.sql
 
 
-async def test_rewrite_edge_reads_back_its_bound_values() -> None:
-    edge = _edge()
-    got = {
-        "version": 11,
-        "memory_id": edge.memory_id,
-        "state": "live",
-        "cause": "",
-        "doc_revision": 2,
-        "pass_id": "",
-    }
-    ch = RecordingCH().on("SELECT version, memory_id", [got])
-    assert await store.rewrite_edge(edge, over=10, ch=ch)
-    insert, back = ch.statements()
-    assert "WHERE version = {over:UInt64}" in insert.sql and insert.params["over"] == 10
-    assert back.sql.split("FROM")[0].split() == [
-        "SELECT",
+async def test_rewrite_edges_is_one_statement_and_one_read_back_a_slice() -> None:
+    """Fails when the rewrites of a run go one statement per edge, bind a value from
+    anywhere but the edge, or count an edge whose head moved as landed."""
+    edges = [
+        _edge(f"decision:k{i}", memory_id=f"00000000-0000-0000-0000-00000000000{i}")
+        for i in range(3)
+    ]
+    back = [
+        {
+            "namespace": "ns",
+            "agent": AGENT,
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": e.key[4],
+            "doc_namespace": "docs",
+            "source_uri": "doc.md",
+            "version": 11 if e.key[4] != "decision:k2" else 12,
+            "memory_id": e.memory_id,
+            "state": "live",
+            "cause": "",
+            "doc_revision": 2,
+            "pass_id": "",
+        }
+        for e in edges
+    ]
+    ch = RecordingCH().on("SELECT namespace, agent", back)
+    missed = await store.rewrite_edges([(e, 10) for e in edges], ch=ch)
+    assert [e.key[4] for e in missed] == ["decision:k2"]
+    insert, read = ch.statements()
+    assert "WHERE version = arrayElement({vers:Array(UInt64)}, i)" in insert.sql
+    assert insert.params["vers"] == [10, 10, 10]
+    assert [v[0] for v in insert.params["vals"]] == [e.memory_id for e in edges]
+    assert " AS " not in _outer_list(insert.sql) and "version + 1" in _outer_list(insert.sql)
+    assert read.sql.split("FROM")[0].split()[-6:] == [
         "version,",
         "memory_id,",
         "state,",
@@ -199,10 +217,19 @@ async def test_rewrite_edge_reads_back_its_bound_values() -> None:
         "doc_revision,",
         "pass_id",
     ]
-    ch = RecordingCH().on("SELECT version, memory_id", [got | {"version": 12}])
-    assert not await store.rewrite_edge(edge, over=10, ch=ch)
+    assert await store.rewrite_edges([], ch=ch) == []
     with pytest.raises(ValueError):
-        await store.rewrite_edge(edge, over=0, ch=ch)
+        await store.rewrite_edges([(edges[0], 0)], ch=ch)
+
+
+async def test_rewrite_edges_slices_long_quotes_to_one_field() -> None:
+    long = Quote("x" * 600, None, "", None, None, None, "")
+    edges = [_edge(f"decision:k{i}", quotes=(long,) * 6) for i in range(40)]
+    ch = RecordingCH(strict=False)
+    await store.rewrite_edges([(e, 10) for e in edges], ch=ch)
+    inserts = [s for s in ch.statements() if s.sql.lstrip().startswith("INSERT")]
+    assert len(inserts) > 1 and sum(len(s.params["keys"]) for s in inserts) == 40
+    _bound_fits(ch)
 
 
 async def test_an_unread_copy_is_refused_before_any_statement() -> None:

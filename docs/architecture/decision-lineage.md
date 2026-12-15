@@ -46,7 +46,7 @@ above handles them.
 ## Writers and the version rule
 
 Every rewrite of a stored edge lands only over the version its writer read, at that
-version plus one: `set_edge_state` and `rewrite_edge` insert the new head from the stored
+version plus one: `set_edge_state` and `rewrite_edges` insert the new head from the stored
 row with a condition on the version, read the answer back and report a head that moved
 since. `drop_edges` deletes an edge only up to the version it read, by its full key and
 with no state predicate, so a version written since (an erasure stamp) stays and an
@@ -66,22 +66,24 @@ hundred long addresses never exceed a field.
   the backfill would write one. A row whose address holds an earlier incarnation's
   `refused` or erasure-stamped edge gets none, and the run reads it as another writer's.
   In the other namespace where an earlier run may have written the document's rows, the
-  run writes no edge: it refuses when a row there cites the document through its own
-  edge or would get one from the backfill, so a dry run and `--apply` give one answer.
-  After its writes it records each row it wrote, revised or found unchanged
+  run writes no edge: it refuses when a row there cites the document through its own edge
+  or would get one from the backfill, so a dry run and `--apply` give one answer. After
+  its writes it records each row it wrote, revised or found unchanged
   (`decision_lineage.fresh_edge` for each, then one `decision_lineage.record_mined` over
-  the pairs: one read of the rows' edges and one insert): a new edge, or a rewrite of
-  the key's edge at this document's address when that edge names another row, is
+  the pairs: one read of the rows' edges, one insert of the new edges, and one rewrite
+  with its read-back per slice of the stored edges that changed): a new edge, or a rewrite
+  of the key's edge at this document's address when that edge names another row, is
   retired while the row is served, or is live with other quotes, section, revision or
   source. The sync worker's `may_write` is asked before that write only when there is an
-  edge to write, so a run with none is not stopped by it. A row's own `kept` edge stays, and so does its `retired`
-  edge while the row is not served; a `refused` edge or one an erasure stamped is never
-  rewritten; an edge at another address is never touched. When it deletes its own row it
-  drops the row's `live` edge, unless an erasure stamped it (`drop_edges` keeps the
-  stamp). A failed edge step lists its keys in the run's `edges_unwritten`, as edges that
-  may not be written, not as a refusal, so the sync does not mine the document again for
-  it: the row stays written, and the next run or the lineage worker writes a missing
-  edge.
+  edge to write, so a run with none is not stopped by it. A row's own `kept` edge stays,
+  and so does its `retired` edge while the row is not served; a `refused` edge or one an
+  erasure stamped is never rewritten; an edge at another address is never touched. When it
+  deletes its own row it drops the row's `live` edge, unless an erasure stamped it
+  (`drop_edges` keeps the stamp). A failed edge step lists its keys in the run's
+  `edges_unwritten`, as edges that may not be written, and so does a rewrite that found
+  the stored edge changed since the run read it (an erasure stamp, or another writer's
+  rewrite); neither is a refusal, so the sync does not mine the document again for it: the
+  row stays written, and the next run or the lineage worker writes a missing edge.
 - **The lineage worker** (`decision_cascade`, below) writes the edge of each standing
   extractor row that has none of its own.
 
@@ -193,8 +195,12 @@ says of `--into repo`.
 
 `loom erasure-re-verify --completed-since <time> --resume` repairs an erasure that a
 build with no step for the table completed: it counts the edges the census would count
-written before the saga's census and runs the same steps bounded to those versions. A
-head written before the census is stamped; an edge written since keeps its newer versions.
+numbered before the saga's census and runs the same steps bounded to those versions. A
+version is its writer's clock in nanoseconds, except a rewrite's, which is the version it
+read plus one, so a rewrite made since the census of an edge first written before it
+counts as before and is stamped or deleted, as the saga's own step would have done. Of an
+edge whose head is numbered after the census, only the versions before the census are
+deleted.
 
 ## Storage and rolling upgrades
 

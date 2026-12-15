@@ -49,6 +49,7 @@ DocRef = tuple[str, str]  # (doc_namespace, source_uri)
 
 
 def memory_key_of(row: MemoryRow) -> MemoryKey:
+    """The row's decision key: its identity without the org, as an edge names it."""
     return (row.namespace, row.agent, row.user_id, row.session_id, row.memory_key)
 
 
@@ -68,6 +69,11 @@ def fresh_edge(
     quotes: Sequence[Quote],
     check_flags: Sequence[CheckFlag],
 ) -> LineageEdge:
+    """The `live` edge of an extractor row just written from a document: origin, item type
+    and time from `doc_metadata`, the source name from its `_tags` and the uploader from
+    its `_user_id` ('' when absent), `judged_version` the row's version, at most
+    QUOTES_MAX quotes and FLAGS_MAX flags, each quote cut, and the outcome hash taken
+    from the first quote as cut. The caller passes it to `record_mined`."""
     cut = tuple(replace(q, text=cut_quote(q.text)) for q in quotes[:QUOTES_MAX])
     return LineageEdge(
         org=org,
@@ -131,14 +137,18 @@ def replaceable(stored: LineageEdge) -> bool:
     return stored.state != "refused" and stored.cause != ERASURE_CAUSE
 
 
-async def record_mined(org: str, mined: Sequence[tuple[MemoryRow, LineageEdge]]) -> None:
+async def record_mined(
+    org: str, mined: Sequence[tuple[MemoryRow, LineageEdge]]
+) -> list[LineageEdge]:
     """Write the `live` edge of each row the extractor just wrote from a document, paired
     with its `fresh_edge`: one read of the rows' edges, one insert of the edges where none
-    is stored at the address, and a rewrite over the version read of each stored one
-    `edge_wanted` replaces. An edge at another address is never touched. Raises what a
-    read or a write raises."""
+    is stored at the address, and one rewrite, read back, per slice of the stored edges
+    `edge_wanted` replaces, each over the version read. An edge at another address is
+    never touched. Answers the fresh edges whose rewrite did not land: the stored edge
+    moved since the read (an erasure stamp, which stays, or another writer's rewrite).
+    Raises what a read or a write raises."""
     if not mined:
-        return
+        return []
     stored = await store.edges_of_decisions(org, [fresh.key for _row, fresh in mined])
     new: list[LineageEdge] = []
     rewrites: list[tuple[LineageEdge, int]] = []
@@ -149,9 +159,7 @@ async def record_mined(org: str, mined: Sequence[tuple[MemoryRow, LineageEdge]])
         elif edge_wanted(at, row, fresh):
             rewrites.append((fresh, at.version))
     await store.write_edges(new)
-    for fresh, over in rewrites:
-        # False: stamped since the read (an erasure scrub); the stamp stays.
-        await store.rewrite_edge(fresh, over=over)
+    return await store.rewrite_edges(rewrites)
 
 
 def frozen_by(

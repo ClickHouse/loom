@@ -364,10 +364,9 @@ async def _backfill_batch(
     if dry_run:
         return len(edges) + len(rewrites)
     await store.write_edges(edges, version=read_at)
-    landed = 0
-    for edge, over in rewrites:
-        landed += await store.rewrite_edge(edge, over=over)  # False: rewritten since the read
-    return len(edges) + landed
+    # One rewritten since the read is left to the next pass.
+    missed = await store.rewrite_edges(rewrites)
+    return len(edges) + len(rewrites) - len(missed)
 
 
 def _gone(heads: Mapping[tuple[str, str], Any], ref: tuple[str, str] | None) -> bool:

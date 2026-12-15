@@ -54,8 +54,10 @@ def _definition_state(version: int, head: HeadState | None) -> str:
 
 async def stale_citing(org: str, namespace: str, cap: int) -> tuple[list[CitingFinding], bool]:
     """The namespace's facts whose cited document changed or is gone, the last written
-    first, and whether more than `cap` facts were there to judge: the findings are then
-    those of the newest `cap` and are not the whole list. Raises what a read raises."""
+    first, then its decisions with a kept edge, the newest kept first; and whether the
+    list is cut: more than `cap` facts were there to judge, so the findings are those of
+    the newest `cap`, or more than `cap` kept edges, of which the newest `cap` are
+    listed. Raises what a read raises."""
     rows = await store.citing_rows(org, namespace, statuses=SERVED_STATUSES, limit=cap + 1)
     cut = len(rows) > cap
     rows = rows[:cap]

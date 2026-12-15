@@ -142,10 +142,11 @@ class _World:
                 self.writes.append(e)
                 self.edges[(*e.key, e.doc_namespace, e.source_uri)] = e
 
-        async def rewrite_edge(edge: LineageEdge, *, over: int, **kw: Any) -> bool:
-            self.rewrites.append((edge, over))
-            self.edges[(*edge.key, edge.doc_namespace, edge.source_uri)] = edge
-            return True
+        async def rewrite_edges(pairs: Any, **kw: Any) -> list[LineageEdge]:
+            for edge, over in pairs:
+                self.rewrites.append((edge, over))
+                self.edges[(*edge.key, edge.doc_namespace, edge.source_uri)] = edge
+            return []
 
         async def head_facts(org: str, ns: str, uris: Any) -> Any:
             return {u: self.heads[(ns, u)] for u in uris if (ns, u) in self.heads}
@@ -169,7 +170,7 @@ class _World:
             ("edges_of_decisions", edges_of_decisions),
             ("content_authors", content_authors),
             ("write_edges", write_edges),
-            ("rewrite_edge", rewrite_edge),
+            ("rewrite_edges", rewrite_edges),
         ):
             monkeypatch.setattr(decision_sources, name, fake)
         monkeypatch.setattr(dc, "memory_rows_by_identity_keys", by_identity)
