@@ -173,9 +173,10 @@ def _given_token(explicit: str | None, env: Mapping[str, str] | None) -> tuple[s
 
 
 def _file_token(p: Path) -> str:
+    """The token a file holds; "" for one that cannot be read or is not UTF-8 text."""
     try:
         return p.read_text(encoding="utf-8").strip()
-    except OSError:
+    except (OSError, ValueError):
         return ""
 
 
@@ -521,9 +522,15 @@ def print_notes(*answers: object) -> None:
 # into the words of a command the parser takes, and it carries the options the printing
 # run was given that select where the printed command acts: run as printed, it acts
 # where that run acted. What the run read from the environment, a stored session or the
-# config file is not printed: the next command in the same shell reads the same. A token
-# is never printed. The rules are `loom.cli_output`'s, written here because this package
-# installs without the SDK; a test holds the two equal.
+# config file is not printed. Run next in the same shell, a command of this package that
+# calls `connect` reads all three again, and `loom install`, `loom init` and
+# `loom doctor` read the environment and the config file. A command of the SDK
+# (`loom call`, `loom proposals`) reads the environment and the stored session and no
+# config file, and `loom login` reads the environment alone. A token is never printed,
+# and a printed command resolves its token as any run does: none carries `--token` but a
+# `loom install` line, which holds `TOKEN_PLACEHOLDER` for it. The rules are
+# `loom.cli_output`'s, written here because this package installs without the SDK; a
+# test holds the two equal.
 
 # The options a printed command of this package repeats, with the name each has on the
 # parsed arguments.
@@ -533,12 +540,18 @@ SDK_OPTIONS: Final = (("--org", "org"), ("--server", "server_url"), ("--profile"
 # For a printed command that takes no `--org` as the org of a call: `loom login`, where
 # it selects a cell, and a `loom call` whose fields name the org.
 SDK_SERVER_OPTIONS: Final = SDK_OPTIONS[1:]
-_SERVER_FLAGS = ("--server-url", "--server")
+# The rows that carry a server address, by either side of the row: the option's
+# spellings, and the names a command's parsed arguments hold a server under.
+_SERVER_FLAGS = ("--server-url", "--server", "--base-url")
+_SERVER_NAMES = ("server_url", "base_url")
 
 # What a printed command holds in place of a server address that cannot be shown. No
 # client takes it as an address, so the command sends no request until the reader
 # writes the server's address, without `user:password@`, in its place.
 SERVER_PLACEHOLDER: Final = "<server-url>"
+# What a printed `loom install` holds where the reader supplies the token: `loom install`
+# refuses both words, so a line run as printed writes nothing.
+TOKEN_PLACEHOLDER: Final = "<token>"
 # Where a credential can ride in a server address: before an `@`, in a query, in a
 # fragment.
 _CREDENTIAL_MARKS = "@?#"
@@ -582,8 +595,8 @@ def session_words(args: object, options: Sequence[tuple[str, str]] = OWN_OPTIONS
         if name == "server_url":
             value = getattr(args, "server_url_given", value)
         if value:
-            shown = server_shown(str(value)) if flag in _SERVER_FLAGS else str(value)
-            words += option(flag, shown)
+            server = flag in _SERVER_FLAGS or name in _SERVER_NAMES
+            words += option(flag, server_shown(str(value)) if server else str(value))
     return words
 
 
@@ -597,17 +610,17 @@ def printed_command(
 
 
 def session_tail(session: Sequence[str]) -> str:
-    """The session options as the end of a command printed as text: a space, then the
-    word quoted for a shell and escaped, for each. For a line that ends in a placeholder
-    a shell quote would change (`<token>`)."""
+    """Words as the end of a command printed as text: a space, then the word quoted for
+    a shell and escaped, for each."""
     return "".join(f" {_shown(shlex.quote(word))}" for word in session)
 
 
-def typed_command(words: Sequence[str]) -> str:
-    """The command a run was given, printed for the person to run again: the exact
-    text a shell splits back, since an escape would reach the next run as other text
-    than the person typed."""
-    return shlex.join(words)
+def typed_command(words: Sequence[str], answered: Sequence[str] = ()) -> str:
+    """The command a run was given, printed for the person to run again with words of an
+    answer after it. `words` are the exact text a shell splits back, since an escape
+    would reach the next run as other text than the person typed. `answered` is the
+    server's text: quoted and escaped, word by word."""
+    return shlex.join(words) + session_tail(answered)
 
 
 def not_signed_in(args: object) -> str:

@@ -557,7 +557,7 @@ def undo_command(target: _Target, batch: str) -> str:
         argv += option("--profile", target.profile)
     if target.org != str(jwt_claims(target.token).get("org") or "default"):
         argv += option("--org", target.org)
-    argv += ["--namespace", target.namespace, "--agent", target.agent]
+    argv += [*option("--namespace", target.namespace), *option("--agent", target.agent)]
     return printed_command([*argv, "--undo", batch, "--apply"])
 
 

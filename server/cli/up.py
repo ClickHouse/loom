@@ -476,13 +476,15 @@ def _claude_mcp_add_line(base_url: str, token: str) -> str:
     return _shell_words(argv)
 
 
-def _install_line(base_url: str) -> str:
+def _install_line(base_url: str, token: str) -> str:
     """The `loom install` that wires another client to this stack: it names the address
-    the stack answers on when a run given no `--server-url` resolves another."""
-    from server.cli.install import printed_server
+    the stack answers on when a run given no `--server-url` resolves another, and ends
+    in the token placeholder unless a run given no `--token` resolves the stack's
+    `token`. A stack in single-user mode has none, and `loom install` stores one: the
+    reader supplies it."""
+    from server.cli.install import printed_server, printed_token
 
-    words, placeholder = printed_server(base_url)
-    return printed_command(["loom", "install"], words) + placeholder
+    return printed_command(["loom", "install"], [*printed_server(base_url), *printed_token(token)])
 
 
 def print_connect(
@@ -515,7 +517,8 @@ def print_connect(
     print(_sdk_snippet(base_url, org, namespace, with_token=with_token))
     print("\n  Wire Claude Code (MCP, coding toolset):")
     print(f"    {_claude_mcp_add_line(base_url, token)}")
-    print(f"  Other clients: `{_install_line(base_url)}` (Claude Desktop, Cursor, VS Code, …).")
+    other = _install_line(base_url, token)
+    print(f"  Other clients: `{other}` (Claude Desktop, Cursor, VS Code, …).")
 
 
 # ---- the command -------------------------------------------------------------

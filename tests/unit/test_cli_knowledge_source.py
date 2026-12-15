@@ -942,6 +942,18 @@ def test_a_tokenless_401_says_to_sign_in(
     assert capsys.readouterr().err.splitlines() == [line]
 
 
+def test_a_held_line_escapes_the_name_the_server_answered(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a source name that holds a control character reaches the terminal as
+    it is, in front of the command or inside it."""
+    held = {"name": "wiki\x1b[31m", "sync": {"status": "ok", "absent_held": 5, "copies": 9}}
+    _answers(monkeypatch, 200, {"sources": [held]})
+    assert _run(["list", "--namespace", "docs", "--org", "acme"]) == 0
+    [line] = capsys.readouterr().err.splitlines()
+    assert line.startswith("HELD wiki [31m: 5 of 9 documents") and "\x1b" not in line
+
+
 SLACK_LINK = "https://acme.slack.com/archives/C0123ABCD"
 NOTICE = "Loom now reads the public messages of this channel."
 
@@ -1034,6 +1046,23 @@ def test_an_attested_slack_dry_run_still_prints_the_notice(
     assert sent[0]["dry_run"] is True and sent[0]["members_notified"] is True
     lines = capsys.readouterr().err.strip().split("\n")
     assert lines[0] == "Post this notice in each channel:" and NOTICE in lines
+
+
+def test_the_add_command_printed_again_escapes_the_window_the_server_answered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the window an answer names is printed in the command with its exact
+    bytes: a control character in it reaches the terminal on the line the person
+    copies. The words the run was given stay exact."""
+    _slack_server(monkeypatch, 200, {"notice": NOTICE, "backfill_days": "3 0\x1b[31m"})
+    args = _slack_args(tmp_path, extra=["--no-mining"])
+    assert cli._cmd_add(args) == 2
+    line = capsys.readouterr().err.strip().split("\n")[-1]
+    assert "\x1b" not in line
+    command = shlex.split(line)
+    assert command[-3:] == ["--backfill-days", "3 0\\x1b[31m", "--members-notified"]
+    assert command[command.index("--credential-file") + 1] == args.credential_file
+    assert "--no-mining" in command
 
 
 def _resolving(monkeypatch: pytest.MonkeyPatch, url: str) -> None:

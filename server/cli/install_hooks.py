@@ -815,14 +815,14 @@ def _cursor_self_test(node: str, bundle: Path) -> None:
         )
 
 
-def install_line(words: Sequence[str], carried: str = "") -> str:
+def install_line(words: Sequence[str], carried: Sequence[str] = ()) -> str:
     """`loom install <words>` as a run prints it for the person to run next, then
-    `carried`: what the printing run was given, so the pasted command writes that run's
-    entry (`install._carried`)."""
-    return printed_command(["loom", "install", *words]) + carried
+    `carried`: the words of what the printing run was given, so the pasted command
+    writes that run's entry (`install._carried`)."""
+    return printed_command(["loom", "install", *words], carried)
 
 
-def cursor_capture_line(record_sessions: bool, carried: str) -> str:
+def cursor_capture_line(record_sessions: bool, carried: Sequence[str]) -> str:
     """What a run that left Cursor's code hook alone says of the transcript capture it
     was asked for: the command that installs it, or the one that takes it out."""
     if record_sessions:
@@ -880,7 +880,12 @@ def _report(
 
 
 def chosen_clients(
-    clients: Sequence[str], *, named: bool, hook: bool | None, dry_run: bool, carried: str = ""
+    clients: Sequence[str],
+    *,
+    named: bool,
+    hook: bool | None,
+    dry_run: bool,
+    carried: Sequence[str] = (),
 ) -> list[str]:
     """The clients whose code hook this run installs. A client named with --client gets it
     unless --no-hook. Auto-detect writes MCP entries only: `--hook` installs every detected
@@ -1145,14 +1150,15 @@ def _written_by_install(entry: object, client: str) -> bool:
     return isinstance(headers, dict) and headers.get("X-Loom-Client") == client
 
 
-def wrote_mcp_entry(client: str) -> bool:
-    """Whether `client`'s MCP configuration holds an entry `loom install` wrote."""
+def written_entries(client: str) -> list[str]:
+    """The names of the entries of `client`'s MCP configuration that `loom install`
+    wrote, in the file's order; none for a file that cannot be read."""
     try:
         servers: object = load_object(resolve_install_path(client).read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, JsoncEditError):
-        return False
+        return []
     for key in config_path_keys(client):
         servers = servers.get(key) if isinstance(servers, dict) else None
-    return isinstance(servers, dict) and any(
-        _written_by_install(entry, client) for entry in servers.values()
-    )
+    if not isinstance(servers, dict):
+        return []
+    return [str(name) for name, entry in servers.items() if _written_by_install(entry, client)]

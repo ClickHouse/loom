@@ -37,7 +37,7 @@ import json
 import shlex
 import sys
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from http import HTTPStatus
 from pathlib import Path
@@ -766,7 +766,8 @@ def _held_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
         words += [*option("--namespace", args.namespace), *option("--name", name)]
         accept = printed_command([*words, "--accept-absent"], session)
         lines.append(
-            f"HELD {name}: {held} of {sync.get('copies', 0)} documents are no longer listed "
+            f"HELD {_one_line(name)}: {held} of {sync.get('copies', 0)} documents are no "
+            "longer listed "
             f"and were not retired. Check the source, then accept the loss: {accept}"
         )
     return lines
@@ -874,13 +875,18 @@ _NOT_APPLIED = (
 _CHECKED_FIELDS = ("members_notified", "backfill_days")
 
 
-def _again(args: argparse.Namespace, verb: str, flags: list[str]) -> str:
+def _again(
+    args: argparse.Namespace, verb: str, flags: list[str], answered: Sequence[str] = ()
+) -> str:
     """The command that runs `verb` again with `--members-notified`: the server, profile
-    and org the run was given, the namespace, then `flags`, each value quoted. Never the
-    token, and never a server `connect` resolved: one from the environment, a session or
-    the config file can carry a credential nobody typed."""
+    and org the run was given, the namespace, then `flags`, each value quoted, then
+    `answered`, the words an answer gave, each escaped too. Never the token, and never
+    a server `connect` resolved: one from the environment, a session or the config file
+    can carry a credential nobody typed."""
     words = ["loom", "knowledge", "source", verb, *session_words(args)]
-    return typed_command([*words, "--namespace", args.namespace, *flags, "--members-notified"])
+    return typed_command(
+        [*words, "--namespace", args.namespace, *flags], [*answered, "--members-notified"]
+    )
 
 
 def _item_flags(args: argparse.Namespace, prefix: str = "") -> list[str]:
@@ -917,12 +923,12 @@ def _slack_dry_run(args: argparse.Namespace, body: dict[str, Any]) -> int:
         notice = str(out.get("notice") or "")
         flags = ["--name", args.name, "--kind", args.kind, *_item_flags(args)]
         flags += ["--credential-file", args.credential_file]
-        if out.get("backfill_days") is not None:
-            flags += ["--backfill-days", str(out["backfill_days"])]
         if args.no_mining:
             flags.append("--no-mining")
+        days = out.get("backfill_days")
+        window = [] if days is None else option("--backfill-days", str(days))
         first = "Post this notice in each channel:" if asked else _TELL_MEMBERS
-        lines = _notice_lines(notice, first, _again(args, "add", flags))
+        lines = _notice_lines(notice, first, _again(args, "add", flags, window))
         if asked and notice:
             lines[-1:] = ["Then add the source:", lines[-1]]
         print("\n".join(lines), file=sys.stderr)

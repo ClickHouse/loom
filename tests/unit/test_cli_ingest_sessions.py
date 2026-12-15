@@ -2334,6 +2334,14 @@ def test_the_undo_line_names_its_server_without_a_credential() -> None:
     assert _printed(line).server_url == "https://staging.example"
 
 
+def test_the_undo_line_joins_a_namespace_that_begins_with_a_dash_to_its_option() -> None:
+    """Fails when a namespace that begins with `-` is printed as a word of its own,
+    which the parser of the undo reads as an option."""
+    line = undo_line(import_target(_parse("--namespace=-team"), TOKEN, UNDO))
+    assert "--namespace=-team" in shlex.split(line)
+    assert _printed(line).namespace == "-team"
+
+
 def _turn_on(*argv: str) -> str:
     """The call a run given `argv` prints for a namespace whose recording is off."""
     target = import_target(_parse("--org", "o", *argv), TOKEN, UNDO)

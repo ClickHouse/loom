@@ -33,11 +33,16 @@ Commands fall into two kinds:
     `init`, `--token`, resolved in the plugin hooks' order: the URL from `LOOM_BASE_URL`, then
     `~/.loom/config.json` `url`, else `http://localhost:7777`; the token from `LOOM_API_KEY`,
     then the file `LOOM_API_KEY_FILE` names, then `~/.loom/config.json` `token`, then, with
-    that variable unset, `~/.loom/token`. A `loom install` line that `loom install` or
-    `loom up` prints for you to run names the `--server-url`, `--name` and `--toolset` of the
-    run when a run given none would use another, and ends in `--token <token>` when you must
-    supply the token, which is never printed; an address that holds a `user:password@` part,
-    a query or a fragment is printed as `--server-url <server-url>`, for you to supply too.
+    that variable unset, `~/.loom/token`. A `loom install` line that `loom install`,
+    `loom up` or `loom doctor --client` prints for you to run names the `--server-url` when a
+    run given none would resolve another server, the `--name` when the entry is not `loom`,
+    and the `--toolset` a `loom install` run was given. It ends in `--token '<token>'` unless
+    a run given no `--token` resolves the token the printing run used, which is never
+    printed. It always ends so where a fix of the doctor replaces a token the server refused,
+    and in the line of `loom up` for a stack in single-user mode, which has no token. An
+    address that holds a `user:password@` part, a query or a fragment is printed as
+    `--server-url '<server-url>'`. `loom install` refuses each of the two placeholders
+    (exit 2) before it writes anything: write the token and the address in their place.
   - `memory-search`, `ingest-transcript`, `import-native-memory`, `export-okf`, `import-okf`,
     `workers status` and the `knowledge source`, `knowledge vector-search`,
     `knowledge schema-checks` and `knowledge query-history` commands take `--server-url` (also
@@ -72,10 +77,11 @@ Commands fall into two kinds:
     `dry run: nothing was written; re-run with --apply to write`, where a dry run ends with
     it, follows them. A command one of these prints for you to run next carries the
     `--server-url`, `--profile` and `--org` you gave; a `loom call` or `loom proposals` line
-    carries them as `--server`, `--profile` and `--org`, and a `loom login` line `--server`
-    and `--profile` only. The address is printed without any `user:password@`, query or
-    fragment, and as `<server-url>` when it cannot be shown without one. An undo line names
-    the server the import wrote to.
+    carries them as `--server`, `--profile` and, where the call names no org in a field,
+    `--org`, and a `loom login` line `--server` and `--profile` only. Such a command never
+    carries `--token`: it resolves its token as any run does. The address is printed without
+    any `user:password@`, query or fragment, and as `<server-url>` when it cannot be shown
+    without one. An undo line names the server the import wrote to.
 
   For an agent (`LOOM_CLIENT_ID` with a workload token) they use only `--token` or
   `LOOM_API_KEY`, never a saved token or a `loom login` session, and refuse (exit 2) without

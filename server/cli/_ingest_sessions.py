@@ -397,7 +397,8 @@ def undo_line(target: ImportTarget) -> str:
     server, and the org when it is not the token's. The line holds no token, no
     `user:password@` of the server's address, and no `--apply`: as printed it counts the
     batch's turns."""
-    argv = ["loom", "ingest-transcript", "--undo", target.batch, "--namespace", target.namespace]
+    argv = ["loom", "ingest-transcript", "--undo", target.batch]
+    argv += option("--namespace", target.namespace)
     argv += option("--server-url", server_shown(target.base))
     if target.profile:
         argv += option("--profile", target.profile)

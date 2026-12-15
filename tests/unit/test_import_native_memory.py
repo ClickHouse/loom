@@ -849,6 +849,21 @@ def test_the_printed_undo_names_its_server_without_a_credential(env: Env) -> Non
     assert _args(*shlex.split(undo)[2:]).server_url == "https://staging.example"
 
 
+def test_the_printed_undo_joins_a_value_that_begins_with_a_dash_to_its_option(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a namespace or an agent that begins with `-`, read from the
+    environment, is printed as a word of its own, which the parser of the undo reads as
+    an option."""
+    monkeypatch.setenv("LOOM_AGENT", "-agent")
+    args = _args("--server-url", DEFAULT_BASE_URL, "--namespace=-team", "--client", "codex")
+    undo = inm.undo_command(inm._target(args, TOKEN), "imp_0123456789abcdef")
+    words = shlex.split(undo)
+    assert "--namespace=-team" in words and "--agent=-agent" in words
+    again = _args(*words[2:])
+    assert (again.namespace, again.undo) == ("-team", "imp_0123456789abcdef")
+
+
 @pytest.mark.parametrize("case", ["token", "env", "project_scope", "project_named", "flag"])
 def test_default_namespace_is_where_the_hooks_write(
     env: Env, monkeypatch: pytest.MonkeyPatch, case: str
