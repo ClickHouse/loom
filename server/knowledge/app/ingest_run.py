@@ -103,7 +103,11 @@ from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.document_review import RECHECK_HIDDEN_ACTOR
 from server.knowledge.domain.extract.artifact import Artifact
 from server.knowledge.domain.extract.structural import StructuralChunk, chunk_artifact
-from server.knowledge.domain.ingest_states import OPEN_STATES
+from server.knowledge.domain.ingest_states import (
+    OPEN_STATES,
+    TURN_MAP_RETRYING,
+    published_waiting,
+)
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import discussion_turns, ingestions, pg_datasets, pg_jobs
@@ -195,7 +199,6 @@ class JobGone(Exception):
 @dataclass(frozen=True)
 class Parsed:
     artifact: Artifact
-    artifact_sha256: str
     # The document text and the spans of the passages the original hid (`render_text`).
     rendered: hidden_text.Rendered
     # An extraction's structural chunks; a converted transcript's text chunks, which record
@@ -205,12 +208,14 @@ class Parsed:
     # What the required regression suites said of the extracted text (`_admitted`).
     admission: DocumentAdmission
     # The document's title and metadata (JSON): the job's; for a converted transcript the
-    # file's own title when the job took the upload's file name, with `ingested_format`
+    # file's own title, else its name, when the ingest named none, with `ingested_format`
     # and the meeting's start as the source date the caller gave none.
     title: str
     metadata: str
     # A converted transcript's turn map, written beside its document row; None otherwise.
     turn_map: TurnMap | None = None
+    # The stored artifact's hash, set once it is stored (`_with_artifact`).
+    artifact_sha256: str = ""
 
 
 def _author(job: dict[str, Any]) -> dict[str, str]:
@@ -271,7 +276,7 @@ async def _own_publish(job: dict[str, Any]) -> int | None:
     published nothing. A job waiting to write its turn map saved it on its row with that
     state (`_map_later`), the row `take_and_run` read under the lease; any other job's
     is read from a document row that names it."""
-    if ingest_jobs.published_waiting(job):
+    if published_waiting(job):
         return int(job["revision"])  # a merge may fold its document row into a later write's
     return await documents_repo.revision_by_ingestion(
         job["org"], job["namespace"], job["source_uri"], job["ingestion_id"]
@@ -416,7 +421,7 @@ async def _map_later(job: dict[str, Any], revision: int, e: Exception, *, counte
         state="pending",
         revision=revision,
         attempts=spent,
-        error_code=ingest_jobs.TURN_MAP_RETRYING,
+        error_code=TURN_MAP_RETRYING,
         error_message=caller_text(e),  # a store error's own text can name a statement
         next_attempt_at=_due_after(spent),
     )
@@ -483,8 +488,9 @@ def _server_converts(job: dict[str, Any]) -> bool:
 
 def _converted(job: dict[str, Any], data: bytes) -> tuple[transcript_upload.Converted, str]:
     """The job's transcript converted at the threshold set now, and the document's title:
-    the job's, or the file's own when the job took the upload's file name for want of
-    one. JobFailed `transcript_invalid` names what breaks the format."""
+    the job's, or when the ingest named none (`handle_knowledge_ingest` leaves it empty)
+    the file's own, else its name. JobFailed `transcript_invalid` names what breaks the
+    format."""
     try:
         c, own = transcript_upload.convert(
             data,
@@ -494,7 +500,7 @@ def _converted(job: dict[str, Any], data: bytes) -> tuple[transcript_upload.Conv
         )
     except transcript_upload.TranscriptInvalid as e:
         raise JobFailed("transcript_invalid", str(e)) from e
-    return c, own if own and job["title"] == job["filename"] else job["title"]
+    return c, job["title"] or own or job["filename"]
 
 
 async def _convert_original(job: dict[str, Any]) -> tuple[transcript_upload.Converted, str]:
@@ -529,9 +535,15 @@ async def _parse_transcript(job: dict[str, Any]) -> Parsed:
     admission = await _admitted({**job, "title": title}, c.text)
     size = settings.knowledge_chunk_size
     chunks = chunk_document(c.text, size=size, stride=min(settings.knowledge_chunk_stride, size))
-    metadata = _transcript_metadata(job, c.turn_map)
     parsed = Parsed(
-        artifact, "", rendered, chunks, len(data), admission, title, metadata, c.turn_map
+        artifact=artifact,
+        rendered=rendered,
+        chunks=chunks,
+        original_size=len(data),
+        admission=admission,
+        title=title,
+        metadata=_transcript_metadata(job, c.turn_map),
+        turn_map=c.turn_map,
     )
     return await _with_artifact(job, parsed)
 
@@ -575,7 +587,13 @@ async def _parse(job: dict[str, Any]) -> Parsed:
     size = settings.knowledge_chunk_size
     chunks = chunk_artifact(artifact, size=size, stride=min(settings.knowledge_chunk_stride, size))
     parsed = Parsed(
-        artifact, "", rendered, chunks, size_bytes, admission, job["title"], job["metadata"]
+        artifact=artifact,
+        rendered=rendered,
+        chunks=chunks,
+        original_size=size_bytes,
+        admission=admission,
+        title=job["title"],
+        metadata=job["metadata"],
     )
     return await _with_artifact(job, parsed)
 

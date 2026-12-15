@@ -5842,6 +5842,9 @@ full stop covers it.
      a transcript format queued by N fails `unsupported_format` on an N-1 worker, and the
      caller ingests the upload again once N serves. A `.vtt` job N-1 queued carries no
      format: an N-1 worker stores the file as text, an N worker converts it by its name.
+     N leaves a transcript job's title empty when the ingest names none, for its worker
+     to take the file's own title, else its name; an N-1 worker fails that job before it
+     reads the title, and a job N-1 queued keeps the file name N-1 gave it as its title.
      A published transcript's job waiting to write its map again (`turn_map_retrying`)
      that an N-1 worker takes ends `ready` without the map, so its document reads
      `section`, while a document row still names the job. N reads the published revision

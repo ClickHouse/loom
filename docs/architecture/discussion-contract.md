@@ -73,7 +73,9 @@ A Zoom transcript's text is `transcript_markdown`: sections of five minutes, eac
 it, so the turns of `recording_turn_map` are exactly its paragraphs. A transcript upload
 is laid out the same way (`server/knowledge/domain/transcript_upload.py`): a `.vtt` file
 through `recording_turn_map` itself, so it reads exactly as the same file synced from
-Zoom, and a `.transcript.json` file from its turns.
+Zoom, and a `.transcript.json` file from its turns. A Meet export is stored as exported;
+`drive_export_turn_map` finds its paragraphs without rewriting it, and answers no map for
+a text it does not recognize, which is then written with a `section` map.
 
 ### Low-confidence spans
 
@@ -90,10 +92,7 @@ when the transcript is stored, so a new threshold applies to later uploads only.
 Reads serve them as `low_confidence_spans`, counted as the turns' ranges are; agent text
 prints them on a line after the passage, `loom docs cat --turns` under each turn, and the
 Library marks them in place with a hidden note for screen readers and a visible line under
-the text. A Meet export is
-stored as exported; `drive_export_turn_map` finds its paragraphs without rewriting it,
-and answers no map for a text it does not recognize, which is then written with a
-`section` map.
+the text.
 
 ## Sources and items
 

@@ -4646,8 +4646,8 @@ request open:
 The `knowledge_ingest` worker then sends the original's bytes to the extractor service
 its format is routed to, which returns the extraction artifact the server checks as
 untrusted input ([document extraction](../architecture/document-extraction.md)); the
-server parses nothing itself but a transcript upload, which it converts
-([transcript uploads](#transcript-uploads)). It stores the artifact, cuts structural chunks, embeds
+server parses nothing itself but a transcript upload, which it converts ([transcript
+uploads](#transcript-uploads)). It stores the artifact, cuts structural chunks, embeds
 them (an input this namespace already embedded under the same model keeps its stored
 vector) and publishes the next **revision** of the source: chunks first, then the
 document row, then the earlier version's chunks retired. A document row carries its
@@ -4706,14 +4706,14 @@ process that stopped, runs again from its start and counts the attempt. A job th
 or is cancelled, publishes nothing, so the earlier revision keeps serving.
 `knowledge.ingest_cancel` stops a pending job at once and a running one before it
 publishes; a job past its publish check finishes, and so does a published transcript's
-job that waits to write its turns (`turn_map_retrying`). The reference extractor reads Markdown,
-HTML, plain text, SQL, TOML, CSV, PDF (as laid out, its tables typed like a sheet's, and a
-scanned page read with OCR; an extractor without OCR leaves it partial, so the job needs
-`allow_partial`), DOCX, PPTX (a whiteboard photo read with OCR), XLSX (a table of
-each sheet, and its rows as passages) and Parquet (a table, a decimal's digits kept; its
-dataset holds them as [Datasets](#datasets) says); any unit of a tabular file the
-extractor could not read, or a capability it lost, such as a table cut at its budget, a
-workbook saved without its formulas' values or a Parquet column of bytes, makes the job
+job that waits to write its turns (`turn_map_retrying`). The reference extractor reads
+Markdown, HTML, plain text, SQL, TOML, CSV, PDF (as laid out, its tables typed like a
+sheet's, and a scanned page read with OCR; an extractor without OCR leaves it partial, so
+the job needs `allow_partial`), DOCX, PPTX (a whiteboard photo read with OCR), XLSX (a
+table of each sheet, and its rows as passages) and Parquet (a table, a decimal's digits
+kept; its dataset holds them as [Datasets](#datasets) says); any unit of a tabular file
+the extractor could not read, or a capability it lost, such as a table cut at its budget,
+a workbook saved without its formulas' values or a Parquet column of bytes, makes the job
 partial, and it needs `allow_partial`: see
 [tables](../architecture/document-extraction.md#formats-in-the-reference-extractor);
 another format fails `format_unavailable` until an extractor that declares it is
@@ -4725,8 +4725,8 @@ extractor a file of it can go to declares it, and false when none does (an inges
 most 5 s for each service's capabilities (cached a minute), and one it could not read is
 not asked again for up to a minute, until a capabilities read of it succeeds; an ingest
 sent meanwhile waits for the service and retries. `knowledge.update_metadata` with
-`reindex=true` refuses an ingested document (its chunks come from the artifact): ingest it
-again to re-index it. A chunk's context (the title, description and section breadcrumb
+`reindex=true` refuses an ingested document (its chunks come from the artifact): ingest
+it again to re-index it. A chunk's context (the title, description and section breadcrumb
 both search legs read) is filled as for `knowledge.add`.
 
 The Python and TypeScript SDKs run the two steps (TypeScript: `loom.knowledge.upload`,
@@ -5035,8 +5035,8 @@ a lifecycle rule expires their noncurrent versions ([backup and recovery](../ope
 For a one-off push of a local file, an `s3://` object or an `https://` page,
 `dev/loom_ingest.py` uploads the bytes as they are and ingests them
 ([ingesting files](#ingesting-files)), so the server's extractor parses them (the server
-converts a [transcript upload](#transcript-uploads)) and the CLI parses nothing. A folder registered as a [document source](#document-sources) is pulled
-by the server instead.
+converts a [transcript upload](#transcript-uploads)) and the CLI parses nothing. A folder
+registered as a [document source](#document-sources) is pulled by the server instead.
 
 ```bash
 make ingest FILE=docs/runbook.md TAGS=ops,runbooks      # wraps dev/loom_ingest.py

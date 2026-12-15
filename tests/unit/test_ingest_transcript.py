@@ -2,7 +2,8 @@
 publishes its text chunked as a Zoom recording's, and writes its turn map after the
 document row and before the row's effects; a map that did not land is written by the
 job's next step, which waits and retries a transient failure and never leaves the job
-unfinished. Over the in-memory stores of `test_knowledge_ingest`."""
+unfinished. Over the in-memory stores of `test_knowledge_ingest`, and the queue's
+statement on clickhouse-local."""
 
 from __future__ import annotations
 
@@ -27,8 +28,10 @@ from server.knowledge.domain import transcript_upload
 from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.extract.artifact import Artifact
 from server.knowledge.domain.extract.validate import parse_artifact
-from server.knowledge.store import discussion_turns
+from server.knowledge.store import discussion_turns, ingestions
 from server.knowledge.store import documents as documents_repo
+from server.knowledge.workers import ingest as worker
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.test_knowledge_ingest import (  # noqa: F401
     World,
     _ingest,
@@ -69,6 +72,8 @@ class Maps:
         self.w = w
         self.written: dict[tuple[str, int], TurnMap] = {}
         self.fail = 0  # writes that fail before one lands
+        self.lost_answer = 0  # writes, after those, that land and then raise
+        self.check_fails = 0  # map checks that raise
         self.attempts = 0
         self.reads_sequential: list[bool] = []
 
@@ -80,9 +85,15 @@ class Maps:
         for doc, tm in items:
             self.written[(doc.source_uri, doc.revision)] = tm
         self.w.log.append("turn_map")
+        if self.lost_answer:
+            self.lost_answer -= 1
+            raise BackendUnavailableError("insert timed out", operation="insert")
 
     async def has_turn_map(self, org: str, ns: str, uri: str, revision: int, **_: Any) -> bool:
         self.reads_sequential.append(sequential_reads_active())
+        if self.check_fails:
+            self.check_fails -= 1
+            raise BackendUnavailableError("read refused", operation="query")
         return (uri, revision) in self.written
 
 
@@ -105,12 +116,16 @@ def maps(world: World, monkeypatch: pytest.MonkeyPatch) -> Maps:  # noqa: F811
 
 
 def _job(
-    w: World, data: bytes = DATA, filename: str = "pricing.transcript.json", **over: Any
+    w: World,
+    data: bytes = DATA,
+    filename: str = "pricing.transcript.json",
+    org: str = "o",
+    **over: Any,
 ) -> str:
     upload = _upload(
-        w, data, filename=filename, content_type="application/json", format="transcript"
+        w, data, filename=filename, content_type="application/json", format="transcript", org=org
     )
-    return _ingest(w, upload, source_uri=URI, **over)
+    return _ingest(w, upload, source_uri=URI, org=org, **over)
 
 
 def _artifact(w: World, job_id: str) -> Artifact:
@@ -170,9 +185,23 @@ def test_the_threshold_set_when_the_job_runs_marks_the_words(
     ]
 
 
-def test_a_title_given_with_the_ingest_wins_over_the_files(world: World, maps: Maps) -> None:  # noqa: F811
-    assert _run(world, _job(world, title="Q4 pricing")) == "ready"
-    assert world.documents[0]["title"] == "Q4 pricing"
+@pytest.mark.parametrize("title", ["Q4 pricing", "pricing.transcript.json"])
+def test_a_title_given_with_the_ingest_wins_over_the_files(
+    world: World,  # noqa: F811
+    maps: Maps,
+    title: str,
+) -> None:
+    # Also one that is the upload's file name: the job tells it from none given.
+    assert _run(world, _job(world, title=title)) == "ready"
+    assert world.documents[0]["title"] == title
+
+
+def test_a_transcript_job_queued_with_no_title_leaves_it_to_the_conversion(world: World) -> None:  # noqa: F811
+    job = world.job(_job(world))
+    assert job is not None and job["title"] == ""
+    # Any other upload is titled by its file name when it is queued.
+    other = world.job(_ingest(world, _upload(world), source_uri="u/retention"))
+    assert other is not None and other["title"] == "retention.sql"
 
 
 def test_the_map_is_written_after_the_row_and_before_its_effects(world: World, maps: Maps) -> None:  # noqa: F811
@@ -217,8 +246,29 @@ def test_a_failed_map_write_never_skips_the_effects_and_is_written_by_the_next_s
     assert _order(world) == ["document", "after_publish", "turn_map"]
     (doc,) = world.documents
     assert maps.written[(URI, doc["revision"])].time_precision == "turn"
-    # The check and the head read under one sequential block.
     assert maps.reads_sequential == [True]
+
+
+def test_the_map_check_and_the_head_read_run_under_one_sequential_block(
+    world: World,  # noqa: F811
+    maps: Maps,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    maps.fail = 2
+    job_id = _job(world)
+    assert _run(world, job_id) == "pending"
+    real = documents_repo.get_one
+    heads: list[bool] = []
+
+    async def head(*a: Any, **k: Any) -> Any:
+        heads.append(sequential_reads_active())
+        return await real(*a, **k)
+
+    # A waiting job's run reads the head only for its map.
+    monkeypatch.setattr(documents_repo, "get_one", head)
+    maps.reads_sequential.clear()
+    assert _run(world, job_id) == "ready"
+    assert (maps.reads_sequential, heads) == ([True], [True])
 
 
 def test_transient_map_failures_wait_and_spend_one_attempt_each(
@@ -333,9 +383,44 @@ def test_past_its_attempts_the_job_ends_ready_without_its_map(
     assert _run(world, job_id) == "pending"
     with caplog.at_level(logging.WARNING, logger=ingest_run.log.name):
         assert _run(world, job_id) == "ready"
-    assert maps.written == {}
+    # The publish's write, the finishing step's, the last attempt's; none on giving up.
+    assert maps.written == {} and maps.attempts == 3
     assert "turn_map_retries_exhausted" in caplog.text
     assert world.documents[0]["content"] == TEXT
+
+
+def test_a_map_that_lands_and_then_fails_on_the_last_attempt_stays(
+    world: World,  # noqa: F811
+    maps: Maps,
+    settings_override: Any,
+) -> None:
+    settings_override(knowledge_ingest_max_attempts=2)
+    maps.fail = 2
+    job_id = _job(world)
+    assert _run(world, job_id) == "pending"
+    maps.lost_answer = 1
+    assert _run(world, job_id) == "ready"
+    # The landed turn map, with no `section` map written over it on giving up.
+    (tm,) = maps.written.values()
+    assert tm.time_precision == "turn" and [t.speaker for t in tm.turns] == ["Ana Ruiz", "Ben"]
+    assert maps.attempts == 3
+
+
+def test_a_map_check_that_fails_on_the_last_attempt_writes_nothing(
+    world: World,  # noqa: F811
+    maps: Maps,
+    settings_override: Any,
+) -> None:
+    settings_override(knowledge_ingest_max_attempts=2)
+    # The publish's write fails; the finishing step's lands and answers an error.
+    maps.fail, maps.lost_answer = 1, 1
+    job_id = _job(world)
+    assert _run(world, job_id) == "pending"
+    assert maps.attempts == 2
+    maps.check_fails = 1
+    assert _run(world, job_id) == "ready"
+    (tm,) = maps.written.values()
+    assert tm.time_precision == "turn" and maps.attempts == 2
 
 
 def test_a_conversion_that_fails_on_the_retry_ends_the_job_without_a_map(
@@ -398,10 +483,107 @@ def test_a_vtt_job_queued_without_a_format_converts_by_its_name(
     job = world.job(job_id)
     assert job is not None and job["format"] == "transcript"
     assert list(job["warnings"]) == ["1 blank turn dropped"]
+    # The blank cue is no turn: the one cue with text, all of it read.
+    coverage = json.loads(job["coverage"])
+    assert (coverage["total"], coverage["extracted"], coverage.get("complete", True)) == (
+        1,
+        1,
+        True,
+    )
     (tm,) = maps.written.values()
     assert [t.speaker for t in tm.turns] == ["Ana"]
     assert not tm.confidence_available
     assert world.documents[0]["title"] == "standup.vtt"
+
+
+def test_while_a_job_waits_a_pass_runs_another_orgs_due_job(
+    world: World,  # noqa: F811
+    maps: Maps,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    maps.fail = 2
+    waiting = _job(world)
+    stale = dict(world.job(waiting))  # type: ignore[arg-type]  # due, as it was queued
+    assert _run(world, waiting) == "pending"
+    other = _job(world, org="o2")
+
+    async def due(limit: int, **_: Any) -> list[dict[str, Any]]:
+        # A lagging replica's answer, which still offers the waiting job, and first.
+        return [stale, dict(world.job(other))]  # type: ignore[arg-type]
+
+    monkeypatch.setattr(ingestions, "due", due)
+    assert asyncio.run(worker.run_pass()).state == "ready"
+    assert world.job(other)["state"] == "ready"  # type: ignore[index]
+    held = world.job(waiting)
+    assert held is not None
+    assert (held["state"], held["error_code"], held["attempts"]) == (
+        "pending",
+        "turn_map_retrying",
+        1,
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(("due_in_s", "offered"), [(60, ["o2"]), (-5, ["o", "o2"])])
+def test_the_queue_offers_a_waiting_job_only_once_its_delay_passed(
+    due_in_s: int, offered: list[str]
+) -> None:
+    def row(org: str, n: int, due_s: int, code: str) -> str:
+        return (
+            "INSERT INTO loom.knowledge_ingestions (org, namespace, ingestion_id, source_uri,"
+            " upload_id, sha256, state, error_code, created_at, updated_at, next_attempt_at,"
+            f" version) VALUES ('{org}', 'ns', '00000000-0000-0000-0000-00000000000{n}',"
+            f" '{URI}', '00000000-0000-0000-0000-00000000010{n}', '{'a' * 64}', 'pending',"
+            f" '{code}', now64(3) - 60, now64(3) - 10, now64(3) + toIntervalSecond({due_s}), 2)"
+        )
+
+    ch = LocalCH(
+        ddl("knowledge_ingestions"),
+        row("o", 1, due_in_s, "turn_map_retrying"),
+        row("o2", 2, -1, ""),
+    )
+    jobs = asyncio.run(ingestions.due(8, stale_after_s=120, refused=[], ch=ch))
+    assert sorted(j["org"] for j in jobs) == offered
+
+
+@pytest.mark.parametrize("where", ["the conversion", "the save after a failed write"])
+def test_an_erasure_during_the_map_step_ends_the_run_with_nothing_written(
+    world: World,  # noqa: F811
+    maps: Maps,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    where: str,
+) -> None:
+    maps.fail = 2
+    job_id = _job(world)
+    assert _run(world, job_id) == "pending"
+    waiting = world.job(job_id)
+    if where == "the conversion":
+
+        async def gone(job: dict[str, Any]) -> Any:
+            raise ingest_run.JobGone(job["ingestion_id"])
+
+        monkeypatch.setattr(ingest_run, "_convert_original", gone)
+    else:
+        # The erasure deletes the job's row while its map write is in flight, which fails.
+        maps.fail = 1
+        real = maps.write_turn_maps
+
+        async def erased(items: list[tuple[Any, TurnMap]], **k: Any) -> None:
+            world.jobs = [j for j in world.jobs if j["ingestion_id"] != job_id]
+            await real(items, **k)
+
+        monkeypatch.setattr(discussion_turns, "write_turn_maps", erased)
+    jobs_before = len(world.jobs) if where == "the conversion" else 0
+    with caplog.at_level(logging.WARNING, logger=ingest_run.log.name):
+        assert _run(world, job_id) is None  # JobGone reaches `take_and_run`
+    # Never taken for a lost map: no give-up, no row written, no chunk retired.
+    assert "published without its turn map" not in caplog.text
+    assert maps.written == {} and world.retired == []
+    if where == "the conversion":
+        assert len(world.jobs) == jobs_before and world.job(job_id) == waiting
+    else:
+        assert world.job(job_id) is None
 
 
 def test_a_job_of_another_format_has_no_map_step(

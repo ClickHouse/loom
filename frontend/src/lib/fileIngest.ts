@@ -6,6 +6,7 @@
  */
 
 import {
+  type IngestCancelResult,
   ingestKnowledge,
   type Identity,
   type KnowledgeFormat,
@@ -106,6 +107,13 @@ function mb(bytes: number): string {
  *  wrong with the file: once results are recorded for the hash, the same file is stored. */
 export function heldBySuite(status: Pick<KnowledgeIngestStatus, "state" | "error_code">): boolean {
   return status.state === "failed" && status.error_code === "checks_required";
+}
+
+/** Whether a Stop (`knowledge.ingest_cancel`) found the job published: ended ready or
+ *  partial, or pending and not cancelled, which the server answers only for a published
+ *  transcript whose job waits to write its turns. */
+export function stopFoundPublished(r: IngestCancelResult): boolean {
+  return r.found && !r.cancelled && (r.state === "ready" || r.state === "partial" || r.state === "pending");
 }
 
 /** One line on where a job is, for a person watching it. */

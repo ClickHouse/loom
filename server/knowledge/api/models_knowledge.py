@@ -1983,7 +1983,8 @@ class KnowledgeIngestInput(BaseModel):
     # The document's stable identifier in the namespace; a later ingest of the same
     # source_uri publishes its next revision.
     source_uri: str
-    # Document title; empty takes the upload's file name.
+    # Document title; empty takes the upload's file name, or for a `.transcript.json`
+    # upload the file's own `title` when it has one.
     title: str = ""
     # Prepended with the title to each chunk before embedding.
     description: str = ""
@@ -2092,7 +2093,9 @@ class KnowledgeIngestCancelOutput(BaseModel):
     found: bool
     # The job's state after the call: `cancelled` for a job that had not started,
     # its running state when the worker will stop it before publishing, or where it
-    # already ended (a published revision stays published).
+    # already ended (a published revision stays published). A published transcript whose
+    # job waits to write its turns (`turn_map_retrying`) answers `pending` with
+    # `cancelled` false: its document is served and nothing is left to stop.
     state: str = ""
     # True when this call stopped the job, or asked the worker to.
     cancelled: bool = False

@@ -583,7 +583,7 @@ Extract an uploaded file (the extractor service parses it, the server checks wha
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `upload_id` | `str` | `''` | The `upload_id` POST /v1/knowledge.upload returned for the file; '' with `recheck_hidden`. |
 | `source_uri` | `str` | required | The document's stable identifier in the namespace; a later ingest of the same source_uri publishes its next revision. |
-| `title` | `str` | `''` | Document title; empty takes the upload's file name. |
+| `title` | `str` | `''` | Document title; empty takes the upload's file name, or for a `.transcript.json` upload the file's own `title` when it has one. |
 | `description` | `str` | `''` | Prepended with the title to each chunk before embedding. |
 | `tags` | `list[str]` | *(computed)* | Labels stored on the document and every chunk. |
 | `metadata` | `dict[str, Any]` | *(computed)* | Free-form JSON stored with the document and every chunk. |

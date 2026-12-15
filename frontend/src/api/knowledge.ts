@@ -1471,7 +1471,8 @@ export interface IngestCancelResult {
 }
 
 /** POST /v1/knowledge.ingest_cancel: a pending job stops at once, a running one before
- *  it publishes; one that already ended answers `cancelled: false` with its state. */
+ *  it publishes; one that already ended answers `cancelled: false` with its state, and a
+ *  published transcript whose job waits to write its turns answers `pending`. */
 export async function cancelIngestion(
   id: Pick<Identity, "org" | "namespace">,
   ingestionId: string,

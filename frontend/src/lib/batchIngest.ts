@@ -18,7 +18,16 @@ import {
 import { titleKey } from "./collections";
 import { ApiError } from "./errors";
 import { errorLine, humanizeError } from "./errorWords";
-import { FollowLost, fileVerdict, heldBySuite, ingestClock, ingestFile, ingestStep, titleFromName } from "./fileIngest";
+import {
+  FollowLost,
+  fileVerdict,
+  heldBySuite,
+  ingestClock,
+  ingestFile,
+  ingestStep,
+  stopFoundPublished,
+  titleFromName,
+} from "./fileIngest";
 import { CREATE_ONLY } from "./guardedWrite";
 import { inTurn } from "./inTurn";
 
@@ -442,8 +451,7 @@ async function cancelRow(
   set({ line: "Stopping…" });
   try {
     const out = await cancelIngestion(target, ingestionId);
-    if (out.found && (out.state === "ready" || out.state === "partial"))
-      set({ state: "done", line: "Added before it could stop" });
+    if (stopFoundPublished(out)) set({ state: "done", line: "Added before it could stop" });
     // A running job stops before it publishes, unless it was already publishing.
     else if (out.cancelled && out.state === "processing")
       set({ state: "goes_on", line: "Stop asked; if it was already publishing, it appears once the list is reloaded" });
