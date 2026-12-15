@@ -161,7 +161,15 @@ export const MemoryCard = memo(function MemoryCard({
       getMemory(writer, entry.memory_key, { signal })
         .then((res) => {
           if (!live()) return;
-          if (res && res.found) setFetched(describe(res.value));
+          // A missed key can resolve to another writer's row, or follow a redirect.
+          if (
+            res?.found &&
+            !res.resolved_from &&
+            res.agent === writer.agent &&
+            res.user_id === writer.user_id &&
+            res.session_id === writer.session_id
+          )
+            setFetched(describe(res.value));
         })
         .catch(() => {
           /* fail-quiet — card just shows no value */

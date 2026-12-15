@@ -96,7 +96,8 @@ export function MemoriesAtTime({
           time={time}
           onChange={onTime}
           coverage={answered?.coverage ?? null}
-          scope={{ org: identity.org, namespace: identity.namespace }}
+          // The coverage preflight takes no IDs. With required fields, use the list's own coverage.
+          scope={children ? null : { org: identity.org, namespace: identity.namespace }}
         />
         {time.knownAsOf && (
           <Button type="empty" htmlType="button" className="mt-2" onClick={() => showChangedSince(time.knownAsOf)}>

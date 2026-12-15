@@ -128,6 +128,8 @@ export async function memoryChanges(
     {
       org: id.org,
       namespace: id.namespace,
+      ...(id.user_id && id.user_id !== "*" ? { user_id: id.user_id } : {}),
+      ...(id.session_id && id.session_id !== "*" ? { session_id: id.session_id } : {}),
       since,
       limit: opts.limit ?? 200,
       ...(opts.until ? { until: opts.until } : {}),

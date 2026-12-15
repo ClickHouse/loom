@@ -173,10 +173,16 @@ export function Recent() {
   const whoami = useStore((s) => s.whoami);
   const { user_id, session_id } = memoryListScope(token, identity, whoami);
   const scope = useMemo(() => ({ ...identity, user_id, session_id }), [identity, user_id, session_id]);
-  if (changedSince) return <MemoriesChanged since={changedSince} />;
   const list = (listIdentity: Identity, fields?: ReactNode) => {
     // Only a server pin can change user without changing either id in the request.
     const key = JSON.stringify([listIdentity.user_id ?? whoami?.subject, listIdentity.session_id]);
+    if (changedSince) {
+      return (
+        <MemoriesChanged key={key} identity={listIdentity} since={changedSince}>
+          {fields}
+        </MemoriesChanged>
+      );
+    }
     return timeChosen(time) ? (
       <MemoriesAtTime key={key} identity={listIdentity} time={time} onTime={setTime}>
         {fields}
