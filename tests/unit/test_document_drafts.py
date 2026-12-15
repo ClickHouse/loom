@@ -1052,7 +1052,7 @@ async def test_a_trunk_reader_reads_a_code_draft_and_no_other(
 async def test_a_trunk_code_draft_under_an_unread_writer_check_is_not_the_servers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An unread writer check no longer withholds a trunk's code draft from its reader, so
+    """An unread writer check does not withhold a trunk's code draft from its reader, so
     that request is the caller's; a registry not read yet withholds it (closed), and that
     one is the server's. Fails when a served draft counts as an outage, or a withheld one
     as answered."""

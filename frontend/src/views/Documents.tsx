@@ -1867,8 +1867,28 @@ export function Documents() {
   }, [rows]);
 
   const failed = !!loadError;
-  // The new documents shown above the rows: only beside the rows of the read that found them.
-  const newDocsShown = draftOnly && rows !== null && !failed && rowsFor === readStamp && newDocs.length > 0;
+  // The new documents whose title or address holds the words. The server lists a new
+  // document's drafts under no other filter, which an address no document holds cannot meet.
+  const matchedNewDocs = useMemo(
+    () =>
+      newDocs.filter((d) => {
+        const haystack = `${d.title} ${d.source_uri}`.toLowerCase();
+        return freeText.every((t) => haystack.includes(t));
+      }),
+    [newDocs, freeText],
+  );
+  // Shown above the rows only beside the rows of the read that found them.
+  const newDocsShown =
+    draftOnly &&
+    queryTags.length === 0 &&
+    !protectedOnly &&
+    !hiddenOnly &&
+    !ranged &&
+    !livingOn &&
+    rows !== null &&
+    !failed &&
+    rowsFor === readStamp &&
+    matchedNewDocs.length > 0;
   // The server refused the range itself (it ends before it starts).
   const rangeRefused = refusedSearchControl(loadError) === "range";
   const timeShown = datesOpen || !!then;
@@ -2857,7 +2877,7 @@ export function Documents() {
           />
         )}
 
-      {newDocsShown && <NewDocuments docs={newDocs} onOpen={openNewDraft} />}
+      {newDocsShown && <NewDocuments docs={matchedNewDocs} onOpen={openNewDraft} />}
 
       {rows !== null && rows.length > 0 && shownRows && shownRows.length > 0 && (
         <div ref={listRef} className="space-y-2" aria-busy={reading || undefined}>

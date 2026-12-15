@@ -242,24 +242,26 @@ it("opens a review link's draft of a new document alone, which closing it leaves
   expect([address().get("doc"), address().get("draft")]).toEqual([null, null]);
 });
 
+// A code draft of the new document at NEW, which no row lists.
+const CODE_NEW = {
+  ...HELD,
+  source_uri: NEW,
+  title: "",
+  author: "human:alice",
+  author_kind: "person",
+  base_revision: 0,
+  creates: true,
+  drafted_from: "code",
+  replaces: [],
+  content_sha256: "e".repeat(64),
+};
+
 // Fails if a new document whose first draft waits, which no row lists, is missing from the
 // Has draft list or not marked a new document, or if its draft opens no review or opens it
 // over a preview.
 it("lists a new document under the filter, whose draft opens its review alone", async () => {
-  const code = {
-    ...HELD,
-    source_uri: NEW,
-    title: "",
-    author: "human:alice",
-    author_kind: "person",
-    base_revision: 0,
-    creates: true,
-    drafted_from: "code",
-    replaces: [],
-    content_sha256: "e".repeat(64),
-  };
-  listedDrafts = [code];
-  held = code;
+  listedDrafts = [CODE_NEW];
+  held = CODE_NEW;
   window.history.replaceState(null, "", "/library?has_draft=1");
   open(() => useStore.getState().bootView("knowledge"));
   await settle();
@@ -272,4 +274,25 @@ it("lists a new document under the filter, whose draft opens its review alone", 
   expect(screen.getAllByRole("dialog", { hidden: true })).toEqual([review]);
   expect(within(review).getByText(docsText("ui.review.byline_code_new", named))).toBeInTheDocument();
   expect([address().get("doc"), address().get("draft")]).toEqual([NEW, "d1"]);
+});
+
+// Fails if a new document shows under words its title and address do not hold or under a
+// tag, which hides the line saying nothing matches, or if words its address holds hide it.
+it("lists a new document only under words its title or address holds", async () => {
+  listedDrafts = [CODE_NEW];
+  window.history.replaceState(null, "", "/library?has_draft=1");
+  open(() => useStore.getState().bootView("knowledge"));
+  await settle();
+  const search = screen.getByLabelText("Search library");
+  fireEvent.change(search, { target: { value: "billing" } });
+  await settle();
+  expect(screen.queryByText(docsText("ui.review.new_document"))).toBeNull();
+  expect(screen.getByText((_, el) => el?.textContent === "No documents match billing")).toBeVisible();
+  fireEvent.change(search, { target: { value: "v2" } });
+  await settle();
+  expect(screen.getByText(docsText("ui.review.new_document"))).toBeInTheDocument();
+  expect(screen.queryByText("Deploy")).toBeNull();
+  fireEvent.change(search, { target: { value: "v2 tag:runbooks" } });
+  await settle();
+  expect(screen.queryByText(docsText("ui.review.new_document"))).toBeNull();
 });

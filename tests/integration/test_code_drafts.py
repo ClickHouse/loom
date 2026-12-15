@@ -1,9 +1,10 @@
 """Documents drafted from code, in process against ClickHouse: every write through
 `write_code_draft` waits as a draft, a person's and the first version too; a draft of a
 new address is open while nothing is live there, so it is counted, listed and never
-expired; on a repository's trunk its maintainers list it and its readers read it by id,
-without what publishing it does, and no other draft; and its publish creates the
-document with the metadata it was drafted with."""
+expired, and once a document is live there it is none of these; on a repository's trunk
+its maintainers list it and its readers read it by id, without what publishing it does,
+and no other draft; and its publish creates the document with the metadata it was
+drafted with."""
 
 from __future__ import annotations
 
@@ -225,6 +226,35 @@ async def test_an_open_code_draft_is_counted_listed_and_never_expired(signed_in:
         (held.draft_id, CODE_DRAFT_AGENT, 0)
     ]
     assert held.draft_id not in expired
+
+
+async def test_a_code_draft_under_a_live_document_is_not_counted_listed_or_kept(
+    signed_in: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new address's code draft does not hold while a document is live at its address,
+    even stored open because the outdating missed it: the SQL twins neither count nor list
+    it, and the expiry deletes it."""
+    from server.core.datetimes import naive_utc_now_ms
+    from server.knowledge.app import drafts as drafts_app
+    from server.knowledge.store import document_drafts
+
+    async def missed(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(drafts_app, "outdate_after", missed)
+    namespace = _fresh()
+    with acting(PERSON, namespace):
+        held = await _draft(namespace, _text())
+    with acting(MAINTAINER, namespace):
+        written = await _upsert(namespace, URI, "# src\n\nWritten by hand.\n")
+    (stored,) = await document_drafts.full_rows(ORG, [(namespace, URI, held.draft_id)])
+    counts = await document_drafts.open_counts(ORG, [namespace], actor=f"human:{PERSON}")
+    rows = await document_drafts.open_rows(ORG, [namespace], limit=10)
+    expired = await document_drafts.expired(ORG, naive_utc_now_ms() + timedelta(days=31))
+    assert (written.outcome, written.revision, stored.state) == ("published", 1, "open")
+    assert counts == {}
+    assert rows == []
+    assert held.draft_id in expired
 
 
 async def test_a_trunk_code_draft_is_listed_to_a_maintainer_not_to_a_reader(trunk: str) -> None:

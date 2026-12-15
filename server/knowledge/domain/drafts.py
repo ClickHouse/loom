@@ -37,7 +37,8 @@ NAMESPACE_DRAFTS_MAX = 100  # not a setting: waiting drafts per namespace
 NOTE_CHARS_MAX = 500  # not a setting: the wire bound of a change note and a decision note
 DRAFTS_LISTED_MAX = 200  # not a setting: one answer's `drafts`
 
-# the `agent` of every draft code.draft_doc writes, at the request of its `actor`
+# the `agent` of every draft the code drafter (`code_drafts.write_code_draft`) stores, at
+# the request of its `actor`
 CODE_DRAFT_AGENT = "loom-code-docs"
 
 DraftState = Literal["open", "outdated", "published", "rejected"]
@@ -231,7 +232,7 @@ def carries_links(row: DraftRow) -> bool:
 
 
 def drafted_from(row: DraftRow | OpenRow) -> DraftedFrom:
-    """'code' for a draft code.draft_doc wrote (its agent is CODE_DRAFT_AGENT), else ''.
+    """'code' for a draft the code drafter wrote (its agent is CODE_DRAFT_AGENT), else ''.
     The agent is a label, not an authority: a write that names it gains nothing but the
     new-address reading of `creates` and, on a repository's trunk, the trunk's readers."""
     return "code" if row.agent == CODE_DRAFT_AGENT else ""

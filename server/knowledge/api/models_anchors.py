@@ -179,8 +179,8 @@ class DraftOut(BaseModel):
     # live document, a new page that replaces others or the first version of a document
     # Loom drafted from code. Its review compares it with nothing ("Not published").
     creates: bool = False
-    # "code" for a draft code.draft_doc wrote: Loom drafted it from the code index at the
-    # request of `author`, and only a person publishes it. "" for any other draft.
+    # "code" for a draft Loom's code drafter wrote (agent loom-code-docs) at the request of
+    # `author`, which only a person publishes. "" for any other draft.
     drafted_from: DraftedFrom = ""
 
 
@@ -501,7 +501,7 @@ class OpenDraftOut(BaseModel):
     base_revision: int = 0
     # The draft's size in bytes minus the live revision's.
     bytes_delta: int = 0
-    # "code" for a draft code.draft_doc wrote at `author`'s request; "" otherwise.
+    # "code" for a draft Loom's code drafter wrote at `author`'s request; "" otherwise.
     drafted_from: DraftedFrom = ""
 
 

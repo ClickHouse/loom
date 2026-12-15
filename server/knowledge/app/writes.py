@@ -1378,8 +1378,8 @@ async def handle_knowledge_upsert(
     None carries the head's when the text is the same. Never a field of the op.
 
     `drafted_by`: the agent an in-process drafter stamps on what it writes
-    (`drafts.CODE_DRAFT_AGENT` for code.draft_doc), whatever the token's agent; the actor
-    stays the caller's. Never a field of the op, so no request sets it.
+    (`drafts.CODE_DRAFT_AGENT` for `code_drafts.write_code_draft`), whatever the token's
+    agent; the actor stays the caller's. Never a field of the op, so no request sets it.
     """
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     stamp = authorship(input)

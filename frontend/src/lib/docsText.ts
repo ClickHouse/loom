@@ -286,7 +286,7 @@ export const DOCS_TEXT = {
   "ui.review.agent_drafts_off": "Off",
   "ui.review.agent_drafts_on": "Agent drafts",
   "ui.review.agent_drafts_hint":
-    "Agent edits to existing documents wait for a person. Documents drafted from code always wait as drafts. New documents an agent creates publish at once unless a protected prefix covers them or they replace an existing document; agent deletes, moves and metadata edits are refused. The repository mirror and source sync are exempt. Protected documents refuse agents even when drafts are on. Standard and My coding agent tokens count as agents; sign-in, loom login and --user-token count as people, and an agent that can run commands as a person acts as that person. Keep pages agents maintain in a namespace without Agent drafts.",
+    "Agent edits to existing documents wait for a person. New documents an agent creates publish at once unless a protected prefix covers them or they replace an existing document; agent deletes, moves and metadata edits are refused. The repository mirror and source sync are exempt. Protected documents refuse agents even when drafts are on. Standard and My coding agent tokens count as agents; sign-in, loom login and --user-token count as people, and an agent that can run commands as a person acts as that person. Keep pages agents maintain in a namespace without Agent drafts.",
   "ui.review.single_user_hint": "On this single-user server only MCP calls count as agents.",
   "ui.review.sign_in_off": "Sign-in is off on this server, so document review would not hold.",
   "ui.review.not_a_person": "Only a person changes document rules. Sign in as a person.",
@@ -446,7 +446,7 @@ export const DOCS_TEXT = {
   "ui.review.size.more": "+{n} bytes",
   "ui.review.size.less": "−{n} bytes",
   "ui.review.queue_intro":
-    "Drafts of this namespace's documents that wait for a person: agents' edits, and documents Loom drafted from code. A draft opens in the Library, where it is published or rejected.",
+    "Agents' edits of this namespace's documents that wait for a person. A draft opens in the Library, where it is published or rejected.",
   "ui.review.queue_line": "Review the draft by {author}",
   "ui.review.queue_line_code": "Review the code draft of {uri}, asked for by {author}",
   "ui.review.queue_age": "{age} ago",
@@ -455,7 +455,7 @@ export const DOCS_TEXT = {
   "ui.review.queue_clears": "clears {n} stale sections",
   "ui.review.queue_empty_title": "No document draft waits in this namespace",
   "ui.review.queue_empty":
-    "Under Agent drafts, an agent's edit of a published document waits here until a person publishes or rejects it; so does every document drafted from code.",
+    "Under Agent drafts, an agent's edit of a published document waits here until a person publishes or rejects it.",
   "ui.review.queue_not_served": "This server does not hold document drafts.",
   "ui.review.in_collections": "Document drafts in collections ({n})",
   "ui.review.tab": "Document drafts",

@@ -1,6 +1,6 @@
-"""The code drafter's writes and reads of the knowledge plane: code.draft_doc stores each
-document only through `write_code_draft`, which holds it as a draft for any caller (route
-`internal:code_draft`), and decides what to write from `code_draft_states`."""
+"""The code drafter's writes and reads of the knowledge plane: a document drafted from
+code is stored only through `write_code_draft`, which holds it as a draft for any caller
+(route `internal:code_draft`), and what to write is decided from `code_draft_states`."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from server.knowledge.store import document_drafts as draft_store
 # The first migration merged after this reader: a replica whose build holds it reads a
 # code draft of a new address as open (rolling upgrades, "Drafts from code"). The highest
 # migration on origin/main at merge, plus one; tests/unit/test_code_draft_reader_migration.py.
-CODE_DRAFT_READER_MIGRATION: Final = 251
+CODE_DRAFT_READER_MIGRATION: Final = 252
 
 CodeDraftOutcome = Literal["draft", "unchanged", "conflict"]
 
@@ -91,8 +91,8 @@ async def write_code_draft(
         drafted_by=drafts.CODE_DRAFT_AGENT,
         duplicate_hints=False,
     )
-    # The route never publishes: a change to `decide` that broke that fails loudly here
-    # rather than leaving a document nobody reviewed.
+    # The route never publishes (tests/unit/test_document_review_routes.py). A broken
+    # `decide` is reported here, after the revision it published is live.
     if out.outcome not in ("draft", "unchanged", "conflict"):
         raise AssertionError(f"internal:code_draft answered {out.outcome} for {source_uri}")
     return CodeDraftResult(
@@ -140,13 +140,10 @@ def _state(
         open_digests=frozenset(m.digest for r in open_ if (m := _draft_meta(r)) is not None),
         own_open=next((r for r in open_ if r.actor == requester), None),
         waiting=open_[0] if open_ else None,
-        live_revision=live.revision if live.exists else 0,
+        live_revision=live.revision,
         live_meta=meta,
         live_is_drafted=(
-            live.exists
-            and head is not None
-            and meta is not None
-            and head.content_sha256 == meta.drafted_sha256
+            head is not None and meta is not None and head.content_sha256 == meta.drafted_sha256
         ),
         rejected=_rejection(last) if last is not None and last.state == "rejected" else None,
     )
