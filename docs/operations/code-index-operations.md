@@ -577,6 +577,16 @@ index does.
 | Python     | `python`        | `LOOM_CODE_SCIP_PY_DELTA_ENABLED`                             | scip-python (in the image)                                                                                          |
 | Go         | `go`            | `LOOM_CODE_SCIP_GO_DELTA_ENABLED`                             | Go and scip-go (in the image)                                                                                       |
 
+Java and Scala have no worker. For an entry that names `jvm` as its `scip_producer` or in
+`scip_extra_producers`, run `scripts/scip_harness/run_jvm_delta.sh` with a writer token
+on a host or CI job that has `mvn`, a JDK 11 or later and scip-java, under
+`loom code entry-lock --org ORG --namespace NS --tier jvm -- <command>` so that no other
+pass runs on the entry at the same time and the run is recorded as the tier's health.
+`code_scip_apply` must be on: it applies the upload and moves `scip_commit_jvm`. Each Maven
+module builds as a repository job in a worktree of the indexed commit, so the checkout is
+neither written nor cleaned. Scala needs the SemanticDB compiler plugin declared in the
+module's pom; the harness README has the setup and the module rules.
+
 An entry that names no `scip_producer` gets every tier whose build file its tree carries:
 `go.mod` (at any depth) for Go; `tsconfig.json`, `jsconfig.json` or `package.json` at the
 root for TypeScript; a root `CMakeLists.txt` for C/C++; `pyproject.toml`, `setup.py` or
@@ -867,7 +877,7 @@ memory the workers process has. The full index of such a tree takes about an hou
   `loom code scip-retry <batch_id>` resets it to pending.
 - **Manual and CI producers** live in `scripts/scip_harness/` (`run_delta.sh`,
   `run_typescript_delta.sh`, `run_python_delta.sh`, `run_go_monorepo_delta.sh`,
-  `scip_to_delta.py`; see its README).
+  `run_jvm_delta.sh`, `scip_to_delta.py`; see its README).
 
 ### Disk reserve
 
@@ -895,8 +905,9 @@ as well.
 
 **Build-based tiers execute repository code.** The C/C++ tier runs the repository's own
 `cmake` configure (a `CMakeLists.txt` is a program), the Go tier runs `go mod download`
-over the repository's module graph, and the TypeScript tier installs the packages its
-manifest and lockfile name. Treat every compiler-tier run as running code the repository's
+over the repository's module graph, the TypeScript tier installs the packages its
+manifest and lockfile name, and the JVM harness runs each module's Maven build and the
+plugins its pom declares. Treat every compiler-tier run as running code the repository's
 authors wrote, on the host that runs it.
 
 Loom runs every repository job (clone, fetch and `ls-remote`, `git submodule update`,
