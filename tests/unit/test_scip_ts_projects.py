@@ -910,6 +910,46 @@ def test_a_nearer_package_whose_exports_name_no_config_gives_way_to_an_ancestor_
         assert select_projects_for_delta(projects, [name], extended) == rebuilt, name
 
 
+@pytest.mark.parametrize(
+    ("exports", "spec", "beside"),
+    [
+        ({"./base": "./base"}, "@org/cfg/base", ["base.json", "base/tsconfig.json"]),
+        ({"./base": "./base"}, "@org/cfg/base", ["base"]),
+        ({"./*": "./*"}, "@org/cfg/base", ["base.json", "base/tsconfig.json"]),
+        ({"./cfg/": "./cfg/"}, "@org/cfg/cfg/base", ["cfg/base.json", "cfg/base/tsconfig.json"]),
+        ({"./base": "./base.cfg"}, "@org/cfg/base", ["base.cfg", "base.json", "base.cfg.json"]),
+        ({"./base": "./base.mjs"}, "@org/cfg/base", ["base.mjs", "base.json", "base.mjs.json"]),
+        ({"./base": "./base.tsx"}, "@org/cfg/base", ["base.tsx", "base.json", "base.tsx.json"]),
+        ({"./base": "./base.d.mts"}, "@org/cfg/base", ["base.d.mts", "base.json", "base.d.json"]),
+    ],
+    ids=["no-ending", "no-ending-file", "pattern-no-ending", "folder-no-ending"]
+    + ["unknown-ending", "mjs", "tsx", "d-mts"],
+)
+def test_an_exports_target_names_a_config_only_by_a_json_js_ts_or_d_ts_ending(
+    tmp_path: Path, exports: dict[str, str], spec: str, beside: list[str]
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) reads an `exports` target as a config only
+    when it ends in `.json`, or in `.js`, `.ts` or `.d.ts` with the `.json` file beside
+    it (`loadFileNameFromPackageJsonField` with JSON alone): it reads no target without
+    an ending, exact, pattern or folder, as it is, with `.json` added or as a directory,
+    and none that ends in `.cfg`, `.mjs`, `.tsx` or `.d.mts`. It reports the config as not
+    found, and a window that edits only a file beside such a target rebuilds no member."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "tsconfig.json", json.dumps({"extends": spec, "files": ["index.ts"]}))
+    manifest = {"name": "@org/cfg", "exports": exports}
+    _write(tmp_path, "node_modules/@org/cfg/package.json", json.dumps(manifest))
+    for name in beside:
+        _write(tmp_path, f"node_modules/@org/cfg/{name}", "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    assert _MOD._extended_config(tmp_path / "tsconfig.json", spec) is None
+    extended = _MOD.extended_configs(tmp_path)
+    projects = ["apps/web", "apps/admin"]
+    for name in beside:
+        changed = [f"node_modules/@org/cfg/{name}"]
+        assert select_projects_for_delta(projects, changed, extended) == [], name
+
+
 def _versioned_package(tmp_path: Path, spec: str, manifest: dict[str, Any]) -> None:
     """A checkout whose `apps/web` extends `spec`, a workspace package linked under
     node_modules with `manifest` as its `package.json`."""
