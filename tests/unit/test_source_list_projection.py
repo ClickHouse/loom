@@ -97,7 +97,7 @@ async def test_postgres_projects_only_bounded_preview_and_preserves_other_fields
     assert not ch.calls
 
 
-async def test_a_sealed_head_lists_its_sealed_preview_without_reading_its_text(world, monkeypatch):
+async def test_a_sealed_heads_listing_returns_its_sealed_preview_not_its_text(world, monkeypatch):
     import os
 
     from server.core.seal import SEALED

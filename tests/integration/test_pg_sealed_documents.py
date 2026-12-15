@@ -33,6 +33,8 @@ SHA = "c" * 64
 # Text Postgres cannot store (a NUL) is kept in base64 (`pg_documents.keep_text`).
 ODD = "the text of b\x00 with é" * 20
 ANSWER = {"memory_id": "m", "value": "the answer's value"}
+# Loom's own, which the `conn` fixture replaces with sessions on its connection.
+_TRANSACTION, _DEDICATED = pg.transaction, pg.dedicated
 
 
 @pytest.fixture
@@ -274,18 +276,24 @@ async def test_a_dropped_last_row_takes_its_sources_key(conn: Any) -> None:
     assert ("n", name_key_id("kb://b")) in await _keys(conn)
 
 
-async def test_a_take_back_waits_out_an_erasure_past_the_commit_lock_timeout(
+async def test_a_take_back_waits_out_an_erasure_past_the_statement_timeout(
     conn: Any, dsn: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A writer taking its commit back waits for the namespace's document lock while an
-    erasure holds it across its ClickHouse reads, however long past a commit's lock
-    timeout, and then takes the source's key with its last row."""
+    erasure holds it across its ClickHouse reads, past the statement timeout and the client
+    timeout of a pooled connection, and then takes the source's key with its last row."""
     import asyncpg
 
     from server.settings import settings
 
     await _seal(conn)
-    monkeypatch.setattr(settings, "pg_commit_lock_timeout_ms", 50)
+    # Loom's own pool and sessions on this database, the erasure's hold past their bounds.
+    monkeypatch.setattr(pg, "transaction", _TRANSACTION)
+    monkeypatch.setattr(pg, "dedicated", _DEDICATED)
+    monkeypatch.setattr(pg, "_expected", None)
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(settings, "pg_dsn", dsn)
+    monkeypatch.setattr(settings, "pg_statement_timeout_ms", 500)
     erasure = await asyncpg.connect(dsn)
     try:
         async with erasure.transaction():
@@ -293,11 +301,12 @@ async def test_a_take_back_waits_out_an_erasure_past_the_commit_lock_timeout(
                 f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", "o", "n"
             )
             take_back = asyncio.create_task(pg_documents.drop_version("o", "n", "kb://a", 3))
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(2)
             assert not take_back.done()
         await asyncio.wait_for(take_back, 5)
     finally:
         await erasure.close()
+        await pg.close_pool()
     assert ("n", name_key_id("kb://a")) not in await _keys(conn)
 
 

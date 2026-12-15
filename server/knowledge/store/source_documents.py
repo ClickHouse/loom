@@ -11,6 +11,7 @@ from server.core import pg
 from server.core.ch import get_client, set_query_tag
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.sealed_documents import (
+    ENCODED,
     LISTED,
     PREVIEW_BYTES,
     key_sql,
@@ -311,14 +312,14 @@ async def list_projection(
         )
     fields = ", ".join(f"'{col}', h.row -> '{col}'" for col in (*_LIST_COLUMNS, "metadata", LISTED))
     # Return only the materialized preview's byte bound, including encoded text. A sealed
-    # row keeps its preview sealed apart from its text (`LISTED`), and its text is not read.
+    # row's statement returns its preview, sealed apart (`LISTED`), not its text.
     saved = await pg.fetchrow(
         f"SELECT jsonb_build_object({fields}) AS row, "
         f"CASE WHEN h.row ? '{LISTED}' THEN {key_sql('h')} END AS content_key, "
         "encode(substring(CASE WHEN jsonb_typeof(h.row -> 'content') = 'string' "
         "THEN convert_to(h.row ->> 'content', 'UTF8') "
         "WHEN jsonb_typeof(h.row -> 'content') = 'object' "
-        "THEN decode(h.row -> 'content' ->> '$loom_base64', 'base64') "
+        f"THEN decode(h.row -> 'content' ->> '{ENCODED}', 'base64') "
         f"ELSE ''::bytea END from 1 for {PREVIEW_BYTES}), 'base64') AS preview "
         "FROM loom.knowledge_heads h "
         "WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri = $3 "

@@ -5,10 +5,10 @@ Under the Postgres authority a head's `row` and a delivery's hold the document's
 (`CONTENT_FIELDS`) sealed in `enc`, and every other column plain: the keys, hashes,
 spans, permissions and metadata the statements read in SQL, and the text's stored size
 (`CONTENT_BYTES`), which the head revision read measures. The list's preview and the
-description are sealed again apart (`LISTED`), so a listing reads them without the
-whole text. The key is the source's in its namespace: one row of `loom.content_keys`
-per source address, which every version of the source is sealed under, so an erasure
-that leaves no row of the source deletes it. Pure: no I/O.
+description are sealed again apart (`LISTED`), so a listing's statement returns them,
+not the whole text. The key is the source's in its namespace: one row of
+`loom.content_keys` per source address, which every version of the source is sealed
+under, so an erasure that leaves no row of the source deletes it. Pure: no I/O.
 """
 
 from __future__ import annotations
@@ -40,6 +40,10 @@ CONTENT_BYTES = "content_bytes"
 LISTED = "enc_listed"
 # The preview's bytes, as ClickHouse materializes a document's `content_preview`.
 PREVIEW_BYTES = 220
+# A value a stored row holds in place of text Postgres cannot store (a NUL character, a
+# lone surrogate): the text's UTF-8 bytes, surrogates kept, in base64
+# (`pg_documents.keep_text`).
+ENCODED = "$loom_base64"
 
 
 def key_ref(org: str, namespace: str, source_uri: str) -> tuple[str, str, UUID]:
@@ -69,7 +73,7 @@ def preview(content: Any) -> str:
     """The list's preview of a stored row's `content`: its first `PREVIEW_BYTES` UTF-8
     bytes, of text kept in base64 (`pg_documents.keep_text`) too."""
     if isinstance(content, dict):
-        text = base64.b64decode(content["$loom_base64"])
+        text = base64.b64decode(content[ENCODED])
     elif isinstance(content, str):
         text = content.encode()
     else:

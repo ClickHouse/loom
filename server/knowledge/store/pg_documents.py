@@ -17,7 +17,15 @@ from collections.abc import Mapping, Sequence, Set
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
-from server.core import content_keys, org_quota, org_registry, pg, pg_lease, usage_counts
+from server.core import (
+    content_keys,
+    org_quota,
+    org_registry,
+    pg,
+    pg_lease,
+    usage_counts,
+    write_deadline,
+)
 from server.core.datetimes import to_naive_utc_second
 from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
 from server.core.seal import SEALED
@@ -26,6 +34,7 @@ from server.knowledge.domain.sealed_documents import (
     CONTENT_BYTES,
     CONTENT_FIELDS,
     DROP_KEYS,
+    ENCODED,
     key_ref,
     key_sql,
     open_document,
@@ -86,9 +95,6 @@ class Delivery(NamedTuple):
 # The columns the heads and deliveries also keep as Postgres text (the keys a lock, an
 # erasure and the census read): one holding text Postgres cannot store is refused.
 _KEY_COLUMNS = ("org", "namespace", "source_uri", "user_id")
-# A value the jsonb row holds in place of text Postgres cannot store (a NUL character, a
-# lone surrogate): the text's UTF-8 bytes, surrogates kept, in base64.
-_ENCODED = "$loom_base64"
 
 
 def refuse_unstorable_keys(row: Mapping[str, Any]) -> None:
@@ -102,7 +108,7 @@ def refuse_unstorable_keys(row: Mapping[str, Any]) -> None:
 
 def encode_row(row: Mapping[str, Any]) -> dict[str, Any]:
     """A loom.documents row as JSON values (the pool's jsonb codec encodes them), every
-    value kept exactly: text Postgres cannot store goes in base64 (`_ENCODED`), so any row
+    value kept exactly: text Postgres cannot store goes in base64 (`ENCODED`), so any row
     ClickHouse holds can be written again. A key column holding such text is refused."""
     refuse_unstorable_keys(row)
     out: dict[str, Any] = {}
@@ -125,9 +131,9 @@ def decode_row(stored: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def keep_text(val: Any) -> Any:
-    """`val` as JSON Postgres can store: text it cannot goes in base64 (`_ENCODED`)."""
+    """`val` as JSON Postgres can store: text it cannot goes in base64 (`ENCODED`)."""
     if isinstance(val, str) and pg.unstorable(val):
-        return {_ENCODED: base64.b64encode(val.encode("utf-8", "surrogatepass")).decode()}
+        return {ENCODED: base64.b64encode(val.encode("utf-8", "surrogatepass")).decode()}
     if isinstance(val, list):
         return [keep_text(v) for v in val]
     return val
@@ -135,8 +141,8 @@ def keep_text(val: Any) -> Any:
 
 def restore_text(val: Any) -> Any:
     """`keep_text`'s value back."""
-    if isinstance(val, dict) and set(val) == {_ENCODED}:
-        return base64.b64decode(val[_ENCODED]).decode("utf-8", "surrogatepass")
+    if isinstance(val, dict) and set(val) == {ENCODED}:
+        return base64.b64decode(val[ENCODED]).decode("utf-8", "surrogatepass")
     if isinstance(val, list):
         return [restore_text(v) for v in val]
     return val
@@ -873,34 +879,45 @@ async def drop_version(org: str, namespace: str, source_uri: str, version: int) 
     """Delete the source's head while it is `version`, and that version's delivery: a
     commit its writer takes back. Returns the seconds left on the deleted delivery's
     lease (`pg.LEASE_LEFT_S`), which the writer waits out before it cleans ClickHouse:
-    a holder of it may still land the row."""
-    async with pg.transaction() as conn:
-        # The namespace's document lock alone, as it may delete the source's key
-        # (`DROP_KEYS`): no commit is then between making the key and committing the rows
-        # sealed under it. Waited for without the commit's lock timeout: an erasure holds
-        # it across its ClickHouse reads, and a take-back that fails leaves its copy half
-        # removed.
-        await conn.execute(f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", org, namespace)
-        live = await conn.fetchval(
-            "DELETE FROM loom.knowledge_heads WHERE org = $1 AND namespace = $2 "
-            "AND source_uri = $3 AND version = $4 RETURNING NOT deleted",
-            org,
-            namespace,
-            source_uri,
-            version,
-        )
-        left = await conn.fetch(
-            "DELETE FROM loom.knowledge_deliveries d WHERE org = $1 AND namespace = $2 "
-            f"AND source_uri = $3 AND version = $4 RETURNING {pg.LEASE_LEFT_S} AS left_s",
-            org,
-            namespace,
-            source_uri,
-            version,
-        )
-        if live is not None or left:
-            await conn.execute(DROP_KEYS, org, [namespace], [source_uri])
-        if live:
-            await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -1, key=source_uri)
+    a holder of it may still land the row. Errors answer as `pg.transaction`'s do.
+
+    It holds the namespace's document lock alone, as it may delete the source's key
+    (`DROP_KEYS`): no commit is then between making the key and committing the rows
+    sealed under it. An erasure holds that lock across its ClickHouse reads, and a
+    take-back cut off leaves its copy half removed, so the wait is on a long session,
+    which has no statement timeout."""
+    async with pg.dedicated(session_class="long") as conn:
+        committing = False
+        try:
+            async with conn.transaction():
+                await conn.execute(
+                    f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", org, namespace
+                )
+                live = await conn.fetchval(
+                    "DELETE FROM loom.knowledge_heads WHERE org = $1 AND namespace = $2 "
+                    "AND source_uri = $3 AND version = $4 RETURNING NOT deleted",
+                    org,
+                    namespace,
+                    source_uri,
+                    version,
+                )
+                left = await conn.fetch(
+                    "DELETE FROM loom.knowledge_deliveries d WHERE org = $1 AND namespace = $2 "
+                    f"AND source_uri = $3 AND version = $4 RETURNING {pg.LEASE_LEFT_S} AS left_s",
+                    org,
+                    namespace,
+                    source_uri,
+                    version,
+                )
+                if live is not None or left:
+                    await conn.execute(DROP_KEYS, org, [namespace], [source_uri])
+                if live:
+                    await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -1, key=source_uri)
+                write_deadline.check("a Postgres commit")
+                committing = True
+        except Exception as e:
+            pg.raise_if_unavailable_on(conn, e, committing=committing)
+            raise
     return [float(r["left_s"]) for r in left]
 
 
