@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from contextlib import AsyncExitStack, asynccontextmanager
 from copy import deepcopy
 from dataclasses import replace
@@ -419,9 +420,12 @@ async def test_default_filtered_and_page_calls_do_not_start_live_work(native, in
     assert not native.started.is_set()
 
 
-@pytest.mark.parametrize("second_times_out", [False, True])
+@pytest.mark.parametrize(
+    ("second_times_out", "coarse_loop_clock"),
+    [(False, False), (True, False), (True, True)],
+)
 async def test_live_search_rebalances_quota_and_publishes_earlier_hits(
-    native, indexed, monkeypatch, second_times_out
+    native, indexed, monkeypatch, second_times_out, coarse_loop_clock
 ):
     source_two = SimpleNamespace(
         **{
@@ -442,6 +446,7 @@ async def test_live_search_rebalances_quota_and_publishes_earlier_hits(
     seen_top_k = []
     second_started = asyncio.Event()
     second_closed = asyncio.Event()
+    expired_before_deadline = []
 
     async def two_source_search(source, access, query, *, top_k, deadline):
         assert access is native.access and query == "question"
@@ -449,10 +454,21 @@ async def test_live_search_rebalances_quota_and_publishes_earlier_hits(
         seen_top_k.append((source.source_id, top_k))
         if source is source_two:
             second_started.set()
+            loop = asyncio.get_running_loop()
+            original_loop_time = loop.time
+            if coarse_loop_clock:
+
+                def coarse_loop_time():
+                    return original_loop_time() + 0.1
+
+                loop.time = coarse_loop_time
             try:
                 if second_times_out:
                     await asyncio.Event().wait()
             finally:
+                if coarse_loop_clock:
+                    expired_before_deadline.append(time.monotonic() < deadline)
+                    loop.time = original_loop_time
                 second_closed.set()
         return native.hits[source.source_id]
 
@@ -473,6 +489,8 @@ async def test_live_search_rebalances_quota_and_publishes_earlier_hits(
         output = await indexed.handle_search(request)
 
     assert second_started.is_set() and second_closed.is_set()
+    if coarse_loop_clock:
+        assert expired_before_deadline == [True]
     assert seen_top_k == [("original-source", 2), ("second-source", 3)]
     assert output.live is not None
     expected = (

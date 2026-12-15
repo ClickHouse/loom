@@ -240,8 +240,9 @@ async def search(
                     break
                 sources_left = len(selected) - i
                 quota = (remaining + sources_left - 1) // sources_left
+                search_timeout = asyncio.timeout_at(search_deadline)
                 try:
-                    async with asyncio.timeout_at(search_deadline):
+                    async with search_timeout:
                         part = await _ask(
                             org,
                             source,
@@ -251,8 +252,9 @@ async def search(
                             search_deadline=search_deadline,
                         )
                 except TimeoutError:
-                    if time.monotonic() < search_deadline:
+                    if not search_timeout.expired():
                         raise
+                    degradations.partial("knowledge", "live_results_dropped")
                     break
                 if part is not None and part.hits:
                     contributions.append(part)
