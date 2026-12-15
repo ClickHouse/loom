@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from server.auth import aliases, revocation, sharing
+from server.auth import aliases, authz, revocation, sharing
 from server.auth.single_user import acting_subject, single_user_person
 from server.core import pg
 from server.core.ch import get_client, own_write_reads
@@ -53,7 +53,7 @@ from server.identity.app import scim_groups
 from server.identity.app.direct_roles import direct_roles
 from server.identity.app.reviewers import person
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.knowledge.app import document_reads, marks_read
+from server.knowledge.app import document_reads, drafts, marks_read
 from server.memory.api.models_crud import MemoryVerifyInput
 from server.memory.api.models_stewardship import (
     StewardshipAssignInput,
@@ -447,8 +447,9 @@ async def handle_stewardship_list(input: StewardshipListInput) -> StewardshipLis
     items = derived.items
     mine = await caller_spellings(org) if input.mine else frozenset()
     matched = sorted((i for i in items if _matches(i, input, mine)), key=listing_key)
+    page = await _with_open_drafts(org, ns, matched[: input.limit])
     return StewardshipListOutput(
-        items=project_rows(matched[: input.limit], StewardshipItem, input.fields, always=_ALWAYS),
+        items=project_rows(page, StewardshipItem, input.fields, always=_ALWAYS),
         truncated=len(matched) > input.limit,
         counts=StewardshipCounts(
             total=len(items),
@@ -459,6 +460,29 @@ async def handle_stewardship_list(input: StewardshipListInput) -> StewardshipLis
         fallback_steward=derived.fallback,
         fallback_problem=derived.fallback_problem,
     )
+
+
+async def _with_open_drafts(
+    org: str, namespace: str, page: list[StewardshipItem]
+) -> list[StewardshipItem]:
+    """`page` with the open drafts of each document item counted, for a caller who
+    writes the namespace (`page` unchanged for another); a failed read leaves them out,
+    noted."""
+    docs = [(namespace, i.target_key) for i in page if i.target_kind == "document"]
+    if not docs or not await authz.row_reach(org, namespace, authz.Role.WRITER):
+        return page
+    try:
+        rows = await drafts.open_rows_for(org, docs, writer_namespaces={namespace})
+    except Exception as e:  # noqa: BLE001 — a count must not sink the stewardship list
+        degradations.partial("stewardship", "open_drafts_unread", error_summary(e))
+        return page
+    counts = Counter(r.source_uri for r in rows)
+    return [
+        i.model_copy(update={"open_drafts": counts[i.target_key]})
+        if i.target_kind == "document"
+        else i
+        for i in page
+    ]
 
 
 def _matches(item: StewardshipItem, input: StewardshipListInput, mine: frozenset[str]) -> bool:

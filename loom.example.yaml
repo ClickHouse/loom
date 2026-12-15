@@ -116,11 +116,12 @@ settings:
   # no-op on single-node MergeTree. [restart]
   # ch_read_your_writes: true
 
-  # Seconds a namespace counts as just written: searches of it (both storage modes), any
-  # read admitted at the Postgres barrier and facts.traverse read it with
-  # select_sequential_consistency. 0 turns the window off; the empty-pool retry and,
-  # under Postgres, the barrier's wait for an owed delivery and the sequential read
-  # after it stay. See docs/architecture/clickhouse.md#read-your-writes. [restart]
+  # Seconds a namespace counts as just written: on ClickHouse alone, searches of it read
+  # with select_sequential_consistency and a hit this recent re-reads; in both storage
+  # modes, facts.traverse and identity decisions read that way. Under Postgres a search
+  # reads no window: its barrier decides from the owed deliveries and unconfirmed
+  # markers. 0 turns the window off; the empty-pool retry stays. See
+  # docs/architecture/clickhouse.md#read-your-writes. [restart]
   # ch_read_your_writes_window_s: 20.0
 
   # Deadline, seconds, for read statements, applied as `max_execution_time` and as a
@@ -810,6 +811,16 @@ settings:
   # [restart]
   # oidc_jit_org_mode: "fixed"
 
+  # Under `personal`, when the deployment's IdP is trusted for an email's domain, so a
+  # first sign-in joins the org that verified that domain (org.domain.verify): `hd` when
+  # the ID token's `hd` claim is the email's domain; `issuer` always (the IdP signs only
+  # addresses of domains it administers); `off` never. [restart]
+  # oidc_domain_authority: "hd"
+
+  # Comma-separated mail domains that no org may verify, beside the built-in public ones
+  # (gmail.com and the like): domains whose addresses unrelated people hold. [live]
+  # platform_public_email_domains: ""
+
   # Seconds the identity_index_reconcile worker waits, instead of its day, after a pass
   # that stopped at its budget with orgs of the round left (1 to 3600). [restart]
   # identity_index_reconcile_behind_interval_seconds: 60
@@ -1333,6 +1344,25 @@ settings:
   # many `src/<dir>` directories (rule wide_callers_untested). [restart]
   # code_conventions_wide_caller_dirs: 5
 
+  # --- code.branch.diff ---
+
+  # Files one side's manifest may hold under the path prefix before the call asks for a
+  # narrower `path_prefix` (the largest indexed repository holds about 40 thousand).
+  # [restart]
+  # code_branch_diff_max_manifest_files: 200000
+
+  # Differing paths whose definitions are read; the rest are counted and the answer says
+  # `definitions_complete: false`. [restart]
+  # code_branch_diff_max_definition_paths: 2000
+
+  # Readable sibling namespaces `overlaps` compares; the rest are named `over_cap`.
+  # [restart]
+  # code_branch_diff_max_overlap_namespaces: 16
+
+  # Seconds each git read of `divergence` (the merge-base and the ahead/behind count)
+  # may take before the answer is `unknown`. [restart]
+  # code_branch_diff_divergence_timeout_s: 2.0
+
   # --- multi-repo and self-service ---
 
   # Repositories added from the Repositories page (loom.code_repos) merge with the
@@ -1803,6 +1833,12 @@ settings:
   # delta never work on one entry at once; different entries run side by side. `loom
   # code entry-lock` takes the same lock. [restart]
   # code_scip_lock_dir: "var/cron/locks"
+
+  # Seconds a compiler-tier pass (the four delta tiers and the C/C++ full re-index)
+  # waits, instead of its interval, after it ended before an entry whose last run would
+  # not fit the time the pass had left; the next pass starts at that entry (1 to 300).
+  # [restart]
+  # code_tier_behind_interval_seconds: 5
 
   # TypeScript compiler-tier deltas: scip-typescript over an entry with `scip_producer`
   # "typescript" when git_head outruns scip_commit_ts. The worker prepares dependencies
@@ -2840,7 +2876,9 @@ settings:
   # `rationale` say `unknown` (`paths_not_read`). [live]
   # code_review_brief_rationale_paths: 10
 
-  # Decision and constraint rows the `rationale` section serves. [live]
+  # Decision and constraint rows the `rationale` section serves in `rows`. It caps the
+  # linked runs' decisions in `run_rows` separately, so a section can cite twice as
+  # many. [live]
   # code_review_brief_rationale_rows: 8
 
   # The `rationale` section's own token budget; 0 means unlimited. [live]
@@ -3254,6 +3292,11 @@ settings:
   # stopped at its 16 lists of versions or at its time budget (1 to 3600). [restart]
   # knowledge_retired_purge_behind_interval_seconds: 300
 
+  # Seconds knowledge_document_purge waits, instead of its 600, after a pass that left
+  # due records: 16 batches done, the page cut, or the deadline share reached (1 to
+  # 600). [restart]
+  # knowledge_document_purge_behind_interval_seconds: 30
+
   # Seconds knowledge_chunk_terms waits, instead of its 60, after a pass that stopped at
   # its budget with postings left to write (1 to 60). [restart]
   # knowledge_chunk_terms_behind_interval_seconds: 10
@@ -3399,6 +3442,11 @@ settings:
   # Most chunks one source may publish; a larger extraction fails with `too_large`
   # rather than flood the embedder. [live]
   # knowledge_ingest_max_chunks: 20000
+
+  # Confidence (0 to 1) below which an uploaded transcript's words or turns are reported
+  # as low confidence beside the text; marks are made when the transcript is stored.
+  # [live]
+  # knowledge_transcript_low_confidence: 0.6
 
   # --- timeouts, budgets and caches ---
 
@@ -3809,8 +3857,9 @@ settings:
   # (docs/concepts/identities-and-namespaces.md). [live]
   # memory_shared_definitions_max: 500
 
-  # How much longer memory.search waits for its term leg once the other legs are done;
-  # past it the leg adds nothing (docs/concepts/identities-and-namespaces.md). [live]
+  # How much longer memory.search waits for its term leg once the other legs are done,
+  # and knowledge.search for its `glossary` match once its ordinary search is done; past
+  # it nothing is added (docs/concepts/identities-and-namespaces.md). [live]
   # memory_term_leg_wait_ms: 100
 
   # --- prompt safety and search priors ---
@@ -4358,9 +4407,10 @@ settings:
 
   # --- namespace health, knowledge graph, communities ---
 
-  # Seconds a namespace's health summary is cached per process (a failed lookup at most
-  # `memory_namespace_health_failure_ttl_s`). 0 disables the summary and its pack
-  # section. [restart]
+  # Seconds after which a namespace's health summary is re-audited in the background
+  # (after a failed lookup, at most `memory_namespace_health_failure_ttl_s`); the cached
+  # summary serves the pack meanwhile, up to twice that age. 0 disables the summary and
+  # its pack section. [restart]
   # namespace_health_ttl_seconds: 3600
 
   # Vector rows past which a namespace's writes note `namespace_over_scan_ceiling` on
@@ -4711,9 +4761,10 @@ settings:
   # namespace still in flight in this process and the others. [live]
   # memory_facts_projection_wait_s: 3.0
 
-  # Seconds a failed namespace-health lookup is remembered (never longer than
+  # Seconds after which a failed namespace-health lookup is retried (never later than
   # namespace_health_ttl_seconds), so the context pack does not re-run failing reads on
-  # every call. [live]
+  # every call. Meanwhile the pack serves the health it was to replace, if there was
+  # one. [live]
   # memory_namespace_health_failure_ttl_s: 300
 
   # The most sections one search embeds on the fly. [live]
@@ -5127,17 +5178,17 @@ settings:
   # Key-embedding axis on the fact leg: "on" scores least(value_dist, key_dist) and
   # reads both vector columns (measured 399 vs 203 MB/query on a 30k-row namespace);
   # "off" reads the value vector only; "auto" turns it on per namespace when its
-  # key-reuse share is at or above memory_search_key_axis_auto_reuse_share (cached for
-  # memory_search_key_axis_auto_ttl_seconds; a failed probe reads as off). A per-request
-  # `key_axis` wins. [live]
+  # key-reuse share is at or above memory_search_key_axis_auto_reuse_share (re-read in
+  # the background once memory_search_key_axis_auto_ttl_seconds old; a failed first
+  # probe reads as off). A per-request `key_axis` wins. [live]
   # memory_search_key_axis: "auto"
 
   # "auto" key-axis threshold: share of a namespace's keys written more than once. 0.05
   # sits between product namespaces and chat namespaces. [live]
   # memory_search_key_axis_auto_reuse_share: 0.05
 
-  # Seconds a namespace's "auto" key-axis probe result is cached before it is re-read.
-  # [live]
+  # Seconds after which a namespace's "auto" key-axis probe is re-read in the
+  # background; the cached result decides searches until the new one lands. [live]
   # memory_search_key_axis_auto_ttl_seconds: 600
 
   # No-probe fallback for the query-rewrite gate the calibration reports
@@ -5279,8 +5330,9 @@ settings:
   # [live]
   # memory_search_floor_mode: "readmit"
 
-  # Per-attempt bound (seconds) on every embed a search makes. After the retries the
-  # query embed answers 503 EMBED_TIMEOUT, a side leg's embed (sub-query, set-expansion
+  # Per-attempt bound (seconds) on every embed a memory search makes and on a knowledge
+  # search's query embed. After the retries a query embed answers 503 EMBED_TIMEOUT
+  # (memory.ask drops its knowledge read), a side leg's embed (sub-query, set-expansion
   # phrase, date-difference operand) drops its leg, and an entity's embed drops that
   # entity's boost. 0 = unbounded. [live]
   # memory_search_embed_bound_s: 2.5
@@ -6292,10 +6344,12 @@ settings:
   # Days `loom.conversations` rows are kept; 0 = forever. [restart]
   # retention_conversations_days: 0
 
-  # Days `loom.chunks` rows are kept; 0 = forever. [restart]
+  # Days `loom.chunks` rows are kept; 0 = forever. Leave it unset while legal holds are
+  # in use: a table TTL deletes rows a hold keeps. [restart]
   # retention_chunks_days: 0
 
   # Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it.
+  # Leave it unset while legal holds are in use: a table TTL deletes rows a hold keeps.
   # [restart]
   # retention_documents_days: 0
 
@@ -6511,6 +6565,12 @@ settings:
   # process holds at most this many divided by the live processes, rounded up. [restart]
   # pg_publish_lanes: 2
 
+  # On a replicated ClickHouse, ms a publication lane waits for every replica to show
+  # its send before it clears the deliveries with unconfirmed markers, which a read in
+  # their namespace waits on (self-managed replicas) or reads sequentially past
+  # (shared). [live]
+  # pg_publish_confirm_budget_ms: 1000
+
   # Seconds the delivery workers hold a memory revision's or a knowledge document's
   # delivery before another may take it; also how long the conflict resolver sets aside
   # a row whose flagged peer is not yet in ClickHouse. [restart]
@@ -6651,6 +6711,33 @@ settings:
   # Failing results (fail or error) of one check name in a row, over its 50 newest, that
   # make a run read stuck (reason repeated_failure; 0 = off). [live]
   # run_stuck_fail_streak: 3
+
+  # Whether the coding plugins call run.intent before the first edit of a file,
+  # advertised in GET /v1/health as run_intent_hook; the plugins read it at session
+  # start. Off: they record the path after the edit. The op answers either way. [live]
+  # run_intent_hook_enabled: true
+
+  # Who sees the presence of runs in namespaces they cannot read, which shows at most
+  # the person, agent, client, namespace, branch, files and symbols, state, check
+  # results, open questions and PR numbers of an active run, and the start, outcome and
+  # requirement ids of a run linked to a PR; never goals, summaries, replies or
+  # commands. "maintainers" (admins of the repository's code namespace; its other
+  # readers get anonymous overlaps), "readers" (every reader of its code index, who then
+  # sees unpushed branch names and paths) or "off". No one outside a restricted
+  # namespace sees its runs. Advertised in GET /v1/health as run_presence_scope. [live]
+  # run_presence_scope: "maintainers"
+
+  # --- questions ---
+
+  # Similarity at or above which a person's decided precedent settles a new question
+  # without asking anyone. The search scores a precedent's whole decision statement
+  # against the question; a precedent recorded for the same question text counts as 1.
+  # [live]
+  # question_precedent_min_similarity: 0.85
+
+  # Whether a precedent an agent answered (over MCP or an agent's shell) also settles
+  # questions: for a factory whose orchestrator answers its workers. [live]
+  # question_precedent_from_agents: false
 
   # ===== The tracker plane: records, duplicate checks, bisect =====
 

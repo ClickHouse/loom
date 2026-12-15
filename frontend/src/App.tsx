@@ -124,6 +124,7 @@ const Health = lazy(() => VIEW_LOADERS["admin:health"]().then((m) => ({ default:
 const Blacklist = lazy(() => VIEW_LOADERS["admin:guardrails"]().then((m) => ({ default: m.Blacklist })));
 const Policies = lazy(() => VIEW_LOADERS["admin:policies"]().then((m) => ({ default: m.Policies })));
 const Suites = lazy(() => VIEW_LOADERS["admin:suites"]().then((m) => ({ default: m.Suites })));
+const LegalHolds = lazy(() => VIEW_LOADERS["admin:legal_holds"]().then((m) => ({ default: m.LegalHolds })));
 const Audit = lazy(() => VIEW_LOADERS["admin:activity"]().then((m) => ({ default: m.Audit })));
 const Spending = lazy(() => VIEW_LOADERS["admin:usage"]().then((m) => ({ default: m.Spending })));
 const Agents = lazy(() => VIEW_LOADERS["admin:agents"]().then((m) => ({ default: m.Agents })));
@@ -413,6 +414,8 @@ export default function App() {
             rememberKinds(mine);
           } catch {
             /* fail-quiet: the default namespace alone */
+          } finally {
+            useStore.setState({ membershipSettled: true });
           }
           const land = authOffLanding(
             linkedNamespace(),
@@ -508,6 +511,8 @@ export default function App() {
           rememberKinds(mine); // the next visit's deep link knows its kind
         } catch {
           /* fail-quiet: fall back to the JWT claim alone */
+        } finally {
+          useStore.setState({ membershipSettled: true });
         }
         // A link's namespace opens when the account can read it, and is never saved as the
         // pick. One it cannot read leaves the page on the namespace a visit without the
@@ -847,6 +852,8 @@ export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState
       return <Policies />; // history-policy rules
     case "admin:suites":
       return <Suites />;
+    case "admin:legal_holds":
+      return <LegalHolds />;
     case "admin:activity":
       return <Audit />; // file unchanged, just relabelled
     case "admin:usage":

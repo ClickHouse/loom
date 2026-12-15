@@ -149,4 +149,21 @@ describe("sending a change", () => {
     ]);
     expect(toast).toHaveBeenCalledTimes(2);
   });
+
+  // Fails when a legal hold's refusal of an exclusion reads as a generic failure, loses the
+  // admin's way to the hold, or the unread holds' line says something other than nothing saved.
+  it("words a legal hold's refusal with the way to the hold", async () => {
+    const heldCopy = refusal(423, "LEGAL_HOLD", { hold_ids: ["H-7"], held: [DOC.source_uri], held_count: 1 }, "on H-7");
+    vi.mocked(api.excludeFromSource).mockRejectedValue(heldCopy);
+    expect(await sendExclusion(ID, "notes", DOC, "exclude")).toBe(false);
+    const [[text, kind, opts]] = toast.mock.calls as [string, string, { action?: { label: string } }][];
+    expect([text, kind, opts.action?.label]).toEqual(["on H-7", "error", "Open the hold"]);
+
+    vi.mocked(api.excludeFromSource).mockRejectedValue(refusal(503, "HOLDS_UNREADABLE", {}, "x"));
+    expect(await sendExclusion(ID, "notes", DOC, "exclude")).toBe(false);
+    expect(toast.mock.calls[1]?.[0]).toBe(
+      "Loom couldn't check legal holds, so nothing was saved. Try again in a minute.",
+    );
+    expect(toastErrorLine).not.toHaveBeenCalled();
+  });
 });

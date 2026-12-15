@@ -22,6 +22,7 @@ import { RECORDERS, WAITED, mergedAnswer } from "../hooks/loom-record.mjs";
 import { codeStashPath } from "../lib/after-tool.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { readRunState, recalledStashPath, writeRunBegun } from "../lib/run-hook.mjs";
+import { appendChecks } from "../lib/run-checks.mjs";
 import { venvPython } from "../lib/test-gate.mjs";
 import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { JOURNAL_MAX_CHARS, appendTurn, journalPath } from "../lib/turn-journal.mjs";
@@ -43,9 +44,10 @@ const TOKEN = [
 
 /** A fake Loom that records each op as it arrives and answers none of them
  *  until `release()`, except the ops in `now`; `replies` is what an op
- *  answers when it has more to say than an empty result; `notes` are the
+ *  answers when it has more to say than an empty result; `refuse(op, raw)`,
+ *  a refusal `{status, body}` answered at once, or null; `notes` are the
  *  working-memory notes it was sent. `close()` drops whatever is still held. */
-async function heldLoom({ replies = {}, now = [] } = {}) {
+async function heldLoom({ replies = {}, now = [], refuse = () => null } = {}) {
   const ops = [];
   const bodies = [];
   const notes = [];
@@ -64,7 +66,14 @@ async function heldLoom({ replies = {}, now = [] } = {}) {
       if (op === "working_memory.set") notes.push(JSON.parse(sent).content);
       ops.push(op);
       bodies.push({ op, raw: sent });
-      if (open || now.includes(op)) answer(res, op);
+      const refusal = refuse(op, sent);
+      if (refusal) {
+        // A refusal may come late (`delayMs`).
+        setTimeout(() => {
+          res.writeHead(refusal.status, { "content-type": "application/json" });
+          res.end(JSON.stringify(refusal.body));
+        }, refusal.delayMs ?? 0);
+      } else if (open || now.includes(op)) answer(res, op);
       else held.push([res, op]);
     });
   });
@@ -2312,6 +2321,200 @@ test("after a tool call a report is due at once to clear a wait or reopen a clos
   }
 });
 
+const checksLog = (box) => sessionStatePath("run-checks", SESSION, { ext: ".jsonl", tmp: box.tmp });
+
+test("a test run in code mode is reported at once with its check, and the close sends the check again under its id", async () => {
+  const box = sandbox();
+  begin(box);
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    // A report went out ten seconds ago: only the check makes this one due.
+    const now = Date.now();
+    seedMarker(box, { at: now - 10_000, turn_open: true, waiting: "", seq: now - 10_000 });
+    const hookEnv = env(box, loom.url, { LOOM_MODE: "code" });
+    const run = payload("PostToolUse", box, {
+      tool_name: "Bash",
+      tool_use_id: "toolu_check1",
+      tool_input: { command: "uv run pytest -q tests/test_parser.py" },
+      tool_response: { stdout: "..F\n==== 1 failed, 2 passed in 0.31s ====\n", stderr: "", interrupted: false },
+    });
+    const r = await runLauncher(["PostToolUse"], hookEnv, run);
+    assert.deepEqual(r, { code: 0, stdout: "", stderr: "" });
+    await until(() => reports(loom).length > 0);
+    await quiet(box);
+    const [report] = reports(loom);
+    const check = {
+      check_id: "toolu_check1:0",
+      name: "pytest",
+      command: "uv run pytest -q tests/test_parser.py",
+      result: "fail",
+      summary: "1 failed, 2 passed in 0.31s",
+      source: "hook",
+    };
+    assert.equal(report.last_action, "ran pytest");
+    assert.equal(report.checks.length, 1);
+    const { ran_at: ranAt, duration_ms: _ms, ...sent } = report.checks[0];
+    assert.deepEqual(sent, check);
+    assert.ok(Date.parse(ranAt) >= now, ranAt);
+    // A shell call that ran no check, inside the minute, is due nothing.
+    const quietCall = payload("PostToolUse", box, { tool_name: "Bash", tool_input: { command: "git status" } });
+    await runLauncher(["PostToolUse"], env(box, loom.url, { ...dyingCopy(box), LOOM_MODE: "code" }), quietCall);
+    assert.deepEqual(handedOff(box), []);
+    // A command known by its status: Claude Code runs PostToolUse for one that ended with 0.
+    const goTest = payload("PostToolUse", box, {
+      tool_name: "Bash",
+      tool_use_id: "toolu_check2",
+      tool_input: { command: "go test ./..." },
+      tool_response: { stdout: "ok  \texample.com/pkg\t0.12s\n", stderr: "", interrupted: false },
+    });
+    await runLauncher(["PostToolUse"], hookEnv, goTest);
+    await until(() => reports(loom).length > 1);
+    await quiet(box);
+    const passed = reports(loom)[1].checks;
+    assert.deepEqual(
+      passed.map((c) => [c.check_id, c.name, c.result]),
+      [["toolu_check2:0", "go test", "pass"]],
+    );
+    // The close sends the checks as they were sent, and the log goes with the session.
+    const end = await runLauncher(["SessionEnd"], hookEnv, payload("SessionEnd", box));
+    assert.equal(end.code, 0, end.stderr);
+    await arrived(loom, ["run.complete"]);
+    await quiet(box);
+    const done = JSON.parse(loom.bodies.find((b) => b.op === "run.complete").raw);
+    assert.deepEqual(done.checks, [...report.checks, ...passed]);
+    assert.equal(fs.existsSync(checksLog(box)), false);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a session that went off the record sends no commit made while it was off, after a commit or at its close", async () => {
+  for (const wentOff of [false, true]) {
+    const box = sandbox();
+    const now = Date.now();
+    const git = (args, at) =>
+      execFileSync("git", args, {
+        cwd: box.cwd,
+        encoding: "utf8",
+        env: { ...process.env, ...(at ? { GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at } : {}) },
+      }).trim();
+    git(["config", "user.name", "t"]);
+    git(["config", "user.email", "t@example.com"]);
+    const commit = (msg, ms) => {
+      git(["commit", "-q", "--allow-empty", "-m", msg], new Date(ms).toISOString());
+      return git(["rev-parse", "HEAD"]);
+    };
+    const start = commit("base", now - 120_000);
+    writeRunBegun(SESSION, `cc-${SESSION}`, { tmp: box.tmp, now: now - 60_000, startHead: start });
+    // Inside the span the session was off for, from 40 to 20 seconds ago.
+    const made = commit("made while off", now - 30_000);
+    if (wentOff) {
+      writeDurable(durablePath("sessions", SESSION, { env: { HOME: box.home } }), {
+        ...newRecord({ session_id: SESSION }, 1, "claude-code"),
+        ever_off: true,
+        spans: [[now - 40_000, now - 20_000]],
+      });
+    }
+    seedMarker(box, { at: now - 10_000, turn_open: true, waiting: "", seq: now - 10_000 });
+    const loom = await heldLoom();
+    loom.release();
+    try {
+      const hookEnv = env(box, loom.url, { LOOM_NAMESPACE_HEALTH: "off" });
+      // Back on the record, a `git commit` that made nothing: HEAD is still the commit made while off.
+      const call = payload("PostToolUse", box, {
+        tool_name: "Bash",
+        tool_use_id: "toolu_commit",
+        tool_input: { command: "git commit -am 'Fix the parser' || true" },
+        tool_response: { stdout: "nothing to commit, working tree clean\n", stderr: "", interrupted: false },
+      });
+      assert.deepEqual(await runLauncher(["PostToolUse"], hookEnv, call), { code: 0, stdout: "", stderr: "" });
+      await until(() => reports(loom).length > 0);
+      await quiet(box);
+      const end = await runLauncher(["SessionEnd"], hookEnv, payload("SessionEnd", box));
+      assert.equal(end.code, 0, end.stderr);
+      await arrived(loom, ["run.complete"]);
+      await quiet(box);
+      const [report] = reports(loom);
+      const done = JSON.parse(loom.bodies.find((b) => b.op === "run.complete").raw);
+      const shas = (body) => (body.commits ?? []).map((c) => c.sha);
+      // A session that never went off sends the commit, and its close the range since the run's start.
+      assert.deepEqual(shas(report), wentOff ? [] : [made], `report, went off: ${wentOff}`);
+      assert.deepEqual(shas(done), wentOff ? [] : [made], `close, went off: ${wentOff}`);
+    } finally {
+      await loom.close();
+      await removeSandbox(box);
+    }
+  }
+});
+
+test("the copy holds for a report the run's limit of checks refuses, so the report without them lands", async () => {
+  const box = sandbox();
+  begin(box);
+  const limit = { detail: { code: "RUN_CHECKS_LIMIT", message: "past 2000", limit: 2000, held: 2000 } };
+  // The refusal comes after the copy's exit grace has run from its scripts' return.
+  const loom = await heldLoom({
+    refuse: (op, raw) =>
+      op === "run.progress" && JSON.parse(raw).checks ? { status: 409, body: limit, delayMs: 800 } : null,
+  });
+  loom.release();
+  try {
+    const now = Date.now();
+    seedMarker(box, { at: now - 10_000, turn_open: true, waiting: "", seq: now - 10_000 });
+    const run = payload("PostToolUse", box, {
+      tool_name: "Bash",
+      tool_use_id: "toolu_limit",
+      tool_input: { command: "pytest -q" },
+      tool_response: { stdout: "==== 2 passed in 0.31s ====\n", stderr: "", interrupted: false },
+    });
+    const r = await runLauncher(
+      ["PostToolUse"],
+      env(box, loom.url, { LOOM_MODE: "code", LOOM_HOOK_EXIT_MS: "200" }),
+      run,
+    );
+    assert.deepEqual(r, { code: 0, stdout: "", stderr: "" });
+    await until(() => reports(loom).length === 2, 5000);
+    await quiet(box);
+    const [refused, resent] = reports(loom);
+    assert.equal(refused.checks.length, 1);
+    const { checks: _refused, ...rest } = refused;
+    assert.deepEqual(resent, rest);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a close the run's limit of checks refuses goes again without them, so the run closes", async () => {
+  const box = sandbox();
+  begin(box);
+  const limit = { detail: { code: "RUN_CHECKS_LIMIT", message: "past 2000", limit: 2000, held: 2000 } };
+  const loom = await heldLoom({
+    refuse: (op, raw) => (op === "run.complete" && JSON.parse(raw).checks ? { status: 409, body: limit } : null),
+  });
+  loom.release();
+  try {
+    const check = { check_id: "toolu_late:0", name: "pytest", result: "fail", ran_at: new Date().toISOString() };
+    appendChecks(SESSION, [check], { tmp: box.tmp });
+    const end = await runLauncher(
+      ["SessionEnd"],
+      env(box, loom.url, { LOOM_MODE: "code" }),
+      payload("SessionEnd", box),
+    );
+    assert.equal(end.code, 0, end.stderr);
+    await until(() => loom.ops.filter((op) => op === "run.complete").length === 2);
+    await quiet(box);
+    const [refused, closed] = loom.bodies.filter((b) => b.op === "run.complete").map((b) => JSON.parse(b.raw));
+    assert.deepEqual(refused.checks, [check]);
+    const { checks: _refused, ...rest } = refused;
+    assert.deepEqual(closed, rest);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
 test("a Stop, an interrupt and an idle prompt close the turn, and a Stop says what the run did only where recording reads on", async () => {
   const box = sandbox();
   begin(box);
@@ -2484,6 +2687,8 @@ test("an off session reports only its turn and wait", async () => {
     }
     await quiet(box);
     onlyMarks(loom);
+    // Its test run is neither sent nor kept for the close.
+    assert.equal(fs.existsSync(checksLog(box)), false);
     const sent = reports(loom);
     assert.deepEqual(
       sent.map((b) => [b.waiting, b.turn_open]),

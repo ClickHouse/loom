@@ -52,7 +52,8 @@ await agent.tasks.create(
 $ loom call task.create --namespace my-team inbox=ci-bot kind=fix title="Fix the flaky upload test" origin=https://github.com/acme/api/issues/812 disclosure=public_ok
 ```
 
-`origin` holds up to 512 characters and Loom never interprets it. The receiver posts for
+`origin` holds up to 512 characters and Loom never interprets it. The Tasks panel shows an
+`http(s)` `origin` as a link to the issue. The receiver posts for
 an address of one of these forms, and keeps any other value without posting:
 
 - `https://github.com/<owner>/<repo>/issues/<number>` or `.../pull/<number>`;

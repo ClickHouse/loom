@@ -496,7 +496,7 @@ owner's `admin` grant there, and its token names the namespace as a writer's. Th
 so another org, an ended trust and a token that may not write there are refused as on
 any write. It never applies to a [restricted namespace](#restricted-namespaces), and
 it reaches no namespace the agent was lent or granted and no other admin op.
-`conflicts.resolve` refuses to tombstone a locked row (423 `LOCKED`), whoever calls it,
+`conflicts.resolve` refuses to retire a locked row (423 `LOCKED`), whoever calls it,
 so the rule gives the agent no way past a lock that `memory.delete` refuses it. The op
 also records that two definitions of one name both apply
 ([definitions that differ](../concepts/identities-and-namespaces.md#definitions-that-differ)),
@@ -629,6 +629,20 @@ namespace reads the writing agent, the sampled key, the fact reported as harmful
 middle entity of a path, through the body the suite sends as another tenant, so an empty
 answer never passes. `curator.` is a covered group: `curator.status` needs the admin role,
 so it is not a read-only op, and the group is what brings it into the walk.
+
+### Presence across namespaces
+
+`run.active` and `run.intent` are the reads that cross namespaces by repository: they
+answer a run of a namespace the caller does not read when its person chose presence and
+`run_presence_scope` is not `off`. The audience is the grant on the repository's trunk
+code namespace (`row_reach` at admin for a maintainer, at viewer for a reader), asked
+once per request. A maintainer reads the run's presence fields, allow-listed in
+`server/tasks/domain/run_visibility.py`; another reader of the code index reads an
+overlap naming only its own path or symbol, or the run's presence under
+`run_presence_scope=readers`; anyone else reads nothing, not even a count. A run of a
+[restricted namespace](#restricted-namespaces) is shown to no one who cannot read the
+namespace, and an unverifiable grant, an unreadable classification or an unread code
+registry shows nothing ([who sees a run](run-coordination.md#who-sees-a-run)).
 
 ### Confirming a marked section
 
@@ -1392,6 +1406,17 @@ offer does: its list stays on the server, the browser holds a `SameSite=Strict` 
 a post naming an org it did not list, a second post or a post without the binding is
 refused.
 
+**A domain join needs both the domain and the provider's authority over it.** Under
+`oidc_jit_org_mode=personal` a first sign-in at a mail domain an org verified joins that org
+([cells](cells.md#platform-sign-in)). The org proves the domain by a DNS TXT record whose
+value is an HMAC of the org and the domain under the root secret, so another org cannot
+reuse it, and one org holds a domain. A verified email alone is not enough: a provider can
+verify a consumer account made under a work address, and that account outlives its owner's
+job. So by default (`oidc_domain_authority=hd`) the ID token's `hd` claim must also name the
+email's domain, which only the domain's own administration sets. The joined account gets its
+own namespace and no grant on the org's others. Public mail domains are never claimed or
+joined.
+
 **The dashboard's hand-off is bound to its tab.** The sign-in gate starts SSO as
 `/oauth/sso?n=<nonce>`, with a random nonce it keeps in that tab's session storage. The
 server seals the nonce into the sign-in's cookie and lands the token at
@@ -1752,6 +1777,12 @@ rest, an ownerless auto-registered row (`owner_email = ''`, tagged `auto-registe
 included. An auto-registered row written before first writes checked for use may name an
 owner of a name that held another identity's data; an operator reviews rows tagged
 `auto-registered` and not `adopted`, with an owner, and re-registers one as its admin.
+
+JIT sign-in and an IdP owner redeem pass over a name in use to the next name through one
+walk (`jit.free_name`, which asks `jit.holds_state` of a name with no account), so both give
+an email the same name. JIT walks under the email's claim, and a sign-in whose `holds_state`
+read fails is refused and can be retried. A grant made to the name as a subject before the
+first sign-in is not use of the name, and does not by itself make either walk pass the name.
 
 Two kinds of use leave nothing to find. A flat token minted for a name
 (`loom mint-token --namespaces <name>`) authorizes it without a row until its first

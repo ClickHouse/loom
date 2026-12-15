@@ -73,6 +73,10 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("code.search", "lesson_namespaces"): "server.memory.app.code_plane_reads.lesson_namespaces",
     ("code.verify_citations", "base_namespace"): "server.code.app.citations._readable_namespaces",
     ("knowledge.search", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
+    # Each name through `readable_namespaces` before any definition is read.
+    ("knowledge.search", "glossary_namespaces"): (
+        "server.knowledge.app.glossary_search.compared_namespaces"
+    ),
     ("knowledge.list", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("knowledge.grep", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("knowledge.covering", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
@@ -86,6 +90,9 @@ AUTHORIZED: dict[tuple[str, str], str] = {
         "run_namespaces",
     ): "server.knowledge.app.readable.readable_namespaces",
     ("knowledge.move", "to_namespace"): "server.knowledge.app.move.handle_knowledge_move",
+    # each named namespace passes row_reach at admin; `["*"]` needs an org admin and
+    # reads only what its org-wide view may (`_org_wide_scope`)
+    ("knowledge.legal_hold.list", "namespaces"): "server.knowledge.app.legal_holds._named_scope",
     ("memory.for_file", "extra_namespaces"): "server.memory.app.for_file._readable_extras",
     ("memory.cross_promote", "from_namespace"): _PROMOTE,
     ("memory.cross_promote", "to_namespace"): _PROMOTE,
@@ -122,6 +129,7 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("task.pull", "inbox"): _READABLE_INBOX,
     ("task.list", "inbox"): _READABLE_INBOX,
     ("task.counts", "inbox"): _READABLE_INBOX,
+    ("task.counts", "question_namespaces"): "server.knowledge.app.readable.readable_subset",
     ("task.updates", "inbox"): _READABLE_INBOX,
     ("inbox.policy_set", "inbox"): "server.tasks.app.common._require_admin_side",
     ("inbox.policy_list", "inbox"): _READABLE_INBOX,

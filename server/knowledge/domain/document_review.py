@@ -123,11 +123,12 @@ ROUTES: tuple[Route, ...] = (
             "internal:recheck-hidden",
             "internal:erasure",
             "internal:retention",
+            "internal:privacy-removal",
             "internal:namespace-delete",
         ),
         "the text's owner (a source, the repository mirror, an operator command, erasure, "
-        "retention, namespace deletion) or a rewrite of the stored revision's own text: "
-        "never refused",
+        "retention, a privacy removal, namespace deletion) or a rewrite of the stored "
+        "revision's own text: never refused",
     ),
 )
 
@@ -140,6 +141,7 @@ _CONFIGURES = (
     "from review, writes its documents"
 )
 _READS = "reads only, behind a writer or admin role, an audit row or a model call"
+_HOLDS = "records, changes or releases a legal hold, which keeps documents and writes none"
 
 NO_DOCUMENT_CHANGE: Mapping[str, str] = {
     **dict.fromkeys(
@@ -201,8 +203,18 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
             "knowledge.source.worker_resources",
             "knowledge.source.worker_preview",
             "knowledge.source.worker_assign_preview",
+            "knowledge.legal_hold.list",
+            "knowledge.legal_hold.get",
         ),
         _READS,
+    ),
+    **dict.fromkeys(
+        (
+            "knowledge.legal_hold.place",
+            "knowledge.legal_hold.update",
+            "knowledge.legal_hold.release",
+        ),
+        _HOLDS,
     ),
 }
 

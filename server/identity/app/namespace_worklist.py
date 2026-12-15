@@ -24,9 +24,17 @@ from server.identity.api.models_worklist import (
     WorklistNotListed,
 )
 from server.identity.app.request_scope import request_scope
+from server.knowledge.app.drafts import open_draft_out
 from server.memory.app import worklist
+from server.memory.app.decision_trust import apply_page_trust
 from server.memory.app.search import pg_validation
-from server.memory.domain.worklist import GRADED_COVERS, SERVED_COVERS, UPSTREAM_CHANGED, Caller
+from server.memory.domain.worklist import (
+    GRADED_COVERS,
+    SERVED_COVERS,
+    UPSTREAM_CHANGED,
+    Caller,
+    Entry,
+)
 from server.operations.base import Role
 from server.settings import settings
 
@@ -68,7 +76,13 @@ async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceW
             caller=caller,
             kinds=input.kinds,
             upstream_key=input.upstream_key,
+            count_only=input.count_only,
         )
+    items = [WorklistItem(**vars(item)) for item in found.items]
+    # A decision's trust fields, one read for the page; the items are the namespace's.
+    await apply_page_trust(
+        input.org, [(i, {**vars(i), "namespace": input.namespace}) for i in items]
+    )
     return NamespaceWorklistOutput(
         org=input.org,
         namespace=input.namespace,
@@ -88,8 +102,8 @@ async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceW
             )
             for c in found.kinds
         ],
-        items=[WorklistItem(**vars(item)) for item in found.items],
-        entries=[WorklistEntry(**vars(entry)) for entry in found.entries],
+        items=items,
+        entries=[_entry_out(entry) for entry in found.entries],
         not_listed=[WorklistNotListed(**vars(kind)) for kind in found.not_listed],
         unknown_kinds=found.unknown_kinds,
         served_recorded=found.served_total > 0,
@@ -100,3 +114,9 @@ async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceW
         fallback_steward=found.fallback_steward,
         fallback_problem=found.fallback_problem,
     )
+
+
+def _entry_out(entry: Entry) -> WorklistEntry:
+    waiting = entry.open_drafts
+    served = [open_draft_out(d) for d in waiting] if waiting is not None else None
+    return WorklistEntry(**{**vars(entry), "open_drafts": served})

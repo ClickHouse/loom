@@ -124,6 +124,18 @@ _EXPECTED_MUTATIONS = Counter(
         # mutation and not a lightweight delete
         # (test_no_lightweight_delete_names_a_table_that_carries_a_projection).
         ("server/memory/store/edge_row_links.py", "entity_edge_rows", "DELETE"): 2,
+        # The one-time identity pass deletes the link rows it re-derived under another
+        # name, once their replacements are inserted: a full mutation, waited for on every
+        # replica, at most one per table per pass and none while one is unfinished.
+        ("server/memory/store/entity_repair.py", "entity_edge_rows", "DELETE"): 1,
+        ("server/memory/store/entity_repair.py", "entity_triple_rows", "DELETE"): 1,
+        # The decision purge (server/memory/app/decision_purge.py) deletes a group's rows of
+        # the tables that carry a projection: each sent once per group of 500 keys, only
+        # when the table holds a row of the group and runs no mutation, never waited on;
+        # the history's only once no entity row of the keys' ids is left.
+        ("server/memory/store/decision_purge.py", "memory_versions", "DELETE"): 1,
+        ("server/memory/store/decision_purge.py", "entity_edge_rows", "DELETE"): 1,
+        ("server/memory/store/decision_purge.py", "entity_triple_rows", "DELETE"): 1,
         # skill.delete removes text an administrator asked to remove; not waited on.
         ("server/identity/store/skills.py", "skills", "DELETE"): 1,
         # Not a mutation: an erasure drops whole partitions of the index table, because

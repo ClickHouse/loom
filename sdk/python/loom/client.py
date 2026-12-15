@@ -220,6 +220,14 @@ class CodeOps:
             "_ops.CodeBlameRangeOutput", await self._agent.call("code.blame_range", body, **options)
         )
 
+    async def branch_diff(
+        self, body: _ops.CodeBranchDiffBody | None = None, /, **options: Any
+    ) -> _ops.CodeBranchDiffOutput:
+        """`code.branch.diff`."""
+        return cast(
+            "_ops.CodeBranchDiffOutput", await self._agent.call("code.branch.diff", body, **options)
+        )
+
     async def calibrate(
         self, body: _ops.CodeCalibrateBody | None = None, /, **options: Any
     ) -> _ops.CodeCalibrateOutput:
@@ -242,6 +250,14 @@ class CodeOps:
         """`code.callers`."""
         return cast(
             "_ops.CodeCallersOutput", await self._agent.call("code.callers", body, **options)
+        )
+
+    async def catch_up(
+        self, body: _ops.CodeCatchUpBody | None = None, /, **options: Any
+    ) -> _ops.CodeCatchUpOutput:
+        """`code.catch_up`."""
+        return cast(
+            "_ops.CodeCatchUpOutput", await self._agent.call("code.catch_up", body, **options)
         )
 
     async def changed_paths(
@@ -695,6 +711,12 @@ class CodeOps:
             "_ops.CodeVerifyCitationsOutput",
             await self._agent.call("code.verify_citations", body, **options),
         )
+
+    async def why(
+        self, body: _ops.CodeWhyBody | None = None, /, **options: Any
+    ) -> _ops.CodeWhyOutput:
+        """`code.why`."""
+        return cast("_ops.CodeWhyOutput", await self._agent.call("code.why", body, **options))
 
 
 class CollectionOps:
@@ -1178,6 +1200,32 @@ class DecisionOps:
         """`decision.record`."""
         return cast(
             "_ops.DecisionRecordOutput", await self._agent.call("decision.record", body, **options)
+        )
+
+
+class EntityOps:
+    """The `entity.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def decide(
+        self, body: _ops.EntityDecideBody | None = None, /, **options: Any
+    ) -> _ops.EntityDecideOutput:
+        """`entity.decide`."""
+        return cast(
+            "_ops.EntityDecideOutput", await self._agent.call("entity.decide", body, **options)
+        )
+
+    async def history(
+        self, body: _ops.EntityHistoryBody | None = None, /, **options: Any
+    ) -> _ops.EntityHistoryOutput:
+        """`entity.history`."""
+        return cast(
+            "_ops.EntityHistoryOutput", await self._agent.call("entity.history", body, **options)
         )
 
 
@@ -1828,6 +1876,51 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeInspectOutput",
             await self._agent.call("knowledge.inspect", body, **options),
+        )
+
+    async def legal_hold_get(
+        self, body: _ops.KnowledgeLegalHoldGetBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeLegalHoldGetOutput:
+        """`knowledge.legal_hold.get`."""
+        return cast(
+            "_ops.KnowledgeLegalHoldGetOutput",
+            await self._agent.call("knowledge.legal_hold.get", body, **options),
+        )
+
+    async def legal_hold_list(
+        self, body: _ops.KnowledgeLegalHoldListBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeLegalHoldListOutput:
+        """`knowledge.legal_hold.list`."""
+        return cast(
+            "_ops.KnowledgeLegalHoldListOutput",
+            await self._agent.call("knowledge.legal_hold.list", body, **options),
+        )
+
+    async def legal_hold_place(
+        self, body: _ops.KnowledgeLegalHoldPlaceBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeLegalHoldPlaceOutput:
+        """`knowledge.legal_hold.place`."""
+        return cast(
+            "_ops.KnowledgeLegalHoldPlaceOutput",
+            await self._agent.call("knowledge.legal_hold.place", body, **options),
+        )
+
+    async def legal_hold_release(
+        self, body: _ops.KnowledgeLegalHoldReleaseBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeLegalHoldReleaseOutput:
+        """`knowledge.legal_hold.release`."""
+        return cast(
+            "_ops.KnowledgeLegalHoldReleaseOutput",
+            await self._agent.call("knowledge.legal_hold.release", body, **options),
+        )
+
+    async def legal_hold_update(
+        self, body: _ops.KnowledgeLegalHoldUpdateBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeLegalHoldUpdateOutput:
+        """`knowledge.legal_hold.update`."""
+        return cast(
+            "_ops.KnowledgeLegalHoldUpdateOutput",
+            await self._agent.call("knowledge.legal_hold.update", body, **options),
         )
 
     async def list(
@@ -3692,6 +3785,40 @@ class OrgOps:
         """`org.delete`."""
         return cast("_ops.Org", await self._agent.call("org.delete", body, **options))
 
+    async def domain_add(
+        self, body: _ops.OrgDomainAddBody | None = None, /, **options: Any
+    ) -> _ops.OrgDomainAddOutput:
+        """`org.domain.add`."""
+        return cast(
+            "_ops.OrgDomainAddOutput", await self._agent.call("org.domain.add", body, **options)
+        )
+
+    async def domain_list(
+        self, body: _ops.OrgDomainListBody | None = None, /, **options: Any
+    ) -> _ops.OrgDomainListOutput:
+        """`org.domain.list`."""
+        return cast(
+            "_ops.OrgDomainListOutput", await self._agent.call("org.domain.list", body, **options)
+        )
+
+    async def domain_remove(
+        self, body: _ops.OrgDomainRemoveBody | None = None, /, **options: Any
+    ) -> _ops.OrgDomainRemoveOutput:
+        """`org.domain.remove`."""
+        return cast(
+            "_ops.OrgDomainRemoveOutput",
+            await self._agent.call("org.domain.remove", body, **options),
+        )
+
+    async def domain_verify(
+        self, body: _ops.OrgDomainVerifyBody | None = None, /, **options: Any
+    ) -> _ops.OrgDomainVerifyOutput:
+        """`org.domain.verify`."""
+        return cast(
+            "_ops.OrgDomainVerifyOutput",
+            await self._agent.call("org.domain.verify", body, **options),
+        )
+
     async def get(self, body: _ops.OrgGetBody | None = None, /, **options: Any) -> _ops.Org:
         """`org.get`."""
         return cast("_ops.Org", await self._agent.call("org.get", body, **options))
@@ -4009,6 +4136,32 @@ class ProfileSchemaOps:
         )
 
 
+class QuestionOps:
+    """The `question.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def answer(
+        self, body: _ops.QuestionAnswerBody | None = None, /, **options: Any
+    ) -> _ops.QuestionAnswerOutput:
+        """`question.answer`."""
+        return cast(
+            "_ops.QuestionAnswerOutput", await self._agent.call("question.answer", body, **options)
+        )
+
+    async def ask(
+        self, body: _ops.QuestionAskBody | None = None, /, **options: Any
+    ) -> _ops.QuestionAskOutput:
+        """`question.ask`."""
+        return cast(
+            "_ops.QuestionAskOutput", await self._agent.call("question.ask", body, **options)
+        )
+
+
 class RunOps:
     """The `run.*` operations."""
 
@@ -4058,6 +4211,12 @@ class RunOps:
     ) -> _ops.RunGradeOutput:
         """`run.grade`."""
         return cast("_ops.RunGradeOutput", await self._agent.call("run.grade", body, **options))
+
+    async def intent(
+        self, body: _ops.RunIntentBody | None = None, /, **options: Any
+    ) -> _ops.RunIntentOutput:
+        """`run.intent`."""
+        return cast("_ops.RunIntentOutput", await self._agent.call("run.intent", body, **options))
 
     async def list(
         self, body: _ops.RunListBody | None = None, /, **options: Any
@@ -4728,6 +4887,7 @@ class OpsClient:
         self.cost: CostOps = CostOps(agent)
         self.curator: CuratorOps = CuratorOps(agent)
         self.decision: DecisionOps = DecisionOps(agent)
+        self.entity: EntityOps = EntityOps(agent)
         self.erasure: ErasureOps = ErasureOps(agent)
         self.extraction_policy: ExtractionPolicyOps = ExtractionPolicyOps(agent)
         self.facts: FactsOps = FactsOps(agent)
@@ -4749,6 +4909,7 @@ class OpsClient:
         self.procedure: ProcedureOps = ProcedureOps(agent)
         self.profile: ProfileOps = ProfileOps(agent)
         self.profile_schema: ProfileSchemaOps = ProfileSchemaOps(agent)
+        self.question: QuestionOps = QuestionOps(agent)
         self.run: RunOps = RunOps(agent)
         self.search: SearchOps = SearchOps(agent)
         self.session: SessionOps = SessionOps(agent)

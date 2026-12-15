@@ -25,6 +25,7 @@ Pass the run_id on writes (memory.set, memory.update, observe.record). On a read
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import time
 import uuid
 from collections.abc import Coroutine, Mapping, Sequence
@@ -39,8 +40,8 @@ _ACTIVE_RUN: ContextVar[RunScope | None] = ContextVar("loom_active_run", default
 
 def current_run() -> RunScope | None:
     """The scope of the run the caller is inside, or None. Inside a `SyncAgent` scope it
-    is that `SyncRunScope`, whose `progress`, `check`, `note`, `append_note` and `trace`
-    block."""
+    is that `SyncRunScope`, whose `progress`, `check`, `intent`, `note`, `append_note` and
+    `trace` block."""
     return _ACTIVE_RUN.get()
 
 
@@ -83,6 +84,16 @@ def check(
         "ran_at": ran_at.isoformat() if isinstance(ran_at, datetime) else ran_at,
     }
     out.update({k: v for k, v in optional.items() if v})
+    return out
+
+
+def _wire_commit(commit: Mapping[str, Any]) -> dict[str, Any]:
+    """One commit of `commits` as the body carries it: a `datetime` `committed_at` as ISO
+    8601 text."""
+    out = dict(commit)
+    at = out.get("committed_at")
+    if isinstance(at, datetime):
+        out["committed_at"] = at.isoformat()
     return out
 
 
@@ -305,6 +316,7 @@ if TYPE_CHECKING:
     from concurrent.futures import Future
 
     from loom.agent import Agent
+    from loom.questions import Question
 
 
 class RunClient:
@@ -350,9 +362,11 @@ class RunClient:
         `repo` (`host/owner/name`, a remote URL or `owner/name`), `branch`,
         `head_sha`, `base_commit` and `task_id` go to the run's live state;
         `presence` is the run's choice of whether people outside its namespace
-        may see that it runs (no answer shows a run outside its namespace);
-        None sends no choice, so a re-begin keeps the stored one and a run no
-        begin chose for stays `off`. Each is sent only when set."""
+        may see that it runs: `on` shows its presence (never its goal or
+        replies) to its repository's maintainers, as the deployment's
+        `run_presence_scope` allows; None sends no choice, so a re-begin keeps
+        the stored one and a run no begin chose for stays `off`. Each is sent
+        only when set."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
@@ -404,6 +418,8 @@ class RunClient:
         base_commit: str | None = None,
         task_id: str | None = None,
         checks: Sequence[Mapping[str, Any]] | None = None,
+        commits: Sequence[Mapping[str, Any]] | None = None,
+        pr_number: int | None = None,
     ) -> dict[str, Any]:
         """Report a run's live state: what it is doing, whether a turn is open
         (`turn_open`), what waits on the person (`waiting`; "" clears), its last
@@ -412,9 +428,13 @@ class RunClient:
         one than the server holds is not applied). `checks` = the checks the run
         ran, at most 50 (`check(...)` builds one), stored whatever the run's
         status; a run past 2,000 distinct check ids refuses them
-        (`RUN_CHECKS_LIMIT`). Returns {run_id, state_recorded, checks_recorded,
-        live_signal_at, skipped}: `skipped` names each field not applied, as
-        "field: reason"."""
+        (`RUN_CHECKS_LIMIT`). `commits` = the commits the run made, at most 50,
+        each {sha, branch, subject, committed_at} (`committed_at` a datetime or ISO
+        8601 text), stored once a sha; `pr_number` = the pull request the run
+        opened, which links its commits on its branch made before it merged; both
+        need the run's repository. Returns {run_id, state_recorded,
+        checks_recorded, commits_recorded, live_signal_at, skipped}: `skipped`
+        names each field not applied, as "field: reason"."""
         fields = {
             "doing": doing,
             "turn_open": turn_open,
@@ -435,7 +455,51 @@ class RunClient:
         }
         if checks:
             payload["checks"] = [dict(c) for c in checks]
+        if commits:
+            payload["commits"] = [_wire_commit(c) for c in commits]
+        if pr_number is not None:
+            payload["pr_number"] = pr_number
         return await self._agent.transport.post("/v1/run.progress", payload)
+
+    async def intent(
+        self,
+        run_id: str = "",
+        *,
+        paths: Sequence[str] | None = None,
+        symbols: Sequence[str] | None = None,
+        diff: str = "",
+        summary: str = "",
+        source: Literal["edited", "declared"] = "declared",
+        repo: str = "",
+        branch: str = "",
+        subagent: str = "",
+    ) -> dict[str, Any]:
+        """Record what a run is changing (repository-relative `paths`, qualified
+        `symbols`, a unified `diff`) and hear of the other active runs on the same
+        code. `run_id` "" names the run the ambient run header names. `source`
+        "declared" is what the run plans, with a one-sentence `summary`; "edited" is
+        what it has changed. Returns {recorded, run_id, overlaps, changed_on_trunk,
+        cause, truncated}: each overlap names its `kind` (`same_path`,
+        `same_symbol`, `radius`), the file or symbol, and the other run;
+        `changed_on_trunk` lists, on a declared call, the files that changed on trunk
+        since the run's base commit."""
+        fields: dict[str, Any] = {
+            "run_id": run_id,
+            "paths": list(paths or []),
+            "symbols": list(symbols or []),
+            "diff": diff,
+            "summary": summary,
+            "repo": repo,
+            "branch": branch,
+            "subagent": subagent,
+        }
+        payload: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace,
+            "source": source,
+            **{k: v for k, v in fields.items() if v},
+        }
+        return await self._agent.transport.post("/v1/run.intent", payload)
 
     async def complete(
         self,
@@ -456,6 +520,8 @@ class RunClient:
         used_versions: list[int | str] | None = None,
         summary: Mapping[str, Any] | None = None,
         checks: Sequence[Mapping[str, Any]] | None = None,
+        commits: Sequence[Mapping[str, Any]] | None = None,
+        pr_number: int | None = None,
     ) -> dict[str, Any]:
         """Close a run once. `memories_used` = memory_keys you relied on;
         `used_versions` = the version of each of them, in the same order (as
@@ -471,10 +537,12 @@ class RunClient:
         `reflection` memory, excluded from plain recall (search it with
         memory_type="reflection"). `summary` = {"done": what the run did,
         "dropped": [what it set out to do and dropped]}, stored on the run;
-        omitted keeps the stored one. `checks` = the checks the run ran, as
-        `progress` takes them. Returns {run_id, status, duration_ms,
+        omitted keeps the stored one. `checks`, `commits` and `pr_number` = the
+        checks the run ran, the commits it made and the pull request it opened,
+        as `progress` takes them. Returns {run_id, status, duration_ms,
         used_applied, evidence_applied, undelivered, memories_written,
-        recalled, observations, reflection_key, checks_recorded}."""
+        recalled, observations, reflection_key, checks_recorded,
+        commits_recorded}."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
@@ -505,6 +573,10 @@ class RunClient:
             payload["summary"] = dict(summary)
         if checks:
             payload["checks"] = [dict(c) for c in checks]
+        if commits:
+            payload["commits"] = [_wire_commit(c) for c in commits]
+        if pr_number is not None:
+            payload["pr_number"] = pr_number
         return await self._agent.transport.post("/v1/run.complete", payload)
 
     async def retract_credit(
@@ -558,9 +630,12 @@ class RunClient:
         actors: Sequence[str] | None = None,
         clients: Sequence[str] | None = None,
         task_id: str = "",
+        pr_number: int = 0,
         closed_within_seconds: int = 0,
         stuck_idle_seconds: int | None = None,
         limit: int = 100,
+        my_repos: bool = False,
+        with_intents: bool = False,
     ) -> dict[str, Any]:
         """The active runs of the agent's namespace and of `namespaces` (at most
         20; one the caller cannot read is left out and missing from
@@ -570,10 +645,25 @@ class RunClient:
         `checks`; the caller's own runs first (`own`, with `cwd`). `repos`,
         `states`, `mine`, `actors`, `clients` and `task_id` keep the runs that
         match; `closed_within_seconds` adds the runs closed that recently (above
-        a day only with `task_id`); `stuck_idle_seconds` replaces the
-        deployment's idle window for this call. Returns {runs, truncated,
-        namespaces_read, generated_at}. Each filter is sent only when set; a server
-        that predates the op answers 404 (`NotFound`)."""
+        a day only with `task_id` or `pr_number`); `stuck_idle_seconds` replaces
+        the deployment's idle window for this call. In the repositories `repos`
+        names, and with `my_repos` those of the caller's own active runs, the
+        active runs of other namespaces are listed as presence
+        (`presence_only`: no goal, `doing` or replies) when the caller maintains
+        the repository, or, under the deployment's `readers` scope, reads its
+        code index; `repos_read` says, for each, why none were.
+        `with_intents` adds each run's `intents`: the files it changes and its
+        overlaps with other live runs. Returns {runs, truncated,
+        namespaces_read, repos_read, presence_scope, generated_at}. Each filter
+        is sent only when set; a server that predates the op answers 404
+        (`NotFound`), and `NotAppliedError` is raised when one that predates
+        `my_repos` ignored it.
+
+        `pr_number`, with exactly one entry in `repos`, lists the runs linked to
+        that pull request, open or merged, in every namespace the caller reads,
+        each with `pr_numbers`, and no presence. A server that cannot filter by
+        pull request would answer every run of the namespaces as though it were
+        the pull request's; the SDK raises `NotAppliedError` instead."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
@@ -591,10 +681,16 @@ class RunClient:
             payload["mine"] = True
         if task_id:
             payload["task_id"] = task_id
+        if pr_number:
+            payload["pr_number"] = pr_number
         if closed_within_seconds:
             payload["closed_within_seconds"] = closed_within_seconds
         if stuck_idle_seconds is not None:
             payload["stuck_idle_seconds"] = stuck_idle_seconds
+        if my_repos:
+            payload["my_repos"] = True
+        if with_intents:
+            payload["with_intents"] = True
         return await self._agent.transport.post("/v1/run.active", payload)
 
     async def reliance(
@@ -985,8 +1081,10 @@ class RunScope:
         base_commit: str | None = None,
         task_id: str | None = None,
         checks: Sequence[Mapping[str, Any]] | None = None,
+        commits: Sequence[Mapping[str, Any]] | None = None,
+        pr_number: int | None = None,
     ) -> dict[str, Any] | None:
-        """Report the run's live state and checks (the fields of
+        """Report the run's live state, checks, commits and pull request (the fields of
         `RunClient.progress`; None keeps the stored value). A report of `turn_open`
         or `waiting` is stamped with a `signal_seq` above the last one this scope
         sent, so the server applies them in the order they were taken. A report
@@ -1011,6 +1109,8 @@ class RunScope:
             base_commit=base_commit,
             task_id=task_id,
             checks=checks,
+            commits=commits,
+            pr_number=pr_number,
         )
 
     async def check(
@@ -1042,6 +1142,69 @@ class RunScope:
         # RunScope's own report: a blocking scope's `progress` would block the loop this
         # runs on.
         return await RunScope.progress(self, checks=[reported])
+
+    async def intent(
+        self,
+        *,
+        paths: Sequence[str] | None = None,
+        symbols: Sequence[str] | None = None,
+        diff: str = "",
+        summary: str = "",
+        source: Literal["edited", "declared"] = "declared",
+        repo: str = "",
+        branch: str = "",
+        subagent: str = "",
+    ) -> dict[str, Any]:
+        """Record what this run is changing and hear of the other active runs on the
+        same code (the fields and answer of `RunClient.intent`). Unlike `progress`,
+        a failure raises: the answer is what the caller asked for."""
+        return await self._client.intent(
+            self.run_id,
+            paths=paths,
+            symbols=symbols,
+            diff=diff,
+            summary=summary,
+            source=source,
+            repo=repo,
+            branch=branch,
+            subagent=subagent,
+        )
+
+    async def ask(
+        self,
+        question: str,
+        options: Sequence[Mapping[str, str]],
+        recommended: str,
+        *,
+        recommended_reason: str = "",
+        context: str = "",
+        links: Mapping[str, Any] | None = None,
+        to: str = "",
+        deadline: datetime | str | None = None,
+        force: bool = False,
+        idempotency_key: str = "",
+    ) -> Question:
+        """Ask a person on this run (`QuestionsClient.ask`) and report it as the run's
+        last action. The `Question` is bound to the scope: once its `wait()` sees it
+        closed, that is reported too."""
+        asked = await self._client._agent.questions.ask(
+            question,
+            options,
+            recommended,
+            run_id=self.run_id,
+            recommended_reason=recommended_reason,
+            context=context,
+            links=links,
+            to=to,
+            deadline=deadline,
+            force=force,
+            idempotency_key=idempotency_key,
+        )
+        asked = dataclasses.replace(asked, _scope=self)
+        # RunScope's own report: a blocking scope's `progress` would block the loop this
+        # runs on.
+        await RunScope.progress(self, last_action="asked a question")
+        return asked
 
     def _next_signal(self) -> int:
         """A signal_seq above the last one this scope took: the clock, in milliseconds."""

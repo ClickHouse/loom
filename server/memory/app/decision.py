@@ -11,14 +11,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
 from fastapi import HTTPException
 
 from server.core import scan_slots
-from server.core.ch import get_client, own_write_reads
+from server.core.ch import get_client, own_write_reads, sequential_reads
 from server.core.ch_errors import is_connection_failure
 from server.core.datetimes import naive_utc_now as _now
 from server.core.errors import (
@@ -31,6 +31,7 @@ from server.core.errors import (
 from server.core.naming import SENTINEL, named
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import row_in_read_scope
 from server.knowledge.app.readable import readable_namespaces
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_decision import (
@@ -84,8 +85,10 @@ from server.memory.store import (
     active_decision_records,
     active_record,
     decision_keys_for_runs,
+    decision_record_versions,
     get_by_key,
     live_writer_record,
+    memory_rows_by_identity_keys,
     next_version,
     tombstone_decision_records,
 )
@@ -167,8 +170,57 @@ async def _decision_records(
         rec["made_at"] = r.created_at.isoformat()
         rec["stage"] = svc.stage_of(r.proposed, rec)
         rec["record_id"] = r.record_id
+        rec["_identity"] = r.identity  # the writer's, read by `_decision_rows`; `_row` drops it
         out[r.memory_key] = rec
     return out
+
+
+async def _writer_heads(
+    org: str, namespace: str, recs: Mapping[str, dict[str, Any]]
+) -> dict[str, MemoryRow]:
+    """The live row of each record's writer, by memory key, in one read. A record whose
+    writer's row is gone, or lies outside the read scope, is absent: that row is never
+    read, since its id would tell of it."""
+    idents = {key: (org, namespace, *rec["_identity"], key) for key, rec in recs.items()}
+    scope = request_scope()
+    found = await memory_rows_by_identity_keys(
+        [i for i in idents.values() if row_in_read_scope(scope, i[3], i[4])]
+    )
+    return {key: found[i] for key, i in idents.items() if i in found}
+
+
+async def _decision_rows(
+    org: str,
+    namespace: str,
+    recs: Mapping[str, dict[str, Any]],
+    sims: Mapping[str, float],
+    heads: Mapping[str, MemoryRow] | None = None,
+) -> dict[str, DecisionRow]:
+    """The decisions read from `recs` with their writers' live rows' ids and trust fields:
+    one `trust_fields` call for the page, over `heads` (`_writer_heads` of `recs`, read
+    here when None). A record with no head serves `memory_id` '', and its origin from its
+    edges when the extractor wrote it."""
+    from server.memory.app.decision_trust import apply_trust, trust_fields, unread_row_origins
+    from server.memory.app.write import served_sha256
+
+    if heads is None:
+        heads = await _writer_heads(org, namespace, recs)
+    headless = {k: (namespace, *rec["_identity"], k) for k, rec in recs.items() if k not in heads}
+    trust, unread = await asyncio.gather(
+        trust_fields(org, [heads[key] for key in recs if key in heads], with_links=True),
+        unread_row_origins(org, list(headless.values())),
+    )
+    rows: dict[str, DecisionRow] = {}
+    for key, rec in recs.items():
+        rows[key] = row = _row(key, rec, sims.get(key, 0.0), namespace=namespace)
+        head = heads.get(key)
+        if head is None:
+            apply_trust(row, unread.get(headless[key]))
+            continue
+        row.memory_id, row.version = str(head.memory_id), head.version
+        row.content_sha256 = served_sha256(head)
+        apply_trust(row, trust.get(row.memory_id))
+    return rows
 
 
 def _row(key: str, rec: dict[str, Any], similarity: float = 0.0, *, namespace: str) -> DecisionRow:
@@ -211,13 +263,41 @@ async def decisions_for_runs(
     ch = get_client()
     keys = await decision_keys_for_runs(org, namespace, run_ids, per_run=per_run, ch=ch)
     records = await _decision_records(ch, org, namespace, list(dict.fromkeys(k for _, k in keys)))
+    decisions = await _decision_rows(org, namespace, records, {})
     found: dict[str, list[DecisionRow]] = {}
     for run_id, key in keys:
-        if key in records:
-            found.setdefault(run_id, []).append(_row(key, records[key], namespace=namespace))
+        if key in decisions:
+            found.setdefault(run_id, []).append(decisions[key])
     for rows in found.values():
         rows.sort(key=lambda row: row.made_at, reverse=True)
     return found
+
+
+async def decision_versions(
+    org: str, namespace: str, refs: Sequence[tuple[str, str]]
+) -> dict[str, DecisionRow]:
+    """The decision record versions `refs` name as `(memory_key, record_id)` pairs, by
+    record id as `refs` spell it: active or superseded, never tombstoned. Each is the
+    version one answer wrote, which a later answer to the same question text supersedes
+    but leaves readable. A plain read first; the ids it missed are read once more with
+    sequential consistency, for a version written a moment ago on another replica."""
+    wanted = {(k, r) for k, r in refs if k and r}
+    if not wanted:
+        return {}
+    found = await decision_record_versions(org, namespace, sorted(wanted))
+    found_ids = {v.record_id for v in found}
+    missed = sorted((k, r) for k, r in wanted if r not in found_ids)
+    if missed:
+        with sequential_reads():
+            found += await decision_record_versions(org, namespace, missed)
+    out: dict[str, DecisionRow] = {}
+    for v in found:
+        rec = svc.parse_record_json(v.record_json)
+        rec["made_at"] = v.created_at.isoformat()
+        rec["stage"] = "decided"
+        rec["record_id"] = v.record_id
+        out[v.record_id] = _row(v.memory_key, rec, namespace=namespace)
+    return out
 
 
 # ------------------------------------------------------------------ tags
@@ -648,19 +728,19 @@ async def _precedents_in(
         )
     )
     best = one_per_key(res.results, namespace, want)
-    hits = [(h.memory_key, float(getattr(h, "similarity", 0.0) or 0.0)) for h in best]
-    records = await _decision_records(ch, input.org, namespace, [k for k, _ in hits])
-    rows = []
-    for key, sim in hits:
-        rec = records.get(key)
-        if rec is None:
-            continue
-        if input.with_outcome_only and not rec.get("realized_outcome"):
-            continue
-        rows.append(_row(key, rec, sim, namespace=namespace))
-        if len(rows) >= input.top_k:
-            break
-    return rows, res.embedding_model
+    sims = {h.memory_key: float(getattr(h, "similarity", 0.0) or 0.0) for h in best}
+    records = await _decision_records(ch, input.org, namespace, list(sims))
+    kept = {
+        key: records[key]
+        for key in sims
+        if key in records and (records[key].get("realized_outcome") or not input.with_outcome_only)
+    }
+    heads = await _writer_heads(input.org, namespace, kept)
+    # A record whose writer's row is gone is no precedent to act on. The trust read, with
+    # its links, is made for the served `top_k` alone.
+    served = [key for key in kept if key in heads][: input.top_k]
+    rows = await _decision_rows(input.org, namespace, {k: kept[k] for k in served}, sims, heads)
+    return list(rows.values()), res.embedding_model
 
 
 async def handle_decision_chain(input: DecisionChainInput) -> DecisionChainOutput:
@@ -703,12 +783,10 @@ async def handle_decision_chain(input: DecisionChainInput) -> DecisionChainOutpu
     records = await _decision_records(
         ch, input.org, input.namespace, [input.memory_key, *(n.memory_key for n in nodes)]
     )
-    seed_rec = records.get(input.memory_key)
+    rows = await _decision_rows(input.org, input.namespace, records, {})
     return DecisionChainOutput(
         seed=input.memory_key,
-        seed_decision=_row(input.memory_key, seed_rec, namespace=input.namespace)
-        if seed_rec
-        else None,
+        seed_decision=rows.get(input.memory_key),
         nodes=[
             ChainNodeRow(
                 memory_key=n.memory_key,
@@ -716,11 +794,7 @@ async def handle_decision_chain(input: DecisionChainInput) -> DecisionChainOutpu
                 relation=n.relation,
                 direction=n.direction,
                 via=n.via,
-                decision=(
-                    _row(n.memory_key, records[n.memory_key], namespace=input.namespace)
-                    if n.memory_key in records
-                    else None
-                ),
+                decision=rows.get(n.memory_key),
             )
             for n in nodes
         ],
@@ -778,9 +852,12 @@ async def handle_decision_outcome(input: DecisionOutcomeInput) -> DecisionOutcom
     )
 
     async def read_row() -> Any:
-        return await get_by_key(
+        row = await get_by_key(
             identity, input.memory_key, fresh=True, strong=True, scope=request_scope()
         )
+        # A superseded row keeps its record but is out of service: a write over it would
+        # serve it again and undo the resolution that kept another row.
+        return None if row is None or row.status == "superseded" else row
 
     row = await read_row()
     if row is None:
@@ -797,7 +874,9 @@ async def handle_decision_outcome(input: DecisionOutcomeInput) -> DecisionOutcom
             key=input.memory_key,
             payload=payload,
             tags=_outcome_tags(row, payload),
-            valid_at=None,
+            # When the decision took effect (a mined meeting decision: when it was said)
+            # stays; the outcome records what happened since.
+            valid_at=row.valid_at,
             # The record holds neither files nor source: the row keeps its own, so the
             # outcome's text cannot swap them.
             files=row.files,

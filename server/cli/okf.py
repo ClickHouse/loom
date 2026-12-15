@@ -47,13 +47,17 @@ from pathlib import Path
 from typing import Any
 
 from server.cli._client import (
-    NOT_SIGNED_IN,
+    SDK_OPTIONS,
     add_client_options,
     connect,
+    count_notes,
     error_line,
     jwt_claims,
+    not_signed_in,
     refused_for_agent,
     renewed,
+    run_notes,
+    session_words,
 )
 from server.cli._proposed import stored_as_proposal, waiting_lines
 from server.core.datetimes import naive_utc_now as _now
@@ -102,7 +106,7 @@ def _resolve_token(args: argparse.Namespace) -> str:
     if refused_for_agent(source):
         sys.exit(2)
     if not token:
-        print(f"{NOT_SIGNED_IN}, or pass --token or set LOOM_API_KEY", file=sys.stderr)
+        print(f"{not_signed_in(args)}, or pass --token or set LOOM_API_KEY", file=sys.stderr)
         sys.exit(2)
     return token
 
@@ -184,6 +188,7 @@ class _Client:
             data = r.json()
         except ValueError as e:
             raise RuntimeError(f"{op} → HTTP 200, not a JSON answer") from e
+        count_notes(data)
         return data if isinstance(data, dict) else {}
 
     async def close(self) -> None:
@@ -580,6 +585,7 @@ def _write_bundle(out_dir: Path, files: dict[str, str]) -> tuple[int, int]:
     return created, updated
 
 
+@run_notes()
 def _cmd_export_okf(args: argparse.Namespace) -> int:
     token = _resolve_token(args)
     org = _resolve_org(args, token)
@@ -1240,10 +1246,14 @@ async def _prune(
     return n
 
 
+def _import_destination(args: argparse.Namespace) -> str:
+    """Label the destination with CLI arguments so token claims stay out of diagnostics."""
+    return f"{args.org}/{args.namespace}" if args.org else f"namespace {args.namespace}"
+
+
 def _print_import_summary(
     n: Counter[str],
     args: argparse.Namespace,
-    org: str,
     rows: int,
     chunks: int,
     digests: int,
@@ -1252,18 +1262,19 @@ def _print_import_summary(
     waiting: list[str],
 ) -> None:
     """The keys of the writes stored as proposals, then the summary as the last line."""
+    destination = _import_destination(args)
     would = " would be" if args.dry_run else ""
     if args.dry_run:
         head = (
             f"dry run: {n['written']} of {rows} rows ({n['unchanged']} unchanged), "
             f"{chunks} raw chunks and {digests} session digests would be "
-            f"written to {org}/{args.namespace}"
+            f"written to {destination}"
         )
     else:
         stored = n["proposed"]
         proposals = f"{stored} stored as {'a proposal' if stored == 1 else 'proposals'}, "
         head = (
-            f"{rows} rows from the bundle into {org}/{args.namespace}: {n['written']} written, "
+            f"{rows} rows from the bundle into {destination}: {n['written']} written, "
             f"{proposals if stored else ''}{n['unchanged']} unchanged, {n['failed']} failed"
         )
         refusals = (
@@ -1303,11 +1314,12 @@ def _print_import_summary(
         if n["prune_failed"]:
             notes.append(f"{n['prune_failed']} failed")
         parts.append(f"{n['pruned']}{would} pruned" + (f" ({', '.join(notes)})" if notes else ""))
-    for line in waiting_lines(waiting, args.namespace):
+    for line in waiting_lines(waiting, args.namespace, session_words(args, SDK_OPTIONS)):
         print(line)
     print(", ".join(parts))
 
 
+@run_notes()
 def _cmd_import_okf(args: argparse.Namespace) -> int:
     if args.prune and not args.agent:
         # Prune deletes every import row of its agent that this bundle lacks, so each
@@ -1355,7 +1367,7 @@ def _cmd_import_okf(args: argparse.Namespace) -> int:
                     edges = await _fetch_edges(client, org, args.namespace)
                     live_edges = {_edge_key(e) for e in edges}
             except RuntimeError as e:
-                print(f"cannot read {org}/{args.namespace}: {e}", file=sys.stderr)
+                print(f"cannot read {_import_destination(args)}: {e}", file=sys.stderr)
                 return 1
             if args.prune and not prune_skipped:
                 # Before the writes: a key renamed in the source would otherwise merge into
@@ -1384,7 +1396,6 @@ def _cmd_import_okf(args: argparse.Namespace) -> int:
         _print_import_summary(
             n,
             args,
-            org,
             len(planned),
             len(ev_chunks),
             len(ev_digests),

@@ -48,12 +48,34 @@ def searched(monkeypatch: pytest.MonkeyPatch) -> list[str]:
                 "rid": f"rid-{params['ns']}-{key}",
                 "record_json": json.dumps({"category": "deploy", "scenario": key, "outcome": "o"}),
                 "created_at": datetime(2026, 1, 1),
+                "identity_agent": "a",
+                "user_id": "-",
+                "session_id": "-",
                 "proposed": False,
             }
             for key in params["keys"]
         ]
 
+    async def heads(idents: Any) -> dict[Any, Any]:
+        # The writer's live row of each record, a recorded decision.
+        return {
+            ident: SimpleNamespace(
+                memory_id=f"id-{ident[1]}-{ident[5]}",
+                version=1,
+                memory_type="decision",
+                namespace=ident[1],
+                agent=ident[2],
+                user_id=ident[3],
+                session_id=ident[4],
+                memory_key=ident[5],
+                value="o",
+                source_resource_id="",
+            )
+            for ident in idents
+        }
+
     monkeypatch.setattr(msearch, "handle_memory_search", search)
+    monkeypatch.setattr(h, "memory_rows_by_identity_keys", heads)
     RecordingCH().on("FROM loom.memory_records FINAL", records).install(
         monkeypatch, "server.memory.app.decision"
     )

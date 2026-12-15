@@ -3,6 +3,7 @@ candidates by key."""
 
 from __future__ import annotations
 
+import asyncio
 import random
 
 import pytest
@@ -16,6 +17,9 @@ from server.memory.domain.entity_blocking import (
     token_keys,
 )
 from server.memory.domain.graph_quality import canonical_entity_text, identifier_kind
+from server.memory.store import entity_identity as entity_store
+from tests.unit import clickhouse_local
+from tests.unit.clickhouse_local import CLICKHOUSE
 
 
 def _found(new: str, stored: str) -> bool:
@@ -130,3 +134,81 @@ def test_a_cut_file_name_reads_the_longer_files_by_range() -> None:
 def test_token_keys_are_the_name_then_each_part() -> None:
     assert token_keys("src/app/x.py") == ["src/app/x.py", "src", "app", "x", "py"]
     assert token_keys("billing") == ["billing"]
+
+
+_PREFIX_NAMES = [
+    "src/app/x.py",
+    "-leading-dash",
+    "trailing.dot.",
+    "a--b__c..d//e",
+    "billing",
+    "payments ledger",
+    "café-crème/über",
+    "issue-123",
+    "commit:abc1234",
+    "https://example.com/docs/intro",
+    "py",
+]
+_PREFIXES = sorted(
+    {k[:n] for name in _PREFIX_NAMES for k in token_keys(name) for n in range(2, 9)}
+    | {"zz", "app/x", "b_c", "ab", "/e"}
+)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_prefix_rule_parity() -> None:
+    """The prefix test a listing of decisions applies on its rows in SQL is
+    `token_keys`' rule: a name matches a prefix when one of its keys starts with it."""
+    rule = entity_store._matches("name").replace("{p:String}", "p")
+    rows = clickhouse_local.run(
+        [],
+        f"""
+        SELECT name, p, {rule} AS m
+        FROM (SELECT arrayJoin({{names:Array(String)}}) AS name) AS n
+        CROSS JOIN (SELECT arrayJoin({{ps:Array(String)}}) AS p) AS q
+        """,
+        {"names": _PREFIX_NAMES, "ps": _PREFIXES},
+    )
+    got = {(r["name"], r["p"]): bool(r["m"]) for r in rows}
+    want = {
+        (name, p): any(k.startswith(p) for k in token_keys(name))
+        for name in _PREFIX_NAMES
+        for p in _PREFIXES
+    }
+    assert got == want
+
+
+def test_a_listing_of_decisions_reads_no_key_row() -> None:
+    """A decision on a name the resolver never keyed is found by its prefix: the
+    listing tests its own rows, never `loom.entity_name_keys`."""
+    seen: list[str] = []
+
+    class Recording:
+        async def query_all(self, sql: str, params: object = None) -> list[object]:
+            seen.append(sql)
+            return []
+
+    for prefix in (None, "py"):
+        asyncio.run(
+            entity_store.history_page(
+                Recording(),  # type: ignore[arg-type]
+                org="acme",
+                namespace="home",
+                kinds=["upgrade_separated"],
+                prefix=prefix,
+                include_revoked=True,
+                exclude_restored=True,
+                after=None,
+                limit=10,
+            )
+        )
+        asyncio.run(
+            entity_store.history_counts(
+                Recording(),  # type: ignore[arg-type]
+                org="acme",
+                namespace="home",
+                prefix=prefix,
+                exclude_restored=True,
+            )
+        )
+    assert len(seen) == 4 and not any(entity_store.KEYS in sql for sql in seen)

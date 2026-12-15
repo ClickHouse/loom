@@ -34,15 +34,17 @@ from server.erasure.store.predicates import (
     DECISION_PERSON,
     DOCUMENT_PERSON,
     DRAFT_PERSON,
+    EDGE_NS_EQ,
     HOOK_CALLER_UP_TO,
     LABEL_ACTOR,
     MISS_ASKER,
     NS_EQ,
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
+    PERSON_TASKS,
     RECEIPT_READER_UP_TO,
-    REMINDER_ACCOUNTS,
     REPORT_PERSON,
+    RUN_INTENT_CALLER_UP_TO,
     RUN_ROW_CALLER_UP_TO,
     RUN_STATE_CALLER_UP_TO,
     STEWARD_OR_ACTOR,
@@ -50,6 +52,7 @@ from server.erasure.store.predicates import (
     USER_CHUNKS,
     USER_COMMUNITY_ROWS,
     USER_CONFLICT_RECORD_IDS,
+    USER_DOC_EDGES,
     USER_GRAPH_KEYS,
     USER_LIVE_SEARCH_NAMESPACES,
     USER_MEMORY_KEYS,
@@ -141,6 +144,47 @@ class Substrate:
 _HOLDS_TEXT = "(answer != '' OR citations != '')"
 # A negative entry holds only the question it was asked.
 _HOLDS_QUESTION = "(answer != '' OR citations != '' OR question != '')"
+
+# Every `loom.code_*` table keyed by (org, namespace) that `code_index.purge` deletes from:
+# symbols, edges, files, forge mirrors, watermarks, caches. The step reads the set from
+# `system.columns` at run time; this tuple is the static twin the registry classifies, and a
+# unit test holds the two to the schema so a new code table is classified the day it lands.
+# All of them are counted: the step closes when ClickHouse reports its mutation done, and a
+# part restored from a backup can report done without deleting its rows, so the census is
+# the only check that the rows are gone.
+CODE_INDEX_TABLES: tuple[str, ...] = (
+    "loom.code_call_sites_unresolved",
+    "loom.code_caller_guards",
+    "loom.code_chunks",
+    "loom.code_chunks_prefix",
+    "loom.code_commit_cache",
+    "loom.code_context_packs",
+    "loom.code_contract_facets",
+    "loom.code_coverage_files",
+    "loom.code_coverage_watches",
+    "loom.code_doc_stats",
+    "loom.code_edges",
+    "loom.code_files",
+    "loom.code_gh_items",
+    "loom.code_index_state",
+    "loom.code_pr_history",
+    "loom.code_pr_reviews",
+    "loom.code_repair_done",
+    "loom.code_review_briefs",
+    "loom.code_scip_batches",
+    "loom.code_scip_parts",
+    "loom.code_search_memo",
+    "loom.code_summaries",
+    "loom.code_symbol_ids",
+    "loom.code_symbol_names",
+    "loom.code_symbol_stats",
+    "loom.code_symbols",
+    "loom.code_term_freq",
+    "loom.code_test_facets",
+    "loom.code_test_map",
+    "loom.code_unit_risk",
+    "loom.code_unit_signal",
+)
 
 _CENSUS: tuple[Substrate, ...] = (
     # Sealed provider setup is namespace configuration; retirement fences writers
@@ -577,8 +621,9 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate("loom.knowledge_suite_drafts", None, "knowledge_suites.delete", None),
     # Task inbox plane: the brief and the notes quote source
     # and issue text; keyed on the inbox's owner namespace. Its user axis is the
-    # reminder task, whose brief names the accounts that should act.
-    Substrate("loom.tasks", REMINDER_ACCOUNTS, "tasks.delete", "tasks.reminder_delete"),
+    # reminder task, whose brief names the accounts that should act, and the question,
+    # addressed to a person or posted by their token.
+    Substrate("loom.tasks", PERSON_TASKS, "tasks.delete", "tasks.person_delete"),
     Substrate("loom.task_events", UID, "tasks.delete", "tasks.delete"),
     Substrate("loom.agent_runs", UID, "agent_runs.delete", "agent_runs.delete"),
     # A run's live state: in the user scope the rows of the user's runs, by user id or by
@@ -594,6 +639,24 @@ _CENSUS: tuple[Substrate, ...] = (
     # id and those the user reported, up to the second the erasure was recorded in.
     Substrate(
         "loom.run_checks",
+        RUN_ROW_CALLER_UP_TO,
+        "run_ledger.delete",
+        "run_ledger.delete",
+        session_step="run_ledger.delete",
+    ),
+    # What a run is changing, the same way, by when each key was first reported.
+    Substrate(
+        "loom.run_intents",
+        RUN_INTENT_CALLER_UP_TO,
+        "run_ledger.delete",
+        "run_ledger.delete",
+        session_step="run_ledger.delete",
+    ),
+    # The commits and pull requests a run produced: in the user scope those of the runs
+    # filed under the user id or whose person the user is, recorded up to the second the
+    # erasure was recorded in.
+    Substrate(
+        "loom.code_run_links",
         RUN_ROW_CALLER_UP_TO,
         "run_ledger.delete",
         "run_ledger.delete",
@@ -615,12 +678,9 @@ _CENSUS: tuple[Substrate, ...] = (
         "projection_failures.delete",
         "projection_failures.delete",
     ),
-    # The repository index's two content tables — chunked
-    # source text and file/directory summaries — are counted for a namespace
-    # scope and owned by `code_index.purge`; no user axis (the rows are the
-    # repository's, not a subject's).
-    Substrate("loom.code_chunks", None, "code_index.purge", None),
-    Substrate("loom.code_summaries", None, "code_index.purge", None),
+    # The repository index, counted for a namespace scope and owned by `code_index.purge`; no
+    # user axis (the rows are the repository's, not a subject's).
+    *(Substrate(table, None, "code_index.purge", None) for table in CODE_INDEX_TABLES),
     # The knowledge plane: chunk text, and the whole documents with their uploaded
     # originals, every version. A user's are the ones they wrote (`user_id`), and the
     # documents that name them as the person who published a revision from a draft,
@@ -640,11 +700,31 @@ _CENSUS: tuple[Substrate, ...] = (
         "documents.tombstone",
     ),
     Substrate("loom.document_blobs", None, "documents.tombstone", None),
+    # Lineage edges of mined decisions: quotes are document text. Every row of the scope
+    # counts. In the user scope the edges holding text of the user's documents count:
+    # every edge is the extractor's (`user_id` '-'), so the user is found by
+    # `doc_user_id` or through the documents; the scrub step stamps them
+    # `cause = 'erasure'` with no text, and leaves the decision rows as they are.
+    Substrate(
+        "loom.decision_sources",
+        user_pred=USER_DOC_EDGES,
+        ns_step="decision_sources.delete",
+        user_step="decision_sources.scrub",
+        ns_pred=EDGE_NS_EQ,
+    ),
     # What Loom derives from a document's text: its sections, frontmatter properties and
     # anchor warnings, and one row per anchor with the declaration as written. A user's
     # keys go whole, so every version counts.
     Substrate("loom.document_parses", UID, "living_documents.delete", "living_documents.delete"),
     Substrate("loom.document_anchors", UID, "living_documents.delete", "living_documents.delete"),
+    # Turn maps: speaker labels, participants and their emails per document revision; a
+    # user's keys go whole, so every version counts.
+    Substrate(
+        "loom.discussion_turns",
+        user_pred=UID,
+        ns_step="discussion_turns.delete",
+        user_step="discussion_turns.delete_by_user",
+    ),
     # The marks of sections that may be stale: their parts hold declarations (document
     # text) and commit authors. A user's open keys and episodes go whole; the events hold
     # no text and go by the user's rows.
@@ -750,53 +830,12 @@ _CENSUS: tuple[Substrate, ...] = (
 #                                       The spelling counts that
 #                                       term_aggregates.delete also deletes
 #                                       are read by a search: a census row.
-#   code_index.purge                 — the repository index; its two
-#                                       content tables are census rows, the
-#                                       rest are derived from them.
-# Every other `loom.code_*` table keyed by (org, namespace) —
-# symbols, edges, files, forge mirrors, watermarks, caches. `code_index.purge`
-# reads the set from `system.columns` at run time; this tuple is the static
-# twin the registry classifies, and a unit test holds the two to the schema
-# so a new code table is classified the day it lands. Not counted
-# by the census: they hold names, ids, counters and cursors derived from the
-# two content tables above, and every one of them is a plain mutation.
-# One kind of row is not derived from them: a document source's exclusion list
-# (`knowledge_source_exclusions:<source name>` in `loom.code_index_state`) holds
-# each excluded document's address, upstream id and title. The step deletes it
-# with the table's other rows, and it stays uncounted: a table this step owns
-# has one home, and the census rows are the lightweight-delete tables.
-CODE_INDEX_STEP_ONLY_TABLES: tuple[str, ...] = (
-    "loom.code_call_sites_unresolved",
-    "loom.code_caller_guards",
-    "loom.code_chunks_prefix",
-    "loom.code_commit_cache",
-    "loom.code_context_packs",
-    "loom.code_contract_facets",
-    "loom.code_coverage_files",
-    "loom.code_coverage_watches",
-    "loom.code_doc_stats",
-    "loom.code_edges",
-    "loom.code_files",
-    "loom.code_gh_items",
-    "loom.code_index_state",
-    "loom.code_pr_history",
-    "loom.code_pr_reviews",
-    "loom.code_review_briefs",
-    "loom.code_scip_batches",
-    "loom.code_scip_parts",
-    "loom.code_search_memo",
-    "loom.code_symbol_ids",
-    "loom.code_symbol_names",
-    "loom.code_symbol_stats",
-    "loom.code_symbols",
-    "loom.code_term_df",
-    "loom.code_term_freq",
-    "loom.code_test_facets",
-    "loom.code_test_map",
-    "loom.code_unit_risk",
-    "loom.code_unit_signal",
-)
-
+#   code_index.purge                 — loom.code_term_df, which a refreshable view
+#                                       replaces whole from the tables the step
+#                                       purges; `refresh_code_views` rebuilds it,
+#                                       and a count before the rebuild finishes
+#                                       would fail an erasure that is done. Every
+#                                       other code table is a census row.
 STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # A `loom authority migrate` pre-copy's Postgres rows: counted, while the copy
     # exists, by `authority_copy.residue` with the Postgres substrates, not by this
@@ -830,7 +869,7 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "session_outcomes.delete": SESSION_OUTCOME_TABLES,
     # The spelling counts are a census row; the other aggregates are not.
     "term_aggregates.delete": tuple(t for t in TERM_AGGREGATE_TABLES if t != SPELLING_TABLE),
-    "code_index.purge": CODE_INDEX_STEP_ONLY_TABLES,
+    "code_index.purge": ("loom.code_term_df",),
     # Who began each still-open run (KeeperMap: ids and user ids, no run text);
     # dropped beside the runs, not counted.
     "agent_runs.delete": ("loom.agent_run_claims",),
@@ -857,14 +896,20 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # A namespace's document rules: a repository id, switches and the setters' names; no
     # document text. Deleted with the namespace; a user erasure blanks the user's names.
     "living_documents.delete": ("loom.document_rules",),
+    # A matter name and admin subjects; a hold released before its namespace's erasure is
+    # scrubbed to its number and its older versions deleted; an active hold outlives the
+    # erasure by design, is marked erased_at and is written scrubbed when it is released.
+    "legal_holds.release_erased": ("loom.legal_holds",),
     # The org's other cache: its cached query vectors (never their text), deleted
     # org-wide beside the replay bodies at both scopes but not counted, since any
     # search in the org refills them between the step and the census.
     "idempotency.delete": ("loom.embedding_cache",),
     # A stored bundle's bytes, deleted, and the ledger rows of the transfers naming the
     # org, left `deleted` with no map, plan or result: found through the counted rows that
-    # name its orgs, before those are deleted. Under the Postgres authority the step also
-    # deletes the transfers kept as jobs (`pg:loom.jobs`, kind `instance_transfer`).
+    # name its orgs, before those are deleted. Under the Postgres authority, where every
+    # transfer is a job, the step deletes the jobs (`pg:loom.jobs`, kind
+    # `instance_transfer`) in place of ledger rows, and refuses while the ledger holds one
+    # of the transfers, which no boot has carried into a job yet.
     "instance_transfers.drop": ("loom.instance_transfer_parts", "loom.instance_transfers"),
     # The state of a namespace's document vector index and of its postings: names, a
     # method or state word, counters, version ids and a cursor that is a copy of a
@@ -908,6 +953,11 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "loom.chunks key; no chunk text. It narrows what loom.chunks serves and goes where "
         "that table's purge goes: a purge deletes the chunks it names, and a row left "
         "behind names no chunk."
+    ),
+    "loom.document_removals": (
+        "Addresses, address hashes, causes, item times and hold numbers of removed "
+        "documents; no title or text. The record a privacy removal leaves so the purge and "
+        "knowledge.restore know why the document went."
     ),
     # -- telemetry derived from the ledger -----------------------------------
     "loom_telemetry.sli_minute": (

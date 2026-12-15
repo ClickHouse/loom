@@ -6,8 +6,10 @@ it is:
 1. **parse**: read the original and send its bytes to the extractor service its
    format is routed to (`server/knowledge/app/extractors.py`), which returns the
    artifact the server checks as untrusted input; store the artifact JSON as an
-   original of its own (content-addressed, like the upload). The server parses
-   nothing itself;
+   original of its own (content-addressed, like the upload). The server parses no
+   format itself but a transcript upload (`.vtt`, `.transcript.json`), which it
+   converts as it converts a Zoom recording's (`transcript_upload`) and publishes with
+   its turn map;
 2. **embed**: cut structural chunks, reuse the stored vector of every chunk
    whose embedding input this namespace already embedded under the same model,
    embed the rest in one batch;
@@ -23,20 +25,21 @@ it is:
    claim covers those few statements only, however many chunks and rows the
    source has.
 
-Every slow step runs before anything is published, so a job that fails leaves
-the earlier revision serving. Chunks a publish inserted for a document row it
-never wrote (an error, a cancel, a cancelled pass, a crash) are retired by the
-job's retry, its failure or its next run; the document row names the job that
-wrote it (`ingestion_id`), which is how a run tells its own publish. A job is
-taken under a lease, so two workers never run it at once (under the Postgres
+Every slow step runs before anything is published, so a job that fails leaves the
+earlier revision serving. Chunks a publish inserted for a document row it never
+wrote (an error, a cancel, a cancelled pass, a crash) are retired by the job's
+retry, its failure or its next run; the document row names the job that wrote it
+(`ingestion_id`), which is how a run tells its own publish, and a job put back to
+write a transcript's turn map holds the revision it published on its own row. A job
+is taken under a lease, so two workers never run it at once (under the Postgres
 authority its row's own, `pg_jobs.JobLease`; otherwise a deployment-wide lease on
 its id), and re-read under it, so a cancel (recorded apart from the job's versions,
 `ingest_jobs.request_cancel`) or a finished run is seen. One case is the exception:
 once an erasure deletes a running job's Postgres row, nothing holds the job until
 its run's next renewal or save finds the row gone and stops it, and meanwhile a
 worker may run the copy ClickHouse still holds, under a lease row on its id. A
-transient failure (an extractor, store or provider outage) puts the job back with
-a growing delay until `knowledge_ingest_max_attempts`; anything else, a source the
+transient failure (an extractor, store or provider outage) puts the job back with a
+growing delay until `knowledge_ingest_max_attempts`; anything else, a source the
 extractor refuses included, fails the job with a typed code.
 """
 
@@ -48,12 +51,13 @@ import hashlib
 import json
 import logging
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from server.core import leases, org_quota, pg
 from server.core.ch import sequential_reads
+from server.core.document_formats import SERVER_FORMATS, format_of
 from server.core.error_summary import error_summary
 from server.core.errors import (
     BACKEND_NOT_NOW,
@@ -62,8 +66,12 @@ from server.core.errors import (
     ChecksRequiredError,
     DocumentLockedError,
     EmbedTimeoutError,
+    HoldsUnreadableError,
+    LegalHoldError,
+    ProviderUnavailableError,
     QuotaExceededError,
     ValidationError,
+    caller_text,
 )
 from server.core.hashing import sha256_document_text
 from server.core.leases import LeaseLost
@@ -72,11 +80,13 @@ from server.core.pg_lease import PublicationPending
 from server.knowledge.app import (
     chunk_writes,
     datasets,
+    discussion_writes,
     document_effects,
     document_gate,
     document_rules,
     hidden_reads,
     ingest_jobs,
+    legal_holds,
     source_claims,
 )
 from server.knowledge.app.document_effects import WriteContext
@@ -86,16 +96,22 @@ from server.knowledge.app.extractors import (
     FormatUnavailable,
     extract,
 )
-from server.knowledge.domain import hidden_text
-from server.knowledge.domain.chunking import chunk_context, embedding_text
+from server.knowledge.domain import hidden_text, source_fields, transcript_upload
+from server.knowledge.domain.chunking import Chunk, chunk_context, chunk_document, embedding_text
+from server.knowledge.domain.discussion import TurnMap, section_map
 from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.document_review import RECHECK_HIDDEN_ACTOR
 from server.knowledge.domain.extract.artifact import Artifact
 from server.knowledge.domain.extract.structural import StructuralChunk, chunk_artifact
-from server.knowledge.domain.ingest_states import OPEN_STATES
+from server.knowledge.domain.ingest_states import (
+    OPEN_STATES,
+    TURN_MAP_RETRYING,
+    published_waiting,
+)
+from server.knowledge.domain.sources import json_object
 from server.knowledge.store import datasets as datasets_repo
+from server.knowledge.store import discussion_turns, ingestions, pg_datasets, pg_jobs
 from server.knowledge.store import documents as documents_repo
-from server.knowledge.store import ingestions, pg_datasets, pg_jobs
 from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, OlderNotRetired
 from server.knowledge.store.pg_documents import HeadMoved
 from server.observability import metrics
@@ -128,11 +144,19 @@ _RETRY_BASE_S = 5  # not a setting: knowledge_ingest_max_attempts bounds the ret
 _RETRY_MAX_S = 3600  # not a setting: a longer outage is the attempts' to ride out
 
 # A store that cannot answer now (down, past its deadline, out of slots), an
-# embedder past its deadline, an extractor that cannot take the source now.
+# embedder past its deadline or down after its client's retries, an extractor that
+# cannot take the source now.
 # A Postgres error at the document's commit that may have committed it
 # (`outcome_unknown`) stops the run as an uncertain insert does, and the next one
 # settles it; one that committed nothing (a lock timeout under an erasure) retries.
-_TRANSIENT = (*BACKEND_NOT_NOW, EmbedTimeoutError, ExtractorUnavailable, PostgresUnavailableError)
+_TRANSIENT = (
+    *BACKEND_NOT_NOW,
+    EmbedTimeoutError,
+    ProviderUnavailableError,
+    ExtractorUnavailable,
+    PostgresUnavailableError,
+    HoldsUnreadableError,
+)
 
 
 class JobFailed(Exception):
@@ -175,17 +199,31 @@ class JobGone(Exception):
 @dataclass(frozen=True)
 class Parsed:
     artifact: Artifact
-    artifact_sha256: str
     # The document text and the spans of the passages the original hid (`render_text`).
     rendered: hidden_text.Rendered
-    chunks: list[StructuralChunk]
+    # An extraction's structural chunks; a converted transcript's text chunks, which record
+    # where they start in its text.
+    chunks: Sequence[Chunk | StructuralChunk]
     original_size: int  # the stored original's bytes, for the document row
     # What the required regression suites said of the extracted text (`_admitted`).
     admission: DocumentAdmission
+    # The document's title and metadata (JSON): the job's; for a converted transcript the
+    # file's own title, else its name, when the ingest named none, with `ingested_format`
+    # and the meeting's start as the source date the caller gave none.
+    title: str
+    metadata: str
+    # A converted transcript's turn map, written beside its document row; None otherwise.
+    turn_map: TurnMap | None = None
+    # The stored artifact's hash, set once it is stored (`_with_artifact`).
+    artifact_sha256: str = ""
 
 
 def _author(job: dict[str, Any]) -> dict[str, str]:
     return {c: str(job[c]) for c in datasets_repo.AUTHOR}
+
+
+def _now() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 async def _current(job: dict[str, Any]) -> dict[str, Any]:
@@ -235,7 +273,11 @@ async def _cancelled(job: dict[str, Any]) -> bool:
 async def _own_publish(job: dict[str, Any]) -> int | None:
     """The revision this job published (an earlier run that stopped after its
     document row), whatever has been written to the source since; None when it
-    published nothing."""
+    published nothing. A job waiting to write its turn map saved it on its row with that
+    state (`_map_later`), the row `take_and_run` read under the lease; any other job's
+    is read from a document row that names it."""
+    if published_waiting(job):
+        return int(job["revision"])  # a merge may fold its document row into a later write's
     return await documents_repo.revision_by_ingestion(
         job["org"], job["namespace"], job["source_uri"], job["ingestion_id"]
     )
@@ -272,8 +314,9 @@ async def _overtaken(job: dict[str, Any]) -> bool:
     source has landed since (a text write, a metadata edit or a delete).
     Whether the job's row landed before that write cannot be told once a merge
     has folded the row away, so a rerun cannot publish without perhaps putting
-    this job's older file over the later write. A job a retry put back to
-    pending, or one stopped before it published, is not judged."""
+    this job's older file over the later write. A pending job is not judged: one a
+    failure put back never published, and one waiting to write its turn map has its
+    revision on its row (`_own_publish`). Nor is one stopped before it published."""
     # not served: a write's prior row; the write serves no text
     version = int(job["doc_version"])
     if job["state"] != "processing" or job["stage"] != ingestions.PUBLISH or not version:
@@ -284,13 +327,18 @@ async def _overtaken(job: dict[str, Any]) -> bool:
     return doc is not None and doc.version > version
 
 
-async def _finish_published(job: dict[str, Any], revision: int) -> str:
+async def _finish_published(job: dict[str, Any], revision: int, *, counted: bool) -> str:
     """End a job whose document row landed but whose run did not finish (it
-    stopped before its last save, or failed after the row): retire the earlier
-    versions' chunks it may not have reached, and record the revision. Nothing
-    is published again."""
+    stopped before its last save, or failed after the row): write a converted
+    transcript's turn map when its revision has none (`_map_published`, which may put
+    the job back to wait for it), retire the earlier versions' chunks it may not have
+    reached, and record the revision. Nothing is published again. `counted`: this run
+    already spent its attempt (`run` saves the attempt before any work; a run that only
+    finishes an earlier one's publish saves none)."""
     from server.knowledge.store import chunks as chunks_repo
 
+    if _transcript_job(job) and (waiting := await _map_published(job, revision, counted=counted)):
+        return waiting
     org, ns, uri = job["org"], job["namespace"], job["source_uri"]
     if int(job["doc_version"]):
         await chunks_repo.mark_doc_superseded(org, ns, uri, before_version=int(job["doc_version"]))
@@ -309,6 +357,77 @@ async def _finish_published(job: dict[str, Any], revision: int) -> str:
     return state
 
 
+def _transcript_job(job: dict[str, Any]) -> bool:
+    """Whether the job converted a transcript: its row's `format`, which the run saves at
+    its embed stage before any document row, as the conversion found it (by the request's
+    format, else the file's name or media type; an older build's job names none)."""
+    return str(job.get("format") or "") == transcript_upload.FORMAT
+
+
+def _spent(job: dict[str, Any], counted: bool) -> int:
+    """The attempts the job has spent with this run's."""
+    return int(job["attempts"]) + (0 if counted else 1)
+
+
+async def _map_published(job: dict[str, Any], revision: int, *, counted: bool) -> str | None:
+    """Write the turn map of a published transcript revision that has none: converted
+    again from the original at the threshold set now, over the stored text when the
+    conversion reproduces it, else at `section` precision. None once the map is in, the
+    head has moved on (a later write owns the source), or the map is given up (logged; the
+    revision reads `section`); `pending` while a transient failure leaves attempts
+    (`_map_later`). Raises nothing but JobGone, LeaseLost and what is no Exception."""
+    org, ns, uri = job["org"], job["namespace"], job["source_uri"]
+    try:
+        # One block: a lagging replica that answered no map would have it written again at
+        # its key, at a later version.
+        with sequential_reads():
+            if await discussion_turns.has_turn_map(org, ns, uri, revision):
+                return None
+            # not served: the published row the map is written against, its text compared
+            head = await documents_repo.get_one(org, ns, uri)
+        if head is None or head.revision != revision:
+            return None
+        c, _ = await _convert_original(job)
+        turn_map = c.turn_map
+        if c.text != head.content:  # never ranges that miss the stored text
+            turn_map = section_map(
+                kind="meeting", item_type="meeting_transcript", item_time=turn_map.item_time
+            )
+        await discussion_writes.record_turn_map(head, turn_map, strict=True)
+        return None
+    except (JobGone, LeaseLost):
+        raise
+    except _TRANSIENT as e:
+        if _spent(job, counted) < settings.knowledge_ingest_max_attempts:
+            return await _map_later(job, revision, e, counted=counted)
+        code = "turn_map_retries_exhausted"
+    except Exception as e:  # noqa: BLE001 — a published document's job must end; only its map is lost
+        code = f"turn_map_failed: {type(e).__name__}"
+    log.warning(
+        "knowledge_ingest: job %s published without its turn map: %s", job["ingestion_id"], code
+    )
+    return None
+
+
+async def _map_later(job: dict[str, Any], revision: int, e: Exception, *, counted: bool) -> str:
+    """Put a published transcript's job back to wait for its map's next attempt, after the
+    delay `_retry_or_fail` takes, this attempt counted. The revision stays published and
+    served (no chunk is retired) and a cancel cannot take it back; the next run reaches
+    `_finish_published` with the revision saved here (`_own_publish`), which no merge of
+    a later write's document row hides."""
+    spent = _spent(job, counted)
+    await _save(
+        job,
+        state="pending",
+        revision=revision,
+        attempts=spent,
+        error_code=TURN_MAP_RETRYING,
+        error_message=caller_text(e),  # a store error's own text can name a statement
+        next_attempt_at=_due_after(spent),
+    )
+    return "pending"
+
+
 def render_text(artifact: Artifact) -> hidden_text.Rendered:
     """The document text `knowledge.get` serves for a parsed source: its blocks
     in order, a heading as Markdown so the text keeps its structure; with the spans
@@ -321,9 +440,8 @@ def render_text(artifact: Artifact) -> hidden_text.Rendered:
     return hidden_text.join_parts(parts)
 
 
-async def _extract(job: dict[str, Any]) -> tuple[Artifact, int]:
-    """The job's original sent to the extractor service its format is routed to: the
-    artifact it returned, checked, and the original's size in bytes."""
+async def _original(job: dict[str, Any]) -> bytes:
+    """The job's uploaded original; JobFailed `original_gone` once it is no longer stored."""
     from server.knowledge.store import blobs
 
     org, ns, sha = job["org"], job["namespace"], job["sha256"]
@@ -331,6 +449,13 @@ async def _extract(job: dict[str, Any]) -> tuple[Artifact, int]:
     data = await blobs.read(org, ns, sha, stored=stored) if stored is not None else None
     if data is None:
         raise JobFailed("original_gone", "the uploaded original is no longer stored")
+    return data
+
+
+async def _extract(job: dict[str, Any]) -> tuple[Artifact, int]:
+    """The job's original sent to the extractor service its format is routed to: the
+    artifact it returned, checked, and the original's size in bytes."""
+    data = await _original(job)
     opts = json.loads(job["options"] or "{}")
     # Options go to the extractor only when set: one that does not take an
     # option refuses it, even an empty one.
@@ -350,9 +475,106 @@ async def _extract(job: dict[str, Any]) -> tuple[Artifact, int]:
     return artifact, len(data)
 
 
-async def _parse(job: dict[str, Any]) -> Parsed:
+def _server_converts(job: dict[str, Any]) -> bool:
+    """Whether the server converts the job's file itself (`SERVER_FORMATS`): by its
+    declared format, else its name, else its media type, so a job an older build queued
+    with no format converts by its name."""
+    declared = str(json.loads(job["options"] or "{}").get("format") or "")
+    try:
+        return format_of(job["filename"], job["content_type"], declared) in SERVER_FORMATS
+    except ValueError:  # refused by name where an extractor is asked (`unsupported_format`)
+        return False
+
+
+def _converted(job: dict[str, Any], data: bytes) -> tuple[transcript_upload.Converted, str]:
+    """The job's transcript converted at the threshold set now, and the document's title:
+    the job's, or when the ingest named none (`handle_knowledge_ingest` leaves it empty)
+    the file's own, else its name. JobFailed `transcript_invalid` names what breaks the
+    format."""
+    try:
+        c, own = transcript_upload.convert(
+            data,
+            name=job["filename"],
+            media_type=job["content_type"],
+            threshold=settings.knowledge_transcript_low_confidence,
+        )
+    except transcript_upload.TranscriptInvalid as e:
+        raise JobFailed("transcript_invalid", str(e)) from e
+    return c, job["title"] or own or job["filename"]
+
+
+async def _convert_original(job: dict[str, Any]) -> tuple[transcript_upload.Converted, str]:
+    """`_converted` of the job's original, off the event loop: a file of 50,000 turns is
+    seconds of work."""
+    data = await _original(job)
+    return await asyncio.to_thread(_converted, job, data)
+
+
+def _transcript_metadata(job: dict[str, Any], turn_map: TurnMap) -> str:
+    """The job's metadata (JSON) with what makes its document a meeting transcript
+    (`ingested_format`), and the meeting's start as its source date when the caller gave
+    none. Uploads belong to no source, so no source retention reads that date."""
+    metadata = json_object(job["metadata"])
+    metadata["ingested_format"] = transcript_upload.FORMAT
+    if turn_map.item_time is not None and not metadata.get(source_fields.DATE_KEY):
+        metadata[source_fields.DATE_KEY] = turn_map.item_time.isoformat()
+    return json.dumps(metadata, sort_keys=True)
+
+
+async def _parse_transcript(job: dict[str, Any]) -> Parsed:
+    """A transcript upload converted by the server, never sent to an extractor: its text
+    laid out as a Zoom recording's, chunked as one (`chunk_document`, whose chunks record
+    where they start in the text), with its turn map."""
+    data = await _original(job)
+    c, title = await asyncio.to_thread(_converted, job, data)
+    if not c.text:
+        raise JobFailed("no_text", "the transcript holds no turn with text")
+    artifact = transcript_upload.artifact(c)
+    rendered = render_text(artifact)
+    assert rendered.content == c.text, "a converted transcript's artifact renders its text"
+    admission = await _admitted({**job, "title": title}, c.text)
+    size = settings.knowledge_chunk_size
+    chunks = chunk_document(c.text, size=size, stride=min(settings.knowledge_chunk_stride, size))
+    parsed = Parsed(
+        artifact=artifact,
+        rendered=rendered,
+        chunks=chunks,
+        original_size=len(data),
+        admission=admission,
+        title=title,
+        metadata=_transcript_metadata(job, c.turn_map),
+        turn_map=c.turn_map,
+    )
+    return await _with_artifact(job, parsed)
+
+
+async def _with_artifact(job: dict[str, Any], parsed: Parsed) -> Parsed:
+    """`parsed` with its artifact stored as an original of its own (content-addressed,
+    like the upload), once its chunks are known to fit: JobFailed `no_text` or
+    `too_large` otherwise."""
     from server.knowledge.store import blobs
 
+    if not parsed.chunks:
+        raise JobFailed("no_text", "the file holds no text to index")
+    if len(parsed.chunks) > settings.knowledge_ingest_max_chunks:
+        raise JobFailed(
+            "too_large",
+            f"{len(parsed.chunks)} chunks; this deployment publishes at most "
+            f"{settings.knowledge_ingest_max_chunks} per source",
+        )
+    await _current(job)  # an erased job stores no extracted text
+    sha = await blobs.put(
+        job["org"], job["namespace"], parsed.artifact.to_json(), uploader=str(job["user_id"])
+    )
+    return replace(parsed, artifact_sha256=sha)
+
+
+async def _parse(job: dict[str, Any]) -> Parsed:
+    """The job's file as the document it publishes: converted by the server when it is
+    a transcript (`_server_converts`), else extracted by the service its format is
+    routed to."""
+    if _server_converts(job):
+        return await _parse_transcript(job)
     artifact, size_bytes = await _extract(job)
     if not artifact.coverage.complete and not job["allow_partial"]:
         raise JobFailed(
@@ -364,19 +586,16 @@ async def _parse(job: dict[str, Any]) -> Parsed:
     admission = await _admitted(job, rendered.content)
     size = settings.knowledge_chunk_size
     chunks = chunk_artifact(artifact, size=size, stride=min(settings.knowledge_chunk_stride, size))
-    if not chunks:
-        raise JobFailed("no_text", "the file holds no text to index")
-    if len(chunks) > settings.knowledge_ingest_max_chunks:
-        raise JobFailed(
-            "too_large",
-            f"{len(chunks)} chunks; this deployment publishes at most "
-            f"{settings.knowledge_ingest_max_chunks} per source",
-        )
-    await _current(job)  # an erased job stores no extracted text
-    sha = await blobs.put(
-        job["org"], job["namespace"], artifact.to_json(), uploader=str(job["user_id"])
+    parsed = Parsed(
+        artifact=artifact,
+        rendered=rendered,
+        chunks=chunks,
+        original_size=size_bytes,
+        admission=admission,
+        title=job["title"],
+        metadata=job["metadata"],
     )
-    return Parsed(artifact, sha, rendered, chunks, size_bytes, admission)
+    return await _with_artifact(job, parsed)
 
 
 async def _admitted(job: dict[str, Any], content: str) -> DocumentAdmission:
@@ -414,7 +633,7 @@ async def _vectors(job: dict[str, Any], inputs: list[str]) -> tuple[list[list[fl
     return out, len(inputs) - sum(1 for sha in shas if sha not in stored)
 
 
-def _context(job: dict[str, Any], chunk: StructuralChunk) -> str:
+def _context(job: dict[str, Any], chunk: Chunk | StructuralChunk) -> str:
     """A chunk's context, as `knowledge.add` gives its chunks: the document's
     title and description and the chunk's section breadcrumb, which both search
     legs read."""
@@ -454,20 +673,25 @@ async def _judge(job: dict[str, Any], prior: DocumentRow | None) -> None:
     publish over the source's newest row `prior` (`document_rules.judge`: the source is a
     repository's document, whose text is edited in its file, the job's agent publishes
     over a protected document or under a protected prefix, or over a published document
-    under Agent drafts, which holds text edits only)."""
+    under Agent drafts, which holds text edits only); JobFailed `legal_hold` when the
+    publish drops a `source:*` tag of a held document, worded for any reader of the job's
+    status, who may not read the holds."""
+    org, ns, uri, tags = job["org"], job["namespace"], job["source_uri"], list(job["tags"])
     try:
         await document_rules.judge(
             "knowledge.ingest",
-            org=job["org"],
-            namespace=job["namespace"],
-            uri=job["source_uri"],
+            org=org,
+            namespace=ns,
+            uri=uri,
             actor=str(job["actor"]),
             prior=prior,
-            write_tags=list(job["tags"]),
+            write_tags=tags,
         )
-    except (DocumentLockedError, AuthInsufficientError) as refused:
+        await legal_holds.assert_tags_kept(org, ns, {uri: (prior, tags)}, caller_is_admin=False)
+    except (DocumentLockedError, AuthInsufficientError, LegalHoldError) as refused:
         # Loom's own refusal: its reason code and sentence, never an outside error's text
-        raise JobFailed(refused.extra["reason"], refused.message) from refused
+        code = "legal_hold" if isinstance(refused, LegalHoldError) else refused.extra["reason"]
+        raise JobFailed(code, refused.message) from refused
 
 
 async def _check_under_claim(
@@ -559,6 +783,8 @@ def _chunk_rows(
         chunks=parsed.chunks,
         hidden=[
             hidden_text.mark_for(*marks.get(c.block_ids[0], ("", "")), visible)
+            if isinstance(c, StructuralChunk)
+            else hidden_text.VISIBLE  # a converted transcript hides nothing
             for c in parsed.chunks
         ],
         contexts=[_context(job, c) for c in parsed.chunks],
@@ -627,13 +853,11 @@ async def _publish(
                 landed = await _insert_document(row, prior, parsed.admission)
             except OlderNotRetired:  # the row is in: the publish stands, and its effects
                 in_flight, published = False, True
+                await discussion_writes.record_turn_map(row, parsed.turn_map)  # never raises
                 await document_effects.after_publish(effects)
-                raise
+                raise  # `_AfterRow`: `_finish_published` writes a map that did not land
             in_flight, published = False, True
-            hidden_reads.count_marked(parsed.rendered.spans, visible)
-            await datasets_repo.forget(org, ns, [uri], before=version)
-            if landed:
-                await document_effects.after_publish(effects)
+            await _row_effects(row, parsed, effects, landed=landed, visible=visible)
     except asyncio.CancelledError:
         if in_flight:  # stopped (a pass deadline, a shutdown) with the insert in flight
             lease.let_expire()
@@ -646,6 +870,29 @@ async def _publish(
             raise _AfterRow(revision, OlderNotRetired.unwrap(e)) from e
         raise
     return job, revision
+
+
+async def _row_effects(
+    row: DocumentInsertRow,
+    parsed: Parsed,
+    effects: WriteContext,
+    *,
+    landed: bool,
+    visible: Sequence[str],
+) -> None:
+    """What follows a published row (landed, or committed and owed to ClickHouse): its
+    turn map first, then the counts, the earlier versions' datasets and, once the row is
+    in ClickHouse (`landed`), its effects. A map that fails never skips them:
+    TurnMapDeferred after them sends the job to `_AfterRow`, whose `_finish_published`
+    writes it."""
+    org, ns, uri = row["org"], row["namespace"], row["source_uri"]
+    mapped = await discussion_writes.record_turn_map(row, parsed.turn_map)
+    hidden_reads.count_marked(parsed.rendered.spans, visible)
+    await datasets_repo.forget(org, ns, [uri], before=row["version"])
+    if landed:
+        await document_effects.after_publish(effects)
+    if parsed.turn_map is not None and not mapped:
+        raise discussion_writes.TurnMapDeferred(uri)
 
 
 def _document_row(
@@ -744,6 +991,12 @@ async def _refuse_early(job: dict[str, Any]) -> None:
         raise JobFailed("quota_exceeded", e.message) from e
 
 
+def _due_after(attempts: int) -> datetime:
+    """When a job that spent `attempts` is due again: `_RETRY_BASE_S` after the first,
+    the wait doubling per attempt up to `_RETRY_MAX_S`."""
+    return _now() + timedelta(seconds=min(_RETRY_BASE_S * 2 ** (attempts - 1), _RETRY_MAX_S))
+
+
 async def _retry_or_fail(job: dict[str, Any], e: Exception) -> str:
     """After a transient failure: back to pending with a doubling delay, or
     failed once the attempts are spent."""
@@ -752,13 +1005,12 @@ async def _retry_or_fail(job: dict[str, Any], e: Exception) -> str:
         return await _end(job, "failed", "retries_exhausted", str(e))
     # Retired before it waits, so search does not serve them meanwhile.
     await _retire_unpublished(job)
-    delay = min(_RETRY_BASE_S * 2 ** (attempts - 1), _RETRY_MAX_S)
     await _save(
         job,
         state="pending",
         error_code="retrying",
         error_message=str(e)[:2000],
-        next_attempt_at=datetime.now(UTC).replace(tzinfo=None) + timedelta(seconds=delay),
+        next_attempt_at=_due_after(attempts),
     )
     return "pending"
 
@@ -788,7 +1040,7 @@ async def _after_failure(job: dict[str, Any], e: Exception) -> str:
             error_summary(e.cause),
             exc_info=e.cause,  # its own cause chain, as the funnel raised it
         )
-        return await _finish_published(await _current(job), e.revision)
+        return await _finish_published(await _current(job), e.revision, counted=True)
     if isinstance(e, _InsertUncertain):
         log.warning(
             "knowledge_ingest: job %s: the document insert failed (%s) and may yet land;"
@@ -830,6 +1082,8 @@ async def run(job: dict[str, Any], lease: Any) -> str:
             job,
             stage=ingestions.EMBED,
             format=parsed.artifact.format,
+            title=parsed.title,
+            metadata=parsed.metadata,
             artifact_sha256=parsed.artifact_sha256,
             coverage=json.dumps(parsed.artifact.coverage.to_dict(), sort_keys=True),
             warnings=list(parsed.artifact.warnings),
@@ -1191,7 +1445,7 @@ async def take_and_run(job: dict[str, Any]) -> str | None:
             # Its own publish first: a published revision stays published, even
             # if a cancel came after it.
             if (revision := await _own_publish(current)) is not None:
-                return await _finish_published(current, revision)
+                return await _finish_published(current, revision, counted=False)
             if await _overtaken(current):
                 return await _end(
                     current,

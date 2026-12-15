@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
-from tests.integration._resources import unique_org  # noqa: E402
+from tests.integration._resources import auth_on, unique_org  # noqa: E402
 from tests.integration.test_mcp import _session_call  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
@@ -40,13 +40,6 @@ DECISION = {
     "alternatives": ["float on the latest tag"],
 }
 PROVENANCE = ("answered_via", "addressed_to", "question_id")
-
-
-async def _auth_on(url: str) -> bool:
-    """Whether the server checks bearers: a read route answers 401 without one."""
-    async with httpx.AsyncClient(base_url=url, timeout=10.0) as c:
-        r = await c.get("/v1/me/service_accounts")
-    return r.status_code == 401
 
 
 @pytest.fixture
@@ -112,7 +105,7 @@ async def _precedent(url: str, token: str, org: str, scenario: str) -> dict[str,
 async def test_an_in_session_answer_on_the_persons_own_run_is_stored_for_them(
     control_plane_url: str, people: dict[str, Any]
 ) -> None:
-    if not await _auth_on(control_plane_url):
+    if not await auth_on(control_plane_url):
         pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
     org, run_id = people["org"], await _run(control_plane_url, people, "maya")
     scenario = "which runner image the deploy job uses"
@@ -176,7 +169,7 @@ async def test_an_in_session_answer_on_the_persons_own_run_is_stored_for_them(
 async def test_a_teammates_run_does_not_vouch_for_the_caller(
     control_plane_url: str, people: dict[str, Any]
 ) -> None:
-    if not await _auth_on(control_plane_url):
+    if not await auth_on(control_plane_url):
         pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
     org, run_id = people["org"], await _run(control_plane_url, people, "maya")
     scenario = "whether the deploy job retries a flaky push"

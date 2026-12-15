@@ -628,7 +628,7 @@ def test_a_tokenless_401_says_to_sign_in(
     assert shell._cmd_memory_search(_search_args(token=None)) == 1
     assert capsys.readouterr().err.splitlines() == [
         "  ✗ memory.search returned HTTP 401 AUTH_INVALID: expired",
-        "not signed in; run `loom login`",
+        "not signed in; run `loom login --server http://x`",
     ]
     # A refused token is the server's line alone, and is not sent again.
     assert shell._cmd_memory_search(_search_args(token="minted")) == 1

@@ -169,20 +169,42 @@ class EntityIdentity:
             return None
         return next((n for n in self.matching(raw) if n in held), None)
 
+    def _stored(self, name: str) -> bool:
+        """Whether the gather knows a stored node holds `name`: it has a map row or a
+        co-occurrence, or shares a cluster with another name. A name a person's `same`
+        joined counts before any row holds it. A spelling `matching` adds that none holds
+        fails all three."""
+        cluster = self.by_name.get(name)
+        return (
+            (cluster is not None and len(cluster.names) > 1)
+            or name in self.facts.forward
+            or name in self.facts.degree
+        )
+
     def block(
         self,
         *,
         scope: ReadFilters | None = None,
         matched: Iterable[str] = (),
+        bound: Iterable[str] | None = None,
         namespace: str | None = None,
     ) -> list[IdentityEntry]:
         """One entry for each asked name the identity widened or hides, and each
-        extracted one it hides. Under a narrowed read scope an entry names only the
-        asked name and the stored names in `matched` (the names the answer's own rows
-        matched), and shows the asked name: the cluster's other names come from the
-        whole namespace."""
+        extracted one it hides. An entry lists the names of `matching` a stored node
+        holds: for a search, the names its legs bound (`bound`, from `search_names`); for
+        another read, the names its own rows matched (`matched`) and the ones `_stored`
+        knows of. Under a narrowed read scope an entry names only the asked name and the
+        names in `matched`, and shows the asked name: the cluster's other names come from
+        the whole namespace."""
         narrowed = scope is not None and scope.narrowed
         seen = set(matched)
+        bound_names = None if bound is None else set(bound)
+
+        def listed(n: str) -> bool:
+            if bound_names is not None:
+                return n in bound_names
+            return n in seen or self._stored(n)
+
         entries: list[IdentityEntry] = []
         for name in (*self.asked, *self.extracted):
             cluster = self.by_name.get(name)
@@ -203,7 +225,7 @@ class EntityIdentity:
                 continue
             if name in self.extracted or not self.widened(name):
                 continue
-            names = self.matching(name)
+            names = tuple(n for n in self.matching(name) if n == name or listed(n))
             if narrowed:
                 names = tuple(n for n in names if n == name or n in seen)
                 if len(names) < 2:
@@ -494,15 +516,25 @@ async def resolve_stored(
     names: Sequence[str],
     *,
     slice_s: float = SLICE_S,
+    strict: bool = False,
     op: str,
     ch: Any = None,
 ) -> EntityIdentity:
     """The identity of stored names, each gathered as it is stored and in no other
-    spelling: the names an aggregate ranked (`per_cluster`). None of them is asked, so
-    the identity lists no entry."""
+    spelling: the names an aggregate ranked (`per_cluster`), the matches of a name
+    prefix, the names a decision names. None of them is asked, so the identity lists no
+    entry. `strict` reads as `resolve_many` does."""
     start = list(dict.fromkeys(n for n in names if n))
     found = await _gathered(
-        org, [namespace], start, (), (), strict=False, slice_s=slice_s, op=op, ch=ch
+        org,
+        [namespace],
+        start,
+        (),
+        (),
+        strict=strict,
+        slice_s=SLICE_DECIDE_S if strict else slice_s,
+        op=op,
+        ch=ch,
     )
     return found[namespace]
 
@@ -662,12 +694,18 @@ async def widen(
 
 
 async def hidden_among(
-    identity: EntityIdentity, names: Iterable[str], *, op: str, ch: Any = None
+    identity: EntityIdentity,
+    names: Iterable[str],
+    *,
+    op: str,
+    ch: Any = None,
+    strict: bool = False,
 ) -> frozenset[str]:
     """Those of `names` a person hides: the far side of a read, read for the names its
     gather did not reach in the identity's consistency mode. An identity no key read set
     reads its key beside the names, and the names again sequentially when the key is in
-    the window. A failed read hides nothing and notes `identity_unavailable`."""
+    the window. A failed read hides nothing and notes `identity_unavailable`; under
+    `strict` it raises `IdentityUnavailable` instead."""
     wanted = {n for n in names if n}
     known = {n for n in wanted if identity.hidden(n)}
     unknown = sorted(n for n in wanted if n not in identity.by_name)
@@ -681,12 +719,22 @@ async def hidden_among(
             found = await reads.hidden(unknown, sequential=bool(identity.sequential))
             if keys is not None and await _in_window(keys, identity.namespace):
                 found = await reads.hidden(unknown, sequential=True)
-    except Exception as e:  # noqa: BLE001 — an unread far side hides nothing
+    except Exception as e:  # re-raised under strict; else an unread far side hides nothing
+        if strict:
+            raise IdentityUnavailable(type(e).__name__) from e
         degradations.partial(op, "identity_unavailable", e)
         return frozenset(known)
     finally:
         _drop(keys)
     return frozenset(known | found)
+
+
+async def decisions_in_window(org: str, namespace: str, *, ch: Any = None) -> bool:
+    """Whether a read of `namespace`'s decisions reads with sequential consistency: its
+    identity key landed within the window, or could not be read. False with
+    read-your-writes off. One Keeper read."""
+    keys = _keys_read(org, [namespace], ch or get_client())
+    return keys is not None and await _in_window(keys, namespace)
 
 
 async def _fresh[T](org: str, namespace: str, read: Callable[[], Awaitable[T]], ch: Any) -> T:

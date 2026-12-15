@@ -25,6 +25,7 @@ from datetime import datetime
 
 import pytest
 
+from server.cli import _client
 from server.cli.import_recall import (
     _cmd_import_recall,
     _recall_classify_table,
@@ -38,6 +39,7 @@ from server.cli.import_recall import (
     _recall_parse_dt,
     _recall_plan_writes,
 )
+from tests.unit.cli_commands import session_of
 
 # ---- synthetic fixture DB ------------------------------------------------
 
@@ -467,10 +469,18 @@ def test_a_write_stored_as_a_proposal_is_counted_apart_and_named(
     assert _cmd_import_recall(_Args()) == 0
     assert capsys.readouterr().out.splitlines()[-3:] == [
         "1 write is stored as a proposal and is served after an admin accepts it "
-        "(loom proposals list --namespace n):",
+        "(loom proposals list --namespace n --org o):",
         f"  {proposed[0]}",
         "✓ import complete: 7 writes ok, 1 stored as a proposal, 0 failed",
     ]
+    # An import sent to a server names it in the listing.
+    proposed.clear()
+    _Args.base_url = "http://loom.test"
+    assert _cmd_import_recall(_Args()) == 0
+    header = capsys.readouterr().out.splitlines()[-3]
+    listing = "loom proposals list --namespace n --org o --server http://loom.test"
+    assert header.endswith(f"({listing}):")
+    assert session_of(listing) == ("o", "http://loom.test", None)
 
 
 def test_cmd_import_recall_dry_run_writes_nothing(tmp_path, monkeypatch) -> None:
@@ -712,3 +722,74 @@ async def test_a_write_awaiting_publication_is_done_over_http_and_in_process(mon
     )
     assert await writer("knowledge.add", {}) == {}
     await closer()
+
+
+def test_an_import_over_http_ends_with_the_notes_of_its_answers(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """Fails when an import over `--base-url` whose answers name a field the server did
+    not apply and a part it could not read ends with its counts alone, when the notes
+    change standard output or the exit code, or when a dry run, which sends nothing,
+    prints a note."""
+    from tests.unit.cli_notes import NOTED, recall_answers, run_notes_of
+
+    p = tmp_path / "recall.sqlite"
+    _build_fixture(str(p))
+
+    class _Args:
+        sqlite = str(p)
+        org = "o"
+        namespace = "n"
+        agent = "recall"
+        base_url = "http://loom.test/"
+        token = "T"
+        dry_run = False
+
+    keys: dict = {}
+    answered = recall_answers(monkeypatch, keys)
+    assert _cmd_import_recall(_Args()) == 0
+    plain = capsys.readouterr()
+    keys.update(NOTED)
+    answered.clear()
+    assert _cmd_import_recall(_Args()) == 0
+    noted = capsys.readouterr()
+    assert plain.err == "" and noted.out == plain.out
+    assert len(answered) == 8 and noted.err == run_notes_of(answered)
+
+    answered.clear()
+    _Args.dry_run = True
+    assert _cmd_import_recall(_Args()) == 0
+    assert answered == [] and capsys.readouterr().err == ""
+
+
+async def test_a_write_made_in_process_is_counted_into_no_run(monkeypatch, capsys) -> None:
+    """Fails when the in-process writer counts its answers into the run's notes: no
+    transport answers there, and the `degraded` an in-process answer holds is not bound
+    to its call, so a number of calls made from it would be wrong."""
+    import argparse
+
+    from server.cli import import_recall
+    from server.memory.api.models_crud import MemorySetOutput
+
+    class _CH:
+        connected = False
+
+        async def connect(self) -> None: ...
+
+        async def disconnect(self) -> None: ...
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
+    stored = MemorySetOutput(version=7, status="active", memory_key="k", degraded=["zz_part"])
+
+    async def _set(p):
+        return stored
+
+    writer, closer = await import_recall._make_writer(
+        argparse.Namespace(base_url=None, token=None, org="o"),
+        lambda: {"memory.set": _set},
+        timeout_s=1.0,
+    )
+    with _client.run_notes():
+        assert (await writer("memory.set", {}))["degraded"] == ["zz_part"]
+    await closer()
+    assert capsys.readouterr().err == ""

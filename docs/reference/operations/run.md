@@ -10,7 +10,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `run.active`
 
-WHAT: The active runs (coding sessions and SDK runs) of `namespace` and the `namespaces` you name, each with its state (working, waiting_on_person, stuck or unknown), the reason and since when…
+WHAT: The active runs (coding sessions and SDK runs) of `namespace` and the `namespaces` you name, plus, in the repositories of repos or my_repos, those of other namespaces that show presence.
 
 `POST /v1/run.active` · MCP `loom_run_active` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -20,11 +20,14 @@ WHAT: The active runs (coding sessions and SDK runs) of `namespace` and the `nam
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `namespaces` | `list[str]` | *(computed)* | Other namespaces whose runs are listed beside `namespace`'s, at most 20 (`@me` is the end user's personal collection). |
 | `repos` | `list[str]` | *(computed)* | Only the runs in these repositories, at most 10: `host/owner/name`, a remote URL, `repo:<id>`, the 10-hex id, or an `owner/name` or code namespace the code index holds. |
+| `my_repos` | `bool` | `False` | Also list the presence of the active runs of other namespaces in the repositories of your own active runs, for each one you maintain or, under `LOOM_RUN_PRESENCE_SCOPE=readers`, whose code index you read (`repos_read` says why not). |
+| `with_intents` | `bool` | `False` | Also answer each run's `intents`: how many files it changes, ten of them, and its overlaps with other live runs. |
 | `states` | `list[Literal['working', 'waiting_on_person', 'stuck', 'unknown', 'completed', 'failed', 'cancelled']]` | *(computed)* | Only the runs in these states; empty lists every state. |
 | `mine` | `bool` | `False` | Only the caller's own runs: those whose `actor` is one of the caller's spellings. |
 | `actors` | `list[str]` | *(computed)* | Only the runs whose `actor` is one of these principals (`human:<subject>`, `process:<subject>`), compared in any case. |
 | `clients` | `list[str]` | *(computed)* | Only the runs of these clients (`claude-code`, `codex`, `sdk-python`, ...). |
 | `task_id` | `str` | `''` | Only the runs working on this task; "" is no filter. |
+| `pr_number` | `int` | `0` | Only the runs linked to this pull request of the one repository `repos` names, open or merged, from every namespace the caller reads, whichever `namespaces` names (a maintainer sees others' active runs as presence); 0 is no filter. |
 | `closed_within_seconds` | `int` | `0` | Also list the runs closed in this many seconds; 0 lists active runs only. |
 | `stuck_idle_seconds` | `int \| None` | `None` | Seconds with an open turn and no report after which a run reads `stuck` (`idle`), for this call; null reads `LOOM_RUN_STUCK_IDLE_SECONDS`. |
 | `limit` | `int` | `100` | At most this many runs. |
@@ -32,8 +35,10 @@ WHAT: The active runs (coding sessions and SDK runs) of `namespace` and the `nam
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `runs` | `list[ActiveRun]` | The runs: the caller's own first, then waiting on a person, stuck, working, unknown and closed, each by last activity, newest first; at most `limit`. |
-| `truncated` | `bool` | True when more runs match than `runs` holds: past `limit`, or past the 5,000 runs one call reads. |
+| `truncated` | `bool` | True when more runs match than `runs` holds: past `limit`, past the 5,000 runs one call reads or the 2,000 runs of other namespaces it reads by repository, or when an intents read reached its 5,000 rows. |
 | `namespaces_read` | `list[str]` | The namespaces read: `namespace` and each of `namespaces` the caller may read. |
+| `repos_read` | `list[RepoRead]` | The repositories whose presence was asked for (`repos`, `my_repos`), each with your audience on it and why its presence was not read. |
+| `presence_scope` | `str` | `LOOM_RUN_PRESENCE_SCOPE` as this call read it: `maintainers`, `readers` or `off`. |
 | `generated_at` | `str` | When the answer was computed, ISO UTC; each run's state holds at this time. |
 
 ## `run.begin`
@@ -144,6 +149,8 @@ Close a run opened with run.begin — call EXACTLY ONCE when the task ends.
 | `retain` | `Literal['', 'keep', 'demote', 'expire']` | `''` | What happens to the rows this run wrote. '' = the server default (settings.memory_run_complete_retain, `keep`). |
 | `summary` | `RunSummary \| None` | `None` | What the run did and dropped, stored on the run. |
 | `checks` | `list[CheckIn]` | *(computed)* | The checks the run ran, at most 50, stored as `run.progress` stores them. |
+| `commits` | `list[CommitIn]` | *(computed)* | The commits the run made, at most 50, stored as `run.progress` stores them. |
+| `pr_number` | `int \| None` | `None` | The pull request the run opened, as `run.progress` takes it; null for none. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -164,6 +171,7 @@ Close a run opened with run.begin — call EXACTLY ONCE when the task ends.
 | `demoted` | `int` | Rows whose confidence was lowered by `retain=demote`. |
 | `expiring` | `int` | Rows given an expiry by `retain=expire`. |
 | `checks_recorded` | `int` | The checks stored, one for each distinct check id the call sent. |
+| `commits_recorded` | `int` | The commits stored: those of the call's distinct shas the run had not reported. |
 
 ## `run.get`
 
@@ -197,6 +205,12 @@ Replay one run: goal, status, final response, the memories it relied on, the mem
 | `own` | `bool` | True when the run is the caller's own: its principal is one of the caller's spellings. |
 | `checks` | `list[CheckSummaryView]` | Each check name the run reported, by name, with its newest result and streak; empty when the checks cannot be read (`run_get: checks_failed` in `degraded`). |
 | `check_runs` | `list[CheckRowView]` | The run's newest checks, at most 200, newest first. |
+| `intents` | `list[IntentView]` | What the run reported changing in its repository (run.intent), the most recently reported first, at most 500. |
+| `intents_expired` | `bool` | True when the run began more than 30 days ago, longer than intents are kept, and it lists none: any it reported have expired. |
+| `code` | `RunCode` | The commits and pull requests the run produced, and why each pending commit is pending; empty when they cannot be read (`run_get: code_failed` in `degraded`). |
+| `questions` | `list[QuestionSummary]` | The questions the run asked a person (question.ask), newest first, at most 50; a question waiting in a namespace you cannot read is left out. |
+| `visible_to` | `list[VisibleTo] \| None` | Who sees the run, on your own run only: you, the readers of its namespace and, while it shows its presence, its repository's maintainers or readers; null on another's. |
+| `cwd` | `str \| None` | The run's working directory, as its client recorded it, on your own run only; null on another's and when none was recorded. |
 
 ## `run.grade`
 
@@ -223,6 +237,38 @@ A verdict on a CLOSED run, usually days after it — a maintainer confirmed the 
 | `unchanged` | `int` | Closed runs that already carried this grade, source, reason and ref. |
 | `memories_counted` | `int` | Distinct memories the graded runs relied on (memories_used). |
 | `proposals_decided` | `list[RunGradeProposal]` | Proposals the owner-set `auto` policy rejected on this grade, each at `reject_after_fails` failed graded runs; no policy accepts a proposal. |
+
+## `run.intent`
+
+Record what a run is changing (files, symbols, a diff) and hear of the other active runs on the same code: the same file, the same symbol, or a caller of a changed symbol.
+
+`POST /v1/run.intent` · MCP `loom_run_intent` · role `writer` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `agent` | `str` | `''` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
+| `run_id` | `str` | `''` | The run; "" names the run the X-Loom-Run-Id header names (the coding plugins send it), which must be active in this namespace. |
+| `repo` | `str` | `''` | The repository: owner/name, a remote URL or `repo:<id>`; "" is the run's. |
+| `branch` | `str` | `''` | The branch the change is on; "" is the run's. |
+| `paths` | `list[str]` | *(computed)* | Repository-relative paths of the files being changed. |
+| `symbols` | `list[str]` | *(computed)* | Qualified names of the symbols the run plans to change. |
+| `diff` | `str` | `''` | A unified diff of the change, as code.impact takes it: the definitions its hunks touch and their callers are recorded too. |
+| `summary` | `str` | `''` | What the run plans to change, one sentence; stored on declared intents only. |
+| `source` | `Literal['edited', 'declared']` | `'edited'` | `declared` for what the run plans (the answer then also lists `changed_on_trunk`), `edited` for what it has changed. |
+| `subagent` | `str` | `''` | The host's id of the subagent that made the change; "" for the main agent. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `recorded` | `int` | The intent rows written: one per file, symbol and caller. |
+| `run_id` | `str` | The run the intents were recorded under. |
+| `overlaps` | `list[Overlap]` | The other active runs on the same code, the closest first, at most 20. |
+| `changed_on_trunk` | `list[TrunkChange]` | On a `declared` call, your files that changed on trunk since the run's base commit, at most 20. |
+| `cause` | `Literal['', 'repo_not_indexed', 'no_repository', 'run_not_active', 'off_record']` | Why less was done: `off_record` (the run records nothing), `run_not_active`, `no_repository` (neither the call nor the run names a repository): nothing recorded; `repo_not_indexed`: files and named symbols recorded; no diff, caller or… |
+| `truncated` | `bool` | True when an overlap read reached its row limit: the least recently seen intents of other runs were left out. |
 
 ## `run.list`
 
@@ -255,7 +301,7 @@ A page of a namespace's agent runs and their match count (`total`), filtered and
 
 ## `run.progress`
 
-Record what the run reports about its live state and the checks it ran.
+Record what the run reports: its live state, the checks it ran, the commits it made and the pull request it opened.
 
 `POST /v1/run.progress` · MCP `loom_run_progress` · role `writer` · idempotent · not listed under the MCP `all` toolset
 
@@ -277,14 +323,17 @@ Record what the run reports about its live state and the checks it ran.
 | `base_commit` | `str \| None` | `None` | The commit the run's work started from, hex; null keeps. |
 | `task_id` | `str \| None` | `None` | The task the run works on now; null keeps. |
 | `checks` | `list[CheckIn]` | *(computed)* | The checks the run ran, at most 50: stored whatever the run's status and whoever of the namespace's writers reports them (a CI job included), one for each check id. |
+| `commits` | `list[CommitIn]` | *(computed)* | The commits the run made, at most 50: stored whatever the run's status and whoever of the namespace's writers reports them, once a sha, while the run has a repository. |
+| `pr_number` | `int \| None` | `None` | The pull request the run opened in its repository; null for none. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `run_id` | `str` | The run the report named. |
 | `state_recorded` | `bool` | Whether the run's live state was written. |
 | `checks_recorded` | `int` | The checks stored, one for each distinct check id the call sent. |
+| `commits_recorded` | `int` | The commits stored: those of the call's distinct shas the run had not reported. |
 | `live_signal_at` | `str` | When the run first reported live state, ISO UTC; "" before. |
-| `skipped` | `list[str]` | The fields not applied, each "field: reason": `run is <status>`, `not the run's person`, `older signal`, `blacklisted` or `run already has a repository`. |
+| `skipped` | `list[str]` | The fields not applied, each "field: reason": `run is <status>`, `not the run's person`, `older signal`, `blacklisted`, `run already has a repository` or `run has no repository` (commits and a pull request need one). |
 
 ## `run.reliance`
 

@@ -14,6 +14,7 @@ from server.core import pg, usage_counters
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text, served_content_sha256
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.tag_sql import TagFilter, tag_where
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
@@ -47,6 +48,7 @@ from server.memory.store.sql import (
     _IDENTITY_KEY_TUPLE,
     _MEMORY_FINAL_PROJECTION,
     _SEQUENTIAL,
+    PINNED_KEYS_CAP,
     SERVED_VALUE,
     _is_full_row,
     read_your_writes_enabled,
@@ -1458,8 +1460,9 @@ async def find_related_by_entities(
     Returns:
       - source_entities: the entity list on the source row (may be []
         if the extractor hasn't processed it or is disabled).
-      - related_rows: list of {memory_key, memory_type, content_excerpt,
-        overlap_count, shared_entities} for matches. Self is excluded.
+      - related_rows: list of {memory_id, memory_key, memory_type, version, agent,
+        user_id, session_id, content_excerpt, overlap_count, shared_entities} for
+        matches. Self is excluded.
 
     If source_entities is empty, related_rows is also empty (no query).
     Both statements stay inside `scope`. The scan and the excerpt fetch are not one
@@ -1523,6 +1526,9 @@ async def find_related_by_entities(
             memory_key,
             memory_type,
             version,
+            agent,
+            user_id,
+            session_id,
             arrayIntersect(entities, {{ents:Array(String)}}) AS shared_entities,
             arrayCount(g -> hasAny(entities, g), {{groups:Array(Array(String))}}) AS overlap_count
         FROM loom.memory FINAL
@@ -1634,6 +1640,16 @@ def _identity_where(identity: Identity, where: list[str], params: dict[str, Any]
         params["sid"] = identity.session_id
 
 
+# The keys of the namespace with a pinned version, found without FINAL (whose exact mode
+# widens the pinned index to every key range a kept granule overlaps). A key whose newest
+# version is pinned has one, so FINAL over these keys keeps the same rows.
+_KEYS_WITH_A_PINNED_VERSION = """(agent, user_id, session_id, memory_key) IN (
+    SELECT agent, user_id, session_id, memory_key
+    FROM loom.memory
+    WHERE org = {org:String} AND namespace = {ns:String} AND pinned = 1
+)"""
+
+
 def _content_where(
     where: list[str],
     params: dict[str, Any],
@@ -1648,12 +1664,15 @@ def _content_where(
     contains: str | None,
 ) -> None:
     """The content filters `list_by_namespace` and `count_by_namespace` share, added to
-    `where` and `params`, so a page and its count match the same rows."""
+    `where` and `params`, so a page and its count match the same rows. `pinned_only` reads
+    the statement's `org` and `ns` parameters, and its statement ends with
+    `PINNED_KEYS_CAP`."""
     if memory_type is not None:
         where.append("memory_type = {mt:String}")
         params["mt"] = memory_type
     if pinned_only:
         where.append("pinned = 1")
+        where.append(_KEYS_WITH_A_PINNED_VERSION)
     if conflicted_only:
         where.append("status = 'conflicted'")
     if undecided_only:
@@ -1805,6 +1824,7 @@ async def list_by_namespace(
         where.append("memory_type NOT IN {xmt:Array(String)}")
         params["xmt"] = list(exclude_memory_types)
 
+    tail = PINNED_KEYS_CAP if pinned_only else ""
     order_clause = _LIST_ORDER.get(order_by)
     if order_clause is None:
         raise ValueError(
@@ -1819,7 +1839,7 @@ async def list_by_namespace(
     if preview:
         # Locate, then read — see _locate_then_preview.
         return await _locate_then_preview(
-            ch, identity, where=where, order_clause=order_clause, params=params
+            ch, identity, where=where, order_clause=order_clause, params=params, tail=tail
         )
     rows = await ch.query_all(
         f"""
@@ -1836,6 +1856,7 @@ async def list_by_namespace(
         WHERE {" AND ".join(where)}
         {order_clause}
         LIMIT {{limit:UInt32}} OFFSET {{offset:UInt32}}
+        {tail}
         """,
         params=params,
     )
@@ -1849,6 +1870,7 @@ async def _locate_then_preview(
     where: list[str],
     order_clause: str,
     params: dict[str, Any],
+    tail: str,
 ) -> list[MemoryRow]:
     """The preview page in two statements. The page's ORDER BY is not the
     sort key, so under FINAL one statement sees every version of every key
@@ -1876,6 +1898,7 @@ async def _locate_then_preview(
         WHERE {" AND ".join(where)}
         {order_clause}
         LIMIT {{limit:UInt32}} OFFSET {{offset:UInt32}}
+        {tail}
         """,
         params=params,
     )
@@ -1907,13 +1930,14 @@ async def versions_above(
     rows: list[dict[str, Any]],
     *,
     ch: _CHClient | None = None,
-) -> dict[tuple[str, str, str, str], list[tuple[int, bool, int]]]:
+) -> dict[tuple[str, str, str, str], list[tuple[int, bool, int, str]]]:
     """Every committed version of each row's key (agent, user_id, session_id, memory_key)
     above the lowest version among `rows`, newest first, with whether it is a delete's
-    tombstone (a blacklist sweep's is not one) and, for memory.delete_version's tombstone,
-    the version it removed (0 otherwise). From loom.memory_versions, which keeps
-    every version (a merge of loom.memory keeps only the newest). Read with sequential
-    consistency, since the answer feeds the write."""
+    tombstone (a blacklist sweep's is not one), for memory.delete_version's tombstone the
+    version it removed (0 otherwise), and the content_sha256 of a live version ('' for
+    any tombstone). From loom.memory_versions, which keeps every version (a merge of
+    loom.memory keeps only the newest). Read with sequential consistency, since the answer
+    feeds the write."""
     if not rows:
         return {}
     ch = ch or _default_client()
@@ -1929,7 +1953,7 @@ async def versions_above(
     found = await ch.query_all(
         f"""
         SELECT agent, user_id, session_id, memory_key,
-               arrayReverseSort(groupArray((version, deleted, target))) AS versions
+               arrayReverseSort(groupArray((version, deleted, target, live_sha))) AS versions
         FROM (
             SELECT agent, user_id, session_id, memory_key, version,
                    tombstoned_at IS NOT NULL
@@ -1938,7 +1962,8 @@ async def versions_above(
                        tombstoned_at IS NOT NULL AND startsWith(source_trace, {{dv:String}}),
                        toUInt64OrZero(substring(source_trace, length({{dv:String}}) + 1)),
                        0
-                   ) AS target
+                   ) AS target,
+                   if(tombstoned_at IS NULL, toString(content_sha256), '') AS live_sha
             FROM loom.memory_versions
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND (agent, user_id, session_id, memory_key)
@@ -1952,8 +1977,60 @@ async def versions_above(
     )
     return {
         (f["agent"], f["user_id"], f["session_id"], f["memory_key"]): [
-            (int(v), bool(d), int(t)) for v, d, t in f["versions"]
+            (int(v), bool(d), int(t), hash_text(sha)) for v, d, t, sha in f["versions"]
         ]
+        for f in found
+    }
+
+
+# The columns a copy of a row may change that a write of a new value replaces from its own
+# input or its insert, whatever the row it read held: the tags and confidence a label or
+# demotion changes, the entities the entity worker adds (a write of new text takes its
+# own, or none), the value (a copy keeps its hash) and the retention `ch.insert` stamps.
+# A status, a redaction and the other verdicts a revision resets stay compared: the
+# write's own checks read them.
+COPY_FREE_COLUMNS = (
+    "version",
+    "updated_at",
+    "tags",
+    "confidence",
+    "entities",
+    "value",
+    "value_json",
+    *STAMP_COLUMNS,
+)
+
+
+async def copy_hashes(
+    org: str,
+    namespace: str,
+    versions: Sequence[tuple[str, str, str, str, int]],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str, str, str, int], int]:
+    """A hash of every column but COPY_FREE_COLUMNS of each version named by (agent,
+    user_id, session_id, memory_key, version), from loom.memory_versions: two versions with
+    one hash differ only in what a write of a new value replaces. Read with sequential
+    consistency, since the answer feeds the write."""
+    if not versions:
+        return {}
+    ch = ch or _default_client()
+    found = await ch.query_all(
+        f"""
+        SELECT agent, user_id, session_id, memory_key, version,
+               cityHash64(tuple(* EXCEPT ({", ".join(COPY_FREE_COLUMNS)}))) AS kept
+        FROM loom.memory_versions
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND (agent, user_id, session_id, memory_key, version)
+              IN {{versions:Array(Tuple(String, String, String, String, UInt64))}}
+        {_SEQUENTIAL if read_your_writes_enabled() else ""}
+        """,
+        params={"org": org, "ns": namespace, "versions": list(versions)},
+    )
+    return {
+        (f["agent"], f["user_id"], f["session_id"], f["memory_key"], int(f["version"])): int(
+            f["kept"]
+        )
         for f in found
     }
 
@@ -2082,8 +2159,9 @@ async def count_by_namespace(
     if created_since is not None:
         where.append("created_at >= {since:DateTime}")
         params["since"] = created_since
+    tail = PINNED_KEYS_CAP if pinned_only else ""
     row = await ch.query_one(
-        f"SELECT count() AS n FROM loom.memory FINAL WHERE {' AND '.join(where)}",
+        f"SELECT count() AS n FROM loom.memory FINAL WHERE {' AND '.join(where)} {tail}",
         params=params,
     )
     return int(row["n"]) if row else 0

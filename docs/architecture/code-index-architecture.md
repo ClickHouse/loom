@@ -765,15 +765,15 @@ exists, whether or not reconciliation is enabled, from the rules at head and the
 with no commit walk. A scan starts once per `LOOM_CODE_RECONCILE_INTERVAL_SECONDS` after the
 last one finished (`retire_scan_done_at`) and reads the rows in ordered pages of `path`, each
 `LOOM_CODE_RECONCILE_HEAL_PER_PASS` rows. A pass retires at most that many paths, and checks
-its budget before each page and each batch. When the budget runs out, or a batch is retired
-or cut short by that cap, the retirement stops for this pass: the scan saves the start of the
-page it was on in the namespace's state (`retire_scan_after`),
+its budget before each page and each batch. When the budget runs out, or a batch brings the
+pass to that cap or is cut short by it, the retirement stops for this pass: the scan saves
+the start of the page it was on in the namespace's state (`retire_scan_after`),
 and the next pass resumes there, so a large namespace is covered across passes. A tombstone
 that fails is counted in the pass's errors, and the next scan retries its path. A reconcile
-that still finds such a row reports it `dropped` and judges
-it gone with the paths head lacks, so the heal never re-indexes it. A file refused only as
-generated stays: ingest keeps its declarations. A worker of an earlier build that is still
-running can index a retired path again, and the next scan of a current worker retires it again.
+that still finds such a row reports it `dropped` and judges it gone with the paths head
+lacks, so the heal never re-indexes it. A file refused only as generated stays: ingest keeps
+its declarations. A worker of an earlier build that is still running can index a retired path
+again, and the next scan of a current worker retires it again.
 
 The hourly check in `code_ingest` (`LOOM_CODE_RECONCILE_ENABLED`,
 `LOOM_CODE_RECONCILE_INTERVAL_SECONDS`) re-ingests up to
@@ -866,6 +866,7 @@ after one on N. Other processes keep the rows they read for up to
 | `code_search_trace`, `code_search_outcome`, `code_search_memo` | MT with 180-day TTL; RMT with 60-minute TTL                                                   | Per-query traces and outcomes; a short-lived memo of served `code.search` responses.                  |
 | `code_hook_events`                                             | RMT with 180-day TTL                                                                          | One row per local read or search a code hook checked ([agent-use telemetry](agent-use-telemetry.md)). |
 | `code_commit_cache`                                            | RMT(`created_at`), `(org, namespace, key)`, by day, 7-day TTL                                 | Payloads one indexed commit fixes ([per-commit caches](#per-commit-caches)).                          |
+| `code_repair_done`                                             | RMT, keyed by namespace, Git head, path and tombstone identity and version                    | Exact tombstones a completed repair wrote. `code.branch.diff` uses them when checking publication.    |
 
 Every column is in the generated [schema reference](../reference/schema.md). A trace or
 outcome row records who made the call: its session, client and principal
@@ -1218,11 +1219,11 @@ nothing but its cache rows; the agent applies the diff.
   - **Resolution.** A TypeScript name binds in the type space, the value space or both,
     so an interface and a value of one name are two bindings, and a type reference reads
     only the type space. A JSX tag that starts with a lowercase letter or holds a `-`
-    (`<title>`), and a namespaced JSX name (`<svg:title>`, `xlink:href`), is a string
-    that JSX passes to `createElement`: a mention, never a variable read. Any other tag
-    reads its variable, so a new name that starts with a lowercase letter is a shadowing
-    conflict at each tag of the target: `<card />` would name an element. Inside an
-    enum's body, a read of a name that a body of that enum in the file binds is a
+    (`<title>`, `<my-title>`), and a namespaced JSX name (`<svg:title>`, `xlink:href`), is
+    a string that JSX passes to `createElement`: a mention, never a variable read. Any
+    other tag reads its variable, so a new name that starts with a lowercase letter is a
+    shadowing conflict at each tag of the target: `<card />` would name an element. Inside
+    an enum's body, a read of a name that a body of that enum in the file binds is a
     `rebound_name` site: TypeScript merges the bodies of one enum and reads the merged
     member there (`enum E { A = 1 }`, then `enum E { B = A }`), while the walker binds
     it only in the body that declares it. Namespaces merge further: the bodies of one
@@ -1230,7 +1231,8 @@ nothing but its cache rows; the agent applies the diff.
     `namespace A { namespace B }`), and an inner namespace reads its outer one's members.
     So inside any named namespace's body, a read of a name that any named namespace's
     body in the file binds is a `rebound_name` site (`namespace A { export const B = 1 }`,
-    then `namespace A.C { [B] }`). A class member binds through `this` in the class's methods, field initializers
+    then `namespace A.C { [B] }`).
+    A class member binds through `this` in the class's methods, field initializers
     and static blocks, and through a receiver whose annotation is the class, or a
     `const` constructed from it: a `let` or `var` may be assigned another object later.
     `require`, `exports`, `module.exports` and a dynamic `import()`, the parameter of its
@@ -1923,11 +1925,22 @@ names is deleted. Install also adds `X-Loom-Client: <client>` to the client's MC
 and `--remove` deletes only an entry that carries it, since no other writer adds it.
 
 Cursor blocks a call whose hook output does not match its schema, so
-`HookClient.allow_verified` (`server/code/domain/clients.py`) gates its entries: until a
-recorded Cursor session confirms `CURSOR_ALLOW`, install writes none. Once it is set,
-install first runs the installed hook on an allowed `Shell` payload in Cursor's documented
-shape and writes `hooks.json` only when the hook exits 0 printing exactly the bundle's
-`CURSOR_ALLOW`.
+`HookClient.allow_verified` (`server/code/domain/clients.py`) gates a client's entries:
+install writes none for a client whose allow output no recorded session has confirmed.
+For Cursor, recorded Grok Build sessions did: in 3.34.14, Cursor ran `Shell`, `Grep` and
+`Read` calls whose `preToolUse` hook printed `CURSOR_ALLOW` (`{}`), and its payloads
+carried a `Grep`'s path as `file_path`. In 3.34.23, with the Allowlist run mode and a
+command off the allowlist, Cursor still asked the person before it ran a `Shell` call the
+hook let run with `{}`: an allow that names no permission leaves the run mode deciding.
+Neither session showed a refusal reaching the model or a call of a Loom MCP tool, so
+Cursor's `refusal_verified` and `tool_follow_verified` are false. Before it writes the
+hook's entries to `hooks.json`, install runs the installed hook on an allowed `Shell`
+payload with the recorded fields, and writes them only when the hook exits 0 printing
+exactly the bundle's `CURSOR_ALLOW`. When that step fails (no Node 18, or a failed
+self-test), a no to record-sessions still takes a stored transcript capture out of
+`hooks.json`: the entries that name the capture wrapper (`_CAPTURE`) go, the file's other
+entries stay. Every Cursor payload also carries the person's `user_email`, which the
+adapter never reads, so the hook neither records nor sends it.
 
 The repository-root packages (`.cursor-plugin/`, `plugin.json`, `gemini-extension.json`)
 carry no hooks. A root `hooks/hooks.json` would be the default hooks path of a Cursor
@@ -1945,15 +1958,18 @@ no valid output. `tests/unit/test_cursor_plugin.py` keeps a `hooks/` directory a
 - A shell command is refused only where the payload names the directory it runs in.
   Cursor runs a `Shell` command in `tool_input.cwd`, a relative one under the workspace
   root, and one with no `cwd` where the conversation's shell stands, which an earlier
-  `cd` moves: that one is only observed. Copilot CLI's `cwd` is the session's directory,
-  where a `bash` call with no `shellId` starts a new shell; a call that names a `shellId`
-  runs in that earlier shell and is only observed.
+  `cd` moves: that one is only observed. Grok Build 3.34.23 sends an empty `cwd` for a
+  `Shell` call a background subagent runs (Multitask Mode). Copilot CLI's `cwd` is the
+  session's directory, where a `bash` call with no `shellId` starts a new shell; a call
+  that names a `shellId` runs in that earlier shell and is only observed.
 - A call that lacks the field it is judged by (a path, a pattern, a command, Cursor's
   directory) is not judged, and neither is a read of a directory or of a missing path.
 - Cursor's hook reference lists `permission` as the one required `preToolUse` output and
   says output its schema rejects blocks the call. Its allow output is `{}`, which names
   no permission, where `{"permission":"allow"}` would grant one past the user's own
-  rules; no hook has run in Cursor, so whether Cursor accepts `{}` is not verified.
+  rules. In recorded sessions Cursor ran `Shell`, `Grep` and `Read` calls with it (Grok
+  Build 3.34.14), and still asked before a `Shell` command the Allowlist run mode does
+  not allow (Grok Build 3.34.23).
 - Copilot CLI denies a call whose hook exits non-zero, which the entry never does.
 - A call a Copilot CLI program makes (`run_program`) is judged like any other call, since
   no recorded payload shows how Copilot CLI marks one, and a refusal of one reaches the
@@ -1999,7 +2015,10 @@ Mode program; a read, grep or shell call marked `codemode` would be only observe
 reach the program, not the model. The payloads in `tests/fixtures/hook-payloads/opencode/`
 and `tests/fixtures/hook-payloads/gemini/`, and Codex's Loom tool calls
 (`tests/fixtures/hook-payloads/codex/mcp-symbol.json` and `mcp-rename-plan.json`), were
-recorded from the clients' own sessions.
+recorded from the clients' own sessions. Cursor's `Shell`, `Grep` and `Read` payloads
+(`tests/fixtures/hook-payloads/cursor/`) carry the fields recorded sessions sent, with the
+tests' own values; `shell-no-cwd.json` has the shape of a background subagent's `Shell`
+call in Grok Build 3.34.23.
 
 ### Hook events
 

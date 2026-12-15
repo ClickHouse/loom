@@ -65,7 +65,6 @@ from loom.cli_docs import (
     add_command,
     address,
     client_channel,
-    command_line,
     confirm_on_terminal,
     knowledge_address,
     line,
@@ -73,14 +72,15 @@ from loom.cli_docs import (
     on_terminal,
     one_repository,
     positive,
+    print_text,
     refuse_not_applied,
     resolve_document,
     say,
     say_text,
-    text_out,
     warn,
 )
-from loom.cli_output import notes, print_note_lines, print_notes
+from loom.cli_docs_review import stale_draft_lines
+from loom.cli_output import notes, print_note_lines, print_notes, session_words, shell_command
 from loom.errors import LoomError, NotAppliedError, ValidationError
 
 if TYPE_CHECKING:
@@ -131,6 +131,7 @@ class StaleListingRow(TypedDict):
     seen_sources: list[SeenSourceRow]  # a built-from mark: the changed sources a confirm names
     unavailable: bool  # a built-from mark: a source is no longer available (confirm the mark)
     changed_at: str  # when the mark last changed, as listed (ISO 8601)
+    draft_ids: list[str]  # the document's open drafts, as listed
 
 
 class StaleListing(TypedDict):
@@ -164,6 +165,8 @@ class _Document:
     namespace: str
     source_uri: str
     read: Mapping[str, Any]
+    # The namespace's document review policy: `agent_drafts` when it could not be read.
+    review: str = "off"
 
     def where(self, section: str) -> str:
         return location(self.read.get("text_owner") or {}, self.source_uri, section)
@@ -321,7 +324,8 @@ async def run_stale(args: argparse.Namespace, agent: Agent) -> int:
     elif listed.mine_note:
         print(line(listed.mine_note))
     copies = here.copies(listed.checked)
-    rows = _print_rows(_grouped(marks) if args.by_commit else [("", marks)], roles, copies)
+    groups = _grouped(marks) if args.by_commit else [("", marks)]
+    rows = _print_rows(groups, roles, copies, session_words(args))
     _save_listing(
         StaleListing(
             server=agent.transport.base_url,
@@ -501,10 +505,12 @@ def _print_rows(
     groups: Sequence[tuple[str, Sequence[Marked]]],
     roles: Mapping[str, str],
     copies: _Copies,
+    session: Sequence[str],
 ) -> list[StaleListingRow]:
     """Each mark as a numbered block: its location and class, the server's note, the
     commit's author, what this checkout's copy of the section means for it, and the line
-    to act on it; the rows as printed."""
+    to act on it; the rows as printed. `session` holds the session options the run was
+    given, which a confirm command carries."""
     listed: list[StaleListingRow] = []
     for header, pairs in groups:
         if header:
@@ -523,10 +529,12 @@ def _print_rows(
             elif verdict == "predates":
                 commit = str(mark["latest_commit"])[:COMMIT_CHARS]
                 print(line(INDENT + CLI_TEXT["cli.stale_predates"].format(c=commit)))
+            for waiting in stale_draft_lines(row, session):
+                print(line(INDENT + waiting))
             act = (
                 CLI_TEXT["cli.stale_fixed_confirm"]
                 if verdict == "changes"
-                else _act_line(row, mark, roles)
+                else _act_line(row, mark, roles, session)
             )
             if act:
                 print(line(INDENT + act))
@@ -545,6 +553,7 @@ def _print_rows(
                     seen_sources=sources,
                     unavailable=unavailable,
                     changed_at=str(mark["changed_at"]),
+                    draft_ids=[d["draft_id"] for d in row.get("open_drafts") or []],
                 )
             )
     return listed
@@ -626,17 +635,24 @@ def _gone_name(part: Mapping[str, Any]) -> str:
     return str(was["name"]) if part.get("state") in ("moved", "changed") and renamed else ""
 
 
-def _act_line(row: Mapping[str, Any], mark: Mapping[str, Any], roles: Mapping[str, str]) -> str:
+def _act_line(
+    row: Mapping[str, Any],
+    mark: Mapping[str, Any],
+    roles: Mapping[str, str],
+    session: Sequence[str],
+) -> str:
     """What the reader can do about the mark: who can check a change they cannot read,
-    who can confirm when they cannot write the document, else the confirm line."""
+    who can confirm when they cannot write the document, else the confirm line, whose
+    command ends with `session`. Each word is quoted for a shell: a heading or an address
+    holding a backtick, `$`, a quote or a space reaches the command as written."""
     if not mark.get("change_readable", True):
         return str(mark.get("cannot_check_note") or "")
     if roles.get(row["namespace"]) == "viewer":
         return CLI_TEXT["cli.stale_needs_writer"].format(namespace=row["namespace"])
     if mark.get("cause") == "source":
-        cmd = command_line(source_confirm_argv(row, mark))
+        cmd = shell_command(source_confirm_argv(row, mark), session)
         return CLI_TEXT["cli.stale_confirm_source"].format(cmd=cmd)
-    return CLI_TEXT["cli.stale_confirm"].format(cmd=command_line(confirm_argv(row, mark)))
+    return CLI_TEXT["cli.stale_confirm"].format(cmd=shell_command(confirm_argv(row, mark), session))
 
 
 def confirm_argv(row: Mapping[str, Any], mark: Mapping[str, Any]) -> list[str]:
@@ -773,7 +789,8 @@ async def run_confirm(args: argparse.Namespace, agent: Agent) -> int:
     if read is None:
         warn("cli.no_such_document", cmd="confirm", address=args.target)
         return EXIT_FAILED
-    return await _confirm_one(agent, args, _Document(namespace, source_uri, read), entries)
+    doc = await _document(agent, namespace, source_uri, read)
+    return await _confirm_one(agent, args, doc, entries)
 
 
 def _seen_entries(args: argparse.Namespace) -> list[dict[str, Any]] | None:
@@ -846,9 +863,9 @@ async def _confirm_row(args: argparse.Namespace, agent: Agent) -> int:
     entries = _row_entries(row)
     if not entries:  # the row named who can check the change, not a confirm line
         changed = CLI_TEXT["cli.row_changed"].format(n=args.row)
-        print(line(mark.get("cannot_check_note") or changed), file=text_out(args))
+        print_text(args, mark.get("cannot_check_note") or changed)
         return EXIT_FAILED
-    doc = _Document(row["namespace"], row["source_uri"], read)
+    doc = await _document(agent, row["namespace"], row["source_uri"], read)
     return await _confirm_one(agent, args, doc, entries)
 
 
@@ -877,7 +894,7 @@ async def _confirm_commit(args: argparse.Namespace, agent: Agent) -> int:
         _roles_of(agent, repo),
     )
     if unknown := listed.unknown(repo):
-        print(line(unknown[0].get("note") or ""), file=text_out(args))
+        print_text(args, unknown[0].get("note") or "")
         print_note_lines(listed.notes)
         return EXIT_FAILED
     kept: dict[tuple[str, str], list[Marked]] = {}
@@ -890,7 +907,7 @@ async def _confirm_commit(args: argparse.Namespace, agent: Agent) -> int:
     say_text(args, "cli.confirm_commit_list", n=n, c=args.commit[:COMMIT_CHARS], what=what)
     for pairs in kept.values():
         for row, mark in pairs:
-            print(line(_where(row, mark)), file=text_out(args))
+            print_text(args, _where(row, mark))
     # --json prints the confirms' answers, which do not hold the listing's notes.
     print_note_lines(listed.notes)
     left = False
@@ -902,10 +919,11 @@ async def _confirm_commit(args: argparse.Namespace, agent: Agent) -> int:
         else:
             writable.append(key)
     reads = await _read_each(agent, writable)
+    policies = {ns: await _review_policy(agent, ns) for ns in sorted({ns for ns, _ in writable})}
     docs: list[_Document] = []
     for key, read in zip(writable, reads, strict=True):
         if read is not None:
-            docs.append(_Document(*key, read))
+            docs.append(_Document(*key, read, policies[key[0]]))
             continue
         left = True  # deleted since the listing
         for row, mark in kept[key]:
@@ -973,8 +991,28 @@ async def _read(agent: Agent, namespace: str, source_uri: str) -> dict[str, Any]
 
 def _needs_terminal(doc: _Document) -> str:
     """The `cli.confirm_why.*` key of why a person at a terminal must confirm the
-    document; '' when anyone may."""
-    return "cli.confirm_why.protected" if doc.read.get("protected") else ""
+    document, which the server would refuse an agent; '' when anyone may."""
+    if doc.read.get("protected"):
+        return "cli.confirm_why.protected"
+    return "cli.confirm_why.agent_drafts" if doc.review != "off" else ""
+
+
+async def _review_policy(agent: Agent, namespace: str) -> str:
+    """The namespace's Agent drafts policy as `namespace.get` answers it: `off` for a
+    namespace with no registration, which it answers `found: false` with no rules;
+    `agent_drafts` when it cannot be read, so a confirm a person's session would send past
+    the review asks the person first."""
+    try:
+        space = await agent.call("namespace.get", {"namespace": namespace})
+    except LoomError:
+        return "agent_drafts"
+    return str((space.get("document_rules") or {}).get("document_review") or "off")
+
+
+async def _document(
+    agent: Agent, namespace: str, source_uri: str, read: Mapping[str, Any]
+) -> _Document:
+    return _Document(namespace, source_uri, read, await _review_policy(agent, namespace))
 
 
 def _agreed(doc: _Document, why: str) -> bool:

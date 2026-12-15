@@ -274,8 +274,11 @@ the tested ones hold fewer than it was asked for.
 | `memory.timeline`            | viewer | An entity's memories in time order (`entity=…`).                                                              |
 | `memory.backlinks`           | viewer | Memories that share a row's entities.                                                                         |
 | `namespace.taxonomy`         | viewer | A namespace's top entities, and communities when computed.                                                    |
+| `entity.decide`              | admin  | Record that two names are one entity, that they are not, or that a name is no entity; or revoke one of these. |
+| `entity.history`             | viewer | A name's cluster and the decisions on it, the names a prefix matches, or the namespace's decision lists.      |
 
-Field lists: [facts](../reference/operations/facts.md), [memory](../reference/operations/memory.md). Outside graph
+Field lists: [facts](../reference/operations/facts.md), [memory](../reference/operations/memory.md),
+[entity](../reference/operations/entity.md). Outside graph
 mode, `entity_filter` boosts rows about the named entities, and search's entity legs find rows about an entity the
 query names in other words ([retrieval and ranking](../concepts/retrieval-and-ranking.md)).
 
@@ -312,11 +315,14 @@ The answer names what the identity did in an `identity` list, left out when empt
 widened to more stored names (its `display_name`, up to 10 of the stored names it matched, the asked name and the
 display name first and the rest by graph degree, their count, and the `same` decision that joined it, if any), and one
 with `hidden: true` for each asked name a person hides. A search lists them per namespace, and each hit that matched
-through another name of the cluster says which in `entity_via`. Under a token whose read scope is narrowed to a user or
-a session, an entry names only the asked name and the stored names the answer's own rows matched. A cluster matches at
-most 256 stored names, the asked name first; past that the read matches the first 256 and lists `identity_capped` in
-`degraded`. When the identity cannot be read in its time slice (50 ms times `LOOM_LATENCY_BUDGET_MULTIPLIER`, which a
-ClickHouse across a WAN raises to about 20), the read matches each name as written and lists `identity_unavailable`.
+through another name of the cluster says which in `entity_via`. A search also lists a name it found in the query text
+when a person hides it. The `loom_search` text and a `context.pack`'s memories section print nothing for the list but
+one line for each hidden name, `('todo' is marked not an entity in this namespace)`, which names the namespace when it
+is another one the search read. Under a token whose read scope is narrowed to a user or a session, an entry names only
+the asked name and the stored names the answer's own rows matched. A cluster matches at most 256 stored names, the
+asked name first; past that the read matches the first 256 and lists `identity_capped` in `degraded`. When the
+identity cannot be read in its time slice (50 ms times `LOOM_LATENCY_BUDGET_MULTIPLIER`, which a ClickHouse across a
+WAN raises to about 20), the read matches each name as written and lists `identity_unavailable`.
 
 Rows keep the names they were stored under. In `facts.list`, a single-valued relation stated under two names of one
 cluster keeps the value seen last current; the other values carry `current: false` and a `not_current_reason` naming the
@@ -537,6 +543,67 @@ curl -s localhost:7777/v1/facts.traverse -H "Authorization: Bearer $LOOM_API_KEY
 
 Over MCP, call `loom_op` with `op="facts.traverse"`.
 
+## Correcting identity
+
+The alias map joins names automatically, and a join can be wrong (`memorycard.tsx` and `memory-card.tsx` are two
+files) or missing (`k8s` and `kubernetes`). A namespace admin corrects it with `entity.decide`; every read applies the
+decision from the next call on, on any replica, and a revoke undoes it exactly. A decision rewrites no memory row and
+no graph row: reads apply it ([a name's cluster](#a-names-cluster)). It holds for every date, past-time reads
+included, and only in the namespace it names.
+
+| `decision`   | Names                                       | Effect on reads                                                                                           |
+| ------------ | ------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `same`       | `entity`, `other`                           | The two clusters are one entity. `keep` names the side whose name the cluster shows (`other` by default). |
+| `different`  | `entity`, `other`                           | `entity` leaves the cluster of `other`, whatever the map says.                                            |
+| `not_entity` | `entity`                                    | Reads match nothing for the name and leave out the relations, neighbours and nodes that name it.          |
+| `revoke`     | `decision_id`, or the names of the decision | The decision stops applying; reads answer as if it had never been made.                                   |
+
+**Preview first.** A call is a dry run unless it sends `dry_run: false`. The dry run answers the cluster before and
+after (each listed to 50 names, with `members_total`), the facts and memories each name holds, the values of
+single-valued relations that stop being current, a type conflict, and `rows_not_separated`: the served rows stored
+under one name of a separated pair whose text names only the other, which a separation cannot reach. A count not made
+in time is null and named in `preview_incomplete`, never 0. A commit needs a `reason`, 1 to 512 characters. A repeat of
+a decision in force, and a revoke of a revoked one, write nothing and answer `applied: false` with the existing
+decision; a retry, or two admins deciding at once, write one decision.
+
+**What it refuses.**
+
+- Two names that name different commits or versions are never one entity: a `same` on them answers 422
+  `identifiers_differ`, with no override. Two names that only look like different identifiers (digit runs, file
+  paths, URLs, error names) are listed in `warnings` as `identifier_mismatch` and need
+  `allow_identifier_mismatch: true` to commit.
+- A name no memory has stored answers 422 `unknown_name` with the nearest stored names in `did_you_mean`;
+  `allow_unknown: true` decides it before a write names it.
+- A decision against one in force (a `same` across a `different`, a `different` beside a `same`) answers 409
+  `PRECONDITION_FAILED` with the decisions in its way in `blocking_decisions`: revoke that one first. A cluster too
+  large to read whole answers 409 `cluster_too_large` for `same` and `different`.
+- When the identity cannot be read in time, the call answers 503 with reason `identity_unavailable` and writes
+  nothing.
+- A caller below admin that reads the namespace gets 403 `AUTH_INSUFFICIENT` whose message ends with where a namespace
+  admin decides identity in the dashboard, so an HTTP or SDK client can tell its user. A caller that cannot read the
+  namespace gets the refusal any op answers it. Over MCP the op is refused with `OP_NOT_ON_MCP` and the same places.
+
+**Reading decisions.** `entity.history` with `entity` answers the name's cluster (each member with how it joined: the
+map's strategy and confidence, or the person decision that joined it, and its hidden state), the decisions that name
+it, the automatic joins of its cluster and the upgrade's separations. With `prefix` (2 to 64 characters) it lists up to
+20 stored names whose whole name, path segment or word starts with it, each with its cluster's other names, so
+`payments` finds `src/payments.py`. Without either it lists the namespace's decisions by name, revoked ones included;
+`only` picks one list (`decisions`, `automatic_joins` lowest confidence first, `upgrade_separated`, or `matches` for a
+prefix's names alone), and each list pages with its own `next_cursor`. Send `decided_by: "person"` to answer who
+decided something.
+
+**In the dashboard.** The Graph view's Inspector has an Identity section for the selected node: its display name,
+each other name with an **automatic** badge (the strategy and a confidence band) or a **decided** one (who, when and
+why), the decisions that name it, and the upgrade's separations, with **Same entity as…**, **Not the same**,
+**Not an entity** and **Revoke…** for an admin. The memory drawer's entity chip names the alias it matched ("Same entity
+as `memorycard.tsx` (automatic, spelling variant)") with **Not the same** and **Open identity**, an address that opens
+the node's Identity section. Settings → Structure has an Entity identity panel with four lists: Names (a name search,
+or the most-written names, each with a checkbox for a batch **Not an entity**), Decisions, Automatic joins, and, for
+90 days after the [one-time identity pass](#the-one-time-identity-pass), Separated by the upgrade. Each decision opens
+a dialog that runs the dry run, asks for the reason and records it; the toast that confirms it offers **Revoke…**.
+Anyone who reads the namespace sees all of it; the controls are an admin's
+([dashboard](./dashboard.md#the-pages)).
+
 ## Maintaining the graph
 
 | Task                                | How                                                                                                                                                                                                      |
@@ -545,6 +612,7 @@ Over MCP, call `loom_op` with `op="facts.traverse"`.
 | Export the graph                    | `loom entity-export --org O --namespace N --format graphml` (or `jsonld`; `--all` adds the facts whose interval ended and the facts no live memory states; `--no-identity` exports the names as stored). |
 | Cluster entities into communities   | Set `LOOM_ENTITY_COMMUNITIES_ENABLED=true` (below).                                                                                                                                                      |
 | See it                              | The dashboard's Graph view ([dashboard](./dashboard.md)).                                                                                                                                                |
+| Correct a join                      | `entity.decide`, or the Identity section and Settings → Structure ([correcting identity](#correcting-identity)).                                                                                         |
 
 The `entity_communities` worker runs label propagation per namespace into `loom.entity_communities`, read by
 `namespace.taxonomy`, graph-mode expansion and `community_id`. It covers namespaces with consolidation on plus those
@@ -560,6 +628,40 @@ of one pass brings forward as any worker's partial pass does
 since a retry would rerun the whole walk and the walk's clean passes would reset its backoff. A namespace that fails in
 every walk makes one partial pass a walk: the streak never reaches three, so the worker is not DEGRADED and
 `LoomWorkerFailing` does not fire for it; the failure shows on that pass's status row and in the log.
+
+### The one-time identity pass
+
+Graph links an older build wrote can hold the name a join gave them rather than the name their memory's text names.
+The `entity_redecide` worker runs once over every namespace, after every replica runs the build that keys names
+(`loom.entity_name_keys`), in three steps across the deployment:
+
+1. **Keys.** Every stored name gets its blocking keys, so the resolver finds it as a candidate.
+2. **Repair.** A graph link whose endpoint a join gave it is written again under the name its own memory's text names.
+   The names a namespace's stored joins connect, older versions included, form a group; an endpoint whose text does not
+   name it and names exactly one other name of its group is re-derived to that name, with its aggregate and type rows,
+   and the old link row is deleted. The text is matched as `entity.decide` matches it when it counts the rows a decision
+   cannot separate. Each aggregate row stands as the old name's row did for that memory: its validity, the close that
+   ended it and when it was seen, so a value a later value superseded stays superseded under its new name, and for a
+   triple its confidence and adapter, so `facts.expire_by_adapter` still removes it with its extractor's other triples.
+   A value stated again after that close (an Undo, a restore, or the settle that gives a single-valued relation back the
+   value a live row holds) stays current under its new name: the marker row that stated it again goes to the new name
+   too. A link stays as stored, counted as not re-derived, when its text names no single other name of its group for an
+   endpoint, when both its ends would become one name, or when no stored version holds its memory's value. A link whose
+   ends would become one name is still deleted when another link of the same memory re-derives one of its endpoints: the
+   delete takes every row of that memory holding the endpoint, and the memory keeps the other link's replacement.
+3. **Sweep.** Chains in the alias map become one hop, a cycle ends at its smallest name, and a join the identifier
+   gate refuses becomes a self row with an `upgrade_separated` entry naming the pair, which a person can undo with
+   `same`. Then names whose own row is a self row and that share a compact form (`github actions`, `github-actions`)
+   join the one with the largest star, unless a person decision names a name of one of their stars or the gate refuses
+   two of them, or a member of a smaller one against the largest.
+
+Reads answer the same before and after the flatten; only the variant joins change what they serve. The pass waits
+while an erasure may reach the namespace in hand, while a link-table mutation is unfinished and, in the repair, until
+the `graph_relink` worker has keyed the namespace's links. An org that is suspended or deleting, or whose registry row
+changed while the pass walked, is stepped past and caught up once it takes work again. A namespace the pass has swept
+is never visited again, also by a walk that starts over once its cursor expires with the worker's status rows.
+`memory.health` reports the pass in `identity`: `pending`, `swept` or `not_needed`, with the namespace's counts once it
+has swept it.
 
 ## Settings
 
@@ -614,6 +716,17 @@ every walk makes one partial pass a walk: the streak never reaches three, so the
   ([consistency boundaries](../architecture/failure-and-recovery.md#consistency-boundaries)). An erasure of a user
   retires that user's rows with no insert and runs no settle: a relation whose current value only the erased user
   stated reads empty until the next write that touches it.
+- **The one-time pass leaves some old counts.** Rows search still serves whose entities hold a joined name their
+  text does not name are counted (`residue_rows`) and not rewritten. A join reversed before the pass whose version a
+  merge removed leaves no trace, so its links are neither repaired nor counted. The old name's aggregate rows, type
+  votes and vectors stay: its co-occurrence and degree still count the moved links, and are not served once their
+  link rows are gone. A repair page read again, by a pass that follows one stopped before its delete or by a second
+  runner, adds its re-derived links' co-occurrence again; no fact is lost or served under a wrong name.
+- **A `not_entity` hides the spellings that exist.** A spelling of the name written after the decision is a new
+  name, and is not hidden until a decision names it: the Names list finds it.
+- **A separation leaves older rows joined in one filter.** A row an older build stored under the
+  joined name, while its text names the other, keeps that name: search's entity filter still finds
+  it under the name it was stored with. The dry run counts these rows (`rows_not_separated`).
 - **Validity is valid time.** `as_of` reads when a fact held, not when Loom learned it.
 - **The graph keeps no history.** `as_of` filters the graph as it is projected today: the interval is read at
   `as_of`, and which rows stand behind a pair is read now. An answer to a
@@ -636,4 +749,5 @@ every walk makes one partial pass a walk: the streak never reaches three, so the
 - [Writing memories](./memory/writing.md): passing `entities`.
 - [Extraction](./memory/extraction.md): where extracted entities and triples come from.
 - [Memory architecture](../architecture/memory-architecture.md): the projection writers.
+- [Entity identity](../architecture/entity-identity.md): how reads combine the alias map and the decisions.
 - [Workers reference](../reference/workers.md).

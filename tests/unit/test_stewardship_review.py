@@ -680,7 +680,9 @@ async def test_a_review_just_recorded_answers_not_rewritten(
     assert (read.item.state, read.item.next_review_at) == ("current", first.next_review_at)
     assert [r.of_current_content for r in read.reviews] == [True]
     (listed,) = await documents._listed()
-    assert listed == read.item
+    # Only the list counts a document's open drafts, to a writer.
+    assert listed.open_drafts == 0
+    assert listed.model_copy(update={"open_drafts": None}) == read.item
 
     again = await documents._review(sha, "needs_evidence")
     assert again.rewritten_since_review is False

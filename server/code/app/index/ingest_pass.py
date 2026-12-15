@@ -17,13 +17,15 @@ from __future__ import annotations
 
 import asyncio
 import bisect
+import contextlib
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from server.auth.context import current_caller
 from server.code.app.index import erasing, history_bound, tier_lags
+from server.code.app.index.entry_lock import entry_fenced, entry_lease_ttl_s, fencing
 from server.code.app.index.pass_budget import (
     CodeIngestResult,
     PassBudget,
@@ -37,7 +39,8 @@ from server.code.app.index.pass_budget import (
 from server.code.app.index.pass_fetch import _publish_clone_head, fetch_entry, prefetch_mirrors
 from server.code.app.index.pass_stream import ingest_round_robin
 from server.code.domain.index.repo_documents import STATE_KEY as REPO_DOCUMENTS_KEY
-from server.core import org_registry
+from server.code.store.index.repair_evidence import RetiredRow, capture_repair
+from server.core import leases, org_registry, pg
 from server.core.errors import caller_text
 from server.llm import customer
 from server.settings import settings
@@ -60,8 +63,9 @@ async def run_pass(org: str = "", namespace: str = "") -> CodeIngestResult:
     with record_pass("code_ingest") as rec:
         with derived_once():  # each entry is asked whether it is restricted
             await _run(result, org, namespace)
-        # Only when the pass ran to its end: a cancelled pass may have lost its lease.
-        await _record_tier_health(result)
+        # Only when the pass ran to its end: a cancelled pass may have lost its lease. An
+        # entry the leader's pass held a lease for recorded its own under it (`_give_up`).
+        await _record_tier_health(result.tier_outcomes)
         log_pass_errors(logger, "code_ingest", result.errors)
         rec.outcome = pass_outcome(result)
     return result
@@ -115,13 +119,14 @@ def _ingest_served(cfg: Any, result: CodeIngestResult) -> None:
         result.tier_ok(cfg, "ingest")
 
 
-async def _record_tier_health(result: CodeIngestResult) -> None:
-    """Each entry's fetch and ingest outcome of this pass as its tier-health record."""
+async def _record_tier_health(outcomes: Mapping[tuple[str, str, str], str]) -> None:
+    """Each entry's fetch and ingest outcome of this pass (`tier_outcomes`) as its
+    tier-health record."""
     from server.code.app.index import tier_health
     from server.code.store.index import CodeRepo
 
     repo = CodeRepo()
-    for (org, ns, tier), error in result.tier_outcomes.items():
+    for (org, ns, tier), error in outcomes.items():
         await tier_health.record(repo, org, ns, tier, error or None)
 
 
@@ -144,8 +149,10 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     reconciliation is off, the reconcile heal and the extractor re-chunk; their cursors
     are written per leg) → the repositories' Markdown files as documents
     (`repo_documents`) → the cheap post-steps (the `embedding` → `ready` flip and the
-    table counts). Each loop checks the pass budget before starting a unit; past it the
-    pass records where it stopped and returns a success with `partial: true`."""
+    table counts), after the last leg, or in the leader's pass in Postgres mode right
+    after each entry's own last unit (`_serve`). Each loop checks the pass budget before
+    starting a unit; past it the pass records where it stopped and returns a success with
+    `partial: true`."""
     # A repository a person added since the last pass is
     # picked up here — the registry snapshot is what configured_repos() reads.
     from server.code.app.index.maintainers import sync_restricted_page_branches
@@ -171,66 +178,186 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     # share of the budget instead of every release tree's commits taking all
     # of it, pass after pass.
     starts = cut_points(pass_context.resume_cursor())
-    if not (org and namespace):
-        repos = rotate_to(repos, starts.get("commits", ""), key=cut_key)
-    commit_budget = budget.phase(settings.code_ingest_walk_budget_share)
-    await prefetch_mirrors(repos, result)  # One fetch per mirror
-    plans: list[RepoPass] = []
-    for i, cfg in enumerate(repos):
-        if commit_budget.exhausted():
-            result.cut(f"{cfg.namespace}:commits", cfg=cfg)
-            logger.warning(
-                "code_ingest: commit phase budget (%.0f s of %.0f) reached before %d entr%s "
-                "fetched: %s — the next pass starts there",
-                commit_budget.seconds,
-                budget.seconds,
-                len(repos) - i,
-                "y" if len(repos) - i == 1 else "ies",
-                ",".join(c.namespace for c in repos[i:]),
-            )
-            break
-        pass_context.set_namespace(cfg.namespace)  # Where a cut pass stopped
-        if await customer.switched_off(cfg.org):
-            # Its chunks are embedded and described: the repository waits,
-            # watermark unmoved, until the org's model calls are back on.
-            continue
-        try:
-            if await erasing.being_erased(cfg.org, cfg.namespace):
-                continue  # no work on it starts: its purge waits for the work already on it
-            # Its model calls are the namespace's, and when code.refresh runs the pass,
-            # the caller's (its token's subject), as for any request.
-            with customer.for_org(cfg.org, namespace=cfg.namespace, subject=current_caller()[0]):
-                plan = await _run_repo(cfg, result, commit_budget)
-        except customer.HOLDS:
-            continue  # a held call is no failure: the repository waits, watermark unmoved
-        except Exception as e:
-            result.errors.append(f"{cfg.label}: {type(e).__name__}: {e}")
-            logger.exception("code_ingest: repo %s failed", cfg.label)
-            pass_context.note_failure(e, cfg.namespace)
-            result.tier_failed(cfg, "ingest", caller_text(e))
-            continue
-        if plan is not None:
-            plans.append(plan)
-    await ingest_round_robin(plans, result, commit_budget)
-    for leg, run, owing in (
-        ("bootstrap", _bootstrap_leg, [p for p in plans if p.bootstrap]),
-        ("walk", _walk_leg, [p for p in plans if p.walk]),
-        ("documents", _documents_leg, [p for p in plans if p.documents]),
-    ):
-        await _run_leg(
-            result,
-            budget,
-            rotate_to(owing, starts.get(leg, ""), key=lambda p: cut_key(p.cfg)),
-            leg,
-            run,
+    repos = rotate_to(repos, starts.get("commits", ""), key=cut_key)
+    if not pg.enabled() or (org and namespace):
+        await _serve(result, budget, repos, starts, None)
+        return
+    # In Postgres mode the leader's pass runs each entry under its refresh lease.
+    async with _refresh_leases(repos, result) as leased:
+        await _serve(result, budget, repos, starts, leased)
+
+
+@contextlib.asynccontextmanager
+async def _refresh_leases(
+    repos: list[Any], result: CodeIngestResult
+) -> AsyncIterator[dict[tuple[str, str], leases.Lease]]:
+    """The refresh lease of each entry, taken without waiting and kept renewed until the
+    block ends or gives it up (`_give_up`): the lease `code.refresh` takes, so this pass
+    and a refresh or another process never index one entry at once. An entry another
+    process holds waits for the next pass; one whose lease cannot be taken is an error of
+    this pass and waits too."""
+    from server.code.app.ingest import refresh_lease_name
+
+    leased: dict[tuple[str, str], leases.Lease] = {}
+    try:
+        for cfg in repos:
+            try:
+                lease = await leases.take(
+                    refresh_lease_name(cfg.org, cfg.namespace),
+                    ttl_s=entry_lease_ttl_s(),
+                    renew=True,
+                )
+            except leases.LeaseUnavailable as e:
+                result.errors.append(f"{cfg.label}: refresh lease: {caller_text(e)}")
+                logger.warning("code_ingest: %s: refresh lease: %s", cfg.label, e.__cause__ or e)
+                pass_context.note_failure(e, cfg.namespace)
+                result.tier_failed(cfg, "ingest", caller_text(e))
+                continue
+            if lease is None:
+                logger.info("code_ingest: %s is being indexed elsewhere; skipped", cfg.label)
+                continue
+            leased[(cfg.org, cfg.namespace)] = lease
+        # A copy: the block gives some up early, and this finally still releases every
+        # lease when the block is cancelled; a second release of one is a no-op.
+        yield dict(leased)
+    finally:
+        # Every release starts before any is awaited, so a second cancellation cannot
+        # leave the later leases renewed.
+        await asyncio.shield(
+            asyncio.gather(*(leases.release_shielded(lease) for lease in leased.values()))
         )
-    for plan in plans:
-        pass_context.set_namespace(plan.cfg.namespace)
-        await _post_steps(plan, result)
-        _ingest_served(plan.cfg, result)
+
+
+def _in_order(entries: list[Any], start: str, items: Mapping[str, Any]) -> list[Any]:
+    """The `items`, by their entry's `cut_key`, in the order of `entries` rotated to the
+    entry `start` names. The rotation runs over every entry, so a leg cut at one this pass
+    does not serve (another process holds it, it failed or owes nothing) still starts at
+    the entry after it."""
+    rotated = rotate_to(entries, start, key=cut_key)
+    return [items[k] for c in rotated if (k := cut_key(c)) in items]
+
+
+async def _serve(
+    result: CodeIngestResult,
+    budget: PassBudget,
+    entries: list[Any],
+    starts: Mapping[str, str],
+    leased: dict[tuple[str, str], leases.Lease] | None,
+) -> None:
+    """The phases of `_run` over `entries`, given in the commit phase's order, each leg
+    starting at the entry `starts` names. With `leased` (the leader's pass in Postgres
+    mode), only the entries whose refresh lease the pass holds, each unit of one fenced by
+    it (`entry_fenced`): once the lease is lost, the entry's writes fail and the pass goes
+    on with the others. Such an entry's post-steps run as soon as its last unit ends, and
+    its lease is given up then (`_give_up`), so a `code.refresh` of it waits for its own
+    work alone; the post-steps count against the legs' budget for that. Without `leased`
+    no refresh waits on this pass, so every entry's post-steps run after the last leg,
+    outside the legs' budget."""
+    held: dict[tuple[str, str], leases.Lease] = {} if leased is None else leased
+    repos = [c for c in entries if leased is None or (c.org, c.namespace) in leased]
+    with fencing(held):
+        commit_budget = budget.phase(settings.code_ingest_walk_budget_share)
+        await prefetch_mirrors(repos, result)  # One fetch per mirror
+        plans: list[RepoPass] = []
+        for i, cfg in enumerate(repos):
+            if commit_budget.exhausted():
+                result.cut(f"{cfg.namespace}:commits", cfg=cfg)
+                logger.warning(
+                    "code_ingest: commit phase budget (%.0f s of %.0f) reached before %d "
+                    "entr%s fetched: %s — the next pass starts there",
+                    commit_budget.seconds,
+                    budget.seconds,
+                    len(repos) - i,
+                    "y" if len(repos) - i == 1 else "ies",
+                    ",".join(c.namespace for c in repos[i:]),
+                )
+                break
+            pass_context.set_namespace(cfg.namespace)  # Where a cut pass stopped
+            if await customer.switched_off(cfg.org):
+                # Its chunks are embedded and described: the repository waits,
+                # watermark unmoved, until the org's model calls are back on.
+                continue
+            try:
+                if await erasing.being_erased(cfg.org, cfg.namespace):
+                    continue  # no work on it starts: its purge waits for the work on it
+                # Its model calls are the namespace's, and when code.refresh runs the pass,
+                # the caller's (its token's subject), as for any request.
+                with (
+                    entry_fenced(cfg.org, cfg.namespace),
+                    customer.for_org(cfg.org, namespace=cfg.namespace, subject=current_caller()[0]),
+                ):
+                    plan = await _run_repo(cfg, result, commit_budget)
+            except customer.HOLDS:
+                continue  # a held call is no failure: the repository waits, watermark unmoved
+            except Exception as e:
+                result.errors.append(f"{cfg.label}: {type(e).__name__}: {e}")
+                logger.exception("code_ingest: repo %s failed", cfg.label)
+                pass_context.note_failure(e, cfg.namespace)
+                result.tier_failed(cfg, "ingest", caller_text(e))
+                continue
+            if plan is not None:
+                plans.append(plan)
+        planned = {(p.cfg.org, p.cfg.namespace) for p in plans}
+        for org, ns in [k for k in held if k not in planned]:
+            await _give_up(org, ns, result, held)
+        await ingest_round_robin(plans, result, commit_budget)
+        legs = (
+            ("bootstrap", _bootstrap_leg, [p for p in plans if p.bootstrap]),
+            ("walk", _walk_leg, [p for p in plans if p.walk]),
+            ("documents", _documents_leg, [p for p in plans if p.documents]),
+        )
+        # The leg after which each entry has no unit left, '' for none after its commits.
+        last_leg = {(p.cfg.org, p.cfg.namespace): "" for p in plans}
+        for leg, _, owing in legs:
+            last_leg.update({(p.cfg.org, p.cfg.namespace): leg for p in owing})
+        finished: set[tuple[str, str]] = set()
+
+        async def finish_leased(plan: RepoPass, leg: str) -> None:
+            key = (plan.cfg.org, plan.cfg.namespace)
+            if key in held and last_leg[key] == leg:
+                await _finish(plan, result, held)
+                finished.add(key)
+
+        for plan in plans:
+            await finish_leased(plan, "")
+        for leg, run, owing in legs:
+            ordered = _in_order(entries, starts.get(leg, ""), {cut_key(p.cfg): p for p in owing})
+            await _run_leg(result, budget, ordered, leg, run, finish_leased)
+        # The rest: every entry without a lease, and a leased one a budget cut left a leg.
+        for plan in plans:
+            if (plan.cfg.org, plan.cfg.namespace) not in finished:
+                await _finish(plan, result, held)
     result.elapsed_s = round(budget.elapsed(), 1)
     if result.partial:
         pass_context.set_cursor(result.resume)
+
+
+async def _finish(
+    plan: RepoPass, result: CodeIngestResult, held: dict[tuple[str, str], leases.Lease]
+) -> None:
+    """The entry's post-steps, then its lease, when the pass holds one, given up
+    (`_give_up`)."""
+    pass_context.set_namespace(plan.cfg.namespace)
+    with entry_fenced(plan.cfg.org, plan.cfg.namespace):
+        await _post_steps(plan, result)
+    _ingest_served(plan.cfg, result)
+    await _give_up(plan.cfg.org, plan.cfg.namespace, result, held)
+
+
+async def _give_up(
+    org: str, ns: str, result: CodeIngestResult, held: dict[tuple[str, str], leases.Lease]
+) -> None:
+    """When the pass holds the entry's lease: its tier outcomes of this pass recorded under
+    that lease and taken out of `result`, then the lease given up. A lost lease refuses the
+    record, as a refresh may have run the entry and recorded its own since; the end of the
+    pass records only the entries without a lease."""
+    if (org, ns) not in held:
+        return
+    mine = [key for key in result.tier_outcomes if key[:2] == (org, ns)]
+    outcomes = {key: result.tier_outcomes.pop(key) for key in mine}
+    with entry_fenced(org, ns):
+        await _record_tier_health(outcomes)
+    await leases.release_shielded(held.pop((org, ns)))
 
 
 async def _run_leg(
@@ -239,9 +366,11 @@ async def _run_leg(
     plans: list[RepoPass],
     leg: str,
     run: Any,
+    after: Callable[[RepoPass, str], Awaitable[None]] | None = None,
 ) -> None:
     """One leg over the entries that owe it, the budget checked before each;
-    an entry's failure is recorded, never fatal."""
+    an entry's failure is recorded, never fatal. `after(plan, leg)` follows each entry's
+    turn, whatever its outcome."""
     for i, plan in enumerate(plans):
         if budget.exhausted():
             for unserved in plans[i:]:
@@ -259,8 +388,11 @@ async def _run_leg(
         pass_context.set_namespace(plan.cfg.namespace)
         set_worker_identity("code_ingest", org=plan.cfg.org, namespace=plan.cfg.namespace)
         try:
-            with customer.for_org(
-                plan.cfg.org, namespace=plan.cfg.namespace, subject=current_caller()[0]
+            with (
+                entry_fenced(plan.cfg.org, plan.cfg.namespace),
+                customer.for_org(
+                    plan.cfg.org, namespace=plan.cfg.namespace, subject=current_caller()[0]
+                ),
             ):
                 await run(plan, result, budget)
         except customer.HOLDS:
@@ -271,6 +403,8 @@ async def _run_leg(
             logger.exception("code_ingest: %s of %s failed", leg, plan.cfg.label)
             pass_context.note_failure(e, f"{plan.cfg.namespace}:{leg}")
             result.tier_failed(plan.cfg, "ingest", f"{leg}: {caller_text(e)}")
+        if after is not None:
+            await after(plan, leg)
 
 
 async def _bootstrap_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget) -> None:
@@ -307,10 +441,10 @@ async def _documents_leg(plan: RepoPass, result: CodeIngestResult, budget: PassB
 
 
 async def _post_steps(plan: RepoPass, result: CodeIngestResult) -> None:
-    """Seconds per entry, after every cursor of the pass is written so a cut
-    pass never loses them: the lags the pass left behind (`tier_lags`), the
-    change-driven table counts for an entry whose commits moved rows this pass,
-    where the head now sits in the merged-PR ledger (`history_bound`), and the
+    """Seconds per entry, after the entry's cursors of the pass are written so a cut
+    pass never loses them (`_serve` says when): the lags the pass left behind
+    (`tier_lags`), the change-driven table counts for an entry whose commits moved rows
+    this pass, where the head now sits in the merged-PR ledger (`history_bound`), and the
     `embedding` → `ready` flip for a self-service entry whose first index exists."""
     await tier_lags.publish(plan.repo, plan.cfg, plan.head)
     if plan.commits:
@@ -539,28 +673,34 @@ async def _scope_of(cfg: Any, head: str) -> Any:
     return lambda path: takes_path(cfg.path_prefixes, denylist, path, declared=True)
 
 
-async def _tombstone_gone(repo: Any, cfg: Any, paths: list[str]) -> list[FileIngestStats]:
-    """Tombstone indexed paths the head tree no longer has; returns each one's stats
-    (the names and ids it retired)."""
+async def _tombstone_gone(
+    repo: Any, cfg: Any, head: str, paths: list[str]
+) -> list[FileIngestStats]:
+    """Tombstone paths the head no longer indexes and record each successful write."""
     if not paths:
         return []
     from server.code.app.index.ingest import tombstone_file
     from server.embedding.embedder import get_embedder
 
     done: list[FileIngestStats] = []
+    evidence: set[RetiredRow] = set()
     for path in paths:
         try:
-            done.append(
-                await tombstone_file(
-                    repo,
-                    cfg.org,
-                    cfg.namespace,
-                    path=path,
-                    embedding_model=get_embedder().model_name,
+            with capture_repair(cfg.org, cfg.namespace) as retired:
+                done.append(
+                    await tombstone_file(
+                        repo,
+                        cfg.org,
+                        cfg.namespace,
+                        path=path,
+                        embedding_model=get_embedder().model_name,
+                    )
                 )
-            )
+            evidence.update(retired)
         except Exception as e:  # noqa: BLE001 — one bad path must not stop the pass
             logger.warning("code_ingest: reconcile tombstone %s failed: %s", path, e)
+    if evidence:
+        await repo.set_repair_done(cfg.org, cfg.namespace, head, evidence)
     return done
 
 
@@ -657,16 +797,16 @@ async def _retire_refused(
     `code_reconcile_enabled` says: a worker of an earlier build indexes under the rules
     it can read, and no later commit need touch what it wrote. It reads the rules at
     `head` and the file rows in ordered pages of `path` (`code_reconcile_heal_per_pass`
-    rows, the size of a batch it retires), and walks no commits. A pass retires at most
-    one such batch. The budget is checked before each page and each batch. When the
-    budget runs out, the batch is retired, or the cap cuts a batch short (refused paths
+    rows), and walks no commits. A pass retires at most that many paths, in one batch a
+    page. The budget is checked before each page and each batch. When the budget runs
+    out, or a batch brings the pass to that cap or is cut short by it (refused paths
     left on the page), the retirement stops for this pass: the position is saved in the
     namespace's state (`_RETIRE_SCAN_KEY`) and the next pass resumes there. The owed
     record and both marks come from one read of the namespace's state. A scan that
     reaches the last path starts again from the first once
     `code_reconcile_interval_seconds` has passed (`_RETIRE_DONE_KEY`). A tombstone that
     fails is recorded in `result.errors`, and its path, still live and refused, is
-    retried by the next scan; it does not count toward the batch, so failing paths
+    retried by the next scan; it does not count toward the cap, so failing paths
     cannot hold the scan at their page. Dependents are recorded before each batch is
     written, as the reconcile records them. A pass that stopped after the last tombstone
     and before the dependents step left that record with no refused path to find, so the
@@ -713,7 +853,7 @@ async def _retire_refused(
                 if await _retire_spent(budget, keep, after, result, cfg, f"retire@0/{len(batch)}"):
                     return
                 await owe_dependents(repo, cfg, owed, batch)
-                done = await _tombstone_gone(repo, cfg, batch)
+                done = await _tombstone_gone(repo, cfg, head, batch)
                 _report_retired(result, cfg, len(done), len(batch))
                 if not await _settle_retired_dependents(
                     repo, cfg, head, owed, result, budget, keep, after
@@ -722,7 +862,7 @@ async def _retire_refused(
                 owed = {}
                 retired += len(done)
                 if retired >= size or len(batch) < len(refused):
-                    # One heal batch a pass at most, and a batch the cap cut short leaves
+                    # At most `size` paths a pass, and a batch the cap cut short leaves
                     # refused paths on the page: the next pass reads this page again, and
                     # the paths retired here have left it.
                     await keep(after)
@@ -856,10 +996,10 @@ def _owed_after_backfill(
     prior-cache paths the cap evicted that are still at head, in scope and without a
     row, as the next measure excludes paths with a row. The eviction check walks the
     prior cache, at most 2,000 entries, so an empty cache costs no scope calls.
-    `no_source`
-    names the `skipped_paths` producer that never reached ingest, so
-    `files - len(refused) + no_source` is the indexed count without treating
-    cancelled or failed peers as indexed.
+    A path whose blob read answered missing (`HealResult.no_source_paths`) is neither
+    indexed nor a refusal: `refused` leaves it out, so `files - len(refused)` is the
+    indexed count without treating cancelled, failed or unreadable peers as indexed, and
+    the path stays owed.
     """
     tree = getattr(found, "tree", {})
     in_scope = getattr(found, "in_scope", None) or (lambda _p: True)
@@ -873,7 +1013,7 @@ def _owed_after_backfill(
     )
     if backfilled is None:
         return len(found.missing) + evicted
-    indexed = int(backfilled.files - len(refused) + backfilled.no_source)
+    indexed = int(backfilled.files - len(refused))
     recorded = sum(1 for p in refused if p in kept)
     return max(0, len(found.missing) - (indexed + recorded)) + evicted
 
@@ -959,7 +1099,7 @@ async def _maybe_reconcile(
         gone_paths = list(getattr(found, "gone", ()) or ())
         gone_budget = max(0, left - (backfilled.files if backfilled else 0))
         await owe_dependents(repo, cfg, owed, gone_paths[:gone_budget])
-        gone_stats = await _tombstone_gone(repo, cfg, gone_paths[:gone_budget])
+        gone_stats = await _tombstone_gone(repo, cfg, head, gone_paths[:gone_budget])
         deps = await resolve_owed_dependents(
             repo,
             cfg,
@@ -986,6 +1126,7 @@ async def _maybe_reconcile(
                     "truncated": found.truncated,
                     "took_ms": found.took_ms,
                     "by_tree": getattr(found, "by_tree", 0),
+                    "tree_ok": bool(getattr(found, "tree_ok", False)),
                     "gone": len(gone_paths),
                     "dropped": len(getattr(found, "dropped", ()) or ()),
                     "gone_tombstoned": len(gone_stats),
@@ -997,9 +1138,16 @@ async def _maybe_reconcile(
                     # Indexed files and refusals the cache still records are answered;
                     # untried, failed, cancelled, dropped and evicted paths stay owed.
                     "missing": _owed_after_backfill(found, backfilled, refused, kept, prior),
-                    "backfilled": (
-                        backfilled.files - len(refused) + backfilled.no_source if backfilled else 0
+                    # Tracked paths whose blob read answered missing: git lists them, their
+                    # bytes are not there, so the heal repaired nothing for them. Owed on
+                    # its own, whatever the tree listing said (`tree_ok`).
+                    "blob_missing": len(
+                        {
+                            *(getattr(healed, "no_source_paths", None) or ()),
+                            *(getattr(backfilled, "no_source_paths", None) or ()),
+                        }
                     ),
+                    "backfilled": backfilled.files - len(refused) if backfilled else 0,
                     "unindexable": kept,
                     "dependents_drained": drained.files if drained else 0,
                     "dependents_pending": (

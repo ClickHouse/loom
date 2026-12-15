@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from pathlib import Path
 
@@ -13,11 +12,15 @@ FIXTURE = Path("bench/fixtures/op_planning_tasks.jsonl")
 
 
 def _tools(settings_override) -> dict[str, dict]:
-    from server.transport.mcp_tools import _tools_descriptor
-
+    """The `all` listing plus the ops the fixture's gold names that no listing
+    carries but MCP calls by name, as `--with-tool` adds them."""
     settings_override(mcp_toolset="all")
-    d = asyncio.run(_tools_descriptor(schema_profile="compact"))
-    return {x["name"]: x["inputSchema"] for x in d}
+    tools = B.load_tools(
+        "all",
+        "compact",
+        with_tools=("memory.apply", "memory.history", "memory.lock"),
+    )
+    return {x["name"]: x["input_schema"] for x in tools}
 
 
 def test_every_gold_tool_and_required_arg_exists_on_the_surface(settings_override) -> None:
@@ -56,7 +59,8 @@ def test_fixture_exercises_the_revision_path(settings_override) -> None:
 
     c = Counter(steps)
     assert c["loom_memory_apply"] == 6
-    assert c["loom_memory_update"] >= 2 and c["loom_memory_pin"] >= 2
+    pinned = [g for t in tasks for g in t["gold"] if (g.get("args") or {}).get("pinned") is True]
+    assert c["loom_memory_update"] >= 2 and len(pinned) >= 2
     assert c["loom_blacklist_add"] >= 1 and c["loom_working_memory_append"] >= 1
     dry = [
         t
@@ -465,16 +469,16 @@ def test_archetype_cohort_is_the_tasks_a_toolset_lists_every_gold_tool_of(
     core_code = {t["name"] for t in B.load_tools("core", "standard", "on")}
     cohort = B.archetype_cohort(tasks, coding)
     ids = {t["id"] for t in cohort}
-    # Memory.pin, blacklist.add and working_memory.append are not on
-    # the coding listing, so the four revision tasks whose gold names them
-    # are outside the coding cohort (no GAP means the tier lists every gold tool);
-    # the other eight revision tasks stay, and so do the eight history tasks.
-    assert len(cohort) == 29
-    dropped = {"pin-direct-01", "pin-indirect-01", "blacklist-indirect-01", "wm-append-direct-01"}
+    # blacklist.add and working_memory.append are not on the coding listing,
+    # so the two revision tasks whose gold names them are outside the coding
+    # cohort (no GAP means the tier lists every gold tool); the other ten
+    # revision tasks stay, and so do the eight history tasks.
+    assert len(cohort) == 31
+    dropped = {"blacklist-indirect-01", "wm-append-direct-01"}
     assert not (dropped & ids)
     assert all(
         t["id"] in ids for t in tasks if t.get("cohort") == "revision" and t["id"] not in dropped
-    ), "the 8 listed revision tasks"
+    ), "the 10 listed revision tasks"
     assert all(t["id"] in ids for t in tasks if t.get("cohort") == "history")
     assert {"set-direct-01", "get-direct-01", "search-direct-01", "delete-direct-01"} <= ids
     assert not (
@@ -491,8 +495,8 @@ def test_archetype_cohort_is_the_tasks_a_toolset_lists_every_gold_tool_of(
     )
     assert {"loom_code_bisect_candidates", "loom_code_pr_check", "loom_code_rename_plan"} <= coding
     assert {t["name"] for t in B.load_tools("coding", "standard", "on")} == coding
-    # 10 ops + loom_search, loom_activate, loom_op
-    assert len(B.load_tools("core", "standard", "off")) == 13
+    # 6 ops + loom_search, loom_activate, loom_op
+    assert len(B.load_tools("core", "standard", "off")) == 9
     # the summary names the arm's settings
     res = {
         "model": "m",

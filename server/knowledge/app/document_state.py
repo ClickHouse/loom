@@ -1,14 +1,17 @@
-"""The state of a namespace's shared documents by address: what a reader that holds a
-stored reference to a document compares it with. No title and no text is read."""
+"""The state of a namespace's documents by address: what a reader that holds a stored
+reference to a document compares it with. `head_states` answers shared documents alone,
+`head_facts` every owner's. No title and no text is read."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import NamedTuple
+from datetime import UTC, datetime
+from typing import Any, NamedTuple
 
 from server.core import ch_params
 from server.knowledge.app import copy_freshness
 from server.knowledge.domain.assigned_source import is_copy_address
+from server.knowledge.domain.sources import json_object
 
 
 class HeadState(NamedTuple):
@@ -47,3 +50,58 @@ async def head_states(org: str, namespace: str, keys: Iterable[str]) -> dict[str
                 if head.user_id == "-"
             )
     return states
+
+
+class HeadFacts(NamedTuple):
+    """A document's head, whoever owns it: its row version, whether it is deleted and
+    when, its owner (`-` a shared document), its id, revision, metadata and tags."""
+
+    version: int
+    deleted: bool
+    superseded_at: datetime | None
+    user_id: str
+    doc_id: str
+    revision: int
+    metadata: dict[str, Any]  # {} when unreadable
+    tags: tuple[str, ...]
+
+
+def _stamp(raw: Any) -> datetime | None:
+    """A head's `superseded_at`: a datetime from ClickHouse, ISO text from a Postgres head."""
+    if raw is None or isinstance(raw, datetime):
+        return raw
+    try:
+        at = datetime.fromisoformat(str(raw))
+    except ValueError:
+        return None
+    return at.replace(tzinfo=UTC) if at.tzinfo is None else at
+
+
+def _facts(row: dict[str, Any]) -> HeadFacts:
+    metadata = row.get("metadata")
+    superseded_at = _stamp(row.get("superseded_at"))
+    return HeadFacts(
+        version=int(row["version"]),
+        deleted=row.get("superseded_at") is not None,
+        superseded_at=superseded_at,
+        user_id=str(row.get("user_id") or "-"),
+        doc_id=str(row.get("doc_id") or ""),
+        revision=int(row.get("revision") or 0),
+        metadata=metadata if isinstance(metadata, dict) else json_object(str(metadata or "")),
+        tags=tuple(row.get("tags") or ()),
+    )
+
+
+async def head_facts(org: str, namespace: str, keys: Iterable[str]) -> dict[str, HeadFacts]:
+    """Every head among `keys`, any owner, a deleted one marked; a key with no row is
+    absent. Read where the last write is, one statement for each list of keys a parameter
+    carries."""
+    from server.core.ch import own_write_reads
+    from server.knowledge.store import documents as documents_repo
+
+    facts: dict[str, HeadFacts] = {}
+    with own_write_reads():
+        for part in ch_params.chunks(sorted(set(keys))):
+            rows = await documents_repo.head_facts(org, namespace, part)
+            facts.update((uri, _facts(row)) for uri, row in rows.items())
+    return facts

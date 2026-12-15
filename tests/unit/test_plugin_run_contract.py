@@ -14,13 +14,25 @@ import pytest
 from pydantic import BaseModel
 
 from server.code.domain.index.remote import repo_id_of, repo_tag
-from server.tasks.api.models_run import RunBeginInput, RunProgressInput
+from server.memory.api.models_session_brief import SessionBriefSaveInput
+from server.tasks.api.models_run import (
+    Overlap,
+    RunBeginInput,
+    RunCompleteInput,
+    RunIntentInput,
+    RunIntentOutput,
+    RunProgressInput,
+)
+from tests.unit.test_run_intent_transports import _health
 
 _PLUGIN = Path(__file__).resolve().parents[2] / "integrations/claude-code-plugin"
 
 _MODELS: dict[str, type[BaseModel]] = {
     "run.begin": RunBeginInput,
     "run.progress": RunProgressInput,
+    "run.complete": RunCompleteInput,
+    "run.intent": RunIntentInput,
+    "session.brief_save": SessionBriefSaveInput,
 }
 
 
@@ -30,7 +42,8 @@ def _wire() -> dict[str, Any]:
 
 
 def _model(key: str) -> type[BaseModel]:
-    # `run.progress.stop` is a `run.progress` body; `run.begin` is its own op.
+    # `run.progress.stop` is a `run.progress` body; `run.begin` and `session.brief_save`
+    # are their own ops.
     return _MODELS[key.rsplit(".", 1)[0] if key.count(".") > 1 else key]
 
 
@@ -66,9 +79,19 @@ def test_off_bodies_carry_only_the_mark() -> None:
 
 def test_the_plugin_begins_a_run_with_its_presence_off() -> None:
     # The plugin names its choice on every begin: a begin that names none keeps the
-    # stored one, so a retried begin would keep whatever an earlier one chose.
+    # stored one, so a retried begin would keep whatever an earlier one chose. These
+    # begins come before any notice told the person who sees the run.
     for key in ("run.begin", "run.begin.off"):
         assert _wire()["requests"][key]["presence"] == "off"
+
+
+def test_the_close_sends_again_the_checks_each_report_sent() -> None:
+    # The same ids, so the server's one row a check id keeps the replay from adding any.
+    progress = RunProgressInput.model_validate(_wire()["requests"]["run.progress.checks"])
+    complete = RunCompleteInput.model_validate(_wire()["requests"]["run.complete"])
+    assert progress.checks and complete.checks == progress.checks
+    assert {check.source for check in progress.checks} == {"hook"}
+    assert len({check.check_id for check in progress.checks}) == len(progress.checks)
 
 
 def test_the_plugin_and_server_agree_on_the_repository_id() -> None:
@@ -76,3 +99,68 @@ def test_the_plugin_and_server_agree_on_the_repository_id() -> None:
     assert repo_id_of(repo["canonical"]) == repo["repo_id"]
     assert repo_tag(repo["remote"]).removeprefix("repo:") == repo["repo_id"]
     assert _wire()["requests"]["run.begin"]["repo"] == repo["canonical"]
+
+
+def test_the_close_sends_again_the_commits_a_report_sent() -> None:
+    # A sha the run holds is not stored again, so the close's range adds none.
+    commit = RunProgressInput.model_validate(_wire()["requests"]["run.progress.commit"])
+    complete = RunCompleteInput.model_validate(_wire()["requests"]["run.complete"])
+    assert commit.commits and complete.commits == commit.commits
+    # The report names the branch and HEAD the commit left the checkout at.
+    assert (commit.branch, commit.head_sha) == (commit.commits[0].branch, commit.commits[0].sha)
+
+
+def test_a_pull_request_report_names_its_branch() -> None:
+    # The run's marker on the pull request takes the run's branch as the call leaves it.
+    pr = RunProgressInput.model_validate(_wire()["requests"]["run.progress.pr"])
+    assert pr.pr_number and pr.branch and not pr.commits
+
+
+def test_a_brief_save_names_the_session_run() -> None:
+    begin = _wire()["requests"]["run.begin"]
+    brief = SessionBriefSaveInput.model_validate(_wire()["requests"]["session.brief_save"])
+    assert (brief.run_id, brief.session_id) == (begin["run_id"], begin["session_id"])
+
+
+def test_the_plugin_reads_run_intent_answers_the_server_gives() -> None:
+    # The answer the plugin renders, and each overlap it words, are the server's shapes.
+    RunIntentOutput.model_validate(_wire()["responses"]["run.intent"])
+    rows = json.loads((_PLUGIN / "tests/fixtures/overlaps.json").read_text())["rows"]
+    kinds = set()
+    for row in rows:
+        overlap = Overlap.model_validate(row["overlap"])
+        kinds.add((overlap.kind, overlap.direction, overlap.hidden))
+        # A hidden overlap names nothing of the other run.
+        if overlap.hidden:
+            assert overlap.model_dump(exclude_defaults=True).keys() <= {
+                "kind",
+                "direction",
+                "path",
+                "symbol",
+                "hidden",
+            }
+    assert len(kinds) == len(rows) == 8
+
+
+def test_the_health_keys_the_plugin_keeps_are_in_the_servers_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The keys the plugin keeps from `GET /v1/health` (lib/run-flags.mjs) are in the
+    answer the route serves, with the type the plugin reads."""
+    answer = _health(monkeypatch).get("/v1/health").json()
+    for key, value in _wire()["responses"]["health"].items():
+        assert key in answer, key
+        assert type(answer[key]) is type(value), key
+
+
+def test_a_run_intent_body_names_the_repository_as_the_begin_does() -> None:
+    begin = _wire()["requests"]["run.begin"]
+    for key in ("run.intent.first_edit", "run.intent.diff"):
+        intent = RunIntentInput.model_validate(_wire()["requests"][key])
+        assert (intent.repo, intent.run_id, intent.session_id) == (
+            begin["repo"],
+            begin["run_id"],
+            begin["session_id"],
+        )
+        # The branch is the run's last report's, never the call's.
+        assert intent.branch == ""

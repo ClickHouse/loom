@@ -450,14 +450,16 @@ Upgrading to the first release after 1.4 does not roll: it is
    rollout: `loom erasure-re-verify --completed-since <when step 3 began> --resume`. An
    old replica's saga does not know the tables the new build added
    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 14). The command
-   deletes four things in each erasure's scope: orphan row links (rows of
+   deletes five things in each erasure's scope: orphan row links (rows of
    `entity_triple_rows`, `entity_edge_rows` and `entity_type_rows` whose memory has no
    live row and no row written since the erasure's census), read receipts that landed
    after that census ([read receipts](../architecture/read-receipts.md#erasure)), the
    rows of the history of shared copies stamped before that census
-   ([rolling upgrades](../architecture/rolling-upgrades.md), rule 158), and the parse
+   ([rolling upgrades](../architecture/rolling-upgrades.md), rule 158), the parse
    records and anchors of documents written before it, which an old replica's erasure
-   left (rule 247). Without `--resume` it counts them and exits 1 if any are left. Data
+   left (rule 247), and the lineage edges of mined decisions written before it, which it
+   deletes or stamps (rule 296). Without `--resume` it counts them and exits 1 if any are
+   left. Data
    written after the erasure stays. A run that stops on a store error has not checked
    the erasures after it ([maintenance](./maintenance.md#erasure)).
 8. Turn on a feature the previous build cannot honour only once every replica runs
@@ -1506,6 +1508,25 @@ WHERE org = {org:String} AND document_review != 'off'
 ```sql
 SELECT namespace, source_uri, draft_id, actor FROM loom.document_drafts FINAL
 WHERE org = {org:String} AND state = 'open'
+```
+
+A build that keeps no links on drafts publishes a draft's text without the links it
+carries ([rolling upgrades](../architecture/rolling-upgrades.md), rule 308). Before
+rolling back to one, publish or reject the open drafts that carry links:
+
+```sql
+SELECT namespace, source_uri, draft_id, replaces, derived_from FROM loom.document_drafts FINAL
+WHERE org = {org:String} AND state = 'open' AND (notEmpty(replaces) OR derived_from != '')
+```
+
+Such a build's revision history also gives the change note and publisher of each
+published draft that applied links alone to the revision it linked, which an earlier
+write made, until the draft is deleted 30 days after its decision. These are the rows it
+misattributes:
+
+```sql
+SELECT namespace, source_uri, draft_id, published_revision FROM loom.document_drafts FINAL
+WHERE org = {org:String} AND state = 'published' AND published_revision = base_revision
 ```
 
 There are no down-migrations. To return to an earlier schema, restore a backup taken

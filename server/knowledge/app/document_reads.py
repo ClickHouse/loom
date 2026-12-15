@@ -36,6 +36,7 @@ from server.core.errors import (
 from server.core.tag_sql import list_tag_filter
 from server.embedding import get_embedder
 from server.knowledge.api.models_anchors import DraftOut, MarkOut
+from server.knowledge.api.models_discussion import DiscussionDocument
 from server.knowledge.api.models_knowledge import (
     HiddenPassageOut,
     KnowledgeGetInput,
@@ -51,9 +52,11 @@ from server.knowledge.api.models_knowledge import (
 from server.knowledge.app import (
     anchor_views,
     copy_freshness,
+    discussion_hits,
     document_rules,
     drafts,
     hidden_reads,
+    legal_holds,
     links_read,
     list_living,
     marks_read,
@@ -83,6 +86,7 @@ from server.knowledge.domain.date_range import date_range
 from server.knowledge.domain.document_access import public_tags
 from server.knowledge.domain.document_review import NO_RULES, ReviewRules
 from server.knowledge.domain.frontmatter import read_frontmatter
+from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.list_order import Position
 from server.knowledge.domain.mark_notes import ServedReplacer
 from server.knowledge.domain.sources import json_object
@@ -90,6 +94,7 @@ from server.knowledge.domain.text_owner import text_owner
 from server.knowledge.store import document_parses
 from server.memory.app.read_receipts import note_document
 from server.observability import degradations
+from server.observability.budget_shape import note_budget_shape
 from server.operations.read_projection import resolve as _resolve_projection
 
 if TYPE_CHECKING:
@@ -101,8 +106,9 @@ _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
 # A link, a date, anchor warnings, the properties, the living fields, a replacer and the
 # protection come with a list row whatever `fields` names: a reader that asked for one by
 # name would get a 422 from a replica still on a build without it. A projected row carries
-# no key for one that holds the value of a document without it, given here; `properties`
-# is `{}`, not None, for a document parsed with no property.
+# no key for one that holds null or the value of a document without it, given here (`[]`
+# for `open_drafts`: no draft waits); `properties` is `{}`, not None, for a document
+# parsed with no property.
 _LIST_WHEN_SET: Mapping[str, object] = {
     "source_link": None,
     "source_modified_at": None,
@@ -122,6 +128,7 @@ _LIST_WHEN_SET: Mapping[str, object] = {
     "protected_by": None,
     "protected_at": None,
     "protected_prefix": None,
+    "open_drafts": [],
 }
 # The orders of a list: a cursor reads back only in the one it was made in.
 _ORDERS = ("ingested", "recent", list_living.STALE_SINCE)
@@ -261,17 +268,26 @@ class _ListRenderer:
     facts: ListFacts = field(default_factory=ListFacts)
     living: Living | None = None
     stale_cursor: str | None = None  # the stale_since order's cursor past the page
+    # The held set of each namespace of the page the caller administers; None when the
+    # rows carry no hold fields.
+    held: Mapping[str, HeldSet] | None = None
 
     def render(
         self, ordinary: list[DocumentListRow], mirrored: list[DocumentListRow]
     ) -> KnowledgeListOutput:
-        return _list_output(
+        output = _list_output(
             self.selected(ordinary, mirrored),
             self.request,
             self.facts,
             self.living,
             self.stale_cursor,
         )
+        if self.held is not None:
+            for r in output.rows:
+                r.on_hold, r.hold_ids = legal_holds.document_hold_fields(
+                    self.held.get(r.namespace), r.source_uri, r.tags or ()
+                )
+        return output
 
     def selected(
         self, ordinary: list[DocumentListRow], mirrored: list[DocumentListRow]
@@ -349,7 +365,9 @@ async def handle_knowledge_list(input: KnowledgeListInput) -> KnowledgeListOutpu
     if input.delimiter is not None:
         from server.knowledge.app import list_directory
 
-        return await list_directory.list_directory(input)
+        listed = await list_directory.list_directory(input)
+        await legal_holds.fill_document_rows(input.org, listed.rows)
+        return listed
     checked = await checked_knowledge_list(input)
     source_publication.retain(checked.proofs)
     return checked.output
@@ -433,8 +451,13 @@ async def run_checked_list(
         merged = renderer.selected(ordinary, mirrored)
         if living:
             served = _servable(ordinary, merged, input.limit)
+            # The page's namespaces, and those of the ordinary page a lost mirror falls
+            # back to: one admin check and one held set each.
+            places = [r["namespace"] for r in (*merged, *ordinary[: input.limit])]
             renderer = replace(
-                renderer, living=await list_living.read_living(input.org, served, selection)
+                renderer,
+                living=await list_living.read_living(input.org, served, selection),
+                held=await legal_holds.admin_held_sets(input.org, places),
             )
         if proofs is not None:
             mirrored_rows = {id(row) for row in mirrored}
@@ -614,7 +637,7 @@ def list_entries(
     if keep is not None:
         for e in rows:
             e._projection = keep | {
-                f for f, unset in _LIST_WHEN_SET.items() if getattr(e, f) != unset
+                f for f, unset in _LIST_WHEN_SET.items() if getattr(e, f) not in (None, unset)
             }
     return rows
 
@@ -911,16 +934,15 @@ def _outline_output(
 async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     """Fetch an ordinary document or one current, admitted source copy, whole or the
     `lines` asked; with `known_as_of` or `revision`, the namespace's own document as
-    recorded then (`past_time.get_past`)."""
+    recorded then (`past_time.get_past`). A meeting or chat document answers its
+    `discussion`, with a page of turns when `include_turns`."""
     from server.knowledge.app import past_time, source_access, source_documents
 
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
     past = input.known_as_of is not None or input.revision is not None
-    if input.lines is not None:
-        if past:
-            raise PastTimeUnsupportedError(doc_lines.LINES_PAST_TIME)
-        doc_lines.check_range(input.lines.start, input.lines.end)
+    _check_turns(input, past=past)
+    _check_lines(input, past=past)
     if past:  # marks describe the document now: a read of the past carries none
         return await past_time.get_past(input)
     key = (input.namespace, input.source_uri)
@@ -967,21 +989,31 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
                 lines=input.lines,
                 include_hidden=input.include_hidden,
             )
+        _price_turn_read(input, row)
+        # A stale cursor is refused here, before any read the gather starts.
+        start = discussion_hits.turns_start(row, input.turns_cursor) if row is not None else 0
+        reads = None if mirrored else await _draft_reads(drafts_task)  # a copy holds none
+        # The turn map is read beside the marks or the replacers, not after them.
         if row is not None and row.superseded_at is None:
             stored = (row.namespace, row.source_uri)  # a mirrored copy's marks are its own
             here = row.namespace == input.namespace
-            page, rules = await asyncio.gather(
+            page, rules, output.discussion = await asyncio.gather(
                 _page_marks(input.org, stored, marks_task if stored == key else None),
                 _review_rules(input.org, row.namespace, rules_task if here else None),
+                _discussion(input, row, start),
             )
-            _living(output, row, page, rules)
+            _living(output, row, page, rules, reads)
         else:  # a deleted address names its replacer, as after a rename; it has no marks
             _drop(marks_task)
             _drop(rules_task)
-            replacers = await links_read.replacers(input.org, [key])
+            replacers, output.discussion = await asyncio.gather(
+                links_read.replacers(input.org, [key]), _discussion(input, row, start)
+            )
             output.replaced_by = links_read.replaced_by_out(replacers.get(key))
         if not mirrored:  # a mirrored copy holds no drafts
-            await _drafts(output, row, drafts_task)
+            await _drafts(input.org, output, row, reads)
+        if row is not None and row.namespace == input.namespace:  # a mirrored copy is held by none
+            await legal_holds.fill_document_rows(input.org, [output], namespace=row.namespace)
         return output
     finally:
         _drop(marks_task)
@@ -989,22 +1021,90 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         _drop(drafts_task)
 
 
+async def _draft_reads(started: asyncio.Task[drafts.GetReads]) -> drafts.GetReads | None:
+    """The drafts reads `started` beside the row's; None, after a degradation note, when
+    they failed."""
+    try:
+        return await started
+    except Exception as e:  # noqa: BLE001 — a failed drafts read leaves the drafts out, never fails the get
+        degradations.partial("knowledge.get", "drafts_unread", error_summary(e))
+        return None
+
+
 async def _drafts(
-    output: KnowledgeGetOutput, row: DocumentRow | None, started: asyncio.Task[drafts.GetReads]
+    org: str, output: KnowledgeGetOutput, row: DocumentRow | None, reads: drafts.GetReads | None
 ) -> None:
     """Set the live revision's change note and publisher, and the drafts of the
     namespace's document at the address the caller is served, against its live head, from
-    the reads `started` beside the row's; the drafts stay null when those reads failed,
-    after a degradation note."""
+    `reads`; the drafts stay null when those reads failed, after a degradation note."""
     if row is not None and row.superseded_at is None:
         output.change_note = row.change_note
         output.published_by = row.published_by
+    if reads is None:
+        return
+    owner = output.text_owner
+    synced_from = owner.source_name if owner is not None and owner.kind == "source" else ""
     try:
-        served = (await started).served(drafts.live_of(row))
+        served = await reads.served(org, row, synced_from=synced_from)
     except Exception as e:  # noqa: BLE001 — a failed drafts read leaves the drafts out, never fails the get
         degradations.partial("knowledge.get", "drafts_unread", error_summary(e))
         return
     output.your_draft, output.draft, output.drafts = served.your_draft, served.draft, served.drafts
+
+
+async def _discussion(
+    input: KnowledgeGetInput, row: DocumentRow | None, start: int
+) -> DiscussionDocument | None:
+    """The meeting or chat fields of the row the read answers, its turns from `start`
+    with `include_turns`; None without a row. A failed map read fails a read that asked
+    for turns, which an answer without them would misstate; any other read answers
+    without `discussion`, and `degraded` names `discussion_unread`."""
+    if row is None:
+        return None
+    try:
+        return await discussion_hits.document_discussion(
+            input.org, row, include_turns=input.include_turns, start=start
+        )
+    except Exception as e:  # a failed map read must not fail a get that asked for no turns
+        if input.include_turns:
+            raise
+        degradations.partial("knowledge.get", "discussion_unread", error_summary(e))
+        return None
+
+
+def _price_turn_read(input: KnowledgeGetInput, row: DocumentRow | None) -> None:
+    """Note the budget shape of a read of a meeting or chat document, which reads its turn
+    map: `turns` with `include_turns`, else `discussion`. Any other read keeps the op's
+    budget. Noted in the request's context: the gathered map read runs in a task, with its
+    own."""
+    if row is not None and discussion_hits.kind_of(row):
+        note_budget_shape(
+            discussion_hits.TURNS_SHAPE if input.include_turns else discussion_hits.DISCUSSION_SHAPE
+        )
+
+
+def _check_lines(input: KnowledgeGetInput, *, past: bool) -> None:
+    """Refuse `lines` at a past time, and a range `doc_lines.check_range` refuses."""
+    if input.lines is None:
+        return
+    if past:
+        raise PastTimeUnsupportedError(doc_lines.LINES_PAST_TIME)
+    doc_lines.check_range(input.lines.start, input.lines.end)
+
+
+def _check_turns(input: KnowledgeGetInput, *, past: bool) -> None:
+    """Refuse a request for turns the read cannot serve: at a past time, with `lines`
+    (turn ranges count the whole text) and a cursor without `include_turns`."""
+    if not input.include_turns and input.turns_cursor is None:
+        return
+    if past:
+        raise PastTimeUnsupportedError(discussion_hits.INCLUDE_TURNS_PAST_TIME)
+    if input.lines is not None:
+        raise ValidationError(
+            discussion_hits.INCLUDE_TURNS_WITH_LINES, reason="include_turns_with_lines"
+        )
+    if not input.include_turns:
+        raise ValidationError(discussion_hits.TURNS_CURSOR_ALONE, reason="turns_cursor_alone")
 
 
 def _drop(task: asyncio.Task[Any]) -> None:
@@ -1046,12 +1146,17 @@ async def _page_marks(
 
 
 def _living(
-    output: KnowledgeGetOutput, row: DocumentRow, page: PageMarks | None, rules: ReviewRules
+    output: KnowledgeGetOutput,
+    row: DocumentRow,
+    page: PageMarks | None,
+    rules: ReviewRules,
+    reads: drafts.GetReads | None,
 ) -> None:
     """Set where the document's text is changed, its protection under `rules`, the line on
     how the caller changes it and, when its marks were read, its open marks with each
-    section's heading line and, when its links were read too, the documents it was built
-    from, the documents it replaces and the one that replaces it."""
+    section's heading line, each telling a writer to leave a section an open draft of the
+    document changes (from `reads`), and, when its links were read too, the documents it
+    was built from, the documents it replaces and the one that replaces it."""
     owner = text_owner(
         source_uri=row.source_uri,
         tags=row.tags,
@@ -1074,10 +1179,17 @@ def _living(
     output.write_note = mark_notes.get_line(owner, mode, revision=row.revision)
     if page is None:
         return
-    doc = marks_read.served(page)[(row.namespace, row.source_uri)]
+    key = (row.namespace, row.source_uri)
+    doc = marks_read.served(page)[key]
     index = doc.trusted(row.content_sha256, row.version)
+    raw = page.docs[key].marks if key in page.docs else ()
+    cleared = (
+        reads.cleared(drafts.live_of(row), [r.mark for r in raw]) if reads else frozenset[str]()
+    )
     lines = marks_read.section_lines(row.content, index, hidden=output._hidden_cuts)
-    output.stale_sections = marks_read.mark_outs(doc, owner=owner, mode=mode, lines=lines)
+    output.stale_sections = marks_read.mark_outs(
+        doc, owner=owner, mode=mode, draft_clears=lambda m: m.mark_id in cleared, lines=lines
+    )
     if doc.sources is not None:  # the links were read
         output.derived_from = links_read.derived_from_out(doc.sources)
         output.replaced_by = links_read.replaced_by_out(doc.replaced_by)
@@ -1316,11 +1428,15 @@ def corpus_chunk(
     stored_at: tuple[str, str] | None = None,
 ) -> CorpusChunk:
     """One chunk as a model reads it: its text, led by its hidden-text label when the
-    original hid it. `stored_at`: a mirrored copy's mirror row (`CorpusChunk.stored_at`)."""
+    original hid it, and where its stored text stands in the document's text.
+    `stored_at`: a mirrored copy's mirror row (`CorpusChunk.stored_at`)."""
     from server.memory.domain.corpus_synthesis import CorpusChunk
 
     meta = read_structure(chunk_metadata)
     text = str(content or "")
+    # A chunk records its place only with a section path; without one the 0 read back
+    # is no place (`search._structure`).
+    start = meta.char_start if meta.section_path else -1
     return CorpusChunk(
         source_uri=source_uri,
         idx=int(idx),
@@ -1329,4 +1445,6 @@ def corpus_chunk(
         revision=meta.revision,
         locator=meta.locator,
         stored_at=stored_at,
+        char_start=start,
+        char_end=start + len(text) if start >= 0 else -1,
     )

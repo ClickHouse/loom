@@ -16,6 +16,7 @@ from collections.abc import Mapping
 from types import TracebackType
 from typing import Any, Literal
 
+from loom._address import server_shown
 from loom._logging import logger
 from loom.account import AccountClient
 from loom.assistant import AssistantClient
@@ -52,6 +53,7 @@ from loom.namespace import NamespaceClient
 from loom.policy import PolicyClient
 from loom.procedure import ProcedureClient
 from loom.profile import ProfileClient
+from loom.questions import QuestionsClient
 from loom.retry import RetryPolicy
 from loom.run import AmbientRun, RunClient, current_run_id, stamp_write
 from loom.session import Session
@@ -93,7 +95,8 @@ def _credentials(
             raise AuthInvalid(f"not signed in (profile {profile!r}); run `loom login`")
         if api_key or (base_url and not same_server(base_url, server)):
             raise ValueError(
-                f"profile {profile!r} is a session for {server}; pass one or the other"
+                f"profile {profile!r} is a session for {server_shown(server)}; "
+                "pass one or the other"
             )
         return server, None, StoredLogin(profile, server)
     base_url = base_url or os.environ.get("LOOM_BASE_URL") or DEFAULT_SERVER
@@ -240,6 +243,8 @@ class Agent:
         self.run: RunClient = RunClient(self)
         # The task inbox plane: a.tasks.pull / create / complete …
         self.tasks: TasksClient = TasksClient(self)
+        # Questions a run asks a person: a.questions.ask / wait / answer …
+        self.questions: QuestionsClient = QuestionsClient(self)
         self.policy: PolicyClient = PolicyClient(self)
         self.decision: DecisionClient = DecisionClient(self)
         self.calibration: CalibrationClient = CalibrationClient(self)

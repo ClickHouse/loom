@@ -88,7 +88,9 @@ async def test_stream_retains_all_opening_producers_after_rebind_and_context_exi
         b"data: []\n\n",
         b'data: {"score":NaN}\n\n',
         b'data: {"score":-Infinity}\n\n',
+        b'data: {"a":' + b"[" * 512 + b"]" * 512 + b"}\n\n",
     ],
+    ids=["cut", "mark-as-text", "array", "nan", "infinity", "nested-513"],
 )
 async def test_unverifiable_frame_protects_before_withholding(tmp_path, frame):
     root = SessionProtection.create(base=tmp_path / "root")
@@ -101,6 +103,42 @@ async def test_unverifiable_frame_protects_before_withholding(tmp_path, frame):
             ):
                 await anext(response.aiter_bytes())
     assert root.protected and body.closed
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [b'data: {"note": "private\n\n', b'data: {"note": "private \xff"}\n\n'],
+    ids=["not-json", "not-utf8"],
+)
+async def test_the_refusal_of_a_frame_that_failed_to_decode_carries_no_parser_error(
+    tmp_path, frame
+):
+    """A parser's error holds the text or the bytes it was given. The refusal for a frame
+    that failed to decode has no cause and no context, and the capsule is protected."""
+    root = SessionProtection.create(base=tmp_path / "root")
+    transport, body = client(root, [frame])
+    async with closing(transport):
+        async with transport.stream("/v1/assistant/chat/completions", json={}) as response:
+            with pytest.raises(SessionProtectionUnavailable) as refused:
+                await anext(response.aiter_bytes())
+    assert refused.value.__context__ is None and refused.value.__cause__ is None
+    assert root.protected and body.closed
+
+
+async def test_a_frame_with_an_integer_of_any_length_is_released(tmp_path):
+    """A frame that holds an integer longer than the interpreter converts is JSON: it is
+    released as written, and the capsule stays clean."""
+    root = SessionProtection.create(base=tmp_path / "root")
+    frame = b'data: {"n":' + b"1" * 4301 + b"}\n\n"
+    transport, body = client(root, [frame, b"data: [DONE]\n\n"])
+    async with closing(transport):
+        async with transport.stream("/v1/assistant/chat/completions", json={}) as response:
+            chunks = response.aiter_bytes()
+            assert await anext(chunks) == frame
+            assert await anext(chunks) == b"data: [DONE]\n\n"
+            with pytest.raises(StopAsyncIteration):
+                await anext(chunks)
+    assert not root.protected and body.closed
 
 
 async def test_a_frame_marked_only_under_error_data_protects_before_its_bytes(tmp_path):

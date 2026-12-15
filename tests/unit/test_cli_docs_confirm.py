@@ -21,7 +21,17 @@ import pytest
 from loom import cli, cli_docs_marks
 
 from tests.unit.cli_notes import NOTED, NOTES
-from tests.unit.docs_cli import BASE_URL, ScriptedServer, Wire, docs, terminal, wiring
+from tests.unit.docs_cli import (
+    BASE_URL,
+    NoRepository,
+    ScriptedServer,
+    Wire,
+    checkout,
+    docs,
+    holds_user_info,
+    terminal,
+    wiring,
+)
 
 COMMIT = "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0"
 OTHER = "b" * 40
@@ -269,6 +279,32 @@ def test_a_protected_document_without_a_terminal_is_refused(
     assert server.sent("knowledge.update_metadata") == []
 
 
+@pytest.mark.parametrize(
+    "policy",
+    [
+        {"document_rules": {"document_review": "agent_drafts"}},
+        (403, {"detail": {"code": "FORBIDDEN", "message": "rules unread"}}),
+    ],
+)
+def test_a_document_under_agent_drafts_or_unread_rules_needs_a_terminal(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    policy: Any,
+) -> None:
+    """Fails when a confirm the server would refuse an agent under Agent drafts is sent
+    from no terminal, or the namespace's rules that could not be read let it through;
+    on a terminal the person is asked why."""
+    server = wired(ScriptedServer(knowledge_get=[_read()], namespace_get=[policy]))
+    args = ["knowledge:team/guide.md", "--section", "Refunds", "--seen", "a1b2c3d", "--note", "x"]
+    assert docs(capsys, "confirm", *args)[0] == 2
+    assert server.sent("knowledge.update_metadata") == []
+    shown = terminal(monkeypatch, "n")
+    wired(ScriptedServer(knowledge_get=[_read()], namespace_get=[policy]))
+    assert docs(capsys, "confirm", *args)[0] == 1
+    assert shown == ["guide.md is under Agent drafts; confirm it as you? [y/N] "]
+
+
 def test_an_older_server_that_ignored_confirm_exits_2(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -402,6 +438,24 @@ def test_row_after_a_newer_commit_refuses_and_prints_the_change(
         "",
     )
     assert server.sent("knowledge.update_metadata") == []
+
+
+def test_json_escapes_a_line_for_the_stream_it_reaches(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Fails when, under --json with standard output piped, a stored control sequence
+    reaches a terminal on standard error, or a piped standard error gets it escaped."""
+    _save(tmp_path)
+    newer = _mark(changed_at="2026-12-02T08:00:00+00:00", note="moved\x1b[2K")
+    args = ["confirm", "--row", "1", "--note", "x", "--json"]
+    wired(ScriptedServer(knowledge_get=[_read(newer)]))
+    assert docs(capsys, *args)[2].endswith("  now: moved\x1b[2K\n")
+    monkeypatch.setattr("sys.stderr.isatty", lambda: True)
+    wired(ScriptedServer(knowledge_get=[_read(newer)]))
+    assert docs(capsys, *args)[2].endswith("  now: moved\\x1b[2K\n")
 
 
 def test_row_whose_mark_changed_since_the_listing_exits_1(
@@ -642,6 +696,37 @@ def test_commit_of_an_unknown_repository_exits_2(
     args = ["--commit", COMMIT, "--moved", "--repo", "nope", "--note", "x"]
     assert docs(capsys, "confirm", *args) == (2, note + "\n", "")
     assert docs(capsys, "confirm", *args, "--json") == (2, "", note + "\n")
+
+
+@pytest.mark.parametrize(
+    ("origin", "named"),
+    [
+        ("https://ci:made-up@git.example/acme/widgets.git", "https://git.example/acme/widgets.git"),
+        ("git@git.example:acme/widgets.git", "git@git.example:acme/widgets.git"),
+    ],
+    ids=["url-with-user-info", "login-at-host"],
+)
+def test_commit_asks_for_and_names_the_checkouts_repository_without_its_origins_user_info(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    origin: str,
+    named: str,
+) -> None:
+    """With no `--repo`, the checkout's origin names the repository. Fails when the
+    `repo` sent to `knowledge.list` or `code.repos`, or the note printed for a repository
+    the server does not know, holds the user info of the origin's URL, or when an origin
+    in the `user@host:path` form is not sent as git prints it."""
+    checkout(tmp_path / "widgets", origin, {"a.md": "# A\n"})
+    monkeypatch.chdir(tmp_path / "widgets")
+    server = wired(NoRepository())
+    note = f"{named}: not checked: unknown to this server, or you cannot read it"
+    code, out, err = docs(capsys, "confirm", "--commit", COMMIT, "--moved", "--note", "x")
+    assert [b["repo"] for b in server.sent("knowledge.list")] == [named]
+    assert [b["repo"] for b in server.sent("code.repos")] == [named]
+    assert (code, out, err) == (2, note + "\n", "")
+    assert not holds_user_info(server, out, err)
 
 
 def test_outputs_are_catalogue_keys(

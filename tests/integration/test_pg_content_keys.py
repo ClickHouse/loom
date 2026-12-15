@@ -446,7 +446,7 @@ class _StopsAfterKeys:
 
     async def execute(self, sql: str, *args: Any) -> Any:
         done = await self._conn.execute(sql, *args)
-        if sql == steps_pg._DELETE_KEYS:
+        if sql == steps_pg.DELETE_CONTENT_KEYS_SQL:
             self.seen = await _keys(self._conn)
             raise _StopAfterKeys
         return done

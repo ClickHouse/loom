@@ -24,7 +24,6 @@ from server.core import namespace_write_marks
 from server.core.background import bounded_gather
 from server.core.ch import get_client, plain_reads, sequential_reads
 from server.core.ch_params import chunks, chunks_multi, rendered_width
-from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient
 from server.memory.domain.entity_blocking import (
     WINDOW_KINDS,
@@ -545,26 +544,29 @@ async def _map_new_names(reads: _Reads, names: list[str]) -> None:
     person = {n for d in named for n in d.names()}
     plain = [n for n in new if n not in person]
     joined = await _joins(reads, plain) if plain else {}
-    now = naive_utc_now()
     rows = [
-        {
-            "org": reads.org,
-            "namespace": reads.namespace,
-            "mention_text": d.mention_text,
-            "canonical_text": d.canonical_text,
-            "confidence": d.confidence,
-            "strategy": d.strategy,
-            "evidence_count": 1,
-            "created_at": now,
-            "updated_at": now,
-            "tombstoned_at": None,
-        }
+        store.map_row(
+            reads.org,
+            reads.namespace,
+            d.mention_text,
+            d.canonical_text,
+            strategy=d.strategy,
+            confidence=d.confidence,
+        )
         for d in (joined.get(n) or EntityResolutionDecision(n, n, 1.0, "self") for n in new)
     ]
     # Keys before map rows: a name a map row holds is never mapped again, so it must be
     # findable by then; keys without a map row make no candidate.
     await store.insert_keys(reads.ch, store.key_rows(reads.org, reads.namespace, new))
     await store.insert_map_rows(reads.ch, rows)
+
+
+async def sharing_a_key(ch: Any, org: str, namespace: str, name: str) -> set[str]:
+    """The stored names that share a blocking key with `name` at a length its key
+    allows, read as the resolver reads a new name's candidates."""
+    keys = query_keys(name)
+    filed, _cut = await _Reads(ch, org, namespace).filed({name: keys})
+    return matched(keys, filed)
 
 
 async def _joins(reads: _Reads, plain: list[str]) -> dict[str, EntityResolutionDecision]:

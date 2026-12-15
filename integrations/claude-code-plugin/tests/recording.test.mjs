@@ -61,7 +61,15 @@ test("the cache is per server + org + namespace and expires", () => {
 test("the namespace state from namespace.get, and its cache only when it holds the ownership", () => {
   assert.deepEqual(
     namespaceStateFrom({ found: true, conversation_logging_enabled: true, own: true, own_with_personal_token: false }),
-    { on: true, own: true, ownKnown: true, ownWithPersonalToken: false, setAt: 0, neverSet: false },
+    {
+      on: true,
+      own: true,
+      ownKnown: true,
+      ownWithPersonalToken: false,
+      setAt: 0,
+      neverSet: false,
+      documentRulesNote: "",
+    },
   );
   assert.equal(namespaceStateFrom({ found: false }), null);
   assert.equal(namespaceStateFrom(null), null);
@@ -76,6 +84,7 @@ test("the namespace state from namespace.get, and its cache only when it holds t
     ownWithPersonalToken: true,
     setAt: 0,
     neverSet: false,
+    documentRulesNote: "",
   });
   // The boolean reader is unchanged for the conversation hook.
   assert.equal(readRecording("https://a", "acme", "ns1", { now: now + 1000, tmp: dir }), false);

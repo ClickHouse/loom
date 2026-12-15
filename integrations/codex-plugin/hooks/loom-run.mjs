@@ -16,9 +16,13 @@
 //                       and, where the namespace records conversations, the
 //                       first sentence of the reply as `doing`.
 //   SessionEnd        → run.complete with the transcript's last assistant
-//                       text as final_response. outcome:"none" — the hook
-//                       knows the run ended, not whether it succeeded, and
-//                       it never guesses which memories were used.
+//                       text as final_response, the checks the session
+//                       reported, again under their ids (lib/run-checks.mjs),
+//                       and the commits made since the run began
+//                       (lib/run-code.mjs).
+//                       outcome:"none" — the hook knows the run ended, not
+//                       whether it succeeded, and it never guesses which
+//                       memories were used.
 //
 // Every observe.record the capture hook posts carries the same run_id, so
 // run.get shows the session's observations, writes and cost without the
@@ -31,7 +35,6 @@
 
 import {
   planeEnabled,
-  postBounded,
   postBoundedResult,
   readStdinJson,
   requestTimeoutMs,
@@ -42,6 +45,8 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { readRecording } from "../lib/recording.mjs";
+import { endChecks, fitChecks, sessionChecks, withoutRefusedChecks } from "../lib/run-checks.mjs";
+import { GIT_MS, ownCommitsSince } from "../lib/run-code.mjs";
 import {
   SIGNAL_EVENTS,
   checkoutFacts,
@@ -170,8 +175,13 @@ async function main() {
     // Read before a request is awaited: loom-session-memory, which runs
     // beside this script, removes the stash.
     const recalled = readRecalledStash(sessionId);
+    // The session's checks, each sent when it ran, go again with the close;
+    // none off the record. The log goes here, also where no run was begun,
+    // and not with the marker: Claude Code's launcher removes that before
+    // this copy runs.
+    const checks = view.off ? [] : sessionChecks(sessionId);
+    endChecks(sessionId);
     let state = readRunState(sessionId);
-    let completeOpts = opts;
     let deadline;
     if (!state.begun && state.attempted) {
       // Asked with no answer: the begin may have opened a run. Asked again, it answers
@@ -203,23 +213,42 @@ async function main() {
     // Which store the session saved to, loaded here only: this script runs at every prompt.
     const { storeWritesAtEnd } = await import("../lib/store-writes.mjs");
     const counts = storeWritesAtEnd(payload, { view });
+    // The commits made since the run began, from the start its begin kept (a run
+    // begun by an older plugin has none), read before the state is rewritten
+    // below. None for a session that went off the record: the range could hold
+    // a commit made while it was off. A read inside the begin's deadline keeps
+    // room for the close, and none is made with less than 100 ms of it left.
+    const gitMs = deadline === undefined ? GIT_MS : Math.min(GIT_MS, deadline - Date.now() - 300);
+    const commits =
+      view.everOff || gitMs < 100
+        ? []
+        : ownCommitsSince(payload.cwd, state.start_head, { since: state.at, timeoutMs: gitMs });
     // Awaited, then an exit at once: a host gives its SessionEnd hooks a
     // short shared budget (Codex one second), and a process that lingers
     // past its own request is reported as cancelled even after the row
     // landed. loom-record runs this script beside others in one process,
     // where scheduleExit leaves the exit to it.
-    const body = completeBody(scope, payload, finalText, process.env, recalled, view, counts);
+    const extras = { ...(checks.length ? { checks } : {}), ...(commits.length ? { commits } : {}) };
+    const body = fitChecks(completeBody(scope, payload, finalText, process.env, recalled, view, counts, extras));
     // No longer begun, so a resumed session's next prompt opens a new run. The
     // id stays for the other SessionEnd hooks, which run beside this one; the
     // stale-file sweep removes it later.
     writeJsonFile(sp, { run_id: state.run_id });
-    if (deadline !== undefined) {
-      // Body and state preparation spend the same budget as both requests.
+    // A close asked inside the begin's deadline gets what is left of it, null
+    // once it has passed: body and state preparation spend the same budget
+    // as the requests.
+    const completeOpts = () => {
+      if (deadline === undefined) return opts;
       const remaining = deadline - Date.now();
-      if (remaining <= 0) return scheduleExit(0, 0);
-      completeOpts = { ...opts, timeoutMs: Math.min(opts.timeoutMs, remaining) };
-    }
-    await postBounded("run.complete", body, completeOpts);
+      return remaining > 0 ? { ...opts, timeoutMs: Math.min(opts.timeoutMs, remaining) } : null;
+    };
+    const first = completeOpts();
+    if (!first) return scheduleExit(0, 0);
+    const res = await postBoundedResult("run.complete", body, first);
+    // Refused for the run's limit of check ids, the close goes again without them.
+    const again = withoutRefusedChecks(body, res);
+    const retry = again && completeOpts();
+    if (retry) await postBoundedResult("run.complete", again, retry);
     // The stash is removed by loom-session-memory, the last SessionEnd hook.
     return scheduleExit(0, 0);
   }

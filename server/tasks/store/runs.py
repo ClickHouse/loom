@@ -212,6 +212,28 @@ ACTIVE_HEAD_COLUMNS: tuple[str, ...] = (
     "environment",
     "JSONExtractString(metadata, 'cwd') AS cwd",
 )
+# What `run.active` reads of the runs linked to a pull request: `ACTIVE_HEAD_COLUMNS` and
+# the run's identity, which a run whose live state has expired takes from its run row.
+LINKED_HEAD_COLUMNS: tuple[str, ...] = (*ACTIVE_HEAD_COLUMNS, "agent", "user_id", "session_id")
+
+# What a run shown only as presence is read for: its head, with no free text (no goal,
+# no working directory, no summary or requirements).
+PRESENCE_HEAD_COLUMNS: tuple[str, ...] = (
+    "namespace",
+    "run_id",
+    "toString(status) AS status",
+    "started_at",
+    "completed_at",
+    "environment",
+)
+# What a run linked to a pull request and shown only as presence is read for:
+# `PRESENCE_HEAD_COLUMNS` and the ids of its requirements, which their coverage is shown
+# by. The requirements' text is left in ClickHouse.
+LINKED_PRESENCE_HEAD_COLUMNS: tuple[str, ...] = (
+    *PRESENCE_HEAD_COLUMNS,
+    "arrayFilter(i -> i != '', arrayMap(r -> JSONExtractString(r, 'id'),"
+    " JSONExtractArrayRaw(requirements))) AS requirement_ids",
+)
 
 
 async def run_heads(
@@ -606,12 +628,15 @@ async def observation_count(ch: Any, org: str, ns: str, run_id: str, *, scope: R
 @dataclass(frozen=True, slots=True)
 class RunSession:
     """A run's row as another plane reads it: the namespace it was begun in, its session
-    ('-' for none), and when it began and ended (None while it runs)."""
+    ('-' for none), when it began and ended (None while it runs), and the rest of its
+    identity tuple, its agent and user ('-' for none)."""
 
     namespace: str
     session_id: str
     started_at: datetime
     completed_at: datetime | None
+    agent: str = ""
+    user_id: str = "-"
 
 
 async def run_sessions(ch: Any, org: str, run_id: str) -> list[RunSession]:
@@ -620,7 +645,7 @@ async def run_sessions(ch: Any, org: str, run_id: str) -> list[RunSession]:
     runs."""
     rows = await ch.query_all(
         """
-        SELECT namespace, session_id, started_at, completed_at
+        SELECT namespace, session_id, started_at, completed_at, agent, user_id
         FROM loom.agent_runs FINAL
         WHERE org = {org:String} AND run_id = {rid:String}
         ORDER BY namespace, session_id
@@ -634,6 +659,8 @@ async def run_sessions(ch: Any, org: str, run_id: str) -> list[RunSession]:
             session_id=str(r["session_id"]),
             started_at=as_aware_utc(r["started_at"]),
             completed_at=as_aware_utc(r["completed_at"]),
+            agent=str(r.get("agent") or ""),
+            user_id=str(r.get("user_id") or "-"),
         )
         for r in rows
     ]
@@ -1073,6 +1100,7 @@ __all__ = [
     "ACTIVE_HEAD_COLUMNS",
     "DERIVED_LIMIT",
     "HOLLOW",
+    "LINKED_HEAD_COLUMNS",
     "LIST_ORDERS",
     "MEMORY_ACTIVE",
     "NOT_A_CURATOR_ROW",

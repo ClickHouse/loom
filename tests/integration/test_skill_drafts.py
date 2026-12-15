@@ -445,7 +445,9 @@ async def test_the_save_command_plans_then_saves(
     assert await run() == 0
     out = capsys.readouterr().out
     assert "next revision: 2" in out and "replaces: revision 1 (draft)" in out
-    assert out.rstrip().endswith("--apply --expected-revision 1")
+    assert out.rstrip().endswith(
+        f"--apply --expected-revision 1 --org {space.org} --server {space.base}"
+    )
     # Without the number, the save was made from nothing: the server refuses it.
     assert await run("--apply") == 1
     assert "conflict:" in capsys.readouterr().out
@@ -679,7 +681,9 @@ async def test_the_delete_command_plans_then_deletes(
     assert await run("--revision", "2") == 0
     out = capsys.readouterr().out
     assert out.startswith(f"would delete: revision 2 of {skill}\n")
-    assert out.rstrip().endswith(f"loom skill delete {skill} --apply --revision 2")
+    assert out.rstrip().endswith(
+        f"loom skill delete {skill} --apply --revision 2 --org {space.org} --server {space.base}"
+    )
     assert [r["act"] for r in _rows(ch_client, space)] == ["save", "save"]
 
     assert await run("--revision", "2", "--apply") == 0

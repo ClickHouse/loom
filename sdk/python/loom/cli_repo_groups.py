@@ -41,11 +41,11 @@ import argparse
 import asyncio
 import contextlib
 import json
-import shlex
 import sys
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any
 
+from loom import cli_output
 from loom.cli_curator import _line, _session_options
 from loom.cli_declaration import agent_options
 from loom.cli_output import print_notes
@@ -167,10 +167,14 @@ def render_set(answer: Mapping[str, Any]) -> str:
     return line
 
 
-def render_delete(answer: Mapping[str, Any]) -> str:
+def render_delete(answer: Mapping[str, Any], session: Sequence[str] = ()) -> str:
+    """What was deleted, and the command that makes the group again, which ends with
+    `session`, the session options the run was given."""
     name = str(answer.get("repo_group") or "")
-    again = " ".join(f"--member {shlex.quote(str(m))}" for m in answer.get("members") or [])
-    return f"deleted {_line(name)}; recreate with: loom repo-group set {shlex.quote(name)} {again}"
+    again = ["loom", "repo-group", "set", name]
+    for member in answer.get("members") or []:
+        again += ["--member", str(member)]
+    return f"deleted {_line(name)}; recreate with: {cli_output.printed_command(again, session)}"
 
 
 def _changed(
@@ -244,7 +248,10 @@ async def _delete(args: argparse.Namespace, agent: Any) -> int:
             print(f"kept {_line(args.name)}", file=sys.stderr)
             return 1
     answer = await agent.call(DELETE, {"repo_group": args.name})
-    print(json.dumps(answer, indent=2, default=str) if args.json else render_delete(answer))
+    session = cli_output.session_words(args)
+    print(
+        json.dumps(answer, indent=2, default=str) if args.json else render_delete(answer, session)
+    )
     if not args.json:
         print_notes(answer)
     return 0
@@ -253,9 +260,8 @@ async def _delete(args: argparse.Namespace, agent: Any) -> int:
 async def _run(args: argparse.Namespace, base_url: str | None) -> int:
     async with _agent(args, base_url) as agent:
         if not args.org and not agent.transport.has_credential:
-            print(
-                "loom repo-group: not signed in; run `loom login`, or pass --org", file=sys.stderr
-            )
+            login = cli_output.printed_command(["loom", "login"], cli_output.login_words(args))
+            print(f"loom repo-group: not signed in; run `{login}`, or pass --org", file=sys.stderr)
             return 2
         if args.action == "list":
             body = {"member": args.namespace} if args.namespace else {}

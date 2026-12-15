@@ -22,13 +22,15 @@ from __future__ import annotations
 
 import argparse
 import json
-import shlex
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import httpx
 
+from loom import cli_output
+from loom._address import server_shown
 from loom.cli_output import print_notes
 from loom.cli_skill import GET_OP, LIST_OP, _action, _ask, _caller_flags, _named, _shown, _texts
 from loom.credentials import signed_in_server
@@ -241,10 +243,11 @@ def _unwritable(args: argparse.Namespace, answer: dict[str, Any], namespace: str
         return "the server answered another skill; nothing was written"
     if answer.get("revision"):
         return ""
-    skill, to = _shown(args.skill), _shown(shlex.quote(args.to))
+    words = ["loom", "skill", "pull", args.skill, "--to", args.to, "--revision", "N"]
     return (
-        f"no revision of {skill} is published; nothing was written. To write a revision "
-        f"by its number:\n  loom skill pull {skill} --to {to} --revision N"
+        f"no revision of {_shown(args.skill)} is published; nothing was written. To write a "
+        "revision by its number:\n"
+        f"  {cli_output.printed_command(words, cli_output.session_words(args))}"
     )
 
 
@@ -301,18 +304,25 @@ def _published(
 
 
 def copy_report(
-    folder: Path, lock: Lock, configured: str, rows: dict[str, dict[str, Any]]
+    folder: Path,
+    lock: Lock,
+    configured: str,
+    rows: dict[str, dict[str, Any]],
+    session: Sequence[str],
 ) -> dict[str, Any]:
     """One pulled folder: its files against its lock, and its lock against the
-    listing. A copy pulled from another server is not compared with this one's."""
+    listing. A copy pulled from another server is not compared with this one's. The
+    `pull` command of a copy that is behind ends with `session`, the session options the
+    run was given."""
     skill = f"{lock.namespace}/{lock.name}"
     ours = _same_server(lock.server, configured)
     row = rows.get(skill) if ours else None
     served = served_state(lock, row) if ours else _ELSEWHERE
     behind = ours and served not in (CURRENT, NOT_SERVED)
+    pull = ["loom", "skill", "pull", skill]
     return {
         "path": str(folder),
-        "server": lock.server,
+        "server": server_shown(lock.server),
         "skill": skill,
         "revision": lock.revision,
         "files": _EDITED if edited(folder, lock) else _UNCHANGED,
@@ -320,7 +330,9 @@ def copy_report(
         "published_revision": int((row or {}).get("published_revision") or 0),
         # A copy of the published revision holds reviewed bytes, however it was pulled.
         "reviewed": lock.reviewed or served == CURRENT,
-        "pull": f"loom skill pull {skill} --to {shlex.quote(str(folder.parent))}" if behind else "",
+        "pull": cli_output.shell_command([*pull, "--to", str(folder.parent)], session)
+        if behind
+        else "",
     }
 
 
@@ -332,7 +344,8 @@ def render_status(reports: list[dict[str, Any]]) -> str:
         if r["pull"]:
             served += f": revision {r['published_revision']} is published"
         elif served == _ELSEWHERE:
-            served += f" ({r['server']})"
+            # Any report's address goes through the rule; `copy_report`'s own reads the same.
+            served += f" ({server_shown(r['server'])})"
         line = f"{r['path']}  {r['skill']} revision {r['revision']}  {r['files']}, {served}"
         lines.append(line if r["reviewed"] else f"{line}, not reviewed")
         if r["pull"]:
@@ -349,7 +362,8 @@ def _good(report: dict[str, Any]) -> bool:
 def status(args: argparse.Namespace, server: str | None) -> int:
     configured = _configured(args, server)
     if not configured:
-        print("loom skill status: not signed in; run `loom login`", file=sys.stderr)
+        login = cli_output.printed_command(["loom", "login"], cli_output.login_words(args))
+        print(f"loom skill status: not signed in; run `{login}`", file=sys.stderr)
         return 2
     found, unread = _locks(args.dirs)
     for line in unread:
@@ -366,7 +380,8 @@ def status(args: argparse.Namespace, server: str | None) -> int:
     if published is None:
         return 2
     rows, answers = published
-    reports = [copy_report(folder, lock, configured, rows) for folder, lock in found]
+    session = cli_output.session_words(args)
+    reports = [copy_report(folder, lock, configured, rows, session) for folder, lock in found]
     print(json.dumps(reports, indent=2) if args.json else render_status(reports))
     # The reports are built from the lists and hold neither key, so the lists' notes
     # follow them with `--json` too.

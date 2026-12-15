@@ -92,6 +92,11 @@ class TaskRow(TypedDict, total=False):
     updated_at: datetime
     version: int
     is_deleted: int
+    # A question's asking run and person, computed by ClickHouse from the brief: read
+    # through TASK_READ_FIELDS and the question statements, never written.
+    q_run_namespace: str
+    q_run_id: str
+    q_addressed_to: str
 
 
 class TaskEventRow(TypedDict):
@@ -162,13 +167,54 @@ class SweepCandidates(TypedDict):
 
 
 class InboxCountRow(TypedDict):
-    """Tasks per (inbox, status, blocked_on) and the oldest one's age."""
+    """Tasks per (inbox, status, blocked_on, for_me) and the oldest one's age."""
 
     inbox: str
     status: str
     blocked_on: str
+    for_me: int
     n: int
     oldest: datetime
+
+
+class QuestionCountRow(TypedDict):
+    """Open questions per (namespace, inbox, for_me) and the oldest one's age."""
+
+    namespace: str
+    inbox: str
+    for_me: int
+    n: int
+    oldest: datetime
+
+
+class OpenQuestionRow(TypedDict):
+    """An open question as the namespace worklist lists it: no title, no brief."""
+
+    task_id: str | UUID
+    inbox: str
+    from_agent: str
+    addressed: str
+    created_at: datetime
+
+
+class OpenCountRow(TypedDict):
+    """The open questions one run asked that wait in one namespace: how many, when the
+    oldest was asked, and that question's id and inbox."""
+
+    run_ns: str
+    rid: str
+    namespace: str
+    n: int
+    oldest: datetime
+    oldest_q: tuple[str, str]
+
+
+class TaskWaitRow(TypedDict):
+    """A task blocked on a person, and when it last changed."""
+
+    inbox: str
+    tid: str
+    updated_at: datetime
 
 
 class ServiceAccountRow(TypedDict):
@@ -319,3 +365,28 @@ class RunCheckRow(TypedDict):
     duration_ms: int
     recorded_at: datetime
     version: int
+
+
+class RunIntentRow(TypedDict):
+    """One ``loom.run_intents`` row as a write inserts it (``RUN_INTENT_COLUMNS``): every
+    column, since the table merges rows of one key by the column's function and a missing
+    one would read as its default."""
+
+    org: str
+    repo_id: str
+    path: str
+    symbol: str
+    namespace: str
+    run_id: str
+    source: str
+    kind: str
+    agent: str
+    user_id: str
+    session_id: str
+    actor: str
+    source_class: str
+    branch: str
+    summary: str
+    subagent: str
+    first_seen: datetime
+    last_seen: datetime

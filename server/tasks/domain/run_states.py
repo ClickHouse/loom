@@ -17,8 +17,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal, cast, get_args
 
-from server.core.datetimes import to_naive_utc
+from server.core.datetimes import iso_utc_ms, to_naive_utc
 from server.memory.domain.trust import PROCESS_PREFIX
+from server.tasks.domain.run_summary import stored_requirements
 
 StateLabel = Literal[
     "working", "waiting_on_person", "stuck", "unknown", "completed", "failed", "cancelled"
@@ -75,8 +76,9 @@ CHECK_TEXT_CHARS = 300
 REQUIREMENT_ID_CHARS = 40
 SUBAGENT_CHARS = 128
 CHECKS_PER_CALL = 50
-RUN_CHECKS_MAX = 2_000
-# How far back run.active lists closed runs: a day for any call, 30 days for one task's.
+RUN_CHECKS_MAX = 2_000  # not a setting: the distinct check ids of a run every build admits alike
+# How far back run.active lists closed runs: a day for any call, 30 days for one task's
+# or one pull request's.
 CLOSED_WITHIN_ANY = 86_400
 CLOSED_WITHIN_TASK = 2_592_000
 # How far a check's `ran_at` may sit from the time the server received it; outside it, the
@@ -138,6 +140,33 @@ class Waits:
     open_questions: int = 0
     oldest_question_at: datetime | None = None  # created_at of the run's oldest open question
     blocked_since: datetime | None = None  # the run's task blocked on a person, since
+
+
+def waits_of(questions: Iterable[Mapping[str, Any]], blocked_since: datetime | None) -> Waits:
+    """What a run waits on, the same for every reader of the run: every open question it
+    asked, in whichever namespace it waits (one row a namespace: `n`, `oldest`), and the
+    time its task was blocked on a person, if it is."""
+    asked = list(questions)
+    return Waits(
+        open_questions=sum(int(q["n"]) for q in asked),
+        oldest_question_at=min((to_naive_utc(q["oldest"]) for q in asked), default=None),
+        blocked_since=to_naive_utc(blocked_since),
+    )
+
+
+def oldest_question(
+    questions: Iterable[Mapping[str, Any]], readable: Collection[str]
+) -> dict[str, str] | None:
+    """The run's oldest open question that waits in a namespace of `readable`, ties broken
+    by id, as `{question_id, inbox, namespace}`; None when every one waits in another
+    namespace. One row a namespace: `oldest` and `oldest_q`, the id and inbox of that
+    namespace's oldest."""
+    seen = [q for q in questions if q["namespace"] in readable]
+    if not seen:
+        return None
+    first = min(seen, key=lambda q: (to_naive_utc(q["oldest"]), str(q["oldest_q"][0])))
+    question_id, inbox = first["oldest_q"]
+    return {"question_id": str(question_id), "inbox": str(inbox), "namespace": first["namespace"]}
 
 
 def state_of(
@@ -322,6 +351,30 @@ def coverage(requirement_ids: Iterable[str], checks: Sequence[CheckSummary]) -> 
         )
         for rid in requirement_ids
     }
+
+
+def requirement_views(stored: object, checks: Sequence[CheckSummary]) -> list[dict[str, Any]]:
+    """The requirements a run's row stores (`stored_requirements`), each `{id, text,
+    covered}` with its coverage by `checks`: what `run.get` and a linked run show."""
+    items = stored_requirements(stored)
+    covered = coverage((r["id"] for r in items), checks)
+    return [{**r, "covered": covered[r["id"]]} for r in items]
+
+
+def check_summary_views(checks: Iterable[CheckSummary]) -> list[dict[str, Any]]:
+    """One `CheckSummaryView` dict per check name, sorted by name: what `run.get` and a
+    linked run show of a run's checks."""
+    return [
+        {
+            "name": c.name,
+            "latest": c.latest,
+            "streak": c.streak,
+            "failures": c.failures,
+            "last_ran_at": iso_utc_ms(c.last_ran_at),
+            "requirements": list(c.requirements),
+        }
+        for c in sorted(checks, key=lambda c: c.name)
+    ]
 
 
 def touched(stored: Mapping[str, Any], now: datetime) -> dict[str, Any]:

@@ -102,8 +102,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "one call per fact.\n\n"
         "**Don't search before saving.** A stated fact is a write; the server dedups. "
         + revision_policy("memory.update")
-        + "\n\n**Other writes:** memory.pin guards a fact from later conflicting "
-        "writes, memory.lock from change or deletion; memory.apply changes many.\n\n"
+        + "\n\n**Other writes:** memory.lock guards a fact from change or deletion; "
+        "memory.apply changes many.\n\n"
         "**Auto-tag** scope words: billing → tags=['billing']. " + REPOSITORY_MEMORY_TAGS + "\n\n"
         "Do NOT save questions, code help, world knowledge, acknowledgements, "
         "hypotheticals or your own echoes.\n\n"
@@ -367,6 +367,15 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "WHEN NOT: To change a document use knowledge.upsert; a document that is "
         "live answers `reason: live` and restores nothing.\n"
         "ARGS: `source_uri`; `if_revision` restores only that deleted revision."
+    ),
+    "knowledge.legal_hold.place": (
+        "WHAT: Preserve a namespace's documents for a legal matter: a source's documents "
+        "or named documents stay undeletable and unmovable until a namespace admin "
+        "releases the hold.\n"
+        "WHEN: 'put a legal hold on', 'preserve these meetings for the matter'.\n"
+        "WHEN NOT: protecting one memory is memory.lock.\n"
+        "ARGS: reason, targets [{kind: source|document, value}], dry_run first to see "
+        "what it covers."
     ),
     "knowledge.delete": (
         "WHAT: Tombstone a document by `source_uri`. Searches stop "
@@ -687,7 +696,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Guarded ops answer 423 LOCKED with the reason. Only an admin loosens.\n"
         "WHEN: 'make sure this never changes', 'freeze the deploy window', "
         "'this must not be deleted / forgotten', 'protect this fact', "
-        "'legal hold on X', 'keep this exactly as is'.\n"
+        "'keep this exactly as is'.\n"
         "WHEN NOT: Keeping a fact ahead of later conflicting writes is "
         "memory.pin; sharing it is memory.promote. Never lock on inferred "
         "intent.\n"
@@ -877,6 +886,22 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "node carries `path` — the stored chain to it, from the seed or "
         "another spelling of it the graph holds — so you can "
         "cite the route, not just the endpoint."
+    ),
+    "entity.history": (
+        "Which names are the same entity: aliases, merges, splits, wrong joins, not an entity; "
+        "a namespace admin changes identity in the dashboard. Identity is per namespace: a "
+        "decision applies only in the namespace it names. The `identity` block on a read names "
+        "the stored names it widened an asked name to, or that a person hid.\n"
+        "WHEN: The user asks why two names read as one, why a name is missing from the graph, "
+        "or who decided it. Send `entity` for one name's cluster (`members` lists at most 50 "
+        "names, with `members_total`), `prefix` to find names, or neither for the namespace's "
+        'lists. Send `decided_by: "person"` to answer who decided something: the default '
+        "`all` with `entity` adds the automatic joins and the joins the upgrade separated.\n"
+        "WHEN NOT: Changing identity: the admin does it in Graph view (select the name, then "
+        "Identity) or in Settings → Structure → Entity identity. Tell the user which names and "
+        "what is wrong.\n"
+        "ARGS: entity or prefix; decided_by; only (one list); limit; cursor (the previous "
+        "`next_cursor`, sent with the same filters)."
     ),
     "facts.path": (
         "Find HOW two named entities are connected: the shortest chain of "
@@ -1550,10 +1575,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "conflicts.resolve": (
         "Settle a conflict for one `memory_id`: `revise` keeps it and "
-        "tombstones the peers flagged against it, `contract` tombstones it "
+        "supersedes the peers flagged against it, `contract` tombstones it "
         "and reactivates them, `allow` keeps it and them as distinct facts. Only memories "
         "`conflicts.list` shows are decided or changed. A locked memory "
-        "is never tombstoned (423). Needs the namespace's admin; an agent "
+        "is never retired (423). Needs the namespace's admin; an agent "
         "of a workload trust also settles its own namespace. Where a user "
         "owns the facts, ask which one stands first. One other call, for "
         "an admin only: `allow` with a `peer_id` the memory does not list "
@@ -1585,7 +1610,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "other writers' too. `swept_truncated: true` or a non-empty `sweep_error` means it did "
         "not finish: tell the user, and do not add the pattern again.\n"
         "WHEN NOT: Forgetting one saved fact is memory.delete; many, "
-        "memory.apply with action=delete.\n"
+        "memory.apply with action=delete. To keep a name out of the entity graph, a "
+        "namespace admin marks it not an entity in the dashboard (Graph view); blacklist.add "
+        "refuses every memory write that contains the pattern.\n"
         "ARGS: pattern; optional pattern_type (substring | regex); scope: "
         "namespace (default), org (needs org admin) or global (needs platform "
         "admin); reason; sweep."
@@ -2247,12 +2274,35 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "run.active": (
         "WHAT: The active runs (coding sessions and SDK runs) of `namespace` and the "
-        "`namespaces` you name, each with its state (working, waiting_on_person, stuck "
-        "or unknown), the reason and since when, repository, branch, last activity and "
-        "checks; your own runs first. Filter by states, mine, actors, clients, repos or "
-        "task_id; closed_within_seconds adds runs closed since.\n"
+        "`namespaces` you name, plus, in the repositories of repos or my_repos, those "
+        "of other namespaces that show presence. Each has its state (working, "
+        "waiting_on_person, stuck or unknown), the reason and since when, repository, "
+        "branch, last activity and checks; your own runs first. A run of another "
+        "namespace you cannot read is listed only in a repository you maintain (by "
+        "default), with presence fields alone and presence_only true. with_intents adds "
+        "each run's files and its overlaps with other live runs. Filter by states, mine, "
+        "actors, clients, repos or task_id; closed_within_seconds adds runs closed since. "
+        "One entry in repos plus pr_number lists the runs linked to that pull request.\n"
         "WHEN: You orchestrate runs and poll which wait on a person or are stuck.\n"
         "WHEN NOT: A coding session does not need it. One run in full — run.get."
+    ),
+    "question.ask": (
+        "WHAT: Ask a person for a decision you cannot make alone: one question, 2 to 6 "
+        "options each with why, and your recommended option with its reason. A question a "
+        "person already answered comes back settled_by_precedent without asking anyone. "
+        "While it is open, call again with question_id, to set to the answer's inbox, and "
+        "wait_seconds (up to 30) to wait for the answer.\n"
+        "WHEN: No person attends this conversation (a headless or orchestrated run), or "
+        "your person asks you to queue the question.\n"
+        "WHEN NOT: Your person is in this conversation: ask them here. Each question "
+        "blocks you and costs a person's attention."
+    ),
+    "question.answer": (
+        "WHAT: Answer a question an agent asked, as the person or orchestrator it was "
+        "asked of; the answer is recorded as a decision.\n"
+        "WHEN: You orchestrate agents and answer your own workers' questions.\n"
+        "WHEN NOT: A question meant for your person: tell them it waits; never answer it "
+        "yourself."
     ),
     "inbox.list": (
         "WHAT: The inboxes in an org you can see: owner agent and namespace, "

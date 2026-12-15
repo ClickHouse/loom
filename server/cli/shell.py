@@ -13,18 +13,18 @@ from pathlib import Path
 from typing import Any
 
 from server.cli._client import (
-    NOT_SIGNED_IN,
     add_client_options,
     connect,
     error_line,
     jwt_claims,
+    not_signed_in,
     print_notes,
     refused_for_agent,
     renewed,
+    run_notes,
 )
 from server.cli._ingest_http import check_op
 from server.cli._ingest_sessions import (
-    NO_TOKEN,
     Tally,
     finish_import,
     import_target,
@@ -33,6 +33,7 @@ from server.cli._ingest_sessions import (
     ingest_mode,
     interrupted,
     new_batch_id,
+    no_token,
     prepare_args,
     run_sessions,
     run_undo,
@@ -82,7 +83,7 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
                 line = error_line(r.status_code, r.reason_phrase, r.content)
                 print(f"  ✗ memory.search returned {line}", file=sys.stderr)
                 if r.status_code == 401 and not token:
-                    print(NOT_SIGNED_IN, file=sys.stderr)
+                    print(not_signed_in(args), file=sys.stderr)
                 return 1
             try:
                 data = r.json()
@@ -603,7 +604,7 @@ def _ingest_file(args: argparse.Namespace) -> int:
         if refused_for_agent(source):
             return 2
         if not token:
-            print(NO_TOKEN, file=sys.stderr)
+            print(no_token(args), file=sys.stderr)
             return 2
     if not getattr(args, "namespace", None):
         print("ERROR: --namespace is required with --file", file=sys.stderr)
@@ -650,6 +651,7 @@ def _ingest_file(args: argparse.Namespace) -> int:
     return finish_import(target, tally, done, use_import=False)
 
 
+@run_notes()
 def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
     """Import chat history into Loom's conversation record.
 

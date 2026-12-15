@@ -56,6 +56,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from loom import cli_output
 from loom._person_only import person_only_reason, require_terminal
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _line, _plural, _session, _session_options
@@ -64,7 +65,6 @@ from loom.cli_fields import forms
 from loom.cli_memory import _write_owner_only
 from loom.cli_output import notes
 from loom.cli_skill import _shown
-from loom.cli_stewardship import _session_flags
 from loom.cli_suites import _ask
 
 OP = "namespace.list_mine"
@@ -109,8 +109,9 @@ _ASSIST_NOTE = (
     "curator_mode assist sends content of this namespace to the deployment's model "
     "provider; `loom curator mode --help` lists what is sent."
 )
+# `{listing}` is the command that lists the caller's namespaces, as a run prints it.
 _TAKEN_UP_NOTE = (
-    "`loom namespace list` shows whether it is in your sessions: a memory namespace you "
+    "`{listing}` shows whether it is in your sessions: a memory namespace you "
     "hold no grant on, or a namespace a token inherits, is not."
 )
 # What `set` prints as the stored value of a field the `namespace.get` answer lacks.
@@ -446,13 +447,6 @@ def _role(row: Mapping[str, Any]) -> str:
     return role
 
 
-def _repeated(session: Sequence[str]) -> str:
-    """The session options this command was run with, as a command the output prints
-    repeats them, each word quoted for a shell: without them the printed command runs
-    on the default profile's server and reads the org from its token."""
-    return "".join(f" {_line(shlex.quote(word))}" for word in session)
-
-
 def render(org: str, rows: list[Any], session: Sequence[str]) -> str:
     """The table, then who can approve each waiting request, then the command that takes
     up the first namespace that reads `no` and whose taking up is the caller's own act,
@@ -481,9 +475,9 @@ def render(org: str, rows: list[Any], session: Sequence[str]) -> str:
     missing = [r for r in served if r.get("in_sessions") is False]
     own = next((r for r in missing if not r.get("inherited")), None)
     if own is not None:
-        lines.append(
-            f"Take one up: loom namespace take-up {_line(own.get('namespace'))}{_repeated(session)}"
-        )
+        # The name is the answer's text: one quoted, escaped word, as the printer writes it.
+        take_up = ["loom", "namespace", "take-up", str(own.get("namespace"))]
+        lines.append(f"Take one up: {cli_output.printed_command(take_up, session)}")
     if any(r.get("inherited") for r in missing):
         lines.append(
             "A namespace this token inherits is taken up by the person who made the token."
@@ -496,7 +490,8 @@ def _list(args: argparse.Namespace, base_url: str | None) -> int:
     served = answer.get("rows")
     rows = served if isinstance(served, list) else []
     # `--json` prints the rows alone, so the answer's notes are printed with it too.
-    _say(_json(rows) if args.json else render(org, rows, _session_flags(args)), answer)
+    session = cli_output.session_words(args)
+    _say(_json(rows) if args.json else render(org, rows, session), answer)
     return 0
 
 
@@ -539,19 +534,22 @@ def _show(args: argparse.Namespace, base_url: str | None) -> int:
     return 0
 
 
-def _refused_setting(given: Mapping[str, Any]) -> None:
+def _refused_setting(args: argparse.Namespace, given: Mapping[str, Any]) -> None:
     """Refuse the tokens `set` cannot send as a change that is stored as printed."""
+    call = ["loom", "call", REGISTER_OP]
     if not given:
-        raise _Usage(
-            f"name at least one setting, as name=value; `loom call {REGISTER_OP} --help` lists them"
-        )
+        # The op's help reads no org: the server options alone.
+        listing = cli_output.printed_command([*call, "--help"], cli_output.server_words(args))
+        raise _Usage(f"name at least one setting, as name=value; `{listing}` lists them")
     allowed = {f.field for f in forms(REGISTER_OP)} - set(NOT_SET)
     for name, value in given.items():
         if name == "tag_registry":
+            # The run's namespace: a call that names none writes to the token's first.
+            call += cli_output.option("--namespace", args.namespace)
             raise _Usage(
                 f"tag_registry is not set here: {REGISTER_OP} adds or replaces an entry by "
                 "its memory_type and removes none, so no before and after can be printed; "
-                f"send it with loom call {REGISTER_OP}"
+                f"send it with {cli_output.printed_command(call, cli_output.session_words(args))}"
             )
         if name not in allowed:
             raise _Usage(
@@ -630,7 +628,7 @@ def _set_lines(
 
 def _set(args: argparse.Namespace, base_url: str | None) -> int:
     given: dict[str, Any] = args.token_fields
-    _refused_setting(given)
+    _refused_setting(args, given)
 
     async def go() -> tuple[dict[str, Any], dict[str, tuple[str, Any]], list[str], Any]:
         async with _session(args, base_url) as agent:
@@ -724,7 +722,8 @@ def render_drafts(
         file = _line(shlex.quote(out))
         lines.append(
             f"written to {file}; read the chosen drafts with "
-            f"`loom namespace tune {name}{_repeated(session)} --from {file} --only INDEX`, "
+            f"`loom namespace tune {name}{cli_output.session_tail(session)} "
+            f"--from {file} --only INDEX`, "
             "then add --apply"
         )
     elif any(_applies(d) for d in drafts):
@@ -753,7 +752,8 @@ def _tune_read(args: argparse.Namespace, base_url: str | None) -> int:
     if args.json:
         print(_json(answer))
     else:
-        _say(render_drafts(answer, args.namespace, args.out, _session_flags(args)), answer)
+        session = cli_output.session_words(args)
+        _say(render_drafts(answer, args.namespace, args.out, session), answer)
     return 0
 
 
@@ -952,7 +952,11 @@ def _take_up(args: argparse.Namespace, base_url: str | None) -> int:
         print(_json(answer))
         return 0
     seen = _line(answer.get("seen_at"))
-    _say(f"Took up {_line(args.namespace)} (visit recorded {seen}).\n{_TAKEN_UP_NOTE}", answer)
+    listing = cli_output.printed_command(
+        ["loom", "namespace", "list"], cli_output.session_words(args)
+    )
+    note = _TAKEN_UP_NOTE.format(listing=listing)
+    _say(f"Took up {_line(args.namespace)} (visit recorded {seen}).\n{note}", answer)
     return 0
 
 

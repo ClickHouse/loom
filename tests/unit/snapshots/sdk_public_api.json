@@ -336,6 +336,10 @@
               "body",
               "options"
             ],
+            "branch_diff": [
+              "body",
+              "options"
+            ],
             "calibrate": [
               "body",
               "options"
@@ -345,6 +349,10 @@
               "options"
             ],
             "callers": [
+              "body",
+              "options"
+            ],
+            "catch_up": [
               "body",
               "options"
             ],
@@ -571,6 +579,10 @@
             "verify_citations": [
               "body",
               "options"
+            ],
+            "why": [
+              "body",
+              "options"
             ]
           }
         },
@@ -794,6 +806,19 @@
               "options"
             ],
             "record": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "entity": {
+          "class": "EntityOps",
+          "methods": {
+            "decide": [
+              "body",
+              "options"
+            ],
+            "history": [
               "body",
               "options"
             ]
@@ -1107,6 +1132,26 @@
               "options"
             ],
             "inspect": [
+              "body",
+              "options"
+            ],
+            "legal_hold_get": [
+              "body",
+              "options"
+            ],
+            "legal_hold_list": [
+              "body",
+              "options"
+            ],
+            "legal_hold_place": [
+              "body",
+              "options"
+            ],
+            "legal_hold_release": [
+              "body",
+              "options"
+            ],
+            "legal_hold_update": [
               "body",
               "options"
             ],
@@ -1982,6 +2027,22 @@
               "body",
               "options"
             ],
+            "domain_add": [
+              "body",
+              "options"
+            ],
+            "domain_list": [
+              "body",
+              "options"
+            ],
+            "domain_remove": [
+              "body",
+              "options"
+            ],
+            "domain_verify": [
+              "body",
+              "options"
+            ],
             "get": [
               "body",
               "options"
@@ -2144,6 +2205,19 @@
             ]
           }
         },
+        "question": {
+          "class": "QuestionOps",
+          "methods": {
+            "answer": [
+              "body",
+              "options"
+            ],
+            "ask": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "run": {
           "class": "RunOps",
           "methods": {
@@ -2168,6 +2242,10 @@
               "options"
             ],
             "grade": [
+              "body",
+              "options"
+            ],
+            "intent": [
               "body",
               "options"
             ],
@@ -2564,6 +2642,17 @@
           "repo_group",
           "include_lessons"
         ],
+        "catch_up": [
+          "path",
+          "prefix",
+          "symbol",
+          "repo",
+          "since",
+          "until",
+          "remember",
+          "limit",
+          "namespace"
+        ],
         "context_pack": [
           "pr_number",
           "token_budget",
@@ -2785,6 +2874,15 @@
           "base_namespace",
           "pr_number",
           "limit"
+        ],
+        "why": [
+          "path",
+          "start_line",
+          "end_line",
+          "repo",
+          "at_commit",
+          "limit_prs",
+          "namespace"
         ]
       }
     },
@@ -3355,7 +3453,11 @@
           "lines",
           "known_as_of",
           "revision",
-          "include_hidden"
+          "include_hidden",
+          "include_turns",
+          "turns_cursor",
+          "draft",
+          "draft_id"
         ],
         "grep": [
           "pattern",
@@ -3442,6 +3544,7 @@
           "match",
           "contains",
           "include_hidden",
+          "include_turns",
           "extra"
         ],
         "search_page": [
@@ -3458,6 +3561,7 @@
           "match",
           "contains",
           "include_hidden",
+          "include_turns",
           "extra"
         ],
         "synthesize": [
@@ -3467,7 +3571,8 @@
           "window_chars",
           "max_answer_chars",
           "max_windows",
-          "user_id"
+          "user_id",
+          "include_turns"
         ],
         "upload": [
           "data",
@@ -4114,7 +4219,8 @@
           "reminder_inbox",
           "proposal_policy",
           "user_corrections",
-          "coverage_sweep"
+          "coverage_sweep",
+          "document_review"
         ],
         "register_category": [
           "name",
@@ -4294,6 +4400,57 @@
         ]
       }
     },
+    "questions": {
+      "class": "QuestionsClient",
+      "methods": {
+        "answer": [
+          "question_id",
+          "choice",
+          "text",
+          "note",
+          "namespace"
+        ],
+        "ask": [
+          "question",
+          "options",
+          "recommended",
+          "run_id",
+          "recommended_reason",
+          "context",
+          "links",
+          "to",
+          "deadline",
+          "force",
+          "idempotency_key",
+          "wait_seconds"
+        ],
+        "dismiss": [
+          "question_id",
+          "reason",
+          "namespace"
+        ],
+        "get": [
+          "question_id",
+          "inbox"
+        ],
+        "list": [
+          "all",
+          "namespaces",
+          "statuses",
+          "inboxes",
+          "limit",
+          "newest_first"
+        ],
+        "open_inboxes": [
+          "namespaces"
+        ],
+        "wait": [
+          "question_id",
+          "inbox",
+          "timeout_s"
+        ]
+      }
+    },
     "run": {
       "class": "RunClient",
       "methods": {
@@ -4305,9 +4462,12 @@
           "actors",
           "clients",
           "task_id",
+          "pr_number",
           "closed_within_seconds",
           "stuck_idle_seconds",
-          "limit"
+          "limit",
+          "my_repos",
+          "with_intents"
         ],
         "begin": [
           "goal",
@@ -4357,7 +4517,9 @@
           "retain",
           "used_versions",
           "summary",
-          "checks"
+          "checks",
+          "commits",
+          "pr_number"
         ],
         "get": [
           "run_id"
@@ -4369,6 +4531,17 @@
           "source",
           "reason",
           "ref"
+        ],
+        "intent": [
+          "run_id",
+          "paths",
+          "symbols",
+          "diff",
+          "summary",
+          "source",
+          "repo",
+          "branch",
+          "subagent"
         ],
         "list": [
           "agent",
@@ -4395,7 +4568,9 @@
           "head_sha",
           "base_commit",
           "task_id",
-          "checks"
+          "checks",
+          "commits",
+          "pr_number"
         ],
         "reliance": [
           "run_id",
@@ -4442,7 +4617,8 @@
         "cancel": [
           "task_id",
           "reason",
-          "fence"
+          "fence",
+          "namespace"
         ],
         "claim": [
           "task_id",
@@ -4455,7 +4631,8 @@
           "note"
         ],
         "counts": [
-          "inbox"
+          "inbox",
+          "question_namespaces"
         ],
         "create": [
           "inbox",
@@ -4502,7 +4679,9 @@
           "kinds",
           "owner",
           "limit",
-          "fields"
+          "fields",
+          "newest_first",
+          "for_me"
         ],
         "list_inboxes": [
           "mine_everywhere",
@@ -4772,6 +4951,7 @@
     "OpsClient",
     "PastTimeNotAnswered",
     "PreconditionFailed",
+    "Question",
     "ROLE_RANK",
     "RateLimit",
     "RateLimited",

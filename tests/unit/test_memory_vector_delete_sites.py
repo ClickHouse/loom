@@ -18,7 +18,7 @@ from server.erasure.app import saga_steps
 from server.erasure.store import mutations, reclaim
 from server.insights.domain.provider_rebuild import REBUILD_TABLES
 from server.insights.store import provider_index
-from server.memory.store import lifecycle, redaction, refusals
+from server.memory.store import decision_purge, lifecycle, redaction, refusals
 from server.storage import retention_overrides
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -47,6 +47,11 @@ SAGA = {
 PURGED = {
     ("server/memory/store/redaction.py", "<module>"): redaction.run_scrubs,
     ("server/memory/store/refusals.py", "_delete_old_vector"): refusals._delete_old_vector,
+    # windowed (`request_purge_within`) or at the next audit (`request_purge`), by `vectors`
+    (
+        "server/memory/store/decision_purge.py",
+        "delete_embeddings",
+    ): decision_purge.delete_embeddings,
 }
 # `ALTER TABLE ... UPDATE tombstoned_at`: the version and the vector stay, so the index
 # copy holds nothing its source does not, and the audit counts it dead.
@@ -114,8 +119,9 @@ def test_each_saga_step_comes_before_its_sagas_drop() -> None:
 def test_each_purge_site_requests_the_purge_after_its_delete() -> None:
     for function in PURGED.values():
         source = inspect.getsource(function)
-        assert "request_purge(" in source
-        assert source.index("execute(") < source.index("request_purge(")
+        request = re.search(r"request_purge(_within)?\(", source)
+        assert request is not None
+        assert source.index("execute(") < request.start()
 
 
 def test_the_tombstones_set_only_tombstoned_at() -> None:

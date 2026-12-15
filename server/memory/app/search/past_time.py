@@ -45,6 +45,7 @@ from server.core.datetimes import as_aware_utc
 from server.core.naming import named
 from server.core.past_time import Instants, Kind
 from server.embedding import get_embedder
+from server.embedding.bound import bounded_embed
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app import past_time
@@ -59,7 +60,6 @@ from server.memory.app.past_time import (
 from server.memory.app.retrieval.fusion import _rrf_lexical_weight
 from server.memory.app.retrieval.lexical import _lexical_score_expr
 from server.memory.app.search import pg_validation
-from server.memory.app.search.embed import _bounded_embed
 from server.memory.app.search.payload import _apply_bodies
 from server.memory.app.search.request import _apply_top_k_ceiling
 from server.memory.app.search.scoring import rows_per_key
@@ -196,7 +196,7 @@ async def _query_vector(input: MemorySearchInput, embedder: Any) -> list[float] 
     if input.search_mode == "lexical":
         return None
     try:
-        return await _bounded_embed(embedder, input.query)
+        return await bounded_embed(embedder, input.query)
     except Exception as e:  # noqa: BLE001 — the words leg answers when the embedder cannot
         log.warning("past-time search: query embed failed, words leg only: %s", type(e).__name__)
         degradations.partial("embedder", "words_leg_only", e)
@@ -716,9 +716,7 @@ async def search_at(
     note_budget_shape("past_time")
     started_s = int(time.time())
     input, ceiling = _settled(input)
-    await pg_validation.admit(
-        input.org, [input.namespace], owed=MEMORY_ROW, stamps=False, parked="history"
-    )
+    await pg_validation.admit(input.org, [input.namespace], owed=MEMORY_ROW, parked="history")
     if input.search_mode != "lexical":  # a words-only search scans no vector
         # The org's scan share is checked before the query is embedded.
         tenant_slots.check_vector_scan(input.org)

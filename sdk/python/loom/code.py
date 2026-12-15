@@ -721,7 +721,10 @@ class CodeClient:
         order (entry points, their callees depth first, then the PR's test files), the
         first step on each file with the decisions and conventions on it; the answer's
         `order` says which order was served. Raises `NotAppliedError` when the server
-        names `order` in `ignored_args` (a server that does not serve it)."""
+        names `order` in `ignored_args` (a server that does not serve it).
+        `runs` lists the runs linked to the PR that the caller reads, with their summary,
+        requirement coverage, checks and decisions, and `sections.rationale.run_rows`
+        cites those decisions; a server that predates them answers neither key."""
         body: dict[str, Any] = {"pr_number": pr_number, "tier": tier, "sections": sections or []}
         for key, value in (
             ("merge_sha", merge_sha),
@@ -758,7 +761,8 @@ class CodeClient:
         """The merged PRs that last touched a symbol or path, newest first: `limit`
         (at most 50) of them after skipping `offset`; each row carries up to
         `reviews_per_pr` (server default 3, max 10, 0 = none) human review comments
-        on that file and `review_count`."""
+        on that file and `review_count`, and `runs`, up to 5 runs linked to the PR that
+        the caller reads, each with its goal (absent from a server that predates it)."""
         body: dict[str, Any] = {"name": name, "symbol_id": symbol_id, "path": path, "limit": limit}
         if offset:
             body["offset"] = offset
@@ -843,6 +847,73 @@ class CodeClient:
             if value:
                 body[key] = value
         return await self._agent.transport.post("/v1/code.blame_range", body)
+
+    async def why(
+        self,
+        path: str,
+        start_line: int,
+        end_line: int | None = None,
+        *,
+        repo: str = "",
+        at_commit: str = "",
+        limit_prs: int = 3,
+        namespace: str = "",
+    ) -> dict[str, Any]:
+        """Why lines `start_line`-`end_line` of `path` exist (`end_line` defaults to
+        `start_line`): the merged PRs that last changed them; the runs linked to each
+        that you read, with their goal, summary, decisions and checks, and those whose
+        presence you see (`presence_only`: checks and requirement coverage alone); and
+        the decisions linked to the file. `repo` names the repository (owner/name, a
+        remote URL or a code namespace; '' = `namespace`, else the deployment's code
+        namespace); `at_commit` the commit the line numbers were read at. `verdict` is
+        `found`, `no_readable_run` or `unknown` with `causes`; PR history must be on."""
+        body: dict[str, Any] = {
+            "path": path,
+            "start_line": start_line,
+            "end_line": start_line if end_line is None else end_line,
+            "limit_prs": limit_prs,
+        }
+        for key, value in (("repo", repo), ("at_commit", at_commit), ("namespace", namespace)):
+            if value:
+                body[key] = value
+        return await self._agent.transport.post("/v1/code.why", body)
+
+    async def catch_up(
+        self,
+        *,
+        path: str = "",
+        prefix: str = "",
+        symbol: str = "",
+        repo: str = "",
+        since: str = "last",
+        until: str = "",
+        remember: bool = False,
+        limit: int = 100,
+        namespace: str = "",
+    ) -> dict[str, Any]:
+        """What merged in an area since you last caught up there: the merged PRs that
+        touched a file (`path`), a folder (`prefix`, `/` for the whole repository) or a
+        `symbol`'s definition files, oldest first and grouped by module, each with its
+        stored brief's headline, the runs linked to it that you read or whose presence you
+        see (`presence_only`), its decisions and a checks summary. Name exactly one scope
+        (ValueError otherwise). `since` is `last` (after your position here, else the last
+        30 days), a date, a date and time, an answer's `next_since` or a commit; `until`
+        '' is the indexed head. `remember` keeps the newest PR listed as your position:
+        pass it only when the person asks to mark the area as read. `repo` and
+        `namespace` are sent only when given."""
+        scopes = {"path": path, "prefix": prefix, "symbol": symbol}
+        named = {key: value for key, value in scopes.items() if value}
+        if len(named) != 1:
+            raise ValueError("name exactly one of path, prefix or symbol")
+        body: dict[str, Any] = {**named, "limit": limit}
+        for key, value in (("repo", repo), ("until", until), ("namespace", namespace)):
+            if value:
+                body[key] = value
+        if since != "last":
+            body["since"] = since
+        if remember:
+            body["remember"] = True
+        return await self._agent.transport.post("/v1/code.catch_up", body)
 
     async def first_build(
         self,

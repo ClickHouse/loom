@@ -90,7 +90,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import shlex
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
@@ -394,8 +393,9 @@ def _namespace_rules(namespace: str, org: str, answer: Mapping[str, Any]) -> lis
     ]
 
 
-def _org_rules(org: str, answer: Mapping[str, Any]) -> list[str]:
-    """The org's rules, then the namespaces that add rules of their own."""
+def _org_rules(org: str, answer: Mapping[str, Any], session: Sequence[str]) -> list[str]:
+    """The org's rules, then the namespaces that add rules of their own and the command
+    that reads one, with the options of `session`."""
     lines = [
         f"extraction rules of {_where('org', org, '')}{_set_by(answer)}:",
         *_rules_block(answer.get("policy"), "none set"),
@@ -403,11 +403,13 @@ def _org_rules(org: str, answer: Mapping[str, Any]) -> list[str]:
     adds = [row for row in answer.get("namespace_policies") or [] if isinstance(row, Mapping)]
     if not adds:
         return [*lines, "no namespace adds rules"]
+    # `NAME` stands for one of the namespaces listed.
+    read_one = ["loom", "guardrails", "rules", "show", "--namespace", "NAME"]
     return [
         *lines,
         f"namespaces that add rules: {len(adds)}",
         *(f"  {_line(row.get('namespace', ''))}{_set_by(row)}" for row in adds),
-        "read one: loom guardrails rules show --namespace NAME",
+        f"read one: {cli_output.printed_command(read_one, session)}",
     ]
 
 
@@ -417,7 +419,8 @@ def _show(args: argparse.Namespace, base_url: str | None) -> int:
     org = str(answer.get("org") or org)
     if args.namespace:
         return _print(args, answer, _namespace_rules(args.namespace, org, answer), answer)
-    return _print(args, answer, _org_rules(org, answer), answer)
+    session = cli_output.session_words(args)
+    return _print(args, answer, _org_rules(org, answer, session), answer)
 
 
 def _scope_error(args: argparse.Namespace) -> str:
@@ -545,23 +548,13 @@ def _list(args: argparse.Namespace, base_url: str | None) -> int:
     return _print(args, answer, render_list(answer, args.namespace, args.scope), answer)
 
 
-def _option(flag: str, value: str) -> list[str]:
-    """An option and its value as a printed command carries them: one word when the
-    value begins with `-`, which as a word of its own a parser reads as an option."""
-    return [f"{flag}={value}"] if value.startswith("-") else [flag, value]
-
-
 def _sweep_command(args: argparse.Namespace, pattern_id: str) -> str:
     """The command that sweeps with `pattern_id`, as one shell line a person runs as
     printed: the program as this one was run and the session options it was given. As
     printed it is a dry run."""
-    given = (("--org", args.org), ("--server", args.server), ("--profile", args.profile))
     words = [*args.command.split(), "never-save", "sweep", pattern_id]
-    words += _option("--namespace", args.namespace)
-    for flag, value in given:
-        if value:
-            words += _option(flag, value)
-    return _line(shlex.join(words))
+    words += cli_output.option("--namespace", args.namespace)
+    return cli_output.printed_command(words, cli_output.session_words(args))
 
 
 def _add(args: argparse.Namespace, base_url: str | None) -> int:

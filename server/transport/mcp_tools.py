@@ -19,6 +19,8 @@ from server.code.domain.scope import current_code_scope
 from server.code.domain.units import LARGE_REPLY_TOOLS, RESULT_SIZE_HINT_CHARS
 from server.core.datetimes import utc_now as _now
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
+from server.knowledge.api.models_discussion import DiscussionHit
+from server.knowledge.app.discussion_hits import evidence_labels, low_confidence_line, said_day
 from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.session_refs import (
     CONVERSATIONS_HEADER,
@@ -41,6 +43,7 @@ from server.memory.domain.context_layout import (
     unshown_notes,
 )
 from server.memory.domain.cut_mark import rest_mark
+from server.memory.domain.entity_identity import hidden_name_line
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.toolsets import (
@@ -880,16 +883,17 @@ def _emit_mcp_event(
     # impersonated_by; they default to "" — preserves the MCP event shape.
     from server.auth.fail_closed import answered_unverified
     from server.observability.ledger import emit_agent_event
-    from server.transport._common import ledger_identity, sli_columns
+    from server.transport._common import ledger_arguments, ledger_identity, sli_columns
 
     emit_agent_event(
         op_name=op_name,
-        identity=ledger_identity(raw_args),
+        identity=ledger_identity(raw_args, failed=not success),
         request_id=request_id,
         latency_ms=latency_ms,
         success=success,
         error_code=error_code,
-        raw_args=raw_args,
+        # What the row holds of the call beside its identity (`ledger_arguments`).
+        raw_args=ledger_arguments(raw_args, failed=not success),
         result=result,
         error=error,
         server_fault=answered_unverified(),
@@ -1194,9 +1198,32 @@ def _conversation_lines(
     return []
 
 
-def _knowledge_hit_lines(h: dict[str, Any], *, show_body: bool) -> list[str]:
+def _discussion(h: dict[str, Any]) -> DiscussionHit | None:
+    """The meeting or chat a knowledge hit cites; None for any other hit."""
+    said = h.get("discussion")
+    return DiscussionHit.model_validate(said) if said else None
+
+
+def _discussion_labels(h: dict[str, Any], d: DiscussionHit | None) -> str:
+    """The bracket labels of a knowledge hit of a meeting or chat (`d`, its
+    `_discussion`): ` date=`, the UTC day its first cited turn was said (`said_day`),
+    which `at=` is read on, then `evidence_labels` without a `link=` to the source link
+    `document_part` already prints; '' for any other hit."""
+    if d is None:
+        return ""
+    day = said_day(d)[:10]
+    labels = evidence_labels(d, printed_link=str(h.get("source_link") or ""))
+    return f" date={day}{labels}" if day else labels
+
+
+def _knowledge_hit_lines(
+    h: dict[str, Any], d: DiscussionHit | None, labels: str, *, show_body: bool
+) -> list[str]:
     """One knowledge hit of `loom_search`'s text: its line, then the label of a passage
-    the original hid and the age of an imported copy."""
+    the original hid, the age of an imported copy and, under a shown body, a transcript's
+    low-confidence words, read from the whole `content` its spans count in. `d` is the
+    meeting or chat it cites (`_discussion`); `labels` follow the address in the bracket:
+    who speaks in it, when and where (`_discussion_labels`)."""
     uri = h.get("source_uri") or "-"
     excerpt = " ".join((h.get("content") or "").split())[:200] if show_body else ""
     guidance = f" [use: {step}]" if (step := _next_step(h)) else ""
@@ -1204,7 +1231,7 @@ def _knowledge_hit_lines(h: dict[str, Any], *, show_body: bool) -> list[str]:
     shown = " ".join(part for part in (document_part(h), excerpt) if part)
     # what changed in the code its section describes, before the guidance
     note = str(h.get("stale_note") or "")
-    lines = [f"  - [{uri}] {shown}".rstrip() + note + guidance]
+    lines = [f"  - [{uri}{labels}] {shown}".rstrip() + note + guidance]
     if h.get("hidden"):
         # The passage was hidden in the original (a hidden slide or sheet).
         lines.append(f"    {hidden_text.label(str(h['hidden']))}")
@@ -1212,6 +1239,8 @@ def _knowledge_hit_lines(h: dict[str, Any], *, show_body: bool) -> list[str]:
         # An imported copy (an assigned source's upload or an MCP worker copy):
         # how old its text may be, and the id that reads the current document.
         lines.append(f"    {imported_line(synced, _now())}")
+    if show_body and d is not None and (unsure := low_confidence_line(d, h.get("content") or "")):
+        lines.append(f"    {unsure}")
     return lines
 
 
@@ -1219,11 +1248,12 @@ def search_answer(
     payload: dict[str, Any], arguments: dict[str, Any], namespace: str, mcp_session_id: str
 ) -> dict[str, Any]:
     """The MCP result of `search.query` (the `loom_search` tool): the text
-    summary clients read first — the tracker verdict, the counts, then each
-    section's hits — and the lean structured result. `payload` is the op's
-    output as the handler assembled it; `namespace` the one it addressed. A
-    `reviewed_only` answer counts its memory hits alone and names what it did not
-    search (`_count_lines`)."""
+    summary clients read first — the tracker verdict, the counts, a line for each
+    name a person marked not an entity, then each section's hits — and the lean
+    structured result. `payload` is the op's output as the handler assembled it;
+    `namespace` the one it addressed.
+    A `reviewed_only` answer counts its memory hits alone and names what it did
+    not search (`_count_lines`)."""
     top_k = int(arguments.get("top_k") or 5)
     explain = bool(arguments.get("explain") or False)
     mem_hits = payload["memory"].get("results") or []
@@ -1242,6 +1272,13 @@ def search_answer(
             + (f" and {more} more (namespaces_skipped)" if more > 0 else "")
             + "."
         )
+    # The memory section's `identity` block prints nothing but one line for each name a
+    # person marked not an entity, with or without hits.
+    lines.extend(
+        hidden_name_line(entry["asked"], entry.get("namespace"), namespace)
+        for entry in payload["memory"].get("identity") or ()
+        if entry.get("hidden")
+    )
     if prof_hits:
         lines.append("\nProfile hits:")
         for h in prof_hits[:top_k]:
@@ -1263,11 +1300,17 @@ def search_answer(
         lines.extend(memory_lines)
     if know_hits:
         lines.append("\n" + HITS_HEADER)
+        shown_hits = know_hits[:top_k]
+        cited = [_discussion(h) for h in shown_hits]
+        labels = [_discussion_labels(h, d) for h, d in zip(shown_hits, cited, strict=True)]
+        # The labels a meeting's or chat's hit prints are explained once, under the header.
+        if legend := served_label.legend(labels):
+            lines.append(legend)
         # A knowledge hit carries its whole chunk as `content`; bodies="none" keeps the
         # line to its source, as the structured result drops the chunk.
         show_body = arguments.get("bodies") != "none"
-        for h in know_hits[:top_k]:
-            lines.extend(_knowledge_hit_lines(h, show_body=show_body))
+        for h, d, hit_labels in zip(shown_hits, cited, labels, strict=True):
+            lines.extend(_knowledge_hit_lines(h, d, hit_labels, show_body=show_body))
         once = mark_notes.once_per_reply(know_hits[:top_k])
         if indexed_said:  # said once per reply: the memory section printed it
             once = once.replace(code_change.INDEXED + ".", "").strip()

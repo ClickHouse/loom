@@ -1,7 +1,7 @@
 {
   "name": "clickhouse-loom",
   "displayName": "ClickHouse Loom",
-  "version": "1.2.454",
+  "version": "1.2.475",
   "description": "ClickHouse Loom: memory for coding agents, linked to your code. Shared long-term memory and a code index for Claude Code, self-hosted on ClickHouse. MCP tools to save and recall decisions, preferences and corrections across sessions and teammates; lifecycle hooks that capture each session with no model call; a code index that answers where-is, who-calls and blast-radius questions with line-accurate units instead of whole-file reads.",
   "author": {
     "name": "ClickHouse"
@@ -96,6 +96,12 @@
       "type": "boolean",
       "title": "Count user corrections",
       "description": "Note the turns where you correct the agent and offer to pin a repeated correction; teammates see totals only.",
+      "default": true
+    },
+    "run_presence": {
+      "type": "boolean",
+      "title": "Share my runs' presence",
+      "description": "On by default. The server's setting decides who sees the presence of your active Loom runs, maintainers of the repository by default: you, the agent, client and namespace, the branch, files and symbols, the state (working, waiting, stuck), check results, the number of open questions and PR numbers; for runs linked to your PRs, also their start, outcome and requirement ids. Never goals, summaries, replies or commands. Off shares none, for runs you start from then on (LOOM_RUN_PRESENCE=off does the same).",
       "default": true
     },
     "code_repo": {

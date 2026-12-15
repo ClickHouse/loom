@@ -343,6 +343,9 @@ _CODE_INDEX = "the code index: repository content, no user's memory"
 # A code answer that carries `lessons` (memories about its files or symbol) reads none for
 # a narrowed token: those rows are not filtered by user.
 _CODE_LESSONS = "the code index; its memory lessons are left out for a narrowed token"
+# A code answer that lists the runs linked to a PR lists none for a narrowed token: a run's
+# goal and decisions are not filtered by user.
+_CODE_RUNS = "the code index; linked runs and their decisions are left out for a narrowed token"
 
 # Ops a narrowed token may call as they are, with the reason: they return no
 # other user's memory, either none at all or only what they read under the
@@ -357,6 +360,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.backport_gaps": _CODE_INDEX,
     "code.bisect_candidates": _CODE_INDEX,
     "code.blame_range": _CODE_INDEX,
+    "code.branch.diff": _CODE_INDEX,
     "code.calibrate": _CODE_INDEX,
     "code.callees": _CODE_LESSONS,
     "code.callers": _CODE_LESSONS,
@@ -375,7 +379,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.files": _CODE_INDEX,
     "code.first_build": _CODE_INDEX,
     "code.grep": _CODE_INDEX,
-    "code.history": _CODE_INDEX,
+    "code.history": _CODE_RUNS,
     "code.impact": _CODE_LESSONS,
     "code.index_errors": _CODE_INDEX,
     "code.index_status": _CODE_INDEX,
@@ -399,7 +403,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.repo_group.list": _CODE_INDEX,
     "code.repo_group.set": _CODE_INDEX,
     "code.repos": _CODE_INDEX,
-    "code.review_brief": _CODE_INDEX,
+    "code.review_brief": _CODE_RUNS,
     "code.scip_ingest": _CODE_INDEX,
     "code.scip_status": _CODE_INDEX,
     # The tie-break reads the files named by memories inside the caller's read scope.
@@ -539,11 +543,12 @@ def with_read_identity[M: BaseModel](input: M, scope: ReadFilters) -> M:
 
 # Ops under a NARROW_SAFE_OPS prefix that still refuse a narrowed token: a knowledge
 # gap lists other people's questions, a knowledge report holds other people's words, a
-# correction names reports and other users' rows, and a regression suite and a schema
-# check are the namespace's record, kept by its administrators only.
+# correction names reports and other users' rows, and a regression suite, a schema
+# check and a legal hold are the namespace's record, kept by its administrators only.
 NARROW_REFUSED_PREFIXES: tuple[str, ...] = (
     "knowledge.corrections.",
     "knowledge.gaps.",
+    "knowledge.legal_hold.",
     "knowledge.query_history.",
     "knowledge.reports.",
     "knowledge.schema_checks.",
@@ -562,6 +567,11 @@ NARROW_REFUSED_OPS = frozenset(
         "code.agent_use",
         "code.hook_events",
         "code.session_timeline",
+        # The answers carry the runs linked to the lines or the area, with their goals,
+        # checks and decisions, read with no user filter: a token of one user would read
+        # the runs of every user of the namespaces its principal reads.
+        "code.why",
+        "code.catch_up",
         # A retirement erases the namespace, every user's rows in it: as `erasure.request`,
         # only a namespace-scoped caller may start it.
         "code.repo.remove",

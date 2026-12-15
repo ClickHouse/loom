@@ -67,6 +67,7 @@ import { SkillsLink } from "./SkillsLink";
 import { MemoryDraftStart } from "../views/skills/StartDraft";
 import { type SuiteHold, SuiteHoldNotice, suiteHold } from "./SuiteHoldNotice";
 import { DiffView } from "./DiffView";
+import { OriginBadge, SaidBy, SourceGoneBanner } from "./DecisionTrust";
 import { RevisionCompare } from "./RevisionCompare";
 import { keepOpenOnToasts, toast, toastError, toastWithId } from "./Toast";
 import { committedAnyway, errorLine, toastCommitted } from "../lib/errorWords";
@@ -170,6 +171,8 @@ import {
   type OpenRow,
 } from "./UpstreamChangesSection";
 import { RestsOnPicker } from "./RestsOnPicker";
+import { EntityChipIdentity } from "./EntityChipIdentity";
+import { DecisionHost } from "./entityDecisions";
 import { BusyButton } from "./ui/BusyButton";
 import { MenuTrigger } from "./ui/Menu";
 import { GatedItem, menuReasons } from "./ui/GatedItem";
@@ -1778,6 +1781,11 @@ export function MemoryInspector({
                   />
                 )}
                 <section>
+                  {detail.memory_type === "decision" && detail.source_gone && (
+                    <div className="mb-3">
+                      <SourceGoneBanner />
+                    </div>
+                  )}
                   {editing ? (
                     <div className="space-y-2">
                       <InstructionFileWarning detail={detail} />
@@ -1834,6 +1842,9 @@ export function MemoryInspector({
                   ) : (
                     <EncodedAwareValue raw={formatValue(detail.value)} />
                   )}
+                  {!editing && detail.memory_type === "decision" && detail.quote && detail.origin && (
+                    <SaidBy quote={detail.quote} origin={detail.origin} />
+                  )}
                 </section>
 
                 <section>
@@ -1842,6 +1853,11 @@ export function MemoryInspector({
                   </Title>
                   <dl className="grid grid-cols-[110px_1fr] gap-y-2 text-sm">
                     <Row label="Type" value={detail.memory_type || "—"} mono />
+                    {detail.memory_type === "decision" && detail.origin && (
+                      <dd className="col-start-2">
+                        <OriginBadge origin={detail.origin} />
+                      </dd>
+                    )}
                     {/* A procedure an agent saved is a memory; the ones packaged as folders
                         are skills, listed on their own page. Its text can start one. */}
                     {detail.memory_type === "procedural" && (
@@ -2670,6 +2686,8 @@ export function MemoryInspector({
               )
             }
           />
+          {/* The entity chips' decisions open their dialog here, over the drawer. */}
+          <DecisionHost />
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
@@ -3611,6 +3629,8 @@ function EntityChip({
           readMentions={readMentions}
           onInspect={(key) => leave(() => onInspect(key))}
           onWalk={elsewhere ? undefined : () => leave(() => onWalk(entity))}
+          elsewhere={elsewhere}
+          onLeave={leave}
         />
       )}
     </AnchoredPopover>
@@ -3619,13 +3639,15 @@ function EntityChip({
 
 /** The popover's body: what the entity is and where else it appears. Reads when opened —
  *  the memory's `memory.related` rows (read once per memory, kept to the ones sharing
- *  this entity) and one hop of `facts.related`. */
+ *  this entity), one hop of `facts.related` and the entity's identity (`EntityChipIdentity`). */
 function EntitySummary({
   entity,
   identity,
   readMentions,
   onInspect,
   onWalk,
+  elsewhere,
+  onLeave,
 }: {
   entity: string;
   identity: Identity;
@@ -3633,6 +3655,8 @@ function EntitySummary({
   onInspect: (key: string) => void;
   /** Absent for an entity read in another namespace than the page's: no walk is offered. */
   onWalk?: () => void;
+  elsewhere: boolean;
+  onLeave: (go: () => void) => void;
 }) {
   const [mentions, setMentions] = useState<{ keys: string[]; capped: boolean } | null | { failed: string }>(null);
   const [neighbours, setNeighbours] = useState<string[] | null | { failed: string }>(null);
@@ -3736,6 +3760,13 @@ function EntitySummary({
           </ul>
         )}
       </section>
+      {/* After the mentions: the popover's first link stays the first memory. */}
+      <EntityChipIdentity
+        entity={entity}
+        scope={{ org: identity.org, namespace: identity.namespace }}
+        elsewhere={elsewhere}
+        onLeave={onLeave}
+      />
       <div className="border-t border-border pt-2">
         {onWalk ? (
           <Link

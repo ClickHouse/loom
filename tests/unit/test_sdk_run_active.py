@@ -1,12 +1,16 @@
 """`RunClient.active` sends the agent's org, namespace and limit, and each filter only
-when the caller sets it, in the async and the blocking form."""
+when the caller sets it, in the async and the blocking form; an answer that did not
+apply `pr_number` raises rather than pass for the pull request's runs."""
 
 from __future__ import annotations
 
 import asyncio
 from typing import Any
 
+import pytest
 from loom import Agent, SyncAgent
+from loom._not_applied import check_applied
+from loom.errors import NotAppliedError
 
 ANSWER = {"runs": [], "truncated": False, "namespaces_read": ["n"], "generated_at": ""}
 
@@ -41,9 +45,12 @@ def test_each_filter_set_reaches_the_request() -> None:
         actors=["human:ben@x.io"],
         clients=["codex"],
         task_id="T-1",
+        pr_number=851,
         closed_within_seconds=3600,
         stuck_idle_seconds=900,
         limit=20,
+        my_repos=True,
+        with_intents=True,
     )
     assert payload == {
         "org": "o",
@@ -56,8 +63,11 @@ def test_each_filter_set_reaches_the_request() -> None:
         "actors": ["human:ben@x.io"],
         "clients": ["codex"],
         "task_id": "T-1",
+        "pr_number": 851,
         "closed_within_seconds": 3600,
         "stuck_idle_seconds": 900,
+        "my_repos": True,
+        "with_intents": True,
     }
 
 
@@ -75,3 +85,16 @@ def test_the_blocking_agent_sends_the_same_request() -> None:
     finally:
         agent.close()
     assert sent == [("/v1/run.active", {"org": "o", "namespace": "n", "limit": 100, "mine": True})]
+
+
+def test_an_answer_that_ignored_the_pull_request_raises() -> None:
+    """A server that does not filter by pull request lists every run of the namespaces
+    read: the transport's check raises instead of returning that list."""
+    sent = {"org": "o", "namespace": "n", "repos": ["acme/api"], "pr_number": 851}
+    unfiltered = {**ANSWER, "ignored_args": ["pr_number"]}
+    with pytest.raises(NotAppliedError) as raised:
+        check_applied("run.active", sent, unfiltered)
+    assert raised.value.fields == ("pr_number",)
+    check_applied("run.active", sent, ANSWER)
+    # 0 is not sent, so a call without a pull request never raises.
+    assert "pr_number" not in _sent(repos=["acme/api"], pr_number=0)

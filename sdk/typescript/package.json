@@ -134,7 +134,15 @@
     "rag",
     "knowledge-base",
     "llm",
-    "sdk"
+    "sdk",
+    "coding-agents",
+    "claude-code",
+    "codex",
+    "cursor",
+    "code-index",
+    "memory-linked-to-code",
+    "decision-records",
+    "mcp-server"
   ],
   "author": "ClickHouse, Inc.",
   "license": "Apache-2.0",

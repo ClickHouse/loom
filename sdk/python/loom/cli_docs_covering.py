@@ -37,13 +37,12 @@ from loom.cli_docs import (
     REPO_HELP,
     Stop,
     add_command,
-    command_line,
     line,
     refuse_not_applied,
     say,
     warn,
 )
-from loom.cli_output import print_notes
+from loom.cli_output import print_notes, session_words, shell_command
 from loom.errors import NotFound
 
 if TYPE_CHECKING:
@@ -218,18 +217,11 @@ def _more_command(args: argparse.Namespace, query: Mapping[str, str]) -> str:
     server just listed, as one shell line."""
     argv = ["loom", "docs", "covering"]
     argv += ["--symbol", query["symbol"]] if "symbol" in query else [query["path"]]
-    for flag, value in (
-        ("--repo", args.repo),
-        ("--namespace", args.namespace),
-        ("--org", args.org),
-        ("--server", args.server),
-        ("--profile", args.profile),
-    ):
+    for flag, value in (("--repo", args.repo), ("--namespace", args.namespace)):
         if value:
             argv += [flag, value]
-    for ns in args.namespaces or []:
-        argv += ["--in", ns]
-    return command_line([*argv, "--limit", str(LIMIT_MAX)])
+    after = [word for ns in args.namespaces or [] for word in ("--in", ns)]
+    return shell_command(argv, session_words(args), [*after, "--limit", str(LIMIT_MAX)])
 
 
 async def _run_changed(args: argparse.Namespace, agent: Agent, repo: str) -> int:

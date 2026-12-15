@@ -55,6 +55,8 @@ REASONS = {
     "count": "it answers a number or a flag over stored rows and names no document",
     "mirror": "it reads a mirror namespace, which holds no assigned source",
     "inner": "it is reached only through listed functions that applied the bound",
+    "hold": "a legal hold's coverage, its refusals and its admin's list of what it "
+    "preserves: a hold preserves a withheld copy as any other",
 }
 
 # The functions of a store module that return documents, chunks, their addresses,
@@ -72,6 +74,7 @@ READS: dict[str, frozenset[str]] = {
             "document_heads",
             "get_many_by_uris",
             "get_one",
+            "head_facts",
             "holds_protected",
             "known_uris",
             "list_rows_at",
@@ -144,6 +147,7 @@ READS: dict[str, frozenset[str]] = {
             "extraction_by_format",
             "extraction_health",
             "format_unavailable_sources",
+            "head_notes",
             "hidden_text_by_reason",
             "hidden_text_health",
             "ingestion_health",
@@ -255,6 +259,7 @@ APPLIES = frozenset(
         "knowledge.app.document_reads.served_chunks",
         "knowledge.app.document_state.head_states",
         "knowledge.app.download_routes._download",
+        "knowledge.app.drafts._replaced",
         "knowledge.app.grep.run_grep",
         "knowledge.app.hit_documents._withheld",
         "knowledge.app.hit_documents.fill",
@@ -270,8 +275,11 @@ APPLIES = frozenset(
         "knowledge.app.inspect._Inspect.one",
         "knowledge.app.inspect._Inspect.withheld",
         "knowledge.app.link_targets._not_withheld",
+        "knowledge.app.link_targets._usable_targets",
+        "knowledge.app.link_targets.newly_replaced",
         "knowledge.app.link_targets.readable",
         "knowledge.app.links_read._dependants",
+        "knowledge.app.links_read.named_sources",
         "knowledge.app.links_read.serve",
         "knowledge.app.list_directory.list_directory",
         "knowledge.app.past_time._get_at",
@@ -293,6 +301,12 @@ APPLIES = frozenset(
 # Readers that do not: name -> reason, and for `inner` the listed functions every chain
 # of calls that reaches it ends at (`chain_ends`).
 EXEMPT: dict[str, str | tuple[str, ...]] = {
+    # the revisions of documents `listed` and `one` served, which applied the bound
+    "knowledge.app.inspect._Inspect.revisions": (
+        "inner",
+        "knowledge.app.inspect._Inspect.listed",
+        "knowledge.app.inspect._Inspect.one",
+    ),
     "cli.instance_export.refuse_unpublished_documents": "offline",
     "cli.instance_import._held_uri": "offline",
     "cli.ops.rechunk_namespace": "offline",
@@ -314,6 +328,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the hook slices one section of a row its `covering_rows` built from a page `page_rows` read
     "knowledge.app.covering._section_text": ("inner", "knowledge.app.covering.hook_documents"),
     "knowledge.app.datasets._switch": "writer",
+    # a docs check plans a mirror's writes over the heads they would replace, in the
+    # repository's code namespace, and answers only the texts sent
+    "knowledge.app.document_checks._parsed": "mirror",
     "knowledge.app.document_rules.judge_scope_change": "writer",
     # a write's review of the documents its `replaces` names, which `link_targets` served
     "knowledge.app.document_rules._protections": "writer",
@@ -331,10 +348,14 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.document_reads.document_counts": "count",
     "knowledge.app.document_reads.document_tally": "count",
     "knowledge.app.document_reads.has_shared_document": "count",
+    # the lineage of a mined decision records its document's head as stored
+    "knowledge.app.document_state.head_facts": "writer",
     "knowledge.app.grep.served": ("inner", "knowledge.app.grep.run_grep"),
     "knowledge.app.ingest._recheck": "writer",
     "knowledge.app.ingest.handle_knowledge_ingest": "writer",
     "knowledge.app.ingest_run._finish_published": "writer",
+    # the head a published transcript's turn map is written at, its own revision
+    "knowledge.app.ingest_run._map_published": "writer",
     "knowledge.app.ingest_run._overtaken": "writer",
     "knowledge.app.ingest_run._own_publish": "writer",
     "knowledge.app.ingest_run._publish": "writer",
@@ -356,17 +377,19 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the heads a write or the links leg observes a page's sources against, and the live
     # documents an erasure's focus names
     "knowledge.app.link_targets.document_heads": "writer",
-    "knowledge.app.links_read._titles": (
+    "knowledge.app.links_read.titles": (
         "inner",
+        "knowledge.app.drafts._replaced",
         "knowledge.app.links_read._dependants",
+        "knowledge.app.links_read.named_sources",
         "knowledge.app.links_read.serve",
     ),
     "knowledge.app.move._arrived_s": "writer",
     "knowledge.app.move._claimed": "writer",
     "knowledge.app.move._copy": "writer",
     "knowledge.app.move._head_is": "writer",
-    "knowledge.app.move._judge_move": "writer",
     "knowledge.app.move._move": "writer",
+    "knowledge.app.move._rows_there": "writer",
     "knowledge.app.move._serves": "writer",
     "knowledge.app.move.handle_knowledge_move": "writer",
     "knowledge.app.pg_serving.stale": "retirement and sync",
@@ -425,10 +448,14 @@ TABLE_MODULES: dict[str, str] = {
     "server/core/vectors/codes_state.py": "text",
     "server/core/vectors/placeholders.py": "text",
     "server/erasure/app/saga_steps.py": "erasure",
+    # A table TTL is refused while a hold is active where the namespace's retention
+    # reaches the document tables; the text names them for that check.
+    "server/identity/app/namespace.py": "text",
     "server/erasure/store/census.py": "erasure",
     "server/erasure/store/exports.py": "erasure",
     "server/erasure/store/health.py": "erasure",
     "server/erasure/store/mutations.py": "erasure",
+    "server/erasure/store/predicates.py": "erasure",
     "server/erasure/store/org_deletions.py": "erasure",
     "server/erasure/store/stamped.py": "erasure",
     "server/erasure/store/steps_index_vectors.py": "erasure",
@@ -445,6 +472,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/app/drafts.py": "listed",
     "server/knowledge/app/hit_documents.py": "listed",
     "server/knowledge/app/ingest_run.py": "listed",
+    "server/knowledge/app/legal_holds.py": "text",
     "server/knowledge/app/lexical_leg.py": "text",
     "server/knowledge/app/past_time.py": "listed",
     "server/knowledge/app/pg_delivery.py": "writer",
@@ -457,6 +485,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/domain/assigned_source.py": "text",
     "server/knowledge/domain/chunk_metadata.py": "text",
     "server/knowledge/domain/chunk_terms.py": "text",
+    "server/knowledge/domain/legal_holds.py": "hold",
     "server/knowledge/domain/list_order.py": "text",
     "server/knowledge/domain/live_chunks.py": "text",
     # Pure: `serves_document` says whether a head serves a `loom.documents` row of a
@@ -482,6 +511,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/inspect.py": "store",
     "server/knowledge/store/near_duplicates.py": "count, "
     "through: knowledge.app.inspect._Inspect.hides",
+    "server/knowledge/store/legal_holds.py": "hold",
     "server/knowledge/store/lexical.py": "through: knowledge.app.search._where",
     # A document's passages and its ingestions are read for the addresses these gave,
     # and the ingestions under another embedding model under a search's scope;

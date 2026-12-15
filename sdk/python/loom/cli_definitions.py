@@ -77,9 +77,10 @@ import asyncio
 import json
 import shlex
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from loom import cli_output
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _line, _plural, _session, _session_options
 from loom.cli_output import notes
@@ -241,23 +242,25 @@ def _applies_to(claim: Mapping[str, Any]) -> str:
     )
 
 
-def _text_lines(claim: Mapping[str, Any]) -> list[str]:
-    """A definition's text under its label, or the call that prints a value with none."""
+def _text_lines(claim: Mapping[str, Any], session: Sequence[str]) -> list[str]:
+    """A definition's text under its label, or the call that prints a value with none,
+    with the options of `session`."""
     body = claim.get("body")
     if not isinstance(body, str):
+        read = ["loom", "call", "memory.get_by_id", f"memory_id={claim.get('memory_id')}"]
         return [
             _field(
                 "text",
                 "none: it has no text field and is compared by its whole value "
-                f"(loom call memory.get_by_id memory_id={claim.get('memory_id')})",
+                f"({cli_output.printed_command(read, session)})",
             )
         ]
     return ["    text", *(f"      {_line(row)}" for row in body.splitlines())]
 
 
-def _claim_lines(claim: Mapping[str, Any], *, text: bool) -> list[str]:
+def _claim_lines(claim: Mapping[str, Any], session: Sequence[str], *, text: bool) -> list[str]:
     """One definition: its key, then a line for each thing the answer holds about it, and
-    with `text` what it says."""
+    with `text` what it says. `session` is the options a printed command carries."""
     names = [claim.get("term") or "-", *(claim.get("aliases") or [])]
     lines = [
         f"  {_line(claim.get('memory_key'))}",
@@ -282,7 +285,7 @@ def _claim_lines(claim: Mapping[str, Any], *, text: bool) -> list[str]:
         reports.append("more not listed")
     if reports:
         lines.append(_field("reports", "; ".join(reports)))
-    return lines + (_text_lines(claim) if text else [])
+    return lines + (_text_lines(claim, session) if text else [])
 
 
 def _records(dispute: Mapping[str, Any]) -> list[_Record]:
@@ -324,11 +327,11 @@ def _state(dispute: Mapping[str, Any]) -> str:
     return _line(dispute.get("state") or "suspected")
 
 
-def _dispute_lines(dispute: Mapping[str, Any], *, text: bool) -> list[str]:
+def _dispute_lines(dispute: Mapping[str, Any], session: Sequence[str], *, text: bool) -> list[str]:
     """One dispute: its names and state, its definitions, then its recorded decisions."""
     lines = [f"{_names(dispute)}  {_state(dispute)}"]
     for claim in _rows(dispute.get("claims")):
-        lines += _claim_lines(claim, text=text)
+        lines += _claim_lines(claim, session, text=text)
     return lines + [f"  {_record_line(kind, record)}" for kind, record in _records(dispute)]
 
 
@@ -367,16 +370,17 @@ def _closing(
     return lines
 
 
-def render_disputes(answer: Mapping[str, Any], term: str | None) -> str:
+def render_disputes(answer: Mapping[str, Any], term: str | None, session: Sequence[str]) -> str:
     """The dispute read as lines: each dispute, with its definitions' texts when the
-    answer is the one of `term`, then the closing lines."""
+    answer is the one of `term`, then the closing lines. `session` is the `--org`,
+    `--server` and `--profile` of the run, which a printed command carries."""
     disputes = _rows(answer.get("disputes"))
     # An answer the server did not filter by the name is the namespace's listing, which
     # prints no text.
     filtered = term is not None and "term" not in (answer.get("ignored_args") or [])
     lines: list[str] = []
     for dispute in disputes:
-        lines += _dispute_lines(dispute, text=filtered)
+        lines += _dispute_lines(dispute, session, text=filtered)
     return "\n".join(lines + _closing(answer, len(disputes), term, filtered=filtered))
 
 
@@ -392,19 +396,14 @@ def _print_notes(answer: Mapping[str, Any]) -> None:
         print(note, file=sys.stderr)
 
 
-def _session_words(args: argparse.Namespace) -> list[str]:
-    """`--org`, `--server` and `--profile` with their values, each when it was given."""
-    words: list[str] = []
-    for name in ("org", "server", "profile"):
-        if getattr(args, name):
-            words += [f"--{name}", str(getattr(args, name))]
-    return words
-
-
-def _command(args: argparse.Namespace, action: str, words: list[str]) -> str:
+def _command(
+    args: argparse.Namespace, action: str, words: list[str], after: Sequence[str] = ()
+) -> str:
     """A command of this family as one line a shell takes: the family as it was run, in
-    its own words, then the action and its arguments."""
-    return _line(shlex.join([*args.command.split(), action, *words]))
+    its own words, then the action and its arguments, the session options the run was
+    given, and the arguments in `after`."""
+    named = [*args.command.split(), action, *words]
+    return cli_output.printed_command(named, cli_output.session_words(args), after)
 
 
 def _disputes(args: argparse.Namespace, base_url: str | None) -> int:
@@ -418,7 +417,7 @@ def _disputes(args: argparse.Namespace, base_url: str | None) -> int:
     if args.json:
         print(_dump(answer))
         return 0
-    print(render_disputes(answer, args.term))
+    print(render_disputes(answer, args.term, cli_output.session_words(args)))
     _print_notes(answer)
     return 0
 
@@ -459,6 +458,8 @@ def _named_dispute(args: argparse.Namespace, answer: Mapping[str, Any]) -> Mappi
     by_keys = (
         "; a pair is removed by its keys with: loom call conflicts.allowlist_remove "
         f"memory_key_a=<key> memory_key_b=<key> --namespace {_line(shlex.quote(args.namespace))}"
+        # Text, not words: a shell quote would change the `<key>` placeholders.
+        + cli_output.session_tail(cli_output.session_words(args))
         if args.action == "withdraw"
         else ""
     )
@@ -514,7 +515,7 @@ def _one_record(args: argparse.Namespace, dispute: Mapping[str, Any]) -> _Record
 
 def _changed(args: argparse.Namespace) -> str:
     """What a decision refused for a hash says: the read to make again."""
-    words = ["--namespace", args.namespace, "--term", args.term, *_session_words(args)]
+    words = ["--namespace", args.namespace, "--term", args.term]
     return (
         "a definition changed after it was read, so nothing was recorded. Read the name "
         "again and decide on the text as it reads now:\n"
@@ -535,8 +536,9 @@ def _would_decide(
         shown = [f"would allow both definitions of {_names(dispute)} {where}"]
     else:
         shown = [f"would confirm that the definitions of {_names(dispute)} disagree {where}"]
+    session = cli_output.session_words(args)
     for claim in pair:
-        shown += _claim_lines(claim, text=True)
+        shown += _claim_lines(claim, session, text=True)
     shown += [
         f"  {_record_line(kind, record)}"
         for kind, record in _records(dispute)
@@ -549,11 +551,11 @@ def _would_decide(
         for (flag, value), key, read in zip(given, keys, hashes, strict=True)
         if value and value != read
     ]
-    words = [args.term, "--namespace", args.namespace, *_session_words(args), "--keys", *keys]
-    words += ["--reason", args.reason, "--sha256", hashes[0], "--peer-sha256", hashes[1], "--apply"]
+    after = ["--keys", *keys, "--reason", args.reason]
+    after += ["--sha256", hashes[0], "--peer-sha256", hashes[1], "--apply"]
     send += [
         "nothing was sent. To record it for these two texts, run:",
-        f"  {_command(args, args.action, words)}",
+        f"  {_command(args, args.action, [args.term, '--namespace', args.namespace], after)}",
     ]
     return shown, send
 

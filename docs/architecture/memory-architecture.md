@@ -1584,8 +1584,10 @@ and shared duplicate selection by phrase completion.
 
 1. **Settle the request** (`request.py`): recipe and namespace `retrieval_defaults`, read
    scope, the `top_k` ceiling. A parked `page` handle is served directly.
-2. **Read-your-writes** (`consistency.py`): a namespace this process just wrote re-reads
-   under sequential consistency ([ClickHouse](clickhouse.md#read-your-writes)).
+2. **Read-your-writes** (`consistency.py`): on ClickHouse alone, a namespace whose write key
+   is within the window re-reads under sequential consistency
+   ([ClickHouse](clickhouse.md#read-your-writes)). Under the Postgres authority the barrier
+   before the legs decides instead ([storage authority](storage-authority.md#search)).
 3. **Plan** (`plan.py`, `memory/domain/query_planner.py`): dates, recency, preference
    attribute, entities and sub-queries choose the mode, HyDE and the planes, and size
    the pool.
@@ -1708,6 +1710,18 @@ first copy written, so a later window never renumbers a ref. No statement reads 
 evidence with `FINAL`: an evidence row is written once and never revised.
 [Conversations and sessions](../features/conversations-and-sessions.md#searching-past-sessions)
 has what a caller sees.
+
+## Entity identity
+
+The graph projections store each name as written; which names are one entity is decided on read.
+A read that names entities (`facts.*`, `memory.timeline`, `memory.related`, search's entity filter
+and seeds) gathers the names' alias-map rows and the person decisions naming them in its own time
+slice, combines them into clusters and matches every name of the asked name's cluster, then reports
+what it did in its `identity` block. Nothing combined is stored, so a decision or a revoke rewrites
+no memory row and no graph row, and an erasure leaves no cluster to repair. An identity that cannot
+be read in time leaves the read matching names as written, with `identity_unavailable` in
+`degraded`, never a failed read. The layers, the gather, the decision write path and the dashboard
+that drives them are in [entity identity](entity-identity.md).
 
 ## Background passes
 
@@ -2058,6 +2072,32 @@ revision that races a delete stays deleted. If the fence's read fails, the write
 version; `memory.set`'s answer names the degradation. Under the Postgres authority there is
 no fence: a delete since the write read the key's head refuses its commit, and the write
 starts over with a version drawn after it ([storage authority](storage-authority.md#the-write-path)).
+
+A copy of the row a write replaces is passed over the same way. `memory.apply`'s label and
+demotion, and the other writes that carry a row's value forward, draw their version when
+they run and check the head they copy, which a write still embedding has not replaced yet:
+the copy would land above the write and keep serving the value the write replaced. A
+version above the write that keeps the `content_sha256` of the live row the write read,
+and differs from it only in the columns a write of a new value replaces from its input or
+its insert whatever it read (`COPY_FREE_COLUMNS` in `memory/store/reads.py`: version,
+`updated_at`, `tags`, `confidence`, the entity worker's `entities`, the value, and the
+retention stamps `ch.insert` sets),
+counts as a delete's tombstone, before the insert and, for one that landed after the fence
+read, right after it. The fence reads the hash of each version above with the rest; only
+when one holds the read row's hash does it read a hash of every other column of that
+version and of the read row (`copy_hashes`) and compare them. A write with
+`if_match_sha256` is moved over a copy as well: no delete removed the row its check read.
+A version that keeps the value but changed anything else, such as a pin, a lock, a
+`memory.touch` expiry or a status, refuses the write before its insert
+with a retryable 503 (`ADMISSION_CONTENDED`, nothing stored), so the retry reads it; in
+`memory.bulk_set` that refuses the whole batch, and a conditional write meeting a delete
+answers 409 first. One that lands after the insert leaves the write under it. Under the
+Postgres authority a version above the write that keeps the value refuses the commit, and
+the write starts over above it. A write whose newest row restates the value it read is not
+moved, since the copy holds that value. A later write that restates the value read and
+changes only those columns cannot be told from a copy and is passed over too. When two
+writes race one copy, which of them wins is not defined, as with one delete. A version
+with another value is a concurrent write, and the later-drawn one wins.
 
 `memory.delete_version` removes one version a caller read (`memory.get` and the list ops
 return it as `version` and, exact for a JavaScript caller, as the decimal string
@@ -3126,5 +3166,5 @@ writes no outbox rows ([rule 22](rolling-upgrades.md#the-rules)).
   [retention and erasure](../features/memory/retention-and-erasure.md),
   [history and provenance](../features/memory/history-and-provenance.md).
 - [ClickHouse](clickhouse.md), [LLM architecture](llm-architecture.md),
-  [coding-session control](coding-session-control.md).
+  [coding-session control](coding-session-control.md), [entity identity](entity-identity.md).
 - [Operations reference](../reference/operations.md#memory).

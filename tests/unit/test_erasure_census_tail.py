@@ -24,6 +24,7 @@ from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import stamped as stamped_rows
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_ledgers as ledger_steps
+from server.erasure.store import steps_lineage as lineage_steps
 from server.erasure.store import steps_living_documents as living_steps
 from server.erasure.store import steps_memory as memory_steps
 from server.memory.domain import curator as curator_codes
@@ -1016,8 +1017,10 @@ def _no_shared_history(monkeypatch) -> None:
 
 
 def _no_living_documents(monkeypatch) -> None:
-    """The scope holds no parse record, anchor or draft written before the census, and no
-    document naming the user as its publisher or protector since before it."""
+    """The scope holds no parse record, anchor, draft or turn map written before the
+    census, and no document naming the user as its publisher or protector since
+    before it."""
+    from server.erasure.store import steps_discussion_turns
 
     async def none_counted(org, st, sv, *, spellings, verified_at, ch=None):
         return 0
@@ -1028,6 +1031,16 @@ def _no_living_documents(monkeypatch) -> None:
     monkeypatch.setattr(living_steps, "count_before", none_counted)
     monkeypatch.setattr(living_steps, "count_drafts_before", none_counted)
     monkeypatch.setattr(living_steps, "count_document_people_before", none_naming)
+    monkeypatch.setattr(steps_discussion_turns, "count_before", none_counted)
+
+
+def _no_lineage_edges(monkeypatch) -> None:
+    """The scope holds no lineage edge written before the census."""
+
+    async def none_counted(org, st, sv, *, verified_at, ch=None):
+        return 0
+
+    monkeypatch.setattr(lineage_steps, "count_before", none_counted)
 
 
 async def _zero_gauges(*, ch=None):
@@ -1117,6 +1130,7 @@ async def test_completed_since_deletes_only_what_the_saga_left_before_its_census
     monkeypatch.setattr(ledger_steps, "delete_read_receipts_by_user", no_user_step)
     monkeypatch.setattr(memory_steps, "count_shared_versions_before", fake_history)
     _no_living_documents(monkeypatch)
+    _no_lineage_edges(monkeypatch)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_namespace", fake_history_step)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_user", no_user_history_step)
     monkeypatch.setattr(erasure_census, "residue_census", no_census)
@@ -1202,6 +1216,7 @@ async def test_completed_since_bounds_a_users_late_receipts_by_the_recorded_seco
 
     monkeypatch.setattr(memory_steps, "count_shared_versions_before", fake_history)
     _no_living_documents(monkeypatch)
+    _no_lineage_edges(monkeypatch)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_user", fake_history_step)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_namespace", no_ns_step)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
@@ -1252,6 +1267,7 @@ async def test_completed_since_exits_1_while_late_receipts_are_left(monkeypatch)
 
     _no_shared_history(monkeypatch)
     _no_living_documents(monkeypatch)
+    _no_lineage_edges(monkeypatch)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
     monkeypatch.setattr(graph_steps, "count_orphan_row_links", _no_orphan_links)
     monkeypatch.setattr(ledger_steps, "count_late_read_receipts", fake_late)
@@ -1307,6 +1323,7 @@ async def test_completed_since_reports_an_unread_directory_and_deletes_nothing(
 
     _no_shared_history(monkeypatch)
     _no_living_documents(monkeypatch)
+    _no_lineage_edges(monkeypatch)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
     monkeypatch.setattr("server.erasure.app.saga_steps.folded_spellings", directory_down)
     monkeypatch.setattr(graph_steps, "count_orphan_row_links", fake_orphans)
@@ -1531,6 +1548,76 @@ async def test_completed_since_only_counts_parse_records_and_anchors_without_res
     assert left == 2
 
 
+@pytest.mark.parametrize("scope_type", ["namespace", "user"])
+async def test_completed_since_repairs_lineage_edges_up_to_the_census(
+    monkeypatch, capsys, scope_type
+) -> None:
+    """A saga a build with no step for them completed left the lineage edges in its
+    scope: a namespace's are deleted and other namespaces' quoting its documents stamped,
+    a user's stamped, each up to the census under the saga's step name, then a recount."""
+    from datetime import datetime
+
+    from server.cli import hygiene
+
+    since = datetime(2026, 10, 17, 8, 0)
+    scope: Any = ["lme-1"] if scope_type == "namespace" else "alice"
+    counts = iter([3, 0])
+    steps: list[Any] = []
+
+    async def counted(org, st, sv, *, verified_at, ch=None):
+        assert (org, st, sv, verified_at) == ("o", scope_type, scope, since)
+        return next(counts)
+
+    def step(name: str, n: int):
+        async def run(org, value, *, before=None, ch=None):
+            steps.append((name, org, value, before, erasure_mutations.current_saga()))
+            return n
+
+        return run
+
+    monkeypatch.setattr(lineage_steps, "count_before", counted)
+    monkeypatch.setattr(lineage_steps, "delete_edges_by_namespace", step("delete", 2))
+    monkeypatch.setattr(lineage_steps, "scrub_cross_edges", step("cross", 1))
+    monkeypatch.setattr(lineage_steps, "scrub_user_edges", step("user", 3))
+    left = await hygiene._decision_sources_left(
+        object(), {"org": "o", "id": "c1"}, scope_type, scope, since, resume=True
+    )
+    assert left == 0
+    if scope_type == "namespace":
+        named = ("c1", "decision_sources.delete")
+        assert steps == [
+            ("delete", "o", scope, since, named),
+            ("cross", "o", scope, since, named),
+        ]
+    else:
+        assert steps == [("user", "o", "alice", since, ("c1", "decision_sources.scrub"))]
+    assert "decision lineage edges before the census: deleted 3; left 0" in (
+        capsys.readouterr().out
+    )
+    assert erasure_mutations.current_saga() == ("", "")
+
+
+async def test_completed_since_only_counts_lineage_edges_without_resume(monkeypatch) -> None:
+    from datetime import datetime
+
+    from server.cli import hygiene
+
+    async def counted(*a, **k):
+        return 4
+
+    async def no_step(*a, **k):
+        raise AssertionError("read-only without --resume")
+
+    monkeypatch.setattr(lineage_steps, "count_before", counted)
+    monkeypatch.setattr(lineage_steps, "delete_edges_by_namespace", no_step)
+    monkeypatch.setattr(lineage_steps, "scrub_user_edges", no_step)
+    since = datetime(2026, 10, 17, 8, 0)
+    left = await hygiene._decision_sources_left(
+        object(), {"org": "o", "id": "c1"}, "user", "alice", since, resume=False
+    )
+    assert left == 4
+
+
 async def test_completed_since_takes_only_completed_sagas(monkeypatch, capsys) -> None:
     # A failed saga is the no-flag mode's: --completed-since must not resume it too.
     from datetime import datetime
@@ -1562,6 +1649,7 @@ async def test_completed_since_takes_only_completed_sagas(monkeypatch, capsys) -
 
     _no_shared_history(monkeypatch)
     _no_living_documents(monkeypatch)
+    _no_lineage_edges(monkeypatch)
     monkeypatch.setattr(erasure_ledger, "list_failed_requests", fake_failed)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
     monkeypatch.setattr(graph_steps, "count_orphan_row_links", fake_orphans)
@@ -2179,3 +2267,35 @@ async def test_purge_takes_no_skip_external(monkeypatch, capsys) -> None:
     args.skip_external = True
     assert await hygiene._re_verify_run(object(), args) == 2
     assert "not --completed-since or --purge" in capsys.readouterr().err
+
+
+async def test_turn_maps_left_before_the_census_are_counted_and_deleted(capsys) -> None:
+    """A saga a build with no turn map step completed leaves the maps written before its
+    census: the repair counts them and, resuming, deletes those versions only."""
+    from datetime import datetime
+
+    from server.cli import hygiene
+    from server.erasure.store import steps_discussion_turns
+
+    counts = iter([2, 0])
+    deleted: list[Any] = []
+
+    async def count_before(org, st, sv, *, spellings, verified_at, ch=None):
+        return next(counts)
+
+    async def delete_by_user(org, spellings, *, before=None, ch=None):
+        deleted.append((org, list(spellings), before))
+        return 2
+
+    since = datetime(2026, 10, 17, 8, 0)
+    mp = pytest.MonkeyPatch()
+    try:
+        mp.setattr(steps_discussion_turns, "count_before", count_before)
+        mp.setattr(steps_discussion_turns, "delete_by_user", delete_by_user)
+        left = await hygiene._discussion_turns_left(
+            object(), {"org": "o", "id": "c1"}, "user", "ana", ["ana"], since, resume=True
+        )
+    finally:
+        mp.undo()
+    assert left == 0 and deleted == [("o", ["ana"], since)]
+    assert "turn maps before the census: deleted 2; left 0" in capsys.readouterr().out

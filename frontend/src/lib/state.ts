@@ -45,6 +45,7 @@ export type View =
   | "admin:health"
   | "admin:guardrails"
   | "admin:policies"
+  | "admin:legal_holds"
   | "admin:suites"
   | "admin:activity"
   | "admin:usage"
@@ -75,6 +76,7 @@ export const ALL_VIEWS: View[] = [
   "admin:health",
   "admin:guardrails",
   "admin:policies",
+  "admin:legal_holds",
   "admin:suites",
   "admin:activity",
   "admin:usage",
@@ -95,6 +97,7 @@ const CANONICAL_PATH: Partial<Record<View, string>> = {
   browse: "spaces",
   setup: "settings",
   "connected-accounts": "settings/connected-accounts",
+  "admin:legal_holds": "admin/legal-holds",
   // Where a source worker profile's authorization server sends the browser back.
   "worker-connect": "worker-connect/callback",
 };
@@ -125,8 +128,9 @@ export const STEWARDSHIP_ITEM_KEYS = ["target_kind", "target_key", "target_agent
  * `?seed=` rode along into every other view's URL. */
 const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // Patterns mode links a cell or an issue with
-  // `?mode=patterns&component=…&severity=…&issue=N`; path mode links `?path=a->b`.
-  graph: ["seed", "mode", "component", "severity", "issue", "path"],
+  // `?mode=patterns&component=…&severity=…&issue=N`; path mode links `?path=a->b`;
+  // `?seed=<entity>&panel=identity` opens the seed's Identity section (Open identity).
+  graph: ["seed", "mode", "component", "severity", "issue", "path", "panel"],
   // Repositories carries the open repository and its tab (`?tab=`), and a session's timeline
   // (`?session=`, the session it is compared with and the hours it reads).
   code: ["repo", "tab", "session", "compare", "hours"],
@@ -164,8 +168,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // their replays.
   memories: ["memory"],
   // The Library also carries the marked section a link opens the document at (`?mark=`,
-  // which the page reads once as the document opens and drops), the place it shows
-  // (`?collection=`, or `?place=all`), whether its Sources section is open
+  // which the page reads once as the document opens and drops), the draft reviewed over
+  // the open document (`draft`), the Has draft filter a link sets (`has_draft`), the place
+  // it shows (`?collection=`, or `?place=all`), whether its Sources section is open
   // (`?sources=open`), whether its document check is open (`?checks=1`), how a connection
   // of the person's own worker account ended (`?worker_account=`, which the section says
   // once and drops), the list's date range (`from`, `to`) and the filter row of its
@@ -173,6 +178,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   knowledge: [
     "doc",
     "mark",
+    "draft",
+    "has_draft",
     "collection",
     "place",
     "sources",
@@ -191,11 +198,12 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   ],
   // Conversations also carries the search hit whose turns are open (`?ref=`).
   sessions: ["thread", "ref", ...HANDOFF_QUERY_KEYS],
-  // The Runs page also starts its agent filter from the address (`?agent=`), so a link
+  // The Runs page also carries the namespace of the open run when it is not the page's
+  // (`?run_namespace=`), starts its agent filter from the address (`?agent=`), so a link
   // opens on one agent's runs, keeps the runs that were served one memory, document or skill
   // (`?served_key=`, with `?served_kind=` for the last two), and shows what one request
   // served (`?request=`).
-  runs: ["run", "agent", "served_key", "served_kind", "request"],
+  runs: ["run", "run_namespace", "agent", "served_key", "served_kind", "request"],
   // The skill whose page is open (`?skill=builtin/<name>`, or `?skill=<namespace>/<name>`
   // with the revision shown), and the tab open on it.
   skills: ["skill", "tab", "revision"],
@@ -203,6 +211,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // (`?revision=`; without it the page shows the current one), and the shared collection
   // whose suites the page reads in place of the namespace's (`?suites_of=`).
   "admin:suites": ["suite", "revision", "suites_of"],
+  // The hold open on Legal holds, by its namespace and id (hold numbers restart in each
+  // namespace), and whether the page lists every namespace (`all=1`).
+  "admin:legal_holds": ["hold", "hold_ns", "all"],
 };
 
 /** The key naming the namespace a page shows. The app's own addresses carry it first (a
@@ -371,6 +382,8 @@ export const SWITCH_CLEARS = [
   "ref",
   "doc",
   "mark",
+  // A draft under review in the Library is one namespace's document's.
+  "draft",
   "task",
   "key",
   "report",
@@ -378,6 +391,8 @@ export const SWITCH_CLEARS = [
   // The report a list of corrections is filtered to.
   "for_report",
   "run",
+  // The namespace of the open run, when it is not the page's.
+  "run_namespace",
   "suite",
   "agent",
   "served_key",
@@ -514,6 +529,7 @@ export interface AdminBadges {
   conflicts: number | null;
   proposals?: number | null;
   skillDrafts?: number | null;
+  documentDrafts?: number | null;
   autoResolved: boolean;
   overCap: boolean;
   newAgents: number;
@@ -533,6 +549,12 @@ export interface AppState {
    *  they do not name (`reachedNamespaces`). null = not fetched / the fetch failed, which the
    *  role helpers treat as "unknown", not "no access". */
   myNamespaces: MyNamespaceEntry[] | null;
+  /** The boot's membership read has answered or failed. With `myNamespaces` still null, it
+   *  failed: a surface that reads every namespace of the person falls back to the selected
+   *  one (`fleetView`) rather than waiting for a list that never comes. */
+  membershipSettled: boolean;
+  /** Bumped after a task changes on the Tasks page: the counts it changed are read again. */
+  taskCountsSeq: number;
   /** Namespaces a platform admin opened by link or saved pick that no claim or active grant
    *  names (`server/auth/authz.py`'s platform reach). Every view and the picker read a
    *  namespace's kind from its row, so each is a token row with the kind `namespace.get` gave:
@@ -691,6 +713,8 @@ export const useStore = create<AppState>((set, get) => ({
   gateReason: null,
   sessionExpired: false,
   myNamespaces: null,
+  membershipSettled: false,
+  taskCountsSeq: 0,
   reachedNamespaces: [],
   deniedNamespace: null,
   reachRefused: null,
@@ -789,6 +813,8 @@ export const useStore = create<AppState>((set, get) => ({
       sessionHandoff: linkedSessionHandoff(view),
       navNote: opts.note ?? null,
       arriveFocus: opts.arriveFocus ?? null,
+      // A Library address that names a document opens it, as a link to one does.
+      ...(view === "knowledge" && opts.query?.doc ? { pendingDocSourceUri: opts.query.doc } : {}),
     }));
   },
   bootView: (view) => {
@@ -863,12 +889,10 @@ export const useStore = create<AppState>((set, get) => ({
     set({ memoryTagFilter: tag });
   },
   setMemoryTagFilter: (tag) => set({ memoryTagFilter: tag }),
-  openDocument: (sourceUri, { mark, collection } = {}) => {
+  openDocument: (sourceUri, { mark, collection } = {}) =>
     get().navigate("knowledge", {
       query: { ...(collection ? { collection } : {}), doc: sourceUri, ...(mark ? { mark } : {}) },
-    });
-    set({ pendingDocSourceUri: sourceUri });
-  },
+    }),
   clearPendingDoc: () => set({ pendingDocSourceUri: null }),
   openConversationThread: (threadId, namespace) => {
     get().navigate("sessions", { query: { thread: threadId }, namespace });

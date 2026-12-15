@@ -43,11 +43,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import shlex
 import sys
 from collections.abc import Mapping
 from typing import Any
 
+from loom import cli_output
 from loom.cli_apply import add_apply_flags
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_output import notes
@@ -109,10 +109,11 @@ def command_line(args: argparse.Namespace, sha256: str) -> str:
     words += ["--version", str(args.version)]
     if args.agent != "*":
         words += ["--agent", args.agent]
-    for flag in ("user_id", "session_id", "org", "server", "profile"):
+    for flag in ("user_id", "session_id"):
         if getattr(args, flag):
             words += [f"--{flag.replace('_', '-')}", getattr(args, flag)]
-    return shlex.join([*words, "--apply", "--if-match-sha256", sha256])
+    after = ["--apply", "--if-match-sha256", sha256]
+    return cli_output.shell_command(words, cli_output.session_words(args), after)
 
 
 def version_marks(row: Mapping[str, Any]) -> list[str]:
@@ -338,11 +339,15 @@ def _print_write(args: argparse.Namespace, answer: Mapping[str, Any]) -> int:
         )
     sys.stdout.flush()
     if not answer.get("updated"):
+        # The call carries the run's session options and no `--namespace`: the row it
+        # revises is in another namespace than the run's.
+        revise = ["loom", "call", "memory.update"]
+        call = cli_output.printed_command(revise, cli_output.session_words(args))
         print(
             "loom history restore: nothing was restored: the memory id reaches no one live "
             "row this token can write. The row was deleted since it was read, the token is "
             f"not a writer of {args.namespace!r}, or another namespace it writes holds the "
-            "same id (revise that row by its key with loom call memory.update)",
+            f"same id (revise that row by its key with {call})",
             file=sys.stderr,
         )
     for note in [] if args.json else notes(answer):

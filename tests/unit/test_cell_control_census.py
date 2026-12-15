@@ -173,16 +173,20 @@ EXEMPT_WRITERS = {
         ("deleted", "UPDATE", "loom_router.org_directory"): 1,
         ("deleted", "UPDATE", "loom_router.cells"): 1,
         ("deleted", "DELETE FROM", "loom_router.identity_orgs"): 1,
+        ("deleted", "DELETE FROM", "loom_router.org_domains"): 1,
         ("reconciled", "UPDATE", "loom_router.cells"): 1,
         ("carry", "INSERT INTO", "loom_router.org_directory"): 1,
         ("carry", "UPDATE", "loom_router.org_directory"): 1,
         ("carry", "UPDATE", "loom_router.cells"): 1,
     },
-    # The email-to-org index: rows a cell posts for the orgs it holds, never a control.
+    # The email-to-org index and the verified mail domains: rows a cell posts for the orgs
+    # it holds, never a control.
     "server/router/identity.py": {
         ("add", "INSERT INTO", "loom_router.identity_orgs"): 1,
         ("remove", "DELETE FROM", "loom_router.identity_orgs"): 1,
         ("reconcile_finish", "DELETE FROM", "loom_router.identity_orgs"): 1,
+        ("domain_claim", "INSERT INTO", "loom_router.org_domains"): 1,
+        ("domain_release", "DELETE FROM", "loom_router.org_domains"): 1,
     },
 }
 
@@ -221,11 +225,17 @@ GENERIC_SQL_EXCLUSIONS = {
         ("redeclare_statements", "ALTER TABLE", "loom.{table}"): 2
     },
     "server/core/vectors/index/state.py": {
-        ("sql", "INSERT INTO", "{t}"): 5,
+        ("sql", "INSERT INTO", "{t}"): 6,
         ("write_layered_sql", "INSERT INTO", "{t}"): 1,
     },
     # Each namespace's Postgres write stamp, only ever raised.
     "server/core/write_stamps.py": {("", "INSERT INTO", "{TABLE}"): 1},
+    # The unconfirmed markers of a clear or a direct write, and the sweep's delete.
+    "server/core/unconfirmed.py": {
+        ("", "INSERT INTO", "{TABLE}"): 1,
+        ("delete", "DELETE FROM", "{TABLE}"): 1,
+    },
+    "server/memory/store/pg_memory.py": {("_mark_sql", "INSERT INTO", "{unconfirmed.TABLE}"): 1},
     # The secret reseal over its fixed list of sealed Postgres columns.
     "server/cli/secrets.py": {("reseal_postgres", "UPDATE", "{table}"): 1},
     # Each index table, emptied when a re-embedding publishes.
@@ -254,10 +264,6 @@ GENERIC_SQL_EXCLUSIONS = {
         ("backfill_step", "UPDATE", "{set_clause}"): 1
     },
     "server/erasure/workers/retention_restamp.py": {("_submit", "UPDATE", "{set_clause}"): 1},
-    # The Postgres regression-suite tables, a fixed list (`suites.PG_TABLES`, knowledge domain).
-    "server/erasure/store/steps_ledgers.py": {
-        ("_erase_suites_locked", "DELETE FROM", "{pg_table}"): 1
-    },
     "server/knowledge/store/pg_suites.py": {
         ("_insert_sql", "INSERT INTO", "{table}"): 1,
     },
@@ -269,10 +275,27 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     "server/core/authority_copy.py": {("_forget", "DELETE FROM", "loom.{table}"): 1},
     # Worker metadata erasure binds the scope and iterates a fixed list of worker metadata
-    # tables; an erasure page deletes its memories' rows of a fixed list of memory tables.
+    # tables; the suites step, the Postgres regression-suite tables (`suites.PG_TABLES`).
     "server/erasure/store/steps_pg.py": {
         ("_delete_worker_metadata", "DELETE FROM", "{table}"): 1,
-        ("_delete_followers", "DELETE FROM", "loom.{t}"): 1,
+        ("delete_pg_suites_by_namespace", "DELETE FROM", "{table}"): 1,
+    },
+    # An erasure page's or a decision purge's memories, in a fixed list of memory tables
+    # (`FOLLOWERS`).
+    "server/memory/domain/pg_followers.py": {
+        ("delete_followers_sql", "DELETE FROM", "loom.{t}"): 1,
+    },
+    # The privacy purges over their fixed lists of tables (`PURGED_TABLES`,
+    # `DECISION_PURGE_TABLES`), and the removal records' own table by key.
+    "server/knowledge/store/document_purge.py": {("_purge_slice", "DELETE FROM", "{table}"): 2},
+    "server/knowledge/store/document_removals.py": {
+        ("delete_finished", "DELETE FROM", "{TABLE}"): 1
+    },
+    "server/memory/store/decision_purge.py": {
+        ("delete_rows", "DELETE FROM", "{table}"): 1,
+        ("delete_graph", "DELETE FROM", "{table}"): 1,
+        ("delete_links", "DELETE FROM", "{table}"): 1,
+        ("delete_after_graph", "DELETE FROM", "{table}"): 1,
     },
     # A user erasure's alias map rows: a mention whose canonical name the erasure removes
     # is mapped as itself first (`_KEEP_MEMBERS`, a module constant).
@@ -281,15 +304,19 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_scrub_link_cursors", "DELETE FROM", "{_CURSORS}"): 1,
     },
     "server/erasure/store/steps_living_documents.py": {
-        ("scrub_anchor_cursors", "DELETE FROM", "{_INDEX_STATE}"): 1
+        ("scrub_anchor_cursors", "DELETE FROM", "{_INDEX_STATE}"): 1,
+        # A user erasure's document scrub: an UPDATE of loom.documents' person columns.
+        ("scrub_document_people", "UPDATE", "{erased}"): 1,
     },
     "server/erasure/store/steps_principals.py": {
         ("rewrite_live_rows", "INSERT INTO", "{table}"): 1
     },
-    # A transfer's stored bundle bytes, and a deleted transfer's older versions, by its id.
+    # A transfer's stored bundle bytes, a deleted transfer's older versions, and every
+    # version of one a boot carried into a job, by its id.
     "server/identity/store/instance_transfers.py": {
         ("drop_parts", "DELETE FROM", "{PARTS}"): 1,
         ("drop_older_versions", "DELETE FROM", "{LEDGER}"): 1,
+        ("drop_transfers", "DELETE FROM", "{LEDGER}"): 1,
     },
     "server/insights/domain/analysis.py": {("entity_sql", "INSERT INTO", "{db}"): 1},
     "server/insights/domain/provider_prepared_ddl.py": {
@@ -349,6 +376,11 @@ GENERIC_SQL_EXCLUSIONS = {
         ("copy_snapshot", "INSERT INTO", "{ROWS}"): 1,
         ("forget_snapshot", "DELETE FROM", "{ROWS}"): 1,
     },
+    # The turn maps of revisions no document serves: a retired version's, a failed move's copy.
+    "server/knowledge/store/discussion_turns.py": {
+        ("delete_revisions", "DELETE FROM", "{TABLE}"): 1
+    },
+    "server/knowledge/store/document_drafts.py": {("delete", "DELETE FROM", "{TABLE}"): 1},
     "server/knowledge/store/gaps.py": {
         ("delete_miss", "DELETE FROM", "{MISSES}"): 1,
         ("delete_build", "DELETE FROM", "{GAPS}"): 1,
@@ -448,6 +480,10 @@ MIGRATION_WRITERS = {
     # The email-to-org index.
     "schemas/router_migrations/010_identity_orgs.sql": {
         ("CREATE TABLE IF NOT EXISTS", "loom_router.identity_orgs"): 1,
+    },
+    # The mail domains orgs verified.
+    "schemas/router_migrations/011_org_domains.sql": {
+        ("CREATE TABLE IF NOT EXISTS", "loom_router.org_domains"): 1,
     },
 }
 

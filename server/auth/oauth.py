@@ -65,6 +65,7 @@ from server.core.errors import (
     OrgSuspendedError,
 )
 from server.core.secrets_at_rest import open_sealed, seal, unseal
+from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.observability import audit
 from server.settings import Settings, settings
 
@@ -953,7 +954,7 @@ async def _finish_oidc_login(request: Request) -> Response:
         return sign_in_unavailable(restart_url(pending))
     finally:
         _exchanging.discard(state)
-    _note_vouched_roles(pending, connection, id_claims)
+    _note_vouched(pending, connection, id_claims)
     upstream = str(tokens.get("refresh_token") or "")
     # The IdP vouched for this person: only now is the round trip marked used,
     # so a callback nobody signed in for writes nothing.
@@ -1008,20 +1009,23 @@ def _platform_org(pending: dict[str, Any]) -> str:
     return str(pending.get("org", ""))
 
 
-def _note_vouched_roles(
+def _note_vouched(
     pending: dict[str, Any],
     connection: org_connections.Connection | None,
     id_claims: dict[str, Any],
 ) -> None:
-    """Set from the verified claims (the ID token's, completed from UserInfo), whatever
-    the sealed round trip carried: an account link finishes from the stored sign-in,
-    without the token. An org's own IdP confers no platform role: its sign-in carries the
+    """Set the roles and the hosted domain (`hd`, which a domain join reads) from the
+    verified claims (the ID token's, completed from UserInfo), whatever the sealed round
+    trip carried: an account link or a chooser finishes from the stored sign-in, without
+    the token. An org's own IdP confers no platform role: its sign-in carries the
     connection's roles."""
     from server.auth import oidc
 
     if connection is None:
         matched = oidc.in_platform_admin_group(id_claims)
         pending["matched_admin_group"] = settings.oidc_platform_admin_group if matched else ""
+        hd = id_claims.get("hd")
+        pending["hd"] = hd if isinstance(hd, str) else ""
     else:
         pending["matched_admin_group"] = ""
         pending["connection_roles"] = connection.roles(id_claims)
@@ -1142,7 +1146,9 @@ async def _account_for(
             # Their password account: proving it links it, no new one is made.
             return await _offer_link(pending, email, upstream, sorted({a["org"] for a in unlinked}))
         # No account — auto-provision one if JIT is on (else stay fail-closed).
-        return await jit_provision_for_email(email, connection=connection, platform_org=within)
+        return await jit_provision_for_email(
+            email, connection=connection, platform_org=within, hd=str(pending.get("hd", ""))
+        )
     except SignInUnavailable as e:
         log.warning("oidc callback: the account could not be read: %s", e)
         await revoke_at(pending, upstream)
@@ -1441,7 +1447,7 @@ async def _declined_password_account(
         reason, advice = "no loom account for this email", "ask your Loom operator for access"
         try:
             identity = await jit_provision_for_email(
-                email, connection=connection, platform_org=within
+                email, connection=connection, platform_org=within, hd=str(sign_in.get("hd", ""))
             )
         except SignInUnavailable:
             await revoke_at(sign_in, upstream)
@@ -1647,8 +1653,9 @@ def _ended_session_error() -> OAuthError:
 
 
 class OrgSuspendedGrantError(OAuthError):
-    """A grant of a suspended org mints nothing. Not invalid_grant: a refresh puts its token
-    back, so the session refreshes again once the org is active."""
+    """A grant of a suspended org mints nothing. Not invalid_grant: a refresh is refused
+    before its token is spent, so the session refreshes again once the org is active, as
+    long as its refresh token and the IdP's are both still live."""
 
     def __init__(self, org: str) -> None:
         super().__init__("access_denied", 403, description=f"org {org!r} is suspended")
@@ -2093,6 +2100,54 @@ _ISSUE_READS_S = 5.0
 _REFRESH_DEADLINE_S = scim_people.SCIM_DECISION_S + _ISSUE_READS_S
 _PUT_BACK_S = 10.0
 
+# The refresh tokens this process refused for a suspended org, by token id: (org,
+# client_id), until the grant's exp. A refused client asks again at its own call rate;
+# while the org stays suspended, its token is refused from the registry alone, with no
+# grant read. A grant row's org, client_id and exp never change, so an entry stays true.
+_suspended_refresh: TtlCache[str, tuple[str, str]] = TtlCache(
+    _REFRESH_TTL, name="auth.suspended_refresh", maxsize=100_000, fresh_s=RECENT_USE_S
+)
+
+
+async def _refuse_held_suspension(rid: str, client_id: str) -> None:
+    """Refuse a token this process refused for a suspended org while the org is still
+    suspended. An entry that no longer fits (another client, the org in any other state)
+    is dropped, and the full path answers."""
+    from server.core import org_registry
+
+    held = _suspended_refresh.get(rid)
+    if held is None:
+        return
+    org, held_client = held
+    try:
+        state = (await org_registry.lookup(org)).state
+    except BackendUnavailableError:
+        raise _unavailable() from None
+    if held_client == client_id and state == "suspended":
+        raise OrgSuspendedGrantError(org)
+    _suspended_refresh.pop(rid)
+
+
+async def _admit_refresh(rid: str, g: Grant) -> None:
+    """take_refresh's check before the spend: the token of an org that is not active is
+    refused unspent, with no IdP call and nothing to put back, and held in
+    `_suspended_refresh` when the org is suspended, the one state the held check answers.
+    An org the registry lacks is refused after the spend (`_refresh_session`), so its token
+    is retired and its IdP token revoked."""
+    from server.auth import tenancy
+
+    write_deadline.start()  # before the check that admits the org
+    try:
+        await tenancy.check_registry(g["org"])
+    except OrgSuspendedError as e:
+        if e.extra["state"] == "suspended":
+            _suspended_refresh.put(rid, (g["org"], g["client_id"]), ttl_s=g["exp"] - time.time())
+        raise OrgSuspendedGrantError(g["org"]) from None
+    except OrgNotFoundError:
+        pass
+    except BackendUnavailableError:
+        raise _unavailable() from None  # nothing spent yet
+
 
 async def _refresh_token_grant(f: dict[str, str]) -> dict[str, Any]:
     # A public client identifies itself on refresh (RFC 6749 §6), and the
@@ -2102,10 +2157,14 @@ async def _refresh_token_grant(f: dict[str, str]) -> dict[str, Any]:
     if not client_id:
         raise OAuthError("invalid_request", description="client_id required")
     refresh_token = f.get("refresh_token", "")
+    rid = token_id(refresh_token)
     deadline = asyncio.get_running_loop().time() + _REFRESH_DEADLINE_S
     try:
         async with asyncio.timeout_at(deadline):
-            grant = await store.take_refresh(refresh_token, client_id)  # rotates
+            await _refuse_held_suspension(rid, client_id)
+            grant = await store.take_refresh(  # rotates
+                refresh_token, client_id, lambda g: _admit_refresh(rid, g)
+            )
     except CodeReplayed as e:
         raise await end_replayed_session(e, "refresh token") from None
     except SessionEnded as e:
@@ -2119,8 +2178,8 @@ async def _refresh_token_grant(f: dict[str, str]) -> dict[str, Any]:
     try:
         async with asyncio.timeout_at(deadline):
             return await _refresh_session(grant, refresh_token)
-    except OrgSuspendedGrantError:  # kept for reactivation, with any IdP token it rotated
-        await put_back(store.save_refresh(refresh_token, grant))
+    except OrgSuspendedGrantError:  # suspended while this refresh ran: kept for reactivation
+        await put_back(store.save_refresh(refresh_token, grant))  # with any IdP token it rotated
         raise
     except OAuthError as e:
         if e.status_code != 503:  # refused for good: no token replaces this one
@@ -2152,7 +2211,8 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
         grant["subject"], org=grant["org"], verified_email=grant.get("verified_email", "")
     ):
         raise _invalid_grant("this person cannot sign in under the cell's provisioning policy")
-    # Before the IdP call: a suspended org's refresh rotates no IdP token.
+    # Again before the IdP call: an org suspended since the spend rotates no IdP token, and
+    # an org the registry lacks, which `admit` let through, is refused here.
     await _refuse_unadmitted_org(grant["org"])
     from server.auth import oidc
 

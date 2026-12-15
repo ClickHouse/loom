@@ -116,6 +116,7 @@ Check, without a model, whether each quote is in the document revision it cites.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The request's namespace; it holds a reference that names none. |
 | `citations` | `list[Citation]` | required | The citations to check, 1 to 50; each answers at the same position. |
+| `include_turns` | `bool` | `False` | List every turn a found quote of a meeting or chat covers, up to 20, instead of the first and last; default false. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -487,12 +488,14 @@ Fetch a single document by source_uri.
 | `revision` | `int \| None` | `None` | The document at this published revision (1, 2, ...), by the passages of the newest ingestion that records it, with a `history_coverage` block. |
 | `lines` | `LineRange \| None` | `None` | Only these lines of the text (from 1, at most 2,000), split at each line feed, with the text's `line_count`. |
 | `include_hidden` | `bool` | `False` | Hidden text Also return the passages the original hid, each listed in hidden_passages. |
+| `include_turns` | `bool` | `False` | Also return every turn of a meeting or chat document, 200 a page, in `discussion.turns`, each with its char range in the whole document's text; false returns the discussion fields without turns. |
+| `turns_cursor` | `str \| None` | `None` | The `discussion.next_turns_cursor` of the page before, to read the next 200 turns; needs include_turns. |
 | `draft` | `Literal['mine'] \| None` | `None` | `mine`: also serve your open draft of this document with its text. |
 | `draft_id` | `str \| None` | `None` | A writer reads this draft of the document with its text. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `found` | `bool` | False when no document matched; every other field except `source_uri` and `replaced_by` is then None (and, on a read with `known_as_of` or `revision`, `history_coverage`). |
+| `found` | `bool` | False when no document matched; every other field except `source_uri`, `replaced_by` and the drafts (`your_draft`, `draft`, `drafts`: a new document held as a draft has them) is then None (and, on a read with `known_as_of` or `revision`… |
 | `source_uri` | `str` | The document's identifier (the input `source_uri` when not found). |
 | `title` | `str \| None` | Document title. |
 | `description` | `str \| None` | The document's description; '' when it has none. |
@@ -537,6 +540,9 @@ Fetch a single document by source_uri.
 | `hidden_omitted` | `int` | Hidden text Hidden passages left out of `content` (or of `passages`); a whole-text write built on this read drops them. |
 | `hidden_note` | `str` | The sentence saying so; '' when nothing was left out. |
 | `hidden_passages` | `list[HiddenPassageOut]` | The passages present in `content` that the original hid (hidden slides and sheets, and every one with include_hidden), offsets into `content`. |
+| `discussion` | `DiscussionDocument \| None` | The document's meeting or chat fields: kind, topic, participants, links, time precision and, with include_turns, a page of turns; null for any other document, on a read at a past time, and when its turn map could not be read on a read… |
+| `on_hold` | `bool \| None` | Legal holds, answered to a namespace admin only Whether a legal hold preserves the document: it can't be deleted or moved. |
+| `hold_ids` | `list[str] \| None` | The holds that preserve it ("H-7"), lowest first. |
 
 ## `knowledge.grep`
 
@@ -567,7 +573,7 @@ Every line of the namespace's documents that matches a pattern, in path and line
 
 ## `knowledge.ingest`
 
-Extract an uploaded file (the extractor service parses it, the server checks what it returns) and publish it as a document revision, asynchronously: the answer names the job, and…
+Extract an uploaded file (the extractor service parses it, the server checks what it returns; the server converts a transcript upload, `.vtt` or `.transcript.json`, itself) and publish it as a…
 
 `POST /v1/knowledge.ingest` · MCP `loom_knowledge_ingest` · role `writer` · write · not listed under the MCP `all` toolset
 
@@ -577,7 +583,7 @@ Extract an uploaded file (the extractor service parses it, the server checks wha
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `upload_id` | `str` | `''` | The `upload_id` POST /v1/knowledge.upload returned for the file; '' with `recheck_hidden`. |
 | `source_uri` | `str` | required | The document's stable identifier in the namespace; a later ingest of the same source_uri publishes its next revision. |
-| `title` | `str` | `''` | Document title; empty takes the upload's file name. |
+| `title` | `str` | `''` | Document title; empty takes the upload's file name, or for a `.transcript.json` upload the file's own `title` when it has one. |
 | `description` | `str` | `''` | Prepended with the title to each chunk before embedding. |
 | `tags` | `list[str]` | *(computed)* | Labels stored on the document and every chunk. |
 | `metadata` | `dict[str, Any]` | *(computed)* | Free-form JSON stored with the document and every chunk. |
@@ -600,7 +606,7 @@ Extract an uploaded file (the extractor service parses it, the server checks wha
 
 ## `knowledge.ingest_cancel`
 
-A pending job is cancelled at once; a running one stops before it publishes; a finished one stays as it ended.
+A pending job is cancelled at once; a running one stops before it publishes; a finished one, or one that published and waits only to write its turn map, stays as it is.
 
 `POST /v1/knowledge.ingest_cancel` · MCP `loom_knowledge_ingest_cancel` · role `writer` · idempotent · not listed under the MCP `all` toolset
 
@@ -613,7 +619,7 @@ A pending job is cancelled at once; a running one stops before it publishes; a f
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `found` | `bool` | False when no job of this id is in the namespace. |
-| `state` | `str` | The job's state after the call: `cancelled` for a job that had not started, its running state when the worker will stop it before publishing, or where it already ended (a published revision stays published). |
+| `state` | `str` | The job's state after the call: `cancelled` for a job that had not started, its running state when the worker will stop it, `pending` for a published transcript still writing its turns, or the state it ended in. |
 | `cancelled` | `bool` | True when this call stopped the job, or asked the worker to. |
 
 ## `knowledge.ingest_status`
@@ -636,7 +642,7 @@ A knowledge.ingest job's state, stage, coverage, failure and published revision.
 | `state` | `str` | pending, processing, ready, partial, failed or cancelled. |
 | `stage` | `str` | Where a processing job is, or where it last ran: parse, embed or publish; empty once it published. |
 | `attempts` | `int` | Runs of the job so far, a retry after a transient failure included. |
-| `error_code` | `str` | Why it failed (`format_unavailable`, `encoding`, `incomplete_extraction`, `revision_conflict`, `too_large`, `no_text`, `quota_exceeded`, `retries_exhausted`, ...), or `retrying` while it waits for its next attempt; empty otherwise. |
+| `error_code` | `str` | Why it failed (`no_text`, `transcript_invalid`, `retries_exhausted`, ...), `retrying` while it waits for its next attempt, or `turn_map_retrying` while a published transcript waits to write its turns; empty otherwise. |
 | `error_message` | `str` | The failure in words, for a person; empty when it did not fail. |
 | `format` | `str` | The format the file was extracted as, empty before extraction. |
 | `coverage` | `dict[str, Any] \| None` | What the extraction covered (unit, total, extracted, failed, lost). |
@@ -690,6 +696,113 @@ Report a namespace's documents, read-only.
 | `repositories` | `list[RepoAnchorTotals]` | Each repository you can read that the namespace's documents describe, by name. |
 | `check_results` | `list[CheckTextResult]` | One per `check_texts` entry, in its order; empty without check_texts. |
 | `skipped` | `list[str]` | Sections not read or read in part (under the Postgres authority, also what a read section may miss), as "section: reason"; an unread section's fields are null or empty, not zero. |
+
+## `knowledge.legal_hold.get`
+
+One legal hold, released ones too, and with `documents` a page of the documents it covers.
+
+`POST /v1/knowledge.legal_hold.get` · MCP `loom_knowledge_legal_hold_get` · role `admin` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `hold_id` | `str` | required | The hold, "H-7". |
+| `documents` | `bool` | `False` | List the documents the hold covers. |
+| `limit` | `int` | `100` | Documents per page, 1-500. |
+| `cursor` | `str \| None` | `None` | The previous page's next_cursor. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `hold` | `Hold` |  |
+| `documents` | `list[HeldDocument]` | With `documents`: a page of the documents it covers, by address. |
+| `next_cursor` | `str \| None` | Pass as `cursor` for the next page; null on the last. |
+
+## `knowledge.legal_hold.list`
+
+A namespace's legal holds, newest first, with what each covers.
+
+`POST /v1/knowledge.legal_hold.list` · MCP `loom_knowledge_legal_hold_list` · role `admin` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `namespaces` | `list[str]` | *(computed)* | The namespaces to list, up to 50, each needing namespace admin; ["*"] lists every namespace an org admin may read. |
+| `include_released` | `bool` | `False` | List released holds too. |
+| `limit` | `int` | `50` | Holds per page, 1-200. |
+| `cursor` | `str \| None` | `None` | The previous page's next_cursor. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `holds` | `list[Hold]` |  |
+| `next_cursor` | `str \| None` | Pass as `cursor` for the next page; null on the last. |
+| `partial` | `bool` | True when `namespaces: ["*"]` left out restricted namespaces or collections you aren't a member of, so the list may not be complete; names none of them. |
+| `placement` | `Literal['open', 'not_in_release', 'rolling_out']` | Whether a hold can be placed now: `open`; `not_in_release`, this release cannot place holds; `rolling_out`, once every server runs this release. |
+
+## `knowledge.legal_hold.place`
+
+Preserve a namespace's documents for a legal matter: the documents of each source target (now and while it writes) and each document target stay undeletable and unmovable until a namespace admin…
+
+`POST /v1/knowledge.legal_hold.place` · MCP `loom_knowledge_legal_hold_place` · role `admin` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `reason` | `str` | required | The matter, 1-500 characters, shown to namespace admins only. |
+| `targets` | `list[HoldTargetInput]` | required | What to preserve: sources by name, documents by address (1-500 once repeats are dropped; more answers BAD_CONFIG `target_limit`; at most 1,000 entries sent). |
+| `dry_run` | `bool` | `False` | Answer what the hold would cover; write nothing. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `hold` | `Hold` | The hold placed, or on a dry run the hold it would be (hold_id ""). |
+| `placed` | `bool` | False on a dry run. |
+
+## `knowledge.legal_hold.release`
+
+Release a legal hold: its documents can be deleted and moved again.
+
+`POST /v1/knowledge.legal_hold.release` · not served over MCP · role `admin` · write · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `hold_id` | `str` | required | The hold, "H-7". |
+| `dry_run` | `bool` | `False` | Answer what the release would let run, with its preview_sha256; write nothing. |
+| `confirm` | `str` | `''` | The hold id, when anything would run. |
+| `preview_sha256` | `str` | `''` | The preview_sha256 of a dry run of the release; required with confirm when it lets anything run. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `released` | `bool` | False when the hold was already released, and on a dry run. |
+| `would_run` | `WouldRun` |  |
+| `hold` | `Hold` |  |
+
+## `knowledge.legal_hold.update`
+
+Add or remove a hold's targets, or change its matter.
+
+`POST /v1/knowledge.legal_hold.update` · not served over MCP · role `admin` · write · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `hold_id` | `str` | required | The hold, "H-7". |
+| `add_targets` | `list[HoldTargetInput]` | *(computed)* | Targets to add (up to 500 on the hold; more answers BAD_CONFIG `target_limit`; at most 1,000 entries sent). |
+| `remove_targets` | `list[HoldTargetInput]` | *(computed)* | Targets to remove, at most 1,000 entries; a hold keeps at least one. |
+| `reason` | `str \| None` | `None` | The new matter, 1-500 characters; null keeps it. |
+| `dry_run` | `bool` | `False` | Answer what the change would let run, with its preview_sha256; write nothing. |
+| `confirm` | `str` | `''` | The hold id, when the change lets deletions or erasures run. |
+| `preview_sha256` | `str` | `''` | The preview_sha256 of a dry run of the same change; required with confirm when it lets anything run. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `hold` | `Hold` |  |
+| `would_run` | `WouldRun` | What removing the targets lets run; empty fields when nothing waits. |
+| `changed` | `bool` | False on a dry run and when nothing changed. |
 
 ## `knowledge.list`
 
@@ -1040,7 +1153,9 @@ Undo a `knowledge.delete` or `knowledge.bulk_delete` of one document.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `restored` | `bool` | True when the document and its chunks were made live again. |
-| `reason` | `Literal['', 'not_found', 'live', 'revision_mismatch', 'not_restorable', 'expired']` | Why nothing was restored, "" when it was (the reasons: docs/features/knowledge.md). |
+| `reason` | `Literal['', 'not_found', 'live', 'revision_mismatch', 'not_restorable', 'expired', 'purged']` | Why nothing was restored, "" when it was (the reasons: docs/features/knowledge.md). |
+| `purge_cause` | `Literal['', 'retention', 'store_deleted', 'rule', 'channel_change', 'optout', 'erasure']` | With reason `purged`: what removed it: retention, store_deleted, rule, channel_change, optout or erasure; "" otherwise. |
+| `purged_at` | `datetime \| None` | With reason `purged`: when it was purged, or when it was removed while its purge is still to run (UTC); null otherwise. |
 | `doc_id` | `str` | The id of the document the answer is about: the restored one, the live one, or the deleted one left retired. |
 | `revision` | `int \| None` | That document's revision; None when no document was found. |
 | `chunks_restored` | `int` | Chunks searchable again after the restore. |
@@ -1153,6 +1268,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `contains` | `str \| None` | `None` | Keep only chunks whose text holds this exact string, in any case (1-200 characters): an error code, a UUID, a hyphenated name, a quoted line, which words would split. |
 | `lexical_weight` | `float` | `1.0` | Weight of the lexical leg in reciprocal-rank fusion (hybrid mode). 1.0 = equal weight; lower it for queries whose tokens are ubiquitous in the corpus (paths, boilerplate) where the lexical leg cannot discriminate. |
 | `narrow_spans` | `bool` | `False` | Needle reads: also return, per hit, the two-sentence window of the chunk nearest the query as `span`, so a caller after one fact reads a sentence instead of a 1,500-character section. |
+| `include_turns` | `bool` | `False` | List every cited turn of a meeting or chat hit, up to 20, instead of the first and last; default false. |
 | `collapse_sections` | `bool` | `True` | Keep one hit per (document, section): the best-ranked chunk represents its section and reports how many siblings it folded. |
 | `uri_prefix` | `list[str]` | *(computed)* | Directory scope: only chunks whose source_uri starts with one of these prefixes. |
 | `session_ids` | `list[str]` | *(computed)* | Only chunks of documents written in one of these sessions (a chat's own attachments, an agent run's output). |
@@ -1162,6 +1278,8 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `rerank` | `str` | `''` | Reranker for the fused head: "" = the deployment default (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:<model>]", "builtin:cohere[:<model>]" or an endpoint name in LOOM_RERANK_ENDPOINTS_JSON (no URL). |
 | `brute_force` | `bool` | `False` | Rank this request by brute force even where a namespace's index is on: slower, highest recall. |
 | `known_as_of` | `datetime \| None` | `None` | Record time: search the passages `namespace` served at that instant, ranked with today's model, with a `coverage` block. |
+| `glossary` | `bool` | `False` | Experimental: also return, after the hits, passages that hold another name of a governed definition the query names (docs/features/knowledge.md). |
+| `glossary_namespaces` | `list[str]` | *(computed)* | With `glossary`: the namespaces whose definitions are compared (at most 8, `@me` the caller's personal collection), each one the caller may read, else the call is refused (403). |
 | `live_sources` | `list[LiveSourceRef]` | *(computed)* | Live connected sources to search now, in this order (at most 3, each `{namespace, name}`); the answer's `live` section reports one outcome for each. |
 | `include_hidden` | `bool` | `False` | Hidden text Also return text the original file hid (white text, hidden runs, invisible PDF text), each hit saying why. |
 
@@ -1180,6 +1298,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `live` | `KnowledgeLiveResults \| None` | What the request's `live_sources` returned and one outcome per source; absent when the request named none. |
 | `coverage` | `Coverage \| None` | What an answer for a past record time covers and what it may leave out; only on an answer to a request that sent `known_as_of`. |
 | `code_note` | `str` | What the served hits' code states compare and, when a repository document's section is marked, that a branch fix clears at the merge; '' when no hit names code. |
+| `glossary` | `GlossaryResult \| None` | What the request's `glossary` did; absent when the request did not send it. |
 
 ## `knowledge.source.add`
 
@@ -1288,7 +1407,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `kind` | `str` | The source's kind. |
 | `credential_mode` | `str` | The registration's credential class; never the credential or account identity. |
 | `owned_by_caller` | `bool` | Whether the caller is this source's canonical owner: a connected source's, or a source worker's registration's in a declared session (the caller the answer shows `worker.connection_id`). |
-| `paused` | `bool` | Whether a worker source is paused: a registration takes no turn and serves no copy, an assigned source is not claimed by its worker subject. |
+| `paused` | `bool` | Whether a worker source is paused: a registration takes no sync pass and serves no copy, an assigned source is not claimed by its worker subject. |
 | `access` | `str` | Namespace-wide or checked mirrored document access. |
 | `crawl_options` | `dict[str, Any]` | Crawl selectors, only for a current org and namespace administrator. |
 | `owner_subject` | `str` | Who connected a connected source: answered to its owner whose standing holds and to an administrator of the namespace; '' to anyone else, with sign-in off, and for every other source. |
@@ -1314,6 +1433,9 @@ One document source: its items, sync state, documents and who reads its copies.
 | `channels` | `list[KnowledgeSourceChannel]` | Slack only, to a caller shown the items: each channel with its name, status and when reading started; [] otherwise. |
 | `backfill_days` | `int \| None` | Slack only, to a caller shown the items: how many days before each channel was added its threads are also read; None otherwise. |
 | `notice` | `str` | Slack only, to a caller shown the items: the notice to post in each channel, as it reads for the source now; '' otherwise, and when it could not be built. |
+| `on_hold` | `bool \| None` | Legal holds, answered to a namespace admin only: whether a hold names the source (its documents can't be deleted or moved), the holds that name it ("H-7"), and how many of its documents any hold preserves (by the source or by address). |
+| `hold_ids` | `list[str] \| None` |  |
+| `documents_on_hold` | `int \| None` |  |
 
 ## `knowledge.source.list`
 
@@ -1505,14 +1627,14 @@ Record a request to sync one document source in its sync state.
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace the source's documents live in. |
 | `name` | `str` | required | The source name. |
-| `full` | `bool` | `False` | Ask for a pass that lists every document, not only those changed since the last pass. |
-| `accept_absent` | `bool` | `False` | Ask for a full turn that may retire every copy the source's listing no longer names, whatever share of the source they are: the one turn that starts with this request. |
+| `full` | `bool` | `False` | Ask for a sync pass that lists every document, not only those changed since the last sync pass. |
+| `accept_absent` | `bool` | `False` | Ask for a full sync pass that may retire every copy the source's listing no longer names, whatever share of the source they are: the one sync pass that starts with this request. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `name` | `str` | The source the request was recorded for. |
 | `enabled` | `bool` | Whether this deployment runs the sync worker; false: the request waits until it does. |
-| `starts_after` | `str` | The earliest time the request worker starts this source's turn, ISO UTC; empty when the request waits for the sync worker's next pass (a source that is not shared with the whole namespace, or one whose last turn did not end ok). |
+| `starts_after` | `str` | The earliest time the request worker starts this source's sync pass, ISO UTC; empty when the request waits for the sync worker's next round (a source that is not shared with the whole namespace, or one whose last sync pass did not end ok). |
 | `copies` | `str` | What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. |
 
 ## `knowledge.source.update`
@@ -2140,6 +2262,7 @@ Complete a task over WHOLE documents, not a search slice: every active chunk of 
 | `window_chars` | `int` | `24000` | Characters of document text per map call; the reduce folds notes into batches of the same size, and a calculation's note is at most half of it. |
 | `max_answer_chars` | `int` | `8000` | Cap on the answer's length in characters; a longer answer is cut and ends with `…`. |
 | `max_windows` | `int` | `64` | Cap on map calls; a corpus needing more is answered from the first `max_windows` windows and `truncated` is set. |
+| `include_turns` | `bool` | `False` | List every turn each cited chunk of a meeting or chat covers, up to 20, in `cited_chunks[i].discussion`, instead of the first and last; default false. |
 | `include_hidden` | `bool` | `False` | Hidden text Also read the chunks whose text the original hid, each led by its label. |
 
 | Output field | Type | Meaning |

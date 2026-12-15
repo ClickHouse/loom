@@ -218,6 +218,16 @@ curl -sX POST "$LOOM/v1/memory.set" \
   several times its length; one that needs more than the whole pool is refused with the
   same 413, and one the pool cannot take now gets 429 `SERVER_BUSY`
   ([process admission](../architecture/failure-and-recovery.md#process-admission)).
+- **Nesting.** Each argument of a call nests at most 100 arrays and objects inside one
+  another: an argument that is an array or an object is level 1, and each dot in an
+  object's key is one more level for what the key holds, since the store holds a dotted
+  key as a path (a key of 101 dot-separated parts is past the bound). A call with a
+  deeper argument is refused before validation with 422 `VALIDATION_FAILED`, on every op,
+  read or write, and for an argument the op has no field for too. The `message` and
+  `field` name the first such argument in sorted order, never its value; a name that
+  cannot be echoed is left out. Nothing is written and nothing runs. A write that builds
+  a memory value around its arguments, as `procedure.add` does around `metadata`, answers
+  422 `VALIDATION_FAILED` when the value it would store nests deeper, and stores nothing.
 
 Discover field names from `/v1/api/openapi.json`, or once at start-up from
 `ops.capabilities` (`request_fields[op]`), rather than hard-coding them.
@@ -269,7 +279,7 @@ each gate and the handler do.
 | request   | `Idempotency-Key: <string>`                           | Replay key for an idempotent op; see [Idempotency](#idempotency).                                                                                                                                                                                                                                                                                    |
 | request   | `X-Request-Id`                                        | Your request id, 1 to 64 letters, digits, `.`, `_` or `-`; echoed back and stamped on every ledger row and ClickHouse query of the call. A fresh UUID when absent or of any other form.                                                                                                                                                              |
 | request   | `X-Loom-On-Behalf-Of: <subject>`                      | Act as another subject. Honoured only for a token whose subject is in `LOOM_TRUSTED_CALLERS`; the real caller is recorded as `impersonated_by`.                                                                                                                                                                                                      |
-| request   | `X-Loom-Run-Id: <run_id>`                             | Label the call's ledger rows with a run without filtering the read. A body `run_id` on a read filters to that run's rows instead.                                                                                                                                                                                                                    |
+| request   | `X-Loom-Run-Id: <run_id>`                             | Label the call's ledger rows with a run without filtering the read. A body `run_id` on a read filters to that run's rows instead. On `run.intent` it also names the caller's run when the body names none, over HTTP and MCP, for a run active in the call's namespace ([how a call names its run](../features/runs.md#how-a-call-names-its-run)).   |
 | request   | `X-Loom-Repo: repo:<10 hex>`                          | The repository the call works in, as the coding-agent plugins tag it: a memory search, `context.pack` and `memory.for_file` leave out the memories an instruction file there already carries at their current text. Any other value names none.                                                                                                      |
 | request   | `X-Loom-Client: <client>`                             | The calling client, such as `claude-code` or `codex`, recorded on the call's trace. With `X-Loom-Repo`, a memory is left out only for a client (`claude-code` or `codex`) that loads the file holding it; without the header, only what both load is left out.                                                                                       |
 | request   | `X-Loom-Lineage: <id>`                                | The session line the call works in: a letter or digit, then up to 127 letters, digits, `_`, `.`, `:` or `-`, lowercased. Automatic surfaces serve a session-only memory on its line alone ([scoped memories](../architecture/memory-architecture.md#scoped-memories)). Any other value names none.                                                   |
@@ -305,6 +315,12 @@ the key instead of dropping it silently (`server/transport/arg_check.py`):
   is audited or records state: any op the catalogue does not mark read-only)
   refuses a near-miss key with `422 UNKNOWN_ARGUMENT` and writes nothing: the
   write it would have made is not the one asked for.
+- A call is refused with `422 VALIDATION_FAILED` before it runs, on any op, when
+  the keys the op has no field for cannot all be listed: one is empty or not
+  valid UTF-8, or together they pass 2,048 bytes, each counted as the longer of
+  its JSON and its header form plus two. The refusal names no key. So
+  `ignored_args` and the header always name every key the op did not read. About
+  a hundred names of 16 characters fit.
 - The nested objects of `memory.apply` (`target`, `target.filter`,
   `target.search`, each entry of `target.rows` and the `expire`, `lock`, `label`
   and `demote` blocks) refuse
@@ -324,7 +340,8 @@ the key instead of dropping it silently (`server/transport/arg_check.py`):
 
 `X-Loom-Ignored-Args` joins percent-encoded UTF-8 names with commas. Decode each
 component after splitting the header. JSON `ignored_args` retains the original names.
-Ordinary field names such as `unknown_field` have the same header spelling.
+Ordinary field names such as `unknown_field` have the same header spelling. The unread
+keys take at most 2,046 bytes of the header.
 
 Operations and fields can change between releases. Nothing keeps a registry of removed
 fields: `ignored_args` is how a client finds out that the server no longer reads something it
@@ -356,6 +373,16 @@ error's kind only; the full text is in the server log.
 - A code enrichment cut by `LOOM_CODE_ENRICH_TIMEOUT_S` is listed: the store answered
   slowly. One cut by what is left of the request's own deadline is the budget working,
   not a fallback, and is not listed.
+- `answer: nesting_cut` marks an answer nested deeper than the encoder writes: every array
+  and object below level 116 of the answer (the answer object is level 1) is served as
+  `null`. Only a value stored without the [nesting bound](#request) is that deep. The
+  stored row is unchanged, and what the answer keeps of the value nests deeper than a
+  write accepts, so writing back what was read is refused. That holds over MCP too: a cut
+  answer, and its replay, is not trimmed, so each `null` stays where its array or object
+  was. A memory whose stored text nests deeper than the parser reads is served as that
+  text, with no note. A `memory.update`, a `memory.update_by_id` or a `memory.move` that
+  sends no value would store the served string in place of the value, so each answers
+  422 `VALIDATION_FAILED` and the memory is unchanged.
 - Over MCP the trimmed result keeps `degraded` at the top and drops the copies inside its
   sections; `loom_search` also ends its text with a `Degraded:` line. An idempotent
   replay answers the `degraded` its first answer carried, on either transport.

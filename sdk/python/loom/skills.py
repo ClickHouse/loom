@@ -46,6 +46,7 @@ from typing import Any
 
 import httpx
 
+from loom._address import server_shown
 from loom.credentials import same_server
 
 __all__ = [
@@ -385,8 +386,8 @@ def _check_place(target: Path, paths: Sequence[str], lock: Lock, force: bool) ->
         held.server, lock.server
     ):
         raise PullError(
-            f"{target}: holds {held.namespace}/{held.name} pulled from {held.server}; "
-            "`force` replaces it"
+            f"{target}: holds {held.namespace}/{held.name} pulled from "
+            f"{server_shown(held.server)}; `force` replaces it"
         )
     if edited(target, held):
         raise PullError(f"{target}: its files differ from the ones pulled; `force` replaces them")

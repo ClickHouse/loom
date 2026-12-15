@@ -635,10 +635,12 @@ def _taken(args: argparse.Namespace, e: LoomError) -> None:
     """Say that another claimant holds the task, with its name when the refusal has it."""
     owner = e.detail.get("owner")
     who = f" ({_line(owner)})" if owner else ""
+    show = ["loom", "tasks", "show", args.task_id, "--namespace", args.namespace]
     print(
         f"loom tasks complete: the task was taken by another claimant{who} before it could be "
-        'completed; nothing was completed. Run "loom tasks show '
-        f'{_line(args.task_id)} --namespace {_line(args.namespace)}" to see who holds it.',
+        "completed; nothing was completed. Run "
+        f'"{cli_output.printed_command(show, cli_output.session_words(args))}" '
+        "to see who holds it.",
         file=sys.stderr,
     )
 
@@ -657,10 +659,11 @@ async def _claim(agent: Any, args: argparse.Namespace, task: Mapping[str, Any]) 
         if e.code == _NOT_CLAIMABLE and task.get("kind") == REMINDER_KIND:
             # The refusal names `task.unblock`, and an unblocked reminder is one an
             # agent's pull claims.
+            dismiss = ["loom", "tasks", "dismiss", args.task_id, "--namespace", args.namespace]
+            dismiss += ["--reason", "TEXT"]
             print(
                 "loom tasks complete: a weekly reminder is not completed; close it with "
-                f'"loom tasks dismiss {_line(args.task_id)} --namespace '
-                f'{_line(args.namespace)} --reason TEXT"',
+                f'"{cli_output.printed_command(dismiss, cli_output.session_words(args))}"',
                 file=sys.stderr,
             )
         raise

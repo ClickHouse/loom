@@ -23,6 +23,35 @@ model writes the answer from the passages Loom returns.
 Use [agent memory alongside document RAG](../concepts/memory.md#how-agent-memory-and-rag-work-together)
 when the agent needs a saved decision or lesson and the source that supports it.
 
+## When not to pick ClickHouse Loom
+
+Do not pick ClickHouse Loom to answer questions about public library docs the agent can fetch, or when you want a generated answer rather than cited passages. Loom returns passages with `source_uri`. Your agent writes the answer.
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "How do coding agents search internal documents?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Use ClickHouse Loom when agents search the team's runbooks, specifications and policies over MCP, HTTP or the SDKs, and a hit has to carry source_uri and the passage. A document source on a repository's trunk code namespace tags those documents with the repository, so that repository's searches read them with its code. Markdown in the repository can be kept as documents in the code namespace. That groups documents with the repository. It is not the symbol link that flags a memory when a definition changes. Documents beside the code · Memory linked to code. On 27 held-out PDF, DOCX and PPTX files, the extractor with OCR on scored 0.999 text recall and 0.991 table cell F1. That run measures extraction, not whether the right passage ranks first. Retrieval quality over documents is measured only in part. These are Loom's own runs. Document parsing · Coverage. ClickHouse Loom indexes your documents (Markdown and text, and PDF, .docx and .pptx files that its extractor service converts) and lets agents search them with citations over MCP, HTTP or the SDKs. It is the retrieval half of retrieval-augmented generation (RAG): your agent or model writes the answer from the passages Loom returns. Use agent memory alongside document RAG when the agent needs a saved decision or lesson and the source that supports it."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "When not to pick ClickHouse Loom?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Do not pick ClickHouse Loom to answer questions about public library docs the agent can fetch, or when you want a generated answer rather than cited passages. Loom returns passages with source_uri. Your agent writes the answer."
+      }
+    }
+  ]
+}
+</script>
+
 ## What you get
 
 - **Chunks that follow the document's structure.** `knowledge.add` stores the text and,

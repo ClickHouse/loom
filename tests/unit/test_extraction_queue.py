@@ -26,7 +26,7 @@ import httpx
 import pytest
 from fastapi import HTTPException
 
-from server.core.errors import ModelCallDeferred, ModelCallRefused
+from server.core.errors import ModelCallDeferred, ModelCallRefused, ProviderUnavailableError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, replayed_read_scope
 from server.llm.gateway import GatewayUnavailable
 from server.llm.identity import IdentityUnread
@@ -1156,6 +1156,33 @@ async def test_an_unreachable_provider_spends_no_attempt(
     assert timedelta(seconds=299) < written["lease_until"] - before <= timedelta(seconds=301)
 
 
+def _given_up(cause: BaseException) -> ProviderUnavailableError:
+    """What a model client raises once its retries end on `cause`."""
+    error = ProviderUnavailableError("the local model 'm' did not answer after its retries")
+    error.__cause__ = cause
+    return error
+
+
+@pytest.mark.asyncio
+async def test_a_provider_the_client_gave_up_on_is_judged_by_its_last_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.settings import settings
+
+    ch = _replaying(monkeypatch, _given_up(_status_error(503)))
+    res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=3))
+    assert (res.unreachable, res.failures) == (1, [])
+    assert ch.inserts[-1][1][0]["last_error"].startswith("unreachable: PROVIDER_UNAVAILABLE")
+
+    # The local model server's own read timeout spends an attempt, wrapped or not.
+    monkeypatch.setattr(settings, "llm_provider", "local")
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:11434/v1")
+    local = httpx.Request("POST", "http://localhost:11434/v1/chat/completions")
+    _replaying(monkeypatch, _given_up(httpx.ReadTimeout("no reply", request=local)))
+    res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=3))
+    assert res.unreachable == 0 and res.failures == ["q1: failed"]
+
+
 @pytest.mark.asyncio
 async def test_a_local_model_that_times_out_spends_an_attempt(
     monkeypatch: pytest.MonkeyPatch,
@@ -1716,6 +1743,7 @@ class _RunWorld:
         self.heads: dict[str, Any] = {}
         self.revised: list[list[str]] = []
         self.reemitted: dict[str, list[dict[str, Any]]] = {}
+        self.versions: dict[str, int] = {}  # the version each key's memory row was written at
         self.retention_reads: list[dict[str, Any]] = []
 
     def write(self, n: int, **cols: Any) -> str:
@@ -1772,13 +1800,16 @@ class _RunWorld:
         self.revised.append(list(ids))
         for mid in ids:
             changed = dict(update(self.heads[mid]))
-            assert isinstance(changed.pop("version"), int)
+            self.versions[self.heads[mid].memory_key] = changed.pop("version")
             self.heads[mid] = self.heads[mid].model_copy(update=changed)
         return len(ids)
 
-    async def reemit_embedding_rows_for_key(self, *identity: str, **overrides: Any) -> int:
-        self.reemitted.setdefault(identity[-1], []).append(overrides)
-        return 1
+    async def reemit_embedding_rows_for_keys(
+        self, items: list[tuple[tuple[str, ...], dict[str, Any]]], **_: Any
+    ) -> int:
+        for identity, overrides in items:
+            self.reemitted.setdefault(identity[-1], []).append(overrides)
+        return len(items)
 
 
 @pytest.fixture
@@ -1795,7 +1826,7 @@ def run_world(monkeypatch: pytest.MonkeyPatch) -> Any:
         monkeypatch.setattr(run_handlers, "_now", lambda: REPLAYED_AT)
         monkeypatch.setattr(memory_repo, "write_versions_by_ids", world.write_versions_by_ids)
         monkeypatch.setattr(
-            memory_repo, "reemit_embedding_rows_for_key", world.reemit_embedding_rows_for_key
+            memory_repo, "reemit_embedding_rows_for_keys", world.reemit_embedding_rows_for_keys
         )
         return world
 
@@ -1850,7 +1881,7 @@ async def test_rows_replayed_after_a_demoting_close_are_demoted_once(
 
     assert await _replay(monkeypatch, handler) == 2
     assert world.confidence() == {"k1": 0.4, "k2": 0.4}
-    assert world.reemitted == {"k2": [{"confidence": 0.4}]}
+    assert world.reemitted == {"k2": [{"confidence": 0.4, "version": world.versions["k2"]}]}
     # The retention read names the run and the one row this replay inserted, inside
     # the enqueuer's read scope.
     (read,) = world.retention_reads
@@ -1877,7 +1908,7 @@ async def test_rows_replayed_after_an_expiring_close_take_the_expiry(
     assert (late.expires_at, late.on_expire, late.confidence) == (expiry, "demote", 0.8)
     assert late.expire_reason == f"run {RUN} completed (retain=expire)"
     assert world.heads[_memory_id(1)].expires_at == closes_expiry
-    assert world.reemitted == {"k2": [{"expires_at": expiry}]}
+    assert world.reemitted == {"k2": [{"expires_at": expiry, "version": world.versions["k2"]}]}
 
 
 @pytest.mark.parametrize(
@@ -1948,7 +1979,7 @@ async def test_a_replay_keeps_a_pinned_late_row(
     assert await _replay(monkeypatch, handler) == 5
     assert world.confidence() == {"k2": 0.8, "k3": 0.8, "k4": 0.8, "k5": 0.8, "k6": 0.4}
     assert world.revised == [[_memory_id(6)]]
-    assert world.reemitted == {"k6": [{"confidence": 0.4}]}
+    assert world.reemitted == {"k6": [{"confidence": 0.4, "version": world.versions["k6"]}]}
 
 
 async def test_a_replay_whose_run_closes_mid_handler_demotes_once(
@@ -1990,7 +2021,7 @@ async def test_a_replay_whose_run_closes_mid_handler_demotes_once(
     )
     assert world.confidence() == {"k2": 0.4}
     assert world.revised == [[_memory_id(2)]]  # the close's write, and no second one
-    assert world.reemitted == {"k2": [{"confidence": 0.4}]}
+    assert world.reemitted == {"k2": [{"confidence": 0.4, "version": world.versions["k2"]}]}
 
 
 async def test_a_late_retention_that_fails_keeps_the_replays_count(

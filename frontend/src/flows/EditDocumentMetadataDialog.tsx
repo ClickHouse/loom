@@ -10,6 +10,7 @@ import { Alert } from "../components/ui/Alert";
 import { committedAnyway, humanizeError } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
 import { type WriteConflict, conflictOf, overRevision, useOpenedRevision } from "../lib/guardedWrite";
+import { holdErrorCopy, openHoldAction } from "../lib/legalHolds";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 
 interface Props {
@@ -93,6 +94,13 @@ export function EditDocumentMetadataDialog({ open, onOpenChange, identity, entry
       // Deleted since the dialog opened: there is nothing to save over.
       if (e instanceof ApiError && e.code === "NOT_FOUND") {
         setConflict({ sourceUri: entry.source_uri, current: null, note: "" });
+        return;
+      }
+      // Tags that drop a held document's source tag, or holds that could not be read:
+      // nothing was saved, and the dialog keeps the edit.
+      const held = holdErrorCopy(e, "edit");
+      if (held) {
+        toast(held.text, "error", { action: openHoldAction(held, identity.namespace) });
         return;
       }
       if (committedAnyway("Save failed", e)) {

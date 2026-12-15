@@ -84,6 +84,8 @@ class Setup:
     # The two namespaces of the run: runs that share an org name their own.
     team: str = TEAM
     own: str = OWN
+    # The `run.reliance` answer of each agent turn's run, by turn name.
+    receipts: dict[str, httpx.Response] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.org = self.org or unique_org("kf")

@@ -24,6 +24,7 @@ before the generation rows too.
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import math
@@ -36,7 +37,16 @@ from uuid import UUID
 
 import numpy as np
 
-from server.core import jobs, org_quota, org_registry, pg, pg_lease, usage_counts, write_stamps
+from server.core import (
+    jobs,
+    org_quota,
+    org_registry,
+    pg,
+    pg_lease,
+    unconfirmed,
+    usage_counts,
+    write_stamps,
+)
 from server.core.datetimes import to_naive_utc, to_naive_utc_second
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -44,7 +54,7 @@ from server.core.errors import (
     NotFoundError,
     ValidationError,
 )
-from server.core.hashing import served_row_value
+from server.core.hashing import hash_text, served_row_value
 from server.core.numbers import FLOAT32_MAX, float32
 from server.core.pg_lease import lease_deadline
 from server.identity.domain.read_scope import ReadFilters
@@ -59,6 +69,12 @@ from server.memory.domain.content_keys import (
 )
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
 from server.memory.domain.memory_types import is_embedded, is_namespace_definition
+from server.memory.domain.pg_followers import (
+    DELETE_CONTENT_KEYS_SQL,
+    UNMARKED_CTE,
+    delete_followers_sql,
+    evidence_cte,
+)
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
     Version,
@@ -288,13 +304,15 @@ def write_recheck(
     value the same as the one read. A compare-and-set, and a pin that changes the value or
     adds the pin, need that very head when one was read. A pin restating a pinned row needs
     its value and protection, so restatements do not refuse each other; any other write
-    needs its protection. A tombstone other than `read` refuses each one. Raises
-    HeadMoved."""
+    needs its protection. A tombstone other than `read` refuses each one, and so does a
+    copy of the live row read, above the row's version, under a write that changes
+    its value (`_copy_above`). Raises HeadMoved."""
     pins = bool(row["pinned"])
     restates_pin = (
         restates and pins and protection(read) is not None and bool(_field(read, "pinned"))
     )
     exact = read is not None and (compare or (pins and not restates_pin))
+    replaces = read is not None and not restates and _field(read, "tombstoned_at") is None
 
     def recheck(head: dict[str, Any] | None) -> None:
         if exact:
@@ -305,10 +323,28 @@ def write_recheck(
                 or (restates_pin and _value(read) != _value(head))
                 or _deleted_since(read, head)
             )
-        if moved:
+        if moved or (replaces and _copy_above(read, head, row)):
             raise HeadMoved()
 
     return recheck
+
+
+def _copy_above(read: Any, head: Any, row: Mapping[str, Any]) -> bool:
+    """Whether `head` is a live version above `row`'s that keeps the content_sha256 `read`
+    held: a copy of the row the write replaces (memory.apply's label or demotion, a pin),
+    drawn after the write's version, that would leave the write under it serving the
+    value it replaced. A head with another value is a concurrent write, and the
+    later-drawn one wins."""
+    version = row.get("version")
+    sha = hash_text(_field(read, "content_sha256"))
+    return (
+        head is not None
+        and version is not None
+        and len(sha) == 64
+        and _field(head, "tombstoned_at") is None
+        and int(_field(head, "version")) > int(version)
+        and hash_text(_field(head, "content_sha256")) == sha
+    )
 
 
 def _deleted_since(read: Any, head: Any) -> bool:
@@ -344,7 +380,9 @@ class AdmissionContendedError(LoomServerError):
 
 class ContendedBeforeCommitError(AdmissionContendedError):
     """503 — a write that stored no version: a `memory.set` that gave up before its
-    commit, at its rounds or its verdict deadline, or a revision (`memory.update`,
+    commit, at its rounds or its verdict deadline, a `memory.set` or `memory.bulk_set`
+    whose ClickHouse write fence found the row it replaces changed in place
+    (`write_fence.lift_before_insert`), or a revision (`memory.update`,
     `memory.update_by_id`) refused because the head it read, or under Postgres a policy
     its guard ran at, changed before its write. An op that wrote nothing before it can
     mark the error retryable."""
@@ -595,12 +633,13 @@ async def parked_heads(
 @dataclass(frozen=True)
 class Barrier:
     """What a search's barrier saw: each namespace holding a revision that still owes
-    ClickHouse a target, with its current generation, whether one it reads has a write
-    stamp within the read-your-writes window, and whether one holds a parked delivery."""
+    ClickHouse a target, with its current generation, whether one holds a parked
+    delivery, and the newest unconfirmed marker one holds (`server.core.unconfirmed`), 0
+    for none."""
 
     behind: dict[str, int]
-    fresh: bool
     parked: bool = False
+    marked: int = 0
 
 
 def _parked_exists(kind: Parked, *, scoped: bool) -> str:
@@ -627,25 +666,23 @@ async def barrier(
     org: str,
     namespaces: Sequence[str] | None,
     owed: int,
-    window_s: float,
     *,
     parked: Parked | None = None,
+    marked: bool = False,
 ) -> Barrier:
     """One statement, so one snapshot: the namespaces (any of the org's when None) holding
     a revision that owes ClickHouse one of the `owed` targets, each with its current
-    generation (a later commit numbers its revision above it), and whether one of them has
-    a write stamp within `window_s` on Postgres's clock. A stamp may trail its write by
-    `write_stamps.SLACK_S`, so the window is widened by that; `window_s` <= 0 reads no
-    stamps. With `parked`, also whether one of them holds a parked delivery owing one of
-    `owed` (`Parked`), which no watermark covers."""
+    generation (a later commit numbers its revision above it). With `parked`, also whether
+    one of them holds a parked delivery owing one of `owed` (`Parked`), which no watermark
+    covers; with `marked`, the id of the newest unconfirmed marker they hold, which bounds
+    the markers a wait confirms."""
     if pg.unstorable(org):
-        return Barrier({}, False)  # Postgres holds no such org, so nothing of it is owed
+        return Barrier({})  # Postgres holds no such org, so nothing of it is owed
     args: list[Any] = [org, owed]
-    scoped = stamped = ""
+    scoped = ""
     if namespaces is not None:
         args.append([n for n in namespaces if not pg.unstorable(n)])
         scoped = " AND g.scope = ANY($3::text[])"
-        stamped = " AND s.namespace = ANY($3::text[])"
     # The namespace list filters scope_generations, so each listed namespace is one probe
     # of memory_deliveries_owed that stops at its first row owing one of `owed`.
     sql = (
@@ -655,20 +692,26 @@ async def barrier(
         "  WHERE d.org = g.org AND d.namespace = g.scope "
         f"  AND {_OWED_DELIVERY} AND d.targets & $2 <> 0)"
     )
-    if window_s > 0:
-        args.append(float(window_s + write_stamps.SLACK_S))
-        sql += (
-            " UNION ALL SELECT 'fresh', NULL, NULL WHERE EXISTS ("
-            f"  SELECT 1 FROM {write_stamps.TABLE} s WHERE s.org = $1{stamped}"
-            f"  AND s.stamp >= statement_timestamp() - make_interval(secs => ${len(args)}))"
-        )
     if parked is not None:
         exists = _parked_exists(parked, scoped=namespaces is not None)
         sql += f" UNION ALL SELECT 'parked', NULL, NULL WHERE {exists}"
+    if marked:
+        # The newest marker of each listed namespace is one probe of the primary key, and
+        # the org's newest one probe of memory_unconfirmed_newest.
+        newest = f"SELECT u.id FROM {unconfirmed.TABLE} u WHERE u.org = $1"
+        if namespaces is not None:
+            newest = (
+                "SELECT m.id FROM unnest($3::text[]) AS n(namespace) CROSS JOIN LATERAL "
+                f"({newest} AND u.namespace = n.namespace ORDER BY u.id DESC LIMIT 1) m"
+            )
+        sql += (
+            f" UNION ALL SELECT 'marked', NULL, max(id) FROM ({newest}) k "
+            "HAVING max(id) IS NOT NULL"
+        )
     rows = await pg.fetch(sql, *args)
     behind = {r["scope"]: int(r["generation"]) for r in rows if r["kind"] == "behind"}
-    kinds = {r["kind"] for r in rows}
-    return Barrier(behind, fresh="fresh" in kinds, parked="parked" in kinds)
+    kinds = {r["kind"]: r["generation"] for r in rows}
+    return Barrier(behind, parked="parked" in kinds, marked=int(kinds.get("marked") or 0))
 
 
 async def parked_in(org: str, namespaces: Sequence[str], owed: int, kind: Parked) -> bool:
@@ -1480,11 +1523,17 @@ def newer_copy(head: Mapping[str, Any], row: Mapping[str, Any]) -> bool:
 
 
 async def complete(
-    seqs: Sequence[tuple[str, str, int]], done: int, *, tokens: Sequence[int] | int = COMMIT_TOKEN
+    seqs: Sequence[tuple[str, str, int]],
+    done: int,
+    *,
+    tokens: Sequence[int] | int = COMMIT_TOKEN,
 ) -> None:
     """Clear `done` from these deliveries, each held under its token (one for all, or
     one per seq); a delivery whose last target clears is deleted. A delivery a newer
-    holder took (another token) is left to it.
+    holder took (another token) is left to it. On a replicated ClickHouse each searched
+    target cleared leaves its unconfirmed marker in the same transaction
+    (`server.core.unconfirmed`); a search document's names the model it was built with,
+    so its clear goes through `complete_each`.
 
     A delivery taken over (a token other than `COMMIT_TOKEN`) is not deleted at once: a
     holder it replaced may still have an insert in flight. It stays settled, its lease
@@ -1492,26 +1541,53 @@ async def complete(
     (`sweep_settled`)."""
     if not seqs:
         return
+    mark = done & await _marked()
     async with pg.transaction() as conn:
-        searchable = await _complete_in(conn, seqs, done, tokens)
+        searchable = await _complete_in(conn, seqs, done, tokens, mark=mark)
     _record_lags(searchable)
 
 
-async def complete_each(landed: Sequence[tuple[tuple[str, str, int], int]]) -> None:
-    """`complete` for deliveries that each landed other targets, (seq, done) apiece,
-    held under `COMMIT_TOKEN`, in one transaction: all locked first, in seq order, as
-    every holder locks them, then each `done` cleared."""
-    by_done: dict[int, list[tuple[str, str, int]]] = {}
-    for seq, done in landed:
-        by_done.setdefault(done, []).append(seq)
-    if not by_done:
+class Clear(NamedTuple):
+    """Targets `done` cleared from one delivery held under `token`; `confirmed`, the
+    targets of them whose clear leaves no marker (`complete`); `model`, the embedding
+    model of the search document it clears, which that document's marker names."""
+
+    seq: tuple[str, str, int]
+    done: int
+    token: int = COMMIT_TOKEN
+    confirmed: int = 0
+    model: str = ""
+
+
+async def complete_each(clears: Sequence[Clear]) -> None:
+    """`complete` for deliveries that each clear their own targets, in one transaction:
+    all locked first, in seq order, as every holder locks them, then each group of the
+    same targets cleared."""
+    if not clears:
         return
+    marked = await _marked()
+    groups: dict[tuple[int, int], list[Clear]] = {}
+    for c in clears:
+        groups.setdefault((c.done, c.done & marked & ~c.confirmed), []).append(c)
     searchable: list[tuple[float, bool]] = []
     async with pg.transaction() as conn:
-        await _lock_held(conn, _held_keys([seq for seq, _ in landed], COMMIT_TOKEN))
-        for done, seqs in by_done.items():
-            searchable += await _complete_in(conn, seqs, done, COMMIT_TOKEN)
+        await _lock_held(conn, _held_keys([c.seq for c in clears], [c.token for c in clears]))
+        for (done, mark), group in groups.items():
+            searchable += await _complete_in(
+                conn,
+                [c.seq for c in group],
+                done,
+                [c.token for c in group],
+                mark=mark,
+                models=[c.model for c in group],
+            )
     _record_lags(searchable)
+
+
+async def _marked() -> int:
+    """The targets whose clear leaves an unconfirmed marker: the searched ones on a
+    replicated ClickHouse, none on one server."""
+    return SEARCHED if await unconfirmed.listing() is not None else 0
 
 
 async def hand_over(seqs: Sequence[tuple[str, str, int]]) -> None:
@@ -1589,16 +1665,21 @@ async def _complete_in(
     seqs: Sequence[tuple[str, str, int]],
     done: int,
     tokens: Sequence[int] | int,
+    *,
+    mark: int = 0,
+    models: Sequence[str] = (),
 ) -> list[tuple[float, bool]]:
     """`complete` in the caller's transaction, the deliveries locked first (a lock the
-    transaction already holds is taken again at no cost). Returns, for each revision
-    whose last search target this cleared, its projection lag and whether it was
-    redelivered: the caller records them once the transaction commits."""
+    transaction already holds is taken again at no cost), each target of `mark` a
+    delivery still owed leaving its unconfirmed marker; a search document's names its
+    model, one per seq in `models`. Returns, for each revision whose last search target
+    this cleared, its projection lag and whether it was redelivered: the caller records
+    them once the transaction commits."""
     keys = _held_keys(seqs, tokens)
     # `_lock_held`'s lock, with what is left of each delivery and the milliseconds since
     # its revision's commit on Postgres's clock.
     locked = await conn.fetch(
-        "SELECT d.org, d.namespace, d.targets, d.lease_token, "
+        "SELECT d.org, d.namespace, d.seq, d.targets, d.lease_token, "
         "extract(epoch FROM clock_timestamp() - r.committed_at) * 1000 AS lag_ms "
         "FROM loom.memory_deliveries d JOIN loom.memory_revisions r "
         f"ON (r.org, r.namespace, r.seq) = (d.org, d.namespace, d.seq), {_HELD_LIST} "
@@ -1630,10 +1711,26 @@ async def _complete_in(
         done,
         LATE_DELIVERY_S,
     )
-    # A searched target cleared: the namespace's write stamp is raised before the commit.
+    # A searched target cleared: the namespace's write stamp is raised before the commit,
+    # for the publication lanes' evidence rule (`write_stamps.newest_age`).
     cleared = {(r["org"], r["namespace"]) for r in locked if int(r["targets"]) & done & SEARCHED}
     if cleared and not write_stamps.note(cleared):
         raise RuntimeError("a searched delivery was cleared outside pg.transaction()")
+    marked = [r for r in locked if int(r["targets"]) & mark]
+    if marked:
+        model_of = dict(zip(seqs, models, strict=True)) if models else {}
+        named = [model_of.get((r["org"], r["namespace"], r["seq"]), "") for r in marked]
+        unnamed = [r for r, m in zip(marked, named, strict=True) if not m]
+        if any(int(r["targets"]) & mark & SEARCH_DOC for r in unnamed):
+            raise ValueError("a search document's marker names no embedding model")
+        await conn.execute(
+            _mark_sql(),
+            [r["org"] for r in marked],
+            [r["namespace"] for r in marked],
+            [r["seq"] for r in marked],
+            [int(r["targets"]) & mark for r in marked],
+            named,
+        )
     searchable = []
     for r in locked:  # a revision whose last search target this cleared
         owed = int(r["targets"])
@@ -2024,13 +2121,16 @@ async def renew(claims: Sequence[Claimed]) -> list[Claimed]:
 async def backlog(cap: int) -> pg_pipeline.Backlog:
     """The memory deliveries owed, for the pipeline gauges: those a search waits for (a
     memory row or a search document owed, not parked), counted up to `cap`; the parked
-    ones; and the age of the oldest of the first."""
+    ones; the age of the oldest of the first; and the owed ones sent alone (isolated), up
+    to `cap`."""
     row = await pg.fetchrow(
         "SELECT (SELECT count(*) FROM (SELECT 1 FROM loom.memory_deliveries "
         f"  WHERE NOT settled AND lease_until < 'infinity' AND targets & {SEARCHED} <> 0 "
         "  LIMIT $1) p) AS pending, "
         "(SELECT count(*) FROM (SELECT 1 FROM loom.memory_deliveries "
         "  WHERE lease_until = 'infinity' AND NOT settled LIMIT $1) k) AS parked, "
+        "(SELECT count(*) FROM (SELECT 1 FROM loom.memory_deliveries "
+        "  WHERE NOT settled AND lease_until < 'infinity' AND isolate LIMIT $1) i) AS isolated, "
         "(SELECT extract(epoch FROM clock_timestamp() - min(r.committed_at)) "
         "  FROM (SELECT org, namespace, seq FROM loom.memory_deliveries "
         f"    WHERE NOT settled AND lease_until < 'infinity' AND targets & {SEARCHED} <> 0 "
@@ -2038,7 +2138,7 @@ async def backlog(cap: int) -> pg_pipeline.Backlog:
         "  JOIN loom.memory_revisions r USING (org, namespace, seq)) AS oldest",
         cap + 1,  # one past the cap says the count stopped
     )
-    return pg_pipeline.backlog_from(row, cap)
+    return replace(pg_pipeline.backlog_from(row, cap), isolated=min(int(row["isolated"]), cap))
 
 
 async def outbox_backlog(cap: int) -> pg_pipeline.Backlog:
@@ -3123,6 +3223,30 @@ def _meta(col: str, alias: str = "") -> str:
     if col == "redacted_at":
         return f"coalesce({a}redacted_at, {a}row->>'redacted_at')"
     return f"coalesce({a}{col}, {a}row->>'{col}', {_META_DEFAULTS[col]})"
+
+
+@functools.cache
+def _mark_sql() -> str:
+    """One unconfirmed marker per cleared target ($4, a delivery's MEMORY_ROW and
+    SEARCH_DOC bits) of each revision ($1-$3), witnessed by the revision's key and version
+    (`unconfirmed.spec`); its search document's also by scope 'private' and the model it
+    was built with ($5)."""
+
+    def witness(table: str) -> str:
+        given = {"user_id": "r.user_id", "scope": "'private'::text", "embedding_model": "k.model"}
+        columns = unconfirmed.spec(table).columns
+        return f"jsonb_build_array({', '.join(given.get(c) or _meta(c, 'r') for c, _ in columns)})"
+
+    return (
+        f"INSERT INTO {unconfirmed.TABLE} (org, namespace, tbl, witness, version, user_id, seq) "
+        f"SELECT r.org, r.namespace, t.tbl, CASE t.bit WHEN {MEMORY_ROW} THEN "
+        f"{witness('memory')} ELSE {witness('memory_embeddings')} END, r.version, r.user_id, "
+        "r.seq FROM unnest($1::text[], $2::text[], $3::bigint[], $4::int[], $5::text[]) "
+        "AS k(org, namespace, seq, bits, model) JOIN loom.memory_revisions r "
+        "ON (r.org, r.namespace, r.seq) = (k.org, k.namespace, k.seq) "
+        f"JOIN (VALUES ({MEMORY_ROW}, 'memory'), ({SEARCH_DOC}, 'memory_embeddings')) "
+        "AS t(bit, tbl) ON k.bits & t.bit <> 0"
+    )
 
 
 async def history_target(org: str, memory_id: str, version: int) -> dict[str, Any] | None:
@@ -4282,3 +4406,98 @@ async def redacted_since(after: datetime) -> list[dict[str, Any]]:
         to_naive_utc(after),
     )
     return [dict(r) for r in rows]
+
+
+# A purge's rows of its (namespace, memory_id) pairs ($2, $3), the id arm first so it
+# reads the (org, memory_id) index, as an erasure page's (`steps_pg._page_where`).
+def _pairs_where(alias: str) -> str:
+    return (
+        f"{alias}org = $1 AND {alias}memory_id = ANY($3::uuid[]) AND "
+        f"({alias}namespace, {alias}memory_id) IN (SELECT * FROM unnest($2::text[], $3::uuid[]))"
+    )
+
+
+async def delete_pg_memory_keys(
+    org: str, pairs: Sequence[tuple[str, str]], *, rows: Sequence[Mapping[str, Any]]
+) -> int:
+    """Heads, revisions (with their deliveries and unconfirmed markers), followers, usage
+    counters and content keys of these (namespace, memory_id) pairs, and their content in
+    the jobs that carry it, in one transaction, each id kept as evidence
+    (`loom.erased_memories`); then the wait for the removed deliveries' publishers and the
+    scrubbed jobs' runs. The statements and lock order of an erasure page
+    (`steps_pg._erase_page`), whose content-key delete goes with a memory's last row. `rows`
+    are the keys' identities, for the scope's refusal locks: `refusals.RefusalLocked` while
+    an erasure holds the scope. Called inside `purge_decisions`' fence; takes none of its
+    own.
+    Answers the rows removed."""
+    from server.memory.store import refusals
+
+    wanted = [(ns, UUID(i)) for ns, i in sorted({(str(ns), str(i)) for ns, i in pairs})]
+    if not wanted:
+        return 0
+    args: list[Any] = [org, [ns for ns, _ in wanted], [i for _, i in wanted]]
+    where_c, where_r = _pairs_where(""), _pairs_where("r.")
+    async with pg.dedicated(session_class="long") as conn, conn.transaction():
+        await refusals.lock_postgres(conn, rows)
+        # A commit's lock order: heads by key, then generations, then deliveries by seq.
+        await conn.execute(
+            f"SELECT 1 FROM loom.memory_current c WHERE {_pairs_where('c.')} {_KEY_ORDER} "
+            "FOR UPDATE",
+            *args,
+        )
+        # An admission that captured the old generation checks its gap again.
+        await conn.execute(
+            "INSERT INTO loom.scope_generations AS g (org, scope, generation) "
+            'SELECT $1, ns, 1 FROM unnest($2::text[]) AS ns ORDER BY ns COLLATE "C" '
+            "ON CONFLICT (org, scope) DO UPDATE SET generation = g.generation + 1",
+            org,
+            sorted({ns for ns, _ in wanted}),
+        )
+        await conn.execute(
+            "SELECT 1 FROM loom.memory_deliveries d JOIN loom.memory_revisions r "
+            f"USING (org, namespace, seq) WHERE {where_r} "
+            "ORDER BY d.org, d.namespace, d.seq FOR UPDATE OF d",
+            *args,
+        )
+        follow = await conn.fetchval(delete_followers_sql(where_r), *args)
+        await conn.execute(
+            "DELETE FROM loom.memory_usage_counters WHERE (org, namespace, memory_id) IN ("
+            "SELECT u.org, u.namespace, u.memory_id FROM loom.memory_usage_counters u "
+            f"WHERE {_pairs_where('u.')} ORDER BY u.org, u.namespace, u.memory_id "
+            "FOR UPDATE OF u)",
+            *args,
+        )
+        bound = f"${len(args) + 1}"
+        quiet_at = (
+            "coalesce((SELECT now() + make_interval(secs => max(left_s) + "
+            f"{bound}) FROM held HAVING count(*) > 0), now())"
+        )
+        removed = await conn.fetchrow(
+            f"WITH gone AS (DELETE FROM loom.memory_revisions r WHERE {where_r} "
+            "RETURNING org, namespace, seq, memory_id, audit), "
+            f"held AS (SELECT {pg.LEASE_LEFT_S} AS left_s, d.targets, gone.org, "
+            "  gone.namespace, gone.audit FROM loom.memory_deliveries d "
+            f"  JOIN gone USING (org, namespace, seq) FOR UPDATE OF d), {evidence_cte(quiet_at)}, "
+            f"{UNMARKED_CTE}, "
+            "outbox AS (INSERT INTO loom.audit_outbox (org, namespace, row_hash, audit, due_at) "
+            "  SELECT org, namespace, audit->>'row_hash', audit, "
+            f"    now() + make_interval(secs => greatest(left_s, 0) + {bound}) "
+            f"  FROM held WHERE targets & {AUDIT_ROW} <> 0 ON CONFLICT DO NOTHING) "
+            "SELECT (SELECT count(*) FROM gone) AS n, "
+            "  coalesce((SELECT array_agg(left_s) FROM held), '{}') AS left_s",
+            *args,
+            pg.insert_bound_s(),
+        )
+        heads = await conn.fetchrow(
+            f"WITH gone AS (DELETE FROM loom.memory_current WHERE {where_c} "
+            "RETURNING org, namespace, memory_id, row->>'tombstoned_at' AS tombstoned_at), "
+            f"{evidence_cte()} SELECT count(*) AS n, "
+            "count(*) FILTER (WHERE tombstoned_at IS NULL) AS live FROM gone",
+            *args,
+        )
+        await conn.execute(DELETE_CONTENT_KEYS_SQL, *args)
+        # A transfer job's payload carrying a memory's content loses it, as at a redaction.
+        job_leases = await jobs.scrub_memories(conn, org, wanted)
+        await usage_counts.apply(conn, org, org_quota.MEMORIES, -int(heads["live"]), key=org)
+    await pg.wait_out([*(float(x) for x in removed["left_s"]), *job_leases])
+    return int(removed["n"] or 0) + int(heads["n"]) + int(follow or 0)

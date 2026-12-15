@@ -9,6 +9,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 from server.core.naming import SENTINEL
+from server.memory.api.models_trust import DecisionTrustOptional
 
 InspectSubject = Literal["user", "agent", "session"]
 
@@ -50,7 +51,7 @@ class InspectCount(BaseModel):
     rows: int
 
 
-class InspectRow(BaseModel):
+class InspectRow(DecisionTrustOptional):
     """One live row, with the identifiers a citation needs and a short excerpt."""
 
     memory_key: str

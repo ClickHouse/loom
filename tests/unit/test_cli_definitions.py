@@ -39,6 +39,7 @@ from server.memory.api.models_lifecycle import (
     MemoryDefinitionsDisputesInput,
     MemoryDefinitionsDisputesOutput,
 )
+from tests.unit.cli_commands import parsed
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_cli_curator import _wired
 
@@ -357,10 +358,31 @@ def test_disputes_of_one_name_sends_the_term_and_prints_each_text(
         *US_LINES[:5],
         "    applies to  scope not valid",
         "    text        none: it has no text field and is compared by its whole value"
-        f" (loom call memory.get_by_id memory_id={US_ID})",
+        f" (loom call memory.get_by_id memory_id={US_ID} --org acme)",
         "names with definitions that differ: 1; definitions compared: 4",
         "",
     ]
+
+
+def test_the_call_that_reads_a_value_with_no_text_carries_the_session_options(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the `loom call memory.get_by_id` printed for a definition compared by
+    its whole value leaves out the `--org` and `--server` the run was given, in the
+    listing of a name or in the plan of a decision: copied, it reads in the default org
+    on the default server. Fails too when a run given neither prints one."""
+    _wired(monkeypatch, tmp_path, _Server([_dispute(_eu(), _us(body=None))]))
+    for argv in (("disputes", "--term", "refund window"), _decide()):
+        code, out, _ = _run(capsys, *argv, "--server", "https://loom.example")
+        (line,) = (row for row in out.split("\n") if "memory.get_by_id" in row)
+        read = parsed(line.rpartition("(")[2].removesuffix(")"))
+        assert code == 0, argv
+        assert (read.target, read.body) == ("memory.get_by_id", {"memory_id": US_ID})
+        assert (read.org, read.server, read.profile) == ("acme", "https://loom.example", None)
+    # A run given no session option.
+    listing = ["definitions", "disputes", "--term", "refund window", "--namespace", "team"]
+    assert cli.main(listing) == 0
+    assert f" (loom call memory.get_by_id memory_id={US_ID})\n" in capsys.readouterr().out
 
 
 def test_disputes_says_what_was_not_compared(
@@ -896,9 +918,34 @@ def test_withdraw_with_no_record_and_a_pair_that_is_gone_exit_1(
     assert err == (
         'loom definitions withdraw: no definitions of "sla" differ in team; a pair is removed '
         "by its keys with: loom call conflicts.allowlist_remove memory_key_a=<key> "
-        "memory_key_b=<key> --namespace team\n"
+        "memory_key_b=<key> --namespace team --org acme\n"
     )
     assert server.ops() == [READ]
+
+
+def test_the_call_that_removes_a_pair_by_its_keys_carries_the_session_options(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the `loom call conflicts.allowlist_remove` a withdraw names leaves out
+    the `--org` and `--server` the withdraw was given: copied, it removes a pair in the
+    org and on the server of the default session. Fails too when a withdraw given
+    neither prints one."""
+    _wired(monkeypatch, tmp_path, _Server([_dispute()]))
+    flags = ("--apply", "--server", "https://loom.example")
+    _, _, err = _run(capsys, *_decide("withdraw", *flags, name="sla"))
+    line = err.strip().partition("with: ")[2]
+    assert line.endswith(" --namespace team --org acme --server https://loom.example")
+    # `<key>` stands for a key the reader names.
+    call = parsed(line.replace("<key>", "k"))
+    assert (call.target, call.namespace) == ("conflicts.allowlist_remove", "team")
+    assert call.body["memory_key_a"] == call.body["memory_key_b"] == "k"
+    assert (call.org, call.server, call.profile) == ("acme", "https://loom.example", None)
+    # A run given no session option.
+    withdraw = _decide("withdraw", "--apply", name="sla")
+    assert cli.main(["definitions", *withdraw, "--namespace", "team"]) == 1
+    assert capsys.readouterr().err.endswith(
+        " memory_key_a=<key> memory_key_b=<key> --namespace team\n"
+    )
 
 
 def test_a_reason_is_one_line_of_words(

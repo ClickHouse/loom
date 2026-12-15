@@ -125,6 +125,11 @@ export interface KnowledgeSourceChannel {
 }
 
 export interface KnowledgeSource {
+  /** Whether an active legal hold names the source, the holds that do, and the source's
+   *  documents any hold preserves: answered to a namespace admin alone. */
+  on_hold?: boolean;
+  hold_ids?: string[];
+  documents_on_hold?: number;
   name: string;
   kind: string;
   /** "shared", "connected", "crawl" or "worker"; a later build may write another, which
@@ -227,6 +232,9 @@ export function hasMiningSwitch(s: Pick<KnowledgeSource, "credential_mode" | "ac
 export interface KnowledgeSourceDocument {
   source_uri: string;
   title: string;
+  /** As a document entry answers it, to a namespace admin alone. */
+  on_hold?: boolean;
+  hold_ids?: string[];
   source_revision: string;
   ingested_at: string;
   /** The upstream's id of the document, as an exclusion of it keeps it; "" for a mirrored

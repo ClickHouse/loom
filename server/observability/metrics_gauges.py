@@ -35,6 +35,17 @@ _worker_partial_failures: dict[str, int] = {}
 # When each worker's repair walk over loom.memory began (Unix seconds), set at every step
 # (`server/memory/workers/repair_walk.py`); a stalled walk shows as a growing age.
 _repair_walk_started: dict[str, float] = {}
+# The age of the oldest privacy removal not yet purged and when it was read (Unix
+# seconds), set at each pass of `knowledge_document_purge`
+# (`server/knowledge/workers/document_purge.py`).
+_purge_lag: list[tuple[float, float]] = []
+# A process reports the lag for this long after its pass read it: one whose worker moved
+# to another process stops reporting a stale age.
+_PURGE_LAG_FRESH_S = 3600.0  # not a setting: past a pass interval and its deadline
+# (compiler tier, scope) -> the summed last runs of the entries this process runs it on
+# (`compiler_tier.run_tier`): scope `all`, and `active` for the entries run in 7 days.
+_code_tier_sweeps: dict[tuple[str, str], float] = {}
+_code_tier_sweep_lock = threading.Lock()
 
 
 class _TTLCache:
@@ -905,6 +916,15 @@ def _register_worker_gauges(meter: Any) -> None:
     )
 
     meter.create_observable_gauge(
+        name="loom.knowledge.purge.lag_s",
+        callbacks=[_purge_lag_age],
+        description="Seconds since the oldest document removed for privacy and not yet "
+        "purged left every read, as the knowledge_document_purge pass last read it, aged "
+        "since. 0 with none. Reported for an hour after that pass, by its process.",
+        unit="s",
+    )
+
+    meter.create_observable_gauge(
         name="loom.repair.walk_age_seconds",
         callbacks=[_repair_walk_ages],
         description="Seconds since the current walk of a repair scan over loom.memory "
@@ -1001,6 +1021,24 @@ def _register_code_tier_gauges(meter: Any) -> None:
         ),
         # an annotation unit: an OTLP-to-Prometheus export names it loom_code_tiers_failing
         unit="{entry}",
+    )
+
+    def _sweeps(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        with _code_tier_sweep_lock:
+            items = list(_code_tier_sweeps.items())
+        return [Observation(s, attributes={"tier": t, "scope": scope}) for (t, scope), s in items]
+
+    meter.create_observable_gauge(
+        name="loom.code.tier_sweep_seconds",
+        callbacks=[_sweeps],
+        description=(
+            "Seconds one sweep of a compiler `tier` takes on this process: the last runs "
+            "of the entries it runs, summed; `scope` all, or active for the entries that "
+            "ran in the last 7 days. A tier waits at most a sweep for an entry's run"
+        ),
+        unit="s",
     )
     meter.create_observable_gauge(
         name="loom.code.tier_entries",
@@ -1371,6 +1409,28 @@ def set_repair_walk_started(worker: str, started: float) -> None:
         pass
 
 
+def set_purge_lag(lag_s: float) -> None:
+    """Publish the age of the oldest privacy removal still to purge. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _purge_lag[:] = [(float(lag_s), time.time())]
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def _purge_lag_age(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    with _worker_failure_lock:
+        items = list(_purge_lag)
+    now = time.time()
+    return [
+        Observation(lag + max(0.0, now - at) if lag > 0 else 0.0)
+        for lag, at in items
+        if now - at <= _PURGE_LAG_FRESH_S
+    ]
+
+
 def _repair_walk_ages(_options: Any) -> Any:
     from opentelemetry.metrics import Observation
 
@@ -1378,6 +1438,28 @@ def _repair_walk_ages(_options: Any) -> Any:
         items = list(_repair_walk_started.items())
     now = time.time()
     return [Observation(max(0.0, now - t), attributes={"worker": w}) for w, t in items]
+
+
+def set_code_tier_sweep(tier: str, *, all_s: float, active_s: float) -> None:
+    """Publish a compiler tier's sweep seconds on this process. Never raises."""
+    try:
+        with _code_tier_sweep_lock:
+            _code_tier_sweeps[(tier, "all")] = float(all_s)
+            _code_tier_sweeps[(tier, "active")] = float(active_s)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def clear_code_tier_sweeps() -> None:
+    """Stop exporting the sweeps: this process runs no more tier passes."""
+    with _code_tier_sweep_lock:
+        _code_tier_sweeps.clear()
+
+
+def code_tier_sweeps() -> dict[tuple[str, str], float]:
+    """Snapshot of the sweep gauge (tests)."""
+    with _code_tier_sweep_lock:
+        return dict(_code_tier_sweeps)
 
 
 def worker_partial_failures() -> dict[str, int]:

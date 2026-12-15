@@ -671,7 +671,7 @@ def test_a_tokenless_401_says_to_sign_in_once(
     assert _go([*argv, "--namespace", "docs", "--org", "acme", "--server-url", "http://x"]) == 1
     shown = capsys.readouterr()
     err = shown.err.splitlines()
-    assert err[0] == "not signed in; run `loom login`" and len(err) == 2
+    assert err[0] == "not signed in; run `loom login --server http://x`" and len(err) == 2
     assert err[1].startswith("knowledge.schema_checks.") and "HTTP 401 AUTH_REQUIRED" in err[1]
     assert shown.out == "" and len(server.calls) == 1
 
@@ -1345,7 +1345,7 @@ def test_a_401_with_no_token_says_to_sign_in_once(
     assert _go([*argv, "--namespace", "docs", "--org", "acme", "--server-url", "http://x"]) == 1
     shown = capsys.readouterr()
     err = shown.err.splitlines()
-    assert err[0] == "not signed in; run `loom login`" and len(err) == 2
+    assert err[0] == "not signed in; run `loom login --server http://x`" and len(err) == 2
     assert err[1].startswith("knowledge.schema_checks.") and "HTTP 401 AUTH_REQUIRED" in err[1]
     assert shown.out == "" and len(server.calls) == 1
 

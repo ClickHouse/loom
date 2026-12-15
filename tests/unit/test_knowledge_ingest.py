@@ -26,6 +26,7 @@ from server.core.errors import (
     BackendTimeoutError,
     BackendUnavailableError,
     DocumentLockedError,
+    LegalHoldError,
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
@@ -849,6 +850,102 @@ def test_a_source_mirrored_while_the_job_ran_is_refused_under_the_claim(
     job = world.job(job_id)
     assert job is not None and job["error_code"] == "mirrored_from_repository"
     assert world.embedded and len(world.documents) == 1
+
+
+HELD = "repo://retention.sql"
+
+
+def _hold(monkeypatch: pytest.MonkeyPatch, *, readable: bool = True) -> None:
+    """An active legal hold H-7 of `ns` on the document at HELD; with `readable` False the
+    namespace's holds can't be read."""
+    from server.knowledge.store import legal_holds as holds_store
+
+    async def active_rows(org: str, ns: str, **_: Any) -> list[dict[str, Any]]:
+        if not readable:
+            raise ConnectionError("clickhouse is down")
+        return [
+            {
+                "org": org,
+                "namespace": ns,
+                "hold_no": 7,
+                "state": "active",
+                "reason": "Matter 2026-14",
+                "targets": [("document", HELD, "")],
+                "placed_by": "human:ana@acme.com",
+                "placed_at": _now(),
+                "updated_by": "human:ana@acme.com",
+                "updated_at": _now(),
+                "released_by": "",
+                "released_at": None,
+                "erased_at": None,
+                "version": 1,
+            }
+        ]
+
+    monkeypatch.setattr(holds_store, "active_rows", active_rows)
+
+
+def test_an_ingest_dropping_a_held_documents_source_tag_is_refused_at_submit(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an ingest that leaves out a held document's `source:*` tag is queued:
+    the hold would stop covering it, so the call answers 423 and no job is written."""
+    assert _run(world, _ingest(world, _upload(world), tags=["source:a"])) == "ready"
+    _hold(monkeypatch)
+    jobs = len(world.jobs)
+    with pytest.raises(LegalHoldError) as e:
+        _ingest(world, _upload(world), tags=["team"])
+    assert e.value.extra["held"] == [HELD] and len(world.jobs) == jobs
+    _ingest(world, _upload(world), tags=["source:a", "team"])  # keeping the tag is queued
+
+
+def test_a_job_dropping_a_held_documents_source_tag_fails_legal_hold(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a hold is placed after the job was queued: the job ends `legal_hold`
+    before it is parsed, worded for any reader of its status (no hold id)."""
+    _run(world, _ingest(world, _upload(world), tags=["source:a"]))
+    job_id = _ingest(world, _upload(world), tags=["team"])
+    _hold(monkeypatch)
+    world.embedded.clear()
+    assert _run(world, job_id) == "failed"
+    job = world.job(job_id)
+    assert job is not None and job["error_code"] == "legal_hold"
+    assert "H-7" not in job["error_message"] and world.embedded == []
+
+
+def test_a_hold_placed_while_the_job_ran_is_refused_under_the_claim(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the hold lands after the job's early check: the publish checks the
+    held tags again under the source's claim and writes no document row."""
+    _run(world, _ingest(world, _upload(world), tags=["source:a"]))
+    job_id = _ingest(world, _upload(world), tags=["team"])
+    parse = ingest_run._parse
+
+    async def held_meanwhile(job: dict[str, Any]) -> Any:
+        parsed = await parse(job)
+        _hold(monkeypatch)
+        return parsed
+
+    monkeypatch.setattr(ingest_run, "_parse", held_meanwhile)
+    assert _run(world, job_id) == "failed"
+    job = world.job(job_id)
+    assert job is not None and job["error_code"] == "legal_hold"
+    assert world.embedded and len(world.documents) == 1
+
+
+def test_a_job_whose_holds_cannot_be_read_waits_to_retry(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when unreadable holds end the job: a hold state that can't be read is a
+    transient failure, so the job goes back to pending and writes nothing."""
+    _run(world, _ingest(world, _upload(world), tags=["source:a"]))
+    job_id = _ingest(world, _upload(world), tags=["team"])
+    _hold(monkeypatch, readable=False)
+    assert _run(world, job_id) == "pending"
+    assert world.job(job_id)["error_code"] == "retrying"  # type: ignore[index]
+    assert len(world.documents) == 1
 
 
 def test_a_missing_original_fails_original_gone(world: World) -> None:
@@ -2229,7 +2326,7 @@ def _gzipped(response: Any) -> Any:
 def _fault(name: str, w: World, monkeypatch: pytest.MonkeyPatch, settings_override: Any) -> None:
     import httpx
 
-    from server.core.errors import EmbedTimeoutError
+    from server.core.errors import EmbedTimeoutError, ProviderUnavailableError
     from server.core.object_store import ObjectStoreError
     from server.knowledge.app import extractors
     from server.knowledge.store import blobs
@@ -2277,6 +2374,8 @@ def _fault(name: str, w: World, monkeypatch: pytest.MonkeyPatch, settings_overri
         w.fail_embed = BackendUnavailableError("provider down", operation="embed")
     elif name == "embedder past its deadline":
         w.fail_embed = EmbedTimeoutError("embedding took past its deadline")
+    elif name == "embedder down after its client's retries":
+        w.fail_embed = ProviderUnavailableError("no answer", provider="openai", model="m")
     elif name == "embedder defect":
         w.fail_embed = ValueError("the provider answered 3 vectors for 4 inputs")
     else:
@@ -2299,6 +2398,7 @@ FAULTS = [
     ("bucket refuses the artifact's write", "retries_exhausted"),
     ("embedder down", "retries_exhausted"),
     ("embedder past its deadline", "retries_exhausted"),
+    ("embedder down after its client's retries", "retries_exhausted"),
     ("embedder defect", "internal"),
     ("document row refused after the chunks", "internal"),
 ]

@@ -36,12 +36,14 @@ InspectSeverity = Literal["info", "warning"]
 # bad_content: the extractor rejected the file, or the server refused what it made of it
 #   (an incomplete extraction without allow_partial, no text, too many chunks, a row
 #   Postgres cannot store);
-# retrying: an open job whose last attempt hit another outage (a store or embedder), or a
-#   retried job a worker is running again; retries_exhausted: failed after such an outage
-#   used up knowledge_ingest_max_attempts, or after runs cut off before they finished;
+# retrying: an open job whose last attempt hit another outage (a store or embedder), a
+#   retried job a worker is running again, or a published transcript's job waiting out a
+#   store outage to write its turn map (`turn_map_retrying`, its document served);
+#   retries_exhausted: failed after such an outage used up knowledge_ingest_max_attempts,
+#   or after runs cut off before they finished;
 # revision_conflict: a later write of the source landed first; cancelled (a pending job
-#   with a cancel requested is cancelled already); internal: a server defect; "" when it
-#   did not fail.
+#   with a cancel requested is cancelled already, unless it is a published transcript's
+#   waiting to write its turn map); internal: a server defect; "" when it did not fail.
 FailureClass = Literal[
     "",
     "extractor_unavailable",
@@ -290,6 +292,11 @@ class DocumentRevision(BaseModel):
     retired_at: datetime | None = None
     # Its chunks under the embedding model it was written with.
     passages: int
+    # What the revision's write changes and why, as sent, and the person who published
+    # it from an agent's draft ('' for a direct write): the live revision's, and an
+    # earlier one's while its published draft is kept (30 days).
+    change_note: str = ""
+    published_by: str = ""
 
 
 class InspectDocument(BaseModel):

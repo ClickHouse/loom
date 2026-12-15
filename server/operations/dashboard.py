@@ -55,6 +55,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "code.backport_gaps",
             "code.bisect_candidates",
             "code.blame_range",
+            "code.branch.diff",
+            "code.catch_up",
             "code.conventions",
             "code.coverage_claim",
             "code.edit_context",
@@ -79,6 +81,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "code.trace",
             "code.verify",
             "code.verify_citations",
+            "code.why",
         ),
         CODE_QUESTION,
     ),
@@ -104,9 +107,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "conversation.append",
             "conversation.compact",
             "conversation.import",
-            "decision.chain",
             "decision.outcome",
-            "decision.precedents",
             "decision.record",
             "help.get",
             "help.search",
@@ -154,8 +155,11 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "profile.render",
             "profile.replace",
             "profile.structured",
+            # an agent asks a person and waits for the answer
+            "question.ask",
             "run.begin",
             "run.complete",
+            "run.intent",
             "run.progress",
             "session.brief_save",
             "task.heartbeat",
@@ -218,6 +222,11 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ("org.sso.delete", "org.sso.get", "org.sso.set"),
         "an org admin sets up the org's own sign-in connection once, from the API or an SDK, "
         "with values from their identity provider's console",
+    ),
+    dict.fromkeys(
+        ("org.domain.add", "org.domain.list", "org.domain.remove", "org.domain.verify"),
+        "an org admin verifies the org's mail domain once, from the API or an SDK, and "
+        "publishes the TXT record it answers in their DNS provider's console",
     ),
     dict.fromkeys(
         ("org.issuers.delete", "org.issuers.get", "org.issuers.set"),
@@ -295,7 +304,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "the assistant agent's SQL tool; no dashboard page calls it until the Assistant "
             "page's chat"
         ),
-        "knowledge.draft_decide": "decided over HTTP by a person",
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"
         ),

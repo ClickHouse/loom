@@ -433,9 +433,11 @@ async def _held_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The retired-version purge's statements: the keyset walk over the retired versions,
     the documents of a namespace whose versions may go, whether it holds a posting, the
-    deletes of chunks, postings and retirement rows, and the read of unfinished mutations."""
+    deletes of chunks, postings and retirement rows, the read of unfinished mutations, and
+    the read and delete of the turn maps of revisions no longer served."""
     from datetime import datetime
 
+    from server.knowledge.store import discussion_turns
     from server.knowledge.store import retired_purge as store
 
     before = datetime(2031, 5, 1)
@@ -450,13 +452,137 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.delete_postings(ch, ORG, NS, versions)
     await store.delete_supersessions(ch, ORG, NS, versions)
     await store.unfinished_mutations(ch)
+    # the turn maps of the revisions the batch's documents no longer serve
+    await discussion_turns.revisions_of(ch, ORG, NS, ["doc://a"])
+    await discussion_turns.delete_revisions(ch, ORG, NS, [("doc://a", 2)])
+
+
+# A purge's step 0 finds one address with one older version, one parse, one chunk
+# version and one dataset, and the original stays needed, so every delete renders.
+_PURGE_ROWS = rows_by_substring(
+    {
+        "AS vfloor": [
+            {
+                "source_uri": "doc://a",
+                "vfloor": 5,
+                "blobs": ["sha-a"],
+                "artifacts": [],
+                "doc_ids": ["00000000-0000-0000-0000-00000000000a"],
+            }
+        ],
+        "AS pfloor": [{"source_uri": "doc://a", "pfloor": 3}],
+        "SELECT DISTINCT source_uri, doc_version": [{"source_uri": "doc://a", "doc_version": 4}],
+        "SELECT DISTINCT source_uri, dataset_id": [{"source_uri": "doc://a", "dataset_id": "ds-1"}],
+        "SELECT sha FROM (": [{"sha": "sha-a"}],
+    }
+)
+
+
+async def _document_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The privacy purge of documents: step 0's reads, every delete of a whole purge or
+    one below a revision, the residue counts and the read of unfinished mutations. The
+    vector request writes nothing here (no namespace has an index); the memory index's
+    case renders the purge window's write."""
+    from server.knowledge.store import document_purge as P
+
+    uri = "doc://a"
+    if c["whole"]:
+        floors: dict[str, Any] = {
+            "removed_doc_ids": {uri: {"00000000-0000-0000-0000-00000000000a"}},
+            "removed_at": {uri: datetime(2031, 1, 1)},
+        }
+    else:
+        floors = {"below_revision": {uri: 3}}
+    await P.purge_documents(ORG, NS, [uri], vectors="window", **floors, ch=ch)
+    await P.residue_by_uri(ORG, NS, [uri], **floors, ch=ch)
+    await P.unfinished_mutations(postings=True, ch=ch)
+
+
+async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every statement on `loom.document_removals`: the record reads by address, the
+    keyset pages by state with each filter, the purge worker's walk and lag, the hold
+    release's reads, a rewrite and the finished records' selection and delete."""
+    from server.knowledge.app.removal_audit import address_sha256
+    from server.knowledge.domain.removals import Removal
+    from server.knowledge.store import document_removals as R
+
+    h = address_sha256("doc://a")
+    await R.latest(ORG, NS, [h], ch=ch)
+    await R.records_of_cause(ORG, NS, [h], "retention", ch=ch)
+    await R.removed_records(ORG, NS, [h], ch=ch)
+    await R.removals_where(ORG, NS, state="deferred", limit=10, ch=ch)
+    await R.removals_where(
+        ORG,
+        NS,
+        state="candidate",
+        kind="privacy",
+        cause="rule",
+        change_id="c1",
+        source_name="drive",
+        after=(h, "r1"),
+        limit=10,
+        ch=ch,
+    )
+    await R.deferred_uris(ORG, NS, source_name="drive", ch=ch)
+    await R.deferred_namespaces(ch=ch)
+    await R.due_for_purge(("", "", "", ""), 10, ch=ch)
+    await R.oldest_removed_age_s(ch=ch)
+    record = Removal(
+        removal_id="r1",
+        kind="privacy",
+        cause="retention",
+        state="removed",
+        source_name="drive",
+        item_type="other_document",
+        item_time=None,
+        hold_ids=(),
+        pass_id="p1",
+        source_uri="doc://a",
+        address_sha256=h,
+    )
+    await R.rewrite(ORG, NS, [record], state="purged", hold_ids=None, pass_id="p2", ch=ch)
+    cut, _ = await R.expired_finished_keys(ch=ch)
+    await R.delete_finished(ORG, NS, [(h, "r1")], cut=cut, ch=ch)
+
+
+async def _decision_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The decision purge's statements: the ids, records and shared keys read first,
+    the reads of unfinished mutations and of rows a mutation table holds, every delete
+    and mutation, the graph rows only the purged keys link, and the residue."""
+    from server.memory.store import decision_purge as D
+
+    keys = ["decision:a"]
+    ids = {"decision:a": {"00000000-0000-0000-0000-00000000000a"}}
+    await D.incarnations(ORG, NS, keys, ch=ch)
+    await D.record_ids(ORG, NS, keys, ch=ch)
+    await D.shared_keys(ORG, NS, keys, ch=ch)
+    await D.unfinished_mutations(ch=ch)
+    for table in D.MUTATION_TABLES:
+        await D.holds_rows(table, ORG, NS, keys, ids, ch=ch)
+    await D.delete_rows(ORG, NS, keys, ids, ["rec-1"], ch=ch)
+    await D.delete_entity_rows(ORG, NS, ids, ch=ch)
+    for pair in D.GRAPH_PAIRS:
+        await D.graph_owned_only(pair, ORG, NS, keys, ch=ch)
+        await D.delete_graph(pair, ORG, NS, [11], ch=ch)
+    await D.delete_links(ORG, NS, keys, ch=ch)
+    await D.delete_after_graph(ORG, NS, keys, ids, ch=ch)
+    await D.delete_versions(ORG, NS, keys, ch=ch)
+    await D.delete_heads(ORG, NS, keys, ch=ch)
+    await D.residue(ORG, NS, keys, ids, ch=ch)
+
+
+# A mutation table holds a row of the ids, so both entity mutations render.
+_DECISION_PURGE_ROWS = rows_by_substring({"LIMIT 1": [{"1": 1}]})
 
 
 def _relink_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     """A retired row's sort key for the first read of the retired rows, so the read of
-    their heads is rendered too."""
+    their heads is rendered too, and a triple a row links, so the read of the links of
+    what it carries is."""
     if "status = 'superseded'" in sql and "FINAL" not in sql:
         return [{"agent": "bot", "user_id": "u1", "session_id": "s1", "memory_key": "k1"}]
+    if "SELECT DISTINCT subject, relation, object" in sql:
+        return [{"subject": "alice", "relation": "know", "object": "bob"}]
     return []
 
 
@@ -468,11 +594,13 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
     a key link, every key link and those seen since a time), the rest of what a page's
     rows lack, the rows linking a fact at another value (every row, and those written
     since a time), the rows retired behind another and their heads, the links and
-    values of a page's rows, and the write path's judgement of the pairs a row holds by
-    its key's link."""
+    values of a page's rows, and the write path's judgement of a page's rows as the
+    relink reads it, with heads in two steps: the triples and pairs a row holds by its
+    key's link, the links of what a row carries, and the rows along a retirement."""
     from datetime import datetime
+    from types import SimpleNamespace
 
-    from server.memory.app import projections
+    from server.memory.app import graph_holders, projections, triple_follow, triple_projections
     from server.memory.store import graph_relink as store
 
     scope = {"org": ORG, "namespace": NS}
@@ -501,6 +629,11 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.triple_links_of(ch, **scope, rows=[row])
     await store.values_of(ch, **scope, rows=[row])
     await projections.pairs_held_by_key(ch, **scope, pairs=[("alice", "bob")], rows=[row])
+    space = SimpleNamespace(**scope)
+    winner = "0b5e7c1d-2f3a-4b6c-8d9e-0a1b2c3d4e5f"
+    await graph_holders.unlinked_holders(ORG, NS, [("alice", "know", "bob")], ch=ch, rows=[row])
+    await triple_projections.link_carried_facts(space, [row], ch=ch, two_step=True)
+    await triple_follow.kept_links(space, [(row, winner)], ch=ch)
 
 
 async def _vector_retirement(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -723,6 +856,27 @@ def cases() -> list[Case]:
             rows=_relink_rows,
         ),
         Case("workers.retired_purge", "server.knowledge.store.retired_purge", _retired_purge, {}),
+        Case(
+            "workers.document_purge",
+            "server.knowledge.store.document_purge",
+            _document_purge,
+            {"whole": (True, False)},
+            rows=_PURGE_ROWS,
+        ),
+        Case(
+            "workers.document_removals",
+            "server.knowledge.store.document_removals",
+            _document_removals,
+            {},
+            rows=rows_by_substring({"AS cut": [{"cut": datetime(2031, 1, 1, tzinfo=UTC)}]}),
+        ),
+        Case(
+            "workers.decision_purge",
+            "server.memory.store.decision_purge",
+            _decision_purge,
+            {},
+            rows=_DECISION_PURGE_ROWS,
+        ),
         Case(
             "workers.vector_retirement",
             "server.memory.store.embeddings",

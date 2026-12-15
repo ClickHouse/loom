@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -14,8 +15,9 @@ from typing import Any
 from uuid import UUID
 
 from server.core import jobs, lease_writes, leases, pg, rmt_carry
-from server.core.ch import class_timeout_s, sequential_reads, statement_timeout, write_limit_s
+from server.core.ch import class_timeout_s, sequential_reads, statement_timeout
 from server.core.ch_params import chunks
+from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import BackendUnavailableError
 from server.core.lease_writes import fenced
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -41,10 +43,10 @@ from server.erasure.store.predicates import (
     NS_IN,
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
+    PERSON_TASKS,
     RECEIPT_NS_BEFORE,
     RECEIPT_READER,
     RECEIPT_READER_UP_TO,
-    REMINDER_ACCOUNTS,
     REPORT_FILED,
     REPORT_MAINTAINED,
     REPORT_REASON_BY,
@@ -240,12 +242,14 @@ async def drop_instance_transfers(
     the statements name the transfers read here as parameters (a mutation with a subquery
     is refused on a replicated table), so a transfer named after the read keeps its org
     row and fails the census. Every read is sequential: the rows were written on any
-    replica. Under the Postgres authority a transfer kept as a job is cancelled first, its
-    token raised so its run writes nothing more, and the step waits out that run's lease
-    before it deletes the parts, then deletes the job before the org rows. Returns the org
-    rows deleted."""
+    replica. Under the Postgres authority, where a transfer is a job, the job is cancelled
+    first, its token raised so its run writes nothing more, and the step waits out that
+    run's lease before it deletes the parts, then deletes the job in place of the ledger's
+    rows; it refuses while the ledger still holds one of the transfers, which only a boot
+    carries into a job. Returns the org rows deleted."""
     del scope  # a bundle is dropped whole
     ch = ch or _default_client()
+    is_pg = pg.enabled()
     total = 0
     with sequential_reads():
         found = await ch.query_all(
@@ -253,10 +257,11 @@ async def drop_instance_transfers(
             params={"org": org},
         )
         for ids in chunks(sorted(str(r["transfer_id"]) for r in found)):
-            params = {"ids": ids, "deleted": DELETED_VERSION}
+            params = {"ids": ids}
             named = "transfer_id IN {ids:Array(String)}"
-            job_ids = [UUID(t) for t in ids] if pg.enabled() else []
-            if job_ids:
+            job_ids = [UUID(t) for t in ids] if is_pg else []
+            if is_pg:
+                await _require_carried(ids, ch)
                 await pg.wait_out(
                     await jobs.fence_ids(transfer_jobs.ORG, transfer_jobs.KIND, job_ids)
                 )
@@ -269,36 +274,10 @@ async def drop_instance_transfers(
                 final=False,
                 ch=ch,
             )
-            await ch.execute(
-                "INSERT INTO loom.instance_transfers SELECT * REPLACE ("
-                "{deleted:UInt64} AS version, 'deleted' AS status, '' AS map_yaml, "
-                "'' AS result, '' AS error) FROM (SELECT * FROM loom.instance_transfers FINAL "
-                "WHERE id IN {ids:Array(String)})",
-                params=params,
-            )
-            # The org rows are the only way back to a transfer: keep them until every
-            # transfer reads as deleted.
-            live = await ch.query_one(
-                "SELECT count() AS n FROM loom.instance_transfers FINAL "
-                "WHERE id IN {ids:Array(String)} AND status != 'deleted'",
-                params=params,
-            )
-            if live and live["n"]:
-                raise BackendUnavailableError(
-                    f"{live['n']} instance transfers are not deleted yet; retry erasure"
-                )
-            older = "id IN {ids:Array(String)} AND version < {deleted:UInt64}"
-            await count_then_mutate(
-                "loom.instance_transfers",
-                count_where=older,
-                mutation="DELETE",
-                mutation_where=older,
-                params=params,
-                final=False,
-                ch=ch,
-            )
-            if job_ids:
+            if is_pg:
                 await jobs.delete_ids(transfer_jobs.ORG, transfer_jobs.KIND, job_ids)
+            else:
+                await _end_ledger_transfers(ids, ch)
             total += await delete_scoped(
                 "loom.instance_transfer_orgs",
                 org=org,
@@ -307,6 +286,57 @@ async def drop_instance_transfers(
                 ch=ch,
             )
     return total
+
+
+async def _require_carried(ids: list[str], ch: _CHClient) -> None:
+    """Refuse while the ledger holds one of the transfers `ids`. Under the Postgres
+    authority only a boot carries a ledger transfer into a job, and an erasure run before
+    it (a CLI command in the upgrade's stop) finds no job to delete: the boot would carry
+    the transfer's map and result into a job no org row finds."""
+    left = await ch.query_one(
+        "SELECT count(DISTINCT id) AS n FROM loom.instance_transfers "
+        "WHERE id IN {ids:Array(String)}",
+        params={"ids": ids},
+    )
+    if left and left["n"]:
+        raise BackendUnavailableError(
+            f"{left['n']} instance transfers are in the ledger until a server boots and "
+            "carries them into jobs; retry erasure after that"
+        )
+
+
+async def _end_ledger_transfers(ids: list[str], ch: _CHClient) -> None:
+    """Leave each transfer of `ids` deleted in the ledger, at the version no later write
+    replaces, with no map, result, error or older version."""
+    params = {"ids": ids, "deleted": DELETED_VERSION}
+    await ch.execute(
+        "INSERT INTO loom.instance_transfers SELECT * REPLACE ("
+        "{deleted:UInt64} AS version, 'deleted' AS status, '' AS map_yaml, "
+        "'' AS result, '' AS error) FROM (SELECT * FROM loom.instance_transfers FINAL "
+        "WHERE id IN {ids:Array(String)})",
+        params=params,
+    )
+    # The org rows are the only way back to a transfer: keep them until every
+    # transfer reads as deleted.
+    live = await ch.query_one(
+        "SELECT count() AS n FROM loom.instance_transfers FINAL "
+        "WHERE id IN {ids:Array(String)} AND status != 'deleted'",
+        params=params,
+    )
+    if live and live["n"]:
+        raise BackendUnavailableError(
+            f"{live['n']} instance transfers are not deleted yet; retry erasure"
+        )
+    older = "id IN {ids:Array(String)} AND version < {deleted:UInt64}"
+    await count_then_mutate(
+        "loom.instance_transfers",
+        count_where=older,
+        mutation="DELETE",
+        mutation_where=older,
+        params=params,
+        final=False,
+        ch=ch,
+    )
 
 
 async def delete_idempotency_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
@@ -984,63 +1014,20 @@ async def delete_skills_by_namespace(
     )
 
 
-# Each ClickHouse suite table and the Postgres table that holds its rows under the
-# Postgres authority.
-_SUITE_TABLES = tuple(PG_TABLES.items())
-
-
 async def delete_knowledge_suites_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Erase the namespace's regression suites: every revision, with the cases and
-    answers its administrators wrote, every result set recorded for them and every draft
-    case filed for them, dismissed ones included. Mutations, whose rewrite costs each
-    table's size: a suite is a few rows, a result set is one row a run, and a draft is
-    one row and one more when dismissed. Under the Postgres authority, Postgres's rows
-    too, under the namespaces' suite locks (`_erase_suites_locked`)."""
-    names = sorted({namespace} if isinstance(namespace, str) else set(namespace))
-    # A name Postgres cannot store has no Postgres row.
-    storable = (
-        [] if not pg.enabled() or pg.unstorable(org) else [n for n in names if not pg.unstorable(n)]
-    )
+    """Erase the namespace's regression suites from ClickHouse: every revision, with the
+    cases and answers its administrators wrote, every result set recorded for them and every
+    draft case filed for them, dismissed ones included. Mutations, whose rewrite costs each
+    table's size: a suite is a few rows, a result set is one row a run, and a draft is one
+    row and one more when dismissed. Under the Postgres authority these are the rows a
+    ClickHouse-only deployment left; `pg_suites.delete` deletes Postgres's."""
     total = 0
-    if rest := [n for n in names if n not in storable]:
-        # With none storable, `namespace` as given: the ClickHouse authority's statements.
-        ns = rest if storable else namespace
-        for table, _ in _SUITE_TABLES:
-            total += await delete_scoped(
-                table, org=org, scope_where=NS_EQ, params={"ns": ns}, ch=ch
-            )
-    if not storable:
-        return total
-    return total + await _erase_suites_locked(org, storable, ch)
-
-
-async def _erase_suites_locked(org: str, names: list[str], ch: _CHClient | None) -> int:
-    """Under the namespaces' suite locks, the three tables' ClickHouse rows (those a
-    ClickHouse-only deployment wrote before the copy into Postgres), then their Postgres
-    rows, committed. The boot's copy reads and inserts a page under the same lock, so it
-    never brings back a row this deleted."""
-    # The saga's reserved long session: no statement timeout. The transaction sends
-    # nothing to Postgres while the three ClickHouse deletes wait for their mutations,
-    # one after another, so its idle timeout covers all three waits.
-    idle_ms = int((len(_SUITE_TABLES) * erasure_mutations.scoped_delete_bound_s() + 10) * 1000)
-    async with pg.dedicated(session_class="long") as conn, conn.transaction():
-        await conn.execute(f"SET LOCAL idle_in_transaction_session_timeout = {idle_ms}")
-        await pg.lock_suites(conn, org, names, exclusive=True)
-        total = 0
-        with statement_timeout(write_limit_s()):
-            for ch_table, _ in _SUITE_TABLES:
-                total += await delete_scoped(
-                    ch_table, org=org, scope_where=NS_EQ, params={"ns": names}, ch=ch
-                )
-        for _, pg_table in _SUITE_TABLES:
-            status = await conn.execute(
-                f"DELETE FROM {pg_table} WHERE org = $1 AND namespace = ANY($2::text[])",
-                org,
-                names,
-            )
-            total += int(status.split()[-1])
+    for ch_table in PG_TABLES:
+        total += await delete_scoped(
+            ch_table, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+        )
     return total
 
 
@@ -1120,21 +1107,25 @@ async def delete_tasks_by_namespace(
         return await _delete_many(_TASK_TABLES, org, NS_EQ, {"ns": namespace}, ch)
 
 
-async def delete_reminder_tasks_by_user(
+async def delete_person_tasks_by_user(
     org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Every row version of every reminder task whose brief names the user under any of
-    their spellings (`REMINDER_ACCOUNTS`), in every namespace of the org: one mutation by
-    predicate, under the lease `delete_tasks_by_namespace` holds. A reminder's events
-    stay: they hold no brief."""
+    """Every row version of every task that names the user under any of their spellings
+    (`PERSON_TASKS`), in every namespace of the org: a reminder whose brief names them, a
+    question addressed to them or posted by their token. One mutation by predicate, under
+    the lease `delete_tasks_by_namespace` holds. The tasks' events stay: they hold no
+    brief and no question text."""
     async with _tasks_writer_lease(org, ch):
         return await delete_scoped(
             "loom.tasks",
             org=org,
-            scope_where=REMINDER_ACCOUNTS,
+            scope_where=PERSON_TASKS,
             # Sorted, as the label scrub's: a rerun's tag then matches its own pending
             # mutation.
-            params={"spellings": sorted(set(spellings))},
+            params={
+                "spellings": sorted(set(spellings)),
+                "label_actors": label_actors(spellings),
+            },
             ch=ch,
         )
 
@@ -1256,10 +1247,17 @@ async def _delete_run_claims(
 
 
 # What Loom keeps about runs beside their run row. Each row carries the run's identity
-# tuple, and in `actor` the run's person (live state) or the principal that reported the
-# row (a check: the run's person, or a CI job's token). A plugin run's `user_id` is '-', so
-# the `actor` arm of `CODE_CALLER` is what finds a person's rows.
-_RUN_LEDGER_TABLES = ("loom.run_state", "loom.run_checks")
+# tuple, and in `actor` the run's person (live state, a commit link whoever reported it) or
+# the principal that reported the row (a check: the run's person, or a CI job's token; an
+# intent: the run's person, or any writer on a service run, each in a row of their own). A
+# plugin run's `user_id` is '-', so the `actor` arm of `CODE_CALLER` is what finds a
+# person's rows.
+_RUN_LEDGER_TABLES = (
+    "loom.run_state",
+    "loom.run_checks",
+    "loom.run_intents",
+    "loom.code_run_links",
+)
 
 
 async def delete_run_ledger_by_namespace(
@@ -1374,3 +1372,71 @@ async def delete_embedding_cache_for_org(org: str, *, ch: _CHClient | None = Non
     query text (a cache: the cost is misses). Rows a build before `org` wrote
     carry '', which this build's reads never find; the 30-day TTL takes them."""
     return await delete_scoped("loom.embedding_cache", org=org, scope_where="1", params={}, ch=ch)
+
+
+async def scrub_released_holds_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    placed_before: datetime,
+    ch: _CHClient | None = None,
+) -> int:
+    """Each released legal hold placed in or before the second `placed_before`, scrubbed
+    to its number and times: a newer version with no matter name, targets or subjects,
+    then its older versions deleted. Per hold, never per row: deleting only the released
+    versions would let FINAL bring back an active one, and deleting every version would
+    let the number be taken again. An active hold is never in the list (it outlives the
+    erasure, marked `erased_at`), and a released one never changes again. A resumed run
+    writes the holds again with a newer version and deletes the older: the same end."""
+    client = ch or _default_client()
+    names = namespaces_of(namespace)
+    with sequential_reads():
+        rows = await client.query_all(
+            "SELECT namespace, hold_no, placed_at, released_at, erased_at, version "
+            "FROM loom.legal_holds FINAL WHERE org = {org:String} AND namespace IN "
+            "{ns:Array(String)} AND state = 'released' "
+            "AND toStartOfSecond(placed_at) <= {cut:DateTime64(3)}",
+            params={"org": org, "ns": names, "cut": placed_before},
+        )
+    if not rows:
+        return 0
+    version = max(time.time_ns(), max(int(r["version"]) for r in rows) + 1)
+    now = naive_utc_now_ms()
+    await client.insert(
+        "loom.legal_holds",
+        [
+            {
+                "org": org,
+                "namespace": str(r["namespace"]),
+                "hold_no": int(r["hold_no"]),
+                "agent": "-",
+                "user_id": "-",
+                "session_id": "-",
+                "state": "released",
+                "reason": "",
+                "targets": [],
+                "placed_by": "",
+                "placed_at": r["placed_at"],
+                "updated_by": "",
+                "updated_at": now,
+                "released_by": "",
+                "released_at": r["released_at"],
+                "erased_at": r["erased_at"],
+                "version": version,
+            }
+            for r in rows
+        ],
+    )
+    held = [(str(r["namespace"]), int(r["hold_no"])) for r in rows]
+    for chunk in chunks(held):
+        await delete_scoped(
+            "loom.legal_holds",
+            org=org,
+            scope_where=(
+                f"{NS_IN} AND (namespace, hold_no) IN {{nos:Array(Tuple(String, UInt32))}} "
+                "AND version < {v:UInt64}"
+            ),
+            params={"ns": names, "nos": chunk, "v": version},
+            ch=ch,
+        )
+    return len(rows)

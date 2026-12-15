@@ -14,15 +14,17 @@ revises the extractor's own rows instead of writing beside them:
 
 - the key's active record is the extractor's and the support check finds it still stated,
   and its row carries the same files, source, constraint and repository tags: nothing is
-  written but a tags-only write that clears a `source-changed` tag (a pinned or attested
-  row may also gain the repository's tag); with other row fields, an unfrozen one is
+  written but a tags-only write that clears a `source-changed` tag (a frozen row may
+  also gain the repository's tag); with other row fields, an unfrozen one is
   recorded again in its stored words, unless its outcome is recorded: then only its tags
   are reconciled;
-- it is found no longer stated and its row is the extractor's, not pinned or attested, and
-  from this document: recorded again (Revise), unless its outcome is recorded: then it
+- it is found no longer stated and its row is the extractor's, not frozen, and from this
+  document: recorded again (Revise), unless its outcome is recorded: then it
   is tagged `source-changed`;
-- it is found no longer stated and its row is frozen (pinned, or attested in its current
-  form) and from this document: nothing is written, the new body is printed in the run's
+- it is found no longer stated and its row is frozen (pinned, attested in its current
+  form, edited by someone else since it was extracted, restored by a person after its
+  document was removed, or of a content author that could not be read) and from this
+  document: nothing is written, the new body is printed in the run's
   report, and the row is tagged `source-changed`, a tag a later run drops once the
   document says the same again;
 - its row is another writer's or another document's: nothing is written;
@@ -34,13 +36,29 @@ longer stated only when every window says so in two checks (the second without
 candidates), else not judged. A candidate that restates a stored decision not found gone
 is not written, under a new key or the key of a stored decision not found stated: the
 stored row and its stage stand. After the writes, the extractor deletes its rows citing
-this document, unless pinned or attested, that are no longer stated. A row it keeps
-(pinned, attested, or with a recorded outcome) that is no longer stated is tagged
-`source-changed` instead. A row not judged is never flagged or deleted; one that is not
-frozen or acted on is recorded again when the run gives its key and that candidate
-restates no other row not found gone: as the text reads when the words differ, in its
-stored words when only its row fields do. A refused write is reported and the run goes
-on; a model call held for the org (`customer.HOLDS`) stops the run before any write.
+this document, unless frozen, that are no longer stated. A row it keeps (frozen, or with
+a recorded outcome) that is no longer stated is tagged `source-changed` instead. A row
+not judged is never flagged or deleted; one that is not frozen or acted on is recorded
+again when the run gives its key and that candidate restates no other row not found
+gone: as the text reads when the words differ, in its stored words when only its row
+fields do. A refused write is reported and the run goes on; a model call held for the
+org (`customer.HOLDS`) stops the run before any write.
+
+The extractor's rows on this document are those whose lineage edge names the document
+and the row's memory id (`server.memory.app.decision_lineage`,
+docs/architecture/decision-lineage.md): one read of the document's edges. Before it, a
+row citing the document with no edge of its own (an older build mined it, or its edge
+write failed) gets the lineage worker's edge, so the run reads it as its own; a dry run,
+which writes no edge, stops there instead. Finding such rows costs, in each namespace
+an earlier run may have written to, one read of the namespace's extractor rows (a prefix
+of the sort key) anti-joined with their edges, even once every row has an edge. After the
+writes, each row written, revised or found unchanged gets its edge with the
+candidate's quotes; a failed edge write is reported apart from the refusals, and a
+later run or the lineage worker writes an edge it left missing. Each quote is located in
+the document's text and, for a meeting or chat, in the turn map of the mined revision
+(`server.memory.domain.quote_turns`): the speaker, offsets and time come from the map,
+never from the model, and a meeting or chat decision is recorded with `valid_at` = when
+its outcome quote was said, else the item time.
 
 A document outside a repository's code namespace names the repository: its code names
 resolve in the repository's trunk, and the rows go there or stay beside the document,
@@ -59,6 +77,7 @@ import logging
 import time
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import Any, Literal
 
 import httpx
@@ -70,10 +89,14 @@ from server.code.app.prose_candidates import CodeDiscovery, discover_candidates
 from server.code.domain.extract.lang_markdown import is_markdown_path
 from server.code.domain.index.repos import derived_once
 from server.core.background import TaskSet
+from server.core.ch import own_write_reads
 from server.core.errors import LoomServerError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.knowledge.app import discussion_reads
+from server.knowledge.domain.discussion import TurnMap
 from server.llm import customer
 from server.memory.api.models_decision import DecisionRecordInput
+from server.memory.app import decision_lineage
 from server.memory.app import decisions as svc
 from server.memory.domain import decision_extract as dx
 from server.memory.domain.corpus_synthesis import CorpusChunk, Window, windows
@@ -81,30 +104,38 @@ from server.memory.domain.decision_provenance import DecisionProvenance
 from server.memory.domain.decision_schema import CONSTRAINT_TAG, PROPOSED_TAG, SOURCE_CHANGED_TAG
 from server.memory.domain.decision_statement import alternatives, collapse_ws, memory_value
 from server.memory.domain.files import detect_value_files, normalize_files
+from server.memory.domain.lineage import (
+    EXTRACTOR_AGENT,
+    LineageEdge,
+    Quote,
+    citation_prefix,
+    item_time_of,
+    origin_of,
+)
+from server.memory.domain.quote_turns import locate_quotes, said_time
 from server.memory.domain.trust import confirmed, row_content_sha256, verification_state
 from server.memory.store import (
     Identity,
     MemoryRow,
     actors_by_key,
+    decision_sources,
     get_by_key,
-    get_many_by_keys,
-    list_by_namespace,
     live_writer_record,
     memory_rows_by_identity_keys,
 )
+from server.observability import degradations
 from server.observability.genai import llm_stage
 from server.operations.base import Role
 from server.settings.budgets import llm_max_tokens
 
 log = logging.getLogger(__name__)
 
-# One identity for every row the extractor writes: `loom.memory` keys rows by identity, so
-# a key written from another would be a second live row beside the first.
-EXTRACTOR_AGENT = "loom-decisions"
 DESIGN_DOC_TAG = "source-kind:design_doc"
 # A model's reading of a document, ranked below a row someone wrote directly.
 EXTRACTED_CONFIDENCE = 0.5
-_PAGE = 500
+# The edge states of a row the run reads as its own on this document: a deleted edge names
+# no address and a refused one a decision a person marked wrong.
+_OWN_EDGE_STATES = ("live", "kept", "retired")
 
 
 # What a candidate did to the namespace.
@@ -185,7 +216,7 @@ class ExtractReport:
     # "<old key> -> <key>" for each extractor row deleted (or to delete) because it is no
     # longer stated and this run recorded the decision under another key in its place.
     replaced: list[str] = field(default_factory=list)
-    # Keys tagged (or to tag) `source-changed`: frozen rows (pinned or attested), and
+    # Keys tagged (or to tag) `source-changed`: frozen rows (`_frozen_reason`), and
     # rows with a recorded outcome, whose document now says otherwise.
     flagged: list[str] = field(default_factory=list)
     # Keys of rows the retire step keeps that gained (or would gain) the repository's tag;
@@ -198,6 +229,16 @@ class ExtractReport:
     # "<key>: deleted since the run read it" or "<key>: rewritten since the run read it":
     # a read or a write that found its row gone or moved on, a race the next run settles.
     races: list[str] = field(default_factory=list)
+    # "<key>: <error>" for each row written, revised or found unchanged whose lineage
+    # edge may not be written: the edge step failed, possibly after writing some of its
+    # edges. The row stands, and a later run or the lineage worker writes a missing
+    # edge, so this is no refusal: the document is settled.
+    edges_unwritten: list[str] = field(default_factory=list)
+    # Keys whose stored lineage edge changed since the run read it (an erasure stamp, or
+    # another writer's rewrite), so the run's rewrite did not land and the edge stays as
+    # stored. Nothing rewrites a stamped edge, and the lineage worker never rewrites a
+    # row's own edge: only another run on the document updates it. No refusal either.
+    edges_moved: list[str] = field(default_factory=list)
     # The hold (`customer.HOLDS`) that stopped the run's model calls, its reads or its
     # writes: the org's calls are switched off or refused for now. A run held while
     # reading wrote nothing; one held while writing kept what it wrote. Neither retired.
@@ -212,12 +253,41 @@ class ExtractReport:
         return self.held is not None or self.out_of_time
 
 
-def _frozen(row: MemoryRow) -> bool:
-    """The row is frozen against re-extraction: pinned, or attested in its current form,
-    read as memory.get reads it."""
+def _confirmed(row: MemoryRow) -> bool:
+    """A person or a process stands behind the row: pinned, or attested in its current
+    form, read as memory.get reads it."""
     current = row_content_sha256(row)
     state = verification_state(row.verified_by, row.verified_sha256, current)
     return confirmed(row.pinned, state)
+
+
+def _frozen_reason(row: MemoryRow, record: dict[str, Any], state: _Kept) -> str:
+    """Why the extractor must not revise its own row on this document, or ''. Pinned and
+    attested come first. A row whose record holds an outcome is then kept by that record
+    (`svc.has_outcome`), with its own report line: recording the outcome rewrote the
+    row's text, so the frozen rule reads its writer as an edit, and a re-record from the
+    document would drop the outcome. Otherwise the lineage frozen rule over the row and
+    its edge here, read without the outcome tag, which the record answers for. A row
+    whose content author was not read is frozen: it is left as it is."""
+    if _confirmed(row):
+        return "pinned" if row.pinned else "attested"
+    if svc.has_outcome(record):
+        return ""
+    author = state.authors.get(row.memory_key)
+    if author is None:
+        return "unknown"
+    edge = state.edges.get(row.memory_key)
+    return decision_lineage.frozen_by(row, edge, content_author=author, outcome_tag=False)
+
+
+def _frozen(row: MemoryRow, record: dict[str, Any], state: _Kept) -> bool:
+    return _frozen_reason(row, record, state) != ""
+
+
+def _on_this_document(row: MemoryRow, state: _Kept) -> bool:
+    """The row is this document's: the run's lineage edge here names its memory id."""
+    edge = state.edges.get(row.memory_key)
+    return edge is not None and edge.memory_id == row.memory_id
 
 
 def _is_extractor(agent: str, user_id: str, session_id: str) -> bool:
@@ -226,35 +296,7 @@ def _is_extractor(agent: str, user_id: str, session_id: str) -> bool:
 
 def source_resource_id(namespace: str, source_uri: str, section: str) -> str:
     """The citation of a section, in the form context.pack gives a chunk."""
-    return f"knowledge:{namespace}/{source_uri}#{section}"
-
-
-async def cites_document(org: str, resource_id: str, namespace: str, source_uri: str) -> bool:
-    """`resource_id` cites a section of this document: it starts `knowledge:<ns>/<uri>#`,
-    and no longer document `<uri>#<part>` it also starts with has ever been ingested. So a
-    heading holding a `#` ("C# bindings") still cites this document, and `doc#v2#Intro`
-    cites `doc#v2` once that document exists, live or deleted."""
-    from server.knowledge.api.models_knowledge import KnowledgeGetInput
-    from server.knowledge.app.document_reads import ordinary_get
-
-    prefix = source_resource_id(namespace, source_uri, "")
-    if not resource_id.startswith(prefix):
-        return False
-    rest = resource_id[len(prefix) :]
-    for i, ch in enumerate(rest):
-        if ch != "#":
-            continue
-        longer = await ordinary_get(
-            KnowledgeGetInput(
-                org=org,
-                namespace=namespace,
-                source_uri=f"{source_uri}#{rest[:i]}",
-                include_superseded=True,
-            )
-        )
-        if longer.found:
-            return False
-    return True
+    return citation_prefix(namespace, source_uri) + section
 
 
 def _unread_reply(stop_reason: str, cap: int, call: str) -> str:
@@ -309,9 +351,9 @@ def no_model_error() -> str:
 
 
 # What a read or write the run makes may raise, reported per candidate or row (or as the
-# run's error before any model call): a server refusal, or the embedding provider's own
-# error (memory.set and memory.search embed in-process and let an HTTP error or a timeout
-# through as raised).
+# run's error before any model call): a server refusal (an embedding provider that did not
+# answer is PROVIDER_UNAVAILABLE), the provider's refusal of the request, or a timeout
+# (memory.set and memory.search embed in-process and let these through as raised).
 _REPORTED_ERRORS = (HTTPException, LoomServerError, httpx.HTTPError, TimeoutError)
 
 
@@ -497,8 +539,9 @@ async def extract_document(
         report.windows = len(wins)
         # One scan of the extractor's rows on this document and their records, for the prompts
         # and the retire step; rows this run writes are skipped by the retire step.
+        lineage = _Lineage()
         try:
-            own, report.error = await _read_own(org, t, source_uri)
+            own, report.error = await _read_own(org, t, source_uri, lineage, dry_run=dry_run)
         except _REPORTED_ERRORS as e:
             # Before any model call: a run that cannot see its own rows reads nothing.
             report.error = f"could not read the extractor's rows: {_refusal(e)}"
@@ -518,6 +561,7 @@ async def extract_document(
             doc.title or "",
             read_deadline,
         )
+        state.edges, state.authors = lineage.edges, lineage.authors
         if wins and not answered and not report.error:
             report.error = (
                 "no window was read: every model call failed, was answered by the fake model, "
@@ -526,12 +570,118 @@ async def extract_document(
         if report.error:
             # Held, out of time or nothing read: such a run must not write or retire anything.
             return report
+        state.located = await _located(org, namespace, source_uri, doc)
         # An empty TaskSet is falsy: the caller's is told apart from none by `is None`.
         units = TaskSet() if writes is None else writes
         written = await _write_kept(org, t, source_uri, state, dry_run, report, may_write, units)
+        if not dry_run:
+            await _record_edges(org, t, source_uri, doc, state, report, may_write)
         if written is not None:
             await _retire(report, own, state, written, t.row_tag, may_write, units)
         return report
+
+
+async def _located(org: str, namespace: str, source_uri: str, doc: Any) -> _Located:
+    """The mined document as the run reads it: its text, kind, item time and, for a
+    meeting or chat, the turn map of its revision. A map that cannot be read leaves the
+    quotes without turns; mining goes on. A text served without hidden passages no longer
+    holds the revision's character offsets, which an edge's quote ranges count in, so its
+    quotes are stored unlocated: no range and no turn."""
+    meta = doc.metadata or {}
+    origin = origin_of(meta)
+    if doc.hidden_omitted:
+        return _Located("", None, origin, item_time_of(meta))
+    revision = int(doc.revision or 0)
+    turn_map = None
+    if origin in ("meeting", "chat"):
+        try:
+            maps = await discussion_reads.turn_maps(org, namespace, [(source_uri, revision)])
+            turn_map = maps.get((source_uri, revision))
+        except Exception as e:  # noqa: BLE001 — a missing turn map degrades citations, never mining
+            degradations.partial("decisions.extract", "turn_map_unread", e)
+    return _Located(doc.content or "", turn_map, origin, item_time_of(meta))
+
+
+async def _record_edges(
+    org: str,
+    t: Target,
+    source_uri: str,
+    doc: Any,
+    state: _Kept,
+    report: ExtractReport,
+    may_write: Callable[[], bool] | None,
+) -> None:
+    """The lineage edge of each row the run wrote, revised or found unchanged, where the
+    edge read before the writes is missing or `edge_wanted` replaces it: one batch,
+    asked of `may_write` only when there is an edge to write. A rewrite that found the
+    stored edge moved since its read lists its key in `edges_moved`, and a failure lists
+    every key of the batch in `edges_unwritten`, since it may come after part of the
+    batch landed: the rows stand, and a later run or the lineage worker writes a missing
+    edge."""
+    cands = {svc.decision_key(c.category, c.scenario): c for c, _section, _texts in state.kept}
+    keys = [
+        r.memory_key
+        for r in report.records
+        if r.action in ("written", "revised", "unchanged") and r.memory_key in cands
+    ]
+    if not keys:
+        return
+    try:
+        mined = await _wanted_edges(org, t, source_uri, doc, state, cands, keys)
+        if mined and _may_go_on(report, may_write):
+            owner = await _document_owner(org, t.doc_namespace, source_uri)
+            missed = await decision_lineage.record_mined(
+                org, [(row, replace(fresh, doc_user_id=owner)) for row, fresh in mined]
+            )
+            report.edges_moved += [e.key[4] for e in missed]
+    except Exception as e:  # noqa: BLE001 — the decisions are written; a later run or the lineage worker adds their edges
+        log.warning("decisions extract: edges of %s not written: %s", source_uri, e)
+        report.edges_unwritten += [f"{key}: {_refusal(e)}" for key in keys]
+
+
+async def _wanted_edges(
+    org: str,
+    t: Target,
+    source_uri: str,
+    doc: Any,
+    state: _Kept,
+    cands: dict[str, dx.Candidate],
+    keys: list[str],
+) -> list[tuple[MemoryRow, LineageEdge]]:
+    """Each of `keys`' rows citing this document, paired with the edge just mined for it,
+    where `edge_wanted` says the edge read before the writes is to be written."""
+    idents = [(org, t.rows_namespace, EXTRACTOR_AGENT, "-", "-", k) for k in keys]
+    rows = await memory_rows_by_identity_keys(idents, sequential=True)
+    cited = citation_prefix(t.doc_namespace, source_uri)
+    md = {**(doc.metadata or {}), "_tags": doc.tags or []}
+    mined: list[tuple[MemoryRow, LineageEdge]] = []
+    for ident in idents:
+        row = rows.get(ident)
+        if row is None or not row.source_resource_id.startswith(cited):
+            continue
+        quotes = state.quotes.get(row.memory_key) or _quotes(cands[row.memory_key], state.located)
+        fresh = decision_lineage.fresh_edge(
+            org,
+            row,
+            doc_namespace=t.doc_namespace,
+            source_uri=source_uri,
+            section=row.source_resource_id.removeprefix(cited),
+            doc_revision=int(doc.revision or 0),
+            doc_metadata=md,
+            quotes=quotes,
+            check_flags=(),
+        )
+        if decision_lineage.edge_wanted(state.edges.get(row.memory_key), row, fresh):
+            mined.append((row, fresh))
+    return mined
+
+
+async def _document_owner(org: str, namespace: str, source_uri: str) -> str:
+    """The user_id of the document's head (`-` a shared document), '' when it has none."""
+    from server.knowledge.app.document_state import head_facts
+
+    head = (await head_facts(org, namespace, [source_uri])).get(source_uri)
+    return head.user_id if head is not None else ""
 
 
 async def _write_kept(
@@ -578,6 +728,7 @@ async def _write_kept(
                     texts,
                     dry_run,
                     still=state.still.get(key),
+                    state=state,
                 ),
             )
         except customer.HOLDS as e:
@@ -649,18 +800,57 @@ def _windows(chunks: list[CorpusChunk], skipped: set[str], window_chars: int) ->
     return windows(kept, window_chars=window_chars)
 
 
+@dataclass
+class _Lineage:
+    """The run's own rows on this document as their lineage edges name them: key -> the
+    edge here paired with its row, and key -> the author of the row's current content
+    (`decision_sources.content_authors`; a key it lacks has an unknown author)."""
+
+    edges: dict[str, LineageEdge] = field(default_factory=dict)
+    authors: dict[str, str] = field(default_factory=dict)
+
+
+async def _edge_rows(
+    org: str, namespace: str, doc_namespace: str, source_uri: str, states: tuple[str, ...]
+) -> list[tuple[MemoryRow, LineageEdge]]:
+    """The extractor's live rows in `namespace` whose edge in one of `states` cites this
+    document, each with that edge: an edge pairs with its key's row only when it names
+    the row's memory id, since an earlier incarnation's edge names a row that no longer
+    cites the document. The edges are read with sequential consistency: on a replicated
+    ClickHouse a plain read can miss the edges `_backfill` just wrote, and the rows they
+    name would read as another writer's."""
+    with own_write_reads():
+        edges = await decision_sources.edges_of_documents(
+            org, doc_namespace, [source_uri], namespace=namespace
+        )
+    edges = [e for e in edges if e.state in states]
+    if not edges:
+        return []
+    rows = await memory_rows_by_identity_keys([(org, *e.key) for e in edges], sequential=True)
+    return [
+        (row, e)
+        for e in edges
+        if (row := rows.get((org, *e.key))) is not None and row.memory_id == e.memory_id
+    ]
+
+
 async def _read_own(
-    org: str, t: Target, source_uri: str
+    org: str, t: Target, source_uri: str, lineage: _Lineage, *, dry_run: bool
 ) -> tuple[list[tuple[MemoryRow, dict[str, Any]]], str]:
     """The extractor's rows on this document where the run writes, with their records
-    (`_own_records`); and why the run must not go on, or '': its rows for the document are
-    in the other namespace a run may write them to, or carry another repository's tag (any,
-    for a run without `--repo` or a repository with no remote), which the run would drop or
-    add to. Reconcile and retire read one namespace, so going on would leave the document's
+    (`_own_records`), found by their lineage edges, which fill `lineage`; and why the run
+    must not go on, or '': its rows for the document have no edge yet in a dry run
+    (`_backfill`), are in the other namespace a run may write them to
+    (`_rows_elsewhere`), or carry another repository's tag (any, for a run without
+    `--repo` or a repository with no remote), which the run would drop or add to.
+    Reconcile and retire read one namespace, so going on would leave the document's
     decisions in two places, or linked to the wrong repository."""
     from server.code.app.repo_scope import trunk_namespace_of
 
-    rows = await _extractor_rows(org, t.rows_namespace, t.doc_namespace, source_uri)
+    if error := await _backfill(org, t.rows_namespace, t.doc_namespace, source_uri, dry_run):
+        return [], error
+    paired = await _edge_rows(org, t.rows_namespace, t.doc_namespace, source_uri, _OWN_EDGE_STATES)
+    rows = [row for row, _edge in paired]
     tagged = sorted({x for r in rows for x in r.tags if x.startswith("repo:")} - {t.repo_tag})
     if tagged:
         names = await _readable_names(org, set(tagged))
@@ -678,12 +868,55 @@ async def _read_own(
         if other not in checked and not await _may(org, other, Role.VIEWER):
             # Neither the trunk's name nor whether rows are there is the caller's to learn.
             return [], "this document's namespace belongs to a repository you may not read"
-        if await _extractor_rows(org, other, t.doc_namespace, source_uri, first=True):
+        if await _rows_elsewhere(org, other, t.doc_namespace, source_uri):
             return [], (
                 f"this document's decisions are in {org}/{other}; run as the run that wrote "
                 "them (with no --repo, or its --repo and --into), or delete them there first"
             )
+    lineage.edges = {row.memory_key: edge for row, edge in paired}
+    # Sequential, as the rows were read: a replica without a row's newest version would
+    # answer no author, and the run would read its own row as frozen.
+    with own_write_reads():
+        lineage.authors = await decision_sources.content_authors(
+            org, t.rows_namespace, [(r.memory_key, row_content_sha256(r)) for r in rows]
+        )
     return await _own_records(org, t.rows_namespace, rows), ""
+
+
+async def _backfill(
+    org: str, namespace: str, doc_namespace: str, source_uri: str, dry_run: bool
+) -> str:
+    """Give the extractor's rows in `namespace` citing this document that have no lineage
+    edge of their own at it (an older build mined them, or their edge write failed) the
+    edge the lineage worker would, so the run reads them where they are; why the run
+    must not go on, or ''. A dry run writes no edge: it stops when the backfill would
+    write one, since it would read that row as another writer's. A row whose address
+    holds an earlier incarnation's refused or erasure-marked edge gets no edge from
+    either, so it does not stop a dry run."""
+    from server.memory.app import decision_cascade
+
+    doc = (doc_namespace, source_uri)
+    wanted = await decision_cascade.backfill_cited(org, namespace, doc, dry_run=dry_run)
+    if dry_run and wanted:
+        return (
+            f"this document's decisions in {org}/{namespace} have no lineage edge yet; run "
+            "with --apply, which writes them first, or once the lineage worker has"
+        )
+    return ""
+
+
+async def _rows_elsewhere(org: str, other: str, doc_namespace: str, source_uri: str) -> bool:
+    """A live extractor row in `other` cites this document: through its own edge, or with
+    none yet where the backfill would give it one. That edge is counted, not written: the
+    run writes only where its rows go, and a dry run answers as --apply does. An edge
+    alone, or an earlier incarnation's, is no row there."""
+    from server.memory.app import decision_cascade
+
+    states = ("live", "kept", "retired", "refused")
+    if await _edge_rows(org, other, doc_namespace, source_uri, states):
+        return True
+    doc = (doc_namespace, source_uri)
+    return bool(await decision_cascade.backfill_cited(org, other, doc, dry_run=True))
 
 
 async def _readable_names(org: str, tags: set[str]) -> dict[str, str]:
@@ -890,6 +1123,32 @@ class _Kept:
     heir_votes: dict[str, list[tuple[bool, str]]] = field(default_factory=dict)
     # Keys this run recorded (written or revised), which can take a retired row's place.
     recorded: set[str] = field(default_factory=set)
+    # The run's own rows on this document (`_Lineage`): key -> its edge here, and key ->
+    # the author of its current content.
+    edges: dict[str, LineageEdge] = field(default_factory=dict)
+    authors: dict[str, str] = field(default_factory=dict)
+    # The mined document as the run read it, set before the writes.
+    located: _Located | None = None
+    # key -> the located quotes of the candidate written under it, outcome first
+    quotes: dict[str, tuple[Quote, ...]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class _Located:
+    """The mined document's text to locate quotes in ('' when it was served without its
+    hidden passages), turn map (None for a document, or a map not read), kind
+    (`lineage.origin_of`) and item time."""
+
+    doc_text: str
+    turn_map: TurnMap | None
+    origin: str
+    item_time: datetime | None
+
+
+def _quotes(cand: dx.Candidate, loc: _Located | None) -> tuple[Quote, ...]:
+    """The candidate's quotes as its edge stores them, outcome first, located in the
+    document's text and turn map when the run read them."""
+    return locate_quotes(cand.quotes(), loc.doc_text if loc else "", loc.turn_map if loc else None)
 
 
 def _verdict(verdicts: list[bool], windows: int) -> bool | None:
@@ -1196,6 +1455,20 @@ def _own_tags(tags: list[str]) -> set[str]:
     return {t for t in tags if t == CONSTRAINT_TAG or t.startswith("repo:")}
 
 
+def _said(
+    inp: DecisionRecordInput, key: str, cand: dx.Candidate, state: _Kept
+) -> DecisionRecordInput:
+    """`inp`, the record of `key`, with the candidate's quotes located for its edge
+    (`state.quotes`) and, for a meeting or chat, `valid_at` = when its outcome was said:
+    the decision took effect then."""
+    loc = state.located
+    quotes = _quotes(cand, loc)
+    state.quotes[key] = quotes
+    if loc is None or loc.origin not in ("meeting", "chat"):
+        return inp
+    return inp.model_copy(update={"valid_at": said_time(quotes, loc.item_time)})
+
+
 async def _reconcile(
     org: str,
     t: Target,
@@ -1206,21 +1479,22 @@ async def _reconcile(
     dry_run: bool,
     *,
     still: bool | None,
+    state: _Kept,
 ) -> RecordReport:
     """Decide what the candidate does to the target namespace, and do it unless `dry_run`.
     `still`: the support check's verdict on the key's stored row, when it is the
     extractor's on this document (None: not judged, and a frozen or acted-on row is then
-    left as it is)."""
+    left as it is). The row is this document's when its lineage edge here names it."""
     namespace = t.rows_namespace
     files, signals, unresolved, complete = await resolve_mentions(
         org, t.code_namespace, cand, texts
     )
     # A path the document writes out (`src/Storages/MergeTreeData.cpp`) is a file too; the
     # explicit list turns off decision.record's own detection, so it is merged in here.
-    cited = "\n".join(cand.quotes())
-    files = normalize_files([*files, *detect_value_files(cited)])
+    files = normalize_files([*files, *detect_value_files("\n".join(cand.quotes()))])
     inp = _record_input(org, t, source_uri, cand, section, files)
     key = svc.decision_key(inp.category, inp.scenario)
+    inp = _said(inp, key, cand, state)
     rec = RecordReport(key, "written", record_body(inp), signals, unresolved)
     writer = await live_writer_record(org, namespace, key)
     if writer is None:
@@ -1254,8 +1528,9 @@ async def _reconcile(
             # rather than drop one an earlier run resolved.
             inp = inp.model_copy(update={"files": list(row.files)})
             rec.body["files"] = list(row.files)
-        this_doc = await cites_document(org, row.source_resource_id, t.doc_namespace, source_uri)
-        ours = this_doc and _is_extractor(writer.agent, writer.user_id, writer.session_id)
+        ours = _on_this_document(row, state) and _is_extractor(
+            writer.agent, writer.user_id, writer.session_id
+        )
         record = svc.parse_record_json(writer.record_json)
         same = ours and still is True
         if same:
@@ -1266,16 +1541,17 @@ async def _reconcile(
                 rec.note = f"the document reads as {read_as}; the row keeps its stage {inp.stage}"
         # Our own row is revised for its files, source, constraint or repository tag too: a
         # document extracted before its code was indexed gains its files on a later run.
-        stale_row = ours and not _frozen(row) and not _same_row(row, inp)
+        frozen = _frozen_reason(row, record, state) if ours else ""
+        stale_row = ours and not frozen and not _same_row(row, inp)
         if same and not stale_row:
-            return await _unchanged(rec, row, t, dry_run=dry_run)
+            return await _unchanged(rec, row, t, dry_run=dry_run, frozen=bool(frozen))
         if ours and still is None:
-            again = await _unjudged(rec, row, record, inp, t, dry_run=dry_run)
+            again = await _unjudged(rec, row, record, inp, t, dry_run=dry_run, state=state)
             if again is None:
                 return rec
             inp = again
-        if _frozen(row) and ours:
-            return await _flag_frozen(rec, row, t, dry_run)
+        if frozen:
+            return await _flag_frozen(rec, row, t, dry_run, frozen)
         if not ours:
             return _not_ours(rec, writer, row)
         if svc.has_outcome(record):
@@ -1307,12 +1583,13 @@ async def _unjudged(
     t: Target,
     *,
     dry_run: bool,
+    state: _Kept,
 ) -> DecisionRecordInput | None:
     """The extractor's row the support check gave no verdict on: None when it is left as
     it is (`rec` unchanged, linked to the repository as the retire step links a row it
     keeps), else the input to record again, in the stored words when only the row's fields
     changed. Either way its `source-changed` tag stays: no verdict clears nothing."""
-    if _left_unjudged(row, record, inp):
+    if _left_unjudged(row, record, inp, state=state):
         rec.action = "unchanged"
         rec.note = "the support check gave no verdict on the row; left as it is"
         await _reconcile_tags(rec, row, dry_run, t.row_tag, judged=False)
@@ -1325,10 +1602,12 @@ async def _unjudged(
     return inp
 
 
-def _left_unjudged(row: MemoryRow, record: dict[str, Any], inp: DecisionRecordInput) -> bool:
+def _left_unjudged(
+    row: MemoryRow, record: dict[str, Any], inp: DecisionRecordInput, *, state: _Kept
+) -> bool:
     """A row the support check gave no verdict on stays as it is when it is frozen or acted
     on (flagged only on a verdict), or when the read words it as stored."""
-    if _frozen(row) or svc.has_outcome(record):
+    if _frozen(row, record, state) or svc.has_outcome(record):
         return True
     return _same_words(record, inp) and _same_row(row, inp)
 
@@ -1346,28 +1625,40 @@ def _not_ours(rec: RecordReport, writer: Any, row: MemoryRow) -> RecordReport:
 
 
 async def _unchanged(
-    rec: RecordReport, row: MemoryRow, t: Target, *, dry_run: bool
+    rec: RecordReport, row: MemoryRow, t: Target, *, dry_run: bool, frozen: bool
 ) -> RecordReport:
     """The extractor's own row on this document, still stated: nothing is written but
     tags. A row that is not frozen reached here with its repository and constraint tags
     the same already; only a `source-changed` tag can still be cleared."""
     rec.action = "unchanged"
-    await _reconcile_tags(rec, row, dry_run, t.row_tag if _frozen(row) else "")
+    await _reconcile_tags(rec, row, dry_run, t.row_tag if frozen else "")
     return rec
 
 
-async def _flag_frozen(rec: RecordReport, row: MemoryRow, t: Target, dry_run: bool) -> RecordReport:
-    """A pinned or attested (frozen) row of this document the document now contradicts:
-    flagged, and the new body printed in the run's report under the row's identity (a
-    pinned writer row refuses decision.record)."""
+# What a frozen row's report line says, by why it is frozen: the frozen row is kept, and
+# the new body is printed for a person to send.
+_FROZEN_NOTES = {
+    "pinned": "pinned; the document now says otherwise; to accept this body, unpin the row "
+    "with memory.unpin, then send it",
+    "attested": "attested; the document now says otherwise; to accept this body, send it "
+    "and attest the new decision again with memory.verify",
+    "edited": "edited since it was extracted; the document now says otherwise; to accept "
+    "this body, send it",
+    "restored": "restored by a person after its document was removed; the document now says "
+    "otherwise; to accept this body, send it",
+    "unknown": "who wrote its current text could not be read, so it is kept; to accept "
+    "this body, send it",
+}
+
+
+async def _flag_frozen(
+    rec: RecordReport, row: MemoryRow, t: Target, dry_run: bool, reason: str
+) -> RecordReport:
+    """A frozen row of this document (`reason`, from `_frozen_reason`) the document now
+    contradicts: flagged, and the new body printed in the run's report under the row's
+    identity (a pinned writer row refuses decision.record)."""
     rec.body.update(agent=row.agent, user_id=row.user_id, session_id=row.session_id)
-    rec.note = (
-        "pinned; the document now says otherwise; to accept this body, unpin the row "
-        "with memory.unpin, then send it"
-        if row.pinned
-        else "attested; the document now says otherwise; to accept this body, send it "
-        "and attest the new decision again with memory.verify"
-    )
+    rec.note = _FROZEN_NOTES[reason]
     rec.action = await _flag(rec, row, dry_run, t.row_tag)
     return rec
 
@@ -1425,7 +1716,7 @@ async def _frozen_restatement(
         # Every identity's row of the key, read exactly: a frozen one may sit beside a
         # newer one that is not.
         for row in await _rows_of_key(org, namespace, hit.memory_key):
-            if row.memory_type == "decision" and _frozen(row):
+            if row.memory_type == "decision" and _confirmed(row):
                 return row
     return None
 
@@ -1612,42 +1903,6 @@ async def _audit(op_name: str, inp: Any) -> None:
     )
 
 
-async def _extractor_rows(
-    org: str, namespace: str, doc_namespace: str, source_uri: str, *, first: bool = False
-) -> list[MemoryRow]:
-    """The extractor's live decision rows in `namespace` citing this document (in
-    `doc_namespace`), or only the first one found with `first`, whole: listed a page at a
-    time (the listing carries no source), each page read back in one bulk read. The cost
-    grows with every decision the extractor holds in the namespace, not with this
-    document's: no store read filters on `source_resource_id`."""
-    ident = Identity(
-        org=org, namespace=namespace, agent=EXTRACTOR_AGENT, user_id="-", session_id="-"
-    )
-    out: list[MemoryRow] = []
-    offset = 0
-    while True:
-        page = await list_by_namespace(
-            ident,
-            scope=WHOLE_NAMESPACE,
-            memory_type="decision",
-            order_by="memory_key_asc",
-            limit=_PAGE,
-            offset=offset,
-            preview=True,  # only the keys are used; the rows are read whole below
-        )
-        offset += len(page)
-        rows = await get_many_by_keys(
-            ident, [r.memory_key for r in page], scope=WHOLE_NAMESPACE, strong=True
-        )
-        for row in rows:
-            if await cites_document(org, row.source_resource_id, doc_namespace, source_uri):
-                out.append(row)
-                if first:
-                    return out
-        if len(page) < _PAGE:
-            return out
-
-
 async def _retire(
     report: ExtractReport,
     own: list[tuple[MemoryRow, dict[str, Any]]],
@@ -1658,8 +1913,8 @@ async def _retire(
     writes: TaskSet,
 ) -> None:
     """Contract the extractor's own rows on this document that the support check found no
-    longer stated: delete one that is not frozen; tag a frozen one (pinned or attested),
-    or one with a recorded outcome, `source-changed`. An unfrozen one that this run
+    longer stated: delete one that is not frozen; tag a frozen one (`_frozen_reason`), or
+    one with a recorded outcome, `source-changed`. An unfrozen one that this run
     recorded under another key (its heir) is deleted too, so the decision is not served
     twice. A row still stated stays, even when this run's model did not emit it again,
     and so does a row the check gave no verdict on. The step never drops a
@@ -1671,7 +1926,7 @@ async def _retire(
         if not _may_go_on(report, may_write):
             return
         try:
-            await _whole(writes, _retire_one(report, row, record, state, repo_tag))
+            await _whole(writes, _retire_one(report, row, record, repo_tag, state=state))
         except _REPORTED_ERRORS as e:
             report.refused.append(f"{row.memory_key}: {_refusal(e)}")
 
@@ -1680,8 +1935,9 @@ async def _retire_one(
     report: ExtractReport,
     row: MemoryRow,
     record: dict[str, Any],
-    state: _Kept,
     repo_tag: str,
+    *,
+    state: _Kept,
 ) -> None:
     """The retire step for one of the extractor's rows and its own record; its writes
     raise to the caller, which reports them."""
@@ -1693,27 +1949,34 @@ async def _retire_one(
     if (
         still is False
         and heir in state.recorded
-        and not _frozen(row)
+        and not _frozen(row, record, state)
         and not svc.has_outcome(record)
     ):
-        if await _delete_row(report, row):
+        if await _delete_row(report, row, state.edges.get(key)):
             report.replaced.append(f"{key} -> {heir}")
         return
     if still is False:
         # A row with a recorded outcome is tagged, never deleted, like a pinned one.
-        keep = _frozen(row) or svc.has_outcome(record)
-        await _retire_row(report, row, keep=keep, repo_tag=repo_tag)
+        keep = _frozen(row, record, state) or svc.has_outcome(record)
+        await _retire_row(report, row, state.edges.get(key), keep=keep, repo_tag=repo_tag)
     elif repo_tag:
         # Still stated, or not judged, though the model did not emit it: it stays, linked.
         await _retire_tags(report, row, SOURCE_CHANGED_TAG in row.tags, repo_tag)
 
 
-async def _retire_row(report: ExtractReport, row: MemoryRow, *, keep: bool, repo_tag: str) -> None:
+async def _retire_row(
+    report: ExtractReport,
+    row: MemoryRow,
+    edge: LineageEdge | None,
+    *,
+    keep: bool,
+    repo_tag: str,
+) -> None:
     """Delete the extractor's row by its writer, or tag it `source-changed` (and
     `repo_tag`) when it is to be kept. Reported only once written: a refused write is
     reported as refused instead."""
     if not keep:
-        if await _delete_row(report, row):
+        if await _delete_row(report, row, edge):
             report.retired.append(row.memory_key)
         return
     await _retire_tags(report, row, True, repo_tag)
@@ -1737,9 +2000,10 @@ async def _retire_tags(
         report.linked.append(row.memory_key)
 
 
-async def _delete_row(report: ExtractReport, row: MemoryRow) -> bool:
-    """Delete the extractor's row at the version read (nothing in a dry run); False when
-    it was deleted or rewritten since, which is reported."""
+async def _delete_row(report: ExtractReport, row: MemoryRow, edge: LineageEdge | None) -> bool:
+    """Delete the extractor's row at the version read (nothing in a dry run), and its live
+    edge on this document; False when it was deleted or rewritten since, which is
+    reported."""
     from server.memory.api.models_crud import MemoryDeleteVersionInput
     from server.memory.app.handlers import handle_memory_delete_version
 
@@ -1755,8 +2019,21 @@ async def _delete_row(report: ExtractReport, row: MemoryRow) -> bool:
     out = await handle_memory_delete_version(inp)
     if out.tombstoned:
         await _audit("memory.delete_version", inp)
+        await _drop_edge(row, edge)
     else:
         # Gone, or rewritten since it was read: the next run judges what is there.
         moved = "deleted" if not out.found else "rewritten"
         report.races.append(f"{row.memory_key}: {moved} since the run read it")
     return bool(out.tombstoned)
+
+
+async def _drop_edge(row: MemoryRow, edge: LineageEdge | None) -> None:
+    """Drop the edge of a row the run deleted: nothing it cites is served now. The store
+    drops only a live edge, and keeps an erasure-stamped one, the mark that purges the
+    key's versions."""
+    if edge is None:
+        return
+    try:
+        await decision_sources.drop_edges(row.org, [edge])
+    except Exception as e:  # noqa: BLE001 — the row is deleted; an edge left behind names no served row
+        log.warning("decisions extract: edge of %s not dropped: %s", row.memory_key, e)

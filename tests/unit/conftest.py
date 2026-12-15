@@ -236,6 +236,37 @@ def _no_page_documents(request: pytest.FixtureRequest) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A delete, move, exclusion, retag, source retirement, a turn of namespace
+    retention on and an admin's document or source read read the active legal holds
+    (`server.knowledge.app.legal_holds`), and so does the funnel's backstop. The unit
+    fakes hold no hold, so each read finds none unless a test is marked `legal_holds`
+    and answers it. No `monkeypatch`, as above."""
+    from server.knowledge.store import legal_holds
+
+    names = ("active_rows", "active_rows_in", "active_count", "active_namespaces")
+    before = {name: getattr(legal_holds, name) for name in names}
+    if not request.node.get_closest_marker("legal_holds"):
+
+        async def _none(*_args: Any, **_kwargs: Any) -> list[Any]:
+            return []
+
+        async def _zero(*_args: Any, **_kwargs: Any) -> int:
+            return 0
+
+        async def _no_namespace(*_args: Any, **_kwargs: Any) -> set[str]:
+            return set()
+
+        legal_holds.active_rows = _none  # type: ignore[assignment]
+        legal_holds.active_rows_in = _none  # type: ignore[assignment]
+        legal_holds.active_count = _zero  # type: ignore[assignment]
+        legal_holds.active_namespaces = _no_namespace  # type: ignore[assignment]
+    yield
+    for name, read in before.items():
+        setattr(legal_holds, name, read)
+
+
+@pytest.fixture(autouse=True)
 def _no_upstream_edges(request: pytest.FixtureRequest) -> Iterator[None]:
     """A read that serves memory rows reads the watched edges out of their keys for
     upstream notes (`server.memory.app.upstream`), and the worklist, `memory.health` and
@@ -839,6 +870,17 @@ def _code_registry_read() -> Iterator[None]:
     yield
     common._GATE_DEFAULT_REFUSED.reset(token)
     repos._registry_loaded = before
+
+
+@pytest.fixture(autouse=True)
+def _one_clickhouse_server() -> Iterator[None]:
+    """Each test starts as a process on one ClickHouse server, whose listing is read: no
+    confirm and no unconfirmed marker. A test of a replicated one sets the listing."""
+    from server.core import unconfirmed
+
+    unconfirmed._listing = None
+    yield
+    unconfirmed._listing = None
 
 
 @pytest.fixture(autouse=True)

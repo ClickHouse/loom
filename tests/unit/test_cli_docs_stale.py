@@ -17,15 +17,28 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
+import httpx
 import pytest
-from loom import _checkout
+from loom import _checkout, cli
 from loom._checkout import CheckoutCopies, cited_name
 from loom._section_split import body_sha256
 from loom.cli_docs import CLI_TEXT
 from loom.cli_docs_marks import gone_names, section_ordinal
 
+from server.code.app.repos import repo_slug
+from tests.unit.cli_commands import parsed, session_of
 from tests.unit.cli_notes import NOTED, NOTES
-from tests.unit.docs_cli import BASE_URL, ScriptedServer, Wire, checkout, docs, token, wiring
+from tests.unit.docs_cli import (
+    BASE_URL,
+    NoRepository,
+    ScriptedServer,
+    Wire,
+    checkout,
+    docs,
+    holds_user_info,
+    token,
+    wiring,
+)
 
 COMMIT = "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0"
 NOTE = '"<why it still holds>"'
@@ -230,7 +243,7 @@ def test_each_printed_confirm_line_runs_against_its_row(
     wired(ScriptedServer(knowledge_list=[page(*rows)]))
     code, out, _ = docs(capsys, "stale", "--namespace", "team")
     assert code == 0
-    note = ["--note", "<why it still holds>"]
+    note = ["--org", "acme", "--note", "<why it still holds>"]
     seen = ["--seen", COMMIT[:12], *note]
     expected = [
         ["docs/specs/auth.md", "--repo", "widgets", "--section", "`verifyToken`", *seen],
@@ -318,6 +331,36 @@ def test_each_printed_confirm_line_runs_against_its_row(
         assert (body["namespace"], body["source_uri"]) == (namespace, uri)
         assert body["confirm"] == confirm
         assert body["expected_revision"] == 4
+
+
+def test_a_confirm_line_carries_the_session_options(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the confirm command of a code mark or of a built-from mark leaves out
+    the `--org` and `--server` the list was read with: copied, it confirms a section on
+    the server and org of the default session. Fails too when the options follow the
+    note the reader fills in, when the line is not a command the parser takes, or when
+    a list read with neither option prints one."""
+    rows = [
+        doc("faq.md", mark("Don't retry")),
+        doc("pages/revised.md", source_mark(source_part("revised", "team", "kb/refunds.md", 4))),
+    ]
+    wired(ScriptedServer(knowledge_list=[page(*rows)]))
+    code, out, _ = docs(capsys, "stale", "--namespace", "team", "--server", BASE_URL)
+    assert code == 0
+    by_code, by_source = _act_lines(out)
+    for line in (by_code, by_source):
+        assert line.endswith(f" --org acme --server {BASE_URL} --note {NOTE}")
+        assert session_of(line) == ("acme", BASE_URL, None)
+    confirm = parsed(by_code)
+    assert (confirm.section, confirm.note) == ("Don't retry", "<why it still holds>")
+    assert parsed(by_source).seen_revision == ["knowledge:team/kb/refunds.md@4"]
+    # A run given no session option: the note follows the last word of the command.
+    wired(ScriptedServer(knowledge_list=[page(*rows)]))
+    assert cli.main(["docs", "stale", "--namespace", "team"]) == 0
+    by_code, by_source = _act_lines(capsys.readouterr().out)
+    assert by_code.endswith(f" --seen {COMMIT[:12]} --note {NOTE}")
+    assert by_source.endswith(f" --seen-revision knowledge:team/kb/refunds.md@4 --note {NOTE}")
 
 
 def _shell_words(command: str) -> list[str]:
@@ -479,7 +522,7 @@ def test_source_rows_render(wired: Wire, capsys: pytest.CaptureFixture[str]) -> 
         "1. [faq.md] (whole document) [source back to the revision it was built from]",
         "   built from a source that changed: check it before relying on this page",
         "   loom docs confirm knowledge:team/faq.md --document --seen-revision "
-        f"knowledge:team/kb/a.md@3 --note {NOTE}",
+        f"knowledge:team/kb/a.md@3 --org acme --note {NOTE}",
         "2. [hub.md] (whole document)",
         "   built from a source that changed: check it before relying on this page",
         "   Only someone who can read that source can check this",
@@ -523,6 +566,64 @@ def test_default_repo_is_the_checkouts_origin(
     server = wired(ScriptedServer(code_repos=[{"repos": []}], knowledge_list=[page()]))
     assert docs(capsys, "stale") == (0, "", "")
     assert "repo" not in server.sent("knowledge.list")[0]
+
+
+def test_the_checkouts_repository_is_asked_for_without_its_origins_user_info(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the `repo` sent to `code.repos` holds the user info of the origin's
+    URL, or when the repository that URL names is not the one listed."""
+    origin = "https://ci:made-up@github.com/acme/widgets.git"
+    checkout(tmp_path / "widgets", origin, {"a": "1"})
+    monkeypatch.chdir(tmp_path / "widgets")
+    server = wired(
+        ScriptedServer(code_repos=[{"repos": [trunk_row("viewer")]}], knowledge_list=[page()])
+    )
+    code, out, err = docs(capsys, "stale")
+    assert code == 0
+    assert [b["repo"] for b in server.sent("code.repos")] == ["https://github.com/acme/widgets.git"]
+    assert [b["repo"] for b in server.sent("knowledge.list")] == ["widgets"]
+    assert not holds_user_info(server, out, err)
+
+
+class ByOwnerName(NoRepository):
+    """A server that indexes one repository, whose remote has a path of one part and so
+    no repository id: `code.repos` lists its trunk row for a `repo` the server reduces to
+    the repository's owner/name, `git.example/api`, and for no other. Any other op answers
+    as `NoRepository` does."""
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        named = repo_slug(body.get("repo") or "") == "git.example/api"
+        if request.url.path != "/v1/code.repos" or not named:
+            return super().__call__(request)
+        self.bodies.setdefault("code.repos", []).append(body)
+        row = {
+            **trunk_row("viewer"),
+            "namespace": "api",
+            "primary_namespace": "api",
+            "repo": "git.example/api",
+            "repo_key": "git.example/api",
+            "documents": {"enabled": True, "paths": ["**/*.md"], "repo_id": ""},
+        }
+        return httpx.Response(200, json={"repos": [row]})
+
+
+def test_an_origin_with_a_login_lists_what_the_same_url_without_it_lists(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when `loom docs stale` in a checkout whose origin is an `ssh://` URL with a
+    login and a path of one part sends another request, or ends with another exit code or
+    text, than in a checkout whose origin is that URL without the login."""
+    bare = "ssh://git.example/api.git"
+    runs = []
+    for name, origin in (("login", "ssh://git@git.example/api.git"), ("bare", bare)):
+        checkout(tmp_path / name, origin, {"a": "1"})
+        monkeypatch.chdir(tmp_path / name)
+        server = wired(ByOwnerName())
+        runs.append((docs(capsys, "stale"), server.bodies))
+    assert runs[0] == runs[1]
+    assert [b["repo"] for b in runs[0][1]["code.repos"]] == [bare]
 
 
 def test_server_refusal_exits_2(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
@@ -589,6 +690,7 @@ def test_listing_saved_for_row(
             "seen_sources": [],
             "unavailable": False,
             "changed_at": "2026-12-01T10:00:00Z",
+            "draft_ids": [],
         },
         {
             "n": 2,
@@ -603,6 +705,7 @@ def test_listing_saved_for_row(
             "seen_sources": [],
             "unavailable": False,
             "changed_at": "2026-12-01T10:00:00Z",
+            "draft_ids": [],
         },
         {
             "n": 3,
@@ -619,6 +722,7 @@ def test_listing_saved_for_row(
             ],
             "unavailable": True,
             "changed_at": "2026-12-01T10:00:00Z",
+            "draft_ids": [],
         },
     ]
     # A listing of nothing replaces it: no row of an older listing is confirmed.
@@ -838,7 +942,7 @@ def test_checkout_markers_say_fixed_or_predates(
     ]
     confirm = (
         "   loom docs confirm docs/specs/auth.md --repo widgets --section 'Token validation' "
-        f"--seen {marking[:12]} --note {NOTE}"
+        f"--seen {marking[:12]} --org acme --note {NOTE}"
     )
     # Trunk's own checkout, at the marking commit: the section is as trunk has it.
     current = _worktree(tmp_path / "trunk", "current", marking)

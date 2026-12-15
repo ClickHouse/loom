@@ -10,8 +10,8 @@ update that adds channels needs `--members-notified`: without it the command pri
 notice to post in each channel and the command that confirms it, and writes nothing; a
 field an older server did not apply ends the command with 1. `update --pause` and
 `--resume` pause and resume a worker source. `sync-now` records a sync request and
-prints when its turn starts; `list` names on stderr each source whose turn held a
-retirement, which `sync-now --accept-absent` accepts. `assign` names the worker subject
+prints when its sync pass starts; `list` names on stderr each source whose sync pass held
+a retirement, which `sync-now --accept-absent` accepts. `assign` names the worker subject
 that syncs a source and takes no credential; with `--dry-run` it previews the assignment
 in words and writes nothing. `exclude` keeps documents out of a source by their
 addresses, and with `--remove` lets them back in. `remove` retires a source of any kind and sends
@@ -37,7 +37,7 @@ import json
 import shlex
 import sys
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from http import HTTPStatus
 from pathlib import Path
@@ -45,16 +45,21 @@ from typing import Any
 from urllib.parse import urljoin
 
 from server.cli._client import (
-    NOT_SIGNED_IN,
+    SDK_OPTIONS,
     UNDECLARED_HINT,
     add_client_options,
     connect,
     declares,
     detail_line,
     jwt_claims,
+    not_signed_in,
+    option,
     post_op,
     print_notes,
+    printed_command,
     refused_for_agent,
+    session_words,
+    typed_command,
 )
 from server.cli._paths import create_private
 from server.cli._transcript_exports import sanitize_display_title
@@ -71,8 +76,8 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     _register_update(ssub)
     p_sync = ssub.add_parser(
         "sync-now",
-        help="Record a request to sync a source and print when its turn starts; nothing is "
-        "fetched on the request (knowledge.source.sync_now).",
+        help="Record a request to sync a source and print when its sync pass starts; nothing "
+        "is fetched on the request (knowledge.source.sync_now).",
     )
     _common(p_sync)
     p_sync.add_argument("--name", required=True, help="The source's name in the namespace")
@@ -84,7 +89,7 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     p_sync.add_argument(
         "--accept-absent",
         action="store_true",
-        help="Run a full turn that may retire every document the source no longer lists. "
+        help="Run a full sync pass that may retire every document the source no longer lists. "
         "Use after `loom knowledge source list` shows a held retirement you have checked.",
     )
     p_sync.set_defaults(func=_cmd_sync_now)
@@ -182,9 +187,9 @@ def _register_reads(ssub: Any) -> None:
 def _register_exclude(ssub: Any) -> None:
     text = (
         "Keep documents of this source out of search: each copy is retired, and the source's "
-        "turns store the document no more. --id is a "
+        "sync passes store the document no more. --id is a "
         "document's address, its source_uri as `loom knowledge source inspect` and a search "
-        "hit show it. With --remove the documents return at the next full turn "
+        "hit show it. With --remove the documents return at the next full sync pass "
         "(knowledge.source.exclude)."
     )
     p_exclude = ssub.add_parser("exclude", help=text, description=text)
@@ -660,7 +665,7 @@ def _principal(args: argparse.Namespace) -> tuple[str, str] | None:
         return None
     org = args.org or str(jwt_claims(token).get("org") or "")
     if not org and not token:
-        print(f"{NOT_SIGNED_IN}, or pass --org", file=sys.stderr)
+        print(f"{not_signed_in(args)}, or pass --org", file=sys.stderr)
         return None
     if not org:
         print("Could not infer org from the token; pass --org.", file=sys.stderr)
@@ -687,7 +692,7 @@ def _call(
     then one line when the answer shown carries the server's mark of private source text
     (the JSON holds the mark itself). A refusal prints one line, or what `refused` makes
     of that line and the refusal's detail, and a 401 to a call sent without a token is
-    followed by `NOT_SIGNED_IN`. A `denied` or `unavailable` status of a call that
+    followed by `not_signed_in`. A `denied` or `unavailable` status of a call that
     declared no session protection is followed by `UNDECLARED_HINT`, and so is its
     refusal with `SESSION_PROTECTION_REQUIRED`. With `unserved`, a server that does not
     serve `op` prints that sentence and exits 2."""
@@ -720,7 +725,7 @@ def _call(
         if code == "SESSION_PROTECTION_REQUIRED" and not declares():
             lines.append(UNDECLARED_HINT)
         if status == 401 and not token:
-            lines.append(NOT_SIGNED_IN)
+            lines.append(not_signed_in(args))
         print("\n".join(lines), file=sys.stderr)
         return 1
     if show is None:
@@ -743,9 +748,11 @@ def _call(
 
 
 def _held_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
-    """One line for each listed source whose last full turn held a retirement: how many
-    of its copies the listing no longer named, and the command that accepts the loss.
-    An answer without the fields, an older server's, names none."""
+    """One line for each listed source whose last full sync pass held a retirement: how many
+    of its copies the listing no longer named, and the command that accepts the loss,
+    with the options the run was given. An answer without the fields, an older server's,
+    names none."""
+    session = session_words(args)
     lines = []
     for source in out.get("sources") or []:
         sync = source.get("sync") if isinstance(source, dict) else None
@@ -755,24 +762,34 @@ def _held_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
         if type(held) is not int or held <= 0:
             continue
         name = str(source.get("name") or "")
-        accept = (
-            f"loom knowledge source sync-now --namespace {shlex.quote(args.namespace)} "
-            f"--name {shlex.quote(name)} --accept-absent"
-        )
+        words = ["loom", "knowledge", "source", "sync-now"]
+        words += [*option("--namespace", args.namespace), *option("--name", name)]
+        accept = printed_command([*words, "--accept-absent"], session)
         lines.append(
-            f"HELD {name}: {held} of {sync.get('copies', 0)} documents are no longer listed "
+            f"HELD {_one_line(name)}: {held} of {sync.get('copies', 0)} documents are no "
+            "longer listed "
             f"and were not retired. Check the source, then accept the loss: {accept}"
         )
     return lines
 
 
-RECORD_RESULTS = (
-    "record passing results for a hash with: loom call knowledge.suites.submit_results "
-    "--data @results.json (source_uri, content_sha256); the next sync writes the file"
-)
+def _record_results(args: argparse.Namespace) -> str:
+    """The command that records results for a held file, in the run's namespace and with
+    the options the run was given: a `loom call` that names no namespace writes to the
+    token's first."""
+    call = ["loom", "call", "knowledge.suites.submit_results"]
+    command = printed_command(
+        [*call, *option("--namespace", args.namespace)],
+        session_words(args, SDK_OPTIONS),
+        ["--data", "@results.json"],
+    )
+    return (
+        f"record passing results for a hash with: {command} "
+        "(source_uri, content_sha256); the next sync writes the file"
+    )
 
 
-def _suite_held_lines(out: dict[str, Any]) -> list[str]:
+def _suite_held_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
     """The files a required regression suite holds, as the answer serves them: a line
     for each source that holds any, with their count; a line for each listed file, with
     its address, the hash results are recorded under, the suite and the state (left out
@@ -800,12 +817,12 @@ def _suite_held_lines(out: dict[str, Any]) -> list[str]:
             lines.append(f"{line}  {state}" if state else line)
         if total > len(listed):
             lines.append(f"  and {total - len(listed)} more")
-    return [*lines, RECORD_RESULTS] if lines else []
+    return [*lines, _record_results(args)] if lines else []
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
     def notes(out: dict[str, Any]) -> list[str]:
-        return _held_lines(args, out) + _suite_held_lines(out)
+        return _held_lines(args, out) + _suite_held_lines(args, out)
 
     return _call(args, "knowledge.source.list", {}, notes=notes)
 
@@ -858,22 +875,18 @@ _NOT_APPLIED = (
 _CHECKED_FIELDS = ("members_notified", "backfill_days")
 
 
-def _typed(args: argparse.Namespace) -> list[str]:
-    """The server, profile and org flags as the command was given them. Read before
-    `connect`, which sets `args.server_url` to the server it resolved: one from the
-    environment, a session or the config file can carry a credential nobody typed."""
-    words: list[str] = []
-    for flag, key in (("--server-url", "server_url"), ("--profile", "profile"), ("--org", "org")):
-        if value := getattr(args, key, None):
-            words += [flag, str(value)]
-    return words
-
-
-def _again(args: argparse.Namespace, typed: list[str], verb: str, flags: list[str]) -> str:
-    """The command that runs `verb` again with `--members-notified`: the `typed` flags,
-    the namespace, then `flags`, each value quoted. Never the token."""
-    words = ["loom", "knowledge", "source", verb, *typed, "--namespace", args.namespace]
-    return shlex.join([*words, *flags, "--members-notified"])
+def _again(
+    args: argparse.Namespace, verb: str, flags: list[str], answered: Sequence[str] = ()
+) -> str:
+    """The command that runs `verb` again with `--members-notified`: the server, profile
+    and org the run was given, the namespace, then `flags`, each value quoted, then
+    `answered`, the words an answer gave, each escaped too. Never the token, and never
+    a server `connect` resolved: one from the environment, a session or the config file
+    can carry a credential nobody typed."""
+    words = ["loom", "knowledge", "source", verb, *session_words(args)]
+    return typed_command(
+        [*words, "--namespace", args.namespace, *flags], [*answered, "--members-notified"]
+    )
 
 
 def _item_flags(args: argparse.Namespace, prefix: str = "") -> list[str]:
@@ -902,7 +915,6 @@ def _slack_dry_run(args: argparse.Namespace, body: dict[str, Any]) -> int:
     notice was not built."""
     asked = bool(args.dry_run)
     notice = ""
-    typed = _typed(args)
 
     def show(out: dict[str, Any]) -> None:
         nonlocal notice
@@ -911,12 +923,12 @@ def _slack_dry_run(args: argparse.Namespace, body: dict[str, Any]) -> int:
         notice = str(out.get("notice") or "")
         flags = ["--name", args.name, "--kind", args.kind, *_item_flags(args)]
         flags += ["--credential-file", args.credential_file]
-        if out.get("backfill_days") is not None:
-            flags += ["--backfill-days", str(out["backfill_days"])]
         if args.no_mining:
             flags.append("--no-mining")
+        days = out.get("backfill_days")
+        window = [] if days is None else option("--backfill-days", str(days))
         first = "Post this notice in each channel:" if asked else _TELL_MEMBERS
-        lines = _notice_lines(notice, first, _again(args, typed, "add", flags))
+        lines = _notice_lines(notice, first, _again(args, "add", flags, window))
         if asked and notice:
             lines[-1:] = ["Then add the source:", lines[-1]]
         print("\n".join(lines), file=sys.stderr)
@@ -981,11 +993,9 @@ def _control_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]
     nothing changed; any other refusal as it is."""
     code = detail.get("code")
     if code == "SOURCE_PAUSED":
-        resume = (
-            f"loom knowledge source update --name {shlex.quote(args.name)} "
-            f"--namespace {shlex.quote(args.namespace)} --resume"
-        )
-        return [line, f"Resume it: {resume}"]
+        words = ["loom", "knowledge", "source", "update", *option("--name", args.name)]
+        words += [*option("--namespace", args.namespace), "--resume"]
+        return [line, f"Resume it: {printed_command(words, session_words(args))}"]
     if code == "SOURCE_WORKER_OWNED":
         return [_NOT_CHANGED]
     return [line]
@@ -993,12 +1003,12 @@ def _control_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]
 
 def _show_sync_request(out: dict[str, Any], *, accepts: bool = False) -> None:
     """A recorded sync request: the source, whether the server runs the sync worker, and
-    when the turn starts. `starts_after` is the earliest time the request worker starts
-    the turn; an empty one, and an older server's answer without the field, is a request
-    that waits for a pass. A deployment with sync off starts nothing, whatever time it
-    answered. A worker source's answer also says what becomes of its stored copies;
+    when the sync pass starts. `starts_after` is the earliest time the request worker
+    starts the sync pass; an empty one, and an older server's answer without the field,
+    is a request that waits for a pass. A deployment with sync off starts nothing,
+    whatever time it answered. A worker source's answer also says what becomes of its stored copies;
     with `accepts`, a request that accepts a held retirement, it says what the accepted
-    turn of an assigned source retires, and that a registration keeps its copies, in
+    sync pass of an assigned source retires, and that a registration keeps its copies, in
     place of the sentence that the copies are kept."""
     enabled = out.get("enabled") is True
     if not enabled:
@@ -1024,8 +1034,8 @@ def _show_sync_request(out: dict[str, Any], *, accepts: bool = False) -> None:
     # none. A source the sync worker lists itself answers no word.
     if accepts and not ignored and out.get("copies") == "kept":
         sentence = (
-            "An assigned source's next full turn retires every copy its listing no longer "
-            "names; a source worker's registration keeps its copies."
+            "An assigned source's next full sync pass retires every copy its listing no "
+            "longer names; a source worker's registration keeps its copies."
         )
     if sentence:
         print(sentence)
@@ -1169,28 +1179,23 @@ def _cmd_update(args: argparse.Namespace) -> int:
     if getattr(args, "members_notified", False):
         body["members_notified"] = True
     check = _AppliedCheck(body)
-    typed = _typed(args)
-
-    def refused(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
-        return _update_refusal(args, line, detail, typed)
-
-    code = _call(args, "knowledge.source.update", body, show=check, refused=refused, whole=True)
+    code = _call(
+        args, "knowledge.source.update", body, show=check, refused=_update_refusal, whole=True
+    )
     return check.exit_code(code)
 
 
-def _update_refusal(
-    args: argparse.Namespace, line: str, detail: dict[str, Any], typed: list[str]
-) -> list[str]:
+def _update_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
     """A Slack update that names channels to add without `--members-notified` is answered
-    with the notice to post: it, and the command that confirms it, from the `typed`
-    flags. Any other refusal as it is."""
+    with the notice to post: it, and the command that confirms it, with the options the
+    run was given. Any other refusal as it is."""
     if detail.get("reason") != "members_not_notified":
         return [line]
     flags = ["--name", args.name, *_item_flags(args), *_item_flags(args, "remove-")]
     if args.mining is not None:
         flags.append("--mining" if args.mining else "--no-mining")
     notice = str(detail.get("notice") or "")
-    return _notice_lines(notice, _TELL_MEMBERS, _again(args, typed, "update", flags))
+    return _notice_lines(notice, _TELL_MEMBERS, _again(args, "update", flags))
 
 
 def _page_body(args: argparse.Namespace) -> dict[str, Any] | None:
