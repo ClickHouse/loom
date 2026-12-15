@@ -1530,9 +1530,9 @@ async def _scrub_link_cursors(
     does not. Of the per-repository checkpoints it reads `org`'s alone: another org's
     names no memory of this one, and every cursor read costs a synchronous delete."""
     ch = ch or _default_client()
-    # The worker writes its cursors under the lease this step holds, and only a sequential
-    # read is sure to see its last write: an older version read here would leave the newest
-    # one naming the erased memory.
+    # The worker writes the `_LINK_CURSOR_KEYS` cursors under the lease this step holds, and
+    # only a sequential read is sure to see its last write of them: an older version read
+    # here would leave the newest one naming the erased memory.
     with sequential_reads():
         rows = await ch.query_all(
             f"SELECT state_key, state_value, version FROM {_CURSORS} FINAL "
