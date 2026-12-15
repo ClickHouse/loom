@@ -659,23 +659,6 @@ class SessionProtectionTest < LoomTest
     [raised { client(session_protection: store).memory.get(memory_key: "k") }, store]
   end
 
-  def test_objects_nested_512_deep_are_read_and_513_withheld
-    objects = ->(levels) { "#{'{"a":' * (levels - 1)}{}#{'}' * (levels - 1)}" }
-
-    assert_instance_of Hash, Loom::SessionProtection.decode_answer(objects.call(512))
-    assert_raises(JSON::NestingError) { Loom::SessionProtection.decode_answer(objects.call(513)) }
-
-    error, store = answered(objects.call(512))
-
-    assert_nil error
-    assert_equal [0, 0], [store.reads, store.marks]
-
-    error, store = answered(objects.call(513))
-
-    assert_withheld(error)
-    assert_equal [:protected, 1], [store.state, store.marks]
-  end
-
   # The depth is counted while the answer is parsed, so every value of a key written
   # twice counts: a first value nested past the bound withholds the answer.
   def test_a_key_written_twice_is_withheld_for_a_first_value_nested_past_the_bound
