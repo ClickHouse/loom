@@ -203,9 +203,12 @@ async def residue_keys(
     after: Sequence[str],
     limit: int,
 ) -> list[tuple[str, str, str, str]]:
-    """The next `limit` memory sort keys past `after` with a version written by `t0`
-    whose entities hold a repair group's name, in `loom.memory`'s key order. Grouped in
-    key order, so a page stops near its last key when the parts are key-ordered."""
+    """The next `limit` memory sort keys past `after` with a stored version whose
+    entities hold a repair group's name (the groups of the joins stored by `t0`), in
+    `loom.memory`'s key order. Any version: a write after `t0` that carries a row's
+    names forward (a touch, an expiry's demote) replaces the older version at the next
+    merge, and its head is still residue. Grouped in key order, so a page stops near its
+    last key when the parts are key-ordered."""
     past = ""
     params: dict[str, Any] = {"org": org, "ns": namespace, "t0": t0, "limit": limit}
     if after:
@@ -216,7 +219,7 @@ async def residue_keys(
         {_PAIR_NAMES}
         SELECT {ROW_KEY} FROM loom.memory
         WHERE org = {{org:String}} AND namespace = {{ns:String}} {past}
-          AND version <= {{t0:UInt64}} AND arrayExists(e -> e IN pair_names, entities)
+          AND arrayExists(e -> e IN pair_names, entities)
         GROUP BY {ROW_KEY}
         ORDER BY {ROW_KEY}
         LIMIT {{limit:UInt32}}

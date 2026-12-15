@@ -3,7 +3,9 @@ every stored name, re-derives an edge and a triple link written under a join fro
 value's text, copies the old name's type vote and deletes the old rows, counts the
 residue, then flattens a chain, heals a join the gate refuses with an entry, joins two
 spelling variants, and a second sweep writes no map row. `memory.health` then reads the
-namespace as swept."""
+namespace as swept. The repair judges links by every join version stored by its start,
+a flipped and a lazily healed one included, and none written after it; the residue
+counts a key by its served head, whichever of its versions is still stored."""
 
 from __future__ import annotations
 
@@ -216,3 +218,98 @@ async def test_the_pass_keys_repairs_and_sweeps_a_namespace(ch: Any, monkeypatch
 
     state = await health._identity(org, NS)
     assert state is not None and (state.pass_state, state.healed) == ("swept", 1)
+
+
+async def _keyed(org: str, namespace: str) -> bool:
+    return True
+
+
+async def _linked(ch: Any, org: str, session: str, text: str, *ends: str) -> None:
+    """A value of `text` from `session`, linked to `ends` as a write stores them."""
+    from server.memory import store as M
+
+    row = _row(org, session, text, datetime(2026, 5, 1), content_sha256=sha256_value(text))
+    await M.insert_memory_versions([row], ch=ch)
+    await _mentions(ch, org, row, *ends)
+
+
+@pytest.mark.asyncio
+async def test_the_repair_judges_every_join_version_stored_by_its_start(
+    ch: Any, monkeypatch
+) -> None:
+    monkeypatch.setattr(app.graph_support, "applies", _keyed)
+    org = unique_org("redecide-history")
+
+    async def mapped(*rows: tuple[str, str]) -> None:
+        await names.insert_map_rows(
+            ch,
+            [names.map_row(org, NS, m, c, strategy="self" if m == c else "fuzzy") for m, c in rows],
+        )
+
+    # No merge may remove an older join version while the test reads them.
+    await ch.execute(f"SYSTEM STOP MERGES {names.MAP}")
+    try:
+        await mapped(("mira", "cobalt"), ("pax", "quill"))
+        # A flip: mira becomes the head of cobalt and of a new name. A lazy heal: pax's
+        # join becomes a self row.
+        await mapped(("mira", "mira"), ("cobalt", "mira"), ("nolan", "mira"), ("pax", "pax"))
+        await _linked(ch, org, "s1", "Nolan met Wren", "cobalt", "wren")
+        await _linked(ch, org, "s2", "Pax met Wren", "quill", "wren")
+        await _linked(ch, org, "s3", "Rook met Wren", "sable", "wren")
+        t0 = await repair.clock_ns(ch)
+        # Joins written after the pass began: no name joins a group by them.
+        await mapped(("rook", "sable"), ("wren", "nolan"))
+        stored = await ch.query_all(
+            f"SELECT canonical_text FROM {names.MAP} "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND mention_text = 'pax'",
+            params={"org": org, "ns": NS},
+        )
+        assert sorted(r["canonical_text"] for r in stored) == ["pax", "quill"]
+
+        work = _pass(ch, org, t0)
+        await work._repair(org, NS)
+    finally:
+        await ch.execute(f"SYSTEM START MERGES {names.MAP}")
+    assert work.cursor.counts == (2, 0, 0)
+    await work.end("")
+    assert await _links(ch, org) == {("nolan", "wren"), ("pax", "wren"), ("sable", "wren")}
+
+
+@pytest.mark.asyncio
+async def test_the_residue_counts_each_key_by_its_served_head(ch: Any, monkeypatch) -> None:
+    from server.memory import store as M
+
+    monkeypatch.setattr(app.graph_support, "applies", _keyed)
+    monkeypatch.setattr(app, "PAGE", 2)  # the walk pages through the keys
+    org = unique_org("redecide-residue")
+    await names.insert_map_rows(ch, [names.map_row(org, NS, "beta", "alpha", strategy="fuzzy")])
+    t0 = await repair.clock_ns(ch)
+    before, after = t0 - 10**9, t0 + 10**9
+
+    def held(session: str, version: int) -> dict[str, Any]:
+        """A value whose text names alpha while its entities hold beta."""
+        return _row(
+            org, session, "Alpha shipped", datetime(2026, 5, 1), entities=["beta"], version=version
+        )
+
+    kept, deleted, retired, touched, renamed = (
+        held(s, before) for s in ("kept", "deleted", "retired", "touched", "renamed")
+    )
+    # A key touched after the pass began whose older version a merge already removed.
+    merged = held("merged", after)
+    await M.insert_memory_versions([kept, deleted, retired, touched, renamed, merged], ch=ch)
+    await M.insert_memory_versions(
+        [
+            {**deleted, "version": before + 1, "tombstoned_at": datetime(2026, 5, 2)},
+            {**retired, "version": before + 1, "status": "superseded"},
+            {**renamed, "version": before + 1, "entities": ["alpha"]},
+            # A write after the pass began that carries the row's names forward.
+            {**touched, "version": after},
+        ],
+        ch=ch,
+    )
+
+    work = _pass(ch, org, t0)
+    await work._repair(org, NS)
+    # The served heads that still hold beta count: kept, touched and merged.
+    assert work.cursor.counts == (0, 0, 3)

@@ -488,7 +488,7 @@ class _Pass:
             scope = (org, namespace)
             if not batch.fits(scope, page.ends):
                 raise _End("")  # the flush runs; the next pass starts at this page
-            await self._insert(table, org, namespace, ids, page)
+            await self._insert(table, org, namespace, ids, page, end)
             batch.add(scope, page.ends)
             self.progress.repaired += page.repaired
             self.progress.not_rederived += page.not_rederived
@@ -499,18 +499,26 @@ class _Pass:
                 return
 
     async def _insert(
-        self, table: LinkTable, org: str, namespace: str, ids: Sequence[str], page: _Page
+        self,
+        table: LinkTable,
+        org: str,
+        namespace: str,
+        ids: Sequence[str],
+        page: _Page,
+        end: float,
     ) -> None:
         """A page's re-derived links, aggregates and the type votes their old names had
-        from the same values."""
+        from the same values. The votes are read before the first insert, so a read cut
+        at the paging `end` leaves the page unwritten."""
+        votes: list[dict[str, Any]] = []
+        if page.votes:
+            old = sorted({y for renamed in page.votes.values() for y in renamed})
+            votes = await self._read(
+                repair.type_rows(self.ch, org=org, namespace=namespace, names=old, ids=list(ids)),
+                end,
+            )
         await repair.insert_rederived(
             self.ch, table, links=page.links, facts=page.facts, memories=page.memories
-        )
-        if not page.votes:
-            return
-        old = sorted({y for renamed in page.votes.values() for y in renamed})
-        votes = await repair.type_rows(
-            self.ch, org=org, namespace=namespace, names=old, ids=list(ids)
         )
         rows = []
         for v in votes:
@@ -884,14 +892,17 @@ def _judge(
     by_name: _Groups,
 ) -> _Page:
     """Re-derive each link row's endpoints from its own value's text, judged once per
-    value. A row with a qualifying endpoint gets one new row with each substituted (none
-    when the value already links that), and each (value, old endpoint) hash goes to the
-    delete batch once. A row whose two ends would become one name is left as stored and
-    counted as not re-derived: the value would be left with no link of its own, and a
-    read would then judge it by its key's old link."""
+    value. A row with a qualifying endpoint gets one new row with each substituted, with
+    its aggregates, once per value however many of its rows re-derive to it, and each
+    (value, old endpoint) hash goes to the delete batch once. A link the value already
+    stores is written again with its aggregates: a page a stopped pass read can have
+    stored the link without them, and reads reach a link through its aggregates. A row
+    whose two ends would become one name is left as stored and counted as not
+    re-derived: the value would be left with no link of its own, and a read would then
+    judge it by its key's old link."""
     a, b = table.ends
     page = _Page()
-    linked = {(str(r["id"]), str(r["sha"]), *_link_names(table, r)) for r in links}
+    added: set[tuple[str, ...]] = set()
     rows_of: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for r in links:
         rows_of.setdefault((str(r["id"]), str(r["sha"])), []).append(r)
@@ -919,8 +930,8 @@ def _judge(
                 renamed[a], renamed[b] = sorted((renamed[a], renamed[b]))
             link = {**r, **renamed}
             names = (mid, sha, *_link_names(table, link))
-            if names not in linked:
-                linked.add(names)
+            if names not in added:
+                added.add(names)
                 _add_link(page, table, org, namespace, link, value, norm, now)
     page.ends = list(ends)
     return page

@@ -572,7 +572,9 @@ The `entity_redecide` worker runs once over every namespace, after every replica
    names. The names a namespace's stored joins connect, older versions included, form a group; an endpoint whose text
    does not name it and names exactly one other name of its group is re-derived to that name, with its aggregate and
    type rows, and the old link row is deleted. A link stays as stored, counted as not re-derived, when its text names
-   no single other name of its group for an endpoint, or when both its ends would become one name.
+   no single other name of its group for an endpoint, or when both its ends would become one name. A link whose ends
+   would become one name is still deleted when another link of the same memory re-derives one of its endpoints: the
+   delete takes every row of that memory holding the endpoint, and the memory keeps the other link's replacement.
 3. **Sweep.** Chains in the alias map become one hop, a cycle ends at its smallest name, and a join the identifier
    gate refuses becomes a self row with an `upgrade_separated` entry naming the pair, which a person can undo with
    `same`. Then names whose own row is a self row and that share a compact form (`github actions`, `github-actions`)
@@ -642,9 +644,8 @@ pass in `identity`: `pending`, `swept` or `not_needed`, with the namespace's cou
   text does not name are counted (`residue_rows`) and not rewritten. A join reversed before the pass whose version a
   merge removed leaves no trace, so its links are neither repaired nor counted. The old name's aggregate rows, type
   votes and vectors stay: its co-occurrence and degree still count the moved links, and are not served once their
-  link rows are gone. A repair page two runners both read before either writes, or one read again on a replica that
-  has not yet seen the first read's inserts, adds its re-derived links' co-occurrence again; no fact is lost or served
-  under a wrong name.
+  link rows are gone. A repair page read again, by a pass that follows one stopped before its delete or by a second
+  runner, adds its re-derived links' co-occurrence again; no fact is lost or served under a wrong name.
 - **Validity is valid time.** `as_of` reads when a fact held, not when Loom learned it.
 - **The graph keeps no history.** `as_of` filters the graph as it is projected today: the interval is read at
   `as_of`, and which rows stand behind a pair is read now. An answer to a
