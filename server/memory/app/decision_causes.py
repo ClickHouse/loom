@@ -17,10 +17,11 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Final
 
 from server.core import pg
+from server.core.datetimes import as_aware_utc
 from server.identity.app import registration
 from server.knowledge.app import document_state
 from server.knowledge.app.document_state import HeadFacts, RemovalEvent
@@ -40,10 +41,6 @@ CauseKey = tuple[str, str, str]  # (memory_key, doc_namespace, source_uri)
 # not a setting: a delete's audit row lands after its tombstone, and a clock skew between
 # the writer's hosts moves it either way by less than this
 EVENT_SLACK: Final = timedelta(seconds=60)
-
-
-def utc(at: datetime) -> datetime:
-    return at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
 
 
 def is_gone(facts: Mapping[DocRef, HeadFacts], ref: DocRef) -> bool:
@@ -113,7 +110,7 @@ async def _events(
     for e in gone:
         head = facts.get(e.address)
         if head is not None and head.superseded_at is not None:
-            deleted_at[e.address] = utc(head.superseded_at)
+            deleted_at[e.address] = as_aware_utc(head.superseded_at)
     by_ns: dict[str, dict[str, datetime]] = defaultdict(dict)
     for (dns, uri), at in deleted_at.items():
         by_ns[dns][uri] = at
@@ -138,4 +135,4 @@ async def _expiring(org: str, namespaces: set[str]) -> dict[str, bool]:
     }
 
 
-__all__ = ["CauseKey", "DocRef", "causes", "is_gone", "utc"]
+__all__ = ["CauseKey", "DocRef", "causes", "is_gone"]

@@ -30,12 +30,12 @@ from collections import Counter, OrderedDict
 from collections.abc import Collection, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any, Final, NamedTuple
 
 from server.core import leases, namespace_write_marks, org_registry
 from server.core.ch import own_write_reads
-from server.core.datetimes import utc_now
+from server.core.datetimes import as_aware_utc, utc_now
 from server.knowledge.app import document_removals, document_state
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain.assigned_source import is_copy_address
@@ -47,7 +47,6 @@ from server.memory.app.decision_cascade_acts import (
     act,
     act_deletes,
     retire_for_privacy,
-    served,
     verdict_of,
 )
 from server.memory.domain.delete_marks import is_cascade
@@ -66,7 +65,7 @@ from server.memory.domain.lineage import (
     source_name_of,
 )
 from server.memory.domain.trust import row_content_sha256
-from server.memory.store import MemoryRow, decision_reviews, memory_rows_by_identity_keys, records
+from server.memory.store import MemoryRow, decision_reviews, memory_rows_by_identity_keys
 from server.memory.store import decision_sources as store
 from server.memory.store.decision_sources import Candidate
 from server.observability import audit, metrics_gauges
@@ -122,7 +121,7 @@ class SweepResult:
     """One namespace's cascade sweep. `left` counts the keys whose work is unfinished:
     deferred or unconfirmed purges, failed or contended acts, unknown authors."""
 
-    handled: int = 0  # candidate rows decided (<= ROWS_PER_NAMESPACE)
+    cut: bool = False  # the candidate read found more than ROWS_PER_NAMESPACE keys
     left: int = 0
     oldest_left_at: float | None = None
     lag_s: float = 0.0
@@ -146,17 +145,13 @@ class SweepResult:
         for row in rows:
             head = heads.get(row.memory_key)
             at = head.tombstoned_at if head is not None else None
-            since = _epoch_of(at) if at is not None else now
+            since = as_aware_utc(at).timestamp() if at is not None else now
             self.purge_waiting_since = min(self.purge_waiting_since or since, since)
-
-
-def _epoch_of(at: datetime) -> float:
-    return (at.replace(tzinfo=UTC) if at.tzinfo is None else at).timestamp()
 
 
 def _gone_epoch(edge: Any, now: float) -> float:
     """When a candidate edge's document left: its tombstone, now with no row."""
-    return _epoch_of(edge.superseded_at) if edge.superseded_at is not None else now
+    return as_aware_utc(edge.superseded_at).timestamp() if edge.superseded_at is not None else now
 
 
 _SEEN: OrderedDict[tuple[str, str], _Seen] = OrderedDict()  # LRU, at most SEEN_MAX
@@ -237,7 +232,7 @@ async def run(worker: str = WORKER) -> dict[str, Any]:
             cursor.pop("after", None)
         if counts["page_cut"]:
             pass_context.mark_behind()
-        _record_lags(lags, [k for k in ring if k not in reached])
+        _record_lags(lags, ring, reached)
         pass_context.set_cursor(json.dumps(cursor))
         pass_context.public_counts(**{k: n for k, n in counts.items() if k in PUBLIC})
         rec.outcome = dict(counts)
@@ -309,21 +304,26 @@ def _docs(prints: Mapping[str, tuple[int, int]] | None, doc_nss: Sequence[str]) 
     return tuple(sorted((d, *prints.get(d, (0, 0))) for d in doc_nss))
 
 
-def _record_lags(lags: Sequence[float], unreached: Sequence[tuple[str, str]]) -> None:
+def _record_lags(
+    lags: Sequence[float], ring: Sequence[tuple[str, str]], reached: Collection[tuple[str, str]]
+) -> None:
     """Publish the cascade lag (the swept namespaces' fresh lag, the namespaces left with
-    work, the namespaces this pass did not reach) and the decision purge lag."""
+    work, the namespaces this pass did not reach) and the decision purge lag, over this
+    pass's namespaces only: one that left them (erased, its org refused) is no lag."""
     now = time.time()
     terms = list(lags)
     waiting = []
-    for entry in _SEEN.values():
-        if entry.left_since is not None:
-            terms.append(now - entry.left_since)
-        if entry.purge_waiting_since is not None:
-            waiting.append(now - entry.purge_waiting_since)
-    for key in unreached:
+    for key in ring:
         seen = _SEEN.get(key)
-        since = seen.checked_at if seen is not None and seen.checked_at else _first_pass_at
-        terms.append(now - (since or now))
+        if key not in reached:
+            since = seen.checked_at if seen is not None and seen.checked_at else _first_pass_at
+            terms.append(now - (since or now))
+        if seen is None:
+            continue
+        if seen.left_since is not None:
+            terms.append(now - seen.left_since)
+        if seen.purge_waiting_since is not None:
+            waiting.append(now - seen.purge_waiting_since)
     metrics_gauges.set_lineage_lag(metrics_gauges.CASCADE_LAG, max(terms, default=0.0))
     metrics_gauges.set_lineage_lag(metrics_gauges.DECISION_PURGE_LAG, max(waiting, default=0.0))
 
@@ -471,11 +471,10 @@ def _swept(
     pass whatever its fingerprint), and a page cut marks the pass behind."""
     entry.docs, entry.cascade_mark = docs, mark
     entry.swept_at = entry.checked_at = time.time()
-    cut = res.handled >= ROWS_PER_NAMESPACE
-    entry.behind = cut or res.left > 0
+    entry.behind = res.cut or res.left > 0
     entry.left_since = (entry.left_since or res.oldest_left_at) if res.left else None
     entry.purge_waiting_since = res.purge_waiting_since
-    if cut:
+    if res.cut:
         counts["page_cut"] += 1  # not public
 
 
@@ -491,7 +490,7 @@ async def cascade_namespace(
         ROWS_PER_NAMESPACE + 1,
         rotation=int(time.time()) // ROTATE_EVERY_S,
     )
-    res = SweepResult(handled=min(len(rows), ROWS_PER_NAMESPACE))
+    res = SweepResult(cut=len(rows) > ROWS_PER_NAMESPACE)
     pass_id = _PASS_ID.get() or uuid.uuid4().hex  # the pass's own id (`run` sets it)
     for part in itertools.batched(rows[:ROWS_PER_NAMESPACE], CASCADE_BATCH):
         pass_context.check_stop()
@@ -545,17 +544,19 @@ async def _read_batch(
     )
     batch = Batch(org, namespace, pass_id, heads, edges, live, causes, counts)
     authors = await store.content_authors(
-        org, namespace, [(h.memory_key, row_content_sha256(h)) for h in heads.values() if served(h)]
+        org,
+        namespace,
+        [
+            (h.memory_key, row_content_sha256(h))
+            for h in heads.values()
+            if decision_lineage.served(h)
+        ],
     )
-    others = set()
-    for key in _revive_candidates(batch):
-        writer = await records.live_writer_record(org, namespace, key)
-        if writer is not None and (writer.agent, writer.user_id, writer.session_id) != (
-            EXTRACTOR_AGENT,
-            "-",
-            "-",
-        ):
-            others.add(key)
+    others = {
+        key
+        for key in _revive_candidates(batch)
+        if await decision_lineage.other_writer(org, namespace, key)
+    }
     return _Read(batch, removed, authors, others)
 
 
@@ -605,7 +606,7 @@ def _revive_candidates(batch: Batch) -> list[str]:
             and any(
                 e.state == "retired"
                 and e.changed_at is not None
-                and now - decision_causes.utc(e.changed_at) < MEMORY_RESTORE_WINDOW
+                and now - as_aware_utc(e.changed_at) < MEMORY_RESTORE_WINDOW
                 for e in own
             )
         ):
@@ -627,10 +628,10 @@ def _fresh_lag(
             if e.earlier or e.state != "live" or e.live:
                 continue
             if e.superseded_at is not None:
-                at: float | None = _epoch_of(e.superseded_at)
+                at: float | None = as_aware_utc(e.superseded_at).timestamp()
             else:
                 stamps = [r.changed_at for r in records.get(e.address, ()) if r.changed_at]
-                at = _epoch_of(max(stamps)) if stamps else None
+                at = as_aware_utc(max(stamps)).timestamp() if stamps else None
             if at is not None:
                 oldest = at if oldest is None else min(oldest, at)
     return max(0.0, now - oldest) if oldest is not None else 0.0

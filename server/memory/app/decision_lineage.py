@@ -7,19 +7,23 @@ through the store."""
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Final, Literal
 
+from fastapi import HTTPException
+
 from server.auth.authz import row_in_scope
 from server.core.datetimes import as_aware_utc, utc_now
-from server.core.errors import LoomServerError
+from server.core.errors import ValidationError
 from server.knowledge.app import document_state
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.removals import PRIVACY_CAUSES
+from server.memory.api.models_crud import MemoryRestoreInput, MemoryRestoreOutput
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG
 from server.memory.domain.lineage import (
     CASCADE_ACTOR,
@@ -47,8 +51,10 @@ from server.memory.domain.lineage import (
 from server.memory.domain.trust import row_content_sha256
 from server.memory.store import MemoryRow, memory_rows_by_identity_keys, records
 from server.memory.store import decision_sources as store
-from server.observability import audit
+from server.observability import audit, degradations
 from server.operations.base import Role
+
+log = logging.getLogger(__name__)
 
 # not a setting: a removal preview names at most this many documents (one dialog's page)
 REMOVAL_EFFECTS_MAX = 1000
@@ -66,7 +72,8 @@ def memory_key_of(row: MemoryRow) -> MemoryKey:
     return (row.namespace, row.agent, row.user_id, row.session_id, row.memory_key)
 
 
-def _served(row: MemoryRow) -> bool:
+def served(row: MemoryRow) -> bool:
+    """Not tombstoned, and in a status the cascade judges."""
     return row.tombstoned_at is None and row.status in DECIDABLE_STATUSES
 
 
@@ -135,7 +142,7 @@ def edge_wanted(stored: LineageEdge | None, row: MemoryRow, fresh: LineageEdge) 
     if stored.memory_id != row.memory_id:
         return True
     if stored.state == "retired":
-        return _served(row)
+        return served(row)
     return stored.state == "live" and differs(stored, fresh)
 
 
@@ -239,14 +246,44 @@ async def removal_effects(
     readable = {
         ns: await row_in_scope(org, ns, Role.VIEWER) for ns in sorted({k[0] for k in mined})
     }
-    keys = [k for k in mined if readable[k[0]]]
-    heads = await _served_heads(org, keys)
-    elsewhere = await _live_elsewhere(org, doc_namespace, called, heads)
+    heads = await _heads(org, [k for k in mined if readable[k[0]]], include_tombstoned=False)
+    frozen = await _frozen_alone(org, doc_namespace, called, mined, heads)
+    for k, is_frozen in frozen.items():
+        for uri in {e.source_uri for e in mined[k]}:
+            unfrozen, kept = counts[uri]
+            counts[uri] = (unfrozen, kept + 1) if is_frozen else (unfrozen + 1, kept)
+    return counts
+
+
+async def _heads(
+    org: str, keys: Collection[MemoryKey], *, include_tombstoned: bool
+) -> dict[MemoryKey, MemoryRow]:
+    """The extractor's head of each key that has one."""
+    found = await memory_rows_by_identity_keys(
+        [(org, *k) for k in keys], sequential=True, include_tombstoned=include_tombstoned
+    )
+    return {k6[1:]: row for k6, row in found.items()}
+
+
+async def _frozen_alone(
+    org: str,
+    doc_namespace: str,
+    called: set[str],
+    mined: Mapping[MemoryKey, Sequence[LineageEdge]],
+    heads: Mapping[MemoryKey, MemoryRow],
+) -> dict[MemoryKey, bool]:
+    """key → whether its row is frozen, for each key of `mined` (its edges to the `called`
+    documents) that a removal of those documents decides: a served head whose edges there
+    are all its own and that no live document outside the call holds. A key whose author
+    was not read is absent."""
+    standing = {k: row for k, row in heads.items() if k in mined and served(row)}
+    elsewhere = await _live_elsewhere(org, doc_namespace, called, standing)
     by_ns: dict[str, list[MemoryRow]] = defaultdict(list)
-    for k, row in heads.items():
+    for k, row in standing.items():
         if k not in elsewhere and all(e.memory_id == row.memory_id for e in mined[k]):
             by_ns[k[0]].append(row)
-    for ns, rows in by_ns.items():
+    out: dict[MemoryKey, bool] = {}
+    for ns, rows in sorted(by_ns.items()):
         authors = await store.content_authors(
             org, ns, [(r.memory_key, row_content_sha256(r)) for r in rows]
         )
@@ -256,17 +293,8 @@ async def removal_effects(
                 continue
             k = memory_key_of(row)
             edge = next((e for e in mined[k] if e.state == "kept"), mined[k][0])
-            frozen = frozen_by(row, edge, content_author=author) != ""
-            for uri in {e.source_uri for e in mined[k]}:
-                unfrozen, kept = counts[uri]
-                counts[uri] = (unfrozen, kept + 1) if frozen else (unfrozen + 1, kept)
-    return counts
-
-
-async def _served_heads(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, MemoryRow]:
-    """The served head of each key: a standing unserved row is in no count."""
-    found = await memory_rows_by_identity_keys([(org, *k) for k in keys], sequential=True)
-    return {k6[1:]: row for k6, row in found.items() if row.status in DECIDABLE_STATUSES}
+            out[k] = frozen_by(row, edge, content_author=author) != ""
+    return out
 
 
 def _in_call(edge: LineageEdge, doc_namespace: str, called: set[str]) -> bool:
@@ -368,10 +396,12 @@ async def restorable_counts(
     org: str, doc_namespace: str, deleted: Mapping[str, datetime]
 ) -> dict[str, RestorableCounts]:
     """uri → what restoring that deleted document (`deleted`: uri → when it was deleted)
-    brings back, over the decisions in namespaces the caller may read: its `retired`
-    edges (any age; those retired within MEMORY_RESTORE_WINDOW are restorable) and its
-    `live` edges (not retired yet, restorable until the deletion plus the window). An
-    edge marked for privacy is purged, never restored, and counts in neither."""
+    brings back, over the decisions in namespaces the caller may read and the edges
+    their current row was mined from: its `retired` edges (any age; those retired within
+    MEMORY_RESTORE_WINDOW are restorable) and the `live` edges of the served unfrozen rows
+    the cascade will retire for it (restorable until the deletion plus the window). An
+    earlier incarnation's edge restores nothing, a frozen row is kept rather than
+    retired, and an edge marked for privacy is purged: none of them counts."""
     if not deleted:
         return {}
     edges = [
@@ -380,21 +410,25 @@ async def restorable_counts(
         if e.state in ("retired", "live") and e.cause not in PRIVACY_CAUSES
     ]
     readable = await _readable(org, {e.key[0] for e in edges})
+    heads = await _heads(
+        org, {e.key for e in edges if e.key[0] in readable}, include_tombstoned=True
+    )
+    own = [e for e in edges if e.key in heads and heads[e.key].memory_id == e.memory_id]
+    live: dict[MemoryKey, list[LineageEdge]] = defaultdict(list)
+    for e in own:
+        if e.state == "live":
+            live[e.key].append(e)
+    frozen = await _frozen_alone(org, doc_namespace, set(deleted), live, heads)
     now = utc_now()
     by_uri: dict[str, list[tuple[LineageEdge, datetime | None]]] = defaultdict(list)
-    for e in edges:
-        if e.key[0] not in readable:
-            continue
+    for e in own:
         # ClickHouse answers naive UTC times; every time here is compared aware.
-        if e.state == "live":
-            by_uri[e.source_uri].append(
-                (e, as_aware_utc(deleted[e.source_uri]) + MEMORY_RESTORE_WINDOW)
-            )
-        elif e.changed_at is not None:
-            end = as_aware_utc(e.changed_at) + MEMORY_RESTORE_WINDOW
-            by_uri[e.source_uri].append((e, end if end > now else None))
-        else:
-            by_uri[e.source_uri].append((e, None))
+        if e.state == "retired":
+            end = as_aware_utc(e.changed_at) + MEMORY_RESTORE_WINDOW if e.changed_at else None
+            by_uri[e.source_uri].append((e, end if end is not None and end > now else None))
+        elif frozen.get(e.key) is False:
+            end = as_aware_utc(deleted[e.source_uri]) + MEMORY_RESTORE_WINDOW
+            by_uri[e.source_uri].append((e, end))
     out: dict[str, RestorableCounts] = {}
     for uri, got in by_uri.items():
         ends = [end for _e, end in got if end is not None]
@@ -409,7 +443,7 @@ async def restorable_counts(
     return out
 
 
-RestoreOutcome = Literal["restored", "replaced", "expired"]
+RestoreOutcome = Literal["restored", "replaced", "expired", "deferred"]
 
 
 async def restore_for_document(
@@ -419,7 +453,9 @@ async def restore_for_document(
     document, counted for readable decision namespaces only (every one is restored). Reads
     only `retired` edges (never a refused one) and skips those with their own privacy
     cause, which the cascade purges. An earlier incarnation's edge counts `replaced`:
-    memory.restore restores the key's head, a later row mined from another document."""
+    memory.restore restores the key's head, a later row mined from another document. A
+    restore that failed counts in none: its edge stays `retired` and the lineage worker
+    revives the row (R3)."""
     edges = [
         e
         for e in await store.edges_of_documents(org, doc_namespace, [source_uri])
@@ -428,20 +464,25 @@ async def restore_for_document(
     if not edges:
         return 0, 0, 0
     readable = await _readable(org, {e.key[0] for e in edges})
-    heads = await memory_rows_by_identity_keys(
-        [(org, *e.key) for e in edges], sequential=True, include_tombstoned=True
-    )
+    heads = await _heads(org, {e.key for e in edges}, include_tombstoned=True)
     sem = asyncio.Semaphore(RESTORE_CONCURRENCY)
     versions: dict[MemoryKey, int] = {}
 
     async def one(e: LineageEdge) -> RestoreOutcome:
-        head = heads.get((org, *e.key))
+        head = heads.get(e.key)
         if head is None or str(head.memory_id) != e.memory_id:
             return "replaced"  # an earlier edge, or the row is gone
         async with sem:
-            return await _restore_one(org, e, versions)
+            try:
+                return await _restore_one(org, e, versions)
+            except Exception as err:  # noqa: BLE001 — one decision's failure must not fail the others
+                log.warning("restore of decision %s failed: %s", e.memory_id, err)
+                degradations.partial("knowledge.restore", "decisions_deferred", err)
+                return "deferred"
 
-    results = await asyncio.gather(*(one(e) for e in edges))
+    async with asyncio.TaskGroup() as group:
+        tasks = [group.create_task(one(e)) for e in edges]
+    results = [t.result() for t in tasks]
     restored = [e for e, r in zip(edges, results, strict=True) if r == "restored"]
     # Conditional on each edge's read version: one stamped since the read stays as
     # stored, and the cascade judges it.
@@ -455,31 +496,14 @@ async def restore_for_document(
 
 async def _restore_one(org: str, e: LineageEdge, versions: dict[MemoryKey, int]) -> RestoreOutcome:
     """memory.restore of the edge's row, unless another writer holds a live record of
-    the key (restoring would serve the decision twice)."""
-    from server.memory.api.models_crud import MemoryRestoreInput
-    from server.memory.app.restore import handle_memory_restore
-
+    the key (restoring would serve the decision twice) or the row's text was refused
+    since."""
     ns, key = e.key[0], e.key[4]
-    writer = await records.live_writer_record(org, ns, key)
-    if writer is not None and (writer.agent, writer.user_id, writer.session_id) != (
-        EXTRACTOR_AGENT,
-        "-",
-        "-",
-    ):
+    if await other_writer(org, ns, key):
         return "replaced"
-    try:
-        out = await handle_memory_restore(
-            MemoryRestoreInput(
-                org=org,
-                namespace=ns,
-                agent=EXTRACTOR_AGENT,
-                user_id="-",
-                session_id="-",
-                memory_key=key,
-            )
-        )
-    except LoomServerError:  # a content refusal: a person deleted it
-        return "replaced"
+    out = await restore_row(org, ns, key)
+    if out is None:
+        return "replaced"  # a person deleted or blacklisted its text
     if out.expired:
         return "expired"
     # Restored here, or found live under the same row (another restore got there first).
@@ -487,6 +511,41 @@ async def _restore_one(org: str, e: LineageEdge, versions: dict[MemoryKey, int])
         versions[e.key] = int(out.version or 0)
         return "restored"
     return "replaced"
+
+
+async def other_writer(org: str, namespace: str, memory_key: str) -> bool:
+    """Another identity holds a live decision record under the key, so restoring the
+    extractor's row would serve the decision twice."""
+    writer = await records.live_writer_record(org, namespace, memory_key)
+    return writer is not None and (writer.agent, writer.user_id, writer.session_id) != (
+        EXTRACTOR_AGENT,
+        "-",
+        "-",
+    )
+
+
+async def restore_row(org: str, namespace: str, memory_key: str) -> MemoryRestoreOutput | None:
+    """memory.restore of the extractor's row of the key; None when its text is refused: a
+    deletion's content refusal or a blacklist pattern, each a 422."""
+    from server.memory.app.restore import handle_memory_restore
+
+    try:
+        return await handle_memory_restore(
+            MemoryRestoreInput(
+                org=org,
+                namespace=namespace,
+                agent=EXTRACTOR_AGENT,
+                user_id="-",
+                session_id="-",
+                memory_key=memory_key,
+            )
+        )
+    except ValidationError:
+        return None
+    except HTTPException as e:
+        if e.status_code != 422:
+            raise
+        return None
 
 
 async def _audit_restored(org: str, edges: Sequence[LineageEdge]) -> None:

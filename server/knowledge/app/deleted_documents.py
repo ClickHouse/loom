@@ -18,7 +18,7 @@ from typing import Any, NamedTuple
 from server.auth.authz import row_in_scope
 from server.core.ch import own_write_reads
 from server.core.cursors import decode_bound_key, encode_bound_key
-from server.core.datetimes import utc_now
+from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import CursorOrderChangedError, ValidationError
 from server.knowledge.api.models_knowledge import (
     KnowledgeListInput,
@@ -86,7 +86,7 @@ async def list_deleted(input: KnowledgeListInput) -> KnowledgeListOutput:
         )
     page = rows[: input.limit]
     for r in page:
-        r["deleted_at"] = _utc(r["deleted_at"])
+        r["deleted_at"] = as_aware_utc(r["deleted_at"])
     records = await document_removals.removed_records_of(org, ns, [r["source_uri"] for r in page])
     # Deleted for good for privacy: that very document's record, never a deferred one.
     kept = [
@@ -109,10 +109,6 @@ async def list_deleted(input: KnowledgeListInput) -> KnowledgeListOutput:
             _cursor(page[-1], org, ns, input.uri_prefix) if len(rows) > input.limit else None
         ),
     )
-
-
-def _utc(at: datetime) -> datetime:
-    return at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
 
 
 def _sources(row: Mapping[str, Any]) -> list[str]:
@@ -164,7 +160,9 @@ async def _why(org: str, ns: str, rows: Sequence[dict[str, Any]]) -> _Why:
             until=max(r["deleted_at"] for r in silent) + RETIREMENT_MATCH,
         )
         retirements = [
-            Retirement(str(x["source_name"]), str(x["reason"]), str(x["actor"]), _utc(x["ts"]))
+            Retirement(
+                str(x["source_name"]), str(x["reason"]), str(x["actor"]), as_aware_utc(x["ts"])
+            )
             for x in rows_read
         ]
     return _Why(events, frozenset(active), listed, retirements)

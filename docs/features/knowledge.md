@@ -1957,8 +1957,9 @@ A decision mined only from documents that have all left every read (deleted, mov
 another namespace, retired by a sync or a source's removal, expired) is retired by the
 same worker at its next pass: tombstoned with no content refusal, so the document mined
 again brings it back as a new row. A frozen decision stays with a `kept` edge. A
-decision whose document was removed for privacy is purged instead, every version and
-copy, frozen or not when no person stood behind it
+decision whose document was removed for privacy is purged instead, with every version
+and copy. A frozen one stays, with its quotes of the removed document emptied; one
+marked wrong is purged even when frozen
 ([the cascade](../architecture/decision-lineage.md#the-cascade)).
 `decision_cascade_enabled` off stops the retirements; the edges are still written.
 

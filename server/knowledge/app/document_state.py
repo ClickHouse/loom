@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from server.core import ch_params
+from server.core.datetimes import as_aware_utc
 from server.knowledge.app import copy_freshness
 from server.knowledge.domain.assigned_source import is_copy_address
 from server.knowledge.domain.sources import json_object
@@ -127,10 +128,8 @@ async def removal_events(
 
     rows = await deletions.removal_events(org, namespace, list(uris), since)
     return {
-        str(r["source_uri"]): RemovalEvent(str(r["event_type"]), str(r["actor"]), _utc(r["ts"]))
+        str(r["source_uri"]): RemovalEvent(
+            str(r["event_type"]), str(r["actor"]), as_aware_utc(r["ts"])
+        )
         for r in rows
     }
-
-
-def _utc(at: datetime) -> datetime:
-    return at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)

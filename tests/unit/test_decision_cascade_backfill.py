@@ -687,3 +687,137 @@ async def test_the_review_leg_resumes_round_robin_from_its_cursor(world: _World)
     _out, ctx = await world.run(ctx.cursor)
     assert world.review_legs == ["c", "a"]
     assert json.loads(ctx.cursor)["review_after"] == "a"
+
+
+class _Sweeps:
+    """`cascade_namespace` answering a set result per namespace, and the lag gauges as
+    published."""
+
+    def __init__(self, world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.results: dict[str, dc.SweepResult] = {}
+        self.gauges: dict[str, float] = {}
+
+        async def cascade(org: str, ns: str, doc_nss: Any, counts: Any) -> dc.SweepResult:
+            return self.results.get(ns, dc.SweepResult())
+
+        def gauge(name: str, seconds: float) -> None:
+            self.gauges[name] = seconds
+
+        monkeypatch.setattr(dc, "cascade_namespace", cascade)
+        monkeypatch.setattr(dc.metrics_gauges, "set_lineage_lag", gauge)
+
+    @property
+    def lag(self) -> float:
+        return self.gauges[dc.metrics_gauges.CASCADE_LAG]
+
+    @property
+    def purge_lag(self) -> float:
+        return self.gauges[dc.metrics_gauges.DECISION_PURGE_LAG]
+
+
+async def test_a_cut_page_marks_the_pass_behind_and_a_deferred_purge_does_not(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.workers.registry import worker_spec
+
+    sweeps = _Sweeps(world, monkeypatch)
+    world.edge_namespaces = [("o", "ns")]
+    sweeps.results["ns"] = dc.SweepResult(left=2, purge_waiting_since=NOW - 600)
+    out, ctx = await world.run()
+    assert not ctx.behind and "page_cut" not in out
+    assert dc._SEEN[("o", "ns")].behind  # swept again next pass, whatever moved
+    assert sweeps.purge_lag == 600
+    sweeps.results["ns"] = dc.SweepResult(cut=True)
+    out, ctx = await world.run()
+    assert ctx.behind and out["page_cut"] == 1
+    assert sweeps.purge_lag == 0
+    spec = worker_spec(dc.WORKER)
+    assert spec.behind_interval_seconds == settings.decision_cascade_behind_interval_seconds
+
+
+async def test_the_lag_is_the_oldest_of_fresh_work_work_left_and_namespaces_not_reached(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sweeps = _Sweeps(world, monkeypatch)
+    world.edge_namespaces = [("o", "a")]
+    sweeps.results["a"] = dc.SweepResult(lag_s=240.0)
+    await world.run()
+    assert sweeps.lag == 240
+    # Left with work half an hour ago, unswept since (nothing moved, not behind).
+    dc._SEEN[("o", "a")].left_since = NOW - 1800
+    dc._SEEN[("o", "a")].behind = False
+    sweeps.results["a"] = dc.SweepResult()
+    await world.run()
+    assert sweeps.lag == 1800
+    # A namespace the deadline share stopped the pass before, last visited 12 min ago.
+    world.edge_namespaces = [("o", "a"), ("o", "b")]
+    dc._SEEN[("o", "a")].left_since = None
+    dc._SEEN[("o", "b")] = dc._Seen(checked_at=NOW - 720)
+
+    async def slow(org: str, ns: str, doc_nss: Any, counts: Any, refused: Any, **kw: Any) -> None:
+        world.clock.mono += world.deadline
+
+    monkeypatch.setattr(dc, "sweep_namespace", slow)
+    await world.run()
+    assert sweeps.lag == 720
+
+
+async def test_a_namespace_that_left_the_pass_is_no_lag(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its work left behind, or its purges waiting, were for decisions it no longer has
+    (an erased namespace, a refused org). Fails when they keep the gauges up."""
+    sweeps = _Sweeps(world, monkeypatch)
+    world.edge_namespaces = [("o", "a")]
+    dc._SEEN[("o", "erased")] = dc._Seen(left_since=NOW - 3600, purge_waiting_since=NOW - 3600)
+    await world.run()
+    assert sweeps.lag == 0 and sweeps.purge_lag == 0
+
+
+async def test_the_fingerprints_are_read_once_per_org(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads: list[str] = []
+    real = decision_sources.document_fingerprints
+
+    async def counted(org: str, namespaces: Any, **kw: Any) -> Any:
+        reads.append(org)
+        return await real(org, namespaces, **kw)
+
+    monkeypatch.setattr(decision_sources, "document_fingerprints", counted)
+    world.edge_namespaces = [("o1", n) for n in ("a", "b", "c")] + [("o2", n) for n in ("a", "b")]
+    await world.run()
+    assert reads == ["o1", "o2"] and world.mark_reads == ["o1", "o2"]
+
+
+@pytest.mark.parametrize(("found", "cut"), [(2, False), (3, True)])
+async def test_a_page_is_cut_only_when_the_read_found_more_than_its_bound(
+    monkeypatch: pytest.MonkeyPatch, found: int, cut: bool
+) -> None:
+    """The read takes one key past the bound to see a cut. Fails when a namespace with
+    exactly the bound's keys is marked behind."""
+    monkeypatch.setattr(dc, "ROWS_PER_NAMESPACE", 2)
+    rows = [decision_sources.Candidate(f"k{i}", "", (), False) for i in range(found)]
+    decided: list[str] = []
+
+    async def candidates(org: str, ns: str, doc_nss: Any, limit: int, **kw: Any) -> Any:
+        assert limit == 3
+        return rows
+
+    async def read_batch(org: str, ns: str, part: Any, pass_id: str, counts: Any) -> Any:
+        return SimpleNamespace(
+            batch=SimpleNamespace(subjects=[]), records={}, authors={}, others=set()
+        )
+
+    async def decide(batch: Any, part: Any, *args: Any) -> None:
+        decided.extend(r.memory_key for r in part)
+
+    async def emit_many(*args: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(decision_sources, "candidates", candidates)
+    monkeypatch.setattr(dc, "_read_batch", read_batch)
+    monkeypatch.setattr(dc, "_decide_batch", decide)
+    monkeypatch.setattr(dc.audit, "emit_many", emit_many)
+    res = await dc.cascade_namespace("o", "ns", ["docs"], Counter())
+    assert res.cut is cut and decided == ["k0", "k1"]

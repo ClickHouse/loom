@@ -11,12 +11,13 @@ tombstones with no content refusal, so a document restored later can be mined ag
 from __future__ import annotations
 
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
+from server.core.datetimes import as_aware_utc
 from server.core.vectors.index.domain import PURGE_DUE_BY
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.removals import PRIVACY_CAUSES
@@ -27,8 +28,8 @@ from server.memory.domain.delete_marks import (
     is_cascade_privacy,
 )
 from server.memory.domain.lineage import (
-    DECIDABLE_STATUSES,
     EXTRACTOR_AGENT,
+    MARKABLE_STATES,
     EdgeView,
     HeadView,
     LineageEdge,
@@ -37,6 +38,7 @@ from server.memory.domain.lineage import (
     decide,
     earlier_edges,
     own_edges,
+    privacy_marked,
 )
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import MemoryRow, version_over
@@ -48,11 +50,6 @@ from server.workers import pass_context
 log = logging.getLogger(__name__)
 
 DocRef = tuple[str, str]
-
-
-def served(row: MemoryRow) -> bool:
-    """Not tombstoned, and in a status the cascade judges."""
-    return row.tombstoned_at is None and row.status in DECIDABLE_STATUSES
 
 
 @dataclass(slots=True)
@@ -68,7 +65,7 @@ class Batch:
     edges: Mapping[str, list[LineageEdge]]
     live: Callable[[DocRef], bool]
     causes: Mapping[tuple[str, str, str], tuple[str, datetime | None]]
-    counts: Any  # Counter[str]
+    counts: Counter[str]
     subjects: list[dict[str, Any]] = field(default_factory=list)
 
     def key(self, memory_key: str) -> MemoryKey:
@@ -122,7 +119,7 @@ def verdict_of(
             state=e.state,
             cause=e.cause,
             kept_by=e.kept_by,
-            changed_at=_aware(e.changed_at),
+            changed_at=as_aware_utc(e.changed_at),
             judged_version=e.judged_version,
             doc_live=batch.live(e.address),
             doc_cause=batch.cause_of(memory_key, e),
@@ -134,7 +131,7 @@ def verdict_of(
     frozen = ""
     if head is not None:
         view = HeadView(
-            served=served(head),
+            served=decision_lineage.served(head),
             tombstoned=head.tombstoned_at is not None,
             rejected=head.tombstoned_at is None and head.status == "rejected",
             trace=head.source_trace or "",
@@ -149,12 +146,6 @@ def verdict_of(
             kept = next((e for e in batch.own(memory_key) if e.state == "kept"), None)
             frozen = decision_lineage.frozen_by(head, kept, content_author=author)
     return decide(head=view, frozen=frozen, edges=views, now=now)
-
-
-def _aware(at: datetime | None) -> datetime | None:
-    if at is None:
-        return None
-    return at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
 
 
 async def act(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
@@ -218,33 +209,26 @@ def _marking(batch: Batch, memory_key: str, e: LineageEdge) -> str:
 
 
 async def _keep(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
-    """R7, R8: the row stays. Own edges that differ are written `kept`, and under R8 each
-    earlier edge that makes the privacy mark, with its own cause; under a privacy cause
-    their quotes and check flags are emptied."""
-    head = batch.heads[memory_key]
-    version = int(head.version)
-    groups: dict[str, list[LineageEdge]] = defaultdict(list)
-    changed_state = False
+    """R7, R8: the row stays. An own edge whose document is gone, or that carries its
+    own privacy mark, is written `kept` with the verdict's reason and cause, and each
+    earlier edge the mark names with its own cause; under a privacy cause their quotes
+    and check flags are emptied. An own edge whose document is live follows it: `kept`
+    or `retired` goes `live` (R11), any other stays. So a mark that reaches the row only
+    through an earlier edge writes no own edge, and the key settles."""
+    version = int(batch.heads[memory_key].version)
+    kept: dict[str, list[LineageEdge]] = defaultdict(list)
+    back: list[LineageEdge] = []
     for e in batch.own(memory_key):
-        if (e.state, e.kept_by, e.cause, e.judged_version) != (
-            "kept",
-            verdict.kept_by,
-            verdict.cause,
-            version,
-        ):
-            groups[verdict.cause].append(e)
-            changed_state |= (e.state, e.kept_by) != ("kept", verdict.kept_by)
-    if verdict.kept_by != "restored":
-        for e in batch.earlier(memory_key):
-            cause = _marking(batch, memory_key, e)
-            if cause and (e.state, e.kept_by, e.cause, e.judged_version) != (
-                "kept",
-                verdict.kept_by,
-                cause,
-                version,
-            ):
-                groups[cause].append(e)
-    for cause, edges in sorted(groups.items()):
+        if batch.live(e.address) and not privacy_marked(e):
+            if e.state in ("kept", "retired"):
+                back.append(e)
+        elif _unlike(e, verdict.kept_by, verdict.cause, version):
+            kept[verdict.cause].append(e)
+    for e in batch.earlier(memory_key):
+        cause = _marking(batch, memory_key, e)
+        if cause and _unlike(e, verdict.kept_by, cause, version):
+            kept[cause].append(e)
+    for cause, edges in sorted(kept.items()):
         written = await store.set_edge_state(
             edges,
             state="kept",
@@ -256,17 +240,29 @@ async def _keep(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
         )
         if written < len(edges):
             return False
-    if changed_state:
+    if not await _turn_live(batch, back, version):
+        return False
+    turned = [
+        e for es in kept.values() for e in es if (e.state, e.kept_by) != ("kept", verdict.kept_by)
+    ]
+    if turned:
         batch.counts["kept"] += 1
-        action = "restored" if verdict.kept_by == "restored" else "kept"
         batch.audit(
             memory_key,
-            action,
+            "restored" if verdict.kept_by == "restored" else "kept",
             f"source_removed:{verdict.cause}",
             verdict.cause,
-            batch.first_gone(memory_key),
+            next(
+                (e.address for e in turned if not batch.live(e.address)),
+                batch.first_gone(memory_key),
+            ),
         )
     return True
+
+
+def _unlike(e: LineageEdge, kept_by: str, cause: str, version: int) -> bool:
+    """The edge is not yet `kept` for this reason and cause, judged at this version."""
+    return (e.state, e.kept_by, e.cause, e.judged_version) != ("kept", kept_by, cause, version)
 
 
 async def _judge(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
@@ -293,43 +289,36 @@ async def _judge(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
 
 
 async def _revive(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
-    """R3: the documents are back within the window, so the row is restored."""
-    from server.memory.api.models_crud import MemoryRestoreInput
-    from server.memory.app.restore import handle_memory_restore
-
-    out = await handle_memory_restore(
-        MemoryRestoreInput(
-            org=batch.org,
-            namespace=batch.namespace,
-            agent=EXTRACTOR_AGENT,
-            user_id="-",
-            session_id="-",
-            memory_key=memory_key,
-        )
-    )
-    if out.expired:
-        return True  # the edges stay retired
+    """R3: the documents are back within the window, so the row is restored. A row whose
+    text was refused since, or past the window, stays tombstoned with its edges `retired`,
+    as for another writer's record (R3r)."""
+    out = await decision_lineage.restore_row(batch.org, batch.namespace, memory_key)
+    if out is None or out.expired:
+        return True
     if not out.restored:
         return False
     retired = [e for e in batch.own(memory_key) if e.state == "retired"]
-    written = await store.set_edge_state(
-        retired, state="live", pass_id=batch.pass_id, judged_version=int(out.version or 0)
-    )
+    turned = await _turn_live(batch, retired, int(out.version or 0))
     batch.counts["restored"] += 1
     batch.audit(
         memory_key, "restored", "source_restored", verdict.cause, batch.own(memory_key)[0].address
     )
-    return written == len(retired)
+    return turned
 
 
 async def _release(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
     """R6, R11: the documents are live again, so kept and retired own edges are live."""
     edges = [e for e in batch.own(memory_key) if e.state in ("kept", "retired")]
+    return await _turn_live(batch, edges, int(batch.heads[memory_key].version))
+
+
+async def _turn_live(batch: Batch, edges: list[LineageEdge], version: int) -> bool:
+    """Write the edges `live`, with no reason or cause, judged at `version`; False when
+    one was rewritten since the read."""
+    if not edges:
+        return True
     written = await store.set_edge_state(
-        edges,
-        state="live",
-        pass_id=batch.pass_id,
-        judged_version=int(batch.heads[memory_key].version),
+        edges, state="live", pass_id=batch.pass_id, judged_version=version
     )
     return written == len(edges)
 
@@ -381,7 +370,7 @@ async def retire_for_privacy(batch: Batch, deletes: Sequence[tuple[str, Verdict]
 async def _mark(batch: Batch, memory_key: str, cause: str) -> bool:
     groups: dict[tuple[str, str], list[LineageEdge]] = defaultdict(list)
     for e in batch.edges[memory_key]:
-        if e.state in ("live", "retired", "refused") and e.cause not in PRIVACY_CAUSES:
+        if e.state in MARKABLE_STATES and e.cause not in PRIVACY_CAUSES:
             groups[(e.state, e.kept_by)].append(e)
     for (state, kept_by), edges in sorted(groups.items()):
         written = await store.set_edge_state(
@@ -405,13 +394,13 @@ def due_by(batch: Batch, memory_keys: Iterable[str], now: datetime) -> datetime:
         ]
         head = batch.heads.get(memory_key)
         if recorded:
-            stamps.append(min(_aware(at) or now for at in recorded))
+            stamps.append(min(as_aware_utc(at) for at in recorded))
         elif (
             head is not None
             and head.tombstoned_at is not None
             and (is_cascade_privacy(head.source_trace))
         ):
-            stamps.append(_aware(head.tombstoned_at) or now)
+            stamps.append(as_aware_utc(head.tombstoned_at))
         else:
             stamps.append(now)
     return min(stamps, default=now) + PURGE_DUE_BY
@@ -463,6 +452,5 @@ __all__ = [
     "act_deletes",
     "due_by",
     "retire_for_privacy",
-    "served",
     "verdict_of",
 ]

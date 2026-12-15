@@ -368,6 +368,7 @@ def flags_from_json(text: str) -> tuple[CheckFlag, ...]:
 # The verdicts of `decide`, one per decision key.
 Action = Literal["retire", "delete", "keep", "revive", "release", "drop", "judge", "none"]
 _UNSERVED_STATES: Final = ("live", "kept", "retired")  # the edges `judge` writes
+MARKABLE_STATES: Final = ("live", "retired", "refused")  # the edges a delete's phase 1 marks
 
 
 @dataclass(frozen=True, slots=True)
@@ -421,8 +422,18 @@ def _gone_privacy(e: EdgeView) -> bool:
     return not e.doc_live and e.doc_cause in PRIVACY_CAUSES
 
 
-def _own_marked(e: EdgeView) -> bool:
-    return e.state in ("live", "retired", "refused") and e.cause in PRIVACY_CAUSES
+class _Stamped(Protocol):
+    @property
+    def state(self) -> str: ...
+    @property
+    def cause(self) -> str: ...
+
+
+def privacy_marked(e: _Stamped) -> bool:
+    """An own edge's privacy mark (`M`): a privacy cause on a `live`, `retired` or
+    `refused` edge, which a delete has yet to act on. A `kept` edge carries one as a keep
+    wrote it."""
+    return e.state in MARKABLE_STATES and e.cause in PRIVACY_CAUSES
 
 
 def _earlier_marked(e: EdgeView) -> bool:
@@ -435,7 +446,7 @@ def privacy_cause(own: Sequence[EdgeView], earlier: Sequence[EdgeView]) -> str:
     for e in own:
         if _gone_privacy(e):
             return e.doc_cause
-        if _own_marked(e):
+        if privacy_marked(e):
             return e.cause
     for e in earlier:
         if e.cause in PRIVACY_CAUSES:
@@ -457,7 +468,7 @@ def decide(
     gone = bool(own) and all(not e.doc_live for e in own)
     live = bool(own) and all(e.doc_live for e in own)
     p = any(_gone_privacy(e) for e in own)
-    m = any(_own_marked(e) for e in own) or any(_earlier_marked(e) for e in earlier)
+    m = any(privacy_marked(e) for e in own) or any(_earlier_marked(e) for e in earlier)
     private = privacy_cause(own, earlier) if p or m else ""
     removed = private or next((e.doc_cause for e in own if not e.doc_live), "")
     if any(e.state == "refused" for e in own) or (head is not None and head.rejected):

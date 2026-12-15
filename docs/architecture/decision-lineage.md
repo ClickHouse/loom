@@ -252,9 +252,13 @@ deleted list reads (`knowledge.list` `deleted_only`).
 - **Retire** tombstones the row with trace `decision_cascade:<cause>`, exactly over the
   head it read, with no content refusal: a restored or re-uploaded document is mined
   again. Own edges go `retired` with the version tombstoned as `judged_version`.
-- **Keep** writes own edges `kept` with the frozen reason; under a privacy cause their
-  quotes and check flags are emptied (section and address stay), and each earlier edge
-  the mark names is kept with its own cause.
+- **Keep** writes `kept` with the frozen reason each own edge whose document is gone or
+  that carries its own privacy mark, and each earlier edge the mark names, with its own
+  cause; under a privacy cause their quotes and check flags are emptied (section and
+  address stay). An own edge whose document is live follows the document: a `kept` or
+  `retired` one goes `live`, and a `live` one stays as it is. So a row kept only because
+  an earlier edge's document was removed for privacy keeps its own edges' quotes, and
+  no arm selects the key again until the row moves.
 - **Revive** restores the row through `memory.restore` and turns its retired edges
   `live`. **Release** turns kept and retired own edges `live`. **Judge** records the
   head version on own edges. **Drop** deletes own `live` edges, each up to the version
@@ -271,16 +275,23 @@ deleted list reads (`knowledge.list` `deleted_only`).
 
 Every edge write passes the edges as read, versions included, and lands only over that
 version; a short answer leaves the key for the next pass. Each action writes one audit
-subject (`decision.cascade`, actor `worker:decision-cascade`) with the memory id, the
-action, `reason: source_removed:<cause>` or `source_restored`, and the address's hash,
-never the address.
+subject (`decision.cascade`) with the memory id, the action, `reason:
+source_removed:<cause>` or `source_restored`, and the address's hash, never the address.
+A worker pass writes it under the actor `worker:decision-cascade`; a restore made by a
+request (`knowledge.restore`) writes it under the caller.
+
+A revive goes through `memory.restore`, so a row whose text a person refused since (a
+deletion's content refusal or a blacklist pattern) stays tombstoned with its edges
+`retired`, and is tried again only while the restore window lasts.
 
 ### Sweeping
 
 A namespace is swept when its write mark moved, the newest version or row count of the
 documents its edges cite moved (`document_fingerprints`, one read per org), its last
-sweep left work, or six hours went by; otherwise it costs no statement. A sweep reads at
-most 2,000 keys in batches of 500. A cut page or a key left (a contended write, a
+sweep left work, or six hours went by; otherwise it costs no statement. The fingerprint
+moves on any document write, an upload or upsert included, and the write mark on any
+memory write, so a namespace with ongoing writes runs the candidate statement every
+pass. A sweep reads at most 2,000 keys in batches of 500. A cut page or a key left (a contended write, a
 deferred or unconfirmed purge, an author not read) keeps the namespace behind, swept at
 the next pass whatever its fingerprint; a cut page also marks the pass behind, so the
 supervisor runs it again after `decision_cascade_behind_interval_seconds`.

@@ -3745,6 +3745,89 @@ def test_the_deleted_list_and_the_removal_preview_stay_in_their_namespace(
             assert not seed.leaked(r.text), f"{who} {op}: {seed.leaked(r.text)}"
 
 
+async def test_decisions_mined_into_a_namespace_the_caller_cannot_read_stay_out_of_its_counts(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """A document of `ns` with one decision mined beside it and one mined into `trunk`,
+    as `--into repo` writes it. A writer of `ns` alone is told of the first only: the
+    removal preview (`decisions_of`), the deleted list's counts and ids, and the
+    restore's `decisions_restored` count the `trunk` decision in nothing, as for a row
+    that does not exist; the restore still brings it back. A writer of both is told of
+    both."""
+    from collections import Counter
+
+    from server.core.ch import get_client
+    from server.memory.app import decision_cascade
+    from tests.integration import _lineage as lineage
+
+    await get_client().connect()
+    org = unique_org("leak-cascade")
+    tag = uuid.uuid4().hex[:6]
+    ns, trunk = f"docs-{tag}", f"trunk-{tag}"
+    uri = "design/storage.md"
+    await lineage.add(org, ns, uri)
+    mined = {}
+    for where, section, outcome in (
+        (ns, "Page reads", "Readers fetch one page of rows at a time."),
+        (trunk, "Retries", "Writes retry three times with backoff."),
+    ):
+        citation = f"knowledge:{ns}/{uri}#{section}"
+        key = await lineage.record_as_extractor(org, where, citation, section, outcome)
+        await lineage.record_mined(org, where, key, ns, uri, section, outcome)
+        mined[where] = (key, (await lineage.rows(org, where))[key]["memory_id"])
+
+    def writer(namespaces: list[str]) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=["writer"],
+            subject="ana",
+            is_service_account=False,
+        )
+
+    alone, both = writer([ns]), writer([ns, trunk])
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+
+        async def call(token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+            r = await c.post(
+                f"/v1/{op}",
+                json={"org": org, "namespace": ns, **body},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert r.status_code == 200, (op, r.status_code, r.text[:300])
+            out: dict[str, Any] = r.json()
+            return out
+
+        async def preview(token: str) -> tuple[int, int]:
+            (effect,) = (await call(token, "knowledge.inspect", {"decisions_of": [uri]}))[
+                "removal_effects"
+            ]
+            return effect["decisions_unfrozen"], effect["decisions_frozen"]
+
+        assert await preview(alone) == (1, 0)
+        assert await preview(both) == (2, 0)
+        await call(both, "knowledge.delete", {"source_uri": uri})
+        for where in (ns, trunk):
+            await decision_cascade.cascade_namespace(org, where, [ns], Counter())
+
+        async def listed(token: str) -> dict[str, Any]:
+            rows = (await call(token, "knowledge.list", {"deleted_only": True}))["rows"]
+            (row,) = [r for r in rows if r["source_uri"] == uri]
+            return row
+
+        row = await listed(alone)
+        assert (row["decisions_retired"], row["decisions_restorable"]) == (1, 1)
+        assert row["decisions_restorable_ids"] == [mined[ns][1]]
+        assert sorted((await listed(both))["decisions_restorable_ids"]) == sorted(
+            [mined[ns][1], mined[trunk][1]]
+        )
+        out = await call(alone, "knowledge.restore", {"source_uri": uri})
+        assert out["restored"] and out["decisions_restored"] == 1, out
+        assert out["decisions_not_restored"] == {"replaced": 0, "expired": 0}, out
+    heads = await lineage.rows(org, trunk)
+    assert heads[mined[trunk][0]]["tombstoned_at"] is None
+
+
 def test_a_reviewer_is_told_nothing_of_a_cited_document_they_cannot_read(
     control_plane_url, mint_test_token
 ) -> None:

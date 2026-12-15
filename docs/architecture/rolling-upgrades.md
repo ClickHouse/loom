@@ -6208,7 +6208,13 @@ full stop covers it.
      The phase-1 tombstone of a privacy removal carries the reserved trace
      `decision_cascade:privacy:<cause>`, which N's dashboard offers no restore for; a row
      either build restores anyway keeps its edges' stamped cause, so N's next pass
-     tombstones and purges it again. `knowledge.list` `deleted_only` and
+     tombstones and purges it again. N-1 neither refuses a caller's `decision_cascade:`
+     trace nor drops the prefix when a version carries a row's trace, so a decision N-1
+     restores keeps the cascade's trace while live, and a tombstone N-1 writes over it
+     carries the trace too. N tolerates both: it reads the trace only on a tombstoned
+     extractor row, a revive goes through `memory.restore`, which a person's delete
+     refuses (its content refusal), so such a row stays tombstoned, and a caller's own
+     row under another identity has no edges. `knowledge.list` `deleted_only` and
      `knowledge.inspect` `decisions_of` are new fields: N-1 serves the ordinary listing
      and report and names the field in `ignored_args`, which the SDKs raise as
      `NotAppliedError`, the CLI refuses with exit 2 and the dashboard reads as the

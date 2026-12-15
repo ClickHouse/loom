@@ -1,7 +1,8 @@
 """What the decision cascade does once a key has its verdict
 (`server.memory.app.decision_cascade_acts`), over fakes of the edge store, the tombstone
 write and the purge: a retire tombstones exactly with no content refusal and writes own
-edges only; a contended edge write leaves the key; a keep under a privacy cause empties
+edges only; a contended edge write leaves the key, and a retire or drop that an erasure
+scrub overtook leaves the stamp for the purge; a keep under a privacy cause empties
 the quotes and marks the earlier edges; a judge records the version judged; a drop names
 own edges only; a privacy delete's first phase stamps and tombstones with no audit row,
 its second purges by the record's deadline and leaves an unconfirmed key; the public
@@ -10,6 +11,7 @@ counts (the kill switch: tests/unit/test_decision_cascade_backfill.py)."""
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -344,3 +346,248 @@ async def test_phase_two_purges_by_cause_in_the_window_and_leaves_the_unconfirme
     batch = _batch(_head(), [_edge("a.md")], gone={"a.md"}, causes={"a.md": ("retention", T0)})
     assert await acts.act_deletes(batch, [(KEY, Verdict("delete", "retention"))], NOW) == [KEY]
     assert batch.counts == Counter() and batch.subjects == []
+
+
+def _frozen_head(**over: Any) -> SimpleNamespace:
+    """A served head with the fields the frozen rule reads; pinned unless `over` says."""
+    base: dict[str, Any] = dict(
+        pinned=True,
+        verified_by="",
+        verified_sha256="",
+        content_sha256="sha",
+        value="Decided.",
+        tags=["decision"],
+    )
+    base.update(over)
+    return _head(**base)
+
+
+async def _keep_by_rule(batch: acts.Batch) -> Verdict:
+    """The verdict `decide` gives the batch's key (the extractor wrote its text), run."""
+    verdict = acts.verdict_of(batch, KEY, {KEY: "worker:knowledge-source-sync"}, set(), NOW)
+    assert verdict is not None and verdict.action == "keep", verdict
+    assert await acts.act(batch, KEY, verdict)
+    return verdict
+
+
+@pytest.mark.asyncio
+async def test_a_keep_under_an_earlier_mark_alone_writes_only_the_earlier_edge(
+    fake: _Store,
+) -> None:
+    """A pinned m2 whose own document is live, kept (R8) because its earlier document
+    was removed for privacy. Fails when the own edge is written `kept` under that cause
+    with its quotes emptied: it would read "source gone" with its document live, and the
+    kept arm would select the key every pass."""
+    edges = [_edge("b.md", judged_version=2), _edge("a.md", M1, state="retired", cause="deleted")]
+    batch = _batch(_frozen_head(), edges, gone={"a.md"}, causes={"a.md": ("retention", T0)})
+    verdict = await _keep_by_rule(batch)
+    assert (verdict.cause, verdict.kept_by) == ("retention", "pinned")
+    assert fake.named("set_edge_state") == [
+        (
+            ["a.md"],
+            {
+                "state": "kept",
+                "cause": "retention",
+                "kept_by": "pinned",
+                "pass_id": "p1",
+                "judged_version": 9,
+                "scrub_text": True,
+            },
+        )
+    ]
+    (subject,) = batch.subjects
+    assert subject["action"] == "kept" and subject["address_sha256"] == acts.address_sha256("a.md")
+    # As stored after the keep, the key decides to the same keep and writes nothing.
+    fake.calls.clear()
+    kept = replace(edges[1], state="kept", cause="retention", kept_by="pinned", judged_version=9)
+    batch = _batch(
+        _frozen_head(), [edges[0], kept], gone={"a.md"}, causes={"a.md": ("retention", T0)}
+    )
+    await _keep_by_rule(batch)
+    assert fake.calls == [] and batch.subjects == []
+
+
+@pytest.mark.asyncio
+async def test_a_keep_releases_an_own_edge_whose_document_is_back(fake: _Store) -> None:
+    """The own edge was kept while its document was gone; the document is back while an
+    earlier mark still keeps the row (R8, not R11). Fails when the own edge stays `kept`
+    at a live document, which the kept arm selects every pass."""
+    edges = [
+        _edge("b.md", state="kept", cause="deleted", kept_by="pinned"),
+        _edge("a.md", M1, state="kept", cause="retention", kept_by="pinned", judged_version=9),
+    ]
+    batch = _batch(_frozen_head(), edges, gone={"a.md"}, causes={"a.md": ("retention", T0)})
+    await _keep_by_rule(batch)
+    assert fake.named("set_edge_state") == [
+        (["b.md"], {"state": "live", "pass_id": "p1", "judged_version": 9})
+    ]
+    assert batch.subjects == []
+
+
+@pytest.mark.asyncio
+async def test_a_keep_by_a_restore_stamps_an_earlier_edge_removed_for_privacy(
+    fake: _Store,
+) -> None:
+    """R8 whose frozen reason is a person's restore (an own `kept` edge, `restored`),
+    every own document gone, and an earlier document removed for privacy. Fails when the
+    earlier edge keeps its quotes of the removed document, which the privacy arm then
+    selects every pass."""
+    edges = [
+        _edge("b.md", state="kept", cause="deleted", kept_by="restored", judged_version=9),
+        _edge("a.md", M1, state="retired", cause="deleted"),
+    ]
+    batch = _batch(
+        _frozen_head(pinned=False), edges, gone={"a.md", "b.md"}, causes={"a.md": ("retention", T0)}
+    )
+    verdict = await _keep_by_rule(batch)
+    assert verdict.kept_by == "restored"
+    # Both under the earlier document's privacy cause, so one write, quotes emptied.
+    assert fake.named("set_edge_state") == [
+        (
+            ["b.md", "a.md"],
+            {
+                "state": "kept",
+                "cause": "retention",
+                "kept_by": "restored",
+                "pass_id": "p1",
+                "judged_version": 9,
+                "scrub_text": True,
+            },
+        )
+    ]
+    assert batch.subjects[0]["action"] == "restored"
+
+
+@pytest.mark.asyncio
+async def test_a_revive_whose_text_was_refused_since_leaves_the_row(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person blacklisted or deleted the decision's text after the cascade retired it:
+    memory.restore refuses it. Fails when the refusal is noted as a failure every pass
+    (the key is left behind for 14 days) or the edges go `live` over a tombstone."""
+    failures: list[str] = []
+    monkeypatch.setattr(acts.pass_context, "note_failure", lambda e, what: failures.append(what))
+
+    async def refused(org: str, ns: str, key: str) -> None:
+        return None
+
+    monkeypatch.setattr(acts.decision_lineage, "restore_row", refused)
+    head = _head(tombstoned_at=T0, source_trace="decision_cascade:deleted")
+    batch = _batch(head, [_edge("a.md", state="retired", cause="deleted")], gone=set())
+    assert await acts.act(batch, KEY, Verdict("revive", "deleted"))
+    assert fake.named("set_edge_state") == [] and failures == []
+    assert batch.counts == Counter() and batch.subjects == []
+
+
+def test_only_a_key_r3_may_revive_is_checked_for_another_writer() -> None:
+    """The other-writer read runs for the keys R3 may revive: a cascade tombstone, every
+    own document live, an own edge retired within 14 days."""
+    gone = {"tombstoned_at": T0, "source_trace": "decision_cascade:deleted"}
+    heads = {
+        "revive": _head(memory_key="revive", **gone),
+        "old": _head(memory_key="old", **gone),
+        "person": _head(memory_key="person", tombstoned_at=T0, source_trace=""),
+        "served": _head(memory_key="served"),
+        "doc_gone": _head(memory_key="doc_gone", **gone),
+    }
+    recent = dc.utc_now() - timedelta(days=2)
+    edges = {
+        "revive": [_edge("a.md", state="retired", changed_at=recent)],
+        "old": [_edge("a.md", state="retired", changed_at=recent - timedelta(days=20))],
+        "person": [_edge("a.md", state="retired", changed_at=recent)],
+        "served": [_edge("a.md", state="retired", changed_at=recent)],
+        "doc_gone": [_edge("g.md", state="retired", changed_at=recent)],
+    }
+    batch = acts.Batch(
+        org="acme",
+        namespace=NS,
+        pass_id="p1",
+        heads=heads,
+        edges=edges,
+        live=lambda ref: ref[1] != "g.md",
+        causes={},
+        counts=Counter(),
+    )
+    assert dc._revive_candidates(batch) == ["revive"]
+
+
+@pytest.mark.asyncio
+async def test_a_privacy_delete_tombstones_at_once_and_purges_once_the_mutations_drain(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pass 1, the mutation tables behind: phase 1 stamps the live edge and tombstones the
+    row with the privacy trace, no purge and no audit row, the key left with the purge's
+    wait. Pass 2, drained: R2p purges it and audits `deleted`."""
+    behind = [True]
+
+    async def mutations_behind() -> bool:
+        return behind[0]
+
+    monkeypatch.setattr(dc.decision_purge, "mutations_behind", mutations_behind)
+    row = dc.Candidate(memory_key=KEY, memory_id=M2, edges=(), fresh=True)
+    authors = {KEY: "worker:knowledge-source-sync"}
+    causes = {"a.md": ("retention", T0)}
+    batch = _batch(_frozen_head(pinned=False), [_edge("a.md")], gone={"a.md"}, causes=causes)
+    res = dc.SweepResult()
+    await dc._decide_batch(batch, [row], authors, set(), res)
+    assert fake.named("tombstone")[0]["trace"] == "decision_cascade:privacy:retention"
+    assert fake.named("set_edge_state")[0][1]["cause"] == "retention"
+    assert fake.named("purge_decisions") == [] and batch.subjects == []
+    assert batch.counts == Counter(privacy_retired=1, purge_deferred=1)
+    assert res.left == 1 and res.purge_waiting_since is not None and not res.cut
+
+    fake.calls.clear()
+    behind[0] = False
+    head = _frozen_head(
+        pinned=False, tombstoned_at=T0, source_trace="decision_cascade:privacy:retention"
+    )
+    marked = _edge("a.md", cause="retention")
+    batch = _batch(head, [marked], gone={"a.md"}, causes=causes)
+    res = dc.SweepResult()
+    await dc._decide_batch(batch, [row], authors, set(), res)
+    assert fake.named("tombstone") == [] and fake.named("set_edge_state") == []
+    ((keys, kw),) = fake.named("purge_decisions")
+    assert keys == [(NS, EXTRACTOR_AGENT, "-", "-", KEY)] and kw["due_by"] == T0 + PURGE_DUE_BY
+    assert [s["action"] for s in batch.subjects] == ["deleted"]
+    assert res.left == 0 and res.purge_waiting_since is None
+
+
+def _verdict_as_stored(head: Any, edge: LineageEdge) -> Verdict | None:
+    """The next pass's verdict once an erasure scrub stamped `edge` above the read."""
+    scrubbed = replace(edge, cause="erasure", quotes=(), section="", version=edge.version + 1)
+    return acts.verdict_of(_batch(head, [scrubbed], gone={"a.md"}), KEY, {}, set(), NOW)
+
+
+@pytest.mark.asyncio
+async def test_a_stale_retire_after_a_scrub_leaves_the_key_for_the_purge(fake: _Store) -> None:
+    """A scrub stamped the edge between the read and the retire: the edge write lands on
+    none (the store's version rule, tests/unit/test_decision_sources_sql.py). Fails when
+    the retire counts or audits the key, or the next pass does not purge it (R2p)."""
+    edge = _edge("a.md", version=1)
+    batch = _batch(_head(), [edge], gone={"a.md"}, causes={"a.md": ("deleted", T0)})
+    fake.short = True  # answers 0 of 1
+    assert not await acts.act(batch, KEY, Verdict("retire", "deleted"))
+    assert fake.named("tombstone") and batch.counts == Counter() and batch.subjects == []
+    head = _head(tombstoned_at=T0, source_trace="decision_cascade:deleted")
+    assert _verdict_as_stored(head, edge) == Verdict("delete", "erasure")
+
+
+@pytest.mark.asyncio
+async def test_a_stale_drop_after_a_scrub_names_the_edge_as_read(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R4 on an edge read at v1 that a scrub stamped at v2: the drop passes the copy as
+    read, so the store deletes versions up to v1 only and the stamp stays. Fails when the
+    drop names a later version, or the next pass does not purge the key (R2p)."""
+    dropped: list[LineageEdge] = []
+
+    async def drop_edges(org: str, edges: Any, **kw: Any) -> None:
+        dropped.extend(edges)
+
+    monkeypatch.setattr(acts.store, "drop_edges", drop_edges)
+    edge = _edge("a.md", version=1)
+    head = _head(tombstoned_at=T0, source_trace="")
+    batch = _batch(head, [edge], gone=set())
+    assert await acts.act(batch, KEY, Verdict("drop", ""))
+    assert dropped == [edge]
+    assert _verdict_as_stored(head, edge) == Verdict("delete", "erasure")
