@@ -10,7 +10,7 @@
 -- create revives a tombstone by compare-and-set with a new `gen` and `rev = tombstone rev + 1`,
 -- so rev never restarts; `by` is a nonce of the write that made the value. The ClickHouse
 -- authority keeps the same documents in the KeeperMap table of the same name (ClickHouse
--- migration 251); the table knows no feature.
+-- migration 252); the table knows no feature.
 --
 -- Numbered one above the highest on origin/main (051_memory_unconfirmed.sql).
 CREATE TABLE IF NOT EXISTS loom.control_state (
