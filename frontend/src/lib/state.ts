@@ -198,11 +198,12 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   ],
   // Conversations also carries the search hit whose turns are open (`?ref=`).
   sessions: ["thread", "ref", ...HANDOFF_QUERY_KEYS],
-  // The Runs page also starts its agent filter from the address (`?agent=`), so a link
+  // The Runs page also carries the namespace of the open run when it is not the page's
+  // (`?run_namespace=`), starts its agent filter from the address (`?agent=`), so a link
   // opens on one agent's runs, keeps the runs that were served one memory, document or skill
   // (`?served_key=`, with `?served_kind=` for the last two), and shows what one request
   // served (`?request=`).
-  runs: ["run", "agent", "served_key", "served_kind", "request"],
+  runs: ["run", "run_namespace", "agent", "served_key", "served_kind", "request"],
   // The skill whose page is open (`?skill=builtin/<name>`, or `?skill=<namespace>/<name>`
   // with the revision shown), and the tab open on it.
   skills: ["skill", "tab", "revision"],
@@ -390,6 +391,8 @@ export const SWITCH_CLEARS = [
   // The report a list of corrections is filtered to.
   "for_report",
   "run",
+  // The namespace of the open run, when it is not the page's.
+  "run_namespace",
   "suite",
   "agent",
   "served_key",

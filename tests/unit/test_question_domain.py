@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from server.core.errors import ValidationError
 from server.tasks.domain.questions import (
     INBOX_MAX,
     Option,
@@ -154,10 +155,11 @@ def test_a_choice_resolves_to_an_option_or_the_answers_own_words() -> None:
     assert resolve_choice(brief, "recommended", "") == ("a", "Pin by digest")
     assert resolve_choice(brief, "b", "ignored") == ("b", "Float on latest")
     assert resolve_choice(brief, "other", "  use a mirror ") == ("other", "use a mirror")
-    with pytest.raises(ValueError, match="needs text"):
+    with pytest.raises(ValidationError, match="needs text") as needs:
         resolve_choice(brief, "other", "  ")
-    with pytest.raises(ValueError, match="choose one of a, b, or other"):
+    with pytest.raises(ValidationError, match="choose one of a, b, or other") as unknown:
         resolve_choice(brief, "c", "")
+    assert needs.value.extra == unknown.value.extra == {"field": "choice"}
 
 
 def test_the_alternatives_are_the_options_not_chosen() -> None:
