@@ -26,6 +26,9 @@ PRIVACY_CAUSES: Final = (
     "erasure",
 )
 RESTORABLE_CAUSES: Final = ("source_retired", "store_retired", "copy_expired")
+# The change_id of a deferral the retirement queue owns: the queue deletes the copy once
+# nothing holds it, so a hold's release cancels the record.
+RETIREMENT_QUEUE: Final = "retirement_queue"
 OPEN_STATES: Final = ("candidate", "deferred")  # at most one per address and cause
 PURGE_ACTOR: Final = "worker:knowledge-document-purge"
 # not a setting: the record's transitions; set_state refuses any other. A deferred record

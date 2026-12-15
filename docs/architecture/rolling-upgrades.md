@@ -6055,7 +6055,24 @@ full stop covers it.
      written, so N-1's erasure misses nothing and a rollback leaves nothing behind. The
      mixed-version gate does not check this rule.
 
-314. **An MCP request's `id` is bounded by N only** (`POST /mcp`; no migration, no stored
+314. **Deferred removals and the release leg** (no migration): nothing is gated. Only N
+     writes `deferred` records in `loom.document_removals` for a document a hold keeps
+     from a background deletion, and only N runs the `knowledge_source_governance` worker,
+     which runs them after a release. No hold can be placed on either build (`placement`
+     `not_in_release`), so production holds no such record, and
+     `document_removals.privacy_remove` has no production caller: the release leg calls it
+     only for a privacy cause, and no build registers an evaluator for one yet, so the leg
+     keeps those records. N-1's sync and retirement queue keep a held document without a
+     record (the funnel refuses its tombstone), which N's release leg never sees: a later
+     listing retires it, as on N-1. N's retired-version purge, old-tombstone purge and
+     original-blob GC skip held rows; N-1's do not, which loses nothing while no hold
+     exists. N-1 names `get`'s `waiting_only` and `if_removed` in `ignored_args` and pages
+     every document the hold covers, each without a `deferred_cause`; it answers no
+     `deferred_deletions` on holds and sources, and no `documents_on_hold` on
+     `knowledge.source.remove`. A rollback leaves the records, which N-1 neither reads nor
+     writes, and stops the release leg; the mixed-version gate does not check this rule.
+
+315. **An MCP request's `id` is bounded by N only** (`POST /mcp`; no migration, no stored
      form): N answers invalid request `-32600` under the id `loom-transport`, and runs
      nothing, for a request whose `id` is not a string of at most 4,096 bytes as JSON
      that is valid UTF-8 or an integer of at most 128 bits; N-1 serves such a request

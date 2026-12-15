@@ -144,7 +144,7 @@ RECORD_LEASE_WAIT_SECONDS = 1.0  # not a setting: bounds what a record adds to a
 # The end of a copy's address, which a page of `stored` names as its cursor.
 _ADDRESS_END = re.compile(r"[0-9a-f]{64}")
 # Why the audit row of a retirement a commit's observations asked for says it happened.
-_REPORTED = "reported"
+_REPORTED = retirement_queue.REPORTED
 
 
 def _worker_subject(org: str) -> str:
@@ -786,7 +786,9 @@ async def _retire_observed(
     if not held:
         return 0
     await _still_current(turn)
-    await source_retirements.retire_listed(item, held)
+    await source_retirements.retire_listed(
+        item, held, records=source_retirements.Deferrals.of(item)
+    )
     return len(held)
 
 

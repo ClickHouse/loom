@@ -419,7 +419,10 @@ def _action(actions: Any, name: str, help: str, description: str) -> Any:
 def _caller_flags(p: Any) -> None:
     p.add_argument("--org", help="the org to call under (default: the token's)")
     p.add_argument("--json", action="store_true", help="print the answer as JSON")
-    p.add_argument("--server", help="server URL (default: LOOM_BASE_URL or localhost)")
+    p.add_argument(
+        "--server",
+        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+    )
     p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
 
 

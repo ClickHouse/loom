@@ -17,6 +17,7 @@ import {
   placeHoldItems,
   runSentences,
   usePlacement,
+  waitingDeletions,
 } from "./legalHolds";
 
 vi.mock("../api/legalHolds", async (importOriginal) => ({
@@ -101,6 +102,21 @@ describe("cause words", () => {
     expect(causeBy("rule")).toBe("by an exclusion rule");
     expect(causeWords("something_new")).toBe("something_new");
     expect(causeBy("something_new")).toBe("for privacy");
+  });
+});
+
+describe("waitingDeletions", () => {
+  it("totals the causes above 0 and words each, by the source's kind when given", () => {
+    const counts = { retention: 2, store_deleted: 1, rule: 0 };
+    expect(waitingDeletions(counts)).toEqual({
+      total: 3,
+      byCause: "retention passed 2, deleted at the source 1",
+    });
+    expect(waitingDeletions(counts, "recording").byCause).toBe("retention passed 2, deleted at Zoom 1");
+  });
+
+  it.each([undefined, null, {}])("counts nothing for %j", (counts) => {
+    expect(waitingDeletions(counts)).toEqual({ total: 0, byCause: "" });
   });
 });
 

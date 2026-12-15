@@ -2287,8 +2287,11 @@ async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     (and those of several namespaces), their count and the namespaces holding one, a page
     of holds (named namespaces, then every namespace the org-wide view reads), one hold
     and the highest number, the holds an erasure marks; the head reads coverage makes (in memory and for a stored page), the
-    let-go set of a release, a hold's documents, the held documents per source tag and the
-    namespace's own retention."""
+    let-go set of a release, a hold's documents (all, those waiting, those a removal lets
+    go), the held documents per source tag and the namespace's own retention; what a
+    release lets run (its groups, their addresses, those another hold keeps), the waiting
+    deletions per hold and per document, a source's held documents, and the release leg's
+    reads of hold versions and its delete of a scrubbed hold's older versions."""
     from server.knowledge.store import legal_holds as store
 
     other = "n2"
@@ -2315,8 +2318,23 @@ async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.page_document_presence(ORG, pairs, ch=ch)
     await store.let_go(ORG, NS, 7, ["0" * 64], ch=ch)
     await store.documents_page(ORG, NS, 7, after="kb://a.md", limit=101, ch=ch)
+    gone = ["0" * 64]
+    await store.documents_page(ORG, NS, 7, after="", limit=101, waiting_only=True, ch=ch)
+    await store.documents_page(ORG, NS, 7, after="", limit=101, gone=gone, ch=ch)
+    await store.documents_page(ORG, NS, 7, after="", limit=101, waiting_only=True, gone=gone, ch=ch)
     await store.on_hold_by_source(ORG, [NS, other], ch=ch)
     await store.namespace_retention_days(ORG, NS, ch=ch)
+    await store.would_run_counts(ORG, NS, 7, gone, ch=ch)
+    groups = [("weekly", "store_retired"), ("", "retention")]
+    await store.would_run_addresses(ORG, NS, 7, gone, groups, limit=1000, ch=ch)
+    await store.still_held_addresses(ORG, NS, 7, gone, limit=1000, ch=ch)
+    await store.deferred_counts(ORG, [NS, other], ch=ch)
+    await store.deferred_on_document_targets(ORG, [NS, other], ch=ch)
+    await store.deferred_causes(ORG, NS, ["0" * 64], ch=ch)
+    await store.held_count_of_source(ORG, NS, "weekly", ch=ch)
+    await store.holds_versions([(ORG, NS), (ORG, other)], ch=ch)
+    await store.scrubbed_with_older(100, ch=ch)
+    await store.delete_older_versions(ORG, NS, {7: 1_900_000_000 * 10**9}, ch=ch)
 
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3145,7 +3163,13 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("copy_rules", "server.memory.store.copy_rules", _copy_rules, {}))
-    out.append(Case("legal_holds", "server.knowledge.store.legal_holds", _legal_holds, {}))
+    # A scrubbed hold with one older version, so the release leg's delete renders.
+    older = rows_by_substring(
+        {"AND hold_no IN {nos:Array(UInt32)}": [{"hold_no": 7, "version": 1}]}
+    )
+    out.append(
+        Case("legal_holds", "server.knowledge.store.legal_holds", _legal_holds, {}, rows=older)
+    )
     out.append(Case("copy_rule_runs", "server.memory.store.copy_rule_runs", _copy_rule_runs, {}))
     out.append(
         Case(
