@@ -444,19 +444,19 @@ def stored_value_text(row: Any) -> str:
     return serialize_value(getattr(row, "value", None))
 
 
-# The objects the JSON column parses inside one another: the store's
-# `input_format_json_max_depth` of 1000 counts the outermost one.
+# The arrays and objects the JSON column parses inside one another, whatever their mix:
+# the store's `input_format_json_max_depth` of 1000 counts the outermost one.
 _JSON_COLUMN_NESTING = 999
 
 
 def _carried_json(row: Any, rendered: str) -> str:
     """The `value_json` a version row of `row` carries: `rendered`, the column as the read
     rendered it, which the insert parses again. The column renders a dotted key as one
-    object per part, and parses a text nested `_JSON_COLUMN_NESTING` objects: a rendering
-    nested deeper is carried as the stored text of the object it renders, which the
-    column read when the row was written."""
-    if rendered.count("{") <= _JSON_COLUMN_NESTING:
-        return rendered  # too few objects to nest that deep
+    object per part, and parses a text nested `_JSON_COLUMN_NESTING` arrays and objects:
+    a rendering nested deeper is carried as the stored text of the object it renders,
+    which the column read when the row was written."""
+    if rendered.count("{") + rendered.count("[") <= _JSON_COLUMN_NESTING:
+        return rendered  # too few arrays and objects to nest that deep
     try:
         deep = nests_past(json.loads(rendered), _JSON_COLUMN_NESTING)
     except RecursionError:

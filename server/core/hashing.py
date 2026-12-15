@@ -98,7 +98,12 @@ def served_row_value(row: Mapping[str, Any]) -> Any:
     except (json.JSONDecodeError, ValueError, TypeError, RecursionError):
         return raw  # no JSON, or nested deeper than the parser reads: served as the text
     if column and isinstance(text, str) and text != raw:
-        return _spell_as_written(value, text, raw)
+        try:
+            return _spell_as_written(value, text, raw)
+        except RecursionError:
+            # The column nests to the depth the parser reads, and its second parse runs
+            # a call further down: served as the text, as one nested deeper is.
+            return raw
     return value
 
 

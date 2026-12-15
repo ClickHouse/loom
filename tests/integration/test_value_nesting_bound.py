@@ -355,13 +355,18 @@ async def test_each_dot_of_an_object_key_is_a_level_of_a_value(caller: _Caller) 
 
 
 # Stored texts no write stores: nested deeper than the parser reads, as arrays and as
-# the object of one dotted key, and a key of more parts than the JSON column parses
-# objects inside one another.
+# the object of one dotted key, and a key whose parts, alone or with the arrays it
+# holds, are more than the JSON column parses inside one another.
 _STORED_DEEPER = {
     "arrays-20000": _text(20_000),
     "key-of-10000-parts": json.dumps(_dotted(10_000)),
     "key-of-1500-parts": json.dumps(_dotted(1_500)),
+    "key-of-600-parts-holding-500-arrays": json.dumps(
+        {".".join("a" for _ in range(600)): _arrays(500)}
+    ),
 }
+# The shapes the parser reads: an answer serves them cut, with the note.
+_SERVED_CUT = {"key-of-1500-parts", "key-of-600-parts-holding-500-arrays"}
 
 
 @pytest.mark.parametrize("shape", sorted(_STORED_DEEPER))
@@ -391,7 +396,7 @@ async def test_a_row_stored_deeper_than_the_parser_reads_is_served_and_deleted(
     ):
         assert answer["found"] is True, name
         assert answer["value"] == got["value"], name
-        if shape == "key-of-1500-parts":  # the parser reads it: cut, with the note
+        if shape in _SERVED_CUT:  # the parser reads it: cut, with the note
             assert _NOTE in answer["degraded"], name
             assert _depth(answer["value"]) == _CUT_AT - 1, name
         else:  # served as the text
@@ -410,7 +415,7 @@ async def test_a_row_stored_deeper_than_the_parser_reads_is_served_and_deleted(
     ):
         await caller.ok(op, body)
 
-    if shape == "key-of-1500-parts":
+    if shape in _SERVED_CUT:
         # What a read kept is refused when it is written back, and a move, which
         # writes the served value at its new key, is refused too.
         back = {**scope, "memory_key": "deep", "value": over_mcp["structuredContent"]["value"]}
