@@ -315,11 +315,14 @@ The answer names what the identity did in an `identity` list, left out when empt
 widened to more stored names (its `display_name`, up to 10 of the stored names it matched, the asked name and the
 display name first and the rest by graph degree, their count, and the `same` decision that joined it, if any), and one
 with `hidden: true` for each asked name a person hides. A search lists them per namespace, and each hit that matched
-through another name of the cluster says which in `entity_via`. Under a token whose read scope is narrowed to a user or
-a session, an entry names only the asked name and the stored names the answer's own rows matched. A cluster matches at
-most 256 stored names, the asked name first; past that the read matches the first 256 and lists `identity_capped` in
-`degraded`. When the identity cannot be read in its time slice (50 ms times `LOOM_LATENCY_BUDGET_MULTIPLIER`, which a
-ClickHouse across a WAN raises to about 20), the read matches each name as written and lists `identity_unavailable`.
+through another name of the cluster says which in `entity_via`. A search also lists a name it found in the query text
+when a person hides it. The `loom_search` text and a `context.pack`'s memories section print nothing for the list but
+one line for each hidden name, `('todo' is marked not an entity in this namespace)`, which names the namespace when it
+is another one the search read. Under a token whose read scope is narrowed to a user or a session, an entry names only
+the asked name and the stored names the answer's own rows matched. A cluster matches at most 256 stored names, the
+asked name first; past that the read matches the first 256 and lists `identity_capped` in `degraded`. When the
+identity cannot be read in its time slice (50 ms times `LOOM_LATENCY_BUDGET_MULTIPLIER`, which a ClickHouse across a
+WAN raises to about 20), the read matches each name as written and lists `identity_unavailable`.
 
 Rows keep the names they were stored under. In `facts.list`, a single-valued relation stated under two names of one
 cluster keeps the value seen last current; the other values carry `current: false` and a `not_current_reason` naming the

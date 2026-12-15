@@ -297,6 +297,8 @@ stored. The first row that holds wins:
 | State                              | Reason             | When                                                                                        | Since                                           |
 | ---------------------------------- | ------------------ | ------------------------------------------------------------------------------------------- | ----------------------------------------------- |
 | `completed`, `failed`, `cancelled` | the same word      | the run row is closed                                                                       | the close                                       |
+| `waiting_on_person`                | `question`         | the run has an open question ([questions](tasks-and-decisions.md#questions))                | its oldest open question                        |
+| `waiting_on_person`                | `task_blocked`     | the Loom task the run's `task_id` names is blocked on a person                              | that task's last change                         |
 | `waiting_on_person`                | `permission`       | `waiting` is `permission`                                                                   | when the wait started                           |
 | `waiting_on_person`                | `asked_in_session` | `waiting` is `asked_in_session`                                                             | when the wait started                           |
 | `unknown`                          | `no_live_signal`   | the run's client has reported no live state                                                 | the run's start                                 |
@@ -305,9 +307,13 @@ stored. The first row that holds wins:
 | `stuck`                            | `idle`             | `turn_open` is true and nothing was reported for `LOOM_RUN_STUCK_IDLE_SECONDS` (30 minutes) | when that window passed                         |
 | `working`                          | `""`               | otherwise                                                                                   | the last turn change, or the run's first report |
 
-The status comes from the run row, never from the live state. A run whose client
-reports no turns (`turn_open` null) never reads `turn_ended` or `idle`, only
-`repeated_failure`, and a run that never reported reads `unknown` however old it is.
+The status comes from the run row, never from the live state. A question counts
+wherever it waits, one asked with `to` into another namespace's inbox included, and only
+while the run is active. A task counts only when the caller that named it, with
+`run.begin` or `run.progress`, could read it, and then for every reader of the run,
+whether or not they read the task's namespace. A run whose client reports no turns
+(`turn_open` null) never reads `turn_ended` or `idle`, only `repeated_failure`, and a
+run that never reported reads `unknown` however old it is.
 A check name's results are counted over its 50 newest, with `skipped` ones left out
 ([checks](#checks)). `LOOM_RUN_STUCK_IDLE_SECONDS=0` turns the idle rule off and
 `LOOM_RUN_STUCK_FAIL_STREAK=0` the failure rule. A `run.active` call's
@@ -472,11 +478,20 @@ Each run carries `run_id`, `namespace`, `agent`, `client`, `actor`, `user_id`,
 `session_id`, `repo`, `repo_id`, `branch`, `head_sha`, `task_id`, the first 200
 characters of its `goal`, `doing`, `last_action`, `state`, `reason`, `state_since`,
 `last_activity_at`, `started_at`, `closed_at` (`""` while open), `checks` (one summary
-a check name, as `run.get` answers them), `presence_only` and `own`; the caller's own
-runs also carry `cwd`, the working directory the run's metadata names, and `visible_to`,
-who sees the run. A run of another namespace listed as presence carries only its
-presence fields, with `presence_only` true ([who sees a run](#who-sees-a-run)).
+a check name, as `run.get` answers them), `open_questions`, `presence_only` and `own`;
+the caller's own runs also carry `cwd`, the working directory the run's metadata names,
+and `visible_to`, who sees the run. A run of another namespace listed as presence
+carries only its presence fields, with `presence_only` true
+([who sees a run](#who-sees-a-run)).
 
+- **Open questions.** `open_questions` counts every open question of an active run,
+  one asked with `to` into the inbox of a namespace you do not read included: the run
+  waits on a person either way, so its state and `state_since` count it too.
+  `oldest_question` (`question_id`, `inbox`, `namespace`) names the run's oldest open
+  question in a namespace you read, to answer with `question.answer`; it is absent when
+  every open question of the run waits in a namespace you do not read, and nothing in
+  the answer names such a question. A run listed as presence carries `open_questions`
+  and never `oldest_question`.
 - **Order.** The caller's own runs come first, then the runs waiting on a person,
   stuck, working, unknown and closed, each group newest activity first.
 - **Open or closed.** The run row decides, as for `run.get`: a run that a server
@@ -2250,7 +2265,7 @@ One row an action, one column a surface. A cell that names no way to take the ac
 | [`run.intent`](../reference/operations/run.md#runintent)               | writer | Record what a run is changing (`paths`, `symbols`, `diff`, `source`, `summary`) and answer the other active runs on the same code ([intents and overlaps](#intents-and-overlaps)). Experimental.                                                                                                                                                                                                                                                                                                                  |
 | `run.complete`                                                         | writer | Close it once: `status`, `memories_used`, `used_versions`, `memories_delivered`, `recalled_keys`, `outcome`, `reflection`, `retain`, `summary`, `checks`, `commits`, `pr_number`. Not idempotent: completing twice appends usage events twice.                                                                                                                                                                                                                                                                    |
 | `run.get`                                                              | viewer | One run with its live derivations, its summary, its requirements with their coverage, its `checks` and `check_runs`, its `code` (commits and pull requests), the decisions recorded under it, its live `state`, whether it is the caller's `own`, its `intents` and whether they expired (`intents_expired`), the `questions` it asked, and on the caller's own run `visible_to` and `cwd`.                                                                                                                       |
-| [`run.active`](../reference/operations/run.md#runactive)               | viewer | The runs of the namespace and of the `namespaces` named, each with its state, reason and checks, the caller's own first, filtered by `repos`, `states`, `mine`, `actors`, `clients` and `task_id`, with the presence of other namespaces' runs in `repos` and, with `my_repos`, the caller's repositories, and with `with_intents` each run's intents ([active runs](#active-runs)). Experimental.                                                                                                                |
+| [`run.active`](../reference/operations/run.md#runactive)               | viewer | The runs of the namespace and of the `namespaces` named, each with its state, reason, checks and open questions, the caller's own first, filtered by `repos`, `states`, `mine`, `actors`, `clients` and `task_id`, with the presence of other namespaces' runs in `repos` and, with `my_repos`, the caller's repositories, and with `with_intents` each run's intents ([active runs](#active-runs)). Experimental.                                                                                                |
 | `run.list`                                                             | viewer | One page of runs, filtered by `agent`, `session_id`, `status`, `grade`, `q` and `memory_activity` (`with` keeps runs that relied on or wrote a memory or went off the record, `without` the others; filters apply before `limit`).                                                                                                                                                                                                                                                                                |
 | [`run.reliance`](../reference/operations/run.md#runreliance)           | viewer | What a run was served, at which revisions, and what its client reported relying on, with one state per item, in the run's namespace and in the `namespaces` the call names ([what a run read](#what-a-run-read)).                                                                                                                                                                                                                                                                                                 |
 | [`run.revision_runs`](../reference/operations/run.md#runrevision_runs) | viewer | The revisions of one item that were served in a window, with the reads, MCP sessions and readers of each and the runs that read it, by grade and by reliance ([what an item's revisions were served to](#what-an-items-revisions-were-served-to)). Experimental.                                                                                                                                                                                                                                                  |

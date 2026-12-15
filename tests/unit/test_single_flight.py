@@ -46,3 +46,19 @@ def test_a_cancelled_first_caller_does_not_cancel_the_task_the_others_share() ->
         return got
 
     assert asyncio.run(run()) == "answer"
+
+
+def test_a_started_task_runs_without_its_starter_waiting_and_is_shared() -> None:
+    calls: list[str] = []
+    flights: SingleFlight[str, str] = SingleFlight()
+
+    async def make() -> str:
+        calls.append("x")
+        return "answer"
+
+    async def run() -> str:
+        started = flights.start("k", make)
+        assert flights.start("k", make) is started  # running: the same task
+        return await flights.run("k", make)
+
+    assert asyncio.run(run()) == "answer" and calls == ["x"]

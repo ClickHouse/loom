@@ -1,7 +1,9 @@
 """`run.active`: the runs it lists and in what order, the filters it binds, the window
 of closed runs, the idle window of one call, what it marks truncated, the runs it leaves
 out (erased, closed by their run row, of a namespace the caller does not read), the runs
-of a pull request, and the statements it sends."""
+of a pull request, what a run waits on (its open questions, counted wherever they wait
+and named only where the caller reads, and its task blocked on a person), and the
+statements it sends."""
 
 from __future__ import annotations
 
@@ -170,6 +172,41 @@ def _by_pair(rows: list[dict[str, Any]]) -> Any:
     return answer
 
 
+def _asked(
+    run_id: str, namespace: str, question_id: str, *, ago_min: float, n: int = 1, run_ns: str = "n"
+) -> dict[str, Any]:
+    """The open-counts row of run `run_ns`/`run_id`'s `n` open questions that wait in
+    `namespace`, the oldest `question_id`, asked `ago_min` minutes ago."""
+    return {
+        "run_ns": run_ns,
+        "rid": run_id,
+        "namespace": namespace,
+        "n": n,
+        "oldest": NOW - timedelta(minutes=ago_min),
+        "oldest_q": (question_id, f"questions-{namespace}"),
+    }
+
+
+def _by_run_id(rows: Sequence[dict[str, Any]]) -> Any:
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [r for r in rows if r["rid"] in params["run_ids"]]
+
+    return answer
+
+
+def _by_task(rows: Sequence[dict[str, Any]]) -> Any:
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        wanted = {tuple(p) for p in params["pairs"]}
+        return [r for r in rows if (r["inbox"], r["tid"]) in wanted]
+
+    return answer
+
+
+# The two reads of what the runs wait on: their open questions, and their tasks.
+QUESTIONS_READ = "q_run_id IN {run_ids:Array(String)}"
+TASKS_READ = "(inbox, task_id) IN {pairs:Array(Tuple(String, UUID))}"
+
+
 def _install(
     monkeypatch: pytest.MonkeyPatch,
     states: list[dict[str, Any]],
@@ -178,10 +215,13 @@ def _install(
     checks: Sequence[dict[str, Any]] = (),
     presence: list[dict[str, Any]] | None = None,
     first: Sequence[tuple[str, Any]] = (),
+    questions: Sequence[dict[str, Any]] = (),
+    tasks: Sequence[dict[str, Any]] = (),
 ) -> RecordingCH:
     """The fleet read answers `states` and the presence read `presence`; the run rows
-    are `heads` (by default one active run row for each state row of either) and the
-    check summaries `checks`. The routes `first` are tried before all of them."""
+    are `heads` (by default one active run row for each state row of either), the check
+    summaries `checks`, the open-counts rows `questions` and the blocked tasks `tasks`.
+    The routes `first` are tried before all of them."""
     ch = RecordingCH()
     for needle, answer in first:
         ch.on(needle, answer)
@@ -191,6 +231,8 @@ def _install(
     held = heads if heads is not None else [_head(row) for row in [*states, *(presence or [])]]
     ch.on("FROM loom.agent_runs FINAL", _by_pair(held))
     ch.on("FROM loom.run_checks FINAL", _by_pair(list(checks)))
+    ch.on(QUESTIONS_READ, _by_run_id(questions))
+    ch.on(TASKS_READ, _by_task(tasks))
     return ch.install(monkeypatch, "server.tasks.app.run_active", "server.tasks.app.run_board")
 
 
@@ -249,7 +291,12 @@ async def test_the_read_is_bound_by_the_namespaces_the_caller_reads(
     assert out.namespaces_read == ["n", "team"] and out.runs == []
     (read,) = ch.statements("FROM loom.run_state FINAL")
     assert read.params["nss"] == ["n", "team"] and read.params["org"] == "o"
-    assert ch.unused_routes() == ["FROM loom.agent_runs FINAL", "FROM loom.run_checks FINAL"]
+    assert ch.unused_routes() == [
+        "FROM loom.agent_runs FINAL",
+        "FROM loom.run_checks FINAL",
+        QUESTIONS_READ,
+        TASKS_READ,
+    ]
 
 
 @pytest.mark.asyncio
@@ -438,6 +485,166 @@ async def test_the_limit_cuts_the_sorted_list(monkeypatch: pytest.MonkeyPatch) -
     assert not (await _active(limit=2)).truncated
 
 
+# ------------------------------------------------------------------ what a run waits on
+
+TASK = "6f1c2a7e-0d4b-4f4e-9c55-6a0a3b0d1e2f"
+
+
+@pytest.mark.asyncio
+async def test_open_questions_wait_on_a_person_since_the_oldest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two open questions in two namespaces the caller reads: the run waits on a person
+    since the older, and `oldest_question` names it. A run that asked none works."""
+    asking, quiet = _state("asking"), _state("quiet")
+    questions = [
+        _asked("asking", "n", "q-new", ago_min=5),
+        _asked("asking", "team", "q-old", ago_min=50),
+    ]
+    _install(monkeypatch, [asking, quiet], questions=questions)
+    out = await _active(namespaces=["team"])
+    by_id = {r.run_id: r for r in out.runs}
+    run = by_id["asking"]
+    assert (run.state, run.reason, run.state_since) == (
+        "waiting_on_person",
+        "question",
+        "2030-01-01T11:10:00.000Z",
+    )
+    assert run.open_questions == 2 and run.oldest_question is not None
+    assert run.oldest_question.model_dump() == {
+        "question_id": "q-old",
+        "inbox": "questions-team",
+        "namespace": "team",
+    }
+    assert (by_id["quiet"].state, by_id["quiet"].open_questions) == ("working", 0)
+    assert "oldest_question" not in by_id["quiet"].model_dump()
+
+
+@pytest.mark.asyncio
+async def test_a_question_in_a_namespace_the_caller_cannot_read_counts_and_is_not_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A question routed with `to` into a namespace the caller does not read counts in
+    `open_questions` and in the state's start; the link names the readable one, and a run
+    whose only question waits there names none. The question namespaces outside the call's
+    are checked once, together."""
+    both, only = _state("both"), _state("only")
+    questions = [
+        _asked("both", "n", "q-mine", ago_min=5),
+        _asked("both", "secret", "q-hidden", ago_min=90),
+        _asked("only", "secret", "q-hidden-2", ago_min=30),
+        _asked("only", "team", "q-team", ago_min=20),
+        _asked("only", "secret-2", "q-hidden-3", ago_min=10),
+    ]
+    checked: list[list[str]] = []
+    readable = run_active.readable_subset
+
+    async def recorded(org: str, namespace: str, names: list[str]) -> list[str]:
+        checked.append(list(names))
+        return [n for n in await readable(org, namespace, names) if n != "secret-2"]
+
+    monkeypatch.setattr(run_active, "readable_subset", recorded)
+    _install(monkeypatch, [both, only], questions=questions)
+    out = await _active()
+    by_id = {r.run_id: r for r in out.runs}
+    assert checked == [[], ["secret", "secret-2", "team"]], "one check of the others"
+    run = by_id["both"]
+    assert (run.state, run.reason, run.open_questions, run.state_since) == (
+        "waiting_on_person",
+        "question",
+        2,
+        "2030-01-01T10:30:00.000Z",
+    )
+    assert run.oldest_question is not None and run.oldest_question.question_id == "q-mine"
+    run = by_id["only"]
+    assert (run.open_questions, run.state_since) == (3, "2030-01-01T11:30:00.000Z")
+    assert run.oldest_question is not None and run.oldest_question.question_id == "q-team"
+    body = out.model_dump_json()
+    assert "secret" not in body and "q-hidden" not in body
+
+
+@pytest.mark.asyncio
+async def test_a_run_whose_only_question_is_unreadable_waits_and_names_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = _state("r1")
+    _install(monkeypatch, [row], questions=[_asked("r1", "secret", "q-hidden", ago_min=5)])
+    (run,) = (await _active()).runs
+    assert (run.state, run.reason, run.open_questions) == ("waiting_on_person", "question", 1)
+    assert run.oldest_question is None and "oldest_question" not in run.model_dump()
+
+
+@pytest.mark.asyncio
+async def test_a_question_of_another_namespaces_run_of_the_same_id_does_not_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = _state("r1")
+    questions = [_asked("r1", "other", "q-other", ago_min=5, run_ns="other")]
+    ch = _install(monkeypatch, [row], questions=questions)
+    (run,) = (await _active()).runs
+    assert (run.state, run.open_questions, run.oldest_question) == ("working", 0, None)
+    (read,) = ch.statements(QUESTIONS_READ)
+    assert read.params["run_ids"] == ["r1"]
+
+
+@pytest.mark.asyncio
+async def test_a_task_blocked_on_a_person_waits_on_a_person(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The task is read by the inbox and id the run's row holds, an id in any case; a row
+    that names a task without its inbox reads none. A run its run row closed (a build that
+    predates live state left its row active) reads its close and lists no question."""
+    blocked = _state("blocked", task_id=TASK.upper(), task_inbox="work")
+    unplaced = _state("unplaced", task_id=TASK, task_inbox="")
+    ended = _state("ended", task_id=TASK, task_inbox="work")
+    since = NOW - timedelta(minutes=12)
+    closed = _head(ended, "completed", completed_at=NOW - timedelta(minutes=1))
+    ch = _install(
+        monkeypatch,
+        [blocked, unplaced, ended],
+        heads=[_head(blocked), _head(unplaced), closed],
+        tasks=[{"inbox": "work", "tid": TASK, "updated_at": since}],
+        questions=[_asked("ended", "n", "q-left", ago_min=5)],
+    )
+    out = await _active(closed_within_seconds=3600)
+    by_id = {r.run_id: r for r in out.runs}
+    assert (by_id["blocked"].state, by_id["blocked"].reason, by_id["blocked"].state_since) == (
+        "waiting_on_person",
+        "task_blocked",
+        "2030-01-01T11:48:00.000Z",
+    )
+    assert (by_id["unplaced"].state, by_id["ended"].state) == ("working", "completed")
+    assert (by_id["ended"].open_questions, by_id["ended"].oldest_question) == (0, None)
+    (tasks,) = ch.statements(TASKS_READ)
+    assert [tuple(p) for p in tasks.params["pairs"]] == [("work", TASK)]
+
+
+@pytest.mark.asyncio
+async def test_a_run_its_run_row_reopened_reads_its_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run closed in its live state and begun again by a build that predates live state
+    is active by its run row alone: inside a closed window the fleet read answers its
+    closed row, its waits are read with every row's, and it reads `question`, as
+    `run.get` reads it."""
+    reopened = _state("reopened", status="completed", closed_at=NOW - timedelta(minutes=30))
+    ch = _install(
+        monkeypatch,
+        [reopened],
+        heads=[_head(reopened)],
+        questions=[_asked("reopened", "n", "q-1", ago_min=5)],
+    )
+    (run,) = (await _active(closed_within_seconds=3600)).runs
+    assert (run.state, run.reason, run.open_questions) == ("waiting_on_person", "question", 1)
+    (asked,) = ch.statements(QUESTIONS_READ)
+    assert asked.params["run_ids"] == ["reopened"]
+
+
+@pytest.mark.asyncio
+async def test_no_task_inbox_sends_no_task_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    ch = _install(monkeypatch, [_state("r1", task_id=TASK), _state("r2", task_id="JIRA-7")])
+    assert [r.state for r in (await _active()).runs] == ["working", "working"]
+    assert ch.statements(TASKS_READ) == []
+
+
 def test_at_most_twenty_named_namespaces() -> None:
     RunActiveInput(org="o", namespace="n", namespaces=[f"n{i}" for i in range(20)])
     with pytest.raises(PydanticValidationError):
@@ -602,6 +809,49 @@ async def test_a_linked_run_with_no_live_state_is_built_from_its_links(
 
 
 @pytest.mark.asyncio
+async def test_an_active_linked_run_with_no_live_state_lists_its_open_questions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gone = _state("gone")
+    _linked(monkeypatch, [_link(gone)])
+    ch = _install(
+        monkeypatch, [], heads=[_head(gone)], questions=[_asked("gone", "n", "q-1", ago_min=5)]
+    )
+    (run,) = (await _active(repos=["acme/api"], pr_number=PR)).runs
+    assert (run.state, run.reason, run.open_questions) == ("waiting_on_person", "question", 1)
+    (asked,) = ch.statements(QUESTIONS_READ)
+    assert asked.params["run_ids"] == ["gone"]
+    assert ch.statements(TASKS_READ) == []
+
+
+@pytest.mark.asyncio
+async def test_a_linked_run_in_another_namespace_names_a_question_there_only_once_checked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run of a pull request in a namespace outside the call's: a question waiting in
+    that namespace is named only when `readable_subset` admits it, in the one check of the
+    question namespaces; listing the run admits nothing."""
+    linked = _state("linked", namespace="team")
+    _linked(monkeypatch, [_link(linked)])
+    admitted = {"team"}
+    checked: list[list[str]] = []
+
+    async def recorded(org: str, namespace: str, names: list[str]) -> list[str]:
+        checked.append(list(names))
+        return [namespace, *(n for n in names if n in admitted)]
+
+    monkeypatch.setattr(run_active, "readable_subset", recorded)
+    questions = [_asked("linked", "team", "q-team", ago_min=5, run_ns="team")]
+    _install(monkeypatch, [linked], questions=questions)
+    (run,) = (await _active(repos=["acme/api"], pr_number=PR)).runs
+    assert checked == [[], ["team"]], "the run's namespace is checked with the others"
+    assert run.oldest_question is not None and run.oldest_question.question_id == "q-team"
+    admitted.clear()
+    (run,) = (await _active(repos=["acme/api"], pr_number=PR)).runs
+    assert (run.state, run.open_questions, run.oldest_question) == ("waiting_on_person", 1, None)
+
+
+@pytest.mark.asyncio
 async def test_a_repository_the_caller_cannot_read_lists_the_runs_that_named_the_pr(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -734,6 +984,77 @@ async def test_a_maintainer_sees_only_the_presence_of_another_namespaces_run(
     assert "goal" not in heads[(("other", "ben-run"),)]
     assert "goal" in heads[(("n", "mine"),)]
     assert current_budget_shape() == "presence"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("acme")
+async def test_a_presence_row_waits_on_its_task_and_questions_and_names_neither(
+    monkeypatch: pytest.MonkeyPatch, grants: _Grants
+) -> None:
+    """A run shown as presence reads its waits from its whole live-state row, read before
+    its presence facts drop its task: its blocked task reads `task_blocked`, and its
+    question `question` with the count, with no `oldest_question` and no check of the
+    namespace the question waits in."""
+    grants.admin = {CODE_NS}
+    checked: list[list[str]] = []
+    readable = run_active.readable_subset
+
+    async def recorded(org: str, namespace: str, names: list[str]) -> list[str]:
+        checked.append(list(names))
+        return await readable(org, namespace, names)
+
+    monkeypatch.setattr(run_active, "readable_subset", recorded)
+    blocked = _theirs(task_id=TASK, task_inbox="work-other")
+    ch = _install(
+        monkeypatch,
+        [],
+        presence=[blocked, _theirs("ben-asks")],
+        tasks=[{"inbox": "work-other", "tid": TASK, "updated_at": NOW - timedelta(minutes=7)}],
+        questions=[_asked("ben-asks", "other", "q-ben", ago_min=5, run_ns="other")],
+    )
+    out = await _active(repos=["acme/api"])
+    by_id = {r.run_id: r.model_dump() for r in out.runs}
+    theirs = by_id["ben-run"]
+    assert (theirs["state"], theirs["reason"], theirs["state_since"]) == (
+        "waiting_on_person",
+        "task_blocked",
+        "2030-01-01T11:53:00.000Z",
+    )
+    asks = by_id["ben-asks"]
+    assert (asks["state"], asks["reason"], asks["open_questions"]) == (
+        "waiting_on_person",
+        "question",
+        1,
+    )
+    assert all(set(r) <= ACTIVE_PRESENCE_KEYS for r in by_id.values())
+    assert checked == [[]], "no question namespace of a presence row is checked"
+    (tasks,) = ch.statements(TASKS_READ)
+    assert [tuple(p) for p in tasks.params["pairs"]] == [("work-other", TASK)]
+    body = out.model_dump_json()
+    assert "q-ben" not in body and "work-other" not in body and TASK not in body
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("acme")
+async def test_a_question_routed_into_a_presence_rows_namespace_is_not_named(
+    monkeypatch: pytest.MonkeyPatch, grants: _Grants
+) -> None:
+    """Listing a run as presence does not make its namespace readable: the caller's own
+    run's question routed with `to` into `other` counts, and is not named."""
+    grants.admin = {CODE_NS}
+    _install(
+        monkeypatch,
+        [_state("mine")],
+        presence=[_theirs()],
+        questions=[_asked("mine", "other", "q-routed", ago_min=5)],
+    )
+    out = await _active(repos=["acme/api"])
+    by_id = {r.run_id: r for r in out.runs}
+    assert by_id["ben-run"].presence_only is True
+    mine = by_id["mine"]
+    assert (mine.state, mine.reason, mine.open_questions) == ("waiting_on_person", "question", 1)
+    assert mine.oldest_question is None
+    assert "q-routed" not in out.model_dump_json()
 
 
 @pytest.mark.asyncio

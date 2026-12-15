@@ -77,24 +77,25 @@ const withTurns = (pack, block = turns(), hits = block.citations.length) => ({
   blocks: [...pack.blocks, block],
 });
 const sections = (res, minConfidence) => [...acceptedSections(res, minConfidence)];
+/** PACK with memory's verdict `verdict` on the memory it cites. */
+const judged = (verdict) => ({ ...PACK, section_meta: { memories: { citations: ["memory:ns/m1"], ...verdict } } });
 
 test("acceptedSections takes the memory planes on memory's own abstain and confidence", () => {
   assert.deepEqual(sections(PACK), MEMORY_SECTIONS);
-  assert.deepEqual(sections({ ...PACK, section_meta: { memories: { abstain: true } } }), []);
-  assert.deepEqual(sections({ ...PACK, section_meta: { memories: { retrieval_confidence: 0.2 } } }), []);
-  assert.deepEqual(
-    sections({ ...PACK, section_meta: { memories: { retrieval_confidence: 0.2 } } }, 0.1),
-    MEMORY_SECTIONS,
-  );
+  assert.deepEqual(sections(judged({ abstain: true })), []);
+  assert.deepEqual(sections(judged({ retrieval_confidence: 0.2 })), []);
+  assert.deepEqual(sections(judged({ retrieval_confidence: 0.2 }), 0.1), MEMORY_SECTIONS);
   assert.deepEqual(sections({ ...PACK, blocks: [PACK.blocks[0]] }), [], "profile alone is not recall");
   assert.deepEqual(sections(null), []);
   // No memories section at all (only procedures matched) still passes the gate.
   assert.deepEqual(sections({ blocks: [PACK.blocks[3]], section_meta: {} }), ["procedures"]);
+  // Nor does a memories section that cites no memory: the verdict is on none.
+  assert.deepEqual(sections({ ...PACK, section_meta: { memories: { citations: [] } } }), MEMORY_SECTIONS);
 });
 
 test("acceptedSections takes past-session turns when the pack counts a matched turn, whatever memory says", () => {
   assert.deepEqual(sections(withTurns(PACK)), [...MEMORY_SECTIONS, "conversations"]);
-  const abstained = withTurns({ ...PACK, section_meta: { memories: { abstain: true } } });
+  const abstained = withTurns(judged({ abstain: true }));
   assert.deepEqual(sections(abstained), ["conversations"]);
   assert.deepEqual(sections(withTurns(PACK, turns(), 0)), MEMORY_SECTIONS);
   // An older server's section carries no count: it is not taken.
@@ -209,6 +210,33 @@ test("the cap counts the memory planes only, and only accepted sections are rend
   const memoryOnly = renderRecall(withTurns(PACK), [], { accepted: new Set(MEMORY_SECTIONS) });
   assert.equal(memoryOnly.text, renderRecall(PACK, []).text);
 });
+test("a memories block of lines alone opens the recall and gates no other plane", () => {
+  // The pack of a prompt that names a name a person marked not an entity, where memory
+  // prints no hit and a decision matched.
+  const line = "('todo' is marked not an entity in this namespace)";
+  const pack = {
+    section_meta: { memories: { citations: [] }, decisions: { citations: ["decision:ns/d1"] } },
+    blocks: [{ section: "memories", label: "recall.memories", rendered: line, citations: [] }, PACK.blocks[2]],
+  };
+  const accepted = acceptedSections(pack);
+  assert.deepEqual([...accepted], ["memories", "decisions"]);
+  const out = renderRecall(pack, [], { accepted });
+  assert.deepEqual(recalled(out.text), [
+    "<recall.memories>",
+    line,
+    "</recall.memories>",
+    "<governance.decisions>",
+    "- [ns/d1] pick a store → decided: ClickHouse",
+    "</governance.decisions>",
+  ]);
+  assert.deepEqual(out.seen, ["decision:ns/d1"]);
+  const alone = { ...pack, blocks: [pack.blocks[0]] };
+  assert.deepEqual(recalled(renderRecall(alone, [], { accepted }).text), [line]);
+  // The records come first: in room for the decision alone, the line is left out.
+  const decision = renderRecall({ ...pack, blocks: [pack.blocks[1]] }, [], { accepted }).text;
+  assert.equal(renderRecall(pack, [], { accepted, maxChars: decision.length + 5 }).text, decision);
+});
+
 // What the memories open with when one of them shows its text and names no writer.
 const OWN = "A memory shown with no by= is your own write.";
 
