@@ -1017,8 +1017,10 @@ def _no_shared_history(monkeypatch) -> None:
 
 
 def _no_living_documents(monkeypatch) -> None:
-    """The scope holds no parse record, anchor or draft written before the census, and no
-    document naming the user as its publisher or protector since before it."""
+    """The scope holds no parse record, anchor, draft or turn map written before the
+    census, and no document naming the user as its publisher or protector since
+    before it."""
+    from server.erasure.store import steps_discussion_turns
 
     async def none_counted(org, st, sv, *, spellings, verified_at, ch=None):
         return 0
@@ -1029,6 +1031,7 @@ def _no_living_documents(monkeypatch) -> None:
     monkeypatch.setattr(living_steps, "count_before", none_counted)
     monkeypatch.setattr(living_steps, "count_drafts_before", none_counted)
     monkeypatch.setattr(living_steps, "count_document_people_before", none_naming)
+    monkeypatch.setattr(steps_discussion_turns, "count_before", none_counted)
 
 
 def _no_lineage_edges(monkeypatch) -> None:
@@ -2264,3 +2267,35 @@ async def test_purge_takes_no_skip_external(monkeypatch, capsys) -> None:
     args.skip_external = True
     assert await hygiene._re_verify_run(object(), args) == 2
     assert "not --completed-since or --purge" in capsys.readouterr().err
+
+
+async def test_turn_maps_left_before_the_census_are_counted_and_deleted(capsys) -> None:
+    """A saga a build with no turn map step completed leaves the maps written before its
+    census: the repair counts them and, resuming, deletes those versions only."""
+    from datetime import datetime
+
+    from server.cli import hygiene
+    from server.erasure.store import steps_discussion_turns
+
+    counts = iter([2, 0])
+    deleted: list[Any] = []
+
+    async def count_before(org, st, sv, *, spellings, verified_at, ch=None):
+        return next(counts)
+
+    async def delete_by_user(org, spellings, *, before=None, ch=None):
+        deleted.append((org, list(spellings), before))
+        return 2
+
+    since = datetime(2026, 10, 17, 8, 0)
+    mp = pytest.MonkeyPatch()
+    try:
+        mp.setattr(steps_discussion_turns, "count_before", count_before)
+        mp.setattr(steps_discussion_turns, "delete_by_user", delete_by_user)
+        left = await hygiene._discussion_turns_left(
+            object(), {"org": "o", "id": "c1"}, "user", "ana", ["ana"], since, resume=True
+        )
+    finally:
+        mp.undo()
+    assert left == 0 and deleted == [("o", ["ana"], since)]
+    assert "turn maps before the census: deleted 2; left 0" in capsys.readouterr().out

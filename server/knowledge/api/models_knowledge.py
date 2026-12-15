@@ -43,6 +43,7 @@ from server.knowledge.api.models_anchors import (
     ReplacedByOut,
     ReplacesOut,
 )
+from server.knowledge.api.models_discussion import DiscussionDocument
 from server.knowledge.api.models_legal_holds import omit_none
 from server.knowledge.api.models_live_search import KnowledgeLiveResults, LiveSourceRef
 from server.knowledge.api.models_query import (
@@ -53,6 +54,7 @@ from server.knowledge.api.models_query import (
 from server.knowledge.domain.anchor_grammar import ScopeVia
 from server.knowledge.domain.answer_plan import CALCULATION_SOURCE
 from server.knowledge.domain.datasets import DatasetType
+from server.knowledge.domain.discussion import TURNS_CURSOR_CHARS
 from server.knowledge.domain.document_links import DERIVED_FROM_MAX, REPLACES_MAX
 from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
 from server.knowledge.domain.drafts import NOTE_CHARS_MAX
@@ -964,6 +966,15 @@ class KnowledgeGetInput(BaseModel):
     # Also return the passages the original hid, each listed in hidden_passages. A
     # person's token over HTTP only; refused to agents and over MCP.
     include_hidden: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Also return every turn of a meeting or chat document, 200 a page, in
+    # `discussion.turns`, each with its char range in the whole document's text; false
+    # returns the discussion fields without turns. Not with `known_as_of` or `revision`
+    # (PAST_TIME_UNSUPPORTED), nor with `lines`, whose slice the ranges would not count
+    # (VALIDATION_FAILED).
+    include_turns: bool = False
+    # The `discussion.next_turns_cursor` of the page before, to read the next 200 turns;
+    # needs include_turns. Unset reads the first page.
+    turns_cursor: str | None = Field(default=None, max_length=TURNS_CURSOR_CHARS)
 
     # Agent drafts
 
@@ -1349,6 +1360,11 @@ class KnowledgeGetOutput(BaseModel):
     # The passages present in `content` that the original hid (hidden slides and sheets,
     # and every one with include_hidden), offsets into `content`.
     hidden_passages: list[HiddenPassageOut] = Field(default_factory=list)
+    # The document's meeting or chat fields: kind, topic, participants, links, time
+    # precision and, with include_turns, a page of turns; null for any other document, on
+    # a read at a past time, and when its turn map could not be read on a read without
+    # include_turns (`degraded` names `discussion_unread`).
+    discussion: DiscussionDocument | None = None
     # The ranges of the stored text the read left out, for the marks' heading lines; not
     # served.
     _hidden_cuts: tuple[tuple[int, int], ...] = PrivateAttr(default=())

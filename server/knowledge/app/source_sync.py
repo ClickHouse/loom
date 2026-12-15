@@ -139,6 +139,7 @@ from server.core.hashing import sha256_text
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeUpsertInput
 from server.knowledge.app import (
+    discussion_writes,
     extractors,
     legal_holds,
     private_sync,
@@ -150,6 +151,7 @@ from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.in_flight import InFlight
 from server.knowledge.domain import access_list, convert, hidden_text, source_fields, transcripts
+from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap, section_map
 from server.knowledge.domain.document_gate import SATISFIED, held_record
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
@@ -1637,17 +1639,23 @@ async def _fetch_and_write(
         # a write that fails leaves the old copy and its old key.
         extra["text_sha256"] = sha256_text(f"{f.get('name') or ''}\n{fetched.content}")
     try:
-        written = await write_document(
-            src,
-            f,
-            uri,
-            fetched.content,
-            ingested_format=fetched.ingested_format,
-            original=fetched.original,
-            extra_metadata=extra or None,
-            permissions=permissions,
-            hidden=fetched.hidden,
-        )
+        if fetched.ingested_format == "transcript":  # a Meet export: a meeting with its turns
+            item = _meet_export(f, uri, fetched.content, extra)
+            written = await discussion_writes.write_item(
+                src, f, item, ingested_format="transcript", permissions=permissions
+            )
+        else:
+            written = await write_document(
+                src,
+                f,
+                uri,
+                fetched.content,
+                ingested_format=fetched.ingested_format,
+                original=fetched.original,
+                extra_metadata=extra or None,
+                permissions=permissions,
+                hidden=fetched.hidden,
+            )
     except QuotaExceededError:  # the org reached its limit since the item was checked
         turn.quota_held += 1
         turn.org_room = 0
@@ -1664,6 +1672,30 @@ async def _fetch_and_write(
             log.warning("knowledge_source_sync: writing %s failed: %s", f["id"], e)
         return wait(f, turn, f"write_failed:{type(e).__name__}", type(e).__name__)
     return counted(turn, written)
+
+
+def _meet_export(
+    f: dict[str, Any], uri: str, content: str, extra: dict[str, Any]
+) -> DiscussionItem:
+    """A recognized Meet export at `uri` as a meeting item, dated by its last change: its
+    `marker` map from the text's time markers, or a `section` map when they cannot be
+    placed. The text is written as exported."""
+    item_time = transcripts.parse_time(str(f.get("modifiedTime") or ""))
+    turn_map = transcripts.drive_export_turn_map(content, item_time=item_time) or section_map(
+        kind="meeting", item_type="meeting_transcript", item_time=item_time
+    )
+    title = str(f.get("name") or "")
+    meta = ItemMeta(
+        item_id=str(f["id"]),
+        address=uri,
+        item_type="meeting_transcript",
+        item_time=item_time,
+        title=title,
+        topic=turn_map.topic,
+        participant_names=tuple(p.name for p in turn_map.participants),
+        participants_known=bool(turn_map.participants),
+    )
+    return DiscussionItem(meta, title, content, turn_map, extra)
 
 
 def hold_for_checks(f: dict[str, Any], turn: TurnResult, error: ChecksRequiredError) -> str:
@@ -1918,6 +1950,8 @@ async def write_document(
     extra_metadata: dict[str, Any] | None = None,
     permissions: access_list.AccessList = access_list.UNREAD,
     hidden: hidden_text.HiddenMarks | None = None,
+    turn_map: TurnMap | None = None,
+    source_date: str | None = None,
 ) -> bool:
     """Write one item (`f`: its `id`, `name`, `modifiedTime` and, with an original,
     its `mimeType`) at `uri` in the source's home (`domain.home`) with
@@ -1932,7 +1966,9 @@ async def write_document(
     writer took the address, or the source's exclusion list came to name it, while the
     item was fetched: the check before the fetch is seconds old by now. `hidden`: the
     passages an extracted file hid, stored with the text; its description is taken from
-    the text without them. ExclusionsUnreadable as `_may_write`."""
+    the text without them. `turn_map`: a meeting or chat item's, stored after its row
+    (`discussion_writes.write_item`). `source_date`: the item's time, stored as the source
+    date instead of `modifiedTime`. ExclusionsUnreadable as `_may_write`."""
     namespace, tag = home(src)
     if owner_only(src):
         permissions = access_list.AccessList(owner=src.owner_subject)
@@ -1966,7 +2002,9 @@ async def write_document(
         tags=tags,
         metadata=metadata,
         source_link=source_fields.stored_link(str(f.get("webViewLink") or "")),
-        source_modified_at=source_fields.stored_date(str(f.get("modifiedTime") or "")),
+        source_modified_at=source_fields.stored_date(
+            source_date or str(f.get("modifiedTime") or "")
+        ),
         original_bytes_b64=base64.b64encode(original).decode() if original else None,
         original_filename=str(f.get("name") or "") if original else "",
         blob_content_type=str(f.get("mimeType") or "") if original else "",
@@ -1984,6 +2022,7 @@ async def write_document(
             duplicate_hints=False,  # no caller reads a sync write's answer
             review_route="internal:source-sync",
             hidden=hidden,
+            turn_map=turn_map,
         )
     return True
 

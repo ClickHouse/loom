@@ -429,9 +429,8 @@ a filter cannot widen a listing past what its fields say. An item of the same ty
 id as another counts once. `add` takes `items`, `links`, or `config` in the form that
 names ids per kind, which it turns into items: `gdrive` `folder_ids` (1 to 20) with
 `include`, `linear` `project_ids` (1 to 20), `notion` `page_ids` and `database_ids` (1 to
-20 in all). A `recording` source takes only `config`: `provider` (`meet` or `zoom`) and
-`ids` (1 to 20 meeting space ids for `meet`, numeric meeting ids for `zoom`); it has no
-items. `list` and `inspect` answer `items`, `include`, and `config` in that form while
+20 in all). A `recording` source takes only `config`: `provider` `zoom` and `ids` (1 to
+20 numeric meeting ids); it has no items. `list` and `inspect` answer `items`, `include`, and `config` in that form while
 the items fit in it (only non-recursive folders, at most 20 of anything), else `{}`.
 
 A link is read by its form alone, with no request to any store
@@ -2080,8 +2079,8 @@ of an outage again at its next pass on the interval.
 ### A recording source
 
 A `recording` source reads transcripts, never audio or video, and nothing in Loom
-transcribes. Neither store's listing says whether a recording has a transcript, so each
-recording not stored yet costs one check. A recording without a finished transcript is
+transcribes. The store's listing does not say whether a recording has a transcript, so
+each recording not stored yet costs one check. A recording without a finished transcript is
 counted `unconverted` under `no_transcript`, not as an error: until a day after the
 meeting it is checked again whenever a listing has it, at none of the pass bound, so
 its transcript is written once the store has one; after that it is given up on, like a
@@ -2091,35 +2090,41 @@ on under `transcript_off_host`, and the token is never sent there.
 
 | `provider` | `ids`               | Credential                                                                                                                                                                   | A recording                                                                                                                         |
 | ---------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `meet`     | meeting space ids   | An OAuth `authorized_user` JSON file (`client_id`, `client_secret`, `refresh_token`) of a user who can see the spaces, granted the `meetings.space.readonly` scope only.     | One ended conference record of a space; its transcripts' entries, once every transcript's file is generated (`FILE_GENERATED`).     |
 | `zoom`     | numeric meeting ids | A server-to-server app's JSON (`account_id`, `client_id`, `client_secret`), with the read-only meeting and recording scopes only (`meeting:read…`, `cloud_recording:read…`). | One ended instance of a meeting; the `TRANSCRIPT` file (WebVTT) of its cloud recording, downloaded from the store's own hosts only. |
 
 The transcript becomes one `# mm:ss–mm:ss: <first words>` section per five minutes of
-the meeting, timed from its start, so a chunk and its citation name the minute; inside a
-section each speaker turn is a paragraph `<speaker>: <text>`. The document's address is
-the store's API address of the recording, its title `Meeting <start time>` (`meet`) or
-`Meeting <meeting id> <start time>` (`zoom`), its
-`ingested_format` `transcript`, and its revision the meeting's end (`meet`) or the
-instance's start (`zoom`): a stored transcript is not fetched again. An incremental
-listing reaches a day behind the stamp, since a store finishes a transcript some time
-after the meeting; the periodic full listing finds a later one. A `zoom` full listing
-(and probe) reads the instances that started in the last 30 days, as `meet` keeps
-conference records for 30 days, so the old instances of a long recurring meeting cost
-no check; documents written from older instances stay. A space or meeting the
-account no longer sees, or may not read, ends the turn `failed` with its status
-(`space <id>: http_404` or `http_403`) and retires nothing, while the other ids'
-recordings are written. A probe of such an id fails: `add` and `rotate` answer
-`SOURCE_UNREACHABLE` naming it, and `check` answers `reachable: false` with that summary.
+the meeting, timed from the recording's start, so a chunk and its citation name the
+minute; inside a section each speaker turn is a paragraph `<speaker>: <text>`. Beside
+that unchanged text the write stores the transcript's turn map: each turn's speaker, its
+start and end in the recording, its UTC time when the recording's start is known, and
+its paragraph's char range ([discussion contract](../architecture/discussion-contract.md)).
+The document's address is the store's API address of the recording, its title
+`Meeting <meeting id> <start time>`, its `ingested_format` `transcript`, its source date
+the meeting's start, and its revision the instance's start: a stored transcript is not
+fetched again. An incremental listing reaches a day behind the stamp, since the store
+finishes a transcript some time after the meeting; the periodic full listing finds a
+later one. A full listing (and probe) reads the instances that started in the last 30
+days, so the old instances of a long recurring meeting cost no check; documents written
+from older instances stay. A meeting the account no longer sees, or may not read, ends
+the sync pass `failed` with its status (`meeting <id>: http_404` or `http_403`) and retires
+nothing, while the other ids' recordings are written. A probe of such an id fails: `add`
+and `rotate` answer `SOURCE_UNREACHABLE` naming it, and `check` answers
+`reachable: false` with that summary.
 
-A credential whose token answer holds any scope beyond reads (for `meet`, anything but
-`meetings.space.readonly`; for `zoom`, any scope that is not `<resource>:read…`), or
+`knowledge.get` answers a transcript's `discussion`: its precision, participants and
+recording files, and with `include_turns: true` a page of 200 turns and a
+`next_turns_cursor` to read the next. In the Python SDK it is
+`agent.knowledge.get(uri, include_turns=True)`; `loom docs cat --turns <address>`
+prints each turn's speaker, offset, UTC time and text; the Library's preview lists the
+turns above the extracted text.
+
+A credential whose token answer holds any scope that is not `<resource>:read…`, or
 names no scope, is refused: `add` and `rotate` answer `CREDENTIAL_REFUSED`, `check`
 answers `reachable: false` with that summary, and a turn ends `credential_invalid`, so a
 stored credential can never change the store.
 
-A recording its store no longer lists retires nothing: both stores delete recordings
-and transcripts on their own retention schedule (a conference record after 30 days), so
-absence is not the writer asking. A recording's document goes with
+A recording its store no longer lists retires nothing: the store deletes recordings
+and transcripts on its own retention schedule, so absence is not the writer asking. A recording's document goes with
 `remove(delete_documents=true)` or `knowledge.delete`; while the store still lists it, a
 full listing writes it again. So a recording source only grows, and at
 `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` it holds back every new recording until the
@@ -4273,6 +4278,11 @@ searches near rewritten documents then fall back to the scan.
 
 - The live version of a document is never deleted, and neither is any version of a
   document whose row has another class, or of an address that holds no document row.
+- A meeting's turn maps go with its revisions: before the chunks, the worker deletes the
+  turn map of each revision an imported document no longer serves, every one below its
+  live revision and, 90 days after a delete, the deleted revision's too. The live
+  revision keeps its map, and so does a deleted document that `knowledge.restore` can
+  still bring back.
 - `knowledge.restore` brings a deleted document back for 89 days with the version its
   delete retired, so a deleted document keeps every version for 90. A pass leaves the
   versions of a document written in the ten minutes before it began, so a restore that
@@ -4287,13 +4297,16 @@ searches near rewritten documents then fall back to the scan.
   no gap once ClickHouse has merged their rows.
 - The worker runs hourly and in bounded passes
   ([Deletes and mutations](../architecture/clickhouse.md#deletes-and-mutations)): a
-  pass sends at most 16 delete statements to the chunks and to the retirement rows,
-  and twice as many to the postings, each for one namespace. After
-  a pass that stopped at that bound or at its time budget, the next one starts
+  pass sends at most 16 lists of deletes, each for one namespace. A list of versions
+  sends one delete statement to the chunks and one to the retirement rows, and up to
+  two to the postings; a list of turn maps sends one to the turn maps and counts
+  against the same 16. Before each batch's deletes a pass ends while a mutation of the
+  chunks, the retirement rows or the turn maps is unfinished. After a pass that stopped
+  at that bound or at its time budget, the next one starts
   `LOOM_KNOWLEDGE_RETIRED_PURGE_BEHIND_INTERVAL_SECONDS` (300) later, so a backlog
-  leaves at up to 192 statements an hour to the chunks, 192 to the retirement rows and
-  384 to the postings. Its pass record on
-  `/v1/admin/workers.status` counts the versions it read, purged and kept.
+  leaves at up to 192 lists an hour. Its pass record on
+  `/v1/admin/workers.status` counts the versions it read, purged and kept, and the turn
+  maps it deleted (`turn_maps_purged`).
 
 ### Reloading a corpus
 
@@ -4474,8 +4487,8 @@ needs writer on both; one it cannot write answers `found: false` and moves nothi
 answer never says whether a collection it cannot reach exists. Each document is written in
 the new place with its chunks and their vectors (nothing is embedded again), its original
 file and its extraction artifact (stored again there: an original belongs to its namespace's
-sweep and erasure), its tables, its title, description, tags, author and date, as the next
-revision of its source there. It then takes the sharing of the place it went to. Where it
+sweep and erasure), its tables, a meeting's or chat's turn map, its title, description,
+tags, author and date, as the next revision of its source there. It then takes the sharing of the place it went to. Where it
 was, it is deleted as `knowledge.delete` leaves it, so `knowledge.restore` there brings it
 back (beside the moved copy).
 

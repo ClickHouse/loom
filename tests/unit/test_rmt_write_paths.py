@@ -147,6 +147,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "document_marks": ("builder", "test_repository_column_sets_match_schema.py"),
     "document_open_marks": ("builder", "test_repository_column_sets_match_schema.py"),
     "document_parses": ("builder", "test_repository_column_sets_match_schema.py"),
+    "discussion_turns": ("builder", "test_repository_column_sets_match_schema.py"),
     "document_rules": ("builder", "test_repository_column_sets_match_schema.py"),
     "legal_holds": ("builder", "test_legal_holds_migration.py"),
     "knowledge_ingestions": ("builder", "test_knowledge_ingest.py"),

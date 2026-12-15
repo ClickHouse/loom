@@ -5817,6 +5817,27 @@ full stop covers it.
      call lists nothing there. Nothing is written, so a rollback leaves nothing behind.
      The mixed-version gate does not check this rule.
 
+301. **Discussion documents keep a turn map** (`loom.discussion_turns`, migration
+     `247_discussion_turns.sql`): nothing is gated. N writes a turn map for each meeting
+     document it publishes (a Zoom transcript, a recognized Meet export), under the
+     source's claim, after the document's row; N-1 writes none and reads none. A document
+     N-1 wrote has no map for its revision: N's reads answer `time_precision: "section"`
+     and no turns. It stays so until its item changes in the store and a sync writes it
+     again, which may be never: a sync writes nothing for an unchanged item (a stored
+     Zoom transcript is not fetched again, and a Drive export is written again only when
+     its `modifiedTime` changes). N's `knowledge.get` takes `include_turns` and
+     `turns_cursor`, which N-1 ignores and names in `ignored_args` (`APPLIED_FIELDS`
+     names both, so the SDKs raise `NotAppliedError`); its answer's `discussion` is
+     absent from N-1's. A same-text rewrite N-1 runs (a reindex, `loom rechunk`) writes
+     a new revision without the map, and N's later same-text rewrites of it carry none,
+     so it too reads `section` until its item changes and is written again. N-1's
+     erasure has no step for the table:
+     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes the rows
+     in its scope written before the census. N-1's retired-version purge leaves the maps
+     of retired revisions; N's purge deletes those whose chunks N-1 has not purged yet,
+     and the rest stay, unserved, until the document is written again or erased. A
+     rollback leaves the table, which N-1 ignores.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

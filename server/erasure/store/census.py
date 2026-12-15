@@ -715,6 +715,14 @@ _CENSUS: tuple[Substrate, ...] = (
     # keys go whole, so every version counts.
     Substrate("loom.document_parses", UID, "living_documents.delete", "living_documents.delete"),
     Substrate("loom.document_anchors", UID, "living_documents.delete", "living_documents.delete"),
+    # Turn maps: speaker labels, participants and their emails per document revision; a
+    # user's keys go whole, so every version counts.
+    Substrate(
+        "loom.discussion_turns",
+        user_pred=UID,
+        ns_step="discussion_turns.delete",
+        user_step="discussion_turns.delete_by_user",
+    ),
     # The marks of sections that may be stale: their parts hold declarations (document
     # text) and commit authors. A user's open keys and episodes go whole; the events hold
     # no text and go by the user's rows.

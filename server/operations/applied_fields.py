@@ -51,9 +51,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "knowledge.delete": {"expected_revision": "outcome"},
     # Reads, whose fields `ignored_args` alone tells: a missing document answers
-    # `line_count` null whether or not `lines` was applied, and a document without
-    # hidden passages answers alike with or without `include_hidden`.
-    "knowledge.get": {"draft": "", "draft_id": "", "include_hidden": "", "lines": ""},
+    # `line_count` null whether or not `lines` was applied, a document without hidden
+    # passages answers alike with or without `include_hidden`, and a document that is no
+    # meeting or chat answers no turns with or without `include_turns`.
+    "knowledge.get": {
+        "draft": "",
+        "draft_id": "",
+        "include_hidden": "",
+        "include_turns": "",
+        "lines": "",
+        "turns_cursor": "",
+    },
     "knowledge.grep": {"include_hidden": ""},
     "knowledge.inspect": {
         "check_texts": "",

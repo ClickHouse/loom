@@ -347,6 +347,7 @@ def test_erasure_re_verify_of_a_completed_saga_reads_its_mirrors_links(
 ) -> None:
     from server.cli import hygiene
     from server.erasure.store import (
+        steps_discussion_turns,
         steps_graph,
         steps_ledgers,
         steps_lineage,
@@ -370,6 +371,7 @@ def test_erasure_re_verify_of_a_completed_saga_reads_its_mirrors_links(
     monkeypatch.setattr(steps_living_documents, "count_before", _none_left)
     monkeypatch.setattr(steps_living_documents, "count_drafts_before", _none_left)
     monkeypatch.setattr(steps_lineage, "count_before", _none_left)
+    monkeypatch.setattr(steps_discussion_turns, "count_before", _none_left)
     row = {
         "id": "e1", "org": ORG, "scope_type": "namespace", "scope_value": "team",
         "requested_at": datetime(2026, 3, 4, 5, 6, 7),

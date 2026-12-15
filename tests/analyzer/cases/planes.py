@@ -2214,6 +2214,18 @@ async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.open_on_memory_claims(ORG, NS, claims, reporter="alice", per_claim=21, ch=ch)
 
 
+async def _discussion_turn_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The turn-map reads by key: the maps of several revisions with their turns and with
+    the header columns only (`knowledge.get` without include_turns), then whether any
+    version of a map is stored at one key (`knowledge.move`'s whole-copy branch)."""
+    from server.knowledge.store import discussion_turns as store
+
+    keys = [(NS, "doc://a", 3), (NS, "doc://b", 1)]
+    await store.turn_maps_many(ORG, keys, ch=ch)
+    await store.turn_maps_many(ORG, keys, with_turns=False, ch=ch)
+    await store.has_turn_map(ORG, NS, "doc://a", 3, ch=ch)
+
+
 async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The worklist's corrections that stopped or whose plan waits: the namespace's, as
     an admin lists them, then one opener's."""
@@ -3065,6 +3077,14 @@ def cases() -> list[Case]:
             {},
             # The count is an aggregate that unpacks exactly one row.
             rows=lambda sql, params: [{}],
+        )
+    )
+    out.append(
+        Case(
+            "discussion_turns.reads",
+            "server.knowledge.store.discussion_turns",
+            _discussion_turn_reads,
+            {},
         )
     )
     out.append(
