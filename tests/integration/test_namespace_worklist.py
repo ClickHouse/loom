@@ -11,7 +11,9 @@ each with which of the two as its `state`; the curator's drafted answers that wa
 review are entries of the `curator_draft` kind, listed to an admin, the oldest proposed
 first and without their text; the corrections that stopped or whose change plan waits
 are entries of the `correction` kind, listed to an admin whole and to a writer by
-opener, the oldest change first.
+opener, the oldest change first; the regression suites whose draft cases wait are
+entries of the `suite_draft` kind, one a suite, listed to an admin, the suite whose
+oldest pending draft was filed first leading.
 
 Rows that need no embedding are inserted directly; a read whose rule is under test is a
 real `memory.search`. Served rows are background inserts, so a test that reads one
@@ -27,7 +29,7 @@ import json
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -36,6 +38,7 @@ import httpx
 import pytest
 
 from server.knowledge.domain import citation_pointer
+from server.knowledge.domain import suites as suite_rules
 from server.knowledge.domain.reports import FINAL_STATES, OPEN_STATES
 from server.memory.app.worklist import DRAFT_COUNT_CAP
 from server.memory.domain import trust
@@ -66,6 +69,8 @@ STALE = "stale_verification"
 DISPUTE = "definition_dispute"
 CONTRADICTED = "user_contradicted"
 DRAFT = "skill_draft"
+SUITE = "suite_draft"
+DOC_DRAFT = "document_draft"
 REPORT = "report"
 CHANGED = EVIDENCE_CHANGED
 UPSTREAM = UPSTREAM_CHANGED
@@ -87,6 +92,12 @@ CITED_TEXT = "The refund window for annual plans is thirty days from the day of 
 OTHER_TEXT = "Annual plans are refunded within fourteen days of the day of purchase."
 # What a report written directly holds that no worklist answer may carry.
 REPORT_WORDS = ("The stored text is wrong.", "reporter@example.test")
+# A draft case a writer files for a suite: no worklist answer may carry a word of it.
+SUITE_DRAFT = {
+    "kind": "expect",
+    "prompt": "Can a customer ask for a refund after forty days?",
+    "expectation": "No: the window is thirty days from delivery.",
+}
 # The steward fields of an entry stewardship names nobody for.
 NO_STEWARD = {"steward": "", "responsible": "", "steward_problem": ""}
 # The team each of two definitions of one name says it applies to.
@@ -187,6 +198,75 @@ class _Tenant:
     def skills(self, count: int, revisions: int) -> None:
         """`count` skills of `revisions` saves each, written directly in one insert."""
         self._skill_rows([(f"skill-{n:03d}", BASE_AT) for n in range(count)], revisions)
+
+    def suites(self, count: int, revisions: int, drafts: int) -> None:
+        """`count` regression suites of `revisions` revisions each, and `drafts` pending
+        drafts of each suite whose ids no revision holds, written directly in one insert
+        a table. The drafts of one suite are filed a second after those of the suite
+        before."""
+        written = BASE_AT
+        self.ch.insert(
+            "loom.knowledge_suites",
+            [
+                [
+                    self.org,
+                    self.ns,
+                    f"suite-{n:03d}",
+                    revision,
+                    [f"area-{n:03d}/facts"],
+                    [],
+                    ["case-a", "case-b", "case-c"],
+                    ["expect"] * 3,
+                    "[]",
+                    "human:maintainer",
+                    written + timedelta(seconds=revision),
+                ]
+                for n in range(count)
+                for revision in range(1, revisions + 1)
+            ],
+            column_names=[
+                "org",
+                "namespace",
+                "suite",
+                "revision",
+                "memory_keys",
+                "memory_key_prefixes",
+                "case_ids",
+                "case_kinds",
+                "cases",
+                "written_by",
+                "written_at",
+            ],
+        )
+        self.ch.insert(
+            "loom.knowledge_suite_drafts",
+            [
+                [
+                    self.org,
+                    self.ns,
+                    f"suite-{n:03d}",
+                    case_id,
+                    suite_rules.canonical_case(
+                        {"case_id": case_id, **SUITE_DRAFT, "withdrawn": "", "origin": []}
+                    ),
+                    "process:sa:agent",
+                    # Aware: the client reads a naive value as local time.
+                    written + timedelta(days=1, seconds=n, milliseconds=d),
+                ]
+                for n in range(count)
+                for d in range(drafts)
+                for case_id in [f"draft-{n:04x}{d:08x}"]
+            ],
+            column_names=[
+                "org",
+                "namespace",
+                "suite",
+                "case_id",
+                "content",
+                "drafted_by",
+                "drafted_at",
+            ],
+        )
 
     def _skill_rows(self, skills: list[tuple[str, datetime]], revisions: int) -> None:
         self.ch.insert(
@@ -796,6 +876,8 @@ def test_limit_is_per_kind_and_total_is_exact(tenant: _Tenant) -> None:
         "proposal",
         ANSWER,
         DRAFT,
+        DOC_DRAFT,
+        SUITE,
         CORRECTION,
     ]
     assert (kinds["conflict"]["total"], kinds["conflict"]["truncated"]) == (3, True)
@@ -828,6 +910,8 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
         DISPUTE: 0,
         CONTRADICTED: 0,
         DRAFT: 0,
+        SUITE: 0,
+        DOC_DRAFT: 0,
         REPORT: 0,
         CHANGED: 0,
         UPSTREAM: 0,
@@ -865,6 +949,8 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
         DISPUTE: 0,
         CONTRADICTED: 0,
         DRAFT: 0,
+        SUITE: 0,
+        DOC_DRAFT: 0,
         REPORT: 0,
         CHANGED: 0,
         UPSTREAM: 0,
@@ -893,6 +979,8 @@ def test_an_empty_namespace_answers_every_kind_with_zero(tenant: _Tenant) -> Non
         ("proposal", 0, False),
         (ANSWER, 0, False),
         (DRAFT, 0, False),
+        (DOC_DRAFT, 0, False),
+        (SUITE, 0, False),
         (CORRECTION, 0, False),
     ]
     assert out["items"] == [] and out["served_recorded"] is False
@@ -900,12 +988,19 @@ def test_an_empty_namespace_answers_every_kind_with_zero(tenant: _Tenant) -> Non
     # no skill has a draft and no report is open: nothing is an entry or withheld.
     assert (out["entries"], out["not_listed"], out["unknown_kinds"]) == ([], [], [])
     assert all(k["capped"] is False for k in out["kinds"])
-    # Every reader lists every kind but the skill drafts and the corrections, which are
-    # their writers', and the reports and the curator's drafted answers, which are their
-    # admins'.
+    # Every reader lists every kind but the skill and document drafts and the corrections,
+    # which are their writers', and the reports, the curator's drafted answers and the
+    # suites whose draft cases wait, which are their admins'.
     assert {
         k["kind"]: k["listing_role"] for k in out["kinds"] if k["listing_role"] != "viewer"
-    } == {DRAFT: "writer", REPORT: "admin", ANSWER: "admin", CORRECTION: "writer"}
+    } == {
+        DRAFT: "writer",
+        DOC_DRAFT: "writer",
+        SUITE: "admin",
+        REPORT: "admin",
+        ANSWER: "admin",
+        CORRECTION: "writer",
+    }
     assert (out["org"], out["namespace"], out["window_days"]) == (tenant.org, NS, 30)
     assert all(k["reason"] and k["settle_op"] for k in out["kinds"])
     assert "key lookups" in out["served_covers"]
@@ -1056,6 +1151,8 @@ def test_a_conflicted_stale_row_is_listed_under_both_kinds(tenant: _Tenant) -> N
         ("proposal", 1),
         (ANSWER, 0),
         (DRAFT, 0),
+        (DOC_DRAFT, 0),
+        (SUITE, 0),
         (CORRECTION, 0),
     ]
 
@@ -1115,6 +1212,8 @@ def test_the_call_writes_nothing(tenant: _Tenant) -> None:
         DISPUTE: 0,
         CONTRADICTED: 0,
         DRAFT: 0,
+        SUITE: 0,
+        DOC_DRAFT: 0,
         REPORT: 0,
         CHANGED: 0,
         UPSTREAM: 0,
@@ -1149,6 +1248,7 @@ def test_kinds_empty_answers_totals_and_no_item(tenant: _Tenant) -> None:
     proposals = [tenant.row(f"proposal/{i}", "proposed") for i in range(2)]
     whole = {"conflict": 3, "proposal": 2, STALE: 0, REVIEW: 0, DISPUTE: 0, DRAFT: 0, REPORT: 0}
     whole |= {CHANGED: 0, UPSTREAM: 0, SECTION: 0, ANSWER: 0, CORRECTION: 0, CONTRADICTED: 0}
+    whole |= {SUITE: 0, DOC_DRAFT: 0}
     # An empty list counts every kind and lists none.
     out = tenant.worklist(kinds=[], limit=2)
     assert _totals(out) == whole
@@ -1237,6 +1337,9 @@ def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tena
         STALE: 0,
         REVIEW: stewarded,
         DRAFT: drafted,
+        DOC_DRAFT: 0,
+        # No suite holds a draft: the kind's one statement runs in every call all the same.
+        SUITE: 0,
         REPORT: reported,
         # The newest facts the citing rule scanned, and the drafts counted up to the cap.
         CHANGED: SCAN_CAP,
@@ -1357,11 +1460,13 @@ def test_a_late_review_is_listed_and_leaves_when_reviewed(
         "viewer",
     )
     assert out["items"] == []
-    # A viewer reads every kind but the two an admin lists and the two a writer lists.
+    # A viewer reads every kind but the three an admin lists and the three a writer lists.
     assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [
         (REPORT, "role"),
         (ANSWER, "role"),
         (DRAFT, "role"),
+        (DOC_DRAFT, "role"),
+        (SUITE, "role"),
         (CORRECTION, "role"),
     ]
     # The list's order: by state, so the item with no review comes before the late one.
@@ -1688,12 +1793,13 @@ def test_an_open_skill_draft_is_listed_to_a_writer_and_leaves_when_decided(
         "admin",
         "writer",
     )
-    # A writer reads every kind but the reports and the curator's drafted answers, which
-    # an admin lists.
+    # A writer reads every kind but the reports, the curator's drafted answers and the
+    # suites whose draft cases wait, which an admin lists.
     assert out["items"] == []
     assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [
         (REPORT, "role"),
         (ANSWER, "role"),
+        (SUITE, "role"),
     ]
     listed = {
         s["name"]: s["open_draft"]
@@ -1760,6 +1866,8 @@ def test_a_viewer_gets_the_skill_draft_kind_in_not_listed(tenant: _Tenant) -> No
             {"kind": REPORT, "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": ANSWER, "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": DRAFT, "cause": "role", "listing_role": "writer", "code": ""},
+            {"kind": DOC_DRAFT, "cause": "role", "listing_role": "writer", "code": ""},
+            {"kind": SUITE, "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": CORRECTION, "cause": "role", "listing_role": "writer", "code": ""},
         ]
         assert out["entries"] == [] and name not in str(out)
@@ -1848,10 +1956,11 @@ def test_a_draft_saved_during_the_read_never_fails_it(
     drafted = {(name, revision) for _, name, revision in saved}
     for r in answers:
         out = r.json()
-        # No read failed: the kinds not listed are the two above a writer's role.
+        # No read failed: the kinds not listed are the three above a writer's role.
         assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [
             (REPORT, "role"),
             (ANSWER, "role"),
+            (SUITE, "role"),
         ]
         assert 1 <= _kinds(out)[DRAFT]["total"] <= skills
         assert {(e["target_key"], e["revision"]) for e in out["entries"]} <= drafted
@@ -1882,6 +1991,159 @@ def test_two_hundred_skills_with_twenty_revisions_answer_inside_the_budget(
         assert {e["revision"] for e in out["entries"]} == {revisions}
         assert len(out["entries"]) == 100 and out["not_listed"] == []
     assert max(took) <= OP_BUDGETS_P99_MS["namespace.worklist"], sorted(took)
+
+
+def _suite_drafts(tenant: _Tenant, token: str = "", **body: Any) -> dict[str, Any]:
+    out: dict[str, Any] = tenant.call("namespace.worklist", {"kinds": [SUITE], **body}, token)
+    return out
+
+
+def _suite(name: str, key: str, cases: list[dict[str, Any]], expected: int = 0) -> dict[str, Any]:
+    """A publish of the suite `name` covering the memory key `key`."""
+    return {
+        "suite": name,
+        "expected_revision": expected,
+        "memory_keys": [key],
+        "memory_key_prefixes": [],
+        "cases": cases,
+    }
+
+
+def test_a_suite_with_pending_drafts_is_listed_to_an_admin_until_they_are_taken_or_dismissed(
+    tenant: _Tenant, mint_test_token: Callable[..., str]
+) -> None:
+    """Fails when the suite a writer's drafts were filed for is not one entry for an
+    admin, when a suite with no draft is listed, when an entry carries a draft's id or a
+    word of it, when a writer or a viewer learns the suite's name or a count, when a
+    dismissed or a taken draft still counts, or when another namespace's admin is
+    answered this one's suite."""
+    writer = tenant.token_for("writer", "sa:agent")
+    viewer = tenant.token_for("viewer", "sa:reader")
+    case = {
+        "case_id": "refund-window",
+        "kind": "expect",
+        "prompt": "How long is the refund window?",
+        "expectation": "Thirty days from delivery.",
+    }
+    tenant.call("knowledge.suites.publish", _suite("billing", "billing/refunds", [case]))
+    tenant.call("knowledge.suites.publish", _suite("shipping", "shipping/rates", [case]))
+    drafted = {"memory_key": "billing/refunds", "case": SUITE_DRAFT}
+    first = tenant.call("knowledge.suites.add_draft", drafted, writer)["case_id"]
+    second = tenant.call("knowledge.suites.add_draft", drafted, writer)["case_id"]
+
+    out = _suite_drafts(tenant)
+    kind = _kinds(out)[SUITE]
+    assert (kind["total"], kind["truncated"], kind["capped"]) == (1, False, False)
+    assert (kind["settle_op"], kind["settle_role"], kind["listing_role"]) == (
+        "knowledge.suites.publish",
+        "admin",
+        "admin",
+    )
+    (entry,) = out["entries"]
+    waiting_since = entry.pop("waiting_since")
+    assert entry == {
+        "kind": SUITE,
+        "target_kind": "suite",
+        "target_key": "billing",
+        "agent": "-",
+        "ref": "billing",
+        "revision": None,
+        "state": "pending",
+        "label": "2 draft cases",
+        **NO_STEWARD,
+    }
+    # The suite waits since its oldest pending draft was filed.
+    read = tenant.call("knowledge.suites.get", {"suite": "billing"})
+    assert _since(waiting_since) == min(_since(d["drafted_at"]) for d in read["drafts"])
+    # Neither draft id, no word of a draft, and not who filed it.
+    served = json.dumps(out)
+    for held in (first, second, "forty days", "thirty days from delivery", "sa:agent"):
+        assert held not in served, held
+    assert (out["items"], out["not_listed"], out["unknown_kinds"]) == ([], [], [])
+
+    # A writer, the agent the suite grades, and a viewer get the kind's name and no more.
+    for token in (writer, viewer):
+        for asked in ({}, {"kinds": [SUITE]}, {"kinds": []}):
+            below = tenant.call("namespace.worklist", asked, token)
+            assert SUITE not in _kinds(below)
+            assert (SUITE, "role", "admin", "") in [
+                (n["kind"], n["cause"], n["listing_role"], n["code"]) for n in below["not_listed"]
+            ]
+            assert [e for e in below["entries"] if e["kind"] == SUITE] == []
+            assert "billing" not in json.dumps(below["entries"] + below["not_listed"])
+
+    # A dismissed draft leaves the count on the admin's next read.
+    gone = tenant.call("knowledge.suites.dismiss_drafts", {"suite": "billing", "case_ids": [first]})
+    assert gone["dismissed"] == 1
+    out = _suite_drafts(tenant)
+    assert [(e["ref"], e["label"]) for e in out["entries"]] == [("billing", "1 draft case")]
+    # A publish that takes the other under its id leaves no suite waiting.
+    taken = {**case, **SUITE_DRAFT, "case_id": second}
+    tenant.call("knowledge.suites.publish", _suite("billing", "billing/refunds", [case, taken], 1))
+    out = _suite_drafts(tenant)
+    assert (_kinds(out)[SUITE]["total"], out["entries"], out["not_listed"]) == (0, [], [])
+
+    # A new draft lists the suite again, and only to an admin of its own namespace.
+    tenant.call("knowledge.suites.add_draft", drafted, writer)
+    assert [e["ref"] for e in _suite_drafts(tenant)["entries"]] == ["billing"]
+    elsewhere = "worklist-elsewhere"
+    neighbour = mint_test_token(org=tenant.org, namespaces=[elsewhere], roles=["admin"])
+    out = _suite_drafts(tenant, neighbour, namespace=elsewhere)
+    assert (_kinds(out)[SUITE]["total"], out["entries"], out["not_listed"]) == (0, [], [])
+
+
+def _suite_read_rows(org: str, ns: str, limit: int) -> tuple[int, int, int]:
+    """The rows the read of the suites with pending drafts answers, and the rows and
+    milliseconds its statement took."""
+    from server.knowledge.store import suite_drafts
+
+    answered, logged = _logged_read(
+        "loom.knowledge_suite_drafts",
+        lambda ch: suite_drafts.pending_suites(org, ns, limit=limit, ch=ch),
+    )
+    assert len(logged) == 1, "the suite read is one statement in the query log"
+    return len(answered), int(logged[0]["read_rows"]), int(logged[0]["query_duration_ms"])
+
+
+@pytest.mark.usefixtures("ch_target_required")
+def test_two_hundred_suites_at_the_draft_ceiling_answer_inside_the_budget(
+    tenant: _Tenant,
+) -> None:
+    """The most suites a namespace holds, each of 20 revisions and with the most pending
+    drafts a suite takes: 4,000 revision rows and 40,000 draft rows. Fails on an error
+    status, on a count that is not every suite, on a suite that is not labelled with its
+    drafts, on a read that covers more than about the namespace's rows, or on a call
+    slower than the op's budget."""
+    suites, revisions, drafts = suite_rules.MAX_SUITES, 20, suite_rules.MAX_PENDING_DRAFTS
+    tenant.suites(suites, revisions, drafts)
+    took = []
+    for _ in range(20):
+        started = time.perf_counter()
+        r = tenant.post("namespace.worklist", {"kinds": [SUITE], "limit": 100})
+        took.append((time.perf_counter() - started) * 1000)
+        assert r.status_code == 200, r.text
+        out = r.json()
+        kind = _kinds(out)[SUITE]
+        assert (kind["total"], kind["truncated"], kind["capped"]) == (suites, True, False)
+        # The suite whose drafts were filed first leads, and each names its own count.
+        assert [e["ref"] for e in out["entries"]] == [f"suite-{n:03d}" for n in range(100)]
+        assert {e["label"] for e in out["entries"]} == {f"{drafts} draft cases"}
+        assert out["not_listed"] == []
+    took.sort()
+    median = took[len(took) // 2]
+    answered, read_rows, statement_ms = _suite_read_rows(tenant.org, tenant.ns, 100)
+    seeded = suites * (revisions + drafts)
+    print(
+        "\nworklist-suite-drafts "
+        f"call p50={median:.0f}ms max={took[-1]:.0f}ms; statement read_rows={read_rows} "
+        f"of {seeded} seeded in {statement_ms}ms"
+    )
+    assert answered == 100
+    # The statement reads the namespace's key range of the two tables, whatever else
+    # they hold: the rows seeded here and the granules at the range's ends.
+    assert seeded <= read_rows < 2 * seeded, read_rows
+    # Twenty calls of one caller: the slowest stands for the p99.
+    assert took[-1] <= OP_BUDGETS_P99_MS["namespace.worklist"], took
 
 
 def _open_reports(tenant: _Tenant, token: str = "", **body: Any) -> dict[str, Any]:
@@ -2331,38 +2593,51 @@ _HOT_KEYS, _HOT_RUNS, _HOT_PER_RUN = 100, RUNS_EXAMINED + 10, 40
 _COLD_RECEIPTS = 1_000_000 - _HOT_KEYS * _HOT_RUNS * _HOT_PER_RUN
 
 
-def _run_read_rows(org: str, ns: str, keys: list[str], since: datetime) -> tuple[int, int]:
-    """The rows the run read answers for `keys`, and the rows its statements read, by
-    `system.query_log`."""
+def _logged_read[T](
+    table: str, read: Callable[[Any], Awaitable[T]]
+) -> tuple[T, list[dict[str, Any]]]:
+    """What `read` answers on a client of its own, and the `read_rows` and
+    `query_duration_ms` of each statement it ran on `table`, by `system.query_log`."""
     from server.core.ch import CHClient, set_query_tag
-    from server.memory.store import receipt_reads
 
-    async def measured() -> tuple[int, int]:
+    async def measured() -> tuple[T, list[dict[str, Any]]]:
         ch = CHClient()
         await ch.connect()
-        tag = f"it.worklist_runs.{uuid.uuid4().hex[:8]}"
+        tag = f"it.worklist_read.{uuid.uuid4().hex[:8]}"
         set_query_tag(tag)
         try:
-            answered = await receipt_reads.runs_behind_keys(
-                org, ns, keys, since=since, examined=RUNS_EXAMINED, ch=ch
-            )
+            answered = await read(ch)
             await ch.execute("SYSTEM FLUSH LOGS query_log")
             logged = await ch.query_all(
                 """
-                SELECT read_rows
+                SELECT read_rows, query_duration_ms
                 FROM system.query_log
-                WHERE type = 'QueryFinish' AND has(tables, 'loom.read_receipts')
+                WHERE type = 'QueryFinish' AND has(tables, {table:String})
                   AND (log_comment = {tag:String} OR startsWith(log_comment, {tag_sp:String}))
                 """,
-                params={"tag": tag, "tag_sp": f"{tag} "},  # a statement digest may follow
+                # A statement digest may follow the tag.
+                params={"table": table, "tag": tag, "tag_sp": f"{tag} "},
             )
         finally:
             set_query_tag("")
             await ch.disconnect()
-        assert logged, "the run read is not in the query log"
-        return len(answered), sum(int(q["read_rows"]) for q in logged)
+        return answered, logged
 
     return asyncio.run(measured())
+
+
+def _run_read_rows(org: str, ns: str, keys: list[str], since: datetime) -> tuple[int, int]:
+    """The rows the run read answers for `keys`, and the rows its statements read."""
+    from server.memory.store import receipt_reads
+
+    answered, logged = _logged_read(
+        "loom.read_receipts",
+        lambda ch: receipt_reads.runs_behind_keys(
+            org, ns, keys, since=since, examined=RUNS_EXAMINED, ch=ch
+        ),
+    )
+    assert logged, "the run read is not in the query log"
+    return len(answered), sum(int(q["read_rows"]) for q in logged)
 
 
 @pytest.mark.usefixtures("ch_target_required")

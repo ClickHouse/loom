@@ -117,7 +117,7 @@ Append distinct episodic occurrences atomically on the Postgres authority.
 | `unchecked` | `int` | Entries past bulk_conflict_check_max_entries, written without a check. |
 | `retyped` | `list[str]` | Entries declared procedural whose value is not a procedure body, stored as semantic tagged retyped_from:procedural. |
 | `identity_duplicates` | `dict[str, str]` | Entries not written because a live row in the same identity already carries the same content: entry key -> the keeper's key. |
-| `stage_ms` | `dict[str, float]` | Wall time per phase of the write (existing_lookup, entity_resolution, prepare, embed, verdicts, insert, value_updates, projections, total) — Diagnostic; readers tolerate unknown keys. |
+| `stage_ms` | `dict[str, float]` | Wall time per phase of the write (existing_lookup, prepare, embed, verdicts, insert, value_updates, projections, total) — Diagnostic; readers tolerate unknown keys. |
 
 ## `memory.apply`
 
@@ -483,7 +483,7 @@ Insert many memory entries in one batched CH insert.
 | `unchecked` | `int` | Entries past bulk_conflict_check_max_entries, written without a check. |
 | `retyped` | `list[str]` | Entries declared procedural whose value is not a procedure body, stored as semantic tagged retyped_from:procedural. |
 | `identity_duplicates` | `dict[str, str]` | Entries not written because a live row in the same identity already carries the same content: entry key -> the keeper's key. |
-| `stage_ms` | `dict[str, float]` | Wall time per phase of the write (existing_lookup, entity_resolution, prepare, embed, verdicts, insert, value_updates, projections, total) — Diagnostic; readers tolerate unknown keys. |
+| `stage_ms` | `dict[str, float]` | Wall time per phase of the write (existing_lookup, prepare, embed, verdicts, insert, value_updates, projections, total) — Diagnostic; readers tolerate unknown keys. |
 
 ## `memory.changes`
 
@@ -2248,13 +2248,14 @@ Find memories sharing entities with the source memory.
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_key` | `str` | required | The source memory, looked up under the caller's full identity tuple. |
 | `top_k` | `int` | `10` | At most this many related memories (1–100), most shared entities first. |
-| `min_overlap` | `int` | `1` | Min overlapping entities to qualify. 1 = any shared entity. |
+| `min_overlap` | `int` | `1` | Min shared source entities to qualify (a cluster counts once). 1 = any shared entity. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `results` | `list[_MemoryRelatedHit]` | Live memories sharing entities with the source (the source excluded), by overlap, without a match whose listed version was gone before its excerpt was read. |
 | `source_entities` | `list[str]` | The entities on the source row; empty when it is missing or has none. |
 | `reason` | `str` | Reason code when results=[] for a precondition (not an empty result set): "source_not_found" \| "source_has_no_entities". |
+| `identity` | `list[IdentityEntry] \| None` | The source entities the namespace's identity widened to more stored names, or that a person hides (they share nothing); omitted otherwise. |
 
 ## `memory.resolve_orphan_duplicates`
 
@@ -2341,7 +2342,7 @@ Semantic search over the agent's own memory.
 | `quality_filter` | `bool` | `False` | Drop stored rows that are not facts (trajectory steps, session narration, tool tips, code-location trivia, probes, one-moment status — server/memory/domain/fact_quality.py) and restatements of a higher-ranked fact from the pool before the… |
 | `reviewed_only` | `bool` | `False` | Keep only memory rows that a person other than their writer attested at their current content. |
 | `read_scope` | `Literal['namespace', 'own_user', 'own_session']` | `'namespace'` | How far this read may reach inside each namespace: "namespace" — every row the token can access (membership is the read boundary; the default). "own_user" — only rows written under `user_id`, which must be set. "own_session" — only rows… |
-| `entity_filter` | `list[str]` | *(computed)* | Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list are boosted alongside cosine matches. |
+| `entity_filter` | `list[str]` | *(computed)* | Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list, or the other names of each name's cluster in the namespace's identity (at most 256), are boosted alongside cosine matches. |
 | `category` | `str` | `''` | If set, restrict the search to memories assigned to this category (one registered in the namespace). |
 | `tags_soft` | `bool` | `False` | --- Soft metadata ranking (sharpen recall without the coverage loss of a hard filter). |
 | `tag_boost` | `float` | `0.3` | Max rank contribution from tag overlap when tags_soft (scaled by fraction of query tags present). |
@@ -2425,6 +2426,7 @@ Semantic search over the agent's own memory.
 | `abstain_reason` | `str` | Human-readable reason for `abstain`; empty when it is False. |
 | `abstain_code` | `Literal['', 'no_match', 'below_threshold', 'low_calibrated_confidence', 'entity_absent', 'page_expired']` | Bounded machine-readable companion to `abstain_reason`. |
 | `degraded` | `list[str]` | What this answer fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`, such as `rerank: input_order_kept (ReadTimeout)`; left out of the response when empty. |
+| `identity` | `list[IdentityEntry] \| None` | One entry for each `entity_filter` name that a searched namespace's identity widened to more stored names or hides, and for each entity found in the query that it hides, naming that namespace when the search read more than one; omitted… |
 | `recipe` | `str` | Named recipe applied (if any) + a terse final scoring posture. |
 | `score_explanation` | `str` | Terse scoring posture: mode, recipe, hyde, rerank and tag filter, then the retrieval plan (`mode=rrf, hyde=on; plan=...`). |
 | `retrieval_confidence` | `float` | Calibrated confidence in the hit set, 0 to 1, from top similarity, top-two margin, route agreement and result count; 0 on no hits. |
@@ -2479,7 +2481,7 @@ Same shape as memory.search; returns the vector leg's per-candidate scoring brea
 | `quality_filter` | `bool` | `False` | Drop stored rows that are not facts (trajectory steps, session narration, tool tips, code-location trivia, probes, one-moment status — server/memory/domain/fact_quality.py) and restatements of a higher-ranked fact from the pool before the… |
 | `reviewed_only` | `bool` | `False` | Keep only memory rows that a person other than their writer attested at their current content. |
 | `read_scope` | `Literal['namespace', 'own_user', 'own_session']` | `'namespace'` | How far this read may reach inside each namespace: "namespace" — every row the token can access (membership is the read boundary; the default). "own_user" — only rows written under `user_id`, which must be set. "own_session" — only rows… |
-| `entity_filter` | `list[str]` | *(computed)* | Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list are boosted alongside cosine matches. |
+| `entity_filter` | `list[str]` | *(computed)* | Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list, or the other names of each name's cluster in the namespace's identity (at most 256), are boosted alongside cosine matches. |
 | `category` | `str` | `''` | If set, restrict the search to memories assigned to this category (one registered in the namespace). |
 | `tags_soft` | `bool` | `False` | --- Soft metadata ranking (sharpen recall without the coverage loss of a hard filter). |
 | `tag_boost` | `float` | `0.3` | Max rank contribution from tag overlap when tags_soft (scaled by fraction of query tags present). |
@@ -2782,7 +2784,7 @@ Return memories about an entity (or matching a tag filter) in strict temporal or
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
-| `entity` | `str` | `''` | Only memories tagged with this entity, in any spelling a stored node can have for it (`repo` for `repos`); empty = no filter. |
+| `entity` | `str` | `''` | Only memories tagged with this entity, in any spelling a stored node can have for it (`repo` for `repos`), or with another name of its cluster in the namespace's identity; empty = no filter. |
 | `tags` | `list[str]` | *(computed)* | Only memories carrying at least one of these tags; empty = no filter. |
 | `memory_key_prefix` | `str` | `''` | Only memories whose key starts with this; empty = no filter. |
 | `since` | `datetime \| None` | `None` | Inclusive lower bound on each event's time (`valid_at`, else when it was written; an undated fact that ended before it was written, its `valid_to`); `None` = unbounded. |
@@ -2794,6 +2796,7 @@ Return memories about an entity (or matching a tag filter) in strict temporal or
 | --- | --- | --- |
 | `events` | `list[_MemoryTimelineEntry]` | Matching private memories in time order, each with a content excerpt. |
 | `total_matching` | `int` | Total matches before top_k truncation, so callers can detect "there's more". |
+| `identity` | `list[IdentityEntry] \| None` | The `entity` asked, when the namespace's identity widened it to more stored names or a person hides it (then no event matches it); omitted otherwise. |
 
 ## `memory.touch`
 

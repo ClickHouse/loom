@@ -71,15 +71,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import shlex
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from loom import cli_output
 from loom.cli_curator import _line, _plural, _session, _session_options
 from loom.cli_output import notes
 from loom.cli_proposals import _age
-from loom.cli_stewardship import _session_flags
 
 OP = "namespace.worklist"
 UPSTREAM = "upstream_changed"
@@ -102,6 +101,7 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
     "proposal": ("proposals show REF --namespace {ns}", ""),
     "correction": ("corrections show REF --namespace {ns}", ""),
     "skill_draft": ("skill show {ns}/REF --revision N", "; N: its revision"),
+    "suite_draft": ("suites show REF --namespace {ns}", ""),
 }
 
 
@@ -160,12 +160,17 @@ def _mappings(value: object) -> list[Mapping[str, Any]]:
 
 
 def _command_line(
-    program: Sequence[str], namespace: str, session: Sequence[str], words: Sequence[str]
+    program: Sequence[str],
+    namespace: str,
+    session: Sequence[str],
+    words: Sequence[str],
+    after: Sequence[str] = (),
 ) -> str:
     """One command as a shell takes it: the program as this command was run, `words`
-    with the namespace in place of `{ns}`, then the session flags this run was given."""
+    with the namespace in place of `{ns}`, the session flags this run was given, then
+    the words in `after`."""
     placed = [word.replace("{ns}", namespace) for word in words]
-    return _line(shlex.join([*program, *placed, *session]))
+    return cli_output.printed_command([*program, *placed], session, after)
 
 
 def _upstreams(count: object) -> str:
@@ -364,10 +369,8 @@ def _link_command(
         for name, value in fields.items()
         if value is not None
     ]
-    command = _command_line(
-        program, namespace, session, ["call", "memory.link", "--namespace", "{ns}"]
-    )
-    return f"{command} {_line(shlex.join(words))}"
+    link = ["call", "memory.link", "--namespace", "{ns}"]
+    return _command_line(program, namespace, session, link, words)
 
 
 def _member_lines(
@@ -481,7 +484,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         print(json.dumps(answer, indent=2, default=str))
     else:
         program = args.command.split()[:-1]
-        print(render(answer, kind, program, args.namespace, _session_flags(args)))
+        print(render(answer, kind, program, args.namespace, cli_output.session_words(args)))
         # Standard output holds the worklist alone: what the answer says about itself
         # follows it on standard error. With `--json` the answer holds it.
         sys.stdout.flush()

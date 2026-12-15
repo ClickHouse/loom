@@ -30,7 +30,8 @@ import { sectionFinder, textSha256, WORD_CHAR } from "./doc-sections.mjs";
 import { heldLine, markedWithin, patchText, seenKey, withHeld, withMarks } from "./file-context.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { envNumber, envSwitch } from "./loom-client.mjs";
-import { COMMIT_ID, gitBeside, gitExitBeside } from "./session-memory.mjs";
+import { COMMIT_ID } from "./run-hook.mjs";
+import { gitBeside, gitExitBeside } from "./session-memory.mjs";
 import { readSessionState, writeSessionState } from "./tmp-state.mjs";
 
 export const DOC_CONTEXT_STATE = "doc-context";

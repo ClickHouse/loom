@@ -53,6 +53,11 @@ vi.mock("../api", async (importOriginal) => {
     listMine: vi.fn(async () => []),
   };
 });
+// The cases of a held edit are read only when an administrator opens them.
+vi.mock("../api/suiteResults", () => ({
+  readSuiteResults: vi.fn(async () => ({ covered: false })),
+  getSuiteAt: vi.fn(),
+}));
 vi.mock("../api/memoryLifecycle", () => ({
   lockMemory: vi.fn(async () => ({ locked: true })),
   unlockMemory: vi.fn(async () => ({ unlocked: true, reason: "" })),
@@ -84,6 +89,7 @@ vi.mock("../api/memoryLifecycle", () => ({
 }));
 import * as api from "../api";
 import * as lc from "../api/memoryLifecycle";
+import { readSuiteResults } from "../api/suiteResults";
 import { confirmAction } from "./ConfirmDialog";
 import { toast, toastError, toastWithId } from "./Toast";
 
@@ -922,6 +928,8 @@ describe("MemoryInspector edit held by a required suite", () => {
       "An administrator of the namespace records passing results for this hash. Then save again.",
     );
     expect(within(notice).queryByRole("link")).toBeNull();
+    // The cases are an administrator's read: a writer gets no button for them.
+    expect(screen.queryByRole("button", { name: /^Show the cases/ })).toBeNull();
     // The editor is still open on the typed text, with the notice between it and its buttons.
     expect(field).toHaveValue("oat milk, one sugar");
     const save = screen.getByRole("button", { name: "Save new version" });
@@ -940,6 +948,16 @@ describe("MemoryInspector edit held by a required suite", () => {
     const notice = await screen.findByRole("alert");
     expect(notice).toHaveTextContent("Record passing results for this hash from a runner");
     expect(within(notice).getByRole("link", { name: "Open suite coffee-facts" })).toBeInTheDocument();
+    // The cases of the held text open under the notice, read for the key and the hash the
+    // refusal named, and not before they are asked for.
+    const cases = screen.getByRole("button", { name: "Show the cases of coffee-facts" });
+    expect(notice).not.toContainElement(cases);
+    expect(readSuiteResults).not.toHaveBeenCalled();
+    await userEvent.click(cases);
+    expect(await screen.findByText("No regression suite covers this key.")).toBeInTheDocument();
+    const [scope, target, hash] = vi.mocked(readSuiteResults).mock.calls[0];
+    expect(scope).toMatchObject({ org: "dev", namespace: "team" });
+    expect([target, hash]).toEqual([{ memoryKey: "coffee_pref" }, SHA]);
     cleanup();
 
     // A memory read in another namespace than the page's: the Regression suites page would
@@ -951,6 +969,7 @@ describe("MemoryInspector edit held by a required suite", () => {
     await screen.findByText("oat milk, no sugar");
     await saveEdit("oat milk, one sugar");
     expect(within(await screen.findByRole("alert")).queryByRole("link")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Show the cases/ })).toBeNull();
   });
 
   it("the notice stays until the form closes", async () => {

@@ -72,6 +72,9 @@ mod builder_compatibility;
 #[path = "knowledge_files/mod.rs"]
 mod knowledge_files;
 
+#[path = "session_protection/mod.rs"]
+mod session_protection;
+
 #[cfg(feature = "blocking")]
 #[path = "blocking_cases/mod.rs"]
 mod blocking_cases;
@@ -79,6 +82,9 @@ mod blocking_cases;
 struct Request {
     line: String,
     headers: HashMap<String, String>,
+    /// Every header line in order, names lower-cased: `headers` keeps only the last
+    /// value of a name, so it cannot show a header sent twice.
+    header_lines: Vec<(String, String)>,
     body: Value,
     /// The body as sent, which a route outside the op registry may not encode as JSON.
     raw: Vec<u8>,
@@ -235,6 +241,7 @@ fn read_request(stream: &mut TcpStream) -> Request {
     let mut line = String::new();
     reader.read_line(&mut line).unwrap();
     let mut headers = HashMap::new();
+    let mut header_lines = Vec::new();
     loop {
         let mut header = String::new();
         reader.read_line(&mut header).unwrap();
@@ -242,6 +249,7 @@ fn read_request(stream: &mut TcpStream) -> Request {
             break;
         }
         let (key, value) = header.split_once(':').unwrap();
+        header_lines.push((key.to_ascii_lowercase(), value.trim().to_owned()));
         headers.insert(key.to_ascii_lowercase(), value.trim().to_owned());
     }
     let len: usize = headers
@@ -253,6 +261,7 @@ fn read_request(stream: &mut TcpStream) -> Request {
     Request {
         line: line.trim().into(),
         headers,
+        header_lines,
         body: serde_json::from_slice(&raw).unwrap_or(Value::Null),
         raw,
     }

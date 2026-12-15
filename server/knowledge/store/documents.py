@@ -19,7 +19,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from server.core import ch_params
 from server.core.ch import own_write_reads, plain_reads, sequential_reads
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, HoldsUnreadableError, LegalHoldError
+from server.core.final_reads import keyed_by_index
 from server.core.hashing import hash_text, sha256_document_text
 from server.core.key_range import after_key_params, after_key_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -28,9 +29,18 @@ from server.core.tag_sql import TagFilter, tag_where
 from server.knowledge.domain import hidden_text, list_order
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.document_gate import DocumentAdmission
+from server.knowledge.domain.legal_holds import (
+    MAX_ACTIVE_HOLDS,
+    HoldsUnreadable,
+    held_set_of,
+    hold_from_row,
+    source_names_of,
+    unreadable_message,
+)
 from server.knowledge.domain.list_order import PathBound, Position
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.store import document_parses
+from server.knowledge.store import legal_holds as holds_store
 from server.observability.store.event_reads import MASKED_EVENTS
 
 log = logging.getLogger(__name__)
@@ -88,6 +98,16 @@ class DocumentRow(BaseModel):
     hidden_visible_by: str = ""
     hidden_visible_at: datetime | None = None
     hidden_reviewed: list[str] = Field(default_factory=list)
+    check_off: int = 0  # 1: the content checks leave this document out
+    # The person who protected the document against agents' writes ('' when it is not
+    # protected), when, and through which client.
+    protected_by: str = ""
+    protected_at: datetime | None = None
+    protected_channel: str = ""
+    # What the revision's write changes and why, as sent; and the person who published it
+    # from an agent's draft ('' for a direct write). Neither passes to the next revision.
+    change_note: str = ""
+    published_by: str = ""
 
 
 def _hydrate(row: dict[str, Any]) -> DocumentRow:
@@ -129,6 +149,12 @@ def _hydrate(row: dict[str, Any]) -> DocumentRow:
         hidden_visible_by=row.get("hidden_visible_by") or "",
         hidden_visible_at=row.get("hidden_visible_at"),
         hidden_reviewed=list(row.get("hidden_reviewed") or []),
+        check_off=int(row.get("check_off") or 0),
+        protected_by=row.get("protected_by") or "",
+        protected_at=row.get("protected_at"),
+        protected_channel=row.get("protected_channel") or "",
+        change_note=row.get("change_note") or "",
+        published_by=row.get("published_by") or "",
     )
 
 
@@ -294,6 +320,31 @@ async def known_uris(
     return set(await _newest(org, namespace, source_uris, True, ch, _SOURCE_VERSION))
 
 
+# What a reader that compares a stored reference with a document's head selects: no
+# title and no text.
+_HEAD_FACTS = (
+    "source_uri",
+    "version",
+    "superseded_at",
+    "user_id",
+    "doc_id",
+    "revision",
+    "metadata",
+    "tags",
+    "blob_path",
+    "artifact_sha256",
+)
+
+
+async def head_facts(
+    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """Each source's newest row as `get_many_by_uris` finds it, deleted and user-owned ones
+    included, `_HEAD_FACTS` only. Under the Postgres authority the newer of the head and
+    the ClickHouse row (`_newest`)."""
+    return await _newest(org, namespace, source_uris, True, ch, _HEAD_FACTS)
+
+
 _SOURCE_METADATA = (
     "source_uri",
     "version",
@@ -442,7 +493,9 @@ async def _read(
                agent, user_id, session_id, actor, toString(source_class) AS source_class,
                revision, toString(format) AS format, artifact_sha256, parser, coverage,
                ingestion_id, access_json, auto_anchors_off, hidden_checked, hidden_json,
-               hidden_visible, hidden_visible_by, hidden_visible_at, hidden_reviewed"""
+               hidden_visible, hidden_visible_by, hidden_visible_at, hidden_reviewed,
+               check_off, protected_by, protected_at, protected_channel, change_note,
+               published_by"""
     )
     return await ch.query_all(
         f"""
@@ -477,8 +530,8 @@ class PageDocument(TypedDict):
     the text its `metadata` holds under `source_link` and `source_modified_at` ('' for
     none, unchecked: a hit serves them through `source_fields.served`), who wrote it,
     its `metadata`, its version and content hash (which decide whether its parse record
-    is current), and its tags, format and source class (where its text is changed and
-    how far to trust it, for a read that has no hit to carry them)."""
+    is current), its tags, format and source class (where its text is changed and how
+    far to trust it, for a read that has no hit to carry them), and who protected it."""
 
     namespace: str
     source_uri: str
@@ -492,6 +545,7 @@ class PageDocument(TypedDict):
     tags: list[str]
     format: str
     source_class: str
+    protected_by: str  # who protected it; '' for none
 
 
 async def page_documents(
@@ -510,7 +564,7 @@ async def page_documents(
         ch or _default_client(),
         "SELECT namespace, source_uri, title, source_link, "
         "JSONExtractString(metadata, 'source_modified_at') AS source_modified_at, "
-        "actor, metadata, version, content_sha256, tags, format, source_class "
+        "actor, metadata, version, content_sha256, tags, format, source_class, protected_by "
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} "
         "AND (namespace, source_uri) IN {addresses:Array(Tuple(String, String))} "
@@ -532,6 +586,7 @@ async def page_documents(
             tags=[str(t) for t in r.get("tags") or ()],
             format=str(r.get("format") or ""),
             source_class=str(r.get("source_class") or ""),
+            protected_by=str(r.get("protected_by") or ""),
         )
         for r in rows
     ]
@@ -591,6 +646,75 @@ async def section_slice(
         return None
     row = rows[0]
     return SectionSlice(str(row["body"]), str(row["hidden_json"]), tuple(row["hidden_visible"]))
+
+
+class ProtectedDoc(NamedTuple):
+    """A live document a person protected."""
+
+    namespace: str
+    source_uri: str
+    protected_by: str
+    protected_at: datetime | None
+
+
+async def protected_in(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> ProtectedDoc | None:
+    """The first live protected document of `namespaces`, in address order; None when none
+    is. The candidates come from the namespaces' key ranges of one narrow column, then
+    FINAL reads only their keys and keeps a document whose newest version is live and
+    still protected."""
+    if not namespaces:
+        return None
+    where = "org = {org:String} AND namespace IN {nss:Array(String)} AND protected_by != ''"
+    row = await (ch or _default_client()).query_one(
+        "SELECT namespace, source_uri, protected_by, protected_at FROM loom.documents FINAL"
+        " WHERE superseded_at IS NULL"
+        f"{keyed_by_index('loom.documents', 'namespace, source_uri', where)}"
+        " ORDER BY namespace, source_uri LIMIT 1",
+        {"org": org, "nss": sorted(set(namespaces))},
+    )
+    if row is None:
+        return None
+    return ProtectedDoc(
+        str(row["namespace"]), str(row["source_uri"]), str(row["protected_by"]), row["protected_at"]
+    )
+
+
+async def holds_protected(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
+    """Whether a version of a document of the namespace was protected: one narrow column of
+    its key range, without FINAL (a protection removed since reads as held, which only a
+    note answers)."""
+    row = await (ch or _default_client()).query_one(
+        "SELECT 1 FROM loom.documents WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND protected_by != '' LIMIT 1",
+        {"org": org, "ns": namespace},
+    )
+    return row is not None
+
+
+class Protection(NamedTuple):
+    """Who protected a document and when; '' and None when no one did."""
+
+    protected_by: str
+    protected_at: datetime | None
+
+
+_PROTECTION = ("source_uri", "version", "protected_by", "protected_at")
+
+
+async def protections(
+    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+) -> dict[str, Protection]:
+    """The protection of each source's newest document, deleted ones included, as
+    `get_many_by_uris` finds it with `own_write` (the latest write any replica
+    acknowledged, as a write's review reads it), reading no text. A source with no
+    document is absent."""
+    newest = await _newest(org, namespace, source_uris, True, ch, _PROTECTION, own_write=True)
+    return {
+        uri: Protection(str(r.get("protected_by") or ""), r.get("protected_at"))
+        for uri, r in newest.items()
+    }
 
 
 class StoredCopy(NamedTuple):
@@ -875,8 +999,8 @@ async def copies_owed_at(org: str, namespace: str, uris: list[str], actor: str) 
 
 
 class DocumentOwnerRow(TypedDict):
-    """A document's address, whether it is retired, and what decides where its text is
-    changed (`text_owner`)."""
+    """A document's address, whether it is retired, what decides where its text is
+    changed (`text_owner`), and who protected it, which decides whether an agent may."""
 
     namespace: str
     source_uri: str
@@ -893,6 +1017,8 @@ class DocumentOwnerRow(TypedDict):
     ingestion_id: str
     source_name: str
     repo_path: str
+    # Who protected the document; '' for no one.
+    protected_by: str
     # A source's copy listed at the address it is served at: the address it is stored at,
     # which its marks are kept under. Never on a namespace's own row; never served.
     stored_at: NotRequired[tuple[str, str]]
@@ -920,6 +1046,8 @@ class DocumentListRow(DocumentOwnerRow):
     hidden_visible_by: str
     hidden_reviewed: list[str]
     ingested_format: str
+    # When the document was protected; None for never.
+    protected_at: datetime | None
     chunk_count: int
     # Internal, never served: what the row's parse record must match to be current.
     version: int
@@ -931,7 +1059,7 @@ _OWNER_COLUMNS = """namespace, source_uri, superseded_at, tags, source_link,
                JSONExtractString(metadata, 'source_modified_at') AS source_modified_at,
                actor, toString(format) AS format, ingestion_id,
                JSONExtractString(metadata, 'source_name') AS source_name,
-               JSONExtractString(metadata, 'repo_path') AS repo_path"""
+               JSONExtractString(metadata, 'repo_path') AS repo_path, protected_by"""
 # What a knowledge.list row reads of loom.documents (DocumentListRow without chunk_count).
 # The preview is the stored `content_preview`, never a substring of `content`: ClickHouse
 # reads a column to take a substring of it, so one page would read every document's text
@@ -942,7 +1070,7 @@ _LIST_COLUMNS = f"""{_OWNER_COLUMNS},
                content_preview, hidden_json,
                hidden_checked, hidden_visible, hidden_visible_by, hidden_reviewed,
                JSONExtractString(metadata, 'ingested_format') AS ingested_format,
-               version, content_sha256"""
+               version, content_sha256, protected_at"""
 
 # A hidden-text filter of a list: `holds` keeps the documents holding a detected hidden
 # passage, `not_checked` those of a checked format whose latest extraction did not check.
@@ -1114,6 +1242,17 @@ def documents_term(
         )
 
     return term
+
+
+def protected_term(params: dict[str, Any], prefixes: Sequence[tuple[str, str]]) -> str:
+    """A list term keeping the protected documents: those a person protected one by one,
+    and those under one of `prefixes`, (namespace, prefix) pairs ('' covers a whole
+    namespace); sets its parameters in `params`."""
+    params["protected_prefixes"] = sorted(set(prefixes))
+    return (
+        "(protected_by != '' OR arrayExists(p -> namespace = p.1 AND startsWith(source_uri,"
+        " p.2), {protected_prefixes:Array(Tuple(String, String))}))"
+    )
 
 
 async def list_with_chunk_counts(
@@ -1395,6 +1534,12 @@ DOCUMENT_COLUMNS: tuple[str, ...] = (
     "hidden_visible_by",
     "hidden_visible_at",
     "hidden_reviewed",
+    "check_off",
+    "protected_by",
+    "protected_at",
+    "protected_channel",
+    "change_note",
+    "published_by",
 )
 
 _REQUIRED_DOCUMENT_COLUMNS = ("org", "namespace", "source_uri", "content", "version")
@@ -1409,7 +1554,14 @@ STICKY_COLUMNS: tuple[str, ...] = (
     "hidden_visible_by",
     "hidden_visible_at",
     "hidden_reviewed",
+    "check_off",
+    "protected_by",
+    "protected_at",
+    "protected_channel",
 )
+# Columns of one revision's text write: a rewrite of the same text (a metadata edit, a
+# delete, a move) keeps them, a write of new text that sets none stores ''.
+PER_REVISION_COLUMNS: tuple[str, ...] = ("change_note", "published_by")
 
 # A version row carries any column of the live table this build does not write
 # (server/core/rmt_carry.py): a later build's columns survive this build's
@@ -1457,6 +1609,12 @@ class DocumentInsertRow(TypedDict):
     hidden_visible_by: str
     hidden_visible_at: datetime | None
     hidden_reviewed: list[str]
+    check_off: int
+    protected_by: str
+    protected_at: datetime | None
+    protected_channel: str
+    change_note: str
+    published_by: str
 
 
 def row_of(row: DocumentInsertRow) -> DocumentRow:
@@ -1508,11 +1666,11 @@ def build_document_row(
 
     loom.documents is ReplacingMergeTree(version): a version row that omits a
     column resets it for every FINAL reader. The row starts from the schema
-    defaults, then takes the columns of `existing` in `_CARRIED` (carry-forward),
-    then `fields`. A row built without `existing` is a text write over `prior`, the
-    row it replaces (None for a new address), whose sticky columns it keeps. A row
-    built from `existing` with other text and no spans of its own stores none
-    (`hidden_json`, `hidden_checked`): they describe `existing`'s text.
+    defaults, then takes the columns of `existing` in `_CARRIED` (carry-forward; new text
+    leaves the PER_REVISION_COLUMNS unset), then `fields`. A row built without `existing`
+    is a text write over `prior`, the row it replaces (None for a new address), whose
+    sticky columns it keeps. A row built from `existing` with other text and no spans of
+    its own stores none (`hidden_json`, `hidden_checked`): they describe `existing`'s text.
     `content_sha256` is not settable: it is recomputed from the row's final title +
     content, the hash knowledge.add / upsert dedup on. A tombstone takes no permission
     list: one passed `access_json` is refused.
@@ -1552,9 +1710,17 @@ def build_document_row(
         "hidden_visible_by": "",
         "hidden_visible_at": None,
         "hidden_reviewed": [],
+        "check_off": 0,
+        "protected_by": "",
+        "protected_at": None,
+        "protected_channel": "",
+        "change_note": "",
+        "published_by": "",
     }
     if existing is not None:
         row.update({c: getattr(existing, c) for c in _CARRIED})
+        if fields.get("content", existing.content) != existing.content:
+            row.update({c: "" for c in PER_REVISION_COLUMNS})
     elif isinstance(prior, _Unset):
         raise TypeError("a text write names the row it replaces; prior=None for a new address")
     else:
@@ -1637,6 +1803,8 @@ async def insert_many(
 
     if not rows:
         return 0
+    if tombstones := [r for r in rows if r["superseded_at"] is not None]:
+        await _refuse_held(tombstones)
     if any(r["superseded_at"] is None and not admission.admits(r) for r in rows):
         raise BackendUnavailableError("the document was not checked against the regression suites")
     if not pg.enabled():
@@ -1665,6 +1833,48 @@ async def insert_many(
     except asyncio.CancelledError as e:  # committed: the worker publishes it
         pg.mark_commit_in_flight(e)
         raise
+
+
+async def _refuse_held(rows: Sequence[DocumentInsertRow]) -> None:
+    """No tombstone of a held document is written, by any path (fail closed): every
+    deleting caller checks first and words its own refusal, and this answers one that a
+    hold placed since, or a caller that never checked, would write. Each namespace of
+    `rows` is checked against its own holds before anything is written."""
+    by_ns: dict[tuple[str, str], list[DocumentInsertRow]] = {}
+    for r in rows:
+        by_ns.setdefault((str(r["org"]), str(r["namespace"])), []).append(r)
+    for (org, ns), ns_rows in by_ns.items():
+        await _refuse_held_in(org, ns, ns_rows)
+
+
+async def _refuse_held_in(org: str, ns: str, rows: Sequence[DocumentInsertRow]) -> None:
+    """`_refuse_held` over the tombstones of one namespace. A row is covered by the
+    source names of its own tags or of the address's head in ClickHouse (under the
+    Postgres authority the row's head may not be there yet), or by its address. It runs
+    below authorization, so the refusal names no hold."""
+    uris = list(dict.fromkeys(str(r["source_uri"]) for r in rows))
+    try:
+        with sequential_reads():
+            active = await holds_store.active_rows(org, ns)
+            if len(active) > MAX_ACTIVE_HOLDS:
+                raise HoldsUnreadable("more active holds than this build takes")
+            held = held_set_of(hold_from_row(r) for r in active)
+            stored = await holds_store.source_tags_of(org, ns, uris) if held.has_sources() else {}
+    except Exception as e:  # an unread hold state means every document is held
+        raise HoldsUnreadableError(unreadable_message("delete")) from e
+    hit = [
+        uri
+        for uri, r in {str(r["source_uri"]): r for r in rows}.items()
+        if held.covers(source_names_of(r["tags"]) | stored.get(uri, (frozenset(), ""))[0], uri)
+    ]
+    if hit:
+        raise LegalHoldError(
+            "A namespace admin has preserved this document, so it can't be deleted or moved now.",
+            namespace=ns,
+            source_uri=hit[0],
+            held=hit,
+            held_count=len(hit),
+        )
 
 
 async def _publish_committed(

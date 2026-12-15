@@ -9,8 +9,9 @@ import { FetchesTab } from "./FetchesTab";
 // bound is not for that first load.
 import "../../flows/ServedRevisions";
 
-// The Fetches tab: the server's sentences for one skill's counts, a row for each revision
-// that was fetched, and who fetched it for an administrator of the namespace alone.
+// The Fetches tab: the window its counts cover, the server's sentences for one skill's
+// counts, a row for each revision that was fetched, and who fetched it for an administrator
+// of the namespace alone.
 
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
@@ -114,7 +115,9 @@ describe("The Fetches tab", () => {
   // statement of what they cannot see, or words a fetch as an install or a use.
   it("says fetched, never installed", async () => {
     signIn("viewer");
-    const { container } = render(<FetchesTab namespace="ns" name="deploy-notes" usage={usage} onRetry={() => {}} />);
+    const { container } = render(
+      <FetchesTab namespace="ns" name="deploy-notes" usage={usage} days={30} onDays={() => {}} onRetry={() => {}} />,
+    );
     expect(screen.getByText(SKILL)).toBeVisible();
     expect(screen.getByText(REPORT)).toBeVisible();
     const table = screen.getByRole("table", { name: "Fetches of each revision" });
@@ -133,14 +136,18 @@ describe("The Fetches tab", () => {
   // to, or if an administrator's tab does not make it or draws its rows in other words.
   it("shows who fetched only to an administrator", async () => {
     signIn("viewer");
-    render(<FetchesTab namespace="ns" name="deploy-notes" usage={usage} onRetry={() => {}} />);
+    render(
+      <FetchesTab namespace="ns" name="deploy-notes" usage={usage} days={30} onDays={() => {}} onRetry={() => {}} />,
+    );
     expect(screen.getByText(SKILL)).toBeVisible();
     expect(screen.queryByRole("heading", { name: "Who fetched" })).toBeNull();
     expect(vi.mocked(skillUsage)).not.toHaveBeenCalled();
     cleanup();
 
     signIn("admin");
-    render(<FetchesTab namespace="ns" name="deploy-notes" usage={usage} onRetry={() => {}} />);
+    render(
+      <FetchesTab namespace="ns" name="deploy-notes" usage={usage} days={30} onDays={() => {}} onRetry={() => {}} />,
+    );
     const who = await screen.findByRole("list", { name: "Who fetched" });
     const lines = within(who)
       .getAllByRole("listitem")
@@ -192,7 +199,9 @@ describe("The Fetches tab", () => {
       truncated: false,
       statement: STATEMENT,
     });
-    render(<FetchesTab namespace="ns" name="deploy-notes" usage={usage} onRetry={() => {}} />);
+    render(
+      <FetchesTab namespace="ns" name="deploy-notes" usage={usage} days={30} onDays={() => {}} onRetry={() => {}} />,
+    );
     const fold = await screen.findByRole("button", { name: "Served revisions" });
     // Under the counts: the fetch table stands before the section's heading.
     const fetches = screen.getByRole("table", { name: "Fetches of each revision" });
@@ -215,9 +224,130 @@ describe("The Fetches tab", () => {
   it("says one line on a server without the read", async () => {
     signIn("admin");
     const absent = { answer: null, error: new ApiError({ status: 404, message: "no such op" }) };
-    render(<FetchesTab namespace="ns" name="deploy-notes" usage={absent} onRetry={() => {}} />);
+    render(
+      <FetchesTab namespace="ns" name="deploy-notes" usage={absent} days={30} onDays={() => {}} onRetry={() => {}} />,
+    );
     expect(screen.getByText("Fetch counts are not available on this deployment yet.")).toBeVisible();
     expect(screen.queryByRole("button", { name: /retry/i })).toBeNull();
     await waitFor(() => expect(vi.mocked(skillUsage)).not.toHaveBeenCalled());
+  });
+
+  const windowGroup = () => screen.getByRole("group", { name: "Time window" });
+  const option = (label: string) => within(windowGroup()).getByRole("button", { name: label });
+  const follows = (first: Element, second: Element) =>
+    (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+
+  // Fails if the tab offers another window than the three, marks another option than the
+  // window its counts cover, or hands the page anything but the days of the one pressed.
+  it("offers 7, 30 and 90 days and hands the page the one pressed", async () => {
+    signIn("viewer");
+    const onDays = vi.fn();
+    const { container } = render(
+      <FetchesTab namespace="ns" name="deploy-notes" usage={usage} days={90} onDays={onDays} onRetry={() => {}} />,
+    );
+    expect(
+      within(windowGroup())
+        .getAllByRole("button")
+        .map((b) => [b.textContent, b.getAttribute("aria-pressed")]),
+    ).toEqual([
+      ["7 days", "false"],
+      ["30 days", "false"],
+      ["90 days", "true"],
+    ]);
+    // First in the tab: above the counts it sets the window of.
+    expect(follows(windowGroup(), screen.getByText(SKILL))).toBe(true);
+    fireEvent.click(option("7 days"));
+    expect(onDays).toHaveBeenCalledTimes(1);
+    expect(onDays).toHaveBeenCalledWith(7);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails if the read of who fetched covers another window than the counts above it, or is
+  // not made again when the window changes.
+  it("asks who fetched over the window given, and again when it changes", async () => {
+    signIn("admin");
+    const tab = (days: number) => (
+      <FetchesTab namespace="ns" name="deploy-notes" usage={usage} days={days} onDays={() => {}} onRetry={() => {}} />
+    );
+    const { rerender } = render(tab(90));
+    await screen.findByRole("list", { name: "Who fetched" });
+    expect(vi.mocked(skillUsage)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(skillUsage).mock.calls[0][1]).toMatchObject({ name: "deploy-notes", days: 90, bySubject: true });
+    rerender(tab(7));
+    await waitFor(() => expect(vi.mocked(skillUsage)).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(skillUsage).mock.calls[1][1]).toMatchObject({ name: "deploy-notes", days: 7, bySubject: true });
+  });
+
+  // Fails if the control leaves while the counts load or after a failed read (the option
+  // pressed would lose the focus), if a failed read draws no error under it, or if a server
+  // without the read is offered a window.
+  it("keeps the window in view while the counts load and on a failed read, and draws none without the read", async () => {
+    signIn("viewer");
+    const tab = (read: Parameters<typeof FetchesTab>[0]["usage"], onRetry = () => {}) => (
+      <FetchesTab namespace="ns" name="deploy-notes" usage={read} days={7} onDays={() => {}} onRetry={onRetry} />
+    );
+    const { rerender } = render(tab(usage));
+    const pressed = option("7 days");
+    pressed.focus();
+
+    rerender(tab(null));
+    expect(option("7 days")).toBe(pressed);
+    expect(pressed).toHaveFocus();
+    // The counts of the window before are not drawn under this one.
+    expect(screen.queryByText(SKILL)).toBeNull();
+    expect(screen.queryByText(REPORT)).toBeNull();
+    expect(screen.queryByRole("table", { name: "Fetches of each revision" })).toBeNull();
+    expect(follows(windowGroup(), await screen.findByText("Loading fetches"))).toBe(true);
+    expect(pressed).toHaveFocus();
+
+    const retry = vi.fn();
+    rerender(tab({ answer: null, error: new ApiError({ status: 500, message: "boom" }) }, retry));
+    expect(option("7 days")).toBe(pressed);
+    expect(pressed).toHaveFocus();
+    const again = screen.getByRole("button", { name: /retry/i });
+    expect(follows(windowGroup(), again)).toBe(true);
+    expect(screen.queryByText(SKILL)).toBeNull();
+    fireEvent.click(again);
+    expect(retry).toHaveBeenCalledTimes(1);
+
+    rerender(tab({ answer: null, error: new ApiError({ status: 404, message: "no such op" }) }));
+    expect(screen.getByText("Fetch counts are not available on this deployment yet.")).toBeVisible();
+    expect(screen.queryByRole("group", { name: "Time window" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Served revisions" })).toBeNull();
+  });
+
+  // Fails if a change of window unmounts the served revisions: its fold is remembered, so
+  // a remount would read the runs again for a window the section does not read.
+  it("keeps the served revisions open through a change of window", async () => {
+    signIn("viewer");
+    const STATEMENT = "The record holds reads of 1 revision of this skill.";
+    vi.mocked(getRevisionRuns).mockResolvedValue({
+      found: true,
+      kind: "skill",
+      key: "deploy-notes",
+      since: "2026-11-10T00:00:00Z",
+      until: "2026-12-10T00:00:00Z",
+      revisions: [],
+      revisions_total: 0,
+      truncated: false,
+      statement: STATEMENT,
+    });
+    const tab = (read: Parameters<typeof FetchesTab>[0]["usage"], days: number) => (
+      <FetchesTab namespace="ns" name="deploy-notes" usage={read} days={days} onDays={() => {}} onRetry={() => {}} />
+    );
+    const { rerender } = render(tab(usage, 30));
+    const fold = await screen.findByRole("button", { name: "Served revisions" });
+    if (fold.getAttribute("aria-expanded") !== "true") fireEvent.click(fold);
+    expect(await screen.findByText(STATEMENT)).toBeVisible();
+    expect(vi.mocked(getRevisionRuns)).toHaveBeenCalledTimes(1);
+
+    rerender(tab(null, 7));
+    expect(screen.getByText(STATEMENT)).toBeVisible();
+    const SEVEN = "Revision 2 was fetched by at least 1 session of at least 1 principal in the last 7 days.";
+    rerender(tab({ answer: { ...ANSWER, skills: [{ ...ANSWER.skills[0], statement: SEVEN }] }, error: null }, 7));
+    expect(screen.getByText(SEVEN)).toBeVisible();
+    expect(screen.getByText(STATEMENT)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Served revisions" })).toBe(fold);
+    expect(vi.mocked(getRevisionRuns)).toHaveBeenCalledTimes(1);
   });
 });

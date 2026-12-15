@@ -1,7 +1,7 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
-instructions | repo-group | docs | agent-use | suites | definitions | learnings |
-stewardship | tasks | git-hook | runs | guardrails`:
+instructions | repo-group | docs | agent-use | rename-plan | suites | definitions |
+learnings | stewardship | tasks | git-hook | runs | guardrails`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -78,12 +78,17 @@ creates a group or sets or changes its members, and `loom repo-group delete` del
 `loom docs ls` lists a folder of a namespace's documents, `loom docs cat` prints a
 document or a range of its lines, and `loom docs grep` prints the lines that match a
 pattern as `path:line:text`. `loom docs stale` lists the sections whose code changed since
-they were written, `loom docs confirm` records that one still holds, and `loom docs
-enable` turns a repository's Markdown files into documents (`loom docs --help`).
+they were written, `loom docs confirm` records that one still holds, `loom docs enable`
+turns a repository's Markdown files into documents, and `loom docs check` checks stored
+documents, or a branch's Markdown files before they merge (`loom docs --help`).
 
 `loom agent-use` prints how coding agents used the code index, one line per repository,
 for every repository you can read, a repository group or one repository
 (`loom agent-use --help`).
+
+`loom rename-plan NAME NEW_NAME` prints the code index's plan to rename a definition, a
+page at a time, and with `--patch` the whole diff for `git apply`, made without the files
+the checkout changed (`loom rename-plan --help`).
 
 `loom suites list` prints a namespace's regression suites and `loom suites show` one
 with its cases and waiting drafts, or with `--out` the file `loom suites publish`
@@ -178,9 +183,8 @@ from collections.abc import Sequence
 from typing import Any, NamedTuple, Protocol
 from urllib.parse import parse_qsl, urlsplit
 
-import httpx
-
 from loom import (
+    _person_only,
     cli_agent_use,
     cli_copy_rule,
     cli_corrections,
@@ -191,12 +195,14 @@ from loom import (
     cli_git_hook,
     cli_guardrails,
     cli_history,
+    cli_holds,
     cli_instructions,
     cli_learnings,
     cli_memory,
     cli_namespace,
     cli_output,
     cli_proposals,
+    cli_rename,
     cli_repo_groups,
     cli_reports,
     cli_runs,
@@ -207,18 +213,11 @@ from loom import (
     cli_worklist,
     credentials,
 )
-from loom.cli_declaration import (
-    WITHHELD_HINT,
-    agent_options,
-    answer_hint,
-    refusal_hint,
-    scope,
-)
+from loom.cli_declaration import agent_options, answer_hint, scope
 from loom.cli_docs import _escaped
-from loom.errors import BackendUnavailable, LoomError
+from loom.errors import BackendUnavailable
 from loom.ops import OPS
 from loom.run import run_header
-from loom.session_protection import SessionProtectionUnavailable
 
 
 class _Family(Protocol):
@@ -242,12 +241,14 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("corrections", cli_corrections),
     ("reports", cli_reports),
     ("worklist", cli_worklist),
+    ("holds", cli_holds),
     ("memory", cli_memory),
     ("namespace", cli_namespace),
     ("instructions", cli_instructions),
     ("repo-group", cli_repo_groups),
     ("docs", cli_docs),
     ("agent-use", cli_agent_use),
+    ("rename-plan", cli_rename),
     ("suites", cli_suites),
     ("definitions", cli_definitions),
     ("learnings", cli_learnings),
@@ -270,8 +271,6 @@ COMMANDS = (
 )
 
 _CONNECT_KINDS = {"google": "gdrive", "notion": "notion", "linear": "linear"}
-# What a request that fails raises, a declared command's withheld answer included.
-_FAILURES = (LoomError, httpx.HTTPError, ValueError, OSError, SessionProtectionUnavailable)
 # The most `help.get` reads one `loom call <op> --help` sends.
 _REFERENCE_READS = 5
 
@@ -377,6 +376,9 @@ async def _call(args: argparse.Namespace) -> tuple[Any, str]:
             agent.namespace = args.namespace or (
                 claims.namespaces[0] if claims and claims.namespaces else "local"
             )
+            # A person's act only from a person's terminal: an agent's shell may hold
+            # this session.
+            body = await _person_only.checked(agent, args.target, body, tokenless=claims is None)
             label = run_header(args.run_id)
             if label:
                 # The transport's hook is what labels a call the SDK makes inside a run.
@@ -389,6 +391,9 @@ async def _call(args: argparse.Namespace) -> tuple[Any, str]:
                 return answer.data, answer.request_id
             return await agent.call(args.target, body or {}), ""
         method = args.method or ("POST" if body is not None else "GET")
+        if op := _person_only.op_of_path(method, args.target):  # the op, by its route
+            tokenless = agent.transport.token_claims() is None
+            body = await _person_only.checked(agent, op, body, tokenless=tokenless)
         resp = await agent.transport.request(method, args.target, json=body)
         request_id = resp.headers.get("x-request-id", "")
         if "json" in resp.headers.get("content-type", ""):
@@ -835,7 +840,7 @@ def _op_help(args: argparse.Namespace) -> int:
     op = args.target
     try:
         reference = asyncio.run(_read_reference(args, op))
-    except _FAILURES as e:
+    except cli_output.FAILURES as e:
         reference = _Reference(why=_escaped(e))
     # The name as typed, safe to print on standard error.
     name = _escaped(op)
@@ -911,7 +916,7 @@ def _list_ops(args: argparse.Namespace) -> int:
     why = ""
     try:
         answer = asyncio.run(_operations(args))
-    except _FAILURES as e:
+    except cli_output.FAILURES as e:
         answer, why = None, _escaped(e)
     roles = _served_roles(answer)
     notes = []
@@ -980,8 +985,15 @@ def _run(args: argparse.Namespace) -> int:
         else:
             return _run_call(args)
     # A declared command's capsule withholds an answer it cannot observe.
-    except _FAILURES as e:
-        _report(args.cmd, e)
+    except cli_output.FAILURES as e:
+        if args.cmd == "connect":
+            print(
+                "loom connect: could not read your provider dashboard link. "
+                "Check your server and sign-in with `loom login`.",
+                file=sys.stderr,
+            )
+        else:
+            cli_output.report(args.cmd, e)
         return 1
     return 0
 
@@ -1010,31 +1022,6 @@ def _run_call(args: argparse.Namespace) -> int:
     if hint := answer_hint(target, result):
         print(hint, file=sys.stderr)
     return 0
-
-
-def _report(cmd: str, e: Exception) -> None:
-    """Why a command failed, on standard error: one line, then what the refusal's detail
-    adds, then the hint of a call refused for want of a declaration."""
-    if cmd == "connect":
-        print(
-            "loom connect: could not read your provider dashboard link. "
-            "Check your server and sign-in with `loom login`.",
-            file=sys.stderr,
-        )
-        return
-    print(f"loom {cmd}: {e}", file=sys.stderr)
-    if isinstance(e, SessionProtectionUnavailable):
-        print(WITHHELD_HINT, file=sys.stderr)
-    detail = getattr(e, "detail", {})
-    reason = detail.get("reason")
-    if isinstance(reason, str) and reason:
-        # The detail's `reason`: on a refused resolve the code a script reads.
-        print(f"  reason: {reason}", file=sys.stderr)
-    for err in detail.get("errors") or []:
-        where = ".".join(str(part) for part in err.get("loc", []))
-        print(f"  {where}: {err.get('msg', err)}", file=sys.stderr)
-    if hint := refusal_hint(str(getattr(e, "code", ""))):
-        print(hint, file=sys.stderr)
 
 
 def _check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:

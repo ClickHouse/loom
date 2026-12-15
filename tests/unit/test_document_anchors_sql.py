@@ -24,7 +24,7 @@ from server.code.domain.index import repo_documents
 from server.code.store.index import CodeRepo
 from server.erasure.store import steps_living_documents as living_steps
 from server.knowledge.app import anchor_reconcile, anchoring
-from server.knowledge.domain import anchor_grammar, marks
+from server.knowledge.domain import anchor_grammar, check_rules, marks
 from server.knowledge.domain.anchor_grammar import AnchorRules, AnchorWarning, RepoAnchorOptions
 from server.knowledge.domain.anchor_plan import plan, to_resolve
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row, version_ns
@@ -120,8 +120,11 @@ def _record(source_uri: str = "doc://guide.md", user_id: str = "ada") -> ParseRo
         at=AT,
         rec=None,
         auto_anchors=True,
-        links=TextLinks(
-            [DocLink("billing", 12, "setup.md", "", "guide/setup.md", "setup.md")], cut=True
+        text=anchoring.TextFacts(
+            TextLinks(
+                [DocLink("billing", 12, "setup.md", "", "guide/setup.md", "setup.md")], cut=True
+            ),
+            *check_rules.sizes(doc.content, parsed.sections),
         ),
     )
 
@@ -434,6 +437,53 @@ async def test_a_users_erasure_deletes_their_keys_whole(ch: KeptCH) -> None:
     )
 
 
+async def test_a_users_erasure_blanks_their_names_in_the_rules_row_and_keeps_the_rest(
+    ch: KeptCH,
+) -> None:
+    """ada set one protected prefix, switched automatic anchors and wrote the row; bo set
+    the other prefix and changed the row last. Erasing ada blanks her names, the setter
+    of her prefix among them, and keeps both prefixes protected, bo's names and every
+    `set_at`."""
+    await ch.execute(
+        "INSERT INTO loom.document_rules (org, namespace, agent, user_id, session_id,"
+        " document_repo, document_auto_anchors, auto_anchors_set_by, auto_anchors_set_at,"
+        " auto_anchors_channel, updated_by, updated_at, version, protected_prefixes) VALUES"
+        " ('acme', 'docs', 'writer', 'ada', 's1', 'r1', 0, 'human:ada',"
+        " '2026-01-05 12:00:00.123', 'http', 'human:bo', '2026-01-06 08:00:00.000', 7,"
+        " [('policies/', 'human:ada', '2026-01-05 12:00:00.123'),"
+        " ('drafts/', 'human:bo', '2026-01-06 08:00:00.000')])"
+    )
+    read = (
+        "SELECT * EXCEPT (version, protected_prefixes),"
+        " arrayMap(p -> (p.prefix, p.set_by, toString(p.set_at)), protected_prefixes)"
+        " AS prefixes, version > 7 AS rewritten FROM loom.document_rules FINAL"
+    )
+    assert await living_steps.scrub_rules("acme", ["ada"], ch=ch) == 1  # type: ignore[arg-type]
+    assert await ch.query_all(read) == [
+        {
+            "org": "acme",
+            "namespace": "docs",
+            "agent": "-",
+            "user_id": "-",
+            "session_id": "-",
+            "document_repo": "r1",
+            "document_repo_ref": "",
+            "document_auto_anchors": 0,
+            "auto_anchors_set_by": "",
+            "auto_anchors_set_at": datetime(2026, 1, 5, 12, 0, 0, 123000),
+            "auto_anchors_channel": "",
+            "updated_by": "human:bo",
+            "updated_at": datetime(2026, 1, 6, 8, 0),
+            "prefixes": [
+                ["policies/", "", "2026-01-05 12:00:00.123"],
+                ["drafts/", "human:bo", "2026-01-06 08:00:00.000"],
+            ],
+            "rewritten": 1,
+        }
+    ]
+    assert await living_steps.scrub_rules("acme", ["ada"], ch=ch) == 0  # type: ignore[arg-type]
+
+
 async def test_a_namespaces_erasure_deletes_its_rows(ch: KeptCH) -> None:
     await document_anchors.insert([_anchor("a1")], ch=ch)  # type: ignore[arg-type]
     await document_parses.insert([_record()], ch=ch)  # type: ignore[arg-type]
@@ -545,13 +595,16 @@ async def test_a_users_erasure_blanks_each_of_their_names_in_the_anchor_rules(
     """Each rewritten column reads the stored row, not a column the same rewrite blanks:
     the agent and session go with the user's id, the client with the setter's name.
     Another user's row loses only the user's name as its setter. The setters are stamped
-    as a write stamps them, from a token whose subject keeps its case."""
+    as a write stamps them, from a token whose subject keeps its case: a namespace's
+    rules by `namespace.register`, a repository's switch by `code.repo.set_documents`."""
+    from server.knowledge.app import document_rules
     from server.memory.app import provenance
 
     def stamped(actor: str) -> str:
-        monkeypatch.setattr(provenance, "writer_actor", lambda: actor)
-        return provenance.setter_actor()
+        monkeypatch.setattr(provenance, "acting_actor", lambda: actor)
+        return document_rules.review_setter()
 
+    monkeypatch.setattr(provenance, "writer_actor", lambda: "human:Alice")
     person, account = stamped("human:Alice"), stamped("process:ALICE")
     rows = [
         {
@@ -569,7 +622,9 @@ async def test_a_users_erasure_blanks_each_of_their_names_in_the_anchor_rules(
     ]
     await ch.insert("loom.document_rules", rows)
     options = repo_documents.Options(
-        auto_anchors=False, auto_anchors_set_by=person, auto_anchors_channel="cli"
+        auto_anchors=False,
+        auto_anchors_set_by=provenance.setter_actor(),
+        auto_anchors_channel="cli",
     )
     await ch.insert(
         "loom.code_index_state",

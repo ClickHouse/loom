@@ -53,6 +53,8 @@ export const OP_MIN_ROLE = {
   "cost.budget_status": VIEWER,
   "agents.connected": VIEWER,
   "audit.list": VIEWER,
+  // The Legal holds page's list, and the hold facts a badge's tooltip reads.
+  "knowledge.legal_hold.list": ADMIN,
   // Setup's "Never save" panel (`views/admin/Blacklist.tsx::PrivacyFilters`) must
   // not list the blacklist for every visitor — that is one AUTH_INSUFFICIENT per page
   // load from a viewer token with no memory namespace. The blacklist ops are
@@ -65,6 +67,9 @@ export const OP_MIN_ROLE = {
   "blacklist.remove": ADMIN,
   "memory.auto_retirements": VIEWER,
   "memory.list": VIEWER,
+  // The Review queue's upstream dot; Health's Namespace tab and the Memories page's Out of
+  // date chip read it on open for a role that reaches it.
+  "memory.health": VIEWER,
   // A repository card's Docs and Sources facets (`canCallOn`): Add a document and Remove,
   // and every verb on a document source; the Library's Sources section (`canCall`) and its
   // writes (`needsLine`).
@@ -77,6 +82,9 @@ export const OP_MIN_ROLE = {
   "knowledge.source.sync_now": WRITER,
   // The card's Markdown files as documents (`canCallOn`): the switch and its Save.
   "code.repo.set_documents": ADMIN,
+  // The card's Check documents (`canCallOn`), and the Library's Checks and the Assistant
+  // page's documents card (`callReason`).
+  "knowledge.inspect": VIEWER,
   // The Library's gaps tile lists other people's questions.
   "knowledge.gaps.list": ADMIN,
   // A writer decides the session memories it wrote in a namespace that is its own; an
@@ -85,6 +93,9 @@ export const OP_MIN_ROLE = {
   // The Review queue badge counts the skill drafts that wait only for a role that decides
   // on them, and the queue's Skills tab lists them for the same role.
   "skill.decide": ADMIN,
+  // The badge counts the document drafts that wait for a role that publishes them, and the
+  // Library's draft review and the queue's Document drafts tab offer the decision to it.
+  "knowledge.draft_decide": WRITER,
   // The assistant's draft of a namespace guide opens the guide editor.
   "namespace.guide_set": WRITER,
   // The header bell polls `task.counts` only for a known role.
@@ -111,9 +122,10 @@ export function canCall(op: GatedOp, role: NamespaceRole | null, whoami: WhoAmI 
 // The flat claims, lowercased: org and platform admin reach no more than admin here.
 export const CLAIM_RANK: Record<string, number> = { ...RANK, org_admin: RANK.admin, platform_admin: RANK.admin };
 
-/** The ops `canCallOn` answers: namespace-gated at writer or above, the card's verbs. */
+/** The ops `canCallOn` answers: the card's namespace-gated verbs and its Check documents. */
 export type RowOp = Extract<
   GatedOp,
+  | "knowledge.inspect"
   | "knowledge.add"
   | "knowledge.delete"
   | "knowledge.source.add"

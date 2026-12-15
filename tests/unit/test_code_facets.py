@@ -246,7 +246,7 @@ def _bulk_input(**entry_kwargs) -> MemoryBulkSetInput:
 
 async def _written(table_fn, inp) -> dict[str, list[dict[str, Any]]]:
     ch = _StubCH()
-    await table_fn(inp, [_BulkSetResult(memory_key="fix_login", version=0)], ch=ch, entity_map={})
+    await table_fn(inp, [_BulkSetResult(memory_key="fix_login", version=0)], ch=ch)
     return {t: rows for t, rows, _ in ch.inserts}
 
 
@@ -345,7 +345,7 @@ def _edge_nodes(**facets: list[str]) -> list[str]:
     from server.memory.app.projections import edge_nodes
 
     empty = {"entities": [], "files": [], "concepts": [], "topics": []}
-    return edge_nodes(SimpleNamespace(**{**empty, **facets}), {})
+    return edge_nodes(SimpleNamespace(**{**empty, **facets}))
 
 
 def test_edge_nodes_are_the_entities_and_the_facet_nodes() -> None:
@@ -427,9 +427,10 @@ async def test_memory_search_scope_seeds_an_error_name_at_its_edge_node(
     import asyncio
 
     from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app import identity as identity_app
     from server.memory.app.search import scope
 
-    monkeypatch.setattr(scope, "get_client", lambda: _StubCH())
+    monkeypatch.setattr(identity_app, "get_client", lambda: _StubCH())
     done: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
     done.set_result(None)
     run = scope._SearchRun(

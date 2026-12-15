@@ -17,4 +17,19 @@ public sealed class LoomClientOptions
 
     /// <summary>How long one call may take, its answer read included (default 30 s).</summary>
     public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// The application's store of whether this conversation has received mirrored content. With one,
+    /// the client checks every answer before it returns it, and
+    /// <see cref="LoomClient.WithAutomaticCapture"/> gives a client whose calls are refused once the
+    /// store reads protected. A store alone sends no declaration.
+    /// </summary>
+    public ISessionProtectionStore? SessionProtection { get; init; }
+
+    /// <summary>
+    /// Sends <c>X-Loom-Session-Protection: v1</c> with every request. It needs
+    /// <see cref="SessionProtection"/>: without a store the constructor throws
+    /// <see cref="InvalidOperationException"/>.
+    /// </summary>
+    public bool DeclareSessionProtection { get; init; }
 }

@@ -12,7 +12,7 @@ import { CheckStateLine } from "../components/docs/CheckStateLine";
 import { type GroupItem, GroupConfirmDialog, writableItems } from "../components/docs/GroupConfirmDialog";
 import { useEnableDocuments } from "../components/docs/turnOnDocuments";
 import { Chip, Unavailable } from "../components/ui";
-import { inTurn } from "../lib/batchIngest";
+import { inTurn } from "../lib/inTurn";
 import { docsText, shortCommit } from "../lib/docsText";
 import { PLACES_AT_ONCE } from "../lib/libraryAcross";
 import { useWriterReason } from "../lib/namespaceRole";

@@ -17,6 +17,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 from server.core.cursors import (
@@ -34,7 +35,7 @@ from server.core.errors import (
 )
 from server.core.tag_sql import list_tag_filter
 from server.embedding import get_embedder
-from server.knowledge.api.models_anchors import MarkOut
+from server.knowledge.api.models_anchors import DraftOut, MarkOut
 from server.knowledge.api.models_knowledge import (
     HiddenPassageOut,
     KnowledgeGetInput,
@@ -51,7 +52,9 @@ from server.knowledge.app import (
     anchor_views,
     copy_freshness,
     document_rules,
+    drafts,
     hidden_reads,
+    legal_holds,
     links_read,
     list_living,
     marks_read,
@@ -59,7 +62,7 @@ from server.knowledge.app import (
     source_publication,
 )
 from server.knowledge.app.code_readers import readable_repo, repo_display_names
-from server.knowledge.app.document_rules import text_owner_of
+from server.knowledge.app.document_rules import ReaderDoc, text_owner_of
 from server.knowledge.app.list_living import Living, Selection, StaleBound
 from server.knowledge.app.marks_read import PageMarks
 from server.knowledge.app.readable import readable_namespaces
@@ -68,6 +71,7 @@ from server.knowledge.app.source_corpus import LostCorpus, Proofs
 from server.knowledge.app.source_list_proofs import ListProofs
 from server.knowledge.domain import (
     doc_lines,
+    document_review,
     hidden_text,
     list_filters,
     list_order,
@@ -78,7 +82,9 @@ from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.date_range import date_range
 from server.knowledge.domain.document_access import public_tags
+from server.knowledge.domain.document_review import NO_RULES, ReviewRules
 from server.knowledge.domain.frontmatter import read_frontmatter
+from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.list_order import Position
 from server.knowledge.domain.mark_notes import ServedReplacer
 from server.knowledge.domain.sources import json_object
@@ -94,11 +100,12 @@ if TYPE_CHECKING:
     from server.memory.domain.corpus_synthesis import CorpusChunk
 
 _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
-# A link, a date, anchor warnings, the properties, the living fields and a replacer come
-# with a list row whatever `fields` names: a reader that asked for one by name would get a
-# 422 from a replica still on a build without it. A projected row carries no key for one
-# that holds the value of a document without it, given here; `properties` is `{}`, not
-# None, for a document parsed with no property.
+# A link, a date, anchor warnings, the properties, the living fields, a replacer and the
+# protection come with a list row whatever `fields` names: a reader that asked for one by
+# name would get a 422 from a replica still on a build without it. A projected row carries
+# no key for one that holds null or the value of a document without it, given here (`[]`
+# for `open_drafts`: no draft waits); `properties` is `{}`, not None, for a document
+# parsed with no property.
 _LIST_WHEN_SET: Mapping[str, object] = {
     "source_link": None,
     "source_modified_at": None,
@@ -114,6 +121,11 @@ _LIST_WHEN_SET: Mapping[str, object] = {
     "hidden_new_since_review": False,
     "hidden_reviewed_by": "",
     "replaced_by": None,
+    "protected": None,
+    "protected_by": None,
+    "protected_at": None,
+    "protected_prefix": None,
+    "open_drafts": [],
 }
 # The orders of a list: a cursor reads back only in the one it was made in.
 _ORDERS = ("ingested", "recent", list_living.STALE_SINCE)
@@ -181,10 +193,32 @@ class ListRequest:
     repo_id: str = ""
     repo_unknown: bool = False
     stale_after: StaleBound | None = None  # the stale_since order's cursor
+    # `has_open_draft` and `my_drafts`, resolved; None when neither is sent
+    drafts: drafts.ListSelection | None = None
+    # With `protected`: the review rules of `namespaces`, whose prefixes the filter keeps
+    rules: Mapping[str, ReviewRules] | None = None
+
+    def protected_term(self, params: dict[str, Any]) -> str:
+        """The `protected` filter's term over the listed namespaces' prefixes; '' without
+        the filter."""
+        from server.knowledge.store import documents as documents_repo
+
+        if self.rules is None:
+            return ""
+        pairs = [(ns, p.prefix) for ns, r in self.rules.items() for p in r.protected_prefixes]
+        return documents_repo.protected_term(params, pairs)
+
+    def under_prefix(self, namespace: str, uri: str) -> bool:
+        """Whether a protected prefix of `namespace` covers `uri`: the `protected` filter's
+        rule for a mirrored copy, which holds no protection of its own."""
+        rules = (self.rules or {}).get(namespace, NO_RULES)
+        return document_review.covering_prefix(uri, rules.protected_prefixes) is not None
 
 
 async def resolve_list(input: KnowledgeListInput) -> ListRequest:
-    """Resolve authorized namespaces and the bound cursor before composing read plans."""
+    """Resolve authorized namespaces and the bound cursor before composing read plans.
+    `protected` reads the namespaces' rules here, refusing 503 `rules_unread` when it
+    cannot: a list of the documents agents must not write never leaves a prefix out."""
     date_range(input.since, input.until)  # refuses `until` earlier than `since`
     list_living.refuse_unpaired(input)
     input = input.model_copy(deep=True)
@@ -197,13 +231,18 @@ async def resolve_list(input: KnowledgeListInput) -> ListRequest:
         namespaces = await marks_read.repo_namespaces(input.org, repo_id, op="knowledge.list")
     else:
         namespaces = await readable_namespaces(input.org, input.namespace, input.namespaces)
+    selection = await drafts.list_selection(
+        input.org, namespaces, has_open_draft=input.has_open_draft, my_drafts=input.my_drafts
+    )
+    rules = await document_rules.rules_for_many(input.org, namespaces) if input.protected else None
+    request = ListRequest(input, tuple(namespaces), None, repo_id, drafts=selection, rules=rules)
     if not input.cursor:
-        return ListRequest(input, tuple(namespaces), None, repo_id)
+        return request
     if input.order == list_living.STALE_SINCE:
         after = _stale_position(input.cursor, input.org, namespaces, repo_id)
-        return ListRequest(input, tuple(namespaces), None, repo_id, stale_after=after)
+        return replace(request, stale_after=after)
     cursor = _list_position(input.cursor, input.org, namespaces, input.order, repo_id)
-    return ListRequest(input, tuple(namespaces), cursor, repo_id)
+    return replace(request, cursor=cursor)
 
 
 @dataclass(frozen=True)
@@ -214,6 +253,10 @@ class ListFacts:
     parsed: document_parses.PageParses = field(default_factory=document_parses.PageParses)
     # the live document that replaces a row
     replaced_by: Mapping[Key, ServedReplacer] = field(default_factory=dict)
+    # namespace -> its review rules, whose prefixes cover rows and word an agent's notes
+    rules: Mapping[str, ReviewRules] = field(default_factory=dict)
+    # with a draft filter: the drafts the list answers
+    drafts: Sequence[DraftOut] = ()
 
 
 @dataclass(frozen=True)
@@ -222,17 +265,26 @@ class _ListRenderer:
     facts: ListFacts = field(default_factory=ListFacts)
     living: Living | None = None
     stale_cursor: str | None = None  # the stale_since order's cursor past the page
+    # The held set of each namespace of the page the caller administers; None when the
+    # rows carry no hold fields.
+    held: Mapping[str, HeldSet] | None = None
 
     def render(
         self, ordinary: list[DocumentListRow], mirrored: list[DocumentListRow]
     ) -> KnowledgeListOutput:
-        return _list_output(
+        output = _list_output(
             self.selected(ordinary, mirrored),
             self.request,
             self.facts,
             self.living,
             self.stale_cursor,
         )
+        if self.held is not None:
+            for r in output.rows:
+                r.on_hold, r.hold_ids = legal_holds.document_hold_fields(
+                    self.held.get(r.namespace), r.source_uri, r.tags or ()
+                )
+        return output
 
     def selected(
         self, ordinary: list[DocumentListRow], mirrored: list[DocumentListRow]
@@ -310,7 +362,9 @@ async def handle_knowledge_list(input: KnowledgeListInput) -> KnowledgeListOutpu
     if input.delimiter is not None:
         from server.knowledge.app import list_directory
 
-        return await list_directory.list_directory(input)
+        listed = await list_directory.list_directory(input)
+        await legal_holds.fill_document_rows(input.org, listed.rows)
+        return listed
     checked = await checked_knowledge_list(input)
     source_publication.retain(checked.proofs)
     return checked.output
@@ -331,8 +385,15 @@ async def checked_knowledge_list(input: KnowledgeListInput) -> CheckedList:
     from server.knowledge.app import source_access
 
     request = await resolve_list(input)
-    # A stale, `mine` or hidden-text list lists the namespaces' own documents: no mirrored leg.
-    if input.stale or input.mine or list_living.hidden_filters(input):
+    # A stale, `mine`, hidden-text or drafts list lists the namespaces' own documents: no
+    # mirrored leg (a mirrored copy holds no drafts).
+    if (
+        input.stale
+        or input.mine
+        or list_living.hidden_filters(input)
+        or input.has_open_draft
+        or input.my_drafts
+    ):
         return await run_checked_list(request, ReadPlan(input.org))
     plan = await source_access.prepare(input.org, list(request.namespaces))
     return await run_checked_list(request, plan)
@@ -356,15 +417,30 @@ async def run_checked_list(
     selection = await list_living.select(
         input, request.namespaces, repo_id=request.repo_id, unknown=request.repo_unknown
     )
+    if request.drafts is not None:
+        selection = replace(selection, drafts=partial(request.drafts.term, input.org))
+    if request.rules is not None:
+        selection = replace(selection, protected=request.protected_term)
     with private_work() if plan.marked else nullcontext():
         with own_write_reads():  # a document added a call ago
             ordinary, stale_cursor = await _ordinary_rows(request, selection, withheld)
-            facts = await list_facts(input.org, ordinary)
+            facts = await list_facts(
+                input.org,
+                ordinary,
+                request.namespaces,
+                request.drafts,
+                input.uri_prefix,
+                rules=request.rules,
+            )
         proofs = None
         mirrored = []
         if plan.marked:
             listing = await source_listing.collect(
-                plan, input, namespaces=list(request.namespaces), cursor=request.cursor
+                plan,
+                input,
+                namespaces=list(request.namespaces),
+                cursor=request.cursor,
+                covered=request.under_prefix if request.rules is not None else None,
             )
             mirrored = listing.rows
             proofs = listing.proofs if listing.proofs.mirrored else None
@@ -372,8 +448,13 @@ async def run_checked_list(
         merged = renderer.selected(ordinary, mirrored)
         if living:
             served = _servable(ordinary, merged, input.limit)
+            # The page's namespaces, and those of the ordinary page a lost mirror falls
+            # back to: one admin check and one held set each.
+            places = [r["namespace"] for r in (*merged, *ordinary[: input.limit])]
             renderer = replace(
-                renderer, living=await list_living.read_living(input.org, served, selection)
+                renderer,
+                living=await list_living.read_living(input.org, served, selection),
+                held=await legal_holds.admin_held_sets(input.org, places),
             )
         if proofs is not None:
             mirrored_rows = {id(row) for row in mirrored}
@@ -450,14 +531,30 @@ async def _ordinary_rows(
     return rows, None
 
 
-async def list_facts(org: str, rows: list[DocumentListRow]) -> ListFacts:
-    """What the parse records of the live rows of `rows` add to them (`list_parses`) and
-    each row's replacer, in concurrent reads."""
-    parsed, replacers = await asyncio.gather(
+async def list_facts(
+    org: str,
+    rows: list[DocumentListRow],
+    namespaces: Sequence[str],
+    selection: drafts.ListSelection | None = None,
+    uri_prefixes: Sequence[str] = (),
+    *,
+    rules: Mapping[str, ReviewRules] | None = None,
+) -> ListFacts:
+    """What the parse records of the live rows of `rows` add to them (`list_parses`),
+    each row's replacer, the review rules of `namespaces` (`rules` when the request read
+    them) and, with a draft filter, the drafts it lists under `uri_prefixes`, in
+    concurrent reads."""
+    parsed, replacers, read, listed = await asyncio.gather(
         list_parses(org, rows),
         links_read.replacers(org, [(r["namespace"], r["source_uri"]) for r in rows]),
+        (
+            document_rules.rules_for_reader(org, namespaces, op="knowledge.list")
+            if rules is None
+            else asyncio.sleep(0, rules)
+        ),
+        selection.drafts(org, uri_prefixes) if selection is not None else asyncio.sleep(0, []),
     )
-    return ListFacts(parsed, replacers)
+    return ListFacts(parsed, replacers, read, listed)
 
 
 async def list_parses(org: str, rows: list[DocumentListRow]) -> document_parses.PageParses:
@@ -492,6 +589,7 @@ def _list_output(
         next_cursor=next_cursor,
         checked=living.checked(keys) if living is not None else [],
         mine_note=living.selection.mine_note if living is not None else "",
+        drafts=list(facts.drafts),
     )
 
 
@@ -526,7 +624,8 @@ def list_entries(
             replaced_by=links_read.replaced_by_out(
                 facts.replaced_by.get((r["namespace"], r["source_uri"]))
             ),
-            **(living.fields(r) if living is not None else {}),
+            **(living.fields(r, facts.rules) if living is not None else {}),
+            **_row_protection(r, facts.rules.get(r["namespace"], NO_RULES)),
         )
         for r, (link, date) in zip(page, served, strict=True)
     ]
@@ -535,7 +634,7 @@ def list_entries(
     if keep is not None:
         for e in rows:
             e._projection = keep | {
-                f for f, unset in _LIST_WHEN_SET.items() if getattr(e, f) != unset
+                f for f, unset in _LIST_WHEN_SET.items() if getattr(e, f) not in (None, unset)
             }
     return rows
 
@@ -561,6 +660,21 @@ def _hidden_fields(r: DocumentListRow) -> dict[str, Any]:
         "hidden_new_since_review": bool(reviewed_by)
         and bool(hidden_text.new_since_review(spans, reviewed)),
         "hidden_reviewed_by": reviewed_by,
+    }
+
+
+def _row_protection(row: DocumentListRow, rules: ReviewRules) -> dict[str, Any]:
+    """A list row's protection fields, none for a document no one protected and no
+    prefix covers; a mirrored copy's row stores no protection of its own."""
+    by = row.get("protected_by") or ""
+    covering = document_review.covering_prefix(row["source_uri"], rules.protected_prefixes)
+    if not by and covering is None:
+        return {}
+    return {
+        "protected": True,
+        "protected_by": by,
+        "protected_at": row.get("protected_at"),
+        "protected_prefix": covering.prefix if covering is not None else None,
     }
 
 
@@ -668,7 +782,7 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
     from server.knowledge.store import documents as documents_repo
 
     if input.include_hidden:  # before any read
-        document_rules.require_person("include_hidden", reason="include_hidden_person_only")
+        document_rules.require_person("include_hidden")
     plan = await source_access.prepare(input.org, [input.namespace])
     doc = None
     # A withheld copy is not read: the outline goes on as for an address that holds
@@ -742,8 +856,17 @@ async def _outline_marks(doc: DocumentRow) -> list[tuple[str, MarkOut]]:
         degradations.partial("knowledge.outline", "marks_unread", error_summary(e))
         return []
     served = marks_read.served(page)[key]
+    if not served.marks:
+        return []
     owner = text_owner_of(doc, uri=doc.source_uri)
-    outs = marks_read.mark_outs(served, owner=owner, mode=mark_notes.write_mode(owner))
+    verdicts = await document_rules.read_verdicts(
+        doc.org,
+        [ReaderDoc(doc.namespace, doc.source_uri, owner.kind, doc.protected_by)],
+        actor=document_rules.review_actor(),
+        op="knowledge.outline",
+    )
+    mode = mark_notes.write_mode(owner, verdicts.get(key, "publish"))
+    outs = marks_read.mark_outs(served, owner=owner, mode=mode)
     return [(m.section_key, out) for m, out in zip(served.marks, outs, strict=True)]
 
 
@@ -812,7 +935,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     from server.knowledge.app import past_time, source_access, source_documents
 
     if input.include_hidden:  # before any read
-        document_rules.require_person("include_hidden", reason="include_hidden_person_only")
+        document_rules.require_person("include_hidden")
     past = input.known_as_of is not None or input.revision is not None
     if input.lines is not None:
         if past:
@@ -823,9 +946,22 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     key = (input.namespace, input.source_uri)
     # Beside the row's read: the namespace's own document is the usual answer.
     marks_task = asyncio.create_task(_marks(input.org, key))
+    rules_task = asyncio.create_task(
+        document_rules.rules_for_reader(input.org, [input.namespace], op="knowledge.get")
+    )
+    drafts_task = asyncio.create_task(
+        drafts.get_reads(
+            input.org,
+            input.namespace,
+            input.source_uri,
+            mine=input.draft == "mine",
+            draft_id=input.draft_id,
+        )
+    )
     try:
         plan = await source_access.prepare(input.org, [input.namespace])
         row = await _ordinary_get_row(input)
+        mirrored = False
         if row is not None or not plan.marked:
             if row is not None:
                 # An ordinary document's read is receipted; a source copy's never is.
@@ -843,28 +979,72 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             if checked is not None:
                 source_publication.retain_document(plan, checked)
             row = checked.row if checked else None
+            mirrored = checked is not None
             output = _get_output(
                 row,
                 input.source_uri,
-                mirrored=checked is not None,
+                mirrored=mirrored,
                 lines=input.lines,
                 include_hidden=input.include_hidden,
             )
+        reads = None if mirrored else await _draft_reads(drafts_task)  # a copy holds none
         if row is not None and row.superseded_at is None:
             stored = (row.namespace, row.source_uri)  # a mirrored copy's marks are its own
-            page = await _page_marks(input.org, stored, marks_task if stored == key else None)
-            _living(output, row, page)
+            here = row.namespace == input.namespace
+            page, rules = await asyncio.gather(
+                _page_marks(input.org, stored, marks_task if stored == key else None),
+                _review_rules(input.org, row.namespace, rules_task if here else None),
+            )
+            _living(output, row, page, rules, reads)
         else:  # a deleted address names its replacer, as after a rename; it has no marks
             _drop(marks_task)
+            _drop(rules_task)
             replacers = await links_read.replacers(input.org, [key])
             output.replaced_by = links_read.replaced_by_out(replacers.get(key))
+        if not mirrored:  # a mirrored copy holds no drafts
+            await _drafts(input.org, output, row, reads)
+        if row is not None and row.namespace == input.namespace:  # a mirrored copy is held by none
+            await legal_holds.fill_document_rows(input.org, [output], namespace=row.namespace)
         return output
     finally:
         _drop(marks_task)
+        _drop(rules_task)
+        _drop(drafts_task)
 
 
-def _drop(task: asyncio.Task[PageMarks]) -> None:
-    """Cancel a marks read no answer awaits; a finished one's error is retrieved, unread."""
+async def _draft_reads(started: asyncio.Task[drafts.GetReads]) -> drafts.GetReads | None:
+    """The drafts reads `started` beside the row's; None, after a degradation note, when
+    they failed."""
+    try:
+        return await started
+    except Exception as e:  # noqa: BLE001 — a failed drafts read leaves the drafts out, never fails the get
+        degradations.partial("knowledge.get", "drafts_unread", error_summary(e))
+        return None
+
+
+async def _drafts(
+    org: str, output: KnowledgeGetOutput, row: DocumentRow | None, reads: drafts.GetReads | None
+) -> None:
+    """Set the live revision's change note and publisher, and the drafts of the
+    namespace's document at the address the caller is served, against its live head, from
+    `reads`; the drafts stay null when those reads failed, after a degradation note."""
+    if row is not None and row.superseded_at is None:
+        output.change_note = row.change_note
+        output.published_by = row.published_by
+    if reads is None:
+        return
+    owner = output.text_owner
+    synced_from = owner.source_name if owner is not None and owner.kind == "source" else ""
+    try:
+        served = await reads.served(org, row, synced_from=synced_from)
+    except Exception as e:  # noqa: BLE001 — a failed drafts read leaves the drafts out, never fails the get
+        degradations.partial("knowledge.get", "drafts_unread", error_summary(e))
+        return
+    output.your_draft, output.draft, output.drafts = served.your_draft, served.draft, served.drafts
+
+
+def _drop(task: asyncio.Task[Any]) -> None:
+    """Cancel a read no answer awaits; a finished one's error is retrieved, unread."""
     if not task.done():
         task.cancel()
     elif not task.cancelled():
@@ -879,6 +1059,16 @@ async def _marks(org: str, stored: tuple[str, str]) -> PageMarks:
     )
 
 
+async def _review_rules(
+    org: str, namespace: str, started: asyncio.Task[dict[str, ReviewRules]] | None
+) -> ReviewRules:
+    """The review rules of `namespace`, where the document is stored: from the read
+    `started` beside the row's, else read now (`rules_for_reader`)."""
+    if started is not None:
+        return (await started)[namespace]
+    return (await document_rules.rules_for_reader(org, [namespace], op="knowledge.get"))[namespace]
+
+
 async def _page_marks(
     org: str, stored: tuple[str, str], started: asyncio.Task[PageMarks] | None
 ) -> PageMarks | None:
@@ -891,11 +1081,18 @@ async def _page_marks(
         return None
 
 
-def _living(output: KnowledgeGetOutput, row: DocumentRow, page: PageMarks | None) -> None:
-    """Set where the document's text is changed, the line on how to change it and, when
-    its marks were read, its open marks with each section's heading line and, when its
-    links were read too, the documents it was built from, the documents it replaces and
-    the one that replaces it."""
+def _living(
+    output: KnowledgeGetOutput,
+    row: DocumentRow,
+    page: PageMarks | None,
+    rules: ReviewRules,
+    reads: drafts.GetReads | None,
+) -> None:
+    """Set where the document's text is changed, its protection under `rules`, the line on
+    how the caller changes it and, when its marks were read, its open marks with each
+    section's heading line, each telling a writer to leave a section an open draft of the
+    document changes (from `reads`), and, when its links were read too, the documents it
+    was built from, the documents it replaces and the one that replaces it."""
     owner = text_owner(
         source_uri=row.source_uri,
         tags=row.tags,
@@ -906,15 +1103,29 @@ def _living(output: KnowledgeGetOutput, row: DocumentRow, page: PageMarks | None
         source_link=output.source_link or "",
         repo_names=page.names if page is not None else repo_display_names(row.org),
     )
-    mode = mark_notes.write_mode(owner)
+    covering = document_review.covering_prefix(row.source_uri, rules.protected_prefixes)
+    output.protected = bool(row.protected_by) or covering is not None
+    output.protected_by = row.protected_by
+    output.protected_at = row.protected_at
+    output.protected_prefix = covering.prefix if covering is not None else None
+    reader = ReaderDoc(row.namespace, row.source_uri, owner.kind, row.protected_by)
+    verdict = document_rules.reader_verdict(reader, rules, actor=document_rules.review_actor())
+    mode = mark_notes.write_mode(owner, verdict)
     output.text_owner = owner
     output.write_note = mark_notes.get_line(owner, mode, revision=row.revision)
     if page is None:
         return
-    doc = marks_read.served(page)[(row.namespace, row.source_uri)]
+    key = (row.namespace, row.source_uri)
+    doc = marks_read.served(page)[key]
     index = doc.trusted(row.content_sha256, row.version)
+    raw = page.docs[key].marks if key in page.docs else ()
+    cleared = (
+        reads.cleared(drafts.live_of(row), [r.mark for r in raw]) if reads else frozenset[str]()
+    )
     lines = marks_read.section_lines(row.content, index, hidden=output._hidden_cuts)
-    output.stale_sections = marks_read.mark_outs(doc, owner=owner, mode=mode, lines=lines)
+    output.stale_sections = marks_read.mark_outs(
+        doc, owner=owner, mode=mode, draft_clears=lambda m: m.mark_id in cleared, lines=lines
+    )
     if doc.sources is not None:  # the links were read
         output.derived_from = links_read.derived_from_out(doc.sources)
         output.replaced_by = links_read.replaced_by_out(doc.replaced_by)

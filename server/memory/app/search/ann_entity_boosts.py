@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from typing import Any
 
 from server.core.ch import get_client
 from server.core.vectors.private_first import each
 from server.core.vectors.search_settings import vector_search_settings
-from server.memory.app.search.embed import _bounded_embed
+from server.embedding.bound import bounded_embed
 from server.observability import degradations
 from server.observability.otel import traced
 
@@ -24,11 +25,13 @@ async def _ann_entity_boosts(
     query_entities: list[str],
     embedder: Any,
     actual_work: dict[str, Any] | None = None,
+    namespaces_of: Mapping[str, list[str]] | None = None,
 ) -> dict[tuple[str, str], float]:
     """Compute per-(namespace, memory_key) entity-boost via ANN over entity_vectors.
 
     For each query entity, embed it and run cosineDistance against the
-    entity_vectors table. Matches above a 0.5 similarity threshold
+    entity_vectors table, in the namespaces `namespaces_of` gives it (every one of
+    `namespaces` when it gives none). Matches above a 0.5 similarity threshold
     contribute boost weighted by similarity, attenuated when a query
     entity links to many memories (the spread factor).
 
@@ -45,6 +48,9 @@ async def _ann_entity_boosts(
     max_pairs = int(_s.memory_search_entity_boost_max_pairs)
 
     async def _one_entity(entity: str) -> list[tuple[str, str, float]]:
+        scoped = (namespaces_of or {}).get(entity, namespaces)
+        if not scoped:
+            return []
         # Two stages, because `loom.entity_vectors` stores one row per
         # (entity_text, memory_key) EDGE with the entity's vector copied onto
         # every edge. A flat `ORDER BY distance LIMIT 20` therefore returns 20
@@ -97,19 +103,19 @@ async def _ann_entity_boosts(
         # The boost runs as a task beside the vector legs, so it is charged to no `stage_ms`
         # stage; this span is the only place its wall is attributable.
         try:
-            emb = await _bounded_embed(embedder, entity, actual_work)
+            emb = await bounded_embed(embedder, entity, actual_work)
             with traced(
                 "ch.query.entity_vectors",
                 op="entity_boost",
                 entities=len(query_entities),
-                namespaces=len(namespaces),
+                namespaces=len(scoped),
             ):
                 rows = await ch.query_all(
                     sql,
                     params={
                         "q": emb,
                         "org": org,
-                        "namespaces": list(namespaces),
+                        "namespaces": list(scoped),
                         "agent": agent,
                         "uid": user_id or "-",
                     },

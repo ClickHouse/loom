@@ -239,7 +239,8 @@ async def test_another_orgs_token_is_refused_alike_whatever_the_org_holds(
     await repo_groups.handle_code_repo_group_set(
         CodeRepoGroupSetInput(org=org, repo_group="checkout", members=list(MEMBERS))
     )
-    token = mint_test_token(org=unique_org("groups-other"), namespaces=["*"], roles=["admin"])
+    other = unique_org("groups-other")
+    token = mint_test_token(org=other, namespaces=["*"], roles=["admin"])
     headers = {"Authorization": f"Bearer {token}"}
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=30.0, headers=headers) as c:
         held = await c.post(
@@ -247,7 +248,8 @@ async def test_another_orgs_token_is_refused_alike_whatever_the_org_holds(
         )
         never = await c.post("/v1/code.repo_group.delete", json={"org": org, "repo_group": "never"})
         listed = await c.post("/v1/code.repo_group.list", json={"org": org})
-        own = await c.post("/v1/code.repo_group.list", json={})
+        # The token's own org, named: a code op naming no org acts in LOOM_CODE_ORG.
+        own = await c.post("/v1/code.repo_group.list", json={"org": other})
     assert held.status_code == never.status_code == listed.status_code == 403, held.text[:300]
     assert held.json() == never.json() == listed.json()
     assert held.json()["detail"]["message"] == "token is for another org"
@@ -292,9 +294,11 @@ async def test_another_orgs_token_finds_no_group_to_read(
     await repo_groups.handle_code_repo_group_set(
         CodeRepoGroupSetInput(org=org, repo_group="checkout", members=list(MEMBERS))
     )
-    token = mint_test_token(org=unique_org("groups-other"), namespaces=["*"], roles=["admin"])
+    other = unique_org("groups-other")
+    token = mint_test_token(org=other, namespaces=["*"], roles=["admin"])
     headers = {"Authorization": f"Bearer {token}"}
-    body = {"query": "orders", "repo_group": "checkout"}
+    # The token's own org, named: a code op naming no org acts in LOOM_CODE_ORG.
+    body = {"org": other, "query": "orders", "repo_group": "checkout"}
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=30.0, headers=headers) as c:
         held = await c.post("/v1/code.search", json=body)
         never = await c.post("/v1/code.search", json={**body, "repo_group": "never"})

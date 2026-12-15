@@ -6,13 +6,17 @@ usage totals, and the sum of the served reads the namespace recorded in the wind
 failed statement fails the call: a list ordered without its counts would be a wrong
 answer, and a zero for a sum that failed would say no read was recorded. The rows of the
 changed-evidence kind are those the curator's citing rule names (`stale_citing`), read
-before the ranking statement on every call; that read failing makes its own kind
-unavailable and the other kinds answer. The runs the
+before the ranking statement on every call that counts the kind; that read failing makes
+its own kind unavailable and the other kinds answer. The runs the
 listed keys were served to are read next, from the read receipts, where the deployment
 records them; that read failing leaves the run numbers unread and the list whole. A kind
 that is not a memory row is read by its lister, after the statements and one lister
 after another; a lister that fails makes its own kind unavailable and the others answer.
 A kind above the caller's role is not read at all. Nothing is written.
+
+A count-only call, as a badge makes, answers for the kinds it names alone and lists none:
+it reads the citing rule and the ranking statement only when it counts their kinds, each
+lister it counts for its total, and no usage, served or run read.
 
 The `review` kind's lister reads the stewardship derivation, and its answer carries the
 stewards that derivation names: every item and entry is given its steward from them, so
@@ -45,7 +49,14 @@ from server.core.naming import SENTINEL
 from server.identity.app.request_scope import request_scope
 from server.identity.app.skill_worklist import waiting_drafts
 from server.identity.domain.read_scope import ReadFilters
-from server.knowledge.app.worklist import corrections_waiting, open_reports, stale_sections
+from server.knowledge.app.worklist import (
+    corrections_waiting,
+    document_drafts_waiting,
+    open_reports,
+    stale_sections,
+    suite_drafts_waiting,
+    with_open_drafts,
+)
 from server.memory.api.models_stewardship import StewardshipItem
 from server.memory.app import definition_disputes, stewardship
 from server.memory.app.curator_citing import stale_citing
@@ -56,6 +67,7 @@ from server.memory.domain.definition_disputes import BOTH_STAND
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.stewardship import WAITING_STATES
 from server.memory.domain.worklist import (
+    DOCUMENT_DRAFT,
     EVIDENCE_CHANGED,
     KINDS,
     RUNS_EXAMINED,
@@ -238,9 +250,11 @@ LISTERS: dict[str, Lister] = {
     "correction": corrections_waiting,
     CURATOR_DRAFT_KIND: _curator_drafts,
     "definition_dispute": _definition_disputes,
+    DOCUMENT_DRAFT: document_drafts_waiting,
     "report": open_reports,
     "review": _reviews,
     "skill_draft": waiting_drafts,
+    "suite_draft": suite_drafts_waiting,
     "user_contradicted": contradicted_by_users,
     STALE_SECTION: stale_sections,
     UPSTREAM_CHANGED: list_upstream_changed,
@@ -254,9 +268,11 @@ ANY_CALLER: frozenset[str] = frozenset(
     {
         CURATOR_DRAFT_KIND,
         "definition_dispute",
+        DOCUMENT_DRAFT,
         "report",
         "review",
         "skill_draft",
+        "suite_draft",
         "user_contradicted",
         STALE_SECTION,
     }
@@ -294,11 +310,10 @@ async def _rows(
     scope: ReadFilters,
     listed: frozenset[str],
     evidence: dict[str, str],
-) -> tuple[dict[str, int], list[Listed], int]:
-    """The memory-row kinds: each kind's whole count, the rows of the kinds in `listed`
-    under the limit, and the served reads the namespace recorded in the window.
-    `evidence` holds the rows of the changed-evidence kind by id, each with the state
-    its item carries."""
+) -> tuple[dict[str, int], list[Listed]]:
+    """The memory-row kinds: each kind's whole count, and the rows of the kinds in
+    `listed` under the limit. `evidence` holds the rows of the changed-evidence kind by
+    id, each with the state its item carries."""
     # The statement has no count-only form: each kind's first row carries the kind's
     # whole count, so one row a kind answers the totals.
     ranked = await store.ranked(
@@ -309,9 +324,6 @@ async def _rows(
     # version leaves the list and stays in its kind's count.
     kept = await served_rows([r for r in ranked if r["kind"] in listed])
     totals_by_id = await usage.usage_totals(org, namespace, [str(r["id"]) for r in kept])
-    # Every served read of the window, of any key: what a row's served count is a share
-    # of, and what tells an unserved list from a namespace that records nothing.
-    served_total = await served.served_sum(org, namespace, since)
     items: list[Listed] = []
     for r in kept:
         used, harm, _ = totals_by_id.get(str(r["id"]), (0, 0, 0))
@@ -337,7 +349,7 @@ async def _rows(
                 state=evidence.get(str(r["id"]), "") if r["kind"] == EVIDENCE_CHANGED else "",
             )
         )
-    return totals, items, served_total
+    return totals, items
 
 
 async def _with_runs(
@@ -488,22 +500,27 @@ async def waiting(
     caller: Caller,
     kinds: list[str] | None,
     upstream_key: str | None = None,
+    count_only: bool = False,
 ) -> Waiting:
     """Each kind the caller may list with its whole count, and at most `limit` rows or
     entries of each kind `kinds` names (every kind when it is None), in kind order. The
     window is `window_days` UTC days, today included. `upstream_key` lists only the
-    `UPSTREAM_CHANGED` entries resting on that key."""
+    `UPSTREAM_CHANGED` entries resting on that key. `count_only` answers for the kinds
+    `kinds` names alone and lists none of them, with no served sum."""
     # The served rows' `day` is the UTC date the server wrote; the cutoff is bound in it
     # too, whatever the ClickHouse server's own zone.
     since = naive_utc_now().date() - timedelta(days=window_days)
     known = {k.kind for k in KINDS}
-    readable = [k for k in KINDS if may_list(k, caller)]
+    # A count-only call answers for the kinds it names alone.
+    shown = [k for k in KINDS if k.kind in kinds] if count_only and kinds is not None else KINDS
+    readable = [k for k in shown if may_list(k, caller)]
     named = {k.kind for k in readable} if kinds is None else set(kinds)
+    listed: set[str] = set() if count_only else named
     listers = [k for k in readable if not k.row]
-    rows = frozenset(k.kind for k in readable if k.row and k.kind in named)
-    # The citing read, the memory rows, then the listers: one statement at a time. The
-    # citing read runs whatever `kinds` names: the kind's total needs it. A failed row
-    # statement fails the call before any lister reads.
+    rows = frozenset(k.kind for k in readable if k.row and k.kind in listed)
+    # The citing read, the memory rows, the served sum, then the listers: one statement
+    # at a time. The citing read runs whenever its kind is counted: the kind's total
+    # needs it. A failed row statement fails the call before any lister reads.
     read: dict[str, _Read | NotListed] = {}
     evidence: dict[str, str] = {}
     # Whether the citing rule's scan stopped at its cap.
@@ -515,14 +532,21 @@ async def waiting(
             read[citing.kind] = found
         else:
             evidence, cut = found
-    totals, items, served_total = await _rows(org, namespace, since, limit, scope, rows, evidence)
+    totals, items = (
+        await _rows(org, namespace, since, limit, scope, rows, evidence)
+        if any(k.row for k in readable)
+        else ({}, [])
+    )
+    # Every served read of the window, of any key: what a row's served count is a share
+    # of, and what tells an unserved list from a namespace that records nothing.
+    served_total = 0 if count_only else await served.served_sum(org, namespace, since)
     runs_evidence, items = await _with_runs(org, namespace, since, items)
     for k in listers:
         read[k.kind] = await _entries(
             k,
             org,
             namespace,
-            limit if k.kind in named else 0,
+            limit if k.kind in listed else 0,
             caller,
             upstream_key if k.kind == UPSTREAM_CHANGED else None,
         )
@@ -531,7 +555,7 @@ async def waiting(
     not_listed: list[NotListed] = []
     # None until the stewardship derivation answers: no steward is known without it.
     stewards: Stewards | None = None
-    for k in KINDS:
+    for k in shown:
         answer = read.get(k.kind)
         if k not in readable:
             not_listed.append(NotListed(k.kind, "role", k.listing_role, ""))
@@ -545,6 +569,8 @@ async def waiting(
             entries.extend(answer[2])
             if isinstance(answer, _Reviews):
                 stewards = answer.stewards
+    # The shared answer's stale sections, with their documents' drafts for this caller.
+    entries = await with_open_drafts(org, namespace, entries, caller)
     order = {k.kind: n for n, k in enumerate(KINDS)}
     return Waiting(
         kinds=counted,

@@ -120,12 +120,10 @@ async def test_the_job_queue_offers_the_active_orgs_job(taken: Any) -> None:
             next_attempt_at=now - timedelta(hours=age),
         )
         await taken.fetchrow(pg_jobs._INSERT, *pg_jobs._args(row))
-    (job,) = await pg_jobs.due(1, stale_after_s=60, refused=[HELD])
-    assert job["org"] == ACTIVE
-    assert {j["org"] for j in await pg_jobs.due(10, stale_after_s=60, refused=[])} == {
-        ACTIVE,
-        HELD,
-    }
+    (job,) = await pg_jobs.due(10, stale_after_s=60, refused=[HELD], after=ACTIVE)
+    assert job["org"] == ACTIVE  # past the active org, back to it: the others are left out
+    (job,) = await pg_jobs.due(10, stale_after_s=60, refused=[], after=ACTIVE)
+    assert job["org"] == HELD  # once active again, its turn comes
 
 
 @pytest.fixture

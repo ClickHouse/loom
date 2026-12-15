@@ -17,9 +17,9 @@ class CodeReposMixin(CodeRepoBase):
 
     async def registry_rows(self) -> list[dict[str, Any]]:
         """The rows the registry snapshot is read from, in one statement: every active
-        row, the columns a `RepoConfig` is built from, and the removed branches a member
-        added from the page, which an operator entry is never listed for
-        (`repos._with_registry`)."""
+        row, the columns a `RepoConfig` is built from, and the removed page rows (a branch
+        a member added, or an operator entry a maintainer retired), which an operator
+        entry is never listed for (`repos._with_registry`)."""
         rows: list[dict[str, Any]] = await self._ch.query_all(
             """
             -- A removed row's repository, remote, branch, paths, token, git proxy
@@ -29,13 +29,19 @@ class CodeReposMixin(CodeRepoBase):
                    if(active, git_branch, '') AS git_branch,
                    if(active, path_prefixes, []) AS path_prefixes,
                    if(active, exclude, []) AS exclude,
+                   if(active, embed_exclude, []) AS embed_exclude,
                    toString(classification) AS classification,
                    toString(join_policy) AS join_policy,
                    if(active, github_token_enc, '') AS github_token_enc,
                    if(active, git_proxy_identity, '') AS git_proxy_identity,
                    if(active, base_namespace, '') AS base_namespace,
                    exclude_generated, toString(scip_producer) AS scip_producer,
-                   row_kind, active
+                   if(active, toString(forge), '') AS forge,
+                   if(active, depends_on, []) AS depends_on,
+                   if(active, scip_extra_producers, []) AS scip_extra_producers,
+                   if(active, scip_ts_projects, []) AS scip_ts_projects,
+                   include_contrib, if(active, include_contrib_paths, []) AS include_contrib_paths,
+                   ignore_file, row_kind, active
             FROM loom.code_repos FINAL
             WHERE active OR row_kind = 'page'
             ORDER BY org, namespace

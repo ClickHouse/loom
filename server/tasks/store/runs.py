@@ -200,6 +200,18 @@ RUN_HEAD_COLUMNS: tuple[str, ...] = (
     "summary",
     "version",
 )
+# What `run.active` reads of each run: its head, the goal cut to 200 characters and the
+# working directory, without the summary and requirements a listed run never shows.
+ACTIVE_HEAD_COLUMNS: tuple[str, ...] = (
+    "namespace",
+    "run_id",
+    "toString(status) AS status",
+    "substringUTF8(goal, 1, 200) AS goal_head",
+    "started_at",
+    "completed_at",
+    "environment",
+    "JSONExtractString(metadata, 'cwd') AS cwd",
+)
 
 
 async def run_heads(
@@ -594,12 +606,15 @@ async def observation_count(ch: Any, org: str, ns: str, run_id: str, *, scope: R
 @dataclass(frozen=True, slots=True)
 class RunSession:
     """A run's row as another plane reads it: the namespace it was begun in, its session
-    ('-' for none), and when it began and ended (None while it runs)."""
+    ('-' for none), when it began and ended (None while it runs), and the rest of its
+    identity tuple, its agent and user ('-' for none)."""
 
     namespace: str
     session_id: str
     started_at: datetime
     completed_at: datetime | None
+    agent: str = ""
+    user_id: str = "-"
 
 
 async def run_sessions(ch: Any, org: str, run_id: str) -> list[RunSession]:
@@ -608,7 +623,7 @@ async def run_sessions(ch: Any, org: str, run_id: str) -> list[RunSession]:
     runs."""
     rows = await ch.query_all(
         """
-        SELECT namespace, session_id, started_at, completed_at
+        SELECT namespace, session_id, started_at, completed_at, agent, user_id
         FROM loom.agent_runs FINAL
         WHERE org = {org:String} AND run_id = {rid:String}
         ORDER BY namespace, session_id
@@ -622,6 +637,8 @@ async def run_sessions(ch: Any, org: str, run_id: str) -> list[RunSession]:
             session_id=str(r["session_id"]),
             started_at=as_aware_utc(r["started_at"]),
             completed_at=as_aware_utc(r["completed_at"]),
+            agent=str(r.get("agent") or ""),
+            user_id=str(r.get("user_id") or "-"),
         )
         for r in rows
     ]
@@ -1058,6 +1075,7 @@ async def live_memories_by_key(
 
 
 __all__ = [
+    "ACTIVE_HEAD_COLUMNS",
     "DERIVED_LIMIT",
     "HOLLOW",
     "LIST_ORDERS",

@@ -36,10 +36,15 @@ import {
 } from "../api";
 import { ApiError } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
+import { docsUrl } from "../lib/docsLinks";
 import {
   CAPABILITY_LABEL,
   contractRows,
   defaultNamespaceFor,
+  FILLS_DOCS_ANCHOR,
+  FILLS_DOCS_PAGE,
+  FILLS_LINK,
+  FILLS_NOTE,
   formFingerprint,
   mappingProblems,
   parseClickHouseUrl,
@@ -59,6 +64,7 @@ import { CopyButton } from "../components/CopyButton";
 import { IconButton } from "../components/IconButton";
 import { Skeleton } from "../components/Skeleton";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
+import { ExternalLink } from "../components/ui/ExternalLink";
 import { LoadingSkeleton } from "../components/ui/Loading";
 import { Summary } from "../components/ui/Summary";
 import { Unavailable } from "../components/ui/Unavailable";
@@ -928,11 +934,21 @@ function ConnectStep({
         </div>
       )}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <TextField
-          label={hinted("Database", "the one holding your tracker tables")}
-          value={form.database}
-          onChange={(v) => set("database", v)}
-        />
+        <div>
+          <TextField
+            label={hinted("Database", "the one holding your tracker tables")}
+            value={form.database}
+            onChange={(v) => set("database", v)}
+            aria-describedby={id("fills")}
+          />
+          {/* A div: the link's icon is a block element, which a paragraph cannot hold. */}
+          <div className="mt-1 text-xs text-text-muted">
+            <span id={id("fills")}>{FILLS_NOTE}</span>{" "}
+            <ExternalLink size="sm" href={docsUrl(FILLS_DOCS_PAGE, FILLS_DOCS_ANCHOR)}>
+              {FILLS_LINK}
+            </ExternalLink>
+          </div>
+        </div>
         <div>
           <label htmlFor={id("repos")} className="block text-xs font-medium text-text-muted mb-1.5">
             {hinted("Repositories it holds", "Org/repo")}

@@ -41,7 +41,7 @@ from server.code.app.index.denylist import denylist_for, load_denylist
 from server.code.app.index.pass_budget import CodeIngestResult, PassBudget
 from server.code.domain.index import repo_documents as docs
 from server.code.domain.index.repos import repo_members
-from server.core.errors import ValidationError
+from server.core.errors import HoldsUnreadableError, LegalHoldError, ValidationError
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeUpsertInput
 from server.knowledge.app import address_copies, writes
@@ -245,11 +245,15 @@ async def _retire(cfg: Any, uri: str) -> bool:
     try:
         with _as_pipeline():
             out = await writes.handle_knowledge_delete(
-                KnowledgeDeleteInput(org=cfg.org, namespace=cfg.namespace, source_uri=uri)
+                KnowledgeDeleteInput(org=cfg.org, namespace=cfg.namespace, source_uri=uri),
+                review_route="internal:repo-documents",
             )
         deleted = out.deleted
     except PublicationPending:  # the delete is committed; the delivery worker publishes it
         deleted = True
+    except (LegalHoldError, HoldsUnreadableError) as e:  # kept; a later pass retires it once free
+        logger.info("repo document %s kept: %s", uri, e.code)
+        return False
     if deleted:
         await audit.emit(
             "knowledge.delete",

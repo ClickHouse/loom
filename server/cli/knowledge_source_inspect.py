@@ -37,13 +37,14 @@ INSPECT_BLOCKS = ("access_rule", "sync", "assignment", "worker")
 # section with no cell prints each row whole.
 INSPECT_SECTIONS = (
     ("items", "", ()),
+    ("channels", "", ("id", "name", "status", "read_from")),
     ("resources", "worker", ()),
     ("documents", "", ("source_uri", "title", "ingested_at")),
     ("exclusions", "", ("source_uri", "title")),
 )
-CHECK_SECTIONS = (("sample", "", ()),)
-# The transport's keys of an answer, never a line of the source: `_notes` words the
-# first and the last on standard error.
+CHECK_SECTIONS = (("sample", "", ()), ("channels", "", ("id", "name", "status")))
+# The transport's keys of an answer, never a line of the source: `_call` words them on
+# standard error after the text.
 NOTE_KEYS = ("ignored_args", "did_you_mean", "degraded")
 # Never a line of the text form: the mark of private source text, which `_call` words on
 # standard error, and for `inspect` the config, which says what the items say.
@@ -169,20 +170,6 @@ def _text(
     return lines
 
 
-def _notes(out: dict[str, Any]) -> list[str]:
-    """What the answer is missing, in the two line forms of the SDK package's commands
-    (`loom.cli_output.notes`): the fields the server did not apply, then a line for each
-    `degraded` entry, in the answer's order, each kept on its line (`_one_line`). The
-    server's guess for a field (`did_you_mean`) is not printed: the command, not the
-    caller, names the request's fields."""
-    ignored, degraded = out.get("ignored_args"), out.get("degraded")
-    names = [_one_line(str(name)) for name in ignored] if isinstance(ignored, list) else []
-    lines = [f"not applied by the server: {', '.join(names)}"] if names else []
-    if isinstance(degraded, list):
-        lines += [f"degraded: {_one_line(str(entry))}" for entry in degraded]
-    return lines
-
-
 def _cmd_inspect(args: argparse.Namespace) -> int:
     def waiting(out: dict[str, Any]) -> list[str]:
         # The lines `list` prints for a source, worded once.
@@ -192,7 +179,7 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
     def show(out: dict[str, Any]) -> None:
         for line in _text(out, INSPECT_BLOCKS, INSPECT_SECTIONS, INSPECT_UNPRINTED):
             print(line)
-        for line in [*waiting(out), *_notes(out)]:
+        for line in waiting(out):
             print(line, file=sys.stderr)
 
     body = {"name": args.name}
@@ -208,8 +195,6 @@ def _cmd_check(args: argparse.Namespace) -> int:
         answered.update(out)
         for line in _text(out, (), CHECK_SECTIONS, CHECK_UNPRINTED):
             print(line)
-        for line in _notes(out):
-            print(line, file=sys.stderr)
 
     def keep(out: dict[str, Any]) -> list[str]:
         answered.update(out)

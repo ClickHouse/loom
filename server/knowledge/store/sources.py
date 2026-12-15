@@ -29,12 +29,11 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
-from server.core import ch_params
+from server.core import ch_params, leases
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now_seconds
 from server.core.grant_sql import LIVE_GRANT
 from server.core.hashing import hash_text
-from server.core.leases import LOCK_HOLDER, LOCK_RELEASE
 from server.core.naming import not_reserved_sql
 from server.core.principals import COLLECTION_PREFIX, PERSONAL_PREFIX
 from server.core.repo_base import _CHClient, _default_client
@@ -327,6 +326,21 @@ async def sources_in(
         params={"org": org, "names": namespaces},
     )
     return [(str(r["namespace"]), str(r["name"])) for r in rows]
+
+
+async def active_sources_in(
+    org: str, namespaces: list[str], *, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """The active sources of `namespaces`, by namespace and name."""
+    if not namespaces:
+        return []
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active "
+        "ORDER BY namespace, name",
+        params={"org": org, "names": namespaces},
+    )
+    return [_source(r) for r in rows]
 
 
 async def collection_sources(
@@ -840,28 +854,16 @@ async def assigned_sources_page(
     ]
 
 
-class TurnHolder(NamedTuple):
-    """Who holds a source's turn lease, since when, and whether the hold has lapsed, all
-    on the lease store's clock."""
-
-    holder: str
-    acquired_at: datetime
-    stale: bool
-
-
-async def turn_holder(lease_name: str, *, ch: _CHClient | None = None) -> TurnHolder | None:
-    """The row of a source's turn lease (`domain.turn_lease_name`), or None when nobody
-    holds it."""
-    row = await (ch or _default_client()).query_one(LOCK_HOLDER, {"name": lease_name})
-    if row is None:
-        return None
-    return TurnHolder(str(row["holder"]), as_aware_utc(row["acquired_at"]), bool(row["stale"]))
+async def turn_holder(lease_name: str, *, ch: _CHClient | None = None) -> leases.HolderRow | None:
+    """Who holds a source's turn lease (`domain.turn_lease_name`), since when, and whether
+    the hold has lapsed, on the lease store's clock; None when nobody holds it."""
+    return await leases.holder_row(lease_name, ch=ch)
 
 
 async def release_turn(lease_name: str, holder: str, *, ch: _CHClient | None = None) -> None:
     """Delete a source's turn lease while `holder` holds it: a turn a worker subject
     claimed is released by a later request, which holds no `Lease` of it."""
-    await (ch or _default_client()).execute(LOCK_RELEASE, params={"name": lease_name, "me": holder})
+    await leases.release_as(lease_name, holder, ch=ch)
 
 
 async def _insert(src: KnowledgeSource, raw: dict[str, str], *, ch: _CHClient | None) -> None:
@@ -1090,7 +1092,7 @@ async def source_documents(
     A tag filter over the namespace's key prefix: `metadata` is a JSON string
     the table's key does not cover."""
     rows = await (ch or _default_client()).query_all(
-        "SELECT source_uri, title, "
+        "SELECT source_uri, title, tags, "
         "JSONExtractString(metadata, 'source_revision') AS source_revision, "
         "JSONExtractString(metadata, 'source_document_id') AS document_id, ingested_at "
         "FROM loom.documents FINAL "

@@ -28,6 +28,7 @@ from server.memory.app import facts as facts_handler
 from server.memory.app import graph_write_marks as gwm
 from server.memory.store import graph_projections as gp
 from server.settings import settings
+from tests.unit.ch_fake import identity_answers_nothing
 
 
 class _Server:
@@ -104,6 +105,7 @@ class _Server:
 
 @pytest.fixture(autouse=True)
 def server(monkeypatch: pytest.MonkeyPatch):
+    identity_answers_nothing(monkeypatch)
     s = _Server()
     for name in ("begin", "end", "note_writes", "snapshot"):
         monkeypatch.setattr(gp, name, getattr(s, name))
@@ -210,7 +212,9 @@ async def test_inside_the_window_a_path_reads_sequentially_over_pairs_and_typed(
     monkeypatch.setattr(settings, "ch_read_your_writes", True)
     sequential: list[bool] = []
 
-    async def search(inp: FactsPathInput, a: list[str], b: list[str]) -> FactsPathOutput:
+    async def search(
+        inp: FactsPathInput, a: list[str], b: list[str], _identity: object
+    ) -> FactsPathOutput:
         sequential.append(ch_mod.sequential_reads_active())
         return FactsPathOutput(
             entity_a=a[0], entity_b=b[0], found=False, path=[], edges=[], hops=0, truncated=False
@@ -589,9 +593,7 @@ async def test_edges_wait_for_their_flush_unless_told_not_to() -> None:
     )
     for kw, want in (({}, 1), ({"wait_visible": False}, 0)):
         ch = _CH()
-        await write_entity_edges(
-            inp, [_BulkSetResult(memory_key="m", version=0)], ch=ch, entity_map={}, **kw
-        )
+        await write_entity_edges(inp, [_BulkSetResult(memory_key="m", version=0)], ch=ch, **kw)
         tables = {t for t, _ in ch.inserts}
         assert {"loom.entity_edges", "loom.entity_edge_memories"} <= tables
         assert all(s["wait_for_async_insert"] == want for _, s in ch.inserts)

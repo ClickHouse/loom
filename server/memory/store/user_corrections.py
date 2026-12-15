@@ -5,10 +5,12 @@ erasure lease, so no row lands after an erasure of its scope."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Literal
 
 from server.core.repo_base import _CHClient, _default_client
+from server.memory.domain.user_corrections import REEXAMINED_BY
 from server.memory.store import refusals
 
 TABLE = "loom.memory_user_corrections"
@@ -69,7 +71,8 @@ async def corrections(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The namespace's corrections observed since `since`, newest first, at most `limit`:
-    `author`'s, or every author's for None."""
+    `author`'s, or every author's for None. A row a later examination of its turn did not
+    report (`REEXAMINED_BY`) is no correction, dismissed or not."""
     by_author = "AND author = {author:String}" if author is not None else ""
     return await (ch or _default_client()).query_all(
         f"""
@@ -80,6 +83,7 @@ async def corrections(
           {by_author}
           AND observed_at >= {{since:DateTime64(3)}}
           AND (dismissed = 0 OR {{with_dismissed:UInt8}} = 1)
+          AND dismissed_by != {{reexamined:String}}
         ORDER BY observed_at DESC
         LIMIT {{n:UInt32}}
         """,
@@ -89,6 +93,7 @@ async def corrections(
             "author": author or "",
             "since": since,
             "with_dismissed": int(include_dismissed),
+            "reexamined": REEXAMINED_BY,
             "n": limit,
         },
     )
@@ -128,7 +133,9 @@ async def open_offers(
     in two or more sessions (dismissed corrections left out), never accepted, and
     corrected again since their last decline. Each with its count of sessions, the
     subject, text, stated key and repository of its newest correction, and the version
-    of its newest decline an undecline rewrote (`reopened`, 0 for none)."""
+    of its newest decline an undecline rewrote (`reopened`, 0 for none). The stated key
+    is the newest correction's, '' included: the group of memory K also holds the
+    corrections that say K is wrong."""
     live = "kind = 'correction' AND dismissed = 0"
     return await (ch or _default_client()).query_all(
         f"""
@@ -141,7 +148,7 @@ async def open_offers(
                argMaxIf(subject, observed_at, {live}) AS subject,
                argMaxIf(claim, observed_at, {live}) AS claim,
                argMaxIf(instruction, observed_at, {live}) AS instruction,
-               argMaxIf(stated_key, observed_at, {live} AND stated_key != '') AS stated_key,
+               argMaxIf(stated_key, observed_at, {live}) AS stated_key,
                argMaxIf(repo_tag, observed_at, {live}) AS repo_tag
         FROM {TABLE} FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
@@ -203,9 +210,9 @@ async def contradicted(
     )
 
 
-# The rows a dismiss or an undecline rewrites, by what names them.
+# The rows a dismiss, an undecline or a re-examined window rewrites, by what names them.
 _REWRITE_TAILS = {
-    "event": "kind = 'correction' AND event_id = {id:String}",
+    "event": "kind = 'correction' AND event_id IN {ids:Array(String)}",
     "key": "kind = 'correction' AND memory_key = {key:String} AND served = 1",
     "decline": "kind = 'decline' AND (subject = {subject:String} OR group_key = {group:String})",
 }
@@ -217,13 +224,13 @@ async def rows_to_rewrite(
     by: Literal["event", "key", "decline"],
     *,
     author: str | None,
-    event: str = "",
+    events: Sequence[str] = (),
     key: str = "",
     subject: str = "",
     group: str = "",
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Whole rows not yet dismissed, at most 200: the correction `event`, the served
+    """Whole rows not yet dismissed, at most 200: the corrections `events`, the served
     corrections of the memory `key`, or the declines of `subject` or `group`; only
     `author`'s unless None. The columns of `COLS` only, so a column a later migration
     adds never reaches `event_row`."""
@@ -239,7 +246,7 @@ async def rows_to_rewrite(
             "org": org,
             "ns": namespace,
             "author": author or "",
-            "id": event,
+            "ids": list(events),
             "key": key,
             "subject": subject,
             "group": group,

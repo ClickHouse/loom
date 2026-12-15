@@ -2,10 +2,13 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { inspectKnowledgeSource } from "../api/knowledgeSources";
+import type { LegalHold } from "../api/legalHolds";
+import { LegalHoldBadge } from "../components/LegalHoldBadge";
 import {
   absentHeldLine,
   accessRuleWords,
   ASSIGNED_ROWS,
+  channelLabel,
   copiesWithheld,
   detailsHidden,
   DOCUMENTS_IN_LIBRARY,
@@ -30,6 +33,7 @@ import {
   RETIREMENT_HELD,
   SHOW_ITS_DOCUMENTS,
   SIGN_IN_TO_EXCLUDE,
+  slackChannelsOf,
   sourceConfigText,
   sourceItemText,
   syncBadge,
@@ -38,7 +42,7 @@ import {
   type SourceCaller,
 } from "../lib/knowledgeSources";
 import { humanizeError } from "../lib/errorWords";
-import { fmtInt } from "../lib/format";
+import { fmtInt, listTimeTitle } from "../lib/format";
 import { useAbortableEffect } from "../lib/hooks";
 import { sendExclusion, type ExclusionAction } from "../lib/sourceExclusion";
 import { useStore } from "../lib/state";
@@ -46,10 +50,35 @@ import { MORE_SHOWN, useShowMore } from "../lib/useShowMore";
 import { NameBadge } from "../components/AgentBadge";
 import { confirmAction } from "../components/ConfirmDialog";
 import { CopyButton } from "../components/CopyButton";
+import { HeldCases } from "../components/SuiteHoldNotice";
 import { BusyButton } from "../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, ListTime, Loading, MetaList, MetaRow, SectionHeading, Unavailable } from "../components/ui";
 import { heldWords } from "../views/admin/ProposalChecksCell";
+import { SlackNotice } from "./SlackNotice";
+
+/** A slack source's channels, each with when reading started, then its notice. */
+function SlackChannelsSection({ detail }: { detail: KnowledgeSourceDetail }) {
+  const channels = slackChannelsOf(detail);
+  return (
+    <section className="space-y-2">
+      <SectionHeading label="Channels" level={3} count={channels.length} />
+      <ul className="divide-y divide-border text-sm">
+        {channels.map((c) => (
+          <li key={c.id} className="py-1.5">
+            <div className="break-words">{channelLabel(c)}</div>
+            {c.read_from && <div className="text-xs text-text-muted">Reading since {listTimeTitle(c.read_from)}</div>}
+          </li>
+        ))}
+      </ul>
+      <SlackNotice
+        notice={detail.notice ?? ""}
+        names={channels.map((c) => c.name || c.id)}
+        lead="Post this in a channel again whenever its members need it."
+      />
+    </section>
+  );
+}
 
 const UNAVAILABLE = "Not available to you";
 const WORKER = "Not shown for worker sources";
@@ -104,15 +133,18 @@ function buttonKey(action: ExclusionAction, uri: string): string {
 /** One document source as knowledge.source.inspect answers it: its settings, who reads
  *  its copies as the server states it, its last sync, the documents it wrote and the
  *  documents its exclusion list keeps out. A source assigned to a worker subject shows
- *  who syncs it, what it reads and where its copies are stored. Where the source keeps an
- *  exclusion list, a listed document is excluded and an excluded one let back in: each
- *  change is confirmed, sent once, and moves the row in place without a second read. */
+ *  who syncs it, what it reads and where its copies are stored. Under a file a required
+ *  regression suite holds, the place's administrator opens the cases of its text. Where
+ *  the source keeps an exclusion list, a listed document is excluded and an excluded one
+ *  let back in: each change is confirmed, sent once, and moves the row in place without a
+ *  second read. */
 export function SourceDetailsDialog({
   org,
   namespace,
   name,
   noun,
   caller,
+  holdFacts,
   onChanged,
   onShowDocuments,
   onClose,
@@ -124,6 +156,8 @@ export function SourceDetailsDialog({
   noun: PlaceNoun;
   /** Who looks at the source: decides which exclusion buttons carry a reason. */
   caller: SourceCaller;
+  /** The list's read of the namespace's holds, for the badge's tooltip. */
+  holdFacts?: ReadonlyMap<string, LegalHold>;
   /** The server took a change of the exclusion list. */
   onChanged: () => void;
   /** Lists an assigned source's documents where the dialog was opened; absent where no
@@ -179,6 +213,16 @@ export function SourceDetailsDialog({
   // a source whose copies are in a mirror, and an older server, answer none.
   const held = detail?.sync.checks_held ?? [];
   const heldTotal = detail?.sync.checks_held_total ?? 0;
+  // The held files whose cases are open, by address. While one is, the list is not a
+  // scroll box of its own: a table never sits in a second one.
+  const [casesOpen, setCasesOpen] = useState<ReadonlySet<string>>(new Set());
+  const showCases = (uri: string, open: boolean) =>
+    setCasesOpen((was) => {
+      const next = new Set(was);
+      if (open) next.add(uri);
+      else next.delete(uri);
+      return next;
+    });
   // A mirrored source and a source worker's registration keep no exclusion list, and an
   // older server answers none: no exclusion control is drawn for any of them.
   const exclusions = detail && hasExclusionList(detail) ? detail.exclusions : undefined;
@@ -262,6 +306,23 @@ export function SourceDetailsDialog({
         <div className="space-y-4">
           <MetaList>
             <MetaRow label="Kind">{kindLabel(detail.kind)}</MetaRow>
+            {/* Answered to a namespace admin alone: the holds that name the source, and its
+                documents any hold preserves. */}
+            {detail.on_hold || detail.documents_on_hold ? (
+              <MetaRow label="Legal hold">
+                {detail.on_hold && detail.hold_ids?.length ? (
+                  <div>
+                    <LegalHoldBadge holdIds={detail.hold_ids} namespace={namespace} facts={holdFacts} />
+                  </div>
+                ) : null}
+                {detail.documents_on_hold ? (
+                  <div>
+                    {detail.documents_on_hold.toLocaleString()} of its documents{" "}
+                    {detail.documents_on_hold === 1 ? "is" : "are"} preserved
+                  </div>
+                ) : null}
+              </MetaRow>
+            ) : null}
             <MetaRow label="Access">
               {[rule.policy, ...rule.limits, rule.token].filter(Boolean).map((line) => (
                 <div key={line}>{line}</div>
@@ -322,6 +383,13 @@ export function SourceDetailsDialog({
               </>
             ) : hidden ? (
               <MetaRow label="Reads">{unavailable}</MetaRow>
+            ) : detail.kind === "slack" ? (
+              // Its channels are a section of their own, below; the row says what each reads.
+              <MetaRow label="Earlier threads">
+                {detail.backfill_days
+                  ? `Threads started up to ${detail.backfill_days} ${detail.backfill_days === 1 ? "day" : "days"} before each channel was added`
+                  : "None: only messages posted after each channel was added"}
+              </MetaRow>
             ) : detail.items?.length ? (
               <MetaRow label="Reads" mono>
                 {detail.items.map((item) => (
@@ -373,6 +441,7 @@ export function SourceDetailsDialog({
               </MetaRow>
             )}
           </MetaList>
+          {detail.kind === "slack" && !hidden && <SlackChannelsSection detail={detail} />}
           {heldTotal > 0 && (
             <section>
               <SectionHeading label="Held by a required regression suite" level={3} count={heldTotal} />
@@ -380,7 +449,7 @@ export function SourceDetailsDialog({
                 These files changed at the source and wait for passing results. The stored revision of each stays
                 served.
               </p>
-              <ul className="mt-1 max-h-64 overflow-y-auto divide-y divide-border">
+              <ul className={`mt-1 divide-y divide-border ${casesOpen.size === 0 ? "max-h-64 overflow-y-auto" : ""}`}>
                 {held.map((h) => {
                   const words = heldWords(h);
                   return (
@@ -401,6 +470,16 @@ export function SourceDetailsDialog({
                           className="shrink-0"
                         />
                       </div>
+                      {/* The read is the administrator's: the server refuses any other role. */}
+                      {caller.admin && h.content_sha256 && (
+                        <HeldCases
+                          scope={{ org, namespace }}
+                          target={{ sourceUri: h.source_uri }}
+                          contentSha256={h.content_sha256}
+                          of={h.source_uri}
+                          onOpenChange={(open) => showCases(h.source_uri, open)}
+                        />
+                      )}
                     </li>
                   );
                 })}

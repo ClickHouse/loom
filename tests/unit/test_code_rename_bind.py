@@ -79,9 +79,9 @@ def _run(
     ix = replace(ix, indexed=ix.indexed.union(files, ix.includes, *ix.includes.values()))
     found = place(ix, facts)
     assert found is not None
-    resolve = resolver(ix.includes, ix.roots, ix.indexed)
+    resolve = resolver(ix.includes, ix.roots, ix.indexed, facts)
     decls = found.owner_decls if owner else found.decls
-    modules = module_set(owner or head.name, decls, facts, resolve)
+    modules = module_set(owner or head.name, decls, facts, resolve, indexed=ix.indexed)
     sites = bind(found, ix, facts, facts.keys(), states or {}, modules, resolve, "Bar")
     return _labels(sites), found
 
@@ -95,8 +95,10 @@ def _bind(
     """`bind` over `facts`, with the module set of the target's name after `followed`."""
     found = place(ix, facts)
     assert found is not None
-    resolve = resolver(ix.includes, ix.roots, ix.indexed)
-    modules = module_set(ix.target[0].name, found.decls, facts, resolve, followed)
+    resolve = resolver(ix.includes, ix.roots, ix.indexed, facts)
+    modules = module_set(
+        ix.target[0].name, found.decls, facts, resolve, followed, indexed=ix.indexed
+    )
     keys = facts.keys() if candidates is None else candidates
     return bind(found, ix, facts, keys, {}, modules, resolve, "Bar")
 
@@ -856,10 +858,11 @@ def test_an_import_through_a_file_still_to_follow_is_left_to_check() -> None:
         {"pkg/models.py": MODELS, "app/use.py": "from pkg import Foo\nFoo()\n"}, ("Foo", "Bar")
     )
     ix = _ix(FOO, includes=BARREL)
-    resolve = resolver(ix.includes, ix.roots, ix.indexed)
+    resolve = resolver(ix.includes, ix.roots, ix.indexed, facts)
     found = place(ix, facts)
     assert found is not None
-    assert module_set("Foo", found.decls, facts, resolve).follow == (("pkg/__init__.py", ()),)
+    got = module_set("Foo", found.decls, facts, resolve, indexed=ix.indexed)
+    assert got.follow == (("pkg/__init__.py", ()),)
     assert _labels(_bind(ix, facts)) == {
         ("pkg/models.py", 1): "edit",
         ("app/use.py", 1): "unbound_import",
@@ -1464,12 +1467,13 @@ def _foreign(
         for s in facts[owner.path].scopes
         if (s.kind, s.owner) == ("class", owner.name)
     }
-    return foreign_bases(ix, facts, resolve, module_set(owner.name, decls, facts, resolve))
+    modules = module_set(owner.name, decls, facts, resolve, indexed=ix.indexed)
+    return foreign_bases(ix, facts, resolve, modules)
 
 
 def test_the_bases_of_a_subclass_the_facts_do_not_read_may_be_any_class() -> None:
     ix = _ix(SAVE, family=Family(OWNER, (MID, LEAF, SQL_REPO), (), (), (), (), True))
-    resolve = resolver({}, {}, frozenset())
+    resolve = resolver({}, {}, frozenset(), {})
     searched = _parse({"pkg/models.py": MIXED_MODELS}, ("save", "Bar", "Owner", "Mid", "Leaf"))
     assert _foreign(ix, searched, resolve) == {
         ("pkg/models.py", 9): ("Mixin",),
@@ -1525,7 +1529,7 @@ def test_a_base_is_a_family_class_only_through_a_binding_of_it(
         "pkg/user.py": frozenset(files) - {"pkg/user.py"},
         "pkg/__init__.py": frozenset({"pkg/models.py"}),
     }
-    resolve = resolver(includes, {}, frozenset(files))
+    resolve = resolver(includes, {}, frozenset(files), facts)
     expected = {("pkg/user.py", line): foreign} if foreign else {}
     assert _foreign(_ix(SAVE, family=family), facts, resolve) == expected
 
@@ -2110,10 +2114,10 @@ def test_an_instance_receiver_in_a_family_with_another_base_is_left_to_check() -
 # Hand-built facts for the roles only the JavaScript walker writes.
 
 _SCOPE = Scope(0, "module", -1, 0, 0, 1, "", -1, "", False, False, (), False)
-_VAR = Variable(0, "Foo", 0, ("const",), (0,), (), "", False, False, False)
+_VAR = Variable(0, "Foo", 0, ("const",), (0,), (), "", False, False, False, False)
 _OCC = Occ(1, 0, 3, "Foo", "decl", 0, 0, "", -1, False, "", "")
 TS_FOO = Def("src.m::Foo", "Foo", "const", "src/m.ts", 1, 1, ("t",))
-NO_MODULES = ModuleSet(*(frozenset(),) * 9, ())
+NO_MODULES = ModuleSet(*(frozenset(),) * 10, ())
 
 
 def _js_sites(
@@ -2138,11 +2142,12 @@ def _js_sites(
         tuple(occs),
         (),
         (),
+        (),
     )
     ix = _ix(target, family=family)
     found = place(ix, {"src/m.ts": ff})
     assert found is not None
-    resolve = resolver(ix.includes, ix.roots, ix.indexed)  # Python's: no import is resolved
+    resolve = resolver(ix.includes, ix.roots, ix.indexed, {})  # Python's: no import is resolved
     return bind(found, ix, {"src/m.ts": ff}, {"src/m.ts"}, {}, modules, resolve, "Bar")
 
 
@@ -2154,9 +2159,12 @@ def _js(occs: list[Occ], **kw: Any) -> dict[int, str]:
 def test_javascript_roles() -> None:
     shorthand = replace(_OCC, line=2, role="shorthand")
     commonjs = replace(_OCC, line=3, role="commonjs", var=-1)
+    # an object literal's key may hand out the target's module (a mock factory); an
+    # export's public name is what the module set reads
     key = replace(_OCC, line=4, role="key", var=-1)
-    occs = [_OCC, shorthand, commonjs, key]
-    assert _js(occs) == {1: "edit", 2: "edit", 3: "commonjs_module"}
+    public = replace(_OCC, line=5, role="key", var=-1, spec="export")
+    occs = [_OCC, shorthand, commonjs, key, public]
+    assert _js(occs) == {1: "edit", 2: "edit", 3: "commonjs_module", 4: "unbound_import"}
     assert _js_sites(occs).edits["src/m.ts"][1] == (2, 0, 3, "Foo: Bar")  # the object key stays
 
 
@@ -2171,24 +2179,26 @@ SHAPE = Scope(1, "class", 0, 0, 0, 1, "Shape", -1, "", False, False, (), False)
 AREA = Def("src.m::Shape::area", "area", "property", "src/m.ts", 2, 2, ("t",))
 
 
+@pytest.mark.parametrize("role", ["key", "shorthand"])
 @pytest.mark.parametrize(
-    ("kind", "expected"),
-    [("interface", {2: "edit", 3: "structural_member"}), ("class", {2: "edit"})],
+    ("kind", "cause"), [("interface", "structural_member"), ("class", "dynamic_dispatch")]
 )
-def test_an_object_key_may_implement_an_interfaces_member(
-    kind: str, expected: dict[int, str]
+def test_an_object_literals_property_of_the_members_name_is_the_agents(
+    role: str, kind: str, cause: str
 ) -> None:
+    """`{ area: 1 }` and `{ area }` may be a Shape: an interface's or a type's member it
+    implements structurally, or a class's, read through a value of a type no fact reads."""
     decl = replace(_OCC, line=2, name="area", scope=1)
-    key = replace(_OCC, line=3, name="area", role="key", var=-1)
+    prop = replace(_OCC, line=3, name="area", role=role, var=-1)
     owner = Def("src.m::Shape", "Shape", kind, "src/m.ts", 1, 3, ("s",))
     labels = _js(
-        [decl, key],
+        [decl, prop],
         target=AREA,
         family=Family(owner, (), (), (), (), (), True),
         scopes=(_SCOPE, SHAPE),
         variables=(replace(_VAR, name="area", scope=1, kinds=("member",)),),
     )
-    assert labels == expected
+    assert labels == {2: "edit", 3: cause}
 
 
 def test_this_reaches_the_method_through_arrow_functions_only() -> None:

@@ -139,16 +139,18 @@ namespace reranker (a reranker is a model call, so only one the request names ru
 | `short_summaries`                                              | A `kind:summary` row is served by its first 200 characters under `full` too ([kinds](#kinds)). Off by default.                                    |
 | `render="reader"`                                              | Also return the hits as `memory.ask` reads them (`reader_block`).                                                                                 |
 
-`entity_filter` accepts at most 64 names before deduplication. Canonical aliases
-expand the filter to at most 256 names, and so do the other spellings of a name that
-the namespace holds (`repo` for `repos`, a stored `toma` for `Tomas`; see [looking a name up](../entity-graph.md#looking-a-name-up)). Like an
-alias, such a spelling counts in the share of filter names that sets a row's boost. A full page of 257 distinct aliases or a
-larger combined filter returns 422 `VECTOR_INPUT_TOO_LARGE`; aliases are never
-truncated. Entity-summary seeds use the ordered distinct union of that filter,
-query handles and query tokens found in the summary vocabulary. The 257th distinct
-seed also returns `VECTOR_INPUT_TOO_LARGE`. Narrow the query or filter before retrying.
-This refusal propagates through search retries, `memory.ask` and `loom_search`;
-these paths do not replace the refused read with an empty or partial result.
+`entity_filter` accepts at most 64 names before deduplication. In each namespace searched,
+a name expands to its cluster in that namespace's identity ([a name's cluster](../entity-graph.md#a-names-cluster))
+and to the other spellings of it that the namespace holds (`repo` for `repos`, a stored `toma` for `Tomas`; see
+[looking a name up](../entity-graph.md#looking-a-name-up)), the asked names first, at most 256 names. A larger
+expansion is cut to 256 and the answer lists `identity_capped` in `degraded`. A row's entity boost is the share of
+asked names it names, and an asked name counts once whichever of its cluster's names and spellings the row holds.
+The answer's `identity` list names each asked name a namespace widened or hides, and a hit matched through another
+name of the cluster carries it in `entity_via`.
+Entity-summary seeds use the ordered distinct union of the asked names, query handles and query tokens found in the
+summary vocabulary; the 257th distinct seed returns 422 `VECTOR_INPUT_TOO_LARGE`. Narrow the query or filter before
+retrying. This refusal propagates through search retries, `memory.ask` and `loom_search`; these paths do not replace
+the refused read with an empty or partial result.
 
 A search that reads the whole namespace (scope `private`, no agent, `user_id`,
 `session_id` or `session_ids`) over a namespace past `LOOM_SEARCH_SCOPE_CEILING_ROWS`

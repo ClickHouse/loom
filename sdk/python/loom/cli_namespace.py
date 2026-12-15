@@ -19,7 +19,8 @@ and the coverage sweep first, then every other field the server answers.
 
 `set` changes settings of a registered namespace, written as `name=value` tokens. It
 reads the row and sends the stored owner and tags with only the fields that differ, so
-every other setting keeps its value. It is a dry run until `--apply`.
+every other setting keeps its value. It is a dry run until `--apply`, which sends a
+person's change (`protected_prefixes`) only once the person at the terminal agrees.
 
 `tune` reads the drafts of changes to the namespace's guide, categories and other
 settings, and writes nothing. `--out FILE` keeps them with the values they were read
@@ -36,8 +37,9 @@ Every action takes `--json`, which prints what the server answered, or for a dry
 Exit codes: 0 when the row, a dry run, a listing or the drafts were printed, a change
 was applied or had nothing to change, every chosen draft is `applied` or `noop`, or the
 visit was recorded; 1 when the namespace has no row, the server refused the call or
-did not apply a changed field, or a chosen draft is `refused`, `not_proposed`,
-`not_applicable` or `failed`; 2 for a usage error, before any request.
+did not apply a changed field, the person at the terminal said no, or a chosen draft
+is `refused`, `not_proposed`, `not_applicable` or `failed`; 2 for a usage error,
+before any request, or a person's change with no terminal.
 """
 
 from __future__ import annotations
@@ -54,6 +56,8 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from loom import cli_output
+from loom._person_only import person_only_reason, require_terminal
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _line, _plural, _session, _session_options
 from loom.cli_declaration import agent_options
@@ -61,7 +65,6 @@ from loom.cli_fields import forms
 from loom.cli_memory import _write_owner_only
 from loom.cli_output import notes
 from loom.cli_skill import _shown
-from loom.cli_stewardship import _session_flags
 from loom.cli_suites import _ask
 
 OP = "namespace.list_mine"
@@ -211,6 +214,8 @@ keeps the stored mode; `name:='{}'` clears the object. `name:=null` is taken onl
 the inherited value. It is refused for every other setting, where the operation reads
 a null as "keep the stored value". `tag_registry` is not set here: the operation adds or
 replaces an entry and removes none, so it goes through `loom call namespace.register`.
+`protected_prefixes` is a person's change: `--apply` asks the person at the terminal
+before it sends one, and without a terminal sends nothing and exits 2.
 The namespace is the first argument and the org is `--org`: neither is a token.
 
 `--json` prints the row a dry run would send, and with `--apply` the operation's answer.
@@ -218,7 +223,8 @@ The caller is an admin of the namespace; a refusal is printed as the server gave
 
 Exit codes: 0 when the dry run was printed, the change was applied or nothing differed;
 1 when the namespace has no row, the server refused the call or did not apply a changed
-field; 2 for a usage error, before any request.
+field, or the person at the terminal said no; 2 for a usage error, before any request,
+or a person's change with no terminal.
 """
 
 _TUNE_DOC = """Read the drafts of changes to a namespace's settings, and apply the ones you choose.
@@ -440,13 +446,6 @@ def _role(row: Mapping[str, Any]) -> str:
     return role
 
 
-def _repeated(session: Sequence[str]) -> str:
-    """The session options this command was run with, as a command the output prints
-    repeats them, each word quoted for a shell: without them the printed command runs
-    on the default profile's server and reads the org from its token."""
-    return "".join(f" {_line(shlex.quote(word))}" for word in session)
-
-
 def render(org: str, rows: list[Any], session: Sequence[str]) -> str:
     """The table, then who can approve each waiting request, then the command that takes
     up the first namespace that reads `no` and whose taking up is the caller's own act,
@@ -476,7 +475,8 @@ def render(org: str, rows: list[Any], session: Sequence[str]) -> str:
     own = next((r for r in missing if not r.get("inherited")), None)
     if own is not None:
         lines.append(
-            f"Take one up: loom namespace take-up {_line(own.get('namespace'))}{_repeated(session)}"
+            f"Take one up: loom namespace take-up {_line(own.get('namespace'))}"
+            + cli_output.session_tail(session)
         )
     if any(r.get("inherited") for r in missing):
         lines.append(
@@ -490,7 +490,8 @@ def _list(args: argparse.Namespace, base_url: str | None) -> int:
     served = answer.get("rows")
     rows = served if isinstance(served, list) else []
     # `--json` prints the rows alone, so the answer's notes are printed with it too.
-    _say(_json(rows) if args.json else render(org, rows, _session_flags(args)), answer)
+    session = cli_output.session_words(args)
+    _say(_json(rows) if args.json else render(org, rows, session), answer)
     return 0
 
 
@@ -634,6 +635,10 @@ def _set(args: argparse.Namespace, base_url: str | None) -> int:
             body = register_row(str(agent.org), args.namespace, stored, after)
             answer = None
             if changed and not args.dry_run:
+                if reason := person_only_reason(REGISTER_OP, body):
+                    # an agent's shell may hold this session
+                    tokenless = agent.transport.token_claims() is None
+                    require_terminal("loom namespace set", reason, tokenless=tokenless)
                 # One attempt: a refusal is printed at once.
                 answer = await agent.call(REGISTER_OP, body, retry={"max_attempts": 1})
             return body, changed, held, answer
@@ -714,7 +719,8 @@ def render_drafts(
         file = _line(shlex.quote(out))
         lines.append(
             f"written to {file}; read the chosen drafts with "
-            f"`loom namespace tune {name}{_repeated(session)} --from {file} --only INDEX`, "
+            f"`loom namespace tune {name}{cli_output.session_tail(session)} "
+            f"--from {file} --only INDEX`, "
             "then add --apply"
         )
     elif any(_applies(d) for d in drafts):
@@ -743,7 +749,8 @@ def _tune_read(args: argparse.Namespace, base_url: str | None) -> int:
     if args.json:
         print(_json(answer))
     else:
-        _say(render_drafts(answer, args.namespace, args.out, _session_flags(args)), answer)
+        session = cli_output.session_words(args)
+        _say(render_drafts(answer, args.namespace, args.out, session), answer)
     return 0
 
 

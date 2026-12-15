@@ -495,26 +495,16 @@ async def insert_documented_versions(
 async def _settle_documents(
     committed: Any, documented: Sequence[bool], *, ch: _CHClient | None = None
 ) -> None:
-    """Clear only documents ClickHouse holds at their row's version (`held_documents`).
-    Failing that,
-    the delivery worker settles one it finds there and builds again one written below it
-    (an Undo's rows, re-emitted at their own)."""
+    """Clear only documents ClickHouse holds at their row's version (`held_document_keys`).
+    Failing that, the delivery worker settles one it finds there and builds again one
+    written below it (an Undo's rows, re-emitted at their own)."""
     owed = [(r, q) for r, q, d in zip(committed.rows, committed.seqs, documented, strict=True) if d]
     try:
-        client = ch or _default_client()
-        by_scope: dict[tuple[str, str], list[tuple[Any, ...]]] = {}
-        for r, _ in owed:
-            by_scope.setdefault((r["org"], r["namespace"]), []).append(pg_publish.document_id(r))
-        held_ids: set[tuple[Any, ...]] = set()
-        for (org, ns), ids in by_scope.items():
-            docs = await pg_publish.held_documents(org, ns, ids, ch=client)
-            held_ids |= {(org, ns, *d) for d in docs}
-        owed = [
-            (r, q)
-            for r, q in owed
-            if (r["org"], r["namespace"], *pg_publish.document_id(r)) in held_ids
-        ]
-        await pg_memory.complete([q for _, q in owed], pg_memory.SEARCH_DOC)
+        held = await pg_publish.held_document_keys(
+            [pg_publish.document_key(r) for r, _ in owed], ch=ch or _default_client()
+        )
+        settled = [q for r, q in owed if pg_publish.document_key(r) in held]
+        await pg_memory.complete(settled, pg_memory.SEARCH_DOC)
     except Exception as e:  # noqa: BLE001 — the commit stands; the worker settles or builds them
         _log.warning("documents left owed for the delivery worker: %s", error_summary(e))
 

@@ -203,6 +203,8 @@ const BUDGET: Record<string, { render: () => JSX.Element; view: View; allow: Rec
       "/v1/skill.list": 1,
       "/v1/cost.budget_status": 1,
       "/v1/agents.connected": 1,
+      // Whether upstream notes wait: one events-only health read the tab and the dot share.
+      "/v1/memory.health": 1,
     },
   },
   "Sidebar + Header (every page)": {
@@ -222,6 +224,8 @@ const BUDGET: Record<string, { render: () => JSX.Element; view: View; allow: Rec
       "/v1/skill.list": 1,
       "/v1/cost.budget_status": 1,
       "/v1/agents.connected": 1,
+      // The Review queue's upstream dot, on the agents badge's ticks.
+      "/v1/memory.health": 1,
       "/v1/grants.pending_for_me": 1,
       "/v1/code.repos": 1,
       "/v1/health": 1,

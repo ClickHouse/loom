@@ -567,28 +567,25 @@ def test_invalid_throughput_cannot_become_passing_number(value):
 
 
 @pytest.mark.asyncio
-async def test_actual_production_worker_body_runs_five_times_with_unchanged_batch(monkeypatch):
+async def test_actual_production_lane_pass_runs_five_times_with_unchanged_batch(monkeypatch):
     from server.core import pg
     from server.llm import customer
     from server.memory.app import pg_delivery as publish
     from server.memory.store import pg_memory
-    from server.memory.workers import pg_delivery as worker
     from server.settings import settings
 
     monkeypatch.setattr(settings, "pg_delivery_batch_rows", 2)
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(worker, "_read_backlog", AsyncMock())
     claim = AsyncMock(return_value=[object(), object()])
     monkeypatch.setattr(pg_memory, "claim_due", claim)
     attribution = []
 
-    async def publish_claims(claims, **_kw):
+    async def publish_pass(claims, **_kw):
         attribution.append(customer._attribution.get())
         assert len(claims) == 2
-        return 2, 0
+        return publish._Pass(worker=True, landed=2)
 
-    monkeypatch.setattr(publish, "publish_claims", publish_claims)
-    monkeypatch.setattr(publish, "publish_audit_outbox", AsyncMock(return_value=0))
+    monkeypatch.setattr(publish, "_publish_pass", publish_pass)
     times = iter([0, 2_000_000_000])
     monkeypatch.setattr(gate.time, "perf_counter_ns", lambda: next(times))
     events = []
@@ -612,15 +609,16 @@ async def test_actual_production_worker_body_runs_five_times_with_unchanged_batc
         {"claimed": 1, "published": 1},
         {"claimed": 2, "published": 1},
         {"claimed": 2, "published": 2, "failed": 1},
+        {"claimed": 2, "published": 2, "unanswered": 1},
     ],
 )
 async def test_worker_count_failure_invalidates_block_without_retries(monkeypatch, result):
-    from server.memory.workers import pg_delivery as worker
+    from server.memory.app import pg_delivery
     from server.settings import settings
 
     monkeypatch.setattr(settings, "pg_delivery_batch_rows", 2)
-    run = AsyncMock(return_value=worker.DeliveryResult(**result))
-    monkeypatch.setattr(worker, "run_pass", run)
+    run = AsyncMock(return_value=pg_delivery.LanePass(**result))
+    monkeypatch.setattr(pg_delivery, "lane_pass", run)
     with pytest.raises(gate.Invalid):
         await gate._delivery(args(), 2, emit=lambda *_a, **_kw: None, arm=0)
     assert run.await_count == 1

@@ -94,7 +94,11 @@ NO_REPORTS: dict[str, Any] = {
     "unavailable": "",
 }
 # The `flagged` section with no finding, which also carries the open reports.
-NO_FLAGGED: dict[str, Any] = {**NO_FINDINGS, "reports": NO_REPORTS}
+NO_FLAGGED: dict[str, Any] = {
+    **NO_FINDINGS,
+    "reports": NO_REPORTS,
+    "corrections_unavailable": False,
+}
 NO_PRIMER = {
     "guide_tokens": 0,
     "guide_budget_tokens": 200,
@@ -437,7 +441,9 @@ async def test_a_harmed_fact_is_flagged_and_its_apply_runs(
         # Nothing is under stewardship here and no reminder inbox is named.
         "stewardship: nothing waits",
         "reminders: off",
-        f"`loom curator status --namespace {space.ns} --json` prints each write's arguments.",
+        # The command carries the session options this run was given.
+        f"`loom curator status --namespace {space.ns} --json --org {space.org} "
+        f"--server {control_plane_url}` prints each write's arguments.",
         "",
     ]
     assert harmed["content_sha256"] not in printed.out

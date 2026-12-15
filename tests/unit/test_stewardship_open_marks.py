@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from server.core.datetimes import naive_utc_now
+from server.knowledge.domain.drafts import OpenRow
 from server.memory.api.models_stewardship import StewardshipAssignInput
 from server.memory.app import stewardship as app
 from server.observability import degradations
@@ -92,3 +93,58 @@ async def test_count_failure_serves_none_and_notes(
         noted = degradations.current()
     assert item.open_marks is None and item.state is not None
     assert noted == ["stewardship: open_marks_unread (RuntimeError)"]
+
+
+def _waiting(uri: str, n: int) -> OpenRow:
+    return OpenRow(
+        namespace=NS,
+        source_uri=uri,
+        draft_id=f"00000000-0000-4000-8000-00000000000{n}",
+        actor="process:ci-bot",
+        session_id="s-1",
+        base_revision=1,
+        change_note="",
+        created_at=naive_utc_now(),
+        bytes=10,
+        live_bytes=8,
+        clears=(),
+        keeps_open=(),
+    )
+
+
+async def test_document_items_count_open_drafts_on_the_list_for_writers_only(
+    world: _World, library: _Library, counts: _Counts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a writer's listed document item does not count the agents' drafts
+    waiting on it, a viewer's counts any or reads them, `attention` (the reminder's)
+    reads them, or a failed read fails the list instead of being noted."""
+    library.write("handbook/clean.md")
+    await _assign("document", URI)
+    await _assign("document", "handbook/clean.md")
+    world.holds("glossary/sla")
+    await _assign("memory", "glossary/sla")
+    library.drafts = [_waiting(URI, 1), _waiting(URI, 2)]
+    by_key = {i.target_key: i.open_drafts for i in await _listed()}
+    assert by_key == {URI: 2, "handbook/clean.md": 0, "glossary/sla": None}
+    derived = await app.attention(ORG, NS, naive_utc_now())
+    assert {i.open_drafts for i in derived.items} == {None}
+    assert len(library.drafts_asked) == 1
+
+    async def viewer(org: str, namespace: str, role: Any) -> bool:
+        return False
+
+    writer = app.authz.row_reach
+    monkeypatch.setattr(app.authz, "row_reach", viewer)
+    assert {i.open_drafts for i in await _listed()} == {None}
+    assert len(library.drafts_asked) == 1
+    monkeypatch.setattr(app.authz, "row_reach", writer)
+
+    async def away(*_: Any, **__: Any) -> list[OpenRow]:
+        raise RuntimeError("the drafts table is away")
+
+    monkeypatch.setattr(app.drafts, "open_rows_for", away)
+    with degradations.scoped():
+        listed = await _listed()
+        noted = degradations.current()
+    assert {i.open_drafts for i in listed} == {None}
+    assert noted == ["stewardship: open_drafts_unread (RuntimeError)"]

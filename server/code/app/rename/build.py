@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+import sys
 import time
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.code.app.index import gitrepo
 from server.code.app.index.bootstrap import holds
@@ -41,7 +43,13 @@ from server.code.domain.index.repos import repo_for_namespace
 from server.code.domain.rename import assemble
 from server.code.domain.rename.assemble import OWNER_KINDS, RENAME_GRAMMARS, RENAME_KINDS, Reads
 from server.code.domain.rename.bind import Placement, place
-from server.code.domain.rename.facts import FileFacts, failed_facts
+from server.code.domain.rename.facts import (
+    COMPONENT_SUFFIXES,
+    SCRIPT_GRAMMARS,
+    FileFacts,
+    failed_facts,
+    is_script,
+)
 from server.code.domain.rename.index_facts import Def, IndexFacts
 from server.code.domain.rename.limits import (
     BUILD_DEADLINE_S,
@@ -67,9 +75,40 @@ logger = logging.getLogger(__name__)
 
 _FALLBACK_SCAN_S = 1.0  # not a setting: the chunk scan of the index fallback
 _FALLBACK_MISSES = 2_000  # declined call sites of the name the fallback reads
+
+
+class _StarGrep(NamedTuple):
+    """What the star grep of a plan's grammar matches: the first line of every star
+    import, in the files it reads under each path prefix, in any case, which are every
+    file a plan of the grammar parses or keeps as `unsupported` (`assemble.file_kind`).
+    One in a comment or a string matches too: it adds a read, or a star_import site past
+    MAX_FOLLOW."""
+
+    pattern: str
+    files: tuple[str, ...]
+
+
+# Python: `import *`, or `import \` that a backslash continues onto the star's line; an
+# import of names a backslash continues matches too.
+_PY_STARS = _StarGrep(r"import[[:space:]]*[*\\]", ("*.py", "*.pyi", "*.pyw", "*.pyx", "*.ipynb"))
+# TypeScript and JavaScript: `export *`, a barrel's re-export; `export * as ns`, which binds
+# one name, matches too. A namespace import (`import * as m`) binds one name and does not.
+_JS_STARS = _StarGrep(
+    r"export[[:space:]]*\*",
+    ("*.ts", "*.tsx", "*.mts", "*.cts", "*.js", "*.jsx", "*.mjs", "*.cjs")
+    + tuple(f"*{suffix}" for suffix in COMPONENT_SUFFIXES),
+)
+_STAR_GREPS = {"python": _PY_STARS, **dict.fromkeys(SCRIPT_GRAMMARS, _JS_STARS)}
+_WILDCARD = re.compile(r"[*?[\\]")  # what a pathspec reads as a wildcard or an escape
 # (git dir, as_of, old name, the entry's path prefixes) -> the paths that hold the name
 _CANDIDATES: TtlCache[tuple[str, str, str, tuple[str, ...]], tuple[str, ...]] = TtlCache(
     900, name="code.rename_candidates", maxsize=256
+)
+# (git dir, as_of, the entry's path prefixes, the grep's pattern) -> the files its
+# `_StarGrep` matches: no target is in the key, so every plan of a grammar at the commit
+# shares one grep
+_STARS: TtlCache[tuple[str, str, tuple[str, ...], str], frozenset[str]] = TtlCache(
+    900, name="code.rename_stars", maxsize=64
 )
 # a nested target is named in its own file alone: nothing imports it
 _NO_MODULES = ModuleSet(
@@ -82,6 +121,7 @@ _NO_MODULES = ModuleSet(
     unbound_vars=frozenset(),
     unbound_sites=frozenset(),
     lost=frozenset(),
+    lost_twins=frozenset(),
     follow=(),
 )
 
@@ -254,6 +294,11 @@ class _Build:
     parse_deadline: float = 0.0  # set when the first parse starts
     late: list[str] = field(default_factory=list)
     causes: list[str] = field(default_factory=list)
+    # the module-set files whose importers were read, and each importer the build had not
+    # read when it found it -> whether its text at as_of holds a star import
+    importers_of: set[str] = field(default_factory=set)
+    importers: dict[str, bool] = field(default_factory=dict)
+    stars_cut: bool = False  # the star grep did not finish: this build does not run it again
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -277,17 +322,24 @@ class _Build:
         assert self.ix is not None
         return replace(self.ix, includes=dict(self.includes), roots=self.roots(), indexed=self.live)
 
+    def stars(self) -> list[str]:
+        """The importers of the module set the build had not read whose text holds a star
+        import (`_star_importers`)."""
+        return sorted(p for p, star in self.importers.items() if star)
+
 
 async def build(req: Request, t: Target, head: str) -> tuple[Plan, dict[str, bytes]]:
-    """The plan of `t` at `head`, and the old content of each code candidate it read, by
-    blob id. A plan a later call may answer otherwise (no mirror yet, a parse past the
-    deadline) is served and not kept (`degradations.unkeepable`)."""
+    """The plan of `t` at `head`, and the old content of every file it read, by blob id.
+    A plan a later call may answer otherwise (no mirror yet, a parse past the deadline)
+    is served and not kept (`degradations.unkeepable`)."""
     cfg = repo_for_namespace(req.org, req.ns)
     git_dir, _why = await history_dir(cfg, clone=False)
     if not git_dir or not await holds(cfg, head):
         degradations.unkeepable()
         return assemble.refusal("mirror_behind" if git_dir else "no_mirror", head, t.info), {}
     b = _Build(req, t, head, git_dir, cfg)
+    if is_script(t.grammar):  # scope rules bind it, no type checker: never complete
+        b.causes.append("scope_only")
     plan = await _plan(b)
     return plan, {oid: data for oid, data in b.sources.values()}
 
@@ -351,7 +403,7 @@ async def _planned(b: _Build, live: asyncio.Task[tuple[frozenset[str], Layout | 
         resolve=resolve,
         sources=dict(b.sources),
         texts=texts,
-        unparsed=states.unparsed | notebooks,
+        unparsed=states.unparsed | notebooks | _unchecked(b, late),
         denied=states.denied,
         late=late,
         causes=tuple(b.causes),
@@ -383,8 +435,10 @@ async def _index_wave1(b: _Build) -> IndexFacts:
     however the call named it. A new-name census cut at MAX_SAME_NAME_DEFS is
     `new_name_too_common`, which a member or fixture target's plan keeps: its shadowing
     check finds a member of the family or a fixture of the new name in a file that does
-    not hold the old name only through it. The parse decides the target's scope, so
-    `assemble.plan_from_facts` drops the cause for any other."""
+    not hold the old name only through it. So does a module target's with a JavaScript
+    barrel, whose other `export *` may reach a module defining the new name. The parse
+    decides the target's scope and the module set, so `assemble.plan_from_facts` drops
+    the cause for any other (`conflicts.reads_census`)."""
     req, t = b.req, b.t
     with code_span("rename.index"):
         (same, too_common), (new_defs, new_too_common) = await asyncio.gather(
@@ -420,9 +474,12 @@ async def _live(b: _Build) -> tuple[frozenset[str], Layout | None]:
     files among them declare, read as the ingest reads them for its import ladder: the
     manifests' text from the mirror at as_of (`py_layouts`). No layout when the mirror
     does not answer: an import through a declared root is then unresolved, and the plan
-    is not kept."""
+    is not kept. A TypeScript or JavaScript plan resolves its imports against include
+    edges and live paths alone, and reads no manifest."""
     req = b.req
     live = frozenset(await req.repo.live_path_set(req.org, req.ns))
+    if is_script(b.t.grammar):
+        return live, None
     manifests = layout_manifests(live)
     with code_span("rename.layout"):
         try:
@@ -716,36 +773,138 @@ async def _modules(b: _Build, placed: Placement) -> tuple[ModuleSet, Resolver]:
     """The module set of the old name (a member target: of its owner) and the resolver it
     was built with, reading the files it follows up to MODULE_ROUNDS times; a file still
     asked for after that is followed and not read, so the imports through it are
-    unbound."""
+    unbound. A module target's rounds follow too what its shadowing check reads: the
+    files that star-import a file of its set (`_star_importers`), and the modules the
+    `export *` lines of a JavaScript barrel or file of the set reach, whether or not the
+    index defines the new name there (`module_set(barrels=True)`)."""
     if placed.scope == "nested":
         ix = b.index()
-        return _NO_MODULES, resolver(ix.includes, ix.roots, ix.indexed)
+        return _NO_MODULES, resolver(ix.includes, ix.roots, ix.indexed, b.facts)
     member = placed.scope == "member"
     name = placed.owner if member else b.t.info.old_name
     decls = placed.owner_decls if member else placed.decls
+    barrels = not member
     followed: set[str] = set()
     with code_span("rename.modules"):
         for _ in range(MODULE_ROUNDS):
-            found, resolve = await _module_set(b, name, decls, followed)
-            if not found.follow:
+            found, resolve = await _module_set(b, name, decls, followed, barrels)
+            if not member:
+                await _star_importers(b, found.paths)
+            skip = followed | {p for p, _ in found.follow}
+            code = [
+                p
+                for p in b.stars()
+                if p not in skip and assemble.file_kind(p, b.t.grammar) == "code"
+            ]
+            # as many as the follow budget leaves; the rest stay unread, `star_import` sites
+            room = max(0, MAX_FOLLOW - b.followed - len(found.follow))
+            asks = [*found.follow, *((p, ()) for p in code[:room])]
+            if not asks:
                 return found, resolve
-            await _follow(b, found.follow)
-            followed.update(p for p, _ in found.follow)
-        found, resolve = await _module_set(b, name, decls, followed)
+            await _follow(b, asks)
+            followed.update(p for p, _ in asks)
+        found, resolve = await _module_set(b, name, decls, followed, barrels)
         if found.follow:  # asked for past MODULE_ROUNDS: followed and not read
             found, resolve = await _module_set(
-                b, name, decls, followed | {p for p, _ in found.follow}
+                b, name, decls, followed | {p for p, _ in found.follow}, barrels
             )
+        if not member:  # the star importers of files the last round added stay unread
+            await _star_importers(b, found.paths)
         return found, resolve
 
 
+async def _star_importers(b: _Build, paths: Iterable[str]) -> None:
+    """Record in `b.importers` each file the build has not read, candidates aside, whose
+    include edges reach a file of `paths`, the module set, with whether its text at as_of
+    holds a star import (`_star_files`): the shadowing check reads every file that
+    star-imports a file of the set, those that never name the old name included
+    (`conflicts.shadowing`). An edge read cut at its bound leaves importers unchecked, so
+    the plan is `edges_capped`. A notebook is grepped too and never followed
+    (`_unchecked`). When the grep does not finish, each importer counts as a star
+    importer."""
+    new = sorted(set(paths) - b.importers_of)
+    if not new:
+        return
+    b.importers_of.update(new)
+    req = b.req
+    found, cut = await index_reads.importers(req.repo, req.org, req.ns, new)
+    if cut and "edges_capped" not in b.causes:
+        b.causes.append("edges_capped")
+    # a candidate has its facts or its own site; a notebook (`unsupported`) is grepped too
+    unread = sorted(
+        p
+        for p in found.difference(b.importers, b.facts, b.sources, b.meta)
+        if assemble.file_kind(p, b.t.grammar) != "text"
+    )
+    if not unread:
+        return
+    with_star = await _star_files(b)
+    stars = unread if with_star is None else with_star.intersection(unread)
+    b.importers.update(dict.fromkeys(unread, False) | dict.fromkeys(stars, True))
+
+
+async def _star_files(b: _Build) -> frozenset[str] | None:
+    """The files under the entry's path prefixes whose text at as_of holds a star import
+    line: one `git grep -E` of the files of the target's grammar (`_StarGrep`) per
+    commit, cached for every plan of the grammar at it, in what the build deadline
+    leaves. None when it fails or runs out of time: noted, so the plan is not kept,
+    cached nowhere, and not run again by this build."""
+    grep = _STAR_GREPS[b.t.grammar]
+    key = (b.git_dir, b.head, b.cfg.path_prefixes, grep.pattern)
+    if (hit := _STARS.get(key)) is not None or b.stars_cut:
+        return hit  # None after this build's grep did not finish
+    # an entry without prefixes is the whole tree; a prefix is taken as written
+    prefixes = [_WILDCARD.sub(r"\\\g<0>", p) for p in b.cfg.path_prefixes or ("",)]
+    with code_span("rename.stars"):
+        try:
+            found = await gitrepo.grep_paths(
+                b.git_dir,
+                b.head,
+                grep.pattern,
+                tuple(f":(icase){p}{glob}" for p in prefixes for glob in grep.files),
+                limit=sys.maxsize,  # the set answers for any importer
+                timeout_s=max(0.1, b.req.started + BUILD_DEADLINE_S - time.monotonic()),
+                extended=True,
+            )
+        except gitrepo.GitError as e:  # a timeout or a failed run
+            degradations.partial("git_mirror", "rename_star_grep_cut", e)
+            b.stars_cut = True
+            return None
+    stars = frozenset(found)
+    _STARS.put(key, stars)
+    return stars
+
+
+def _unchecked(b: _Build, late: Collection[str]) -> dict[str, tuple[str, bytes]]:
+    """A `star_import` site at line 0 of each star importer of the module set the build
+    did not parse (`_Build.stars`): a notebook, past MAX_FOLLOW or the read cap, over the
+    size limit, not UTF-8, or a parse that failed. The shadowing check did not read what
+    it binds or reads under the new name. One parsed late has its `parse_deadline` site."""
+    return {
+        p: ("star_import", b"")
+        for p in b.stars()
+        if p not in late and ((ff := b.facts.get(p)) is None or ff.status != "ok")
+    }
+
+
 async def _module_set(
-    b: _Build, name: str, decls: frozenset[tuple[str, int]], followed: set[str]
+    b: _Build,
+    name: str,
+    decls: frozenset[tuple[str, int]],
+    followed: set[str],
+    barrels: bool,
 ) -> tuple[ModuleSet, Resolver]:
     ix = b.index()
-    resolve = resolver(ix.includes, ix.roots, ix.indexed)
+    resolve = resolver(ix.includes, ix.roots, ix.indexed, b.facts)
     found = await parse_pool.run(
-        module_set, name, decls, b.facts, resolve, followed=frozenset(followed)
+        module_set,
+        name,
+        decls,
+        b.facts,
+        resolve,
+        followed=frozenset(followed),
+        indexed=ix.indexed,
+        barrels=barrels,
     )
     return found, resolve
 

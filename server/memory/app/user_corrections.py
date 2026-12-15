@@ -148,12 +148,12 @@ class Found:
 
 async def find_corrections(state: WorkflowState) -> Found:
     """The user corrections of a capture asked for them, from a model call of their own
-    beside the fact call, whose prompt and input stay as they are: the items the reply
-    lists (unchecked: `record` validates them). Its system prompt ends with the operator's
-    extraction policy, as the fact call's does. No call for any other capture (items None),
-    nor for a window where no user turn answers an assistant turn ([]: no turn there can be
-    one). Fail-open: a failed call or a reply without the list notes
-    `user_corrections_unread` and gives items None, so the window records nothing."""
+    beside the fact call, whose prompt and input stay as they are: every object the reply
+    lists, unchecked (`record` validates the first `MAX_ITEMS`). Its system prompt ends
+    with the operator's extraction policy, as the fact call's does. No call for any other
+    capture (items None), nor for a window where no user turn answers an assistant turn
+    ([]: no turn there can be one). Fail-open: a failed call or a reply without the list
+    notes `user_corrections_unread` and gives items None, so the window records nothing."""
     if not state.ask_user_corrections:
         return Found()
     answered = uc.answered_turns(state.messages, state.last_messages)
@@ -179,7 +179,7 @@ async def find_corrections(state: WorkflowState) -> Found:
         items = reply_payload(reply.text).get("user_corrections")
         if not isinstance(items, list):
             raise ExtractionError(f"no user_corrections list in the reply: {reply.text[:200]!r}")
-        kept = [i for i in items if isinstance(i, dict)][: uc.MAX_ITEMS]
+        kept = [i for i in items if isinstance(i, dict)]
     except customer.HOLDS:
         raise  # a held call is not a provider failure: the capture waits, as for its facts
     except Exception as e:  # noqa: BLE001 — the capture's facts stand without its corrections
@@ -195,10 +195,12 @@ async def find_corrections(state: WorkflowState) -> Found:
 
 async def record(state: WorkflowState, msgs: list[dict[str, Any]], evidence_ids: list[str]) -> None:
     """Write the user turns of a capture asked for user corrections and the corrections the
-    call found in them, through the refusal fence; nothing when the call was not answered
-    (`find_corrections`). An error, in a read the rows need (the served probe, the
-    recording switch, the blacklist, the forgotten values) or in their write, is logged and
-    noted as `user_corrections_record_failed`, never raised: the capture stands."""
+    call found in them, through the refusal fence, and retire what an earlier examination
+    of the window found in a turn this call examined and listed no item for (`_retired`);
+    nothing when the call was not answered (`find_corrections`). An error, in a read the
+    rows need (the served probe, the earlier corrections, the recording switch, the
+    blacklist, the forgotten values) or in their write, is logged and noted as
+    `user_corrections_record_failed`, never raised: the capture stands."""
     if not state.ask_user_corrections or state.user_corrections is None:
         return
     set_query_tag("memory.user_corrections.record")
@@ -246,14 +248,15 @@ async def _record(
         "version": uc.CAPTURE_VERSION,
     }
 
+    def event(i: int, kind: str) -> str:
+        return uc.event_id(state.org, state.namespace, state.session_id, uc.turn_key(msgs[i]), kind)
+
     def row(i: int, kind: str, **fields: Any) -> dict[str, Any]:
         m = msgs[i]
         return store.event_row(
             **base,
             kind=kind,
-            event_id=uc.event_id(
-                state.org, state.namespace, state.session_id, uc.turn_key(m), kind
-            ),
+            event_id=event(i, kind),
             observed_at=uc.observed_at(m, state.observation_date, now),
             msg_id=str(m.get("msg_id") or ""),
             evidence_id=evidence.get(i, ""),
@@ -281,8 +284,29 @@ async def _record(
         )
         for c, text in zip(found, texts, strict=True)
     ]
+    # A turn an item names was reported, even when the item does not hold or is past
+    # `MAX_ITEMS`: only a turn the call listed nothing for loses its earlier correction.
+    reported = uc.listed_turns(items, len(msgs))
+    unreported = [i for i, _ in uc.answered_turns(msgs, state.last_messages) if i not in reported]
+    retired = await _retired(state, [event(i, "correction") for i in unreported])
     await blank_forgotten(corrections)
-    await store.insert(turns + corrections)
+    await store.insert(turns + corrections + retired)
+
+
+async def _retired(state: WorkflowState, events: list[str]) -> list[dict[str, Any]]:
+    """The rows that retire the live corrections `events` of turns this call examined and
+    listed no item for, which an earlier examination of the window (a replay, a re-extract)
+    wrote for the capture's author: each written again dismissed by `REEXAMINED_BY`,
+    without its text, at the capture's version. The latest examination stands: one that
+    reports the turn again replaces the row, and a person's dismissal, at a higher
+    version, outlives both."""
+    if not events:
+        return []
+    rows = await store.rows_to_rewrite(
+        state.org, state.namespace, "event", author=session_owner(), events=events
+    )
+    changes = {"dismissed": 1, "dismissed_by": uc.REEXAMINED_BY, "version": uc.CAPTURE_VERSION}
+    return [store.event_row(**{**r, **dict.fromkeys(_TEXT, ""), **changes}) for r in rows]
 
 
 async def _texts(

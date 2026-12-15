@@ -109,7 +109,8 @@ Server setup is covered in the
 
 `Client::builder(org, namespace, agent)` accepts `base_url`, `api_key`, `timeout`,
 `user_id`, `session_id`, `run_id`, `retry`, `pacing`, `ratelimit_max_wait`,
-`profile`, `credential_provider` and `consumer`.
+`profile`, `credential_provider`, `consumer`, `session_protection` and
+`declare_session_protection`.
 The default timeout is 60 seconds per attempt. It covers the whole HTTP request
 and response body. An explicit `.base_url(...)` selects the server. Otherwise,
 the SDK uses the profile or provider's server when it has one, then
@@ -189,6 +190,128 @@ and booleans. Top-level `null` is not accepted. Options are sent only when `Some
 zero, false and empty collections remain values. Unset options use server defaults.
 Search requests support top-k, tags, memory type and search mode.
 
+`set`, `get`, `search` and `delete` take those inputs only. The past-time inputs
+(`known_as_of`, `as_of`, `as_of_basis`, `stated_dates_only`, `version`) and the
+review inputs (`reviewed_only`, `include_proposed`, `proposed`, `citations`) are
+on the generated requests `MemorySearchInput`, `MemoryGetInput` and
+`MemorySetInput`, sent with `memory_search(...)`, `memory_get(...)`,
+`memory_set(...)` or `send`. `Client::call` sends any field by name
+(see [Generic calls](#generic-calls)).
+
+```rust
+use clickhouse_loom::{CallOptions, MemorySearchInput};
+
+let result = MemorySearchInput::new("deploy window")
+    .known_as_of("2030-01-01T09:00:00Z")
+    .reviewed_only(true)
+    .send(&bot, CallOptions::default())
+    .await?;
+println!("{} hits, degraded: {:?}",
+    result.data.results.len(), result.metadata.degraded);
+```
+
+### Session protection
+
+A deployment with mirrored sources answers a session-content operation only to a
+client that declares session protection. The declaration is a promise: text of a
+private source reaches nothing the application sends later on its own.
+
+- `.session_protection(store)` gives the client a `SessionProtectionStore`, the
+  durable state of one conversation. The application owns it and gives the same
+  store to every client of that conversation. A store alone sends no declaration.
+- `.declare_session_protection(true)` sends `X-Loom-Session-Protection: v1` on
+  every request. Without a store, `build` fails with `Error::Configuration`.
+
+A store has two methods and two states. `read` returns `Clean` or `Protected`, and
+an error for a missing, damaged or unreadable state. `mark` returns only after the
+protected state is durably stored; the client calls it for every flagged answer and
+for every answer it cannot check. The state only moves from clean to protected. The
+client calls both methods on Tokio's blocking thread pool, so a store may read a
+file or a database. The client's timeouts bound the HTTP exchange and not the
+store: a store call that does not return holds the client's call that waits for it.
+
+```rust
+use clickhouse_loom::{
+    Client, Error, SessionProtectionState, SessionProtectionStore, SetRequest,
+};
+use std::{fs, io::Write, path::PathBuf};
+
+type StoreError = Box<dyn std::error::Error + Send + Sync>;
+
+/// A file the application created, holding `clean`, when the conversation began.
+struct StateFile(PathBuf);
+
+impl SessionProtectionStore for StateFile {
+    fn read(&self) -> Result<SessionProtectionState, StoreError> {
+        match fs::read_to_string(&self.0)?.as_str() {
+            "clean" => Ok(SessionProtectionState::Clean),
+            "protected" => Ok(SessionProtectionState::Protected),
+            _ => Err("unknown session protection state".into()),
+        }
+    }
+
+    fn mark(&self) -> Result<(), StoreError> {
+        // Opened without truncation: a concurrent `read` never sees an empty file.
+        let mut file = fs::OpenOptions::new().write(true).open(&self.0)?;
+        file.write_all(b"protected")?;
+        Ok(file.sync_all()?)
+    }
+}
+
+async fn example(state: PathBuf) -> Result<(), Error> {
+    let client = Client::builder("my-org", "my-namespace", "my-agent")
+        .session_protection(StateFile(state))
+        .declare_session_protection(true)
+        .build()?;
+    client.set(SetRequest::new("deploy_window", "Deploy Tue/Thu")).await?;
+    Ok(())
+}
+```
+
+With a store, the client:
+
+- marks the store before it returns an answer the server flagged with
+  `mirrored: true`, and before it yields the `AssistantEvent::Mirrored` of an
+  assistant stream;
+- withholds an answer or a stream event it cannot check, marks the store and does
+  not retry: a body that is not one JSON object, a body that did not arrive whole
+  and a flagged answer whose mark the store did not confirm. On the assistant's
+  route these are also an answer that is not an event stream, a stream whose body
+  fails while it is read (a read timeout, a transport failure, the body limit, a
+  byte that is not UTF-8), a body that ends inside an event and an event with
+  empty data;
+- marks the store for an answer that ends before it was checked to its end: a
+  call or a stream the caller drops once the answer began, a stream past its
+  total deadline, and a stream the client stops reading at an event it checked
+  (the text limit, an event of a known kind it cannot read). The caller does not
+  wait for this mark: the client holds back its own automatic sends at once and
+  hands `mark` to the blocking pool or, where no Tokio runtime is entered on the
+  thread that drops it, calls `mark` on that thread before the drop returns;
+- marks nothing for a stream that ends between events: at `[DONE]`, at the
+  server's error event, or where the body ends before `[DONE]`, which returns
+  `AssistantStreamError::Incomplete`;
+- checks every operation answer, every refusal and every body `request_json`
+  decodes; on `request`, it checks a body whose media type names JSON and refuses
+  an event stream read whole (read the assistant's stream through `assistant()`).
+  A document `knowledge_download` served with status 200 is the stored file's
+  bytes and is returned as they are.
+
+`client.with_automatic_capture()` returns a client for what the application sends
+on its own: a hook, a callback, a background flush. Its calls of a session-content
+operation, of an operation this crate does not know and of every route request are
+refused once the store reads protected or cannot be read, and always on a client
+without a store. Calls an agent chose go through the client it was made from,
+which the store's state never refuses. Clones share the store: `with_retry`,
+`with_automatic_capture`, a run handle and the blocking client's calls.
+
+Both failures are `Error` variants, not `Error::Api`, and neither is retryable.
+The file ingest helpers return them inside `Error::Ingest`; read its `source`.
+
+| Variant                               | Category     | Meaning                                                    |
+| ------------------------------------- | ------------ | ---------------------------------------------------------- |
+| `Error::SessionProtectionUnavailable` | `Dependency` | An answer was withheld, or an automatic call had no store. |
+| `Error::AutomaticCaptureSuppressed`   | `Input`      | An automatic call, or a resend of one, was refused.        |
+
 ## Request and response types
 
 Public request, response and API error structs are `#[non_exhaustive]`.
@@ -226,10 +349,12 @@ underscores: `memory.pin` becomes `memory_pin`, and `task.create` becomes
 `task_create`. Every method accepts its typed request and also provides a
 `*_with_options` variant.
 
-The client carries `knowledge.source.live` and the `knowledge.source.worker_*`
-methods and sends no session protection declaration. A deployment with mirrored
-sources on answers those methods `denied` and refuses a session-content
-operation such as `memory.set` with 409 `SESSION_PROTECTION_REQUIRED`.
+A deployment with mirrored sources on answers `knowledge.source.live` and the
+`knowledge.source.worker_*` methods `denied`, and a session-content operation
+such as `memory.set` with 409 `SESSION_PROTECTION_REQUIRED`, to a client that
+sends no declaration. A client built with `.session_protection(store)` and
+`.declare_session_protection(true)` sends it; see
+[Session protection](#session-protection).
 
 The memory facade preserves its public request and response types, and offers
 key-only reads and deletes. It shares the transport with the generated methods:
@@ -414,6 +539,13 @@ schema version, app duration from Server-Timing, rate-limit headers, hint header
 and the total number of HTTP attempts, including pacing rounds. It describes the
 final attempt. Missing or invalid headers stay absent. Without an echoed ID,
 `request_id` is the sent ID.
+
+`CallMetadata` also contains the answer's `degraded` and `ignored_args` notes:
+the fallbacks the answer was served from, and the request fields the server
+served the call without. Both are read from the body of a successful answer of
+any operation and are empty otherwise. Methods without options return the
+response alone: call the `*_with_options` method or `send` to read the notes.
+Routes outside the op registry carry none.
 
 `CallFailure.error` preserves the original `Error` classification and source.
 Its metadata is absent for validation and encoding failures. A network failure
@@ -699,6 +831,8 @@ without requiring Loom or a database.
 Generated contract tests decode every operation's request and response and compare
 response defaults with the server schema. HTTP tests check run targets, recall
 filters and write authorship in both client configurations.
+The session protection vector test reads `sdk/testdata/session_protection_vectors.json`,
+which every Loom client shares, so the tests run from a repository checkout.
 
 The authenticated integration job runs `tests/live.rs` against a disposable
 Loom tenant. It checks memory persistence through the legacy and full wire APIs,

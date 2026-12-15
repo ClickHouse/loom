@@ -20,6 +20,9 @@ served and reported — a client a release behind the server keeps working.
 The names a call may carry (`known_fields`, `TRANSPORT_KEYS`, `IDENTITY_KEYS`) are
 defined in `server.operations.arguments`, which `skill.check` reads too.
 
+MCP's `loom_search` answer names one more: the `namespace` the screen dropped from the
+call (`search_ignored_block`).
+
 An identity field UTF-8 cannot encode is refused by name (`unencodable_identity`).
 """
 
@@ -27,6 +30,7 @@ from __future__ import annotations
 
 import difflib
 import json
+from contextvars import ContextVar
 from typing import Any
 from urllib.parse import quote
 
@@ -193,6 +197,24 @@ def ignored_block(op: Any, args: Any) -> dict[str, Any]:
     if guesses:
         block["did_you_mean"] = guesses
     return block
+
+
+# Whether the MCP screen dropped this call's `namespace`: `loom_search` reads the
+# caller's home and own memory namespaces, never one it names
+# (`server.transport.mcp_auth._screen_tool_call`, which sets it for every call).
+SEARCH_NAMESPACE_DROPPED: ContextVar[bool] = ContextVar(
+    "loom_search_namespace_dropped", default=False
+)
+
+
+def search_ignored_block(op: Any, args: Any) -> dict[str, Any]:
+    """`ignored_block` for a `loom_search` call over MCP, with the `namespace` the screen
+    dropped named first. `namespace` is an identity key, which `unknown_args` never names,
+    so it cannot be there twice."""
+    block = ignored_block(op, args)
+    if not SEARCH_NAMESPACE_DROPPED.get():
+        return block
+    return {**block, "ignored_args": ["namespace", *block.get("ignored_args", [])]}
 
 
 def refusal(op: Any, block: dict[str, Any]) -> dict[str, Any] | None:

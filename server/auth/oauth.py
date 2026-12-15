@@ -57,7 +57,6 @@ from server.auth.oauth_store import (
     SessionRetired,
     token_id,
 )
-from server.auth.public_url import on_own_host
 from server.core import admission, pg, shielded, write_deadline
 from server.core.errors import (
     BackendUnavailableError,
@@ -143,19 +142,11 @@ def own_issuer(request: Request) -> str:
     return settings.oauth_issuer.rstrip("/") or public_base_url(request)
 
 
-async def issuer(request: Request) -> str:
-    """The issuer of this request's host: an org host's own origin where it signs in
-    itself (`org_host.is_issuer`), else `own_issuer`."""
-    org = org_host.current()
-    if org and await org_host.is_issuer(org):
-        return org_host.origin(org)
-    return own_issuer(request)
-
-
-def resource_base(request: Request) -> str:
-    """The base of this host's MCP resource and its protected-resource metadata: an org
-    host's own origin, whichever host signs in for it, so the resource a client is told
-    is the URL it called (RFC 9728 3.3); elsewhere `own_issuer`."""
+def issuer(request: Request) -> str:
+    """The issuer of this request's host, and the base of its MCP resource and
+    protected-resource metadata: an org host's own origin, so the resource a client is
+    told is the URL it called (RFC 9728 3.3); elsewhere `own_issuer`. An org host signs in
+    itself, through the deployment's IdP by the hand-off (`start_oidc_login`)."""
     org = org_host.current()
     return org_host.origin(org) if org else own_issuer(request)
 
@@ -171,26 +162,6 @@ async def sso_offered() -> bool:
     """Whether this host's sign-in pages send people to an identity provider: the org's
     own connection on its host, else the deployment's `oauth_login_provider`."""
     return settings.oauth_login_provider == "oidc" or await host_connection() is not None
-
-
-async def handed_off(request: Request) -> JSONResponse | None:
-    """The 404 an org host answers on a sign-in step it hands to the deployment's own
-    host (an issuer's metadata, authorize, device start), naming that host's issuer; None
-    where this host signs in itself. /oauth/token and /oauth/revoke are never handed off:
-    a grant carries no host, so a session keeps refreshing where it signed in."""
-    org = org_host.current()
-    if not org or await org_host.is_issuer(org):
-        return None
-    own = own_issuer(request)
-    return JSONResponse(
-        {
-            "error": "sign_in_elsewhere",
-            "error_description": f"{org_host.origin(org)} hands sign-in to {own}",
-            "authorization_server": own,
-        },
-        status_code=404,
-        headers={"Cache-Control": "no-store"},
-    )
 
 
 async def form_body(request: Request) -> dict[str, str]:
@@ -286,15 +257,13 @@ def protected_resource_metadata(issuer: str, resource: str) -> dict[str, Any]:
 # --------------------------------------------------------------------------
 @router.get("/.well-known/oauth-authorization-server")
 async def as_metadata(request: Request) -> JSONResponse:
-    return await handed_off(request) or JSONResponse(
-        authorization_server_metadata(await issuer(request))
-    )
+    return JSONResponse(authorization_server_metadata(issuer(request)))
 
 
 @connect_router.get("/.well-known/oauth-protected-resource")
 async def prm_metadata(request: Request) -> JSONResponse:
-    resource = f"{resource_base(request)}/mcp"
-    return JSONResponse(protected_resource_metadata(await issuer(request), resource))
+    resource = f"{issuer(request)}/mcp"
+    return JSONResponse(protected_resource_metadata(issuer(request), resource))
 
 
 _MAX_REDIRECT_URIS = 10
@@ -311,7 +280,7 @@ def _destination(redirect_uri: str) -> str:
     return urlsplit(redirect_uri).netloc or redirect_uri.split(":", 1)[0]
 
 
-def _back_to_client(redirect_uri: str, params: dict[str, str], state: str) -> RedirectResponse:
+def back_to_client(redirect_uri: str, params: dict[str, str], state: str) -> RedirectResponse:
     """Send the browser back to the MCP client with `params` (and its state)."""
     if state:
         params = {**params, "state": state}
@@ -404,8 +373,6 @@ async def authorize_form(
     scope: str = "",
     resource: str = "",
 ) -> Response:
-    if refused := await handed_off(request):
-        return refused
     if response_type != "code":
         raise OAuthError("unsupported_response_type")
     client = await _validate_authorize_params(
@@ -469,8 +436,6 @@ def org_field() -> str:
 
 @connect_router.post("/oauth/authorize")
 async def authorize_submit(request: Request) -> Response:
-    if refused := await handed_off(request):
-        return refused
     f = await form_body(request)
     client_id = f.get("client_id", "")
     redirect_uri = f.get("redirect_uri", "")
@@ -549,7 +514,7 @@ async def _redirect_with_code(
             "connection_issuer": via.issuer,
         },
     )
-    return _back_to_client(client["redirect_uri"], {"code": code}, state)
+    return back_to_client(client["redirect_uri"], {"code": code}, state)
 
 
 # --------------------------------------------------------------------------
@@ -579,7 +544,7 @@ def _state_cookie(state: str) -> str:
 
 
 _PENDING_PURPOSE = "oidc sign-in in flight"
-_COOKIE_MAX = 3800  # browsers drop a cookie past 4 KB
+COOKIE_MAX = 3800  # not a setting: browsers drop a cookie past 4 KB
 _starts_by_address = Attempts("oidc.start", 300, 900)
 # Callbacks that failed (cancelled, or a code the IdP would not exchange): a
 # flood of them costs audit rows and calls to the IdP.
@@ -601,13 +566,21 @@ def _pending_from(request: Request, state: str) -> dict[str, Any] | None:
 
 
 async def start_oidc_login(
-    kind: str, address: str, *, connection: org_connections.Connection | None = None, **data: str
+    kind: str,
+    address: str,
+    *,
+    connection: org_connections.Connection | None = None,
+    prompt: str = "",
+    **data: str,
 ) -> Response:
     """Send the browser to the IdP, the org's own `connection`'s or the deployment's;
     `data` comes back to the callback. The round trip rides the browser's own cookie,
     sealed, so starting a sign-in writes nothing on the server: only a callback the IdP
     sent back does. It names the connection at its version, so the callback exchanges
-    its code only at the IdP the sign-in started at."""
+    its code only at the IdP the sign-in started at. On an org host with no connection the
+    round trip runs on the cell host and its answer is handed back
+    (`platform_signin.start_hand_off`).
+    `prompt`: the IdP's `prompt` parameter, if any."""
     from server.auth import oidc
 
     if not await _starts_by_address.allow(address_key(address)):
@@ -618,6 +591,10 @@ async def start_oidc_login(
             429,
             headers={"Retry-After": "900"},
         )
+    if org_host.current() and connection is None:
+        from server.auth import platform_signin
+
+        return platform_signin.start_hand_off(org_host.current(), kind, data)
     oidc_state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(48)
@@ -634,9 +611,10 @@ async def start_oidc_login(
         "code_verifier": verifier,
         "state": oidc_state,
         "exp": int(time.time()) + PENDING_TTL,
+        **({"prompt": prompt} if prompt else {}),
     }
     cookie = seal_pending(record)
-    if len(cookie) > _COOKIE_MAX:
+    if len(cookie) > COOKIE_MAX:
         raise OAuthError("invalid_request", description="sign-in parameters too long")
     callback = _oidc_callback_url(connection.org if connection else "")
     url = await oidc.build_authorize_url(
@@ -644,8 +622,9 @@ async def start_oidc_login(
         state=oidc_state,
         nonce=nonce,
         code_challenge=_b64url(hashlib.sha256(verifier.encode("ascii")).digest()),
-        offline=kind not in ("dashboard", "org_claim"),  # neither ever refreshes
+        offline=refreshes(kind, data),
         provider=connection.provider() if connection else oidc.env(),
+        prompt=prompt,
     )
     response = RedirectResponse(url=url, status_code=302)
     response.set_cookie(
@@ -658,6 +637,14 @@ async def start_oidc_login(
         samesite="lax",  # sent on the IdP's top-level redirect back
     )
     return response
+
+
+def refreshes(kind: str, data: dict[str, str]) -> bool:
+    """Whether a sign-in of `kind` keeps an IdP refresh token: a dashboard's and an owner
+    claim's never refresh; a hand-off's round trip asks as its org host's sign-in does."""
+    if kind == "org_host":
+        return data.get("offline") == "1"
+    return kind not in ("dashboard", "org_claim")
 
 
 _refused_logged_at: dict[str, float] = {}
@@ -689,21 +676,56 @@ def _tab_nonce(value: object) -> str:
 @router.get("/oauth/sso")
 async def dashboard_sso(request: Request) -> Response:
     """The dashboard's "Sign in with SSO" button: the org's own connection on its host,
-    else the deployment's IdP."""
+    else the deployment's IdP. Under `oidc_jit_org_mode=personal`, `org` on a cell host
+    names the org to sign in to: one with no host of its own, where the shared host's
+    routing sends a sign-in (`platform_signin`)."""
+    from server.auth import identity_index
+
     connection = await host_connection()
     if connection is None and settings.oauth_login_provider != "oidc":
         raise OAuthError("sso_not_configured", 404)
-    if org_host.current() and connection is None:
-        # The IdP's callback and its cookie live on the own host: start there.
-        return RedirectResponse(on_own_host(request), status_code=303)
     tab_nonce = _tab_nonce(request.query_params.get("n", ""))
     data = {"tab_nonce": tab_nonce} if tab_nonce else {}
+    named = request.query_params.get("org", "")
+    if named and not org_host.current() and identity_index.personal():
+        waiting = await _org_not_active_here(named, request)
+        if waiting is not None:
+            return waiting
+        data["org"] = named
     return await start_oidc_login(
         "dashboard", client_address(request), connection=connection, **data
     )
 
 
-async def _signin_denied(email: str, reason: str) -> None:
+# Reloads of the page that waits for a new org's registry row on a cell host.
+_SET_UP_RELOADS = 15  # not a setting: 30 s, well past one sync and one cell-state read
+
+
+async def _org_not_active_here(org: str, request: Request) -> Response | None:
+    """None when this cell holds `org` active. With no registry row the page reloads, at
+    most `_SET_UP_RELOADS` times, counted in its `w`: a personal org can be placed on this
+    cell a moment before the replica has it. A cell's registry holds only its own orgs, so
+    an org of another cell, a moved org or a typo then answers 404, as any other state
+    does at once."""
+    from server.core import org_registry
+
+    state = (await org_registry.lookup(org)).state
+    if state == "active":
+        return None
+    w = request.query_params.get("w", "")[:2]
+    reloads = int(w) if w.isdecimal() else 0
+    if state is None and reloads < _SET_UP_RELOADS:
+        again = urlencode({**request.query_params, "w": str(reloads + 1)})
+        return html_page(
+            "Sign in to Loom",
+            "<h2>Your org is being set up</h2><p>This page reloads in a moment.</p>",
+            503,
+            headers={"Retry-After": "2", "Refresh": f"2; url=/oauth/sso?{again}"},
+        )
+    raise OAuthError("invalid_request", 404, description="no such org here")
+
+
+async def signin_denied(email: str, reason: str) -> None:
     await audit.emit(
         "auth.signin_denied",
         org="-",
@@ -713,7 +735,7 @@ async def _signin_denied(email: str, reason: str) -> None:
     )
 
 
-def _denied_page(reason: str) -> Response:
+def denied_page(reason: str) -> Response:
     return html_page(
         "Sign-in denied",
         f"<h2>Sign-in denied</h2><p>{html.escape(reason)}.</p>",
@@ -721,7 +743,7 @@ def _denied_page(reason: str) -> Response:
     )
 
 
-def _expired_sign_in() -> Response:
+def expired_sign_in() -> Response:
     return html_page(
         "Sign in to Loom",
         "<h2>This sign-in has expired</h2><p>Start it again from where you began.</p>",
@@ -729,7 +751,7 @@ def _expired_sign_in() -> Response:
     )
 
 
-def _sign_in_unavailable(restart: str) -> Response:
+def sign_in_unavailable(restart: str) -> Response:
     """Loom could not finish a sign-in it may not resume: the IdP's code is
     spent, so `restart` (where it began) starts a fresh one."""
     return html_page(
@@ -740,7 +762,7 @@ def _sign_in_unavailable(restart: str) -> Response:
     )
 
 
-def _restart_url(pending: dict[str, Any]) -> str:
+def restart_url(pending: dict[str, Any]) -> str:
     """Where the sign-in `pending` carries began, to begin it once more."""
     if pending["kind"] == "dashboard":
         # The dashboard's gate, which starts the sign-in again with a fresh tab nonce: the
@@ -750,6 +772,9 @@ def _restart_url(pending: dict[str, Any]) -> str:
         return "/oauth/device?" + urlencode({"user_code": pending["user_code"]})
     if pending["kind"] == "org_claim":
         return "/org/claim"  # the claim is posted again, never put in a link
+    if pending["kind"] == "org_host":  # the org host's cookie still holds its binder
+        keys = ("org", "b", "offline")
+        return "/oauth/platform?" + urlencode({k: pending[k] for k in keys})
     return "/oauth/authorize?" + urlencode(
         {
             "response_type": "code",
@@ -869,14 +894,14 @@ async def _exchange_at_idp(
 
 
 async def _finish_oidc_login(request: Request) -> Response:
-    from server.auth import oidc
+    from server.auth import oidc, platform_signin
 
     state = request.query_params.get("state", "")
     if not state:
-        return _expired_sign_in()
+        return expired_sign_in()
     pending = _pending_from(request, state)
     if pending is None:
-        return _expired_sign_in()
+        return expired_sign_in()
     kind = pending["kind"]
     address = address_key(client_address(request))
     if await _failed_callbacks_by_address.blocked(address):
@@ -887,34 +912,48 @@ async def _finish_oidc_login(request: Request) -> Response:
             429,
             headers={"Retry-After": "900"},
         )
-    if request.query_params.get("error"):
+    error = request.query_params.get("error", "")
+    if (
+        kind == "org_host"
+        and pending.get("prompt") == "none"
+        and error in platform_signin.NEEDS_THE_PERSON
+    ):
+        # The IdP needs the person after all: the same round trip again, shown to them.
+        return await start_oidc_login(
+            "org_host",
+            client_address(request),
+            org=pending["org"],
+            b=pending["b"],
+            offline=pending["offline"],
+        )
+    if error:
         # Cancelled at the IdP, or refused there. A device grant stays pending:
         # who cancelled is unknown, so it is no reason to end anyone's sign-in.
         await _failed_callbacks_by_address.record(address)
-        await _signin_denied("", "cancelled at the identity provider")
-        return _denied_page("The identity provider did not sign you in; try again")
+        await signin_denied("", "cancelled at the identity provider")
+        return denied_page("The identity provider did not sign you in; try again")
     code = request.query_params.get("code", "")
     if not code:
         raise OAuthError("invalid_request")
     if state in _exchanging:  # the same callback twice at once: an IdP code is spent once
-        return _expired_sign_in()
+        return expired_sign_in()
     connection = None
     if org_connections.Via.from_pending(pending).connection_id:
         # Changed, disabled or gone since the start: its code is exchanged nowhere.
         connection = await _pending_connection(pending)
         if connection is None:
-            return _expired_sign_in()
+            return expired_sign_in()
     provider = connection.provider() if connection else oidc.env()
     _exchanging.add(state)
     try:
         tokens, id_claims = await _exchange_at_idp(request, code, pending, address, provider)
     except _StartAgain:
-        return _expired_sign_in()
+        return expired_sign_in()
     except _Spent:
-        return _sign_in_unavailable(_restart_url(pending))
+        return sign_in_unavailable(restart_url(pending))
     finally:
         _exchanging.discard(state)
-    _note_vouched_roles(pending, connection, id_claims)
+    _note_vouched(pending, connection, id_claims)
     upstream = str(tokens.get("refresh_token") or "")
     # The IdP vouched for this person: only now is the round trip marked used,
     # so a callback nobody signed in for writes nothing.
@@ -922,37 +961,70 @@ async def _finish_oidc_login(request: Request) -> Response:
         first = await store.use_once(f"callback:{state}", pending["exp"])
     except claims.Busy:  # Keeper cannot answer right now
         await oidc.revoke(upstream, provider=provider)
-        return _sign_in_unavailable(_restart_url(pending))
+        return sign_in_unavailable(restart_url(pending))
     if not first:
         await oidc.revoke(upstream, provider=provider)
-        return _expired_sign_in()
+        return expired_sign_in()
     email = oidc.verified_email(id_claims)
     if kind == "org_claim":
         from server.auth import org_claims
 
         return await org_claims.finish_oidc(pending, email, upstream)
+    if kind == "org_host":
+        return await platform_signin.hand_to_org_host(pending, email, id_claims, upstream)
+    if email and platform_signin.routes(pending):
+        return await platform_signin.route_platform_sign_in(
+            address, pending, email, id_claims, upstream
+        )
+    return await finish_sign_in(pending, email, id_claims, upstream, connection)
+
+
+async def finish_sign_in(
+    pending: dict[str, Any],
+    email: str,
+    verified_claims: dict[str, Any],
+    upstream: str,
+    connection: org_connections.Connection | None = None,
+) -> Response:
+    """Sign the verified `email` in to its account, or answer why not."""
+    from server.auth import oidc
+
     resolved = await _account_for(email, pending, upstream, connection) if email else None
     if isinstance(resolved, Response):
         return resolved
     if resolved is None or isinstance(resolved, _Denied):
-        return await _no_account(pending, resolved, email, id_claims, upstream, provider)
-    return await _signed_in_as(pending, resolved, upstream, email, verified_claims=id_claims)
+        provider = connection.provider() if connection else oidc.env()
+        return await no_account(pending, resolved, email, verified_claims, upstream, provider)
+    return await _signed_in_as(pending, resolved, upstream, email, verified_claims=verified_claims)
 
 
-def _note_vouched_roles(
+def _platform_org(pending: dict[str, Any]) -> str:
+    """The org a sign-in through the deployment's IdP signs in to, whose accounts alone it
+    reads: an org host's own, under either mode (`platform_signin.finish_hand_off`), or the
+    org the shared host's routing named under `oidc_jit_org_mode=personal`; '' through an
+    org's own connection and for a sign-in that names none."""
+    if org_connections.Via.from_pending(pending).connection_id:
+        return ""
+    return str(pending.get("org", ""))
+
+
+def _note_vouched(
     pending: dict[str, Any],
     connection: org_connections.Connection | None,
     id_claims: dict[str, Any],
 ) -> None:
-    """Set from the verified claims (the ID token's, completed from UserInfo), whatever
-    the sealed round trip carried: an account link finishes from the stored sign-in,
-    without the token. An org's own IdP confers no platform role: its sign-in carries the
+    """Set the roles and the hosted domain (`hd`, which a domain join reads) from the
+    verified claims (the ID token's, completed from UserInfo), whatever the sealed round
+    trip carried: an account link or a chooser finishes from the stored sign-in, without
+    the token. An org's own IdP confers no platform role: its sign-in carries the
     connection's roles."""
     from server.auth import oidc
 
     if connection is None:
         matched = oidc.in_platform_admin_group(id_claims)
         pending["matched_admin_group"] = settings.oidc_platform_admin_group if matched else ""
+        hd = id_claims.get("hd")
+        pending["hd"] = hd if isinstance(hd, str) else ""
     else:
         pending["matched_admin_group"] = ""
         pending["connection_roles"] = connection.roles(id_claims)
@@ -964,7 +1036,7 @@ class _Denied(NamedTuple):
     reason: str
 
 
-async def _no_account(
+async def no_account(
     pending: dict[str, Any],
     resolved: _Denied | None,
     email: str,
@@ -980,11 +1052,11 @@ async def _no_account(
         reason = resolved.reason
     else:
         reason = "no loom account for this email" if email else "verified email required"
-    await _signin_denied(str(id_claims.get("email") or ""), reason)
+    await signin_denied(str(id_claims.get("email") or ""), reason)
     await oidc.revoke(upstream, provider=provider)
     if pending["kind"] == "device":
         await device.deny(pending.get("user_code", ""))
-    return _denied_page(f"{reason}; ask your Loom operator for access")
+    return denied_page(f"{reason}; ask your Loom operator for access")
 
 
 async def _pending_connection(pending: dict[str, Any]) -> org_connections.Connection | None:
@@ -1032,7 +1104,7 @@ async def revoke_at_idp(token: str, via: org_connections.Via) -> None:
         await oidc.revoke(token, provider=provider)
 
 
-async def _revoke_at(pending: dict[str, Any], token: str) -> None:
+async def revoke_at(pending: dict[str, Any], token: str) -> None:
     """Revoke a sign-in's IdP refresh token at the IdP it came from (best effort)."""
     await revoke_at_idp(token, org_connections.Via.from_pending(pending))
 
@@ -1045,36 +1117,41 @@ async def _account_for(
 ) -> Identity | Response | _Denied | None:
     """The account a verified `email` signs in to, a page to answer instead
     (link a password account, or try again later), why it signs in to none,
-    or None: no account. Through an org's own `connection`, only that org's accounts."""
+    or None: no account. Through an org's own `connection`, only that org's accounts; on an
+    org host, or under `oidc_jit_org_mode=personal`, only those of the org the sign-in names
+    (`_platform_org`)."""
     from server.auth.jit import finish_unfinished_account, jit_provision_for_email
     from server.auth.login import SignInUnavailable, resolve_identity_for_email
 
     org = connection.org if connection is not None else ""
+    within = _platform_org(pending)
     try:
         # Resolve ownership read-only before borrowing a canonical owner's work alias.
-        existing = await resolve_identity_for_email(email, org=org)
-        subject, at = (existing[0], existing[1]) if existing is not None else (email, org)
+        existing = await resolve_identity_for_email(email, org=org, platform_org=within)
+        subject, at = (existing[0], existing[1]) if existing is not None else (email, org or within)
         if await scim.refuses_subject(subject, org=at, verified_email=email):
             return _Denied(_SIGN_IN_REFUSED)
-        if existing is None and await sso_links.reaching(email, org=org):
+        if existing is None and await sso_links.reaching(email, org=org, platform_org=within):
             return _Denied("this email's accounts do not resolve to one account")
-        await finish_unfinished_account(email, org=org)
-        resolved = await resolve_identity_for_email(email, org=org)
+        await finish_unfinished_account(email, org=org, platform_org=within)
+        resolved = await resolve_identity_for_email(email, org=org, platform_org=within)
         if resolved is not None:
             return resolved
-        if await sso_links.reaching(email, org=org):
+        if await sso_links.reaching(email, org=org, platform_org=within):
             # Reachable accounts that disagree (owners, orgs) fail closed.
             return _Denied("this email's accounts do not resolve to one account")
-        unlinked = await sso_links.unlinked_accounts(email, org=org)
+        unlinked = await sso_links.unlinked_accounts(email, org=org, platform_org=within)
         if unlinked:
             # Their password account: proving it links it, no new one is made.
             return await _offer_link(pending, email, upstream, sorted({a["org"] for a in unlinked}))
         # No account — auto-provision one if JIT is on (else stay fail-closed).
-        return await jit_provision_for_email(email, connection=connection)
+        return await jit_provision_for_email(
+            email, connection=connection, platform_org=within, hd=str(pending.get("hd", ""))
+        )
     except SignInUnavailable as e:
         log.warning("oidc callback: the account could not be read: %s", e)
-        await _revoke_at(pending, upstream)
-        return _sign_in_unavailable(_restart_url(pending))
+        await revoke_at(pending, upstream)
+        return sign_in_unavailable(restart_url(pending))
 
 
 _SIGN_IN_REFUSED = "this account is not allowed to sign in"
@@ -1092,6 +1169,15 @@ async def _signed_in_as(
     ends here, so the resolved identity is checked before the next grant."""
     from server.auth import device
 
+    host = org_host.current()
+    if host and identity[1] != host:
+        # An org host signs in to its own org only: its reads keep to it (`_platform_org`),
+        # and this is the last check.
+        await signin_denied(identity[0], "account of another org")
+        await revoke_at(pending, upstream)
+        if pending["kind"] == "device":
+            await device.deny(pending["user_code"])
+        return denied_page("this email's account is in another org; sign in at that org's address")
     if refused := await _refused_sign_in(
         identity[0], pending, upstream, org=identity[1], verified_email=email
     ):
@@ -1111,8 +1197,8 @@ async def _signed_in_as(
             await sso_links.attest_domain(email, identity[1], identity[0], verified_claims)
         except Exception:  # noqa: BLE001 — spent sign-ins must revoke upstream on any failed write
             log.warning("oidc callback: reader identity evidence unavailable")
-            await _revoke_at(pending, upstream)
-            return _sign_in_unavailable(_restart_url(pending))
+            await revoke_at(pending, upstream)
+            return sign_in_unavailable(restart_url(pending))
     if pending["kind"] == "device":
         return await device.signed_in(
             pending["user_code"],
@@ -1138,15 +1224,15 @@ async def _refused_sign_in(
     try:
         deactivated = await scim.refuses_subject(subject, org=org, verified_email=verified_email)
     except SignInUnavailable:
-        await _revoke_at(pending, upstream)
-        return _sign_in_unavailable(_restart_url(pending))
+        await revoke_at(pending, upstream)
+        return sign_in_unavailable(restart_url(pending))
     if not deactivated:
         return None
-    await _signin_denied(subject, _SIGN_IN_REFUSED)
-    await _revoke_at(pending, upstream)
+    await signin_denied(subject, _SIGN_IN_REFUSED)
+    await revoke_at(pending, upstream)
     if pending["kind"] == "device":
         await device.deny(pending["user_code"])
-    return _denied_page(f"{_SIGN_IN_REFUSED}; ask your Loom operator for access")
+    return denied_page(f"{_SIGN_IN_REFUSED}; ask your Loom operator for access")
 
 
 def _link_cookie(ticket: str) -> str:
@@ -1174,8 +1260,8 @@ async def _offer_link(
             },
         )
     except claims.Busy:
-        await _revoke_at(pending, upstream)
-        return _sign_in_unavailable(_restart_url(pending))
+        await revoke_at(pending, upstream)
+        return sign_in_unavailable(restart_url(pending))
     response = _link_page(ticket, email, orgs)
     response.set_cookie(
         _link_cookie(ticket),
@@ -1236,7 +1322,7 @@ async def link_account(request: Request) -> Response:
         or held.get("kind") != "link"
         or not secrets.compare_digest(binding, held.get("binding", ""))
     ):
-        return _expired_sign_in()
+        return expired_sign_in()
     email, sign_in = held["email"], held["sign_in"]
     orgs = held.get("orgs", [])
     proven = None
@@ -1255,7 +1341,7 @@ async def link_account(request: Request) -> Response:
         if proven is None:
             return _link_page(ticket, email, orgs, "That is not the account's password.", 401)
     if await store.take_pending(token_id(ticket)) is None:
-        return _expired_sign_in()  # the form sent twice: the other one carries on
+        return expired_sign_in()  # the form sent twice: the other one carries on
     upstream = unseal(UPSTREAM_PURPOSE, held["upstream_refresh"])
     # Before any link or account is written: the page may have been open since before
     # a deactivation, and what it wrote would be reachable but never revoked.
@@ -1275,8 +1361,8 @@ async def link_account(request: Request) -> Response:
             response = await _link_proven(email, proven, f.get("password", ""), sign_in, upstream)
     except Exception as e:  # noqa: BLE001 — the ticket is spent: the person starts again
         log.warning("oauth: linking %s's account failed: %r", email, e)
-        await _revoke_at(sign_in, upstream)
-        response = _sign_in_unavailable(_restart_url(sign_in))
+        await revoke_at(sign_in, upstream)
+        response = sign_in_unavailable(restart_url(sign_in))
     response.delete_cookie(_link_cookie(ticket), path="/oauth/link")
     return response
 
@@ -1292,13 +1378,14 @@ async def _link_proven(
     via = org_connections.Via.from_pending(sign_in)
     if via.connection_id and await _pending_connection(sign_in) is None:
         # Changed since the callback: nothing is linked through it.
-        await _revoke_at(sign_in, upstream)
-        return _expired_sign_in()
+        await revoke_at(sign_in, upstream)
+        return expired_sign_in()
     # The password proves the accounts behind its own hash, not every one the
     # identity reaches (a restricted namespace granted to it) or names the email.
+    within = _platform_org(sign_in)
     accounts = [
         (a["org"], a["namespace"])
-        for a in await sso_links.unlinked_accounts(email, org=via.org)
+        for a in await sso_links.unlinked_accounts(email, org=via.org, platform_org=within)
         if a["org"] == org
         and a["namespace"] in namespaces
         and await verify_password_off_loop(a["password_hash"], password)
@@ -1312,11 +1399,11 @@ async def _link_proven(
         subject={"email": email, "by": "self", "namespaces": [ns for _, ns in accounts]},
     )
     with own_write_reads():
-        resolved = await resolve_identity_for_email(email, org=via.org)
+        resolved = await resolve_identity_for_email(email, org=via.org, platform_org=within)
     if resolved is None:  # its accounts disagree (orgs, owners): the guard holds
-        await _signin_denied(email, "linked account does not resolve")
-        await _revoke_at(sign_in, upstream)
-        return _denied_page("this email names several accounts; ask your Loom operator")
+        await signin_denied(email, "linked account does not resolve")
+        await revoke_at(sign_in, upstream)
+        return denied_page("this email names several accounts; ask your Loom operator")
     return await _signed_in_as(sign_in, resolved, upstream, email)
 
 
@@ -1329,7 +1416,8 @@ async def _declined_password_account(
     address would reach both (`aliases.spellings`), so the person is sent to
     the operator, who frees the address by releasing that account. One in
     another org shares nothing with the JIT org, and the person goes on to an
-    account of their own. Through an org's own connection the JIT org is that org."""
+    account of their own. Through an org's own connection the JIT org is that org, and on
+    an org host or under `oidc_jit_org_mode=personal` the org the sign-in names."""
     from server.auth import device
     from server.auth.jit import jit_provision_for_email
     from server.auth.login import SignInUnavailable
@@ -1338,10 +1426,11 @@ async def _declined_password_account(
     if org_connections.Via.from_pending(sign_in).connection_id:
         connection = await _pending_connection(sign_in)
         if connection is None:  # changed since the callback: nothing is made through it
-            await _revoke_at(sign_in, upstream)
-            return _expired_sign_in()
+            await revoke_at(sign_in, upstream)
+            return expired_sign_in()
     connection_org = connection.org if connection is not None else ""
-    declined = await sso_links.unlinked_accounts(email, org=connection_org)
+    within = _platform_org(sign_in)
+    declined = await sso_links.unlinked_accounts(email, org=connection_org, platform_org=within)
     # The signal an operator looks for when an address was squatted.
     await audit.emit(
         "auth.sso_link_declined",
@@ -1350,22 +1439,24 @@ async def _declined_password_account(
         actor=email,
         subject={"namespaces": [a["namespace"] for a in declined]},
     )
-    if any(a["org"] == (connection_org or settings.oidc_jit_org) for a in declined):
+    if any(a["org"] == (connection_org or within or settings.oidc_jit_org) for a in declined):
         reason, advice = "another account uses this email", "ask your Loom operator to release it"
         identity = None
     else:
         reason, advice = "no loom account for this email", "ask your Loom operator for access"
         try:
-            identity = await jit_provision_for_email(email, connection=connection)
+            identity = await jit_provision_for_email(
+                email, connection=connection, platform_org=within, hd=str(sign_in.get("hd", ""))
+            )
         except SignInUnavailable:
-            await _revoke_at(sign_in, upstream)
-            return _sign_in_unavailable(_restart_url(sign_in))
+            await revoke_at(sign_in, upstream)
+            return sign_in_unavailable(restart_url(sign_in))
     if identity is None:
-        await _signin_denied(email, reason)
-        await _revoke_at(sign_in, upstream)
+        await signin_denied(email, reason)
+        await revoke_at(sign_in, upstream)
         if sign_in["kind"] == "device":
             await device.deny(sign_in["user_code"])
-        return _denied_page(f"{reason}; {advice}")
+        return denied_page(f"{reason}; {advice}")
     return await _signed_in_as(sign_in, identity, upstream, email)
 
 
@@ -1403,8 +1494,8 @@ async def _connect_consent(
             },
         )
     except claims.Busy:
-        await _revoke_at(pending, upstream_refresh)
-        return _sign_in_unavailable(_restart_url(pending))
+        await revoke_at(pending, upstream_refresh)
+        return sign_in_unavailable(restart_url(pending))
     subject, org = identity[0], identity[1]
     destination = _destination(pending["redirect_uri"])
     return html_page(
@@ -1456,7 +1547,7 @@ async def _decide_connect(f: dict[str, str]) -> Response:
     if approved and via.connection_id and await _pending_connection(sign_in) is None:
         # Changed since the callback: nothing is minted through it.
         if await store.take_pending(ticket) is not None:
-            await _revoke_at(sign_in, unseal(UPSTREAM_PURPOSE, pending["upstream_refresh"]))
+            await revoke_at(sign_in, unseal(UPSTREAM_PURPOSE, pending["upstream_refresh"]))
         return expired
     client = {
         "client_id": pending["client_id"],
@@ -1491,8 +1582,8 @@ async def _decide_connect(f: dict[str, str]) -> Response:
     )
     if answer is not None:
         return answer
-    await _revoke_at(sign_in, unseal(UPSTREAM_PURPOSE, pending["upstream_refresh"]))
-    return _back_to_client(client["redirect_uri"], {"error": "access_denied"}, pending["mcp_state"])
+    await revoke_at(sign_in, unseal(UPSTREAM_PURPOSE, pending["upstream_refresh"]))
+    return back_to_client(client["redirect_uri"], {"error": "access_denied"}, pending["mcp_state"])
 
 
 async def _dashboard_signed_in(
@@ -1516,10 +1607,10 @@ async def _dashboard_signed_in(
         revoked = await subjects_revoked([subject], issued_at=issued_at)
     except Exception as e:  # noqa: BLE001 — unchecked, nobody is signed in: the user retries
         log.warning("dashboard sign-in: revocations not read: %s", e)
-        return _sign_in_unavailable(_restart_url(pending))
+        return sign_in_unavailable(restart_url(pending))
     if revoked:
-        await _signin_denied(subject, "revoked")
-        return _denied_page("this account's tokens are revoked")
+        await signin_denied(subject, "revoked")
+        return denied_page("this account's tokens are revoked")
     family = new_jti()
     token = mint_token(
         subject=subject,
@@ -2357,7 +2448,7 @@ async def token(request: Request) -> JSONResponse:
 
     f = await form_body(request)
     grant_type = f.get("grant_type", "")
-    iss = await issuer(request)
+    iss = issuer(request)
     grants = {
         "authorization_code": _authorization_code_grant,
         "refresh_token": _refresh_token_grant,
@@ -2502,13 +2593,14 @@ def _busy_response(request: Request, exc: Exception) -> JSONResponse:
 def attach(app: Any) -> None:
     """Mount sign-in wherever there is something to sign in to, and MCP
     connect (dynamic client registration, an opt-in surface) only when enabled."""
-    from server.auth import device, oidc
+    from server.auth import device, oidc, platform_signin
 
     if settings.auth_actually_required() or settings.oauth_enabled:
         oidc.validate_config()  # fail fast if provider=oidc but IdP config missing
         app.add_exception_handler(OAuthError, oauth_error_response)
         app.add_exception_handler(claims.Busy, _busy_response)
         app.include_router(router)
+        app.include_router(platform_signin.router)
         app.include_router(device.router)
     if settings.oauth_enabled:
         app.include_router(connect_router)

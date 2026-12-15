@@ -14,7 +14,7 @@ import {
 } from "../api";
 import { errorLine } from "../lib/errorWords";
 import { formatValue } from "../lib/format";
-import { NOT_ANSWERED, SINCE, WITHHELD_WORDS } from "../lib/pastTimeWords";
+import { holdsLine, NOT_ANSWERED, redactionLine, SINCE, WITHHELD_WORDS } from "../lib/pastTimeWords";
 import { setViewParam, useStore } from "../lib/state";
 import { useUrlParam } from "../lib/useUrlParam";
 import { Alert } from "./ui";
@@ -322,8 +322,9 @@ export const VERDICT_WORDS: Record<string, string> = {
   redacted: "This version was redacted. Its text is not kept.",
 };
 
-/** The value as recorded at the chosen times, with its `since` as a badge; the verdict
- *  in words when nothing is served. */
+/** The value as recorded at the chosen times, with its `since` as a badge and the period
+ *  it holds for; the verdict in words when nothing is served, and under a redacted
+ *  version's verdict why it was redacted and the period it held for. */
 export function PastTimeAnswer({ read }: { read: PastRead }) {
   if (read.state === "idle") return null;
   if (read.state === "loading") {
@@ -340,11 +341,31 @@ export function PastTimeAnswer({ read }: { read: PastRead }) {
   if (answer.withheld) {
     return <p className="text-sm text-text-muted">{WITHHELD_WORDS}</p>;
   }
+  // The server serves a period for a version it found, and a reason for a redacted one.
+  const held = holdsLine(answer);
+  const period = held && (
+    <p className="text-xs text-text-muted" data-testid="past-time-period">
+      {held}
+    </p>
+  );
   if (verdict !== "value" || !answer.found) {
+    const redaction = redactionLine(answer.redaction_reason);
     return (
-      <p className="text-sm text-text-muted" data-testid="past-time-verdict">
-        {VERDICT_WORDS[verdict] ?? `Nothing is served for that time (${verdict}).`}
-      </p>
+      <div className="space-y-1">
+        <p className="text-sm text-text-muted" data-testid="past-time-verdict">
+          {VERDICT_WORDS[verdict] ?? `Nothing is served for that time (${verdict}).`}
+        </p>
+        {redaction && (
+          // A person's words: kept whole, broken anywhere.
+          <p
+            className="whitespace-pre-wrap text-xs text-text-muted [overflow-wrap:anywhere]"
+            data-testid="past-time-redaction"
+          >
+            {redaction}
+          </p>
+        )}
+        {period}
+      </div>
     );
   }
   return (
@@ -354,6 +375,7 @@ export function PastTimeAnswer({ read }: { read: PastRead }) {
         {answer.recorded_at && <span>recorded {answer.recorded_at}</span>}
         {answer.actor && <span>by {answer.actor}</span>}
       </div>
+      {period}
       <pre className="whitespace-pre-wrap break-words text-sm">{formatValue(answer.value)}</pre>
     </div>
   );

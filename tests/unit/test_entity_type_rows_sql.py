@@ -13,6 +13,7 @@ import pytest
 from server.identity.app import namespace_ontology
 from server.identity.app.namespace_ontology import OntologyEntry
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
+from server.memory.app.identity import EntityIdentity
 from server.memory.app.projections import value_sha256, write_entity_types
 from server.memory.store import entity_type_rows
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -80,30 +81,28 @@ async def test_the_writer_stores_every_column_of_each_named_entity(tmp_path: Pat
     )
     results = [_BulkSetResult(memory_key="k", version=1, memory_id=A)]
     types = {"k": {"maria": "person", "billing": "service"}}  # billing is not on the row
-    await write_entity_types(bulk, results, types, ch=ch, entity_map={})
+    await write_entity_types(bulk, results, types, ch=ch)
     sha = value_sha256(bulk.entries[0])
     assert len(sha) == 64
     assert await ch.query_all(COLUMNS) == [_row("maria", "person", A, sha=sha, key="k")]
 
 
 @pytest.mark.asyncio
-async def test_two_mentions_of_one_entity_store_one_type_for_the_row(tmp_path: Path) -> None:
+async def test_two_spellings_of_one_name_store_one_type_for_the_row(tmp_path: Path) -> None:
     ch = KeptCH(tmp_path, ddl("entity_type_rows"))
     bulk = MemoryBulkSetInput(
         org="o",
         namespace="n",
         agent="a",
         user_id="u",
-        entries=[
-            _BulkSetEntry(memory_key="k", value="PG is PostgreSQL.", entities=["pg", "postgresql"])
-        ],
+        entries=[_BulkSetEntry(memory_key="k", value="PG is pg.", entities=["pg", "PG"])],
     )
     results = [_BulkSetResult(memory_key="k", version=1, memory_id=A)]
-    types = {"k": {"postgresql": "service", "pg": "database"}}
-    await write_entity_types(bulk, results, types, ch=ch, entity_map={"pg": "postgresql"})
+    types = {"k": {"pg": "service", "PG": "database"}}
+    await write_entity_types(bulk, results, types, ch=ch)
     sha = value_sha256(bulk.entries[0])
-    # One row votes once: the first mention by name gives the type.
-    assert await ch.query_all(COLUMNS) == [_row("postgresql", "database", A, sha=sha, key="k")]
+    # One row votes once: the first spelling by name gives the type.
+    assert await ch.query_all(COLUMNS) == [_row("pg", "database", A, sha=sha, key="k")]
 
 
 @pytest.mark.asyncio
@@ -280,10 +279,13 @@ async def test_past_its_row_cap_the_type_read_fails_and_the_page_has_no_types(
     noted: list[str] = []
     monkeypatch.setattr(facts.degradations, "partial", lambda op, reason, *_a: noted.append(reason))
     scope = SimpleNamespace(org="o", namespace="n")
-    assert await facts._types_of(ch, scope, ["maria"], op="facts.list") == {"maria": "person"}
+    names = EntityIdentity("o", "n")
+    assert await facts.cluster_types(ch, scope, ["maria"], names, op="facts.list") == {
+        "maria": "person"
+    }
     # Three type rows, read three times, and their memory rows: past a cap of 5 rows.
     monkeypatch.setattr(entity_type_rows, "MAX_ROWS_READ", 5)
-    assert await facts._types_of(ch, scope, ["maria"], op="facts.list") == {}
+    assert await facts.cluster_types(ch, scope, ["maria"], names, op="facts.list") == {}
     assert noted == ["entity_types_unread"]
 
 

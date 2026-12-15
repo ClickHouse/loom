@@ -167,10 +167,72 @@ For a person with no account:
   those domains. Anyone else is shown "sign-in denied", and `loom login`
   stops with an error.
 - With JIT off, only existing accounts can sign in.
+- With a router, `LOOM_OIDC_JIT_ORG_MODE=personal` lands a first sign-in in the
+  org of the email's account, an org that invited it, or else a new org of the
+  person's own, instead of `LOOM_OIDC_JIT_ORG`
+  ([platform sign-in](../architecture/cells.md#platform-sign-in)).
 - A JIT account's namespace is `u-<name>-<8 hex>`, named from the email.
   With JIT on, nobody else can create one. A name someone made before JIT
   was turned on stays theirs, and the person gets the next free one
   (`-2`, `-3`, then a random suffix).
+
+### Personal orgs
+
+On cells behind a router, `LOOM_OIDC_JIT_ORG_MODE=personal` gives every person an org of
+their own on first sign-in, routed by the router's email-to-org index
+([platform sign-in](../architecture/cells.md#platform-sign-in)). To turn it on:
+
+1. Set `LOOM_ROUTER_IDENTITY_LOOKUP_KEYS` on every `loom router serve` replica, for example
+   `{"1": "<openssl rand -hex 32>"}`, and restart them.
+2. Run `loom identity reindex` on every cell, which writes the index from each org's
+   accounts and email grants. The daily `identity_index_reconcile` worker keeps it after.
+3. Set `LOOM_OIDC_JIT_ORG_MODE=personal` on every cell, with `LOOM_ORG_REGISTRY_REQUIRED`
+   and `LOOM_OAUTH_LOGIN_PROVIDER=oidc`, and restart. A cell missing one refuses to start.
+
+With mail set up (`LOOM_SMTP_URL`, `LOOM_MAIL_FROM` and `LOOM_PUBLIC_BASE_URL`), the shared
+host also serves `/org/find`, linked from the dashboard's sign-in: a person enters an email
+and gets the sign-in link of each org it has an account in, for example when their org signs
+in through its own identity provider.
+
+`LOOM_OIDC_JIT_EMAIL_DOMAINS` still limits who gets a new org; `LOOM_OIDC_JIT_PROVISION`
+and `LOOM_OIDC_JIT_ORG` are not read. Setting the mode back to `fixed` and restarting stops
+new personal orgs at once; the orgs already made keep serving.
+
+To rotate the index's key, add a key with a higher id, restart the router, run
+`loom identity reindex` on every cell, then check with
+`loom router identity check-key <old id>` that no row is left under the old key, and
+remove it from the setting.
+
+### Verified domains
+
+Under `personal`, an org's admin can verify the org's mail domain ([platform
+sign-in](../architecture/cells.md#platform-sign-in)). A first sign-in with an email at that
+domain then joins the org instead of getting an org of its own. To verify one:
+
+1. Call `org.domain.add` with the org and the domain. It answers a DNS name,
+   `_loom-challenge.<domain>`, and a TXT value; publish that record.
+2. Call `org.domain.verify` with the same org and domain once DNS serves the record. One org
+   holds a domain: another org's verify answers 409 `DOMAIN_CLAIMED`.
+3. Call `org.domain.list` with the org to see the domains it holds, each with when it was
+   verified. A verified domain is not checked again and does not expire: a first sign-in at
+   any domain listed joins the org.
+
+A person who joins this way gets an account with their own namespace and no grant on the
+org's other namespaces; an admin grants those (`namespace.join` asks the org's admins).
+`org.domain.remove` stops new joins and removes no account. Public mail domains (gmail.com
+and the like, and any listed in `LOOM_PLATFORM_PUBLIC_EMAIL_DOMAINS`) cannot be verified.
+After a root-secret rotation, or once the org moves to another cell, the TXT value changes:
+call `org.domain.add` again before a new verify.
+
+A verified email joins only where the deployment's provider is trusted for its domain,
+`LOOM_OIDC_DOMAIN_AUTHORITY`:
+
+- `hd` (the default): the verified ID token's `hd` claim must be the email's domain. A
+  provider can verify a consumer account made under a work address, which carries no `hd`
+  and outlives its owner's job; such an account gets an org of its own.
+- `issuer`: every verified email of the domain joins. Set it only for a provider that signs
+  only addresses of domains it administers, such as a company's own.
+- `off`: nobody joins by domain.
 
 ### Platform admins
 

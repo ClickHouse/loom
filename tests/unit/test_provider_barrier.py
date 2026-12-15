@@ -713,10 +713,6 @@ class _Processes:
         self.sql.append(sql)
         return {"running": self.running}
 
-    def query(self, sql, parameters=None):
-        self.sql.append(sql)
-        return SimpleNamespace(result_rows=[(self.running,)])
-
 
 @pytest.mark.asyncio
 async def test_lite_counts_its_own_statements_with_no_participant_tag(monkeypatch):
@@ -730,13 +726,11 @@ async def test_lite_counts_its_own_statements_with_no_participant_tag(monkeypatc
     ch = _Processes(2)
     assert await pp.running_queries(own, ch=ch) == 2
     assert await pp.running_queries(str(own), ch=ch, inserts=True) == 2
-    assert pp.running_queries_sync(ch, own) == 2
     inserts = pp.RUNNING_CHDB_SQL + pp._INSERTS
-    assert ch.sql == [pp.RUNNING_CHDB_SQL, inserts, pp.RUNNING_CHDB_SQL]
+    assert ch.sql == [pp.RUNNING_CHDB_SQL, inserts]
     assert "http_user_agent" not in pp.RUNNING_CHDB_SQL
     assert "client_name != 'refreshable materialized view'" in pp.RUNNING_CHDB_SQL
     ch = _Processes(2)
     assert await pp.running_queries(uuid4(), ch=ch) == 0
     assert await pp.running_queries(uuid4(), ch=ch, inserts=True) == 0
-    assert pp.running_queries_sync(ch, uuid4()) == 0
     assert ch.sql == []

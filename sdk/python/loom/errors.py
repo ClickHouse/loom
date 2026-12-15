@@ -288,11 +288,14 @@ class PreconditionFailed(LoomError):
 
 class Locked(LoomError):
     """423 LOCKED: nothing was stored because what the call changes is locked. A memory
-    under a lock names `.refused_action`; only its user unlocks it. A document mirrored
-    from a repository file names `.repo` and `.repo_path`, the file to edit and commit
-    instead. Each attribute is the error's `detail` field of that name, '' when it has
-    none: `.reason`, `.protected_by`, `.protected_at`, `.refused_action`, `.prefix`,
-    `.repo`, `.repo_path`."""
+    under a lock names `.refused_action`; only its user unlocks it. A document a person
+    protected, or an address under a protected prefix (`.reason == "document_protected"`),
+    names `.protected_by`, `.protected_at`, `.refused_action` and `.prefix` (the whole
+    namespace's is '', and `.detail["prefix"]` is None when no prefix covers it): leave
+    it and tell the user. A document mirrored from a repository file names `.repo` and
+    `.repo_path`, the file to edit and commit instead. Each attribute is the error's
+    `detail` field of that name, '' when it has none: `.reason`, `.protected_by`,
+    `.protected_at`, `.refused_action`, `.prefix`, `.repo`, `.repo_path`."""
 
     code = "LOCKED"
     reason: str = ""
@@ -341,6 +344,10 @@ ERROR_CODES: dict[str, type[LoomError]] = {
     "IDEMPOTENT_IN_PROGRESS": IdempotentInProgress,
     "PRECONDITION_FAILED": PreconditionFailed,
     "LOCKED": Locked,
+    # Document drafts: one draft too many for an author or a namespace, and a publish of a
+    # draft a newer revision overtook. Both are 409s; `.code` tells them apart.
+    "DRAFT_LIMIT": PreconditionFailed,
+    "DRAFT_OUTDATED": PreconditionFailed,
     "WRONG_CELL": WrongCell,
     # ClickHouse refused to store an override: no precondition, and not retried.
     "OVERRIDE_NOT_STORED": LoomError,

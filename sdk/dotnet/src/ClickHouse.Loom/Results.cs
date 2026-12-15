@@ -75,9 +75,18 @@ public sealed record DeleteResult(bool Tombstoned, bool Found, long Version, Jso
         r);
 }
 
-/// <summary>Typed reads of an answer's fields; a missing or differently typed field reads as absent.</summary>
+/// <summary>
+/// How an answer is parsed, and typed reads of its fields; a missing or differently typed field
+/// reads as absent.
+/// </summary>
 internal static class Json
 {
+    /// <summary>The arrays and objects an answer, or the object a text block holds, nests inside one another.</summary>
+    internal const int DepthLimit = 512;
+
+    /// <summary>How the client parses every answer, with or without a store: strict JSON, to <see cref="DepthLimit"/>.</summary>
+    internal static readonly JsonDocumentOptions Document = new() { MaxDepth = DepthLimit };
+
     internal static readonly JsonElement EmptyObject = JsonSerializer.SerializeToElement(new Dictionary<string, object>());
 
     internal static string? String(JsonElement o, string name) =>

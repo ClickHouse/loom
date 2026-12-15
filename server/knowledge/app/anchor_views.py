@@ -79,7 +79,8 @@ def _coverage_only(row: AnchorRow, auto_seen: bool) -> CoverageOnly:
     return ""
 
 
-def _served(row: AnchorRow, where: SectionLookup, reader: bool, auto_seen: bool) -> AnchorOut:
+def anchor_out(row: AnchorRow, where: SectionLookup, *, reader: bool, auto_seen: bool) -> AnchorOut:
+    """One anchor row as served; its code details only to a `reader` of its repository."""
     out = AnchorOut.model_validate(
         {
             "anchor_key": row["anchor_key"],
@@ -121,12 +122,28 @@ def served(
 ) -> list[AnchorOut]:
     """The live `rows` as served to a caller who reads the code namespaces `readable` and
     sees automatic anchors on (`auto_seen`) outside the sections a marker turns them off
-    in (`off_sections`, keys), each section named by `where`, in text order of their
-    sections, then by channel and declaration; no derived row of a repository they do not
-    read. The store's order (code namespace, path, name, a key hashing the document's
-    address) would vary from one document to the next and tell a refused row's
-    repository."""
-    live = sorted(
+    in (`off_sections`, keys), each section named by `where`, in text order
+    (`visible_in_text_order`)."""
+    return [
+        anchor_out(
+            r,
+            where,
+            reader=r["code_namespace"] in readable,
+            auto_seen=auto_seen and r["section_key"] not in off_sections,
+        )
+        for r in visible_in_text_order(rows, where, readable)
+    ]
+
+
+def visible_in_text_order(
+    rows: Sequence[AnchorRow], where: SectionLookup, readable: Collection[str]
+) -> list[AnchorRow]:
+    """The live `rows` served to a caller who reads the code namespaces `readable` (no
+    derived row of a repository they do not read), in text order of their sections, then
+    by channel and declaration. The store's order (code namespace, path, name, a key
+    hashing the document's address) would vary from one document to the next and tell a
+    refused row's repository."""
+    return sorted(
         (
             r
             for r in rows
@@ -134,15 +151,6 @@ def served(
         ),
         key=lambda r: (where.start(r["section_key"]), r["channel"], r["declared"]),
     )
-    return [
-        _served(
-            r,
-            where,
-            r["code_namespace"] in readable,
-            auto_seen and r["section_key"] not in off_sections,
-        )
-        for r in live
-    ]
 
 
 def warning_out(w: AnchorWarning) -> AnchorWarningOut:

@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -479,5 +479,77 @@ describe("Fork a skill", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
     await live(dialog);
     expect(vi.mocked(getLatestSkill)).toHaveBeenCalledTimes(2);
+  });
+
+  const noteField = () => screen.getByRole("textbox", { name: "Note (optional)" }) as HTMLTextAreaElement;
+
+  // Fails if a typed note is not sent with the fork, is sent untrimmed, or if the field
+  // says nothing of what the note is for.
+  it("sends the note with the fork", async () => {
+    const { dialog } = await open();
+    expect(noteField()).toHaveAccessibleDescription("What the fork is for.");
+    fireEvent.change(noteField(), { target: { value: "  For the apps team's deploys. " } });
+    // The note is the person's own: a change of the namespace picked keeps it.
+    await pick("team-b");
+    await pick("apps");
+    expect(noteField().value).toBe("  For the apps team's deploys. ");
+    await live(dialog);
+    expect(await axeViolations(dialog)).toEqual([]);
+    await userEvent.click(fork(dialog));
+    await waitFor(() => expect(vi.mocked(forkSkill)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(forkSkill).mock.calls[0]).toEqual([
+      { org: "dev", namespace: "apps" },
+      "platform",
+      "deploy-notes",
+      0,
+      { note: "For the apps team's deploys." },
+    ]);
+  });
+
+  // Fails if a conflict, which stores nothing, drops the note, or if the press after it
+  // leaves the note out.
+  it("keeps the note through a conflict and sends it with the next press", async () => {
+    const moved: SkillDetail = {
+      ...HELD,
+      revision: 3,
+      history: [...(HELD.history ?? []), { act: "save", revision: 3, actor: "human:carl", at: "2026-01-03 00:00:00" }],
+    };
+    vi.mocked(getLatestSkill).mockResolvedValueOnce(HELD).mockResolvedValue(moved);
+    vi.mocked(forkSkill).mockResolvedValueOnce({
+      ...FORKED,
+      written: false,
+      conflict: true,
+      revision: 3,
+      current: { revision: 3, content_sha256: "e".repeat(64) },
+    });
+    const { dialog } = await open();
+    await pick("apps");
+    fireEvent.change(noteField(), { target: { value: "For the apps team's deploys." } });
+    await live(dialog);
+    await userEvent.click(fork(dialog));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Nothing was saved.");
+    expect(noteField().value).toBe("For the apps team's deploys.");
+    // The note sits above the outcome, where it was written before the press.
+    expect(
+      noteField().compareDocumentPosition(within(dialog).getByRole("alert")) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    await waitFor(() => expect(vi.mocked(getLatestSkill)).toHaveBeenCalledTimes(2));
+    await live(dialog);
+    await userEvent.click(fork(dialog));
+    await waitFor(() => expect(vi.mocked(forkSkill)).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(forkSkill).mock.calls[1].slice(3)).toEqual([3, { note: "For the apps team's deploys." }]);
+  });
+
+  // Fails if a note the server would refuse for its length can be sent with a fork, or if
+  // the button does not say why it is off.
+  it("keeps Fork off while the note is too long and sends nothing", async () => {
+    const { dialog } = await open();
+    await pick("apps");
+    await live(dialog);
+    fireEvent.change(noteField(), { target: { value: "a".repeat(501) } });
+    expect(fork(dialog)).toHaveAttribute("aria-disabled", "true");
+    expect(fork(dialog)).toHaveAccessibleDescription("The note is over 500 characters.");
+    await userEvent.click(fork(dialog));
+    expect(vi.mocked(forkSkill)).not.toHaveBeenCalled();
   });
 });

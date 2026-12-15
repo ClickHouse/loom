@@ -136,8 +136,6 @@ function RuleList() {
   const [previewing, setPreviewing] = useState<Previewing | null>(null);
   // The rules with a save or a delete in flight: a second press on one waits for the first.
   const busy = useRef(new Set<string>());
-  // A save filled the empty list: the empty state's Add, which opened the dialog, left with it.
-  const savedFirst = useRef(false);
 
   useAbortableEffect(
     async (signal, live) => {
@@ -257,16 +255,8 @@ function RuleList() {
           rules={read?.rules ?? []}
           onClose={() => setEditing(null)}
           onSaved={(rule) => {
-            savedFirst.current = empty;
             put(rule);
             setEditing(null);
-          }}
-          // The dialog returns the focus to its opener; with that gone, the heading takes it.
-          onCloseAutoFocus={(e) => {
-            if (!savedFirst.current) return;
-            savedFirst.current = false;
-            e.preventDefault();
-            focusViewHeading();
           }}
         />
       )}

@@ -27,7 +27,7 @@ from typing import Any
 
 from server.core import org_registry
 from server.core.ch import get_client, sequential_reads
-from server.core.datetimes import UNIX_EPOCH, to_naive_utc, to_naive_utc_second
+from server.core.datetimes import UNIX_EPOCH, iso_utc_ms, to_naive_utc, to_naive_utc_second
 from server.core.datetimes import naive_utc_now as _now
 from server.core.errors import (
     AuthInsufficientError,
@@ -64,11 +64,18 @@ from server.tasks.api.models_run import (
     RunRetractCreditOutput,
     RunRow,
 )
-from server.tasks.app import run_as_served
+from server.tasks.app import run_as_served, run_text
 from server.tasks.app.run_privacy import STORE_WRITES, hide_store_writes, stamp_store_writes
 from server.tasks.domain.budgets import budgets_exceeded
 from server.tasks.domain.reliance import Reliance, Reported, reliance, reported_entries
-from server.tasks.domain.run_summary import brief_summary, requirements_json, summary_json
+from server.tasks.domain.run_summary import (
+    DONE_CHARS,
+    DROPPED_CHARS,
+    REQUIREMENT_CHARS,
+    brief_summary,
+    requirements_json,
+    summary_json,
+)
 from server.tasks.domain.session_runs import (
     PASS_AGENT,
     PASS_ENVIRONMENT,
@@ -78,7 +85,7 @@ from server.tasks.domain.session_runs import (
     SESSION_RUN,
     is_curator_run_id,
     is_request_run_id,
-    is_session_run_id,
+    is_reserved_run_id,
     pass_run_id,
     request_run_id,
     session_run_of,
@@ -110,14 +117,6 @@ _FIRST_BEGIN_VERSION_BASE = 3_500_000_000_000_000_000
 # the clock: the sweep picks only rows last written more than `run_idle_close_seconds`
 # (at least 1) ago.
 _IDLE_CLOSE_VERSION_GAP = 1_000_000_000
-
-
-def _iso(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, datetime):
-        return value.replace(tzinfo=None).isoformat(timespec="milliseconds") + "Z"
-    return str(value)
 
 
 def _metadata_json(meta: dict[str, Any]) -> str:
@@ -204,25 +203,33 @@ def _grade_columns(existing: RunLedgerRow | None) -> RunLedgerRow:
     }
 
 
-def _begin_texts(input: RunBeginInput, prior: RunLedgerRow) -> RunLedgerRow:
+async def _begin_texts(input: RunBeginInput, prior: RunLedgerRow) -> RunLedgerRow:
     """The summary and requirements a begin writes: the summary the run's row holds, and
-    the requirements sent, else the stored ones (a begin that sends none clears none)."""
-    return {
-        "summary": str(prior.get("summary") or ""),
-        "requirements": (
-            requirements_json(r.model_dump() for r in input.requirements)
-            if input.requirements
-            else str(prior.get("requirements") or "[]")
-        ),
-    }
+    the requirements sent, their texts masked, else the stored ones (a begin that sends
+    none clears none)."""
+    requirements = str(prior.get("requirements") or "[]")
+    if input.requirements:
+        texts = await run_text.masked_texts(
+            input.org, input.namespace, [(r.text, REQUIREMENT_CHARS) for r in input.requirements]
+        )
+        requirements = requirements_json(
+            {"id": r.id, "text": text} for r, text in zip(input.requirements, texts, strict=True)
+        )
+    return {"summary": str(prior.get("summary") or ""), "requirements": requirements}
 
 
-def _close_summary(input: RunCompleteInput, existing: RunLedgerRow) -> str:
-    """The summary a close writes: the one sent, else the one the run's row holds (a
-    session brief saved under the run may have filled it)."""
+async def _close_summary(input: RunCompleteInput, existing: RunLedgerRow) -> str:
+    """The summary a close writes: the one sent, its texts masked and a dropped item so
+    emptied left out, else the one the run's row holds (a session brief saved under the
+    run may have filled it)."""
     if input.summary is None:
         return str(existing.get("summary") or "")
-    return summary_json(input.summary.model_dump())
+    done, *dropped = await run_text.masked_texts(
+        input.org,
+        input.namespace,
+        [(input.summary.done, DONE_CHARS), *((d, DROPPED_CHARS) for d in input.summary.dropped)],
+    )
+    return summary_json({"done": done, "dropped": [d for d in dropped if d]})
 
 
 def _repeated_requirement(requirements: Sequence[Requirement]) -> str:
@@ -248,8 +255,8 @@ def _row_to_model(r: RunLedgerRow) -> RunRow:
         model=str(r.get("model") or ""),
         consumer=str(r.get("consumer") or ""),
         status=r.get("status") or "active",
-        started_at=_iso(r.get("started_at")),
-        completed_at=_iso(r.get("completed_at")),
+        started_at=iso_utc_ms(r.get("started_at")),
+        completed_at=iso_utc_ms(r.get("completed_at")),
         duration_ms=int(r.get("duration_ms") or 0),
         final_response=str(r.get("final_response") or ""),
         confidence=float(r.get("confidence") or 0.0),
@@ -257,7 +264,7 @@ def _row_to_model(r: RunLedgerRow) -> RunRow:
         grade_source=str(r.get("grade_source") or ""),
         grade_reason=str(r.get("grade_reason") or ""),
         grade_ref=str(r.get("grade_ref") or ""),
-        graded_at=_iso(r.get("graded_at")),
+        graded_at=iso_utc_ms(r.get("graded_at")),
         memories_used=[str(k) for k in (r.get("memories_used") or [])],
         used_versions=_versions_text(r),
         memories_written=[str(k) for k in (r.get("memories_written") or [])],
@@ -523,7 +530,8 @@ async def _complete_idle_client_run(picked: RunLedgerRow, idle_seconds: int) -> 
     started = to_naive_utc(existing["started_at"])
     last = await runs_store.last_request_at(ch, org, run_id, started)
     last = None if last is None else to_naive_utc(last)
-    if last is not None and last >= _now() - timedelta(seconds=idle_seconds):
+    idle_since = _now() - timedelta(seconds=idle_seconds)
+    if last is not None and last >= idle_since:
         return False
     await _complete(
         ch,
@@ -545,6 +553,7 @@ async def _complete_idle_client_run(picked: RunLedgerRow, idle_seconds: int) -> 
         # Under FINAL, whatever the insert order, a begin or complete that landed since
         # stands over the close, and the close over the brief fills since.
         version=version + _IDLE_CLOSE_VERSION_GAP,
+        idle_since=idle_since,
     )
     return True
 
@@ -605,7 +614,7 @@ async def handle_run_begin(input: RunBeginInput) -> RunBeginOutput:
     if named(supplied) is None:
         # A server-made id cannot collide: nothing to claim or check.
         return await _open_run(ch, input, uuid.uuid4().hex, None)
-    if is_session_run_id(supplied) or is_curator_run_id(supplied):
+    if is_reserved_run_id(supplied):
         # The MCP transport's session runs open only through begin_session_run, and the
         # row of a curator pass or of a request for opinions is the server's alone.
         run_id, existing = await _own_run(ch, input, supplied)
@@ -677,11 +686,15 @@ async def _open_run(
         "metadata": _metadata_json(_begin_metadata(input, prior)),
         "budget_usd": budget_usd,
         "budget_seconds": budget_seconds,
-        **_begin_texts(input, prior),
+        **await _begin_texts(input, prior),
     }
     if version is not None:
         row["version"] = version
-    await runs_store.insert_runs(ch, [row])
+    from server.tasks.app import run_progress  # run_progress imports this module
+
+    await asyncio.gather(
+        runs_store.insert_runs(ch, [row]), run_progress.write_begin_state(ch, input, row, existing)
+    )
     next_step = (
         f"run_id={run_id}. Pass it as run_id on writes (memory.set, memory.update, "
         "observe.record) so the run's writes and observations join this ledger. A body run_id on "
@@ -695,7 +708,9 @@ async def _open_run(
             " The run moved to another session, so its budget_usd was dropped;"
             f" re-send budget_usd with session_id={session_id} to set one."
         )
-    return RunBeginOutput(run_id=run_id, status="active", started_at=_iso(started), next=next_step)
+    return RunBeginOutput(
+        run_id=run_id, status="active", started_at=iso_utc_ms(started), next=next_step
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -839,7 +854,17 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
             f"{len(input.memories_used)} memories_used: send one version for each key, "
             "0 for unknown"
         )
-    return await _complete(ch, input, existing)
+    from server.tasks.app import run_progress  # run_progress imports this module
+
+    # Before the close and its credit: a close the run's limit of checks refuses, or whose
+    # checks or links fail to land, closes nothing, so a retry never counts the run's
+    # usage twice.
+    recorded = await run_progress.record_close_checks(ch, existing, input.checks)
+    linked = await run_progress.record_close_links(ch, existing, input.commits, input.pr_number)
+    out = await _complete(ch, input, existing)
+    out.checks_recorded = recorded
+    out.commits_recorded = linked
+    return out
 
 
 async def _complete(
@@ -850,10 +875,13 @@ async def _complete(
     drop_claim: bool = True,
     scope: ReadFilters | None = None,
     version: int | None = None,
+    idle_since: datetime | None = None,
 ) -> RunCompleteOutput:
     """Close the run from its stored row `existing`; the caller checked access.
     `scope` bounds what it counts as written (default: the request's read scope);
-    `version` replaces the server's as the closed row's version."""
+    `version` replaces the server's as the closed row's version; `idle_since`, the idle
+    close's, is the start of the idle window it judged the run in, and a live-state row
+    written since stays open (`write_close_state`)."""
     now = _now()
     started = existing.get("started_at")
     duration_ms = int(input.duration_ms or 0)
@@ -869,6 +897,9 @@ async def _complete(
         }[input.status]
     )
 
+    # Before the credit: a blacklist check that fails refuses the close before any usage
+    # event is written, so a retry never counts the run's usage twice.
+    summary = await _close_summary(input, existing)
     credit = await _credit_used(ch, input, existing, outcome)
     used_keys = credit.used_keys
 
@@ -937,12 +968,17 @@ async def _complete(
             "used_versions": credit.used_versions,
             "memories_written": written,
             "metadata": _metadata_json(meta),
-            "summary": _close_summary(input, existing),
+            "summary": summary,
         }
     )
     if version is not None:
         row["version"] = version
-    await runs_store.insert_runs(ch, [row])
+    from server.tasks.app import run_progress  # run_progress imports this module
+
+    await asyncio.gather(
+        runs_store.insert_runs(ch, [row]),
+        run_progress.write_close_state(ch, existing, input.status, idle_since=idle_since),
+    )
     if drop_claim:  # run.begin already dropped its claim; this drops one a begin left behind
         await runs_store.delete_claim(ch, input.org, input.namespace, input.run_id)
     from server.memory.app.recall_credit import note_closer_from_request
@@ -1272,12 +1308,12 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
 async def fill_summary_from_brief(
     org: str, namespace: str, run_id: str, done: Sequence[str], dropped: Sequence[str]
 ) -> bool:
-    """Add what a session brief saved under the run `run_id` added (`done`, `dropped`) to
-    the run's summary when the run has none or briefs wrote the one it has (`brief_summary`);
-    True when it wrote one. A summary `run.complete` sent is kept, and another user's run
-    and a curator row are left as a missing one is. The row is written one version above
-    the one read, never at the clock, so a close that landed meanwhile stands with the
-    summary it wrote or kept."""
+    """Add what a session brief saved under the run `run_id` added (`done`, `dropped`, each
+    item masked as a close's summary is) to the run's summary when the run has none or
+    briefs wrote the one it has (`brief_summary`); True when it wrote one. A summary
+    `run.complete` sent is kept, and another user's run and a curator row are left as a
+    missing one is. The row is written one version above the one read, never at the
+    clock, so a close that landed meanwhile stands with the summary it wrote or kept."""
     if not (any(done) or any(dropped)) or is_curator_run_id(run_id):
         return False
     ch = get_client()
@@ -1285,7 +1321,10 @@ async def fill_summary_from_brief(
         row = await runs_store.fetch_run(ch, org, namespace, run_id, versioned=True)
     if row is None or not _run_in_scope(row):
         return False
-    summary = brief_summary(str(row.get("summary") or ""), done, dropped)
+    texts = await run_text.masked_texts(
+        org, namespace, [*((d, DONE_CHARS) for d in done), *((d, DROPPED_CHARS) for d in dropped)]
+    )
+    summary = brief_summary(str(row.get("summary") or ""), texts[: len(done)], texts[len(done) :])
     if not summary:
         return False
     filled = RunLedgerRow(**row)
@@ -1472,19 +1511,22 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     existing = await runs_store.fetch_run(ch, input.org, input.namespace, input.run_id)
     if existing is None:
         return RunGetOutput(found=False)
-    from server.tasks.app import run_progress
+    from server.tasks.app import run_progress  # run_progress imports this module
 
     run = _row_to_model(existing)
     await hide_store_writes([run], input.org, input.namespace)
     # run.get is refused to narrowed tokens (in neither SCOPED_OPS nor NARROW_SAFE_OPS),
     # so it always reads the whole namespace.
-    written = await runs_store.written_keys(
-        ch, input.org, input.namespace, input.run_id, scope=WHOLE_NAMESPACE
+    written, observations, recalled, story = await asyncio.gather(
+        runs_store.written_keys(
+            ch, input.org, input.namespace, input.run_id, scope=WHOLE_NAMESPACE
+        ),
+        runs_store.observation_count(
+            ch, input.org, input.namespace, input.run_id, scope=WHOLE_NAMESPACE
+        ),
+        _recalled_keys(ch, input.org, input.namespace, input.run_id),
+        run_progress.run_story(ch, existing, input),
     )
-    observations = await runs_store.observation_count(
-        ch, input.org, input.namespace, input.run_id, scope=WHOLE_NAMESPACE
-    )
-    recalled = await _recalled_keys(ch, input.org, input.namespace, input.run_id)
     # The keys the plugin's hooks saw served under this session join the trace-derived
     # set (MCP reads are ledgered under the connection's own run and never reach the
     # trace query above).
@@ -1498,7 +1540,6 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
         turns, unpriced, cost = await runs_store.run_cost(
             ch, input.org, input.namespace, run.session_id, since, until
         )
-    story = await run_progress.run_story(existing, input)
     return RunGetOutput(
         found=True,
         run=run,
@@ -1635,7 +1676,7 @@ def _reliance_item(item: Reliance, content: run_as_served.Content | None) -> Run
         key=item.key,
         state=item.state,
         revisions=revisions,
-        last_served_at=_iso(item.last_served),
+        last_served_at=iso_utc_ms(item.last_served),
         reported_version=str(item.reported_version or ""),
         now=now,
     )

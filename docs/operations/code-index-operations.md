@@ -129,7 +129,7 @@ LOOM_CODE_REPOS_JSON='[
 | `repo`                               | `owner/name` on GitHub, `host/owner/name` on a Forgejo host                                                                   |
 | `git_dir`, `git_remote`              | the bare clone and its remote; entries that share a clone name the same remote                                                |
 | `git_branch`                         | the branch this namespace tracks                                                                                              |
-| `path_prefixes`                      | comma-separated prefixes to index; an entry without it indexes the whole tree minus the built-in denylist                     |
+| `path_prefixes`                      | prefixes to index (list or comma-separated); an entry without it indexes the whole tree minus the built-in denylist           |
 | `exclude`                            | globs never indexed (list or comma-separated)                                                                                 |
 | `embed_exclude`                      | globs indexed but never described or embedded (see below): symbols, edges, the test map and the lexical leg keep them         |
 | `exclude_generated`                  | refuse files whose content marks them generated (`Code generated … DO NOT EDIT.`, `@generated`)                               |
@@ -462,15 +462,33 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
 Then:
 
 - `POST /v1/code.calibrate` (`ADMIN`) derives the code index's abstention thresholds, and
-  the confident-hit cosine at which `retrieval_confidence` reads 1.0, from
-  `bench/fixtures/code_calibration_probes.jsonl` (shipped in the image). Run it for
-  every code namespace, and again after a change of embedding model. A namespace
-  without its own calibration (`calibration.get` reads `source: cluster`) reads code
-  on the embedder's boot calibration, which is derived from prose. On an embedding
-  model that scores a right code hit lower than a right prose answer, answerable
-  searches then read `medium` or `high`, and with `LOOM_PROMPT_PACK_MIN_CONF` unset the
-  coding-agent plugins send one search pointer there, the first pick, only for a bug
-  report whose answer the pick model words `high` or `medium`
+  the confident-hit cosine at which `retrieval_confidence` reads 1.0, from the
+  namespace's own code. It samples up to `LOOM_CODE_CALIBRATE_PROBES` (200) documented
+  functions across the namespace's languages and directories. Each probe embeds the first
+  paragraph of the function's doc comment as the query against the function without that
+  comment (a function whose doc shares a line with code, or whose body repeats the doc's
+  text, is not drawn), and against a function in another language or another directory two levels
+  deep (another file when every function shares one language and directory). A
+  namespace that yields fewer than 20 probes with both a usable query and a distractor
+  is calibrated on `bench/fixtures/code_calibration_probes.jsonl` (shipped in the image)
+  instead; `probe_source` in the reply says which. The abstain threshold is capped at the
+  probes' 10th-percentile query-to-function cosine: functions of one repository share
+  its vocabulary, so an unrelated one, read as indexed with its doc comment, scores
+  close to the right one read without it, and the distractor percentile alone would
+  abstain on many right answers. When the distractors' 90th percentile reaches the
+  probes' 75th, no cosine separates a right function from an unrelated one, so the
+  namespace is calibrated on the fixed corpus, like one with too few probes; when the
+  fixed corpus does not separate either, the cap is skipped and the calibration has no
+  confidence scale. The 10th-percentile cap is over the probe pairs and does not bound
+  abstention for unsampled functions or a query whose correct hit never enters the
+  candidate set. Run it for every code namespace, and again
+  after a change of embedding model. A namespace without its own calibration
+  (`calibration.get` reads `source: cluster`) reads code on the embedder's boot
+  calibration, which is derived from prose. On an embedding model that scores a right
+  code hit lower than a right prose answer, answerable searches then read `medium` or
+  `high`, and with `LOOM_PROMPT_PACK_MIN_CONF` unset the coding-agent plugins send one
+  search pointer there, the first pick, only for a bug report whose answer the pick
+  model words `high` or `medium`
   ([the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report)).
 - `loom code describe --top-pct 20` (optional, LLM cost) writes one-line descriptions for
   the most central chunks. `--prefix src/auth --top-pct 100` describes one area whole: the
@@ -507,16 +525,16 @@ preflight and prints the commands. It reads `LOOM_BASE_URL` and `LOOM_ADMIN_TOKE
 Enable the workers in `.env` on the workers container and recreate it. Every worker's
 cadence setting and default is in the [workers reference](../reference/workers.md).
 
-| Worker                 | Flag                                     | Does                                                                                                                                                                                                                                                                                                                                                                                                 |
-| ---------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `code_ingest`          | `LOOM_CODE_INGEST_ENABLED` (on)          | every `LOOM_CODE_INGEST_INTERVAL_SECONDS`: fetch, then per first-parent commit re-chunk only changed content, refresh symbols and edges, tombstone deletions, build the merged PR's context pack, advance `git_head`. Hourly it also finds indexed files whose chunks predate their content at head and heals up to `LOOM_CODE_RECONCILE_HEAL_PER_PASS` per pass. Builds self-service first indexes. |
-| `code_embed_recovery`  | `LOOM_CODE_EMBED_RECOVERY_ENABLED`       | embeds chunks left without a vector (provider outage, `--phase index`)                                                                                                                                                                                                                                                                                                                               |
-| `code_pr_history`      | `LOOM_CODE_PR_HISTORY_ENABLED`           | syncs newly merged PRs from GitHub or a Forgejo host, and walks a GitHub entry's history window back (`LOOM_CODE_PR_BACKFILL_PRS_PER_HOUR`)                                                                                                                                                                                                                                                          |
-| `code_graph_stats`     | `LOOM_CODE_GRAPH_STATS_ENABLED`          | weekly: PageRank over the include graph, per-file degrees, the test ↔ source map                                                                                                                                                                                                                                                                                                                     |
-| `code_summary`         | `LOOM_CODE_SUMMARY_ENABLED`              | weekly: LLM file and module cards for `code.map` (cost-capped per namespace)                                                                                                                                                                                                                                                                                                                         |
-| `code_scip_apply`      | `LOOM_CODE_SCIP_APPLY_ENABLED`           | applies compiler-tier deltas uploaded through `code.scip_ingest`                                                                                                                                                                                                                                                                                                                                     |
-| `code_coverage_notify` | `LOOM_CODE_COVERAGE_NOTIFY_ENABLED` (on) | a task event when a watched commit's coverage is ready in every tier                                                                                                                                                                                                                                                                                                                                 |
-| `code_backport_gaps`   | `LOOM_CODE_BACKPORT_GAPS_ENABLED` (on)   | the nightly backport report; runs only with `code_pr_history`                                                                                                                                                                                                                                                                                                                                        |
+| Worker                 | Flag                                     | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ---------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code_ingest`          | `LOOM_CODE_INGEST_ENABLED` (on)          | every `LOOM_CODE_INGEST_INTERVAL_SECONDS`: fetch, then per first-parent commit re-chunk only changed content, refresh symbols and edges, tombstone deletions, build the merged PR's context pack, advance `git_head`. Hourly it also finds indexed files whose chunks predate their content at head and heals up to `LOOM_CODE_RECONCILE_HEAL_PER_PASS` per pass. Builds self-service first indexes.                                                              |
+| `code_embed_recovery`  | `LOOM_CODE_EMBED_RECOVERY_ENABLED`       | embeds chunks left without a vector (provider outage, `--phase index`)                                                                                                                                                                                                                                                                                                                                                                                            |
+| `code_pr_history`      | `LOOM_CODE_PR_HISTORY_ENABLED`           | syncs newly merged PRs from GitHub or a Forgejo host, and walks a GitHub entry's history window back (`LOOM_CODE_PR_BACKFILL_PRS_PER_HOUR`); resolves the commits runs reported to merged PRs ([commits and pull requests](../features/runs.md#commits-and-pull-requests)), counted as `links_resolved` and `links_pending` in `/v1/admin/workers.status`, beside `trailer_markers` and `trailers_ambiguous` for the runs a merged PR's `Loom-Run:` trailer named |
+| `code_graph_stats`     | `LOOM_CODE_GRAPH_STATS_ENABLED`          | weekly: PageRank over the include graph, per-file degrees, the test ↔ source map                                                                                                                                                                                                                                                                                                                                                                                  |
+| `code_summary`         | `LOOM_CODE_SUMMARY_ENABLED`              | weekly: LLM file and module cards for `code.map` (cost-capped per namespace)                                                                                                                                                                                                                                                                                                                                                                                      |
+| `code_scip_apply`      | `LOOM_CODE_SCIP_APPLY_ENABLED`           | applies compiler-tier deltas uploaded through `code.scip_ingest`                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `code_coverage_notify` | `LOOM_CODE_COVERAGE_NOTIFY_ENABLED` (on) | a task event when a watched commit's coverage is ready in every tier                                                                                                                                                                                                                                                                                                                                                                                              |
+| `code_backport_gaps`   | `LOOM_CODE_BACKPORT_GAPS_ENABLED` (on)   | the nightly backport report; runs only with `code_pr_history`                                                                                                                                                                                                                                                                                                                                                                                                     |
 
 The per-language compiler-tier workers are in the next section.
 
@@ -782,8 +800,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   and set the directory's setgid bit. A full pass waits for
   a delta already on its entry; a delta skips an entry a full pass holds and names it
   under `skipped` ("entry lock held (full pass running)"). Different entries run side by
-  side. These passes also take the entry's key in ClickHouse (`scip_entry:<org>/<namespace>`
-  in `loom._migration_lock`), so
+  side. These passes also take the entry's lease (`scip_entry:<org>/<namespace>`, a key
+  of `loom._migration_lock`, or a `loom.leases` row under the Postgres authority), so
   passes on two hosts exclude each other too; a dead holder's key expires after 120 s.
   A pass that cannot take the key (ClickHouse or Keeper unreachable) fails instead of
   running on the host's file alone. A holder counts its key lost after 60 s without a
@@ -1568,8 +1586,11 @@ index's version stamp. The stamp hashes code tokens only; comment and docstring 
 not move it. When a deploy moves the stamp, `code_ingest` re-derives the live files of
 every namespace in the language families the change touches,
 `LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS` files per pass, and runs only the stages (chunk,
-symbol, edge, guard) whose stamp moved. `code.index_status` shows progress in its
-`extractor_stamp*` state keys. On a large index this takes hours.
+symbol, edge, guard) whose stamp moved. A move of the symbol stage takes a second walk
+over the same files for the edge and guard stages, which re-resolves their calls without
+writing chunks or embedding for a file unchanged since its last ingest, before the stamp
+completes. `code.index_status` shows progress
+in its `extractor_stamp*` state keys. On a large index this takes hours.
 
 **After a change outside the stamp** (a language lane, a facet, a new file type),
 existing rows are not healed automatically. Re-ingest the affected paths at the
@@ -1587,6 +1608,59 @@ docker exec loom-workers loom code backfill --namespace "$NS" --commit "$HEAD" -
 watermark alone. Files whose content is unchanged keep their chunks and embeddings;
 symbols, facets and edges are re-derived. Add `--edges-second-pass` when many files gained
 symbols at once.
+
+**After the doc rows (migration 234).** `code_chunks.doc_lines` is the 1-indexed rows of a
+chunk's `content` that hold the unit's doc comment: the copy the chunker writes ahead of
+the declaration, and the copy the source keeps inside the chunk, whose rows the parser
+puts on the symbol, and for a lane chunk (Ruby and the other languages the lane
+chunker cuts) the comment run it attached above the unit. `code.calibrate` samples the opening chunk and removes its doc by
+those rows. The change to the parser that reports the rows (`treesitter.py`) moves every
+extractor stage's stamp, so the worker re-derives symbols, edges, caller guards and chunks,
+and fills the rows, by re-ingesting `LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS` live paths per
+pass, including paths whose content is unchanged; on a large C++ index the edges take
+longest. A chunk row is
+content-addressed and converges onto the same `chunk_id` as a new version. Nothing is
+re-embedded for a chunk whose text did not move. `code.index_status` shows the pass in its
+`extractor_stamp*` state keys; a large index takes hours.
+
+Two cases it does not cover, and the re-index for each: a namespace whose recorded
+`extractor_stamp` is empty (the worker records a first observation and never heals it),
+and an index nothing re-ingests (`LOOM_CODE_EXTRACTOR_RECHUNK_ENABLED=false`, or an entry
+another Loom instance indexes). Re-ingest at the namespace's own watermark:
+
+```bash
+HEAD=$(docker exec loom-workers loom code stats --namespace "$NS" | awk '$1 == "git_head" {print $2}')
+git --git-dir var/code_repos/<name>.git ls-tree -r --name-only "$HEAD" > /tmp/$NS-paths.txt
+docker cp /tmp/$NS-paths.txt loom-workers:/tmp/
+docker exec loom-workers loom code backfill --namespace "$NS" --commit "$HEAD" --no-fetch --embed \
+  --paths-file /tmp/$NS-paths.txt
+```
+
+Until the column is filled, a chunk holds `[]`. A unit whose doc the chunker wrote ahead
+of the body still gives up that copy, which is arithmetic on the chunk's own text; a unit
+whose doc stands inside the chunk behind other text is refused, so the drawn probe set is
+smaller, and a namespace left below the sampler's twenty usable pairs
+(`MIN_NAMESPACE_PROBES`) calibrates on the fixed corpus, as does one whose distractors
+score as close as most of its answers. The answer says which:
+`code.calibrate` returns `probe_source` as `namespace` or `fixture`. A `fixture` answer on
+a large namespace can mean its doc rows still need backfilling; fewer than twenty
+documented functions outside test files gives the same answer, and so do probes that do
+not separate, for which the server logs `probes do not separate` with the distractor and
+answer percentiles.
+
+The migration adds the column to `loom.code_chunks`. Apply the same column addition to
+every existing full chunk table mapped through `LOOM_CODE_VECTOR_TABLES` before starting
+the upgraded API or workers. Ordinary ingest writes `doc_lines` to those tables, and
+`code.calibrate` reads it from them. `loom code reembed` copies the column with the full
+chunk row when writing a second embedding label.
+
+```sql
+ALTER TABLE <table> ADD COLUMN IF NOT EXISTS doc_lines Array(UInt32) DEFAULT [];
+```
+
+The `loom code vector-twin` command fills the prefix shortlist with a narrower row
+containing the vector prefix and lookup fields. That table layout has neither `doc_lines`
+nor `context_text` and needs no column addition.
 
 **After upgrading to a build with a new language lane**, the files of that language
 indexed before it are still text rows. `--languages LANG[,LANG]` (`csharp`, `php`,
@@ -1669,20 +1743,27 @@ has a gold question set; it is never run in CI, whose embedder is fake
   toolset. The `coding` toolset lists them regardless, and HTTP and the SDKs can always
   call them, so you can evaluate an index before exposing it to chat clients.
 - `LOOM_CODE_INTEL_ENABLED=false` makes every `code.*` operation but `code.repo.remove`
-  return a precondition error. It also stops the coverage import and notify workers and
-  the mirror host loop; every other code worker keeps its own switch
-  ([workers](../reference/workers.md)).
+  and `code.repo.remove_all` return a precondition error. It also stops the coverage
+  import and notify workers and the mirror host loop; every other code worker keeps its
+  own switch ([workers](../reference/workers.md)).
 - **Retire a repository.** A maintainer uses **Retire…** on the repository's Access tab
   (`code.repo.remove` with `confirm` set to the namespace). The registry and directory
-  entries go inactive, and a resumable namespace erasure saga purges selected index
-  tables plus search traces and outcomes. The inactive registry row remains. The index
-  purge excludes `code_answers`; a separate step deletes the namespace's cached answers
-  and any answer in another code namespace that quoted its memories. The bare mirror is
-  deleted when no other branch uses it. An operator-configured entry is refused with
-  `REPO_FROM_CONFIG`: remove it from `LOOM_CODE_REPOS_JSON` instead. With
+  entries go inactive, and a resumable namespace erasure saga purges what Loom stores in
+  the namespace: the index tables, search traces and outcomes, and any memories and
+  documents. Copies sent to an external trace backend stay; an `erasure.request` with
+  scope `namespace` erases them. The inactive registry row remains. The index purge excludes
+  `code_answers`; a separate step deletes the namespace's cached answers and any answer
+  in another code namespace that quoted its memories. The bare mirror is deleted when no
+  other branch uses it. An operator-configured entry is retired the same way and stays
+  retired on every replica while `LOOM_CODE_REPOS_JSON` lists it; remove the entry
+  there. With self-service off it is refused with `REPO_FROM_CONFIG`, and the page does
+  not offer it. **Retire every branch…** (`code.repo.remove_all`) retires each branch its
+  confirmation names that the maintainer administers, and lists any it could not, or
+  retired and could not erase. With
   `LOOM_CODE_INTEL_ENABLED=false` the page cannot list repositories, but
-  `code.repo.remove` over HTTP, MCP or the SDK is still served; the other replicas then
-  sweep their copy of the mirror only once code intelligence is on again.
+  `code.repo.remove` (over HTTP, MCP or the SDK) and `code.repo.remove_all` (over HTTP
+  or the SDK) are still served; the other replicas then sweep their copy of the mirror
+  only once code intelligence is on again.
 - **Erase an index.** `erasure.request` with `scope_type = namespace` on a code namespace
   also purges indexed content and the `git_head` watermark. An active self-service
   entry can bootstrap again; an operator-configured entry needs a full

@@ -84,6 +84,10 @@ _graph_support_rereads: Any = None
 _policy_decisions: Any = None
 _procedure_runs: Any = None
 _procedure_evolve: Any = None
+_run_progress_parts: Any = None
+_run_active_rows: Any = None
+_run_intent_overlaps: Any = None
+_run_links_resolved: Any = None
 _op_cost: Any = None
 _op_tokens: Any = None
 _llm_fallback: Any = None
@@ -95,6 +99,8 @@ _worker_pass_duration: Any = None
 _auth_refusals: Any = None
 _agents_provisioned: Any = None
 _orgs_signed_up: Any = None
+_jit_orgs_created: Any = None
+_identity_index_skips: Any = None
 _budget_backoff_served: Any = None
 _budget_unverified: Any = None
 
@@ -149,6 +155,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_anchor_instruments(meter)
         _init_hidden_text_instruments(meter)
         _init_procedure_instruments(meter)
+        _init_run_instruments(meter)
         _init_build_cost_instruments(meter)
         _init_cost_instruments(meter)
         _init_worker_instruments(meter)
@@ -427,6 +434,41 @@ def _init_procedure_instruments(meter: Any) -> None:
     )
 
 
+def _init_run_instruments(meter: Any) -> None:
+    """The run coordination instruments."""
+    global _run_progress_parts, _run_active_rows, _run_intent_overlaps, _run_links_resolved
+    # The parts of each run.progress call (its live state, its checks, its commits and pull
+    # request), by whether they were applied: a rising share not applied means clients
+    # report on runs that are closed, not theirs or without a repository, or past a run's
+    # limit of checks.
+    _run_progress_parts = meter.create_counter(
+        name="loom.run.progress.parts",
+        description="Parts of run.progress calls, by part and whether they were applied",
+        unit="1",
+    )
+    # The runs run.active answers, by state and tier (`full`: a run of a namespace the
+    # caller reads): what the boards and orchestrators polling the fleet see.
+    _run_active_rows = meter.create_counter(
+        name="loom.run.active.rows",
+        description="Runs run.active answers, by state and tier",
+        unit="1",
+    )
+    # The overlaps run.intent answers, by kind and by how much of the other run is shown.
+    _run_intent_overlaps = meter.create_counter(
+        name="loom.run.intent.overlaps",
+        description="Overlaps run.intent answered, by kind and tier",
+        unit="1",
+    )
+    # The pending commits the PR history worker resolved, by the rule that resolved them:
+    # a share of `branch` and `sha` that falls means clients stopped naming their PRs, and
+    # none at all while runs report commits means the resolver is failing.
+    _run_links_resolved = meter.create_counter(
+        name="loom.run.links.resolved",
+        description="Pending run commits resolved to a pull request or a direct push, by source",
+        unit="1",
+    )
+
+
 def _init_build_cost_instruments(meter: Any) -> None:
     """The build-side cost instruments."""
     global _memory_build_tokens, _memory_extraction_yield, _extract_cost_per_row
@@ -516,6 +558,7 @@ def _init_worker_instruments(meter: Any) -> None:
 def _init_auth_instruments(meter: Any) -> None:
     """The authentication instruments, and the refusals made before any route runs."""
     global _auth_refusals, _agents_provisioned, _process_refusals, _orgs_signed_up
+    global _jit_orgs_created, _identity_index_skips
     # A refused bearer has no op ledger row (the request has no principal yet;
     # a /v1/me/* route writes only its own me.* row) and never reaches the SLI
     # rollup, so this counter is the trace of a 401 storm or of every caller
@@ -567,6 +610,20 @@ def _init_auth_instruments(meter: Any) -> None:
     _orgs_signed_up = meter.create_counter(
         name="loom.signup.orgs_created",
         description="Orgs a verified self-service sign-up created",
+        unit="1",
+    )
+    # The same view of platform sign-ins under oidc_jit_org_mode=personal.
+    _jit_orgs_created = meter.create_counter(
+        name="loom.signin.jit_orgs_created",
+        description="Personal orgs a first platform sign-in created",
+        unit="1",
+    )
+    _identity_index_skips = meter.create_counter(
+        name="loom.identity_index.posts_skipped",
+        description=(
+            "Posts to the router's email-to-org index that failed and were left to the"
+            " daily reconcile"
+        ),
         unit="1",
     )
 
@@ -642,6 +699,28 @@ def record_agent_provisioned(*, outcome: str) -> None:
         return
     try:
         _agents_provisioned.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_jit_org_created() -> None:
+    """One tick of `loom.signin.jit_orgs_created`. Never raises."""
+    if _jit_orgs_created is None:
+        return
+    try:
+        _jit_orgs_created.add(1)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_identity_index_skip() -> None:
+    """One tick of `loom.identity_index.posts_skipped`. Never raises."""
+    if _identity_index_skips is None:
+        return
+    try:
+        _identity_index_skips.add(1)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -1264,6 +1343,57 @@ def record_procedure_run(*, ok: bool) -> None:
         return
     try:
         _procedure_runs.add(1, attributes={"outcome": "ok" if ok else "fail"})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_run_progress(*, part: str, accepted: bool) -> None:
+    """Count one part of a run.progress call (`state`, `check`, `commit`, `pr`) by whether
+    it was applied."""
+    if _run_progress_parts is None:
+        return
+    try:
+        _run_progress_parts.add(
+            1, attributes={"part": part, "accepted": "true" if accepted else "false"}
+        )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_run_active_rows(states: Mapping[str, int], *, tier: str) -> None:
+    """Count the runs of one `tier` that one run.active call answers, `states` by their
+    state."""
+    if _run_active_rows is None:
+        return
+    try:
+        for state, n in states.items():
+            _run_active_rows.add(n, attributes={"state": state, "tier": tier})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_run_intent_overlap(*, kind: str, tier: str) -> None:
+    """Count one overlap run.intent answered, by kind (`same_path`, `same_symbol`,
+    `radius`) and tier (`full`)."""
+    if _run_intent_overlaps is None:
+        return
+    try:
+        _run_intent_overlaps.add(1, attributes={"kind": kind, "tier": tier})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_run_link_resolved(*, source: str) -> None:
+    """Count one pending run commit resolved, by its source (`explicit`, `trailer`, `sha`,
+    `branch`, `direct`)."""
+    if _run_links_resolved is None:
+        return
+    try:
+        _run_links_resolved.add(1, attributes={"source": source})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

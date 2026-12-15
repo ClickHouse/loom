@@ -665,12 +665,11 @@ def _show(args: argparse.Namespace, base_url: str | None) -> int:
         return _printed(args, answer, [render_show(args.suite, answer, drafts=not asked)])
     held = publish_body(args.suite, answer)
     _write_owner_only(args.out, json.dumps(held, indent=2, ensure_ascii=False) + "\n")
-    org = f" --org {_line(args.org)}" if args.org else ""
+    publish = [*args.command.split(), "publish", args.out, "--namespace", args.namespace]
     lines = [
         f"wrote {_line(args.suite)} revision {_line(held['expected_revision'])} "
         f"({_plural(len(held['cases']), 'case')}) to {_line(args.out)}",
-        f"publish it with: {args.command} publish {_line(args.out)} "
-        f"--namespace {_line(args.namespace)}{org}",
+        "publish it with: " + cli_output.printed_command(publish, cli_output.session_words(args)),
     ]
     return _printed(args, answer, lines)
 

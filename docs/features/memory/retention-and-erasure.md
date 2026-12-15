@@ -656,14 +656,15 @@ flowchart TD
   so a saga can fail on a candidate that another erasure in the org left mid-step; its
   reopened step cleans it.
 - **Entity names and identity decisions.** The alias map (`loom.entity_canonical_map`)
-  holds names taken from memories; a namespace erasure deletes its rows. A user
+  and its blocking keys (`loom.entity_name_keys`) hold names taken from memories; a
+  namespace erasure deletes their rows. A user
   erasure's `entity_names.prune` step runs before the user's graph links and memory rows
   go. It reads the names those rows hold and keeps the ones another writer's row or a
   person's identity decision still names. A row of a user whose own erasure will still
   run holds no name, so two users erased at once do not keep the names only they shared.
   It points each mention mapped onto a removed name back at itself, and deletes every map
-  row, of any version, that names one, with the one-time upgrade pass's entries for it.
-  It then counts those names in the map and fails while one is left: the census counts
+  row, of any version, that names one, with the name's blocking keys and the one-time
+  upgrade pass's entries for it. It then counts those rows and fails while one is left: the census counts
   the map by namespace only, as it counts `entity_edges`, so this check stands in for a
   user count. A mention the user wrote that older storage replaced by its canonical name
   cannot be traced to them and stays; a mention whose only other holder is another
@@ -931,6 +932,74 @@ A new table that can hold memory content needs a saga step and a census entry (o
 `STEP_ONLY_TABLES` with its reason; a unit test fails otherwise. The saga is
 `server/erasure/app/saga.py` (`run_saga`), the backends `server/erasure/app/backends.py`,
 the worker `server/erasure/workers/recovery.py`.
+
+## Legal holds
+
+A legal hold keeps a namespace's documents from being deleted or moved while a matter is
+open. It names a source, whose documents it covers by their `source:<name>` tag, or single
+documents by address. While a hold covers a document, `knowledge.delete`,
+`knowledge.bulk_delete`, `knowledge.move` and `knowledge.source.exclude` answer 423
+`LEGAL_HOLD`, and so does a write that would drop its `source:<name>` tag. The document
+stays searchable. How it is built, and why a hold refuses a table TTL:
+[legal holds](../../architecture/legal-holds.md). An operator leaves
+`LOOM_RETENTION_DOCUMENTS_DAYS` and `LOOM_RETENTION_CHUNKS_DAYS` unset while holds are in
+use: `place` refuses them, but nothing stops them being set after a hold is placed, and
+their table TTL would delete documents the hold keeps.
+
+This release reads, changes and releases holds, and answers a placement's dry run with the
+coverage it would have. Placing one answers 409 `PRECONDITION_FAILED`, `detail.reason`
+`holds_not_in_release`; `knowledge.legal_hold.list` says so in `placement`
+(`not_in_release`). Once a release places holds, `place` answers 503 `OVERLOADED`,
+`detail.reason` `holds_not_ready`, until every server runs it, and `placement` reads
+`rolling_out`.
+
+| Op                             | Does                                                                                                                                         |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `knowledge.legal_hold.place`   | Place a hold with a `reason` (the matter) and `targets`. `dry_run` answers its coverage and writes nothing.                                  |
+| `knowledge.legal_hold.update`  | Add or remove targets, or rewrite the matter. `dry_run` answers what the change lets run (`would_run`).                                      |
+| `knowledge.legal_hold.release` | End the hold. `dry_run` answers `would_run`; a second release answers `released: false`.                                                     |
+| `knowledge.legal_hold.list`    | The namespace's holds with their coverage, `include_released` for the released ones; `namespaces: ["*"]` for every namespace (an org admin). |
+| `knowledge.legal_hold.get`     | One hold by `hold_id` (`H-7`); `documents: true` pages the documents it covers.                                                              |
+
+Every op needs the admin role on the hold's namespace. A hold's id is `H-<number>`, and
+numbers restart in each namespace, so a hold is addressed by its namespace and id.
+
+**On each surface.** MCP lists `place`, `list` and `get`, and hides `update` and
+`release`: a release lets deferred deletions run, and a person decides that.
+
+| Surface    | Place, list, read                                                                   | Change, release                                    |
+| ---------- | ----------------------------------------------------------------------------------- | -------------------------------------------------- |
+| API        | `POST /v1/knowledge.legal_hold.<op>`                                                | the same                                           |
+| MCP        | `loom_op`                                                                           | none: a person changes or releases a hold          |
+| Python     | `agent.client.knowledge.legal_hold_place(...)`, `legal_hold_list`, `legal_hold_get` | `legal_hold_update`, `legal_hold_release`          |
+| TypeScript | `client.call("knowledge.legal_hold.place", ...)`                                    | `client.call("knowledge.legal_hold.release", ...)` |
+| CLI        | `loom holds place`, `loom holds list`, `loom holds show`                            | `loom holds update`, `loom holds release`          |
+| Dashboard  | Admin, Legal holds                                                                  | the hold's panel, **Release…**                     |
+
+**Confirming a change.** When something waits on the hold, a dry run of `update` or
+`release` answers `would_run.preview_sha256`, and the change applies only with `confirm`
+set to the hold id and `preview_sha256` set to that hash. Without them it answers
+`CONFIRM_REQUIRED`; when what would run changed since the preview, it answers 409
+`PRECONDITION_FAILED`, `detail.reason` `preview_stale`, and the caller previews again. When
+nothing waits, the change applies at once.
+
+**Listing every namespace.** `list` with `namespaces: ["*"]` leaves out restricted
+namespaces and collections the caller is not a member of, and answers `partial: true`
+when it did.
+
+**Who sees it.** `knowledge.get`, `knowledge.list`, `knowledge.source.list` and
+`knowledge.source.inspect` answer `on_hold` and `hold_ids` (and a source's
+`documents_on_hold`) to a namespace admin only. A writer's refused delete says a namespace
+admin preserves the document, and nothing more.
+
+```bash
+loom holds list --namespace legal
+loom holds show H-7 --namespace legal --documents
+loom holds release H-7 --namespace legal --dry-run
+```
+
+A hold outlives its namespace's erasure; see
+[erasure and a hold](../../architecture/legal-holds.md#erasure-and-a-hold).
 
 ## Prune what is never read
 

@@ -125,15 +125,10 @@ _DOCUMENT_READERS = (
 _USER_ERASURE = "erasure.request.user_id"
 
 # The changes that take statements off the path, with the release each lands in.
-_PUBLICATION_FENCES = ("deliveries sent without publication fences", "N+1")
-_KEY_LEASES = ("key writes locked by their Postgres head alone", "N+1")
 _WRITE_KEYS = ("search read-your-writes decided by the barrier alone", "N+1")
 _SETTINGS = ("namespace settings and identity rows read from Postgres", "N+1")
 _GRANTS = ("grants read from Postgres", "N+1")
-_SOURCE_CLAIMS = ("knowledge source claims as Postgres leases", "N+2")
-_FENCED_SENDS = ("sends without a delivery routed through deliveries", "N+2")
 _HEADS = ("document, shared-row and conflict-allowlist heads in Postgres", "N+2")
-_ENTITY_MAP = ("entity map counts and key reads in Postgres", "N+3")
 
 # Why the property keeps a statement.
 _SCAN = "a scan of a projection or of rows only ClickHouse holds"
@@ -143,26 +138,9 @@ _CH_ROWS = "a sequential read of rows ClickHouse holds in both modes"
 _CH_FINAL = "a FINAL read of rows ClickHouse holds in both modes"
 _BARRIER = "the barrier's read: rows Postgres committed, on every replica"
 _ERASE = "an erasure's ClickHouse steps: the user's rows ClickHouse holds in both modes"
+_IDENTITY = "the alias map's resolver: identity is graph state ClickHouse holds in both modes"
 
 P_ALLOWED: tuple[Allowed, ...] = (
-    *_allowed(
-        ("memory.set.if_match", "memory.pin", "memory.delete_version"),
-        ["keeper:memory_key/"],
-        _KEY_LEASES,
-    ),
-    # A publisher reads its scopes' gates with their stripes; a user erasure's drain takes
-    # the gates before the stripes.
-    *_allowed(_DELETE, ["keeper:memory_refusal/", "keeper:memory_gate/"], _PUBLICATION_FENCES),
-    *_allowed(
-        ("memory.promote", "memory.demote", _USER_ERASURE),
-        ["keeper:memory_refusal/", "keeper:memory_gate/"],
-        _FENCED_SENDS,
-    ),
-    *_allowed(
-        ("knowledge.add", "knowledge.delete", "knowledge.restore"),
-        ["keeper:knowledge-source:"],
-        _SOURCE_CLAIMS,
-    ),
     *_allowed(("memory.search",), ["keeper:namespace_write_keys"], _WRITE_KEYS),
     *_allowed(
         (*_SET, _PROPOSED, *_UPDATE, "memory.promote", "memory.search"),
@@ -197,14 +175,11 @@ P_ALLOWED: tuple[Allowed, ...] = (
     *_allowed(
         ("memory.demote",), ["final:shared", *_seq("memory.app.promote._demote", "shared")], _HEADS
     ),
-    *_allowed((*_SET, _PROPOSED, *_UPDATE), ["final:entity_canonical_map"], _ENTITY_MAP),
     *_allowed(("knowledge.search",), ["final:namespace_grants"], _GRANTS),
-    # What a user erasure reads and claims of the user's grants, identity and documents.
+    # What a user erasure reads of the user's grants, identity and documents.
     *_allowed(
         (_USER_ERASURE,),
         [
-            "keeper:account:",
-            "keeper:collections:",
             *_seq("erasure.store.steps_principals.rewrite_live_rows", "collections", "namespaces"),
             *_seq("identity.store.grants.live_rows_of", "namespace_grants"),
             *_seq("identity.store.grants.rows_granted_by", "namespace_grants"),
@@ -247,6 +222,14 @@ P_ALLOWED: tuple[Allowed, ...] = (
 )
 
 P_KEPT: tuple[Kept, ...] = (
+    # The map rows and decisions of the names a write stores and of a new name's
+    # candidates, and the namespace's identity key, which says whether to read the
+    # candidates' decisions sequentially.
+    *_kept(
+        (*_SET, _PROPOSED, *_UPDATE),
+        ["final:entity_canonical_map", "final:entity_decisions", "keeper:namespace_write_keys"],
+        _IDENTITY,
+    ),
     # The nearest vectors of a write's peer candidates, and of a promotion's shared rows.
     *_kept(
         ("memory.set.if_match", "memory.pin", *_UPDATE, "memory.promote"),
@@ -363,6 +346,23 @@ P_KEPT: tuple[Kept, ...] = (
         _seq("knowledge.app.restore._restore", "chunks", "chunk_supersessions"),
         _CH_ROWS,
     ),
+    # The namespace's active legal holds, which ClickHouse holds in both modes: a delete's
+    # check and its funnel's backstop, and an admin's read of a document's hold fields.
+    *_kept(
+        ("knowledge.delete",),
+        _seq("knowledge.app.legal_holds._active_holds", "legal_holds"),
+        _CH_ROWS,
+    ),
+    *_kept(
+        ("knowledge.delete",),
+        _seq("knowledge.store.documents._refuse_held_in", "legal_holds"),
+        _CH_ROWS,
+    ),
+    *_kept(
+        ("knowledge.get",),
+        _seq("knowledge.app.legal_holds.admin_held_sets", "legal_holds"),
+        _CH_ROWS,
+    ),
     # A document's parse record and open marks, read under its source's claim.
     *_kept(
         ("knowledge.add", "knowledge.delete", "knowledge.restore"),
@@ -399,17 +399,28 @@ P_KEPT: tuple[Kept, ...] = (
         ],
         _CH_ROWS,
     ),
-    # The namespace's anchor rules, read by a parse.
-    *_kept(("knowledge.add",), ["final:document_rules"], _CH_FINAL),
+    # The namespace's anchor rules, read by a parse, and the review rules a read words
+    # protection from: a reader's read of the rules is not sequential.
+    *_kept(("knowledge.add", "knowledge.get"), ["final:document_rules"], _CH_FINAL),
     # The open marks, parse records and edges of the documents a read serves.
     *_kept(
         ("knowledge.search", "knowledge.get"),
         ["final:document_open_marks", "final:document_parses", "final:document_links"],
         _CH_FINAL,
     ),
+    # The operator edges of the rows a read serves, read for their upstream notes.
+    *_kept(("memory.get", "memory.search"), ["final:operator_edges"], _CH_FINAL),
     *_kept(
         ("knowledge.restore",), _seq("knowledge.app.restore._restore", "document_rules"), _CH_ROWS
     ),
+    # Document drafts, which ClickHouse holds in both modes: a write stores `outdated` the
+    # drafts its new head overtook, and a get serves the drafts of the document.
+    *_kept(
+        ("knowledge.add", "knowledge.delete", "knowledge.restore"),
+        ["final:document_drafts"],
+        _SCAN,
+    ),
+    *_kept(("knowledge.get",), _seq("knowledge.app.drafts.get_reads", "document_drafts"), _CH_ROWS),
     *_kept(
         ("memory.get",),
         _seq("memory.app.handlers.handle_memory_get", "memory_instruction_refs"),
@@ -449,8 +460,8 @@ P_KEPT: tuple[Kept, ...] = (
         _CH_ROWS,
         sent_by="some_request",
     ),
-    # The census, the refusal capture and the steps of a user erasure, and the leases
-    # that fence the writers of the ledgers it rewrites.
+    # The census, the refusal capture and the steps of a user erasure, the user's run
+    # claims, a KeeperMap table, among the rows it deletes.
     *_kept(
         (_USER_ERASURE,),
         [
@@ -467,19 +478,7 @@ P_KEPT: tuple[Kept, ...] = (
                     "memory_user_corrections",
                 )
             ],
-            *[
-                f"keeper:{name}"
-                for name in (
-                    "_migration_lock",
-                    "agent_run_claims",
-                    "budget.warning.writer/",
-                    "code_links/",
-                    "corrections.writer/",
-                    "knowledge_reports.writer/",
-                    "schema_checks.writer/",
-                    "spelling.rebuild/",
-                )
-            ],
+            "keeper:agent_run_claims",
             *_seq(
                 "core.vectors.index.state.fill_wait_seconds",
                 "chunk_vector_state",
@@ -494,6 +493,7 @@ P_KEPT: tuple[Kept, ...] = (
             *_seq(
                 "erasure.store.census.table_residue",
                 "corrections",
+                "document_drafts",
                 "entity_decisions",
                 "instance_transfer_orgs",
                 "knowledge_reports",
@@ -525,6 +525,7 @@ P_KEPT: tuple[Kept, ...] = (
                 "memory_versions",
             ),
             *_seq("erasure.store.steps_ledgers.delete_corrections_by_user", "corrections"),
+            *_seq("erasure.store.steps_living_documents.delete_drafts_by_user", "document_drafts"),
             *_seq(
                 "erasure.store.steps_ledgers.delete_knowledge_reports_by_user", "knowledge_reports"
             ),
@@ -544,6 +545,7 @@ P_KEPT: tuple[Kept, ...] = (
                 "code_index_state",
                 "document_rules",
             ),
+            *_seq("erasure.store.steps_lineage._scrub", "decision_sources", "documents"),
             *_seq(
                 "erasure.store.steps_living_documents._user_keys",
                 "document_anchors",

@@ -41,10 +41,14 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import AsyncIterator, Sequence
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
 from server.core import jobs, org_quota, pg, usage_counts
+from server.core.datetimes import to_naive_utc
+from server.erasure.domain.scopes import ERASED
+from server.erasure.store.predicates import PERSON_COLUMNS, PRINCIPAL_KINDS
 from server.knowledge.domain.suites import PG_TABLES
 from server.memory.domain.content_keys import key_sql, open_row
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
@@ -780,6 +784,73 @@ async def delete_pg_cell_jobs_by_user(org: str, user_id: str) -> int:
     return await _erase_cell_jobs(org, None, user_id)
 
 
+def _pg_names_user(key: str, param: str) -> str:
+    """A document row (`row`) whose `key` (`kind:subject`) names the user under one of
+    their spellings (`param`, lower-cased)."""
+    return f"lower(regexp_replace(row->>'{key}', '{PRINCIPAL_KINDS}', '')) = ANY({param}::text[])"
+
+
+# The tables whose document rows those keys are on.
+_PG_DOCUMENT_TABLES = frozenset({"loom.knowledge_heads", "loom.knowledge_deliveries"})
+
+
+def _pg_document_person(param: str) -> str:
+    """A document row naming the user in one of `PERSON_COLUMNS` (`DOCUMENT_PERSON`)."""
+    return "(" + " OR ".join(_pg_names_user(k, param) for k in PERSON_COLUMNS) + ")"
+
+
+async def scrub_pg_document_people(
+    org: str, spellings: Sequence[str], *, before: datetime | None = None
+) -> int:
+    """Stand ERASED in for the user in the document heads and owed rows of any writer that
+    name them (`spellings`, lower-cased) in one of `PERSON_COLUMNS`, with `before` only
+    for a name set before that time (as `steps_living_documents.scrub_document_people`),
+    then wait out the publishers that may still send an owed row as it was, so the
+    ClickHouse rewrite after this finds every copy. The values rewritten; 0 without the
+    Postgres authority."""
+    names = [s for s in spellings if not pg.unstorable(s)]
+    if not pg.enabled() or pg.unstorable(org) or not names:
+        return 0
+    bound = [] if before is None else [to_naive_utc(before)]
+    rewritten, leases = 0, []
+    # A user's documents span the org: its own connection, with no statement timeout.
+    async with pg.dedicated(session_class="long") as conn, conn.transaction():
+        # Locked in a commit's order: heads by key, then the deliveries.
+        await conn.execute(
+            "SELECT 1 FROM loom.knowledge_heads "
+            f"WHERE org = $1 AND {_pg_document_person('$2')} {_KNOWLEDGE_KEY_ORDER} FOR UPDATE",
+            org,
+            names,
+        )
+        for key, set_at in PERSON_COLUMNS.items():
+            erased = f"row = jsonb_set(row, '{{{key}}}', to_jsonb($3::text))"
+            named = f"org = $1 AND {_pg_names_user(key, '$2')}"
+            if bound:  # the row keeps its times as ClickHouse's ISO text
+                named += f" AND (row->>'{set_at}')::timestamp < $4"
+            rewritten += int(
+                await conn.fetchval(
+                    f"WITH s AS (UPDATE loom.knowledge_heads SET {erased} WHERE {named}"
+                    " RETURNING 1) SELECT count(*) FROM s",
+                    org,
+                    names,
+                    ERASED,
+                    *bound,
+                )
+            )
+            owed = await conn.fetch(
+                f"UPDATE loom.knowledge_deliveries d SET {erased} WHERE {named}"
+                f" RETURNING {pg.LEASE_LEFT_S} AS left_s",
+                org,
+                names,
+                ERASED,
+                *bound,
+            )
+            rewritten += len(owed)
+            leases += [float(r["left_s"]) for r in owed if r["left_s"] is not None]
+    await pg.wait_out(leases)
+    return rewritten
+
+
 async def delete_pg_idempotency(org: str) -> int:
     """The org's replay answers: as loom.idempotency's step, the scope is the org (no
     column names the namespace or the end user). A claim a request in flight holds is
@@ -835,7 +906,10 @@ PG_CENSUS: dict[str, str] = {
     "pg:loom.mcp_worker_source_readers": "pg_knowledge.delete",
     "pg:loom.knowledge_datasets": "pg_knowledge.delete",
     # A job's payload may hold memory content: counted through the namespace it acts in,
-    # job_memories and job_users (`jobs.NAMESPACE_RESIDUE`, `jobs.USER_RESIDUE`).
+    # job_memories and job_users (`jobs.NAMESPACE_RESIDUE`, `jobs.USER_RESIDUE`). An
+    # instance transfer's job is under no org and acts in no namespace: the step
+    # `instance_transfers.drop` deletes it, found and counted through
+    # `loom.instance_transfer_orgs` as a ledger transfer is.
     "pg:loom.jobs": "pg_cell_jobs.delete",
     **{f"pg:{table}": "knowledge_suites.delete" for table in _PG_SUITES},
 }
@@ -923,6 +997,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.graph_writes": "a graph-write counter and its last time per namespace; no content.",
     "loom.leases": "a lease's name, holder, nonce, fencing token and times; no content.",
+    "loom.budget_warning_claims": (
+        "the event id and UTC day of each budget warning sent; no content; a claim deletes "
+        "its org's rows from before the previous day, and the org's go with it."
+    ),
     "loom.org_scan_slots": (
         "an org's search scan slots and the cell's pool: a holder token, the org holding a "
         "pool row and a time per slot; no content. The org's own rows are deleted with it; "
@@ -1019,9 +1097,13 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
     return row is not None
 
 
-async def pg_residue(org: str, scope_type: str, scope_value: str | Sequence[str]) -> dict[str, int]:
+async def pg_residue(
+    org: str, scope_type: str, scope_value: str | Sequence[str], *, spellings: Sequence[str] = ()
+) -> dict[str, int]:
     """Rows still in scope per Postgres substrate; no substrate without the Postgres
-    authority."""
+    authority. A user's document heads and owed rows include those of any writer that
+    name the user (`spellings`, lower-cased) as their publisher, protector or
+    hidden-passage reviewer (`PERSON_COLUMNS`)."""
     if not pg.enabled():
         return {}
     arg: Any
@@ -1043,15 +1125,25 @@ async def pg_residue(org: str, scope_type: str, scope_value: str | Sequence[str]
     # namespace is refused (`pg_memory.MemoryErased`), so the scope's own rows are the
     # residue.
     census = pg_census(scope_type)
+    names = [s for s in spellings if not pg.unstorable(s)]
     async with pg.dedicated(session_class="long") as conn:
         # The journal's and the redactions' rows count though neither holds a namespace in
         # use. A job has no user column: it is counted below.
         for table in (*PG_IN_USE_TABLES, "loom.memory_journal", "loom.memory_redactions"):
             if "pg:" + table not in census or table == "loom.jobs":
                 continue
-            in_scope = await conn.fetchval(
-                f"SELECT count(*) FROM {table} WHERE org = $1 AND {pred}", org, arg
-            )
+            if scope_type != "namespace" and table in _PG_DOCUMENT_TABLES:
+                in_scope = await conn.fetchval(
+                    f"SELECT count(*) FROM {table} WHERE org = $1"
+                    f" AND ({pred} OR {_pg_document_person('$3')})",
+                    org,
+                    arg,
+                    names,
+                )
+            else:
+                in_scope = await conn.fetchval(
+                    f"SELECT count(*) FROM {table} WHERE org = $1 AND {pred}", org, arg
+                )
             out["pg:" + table] = int(in_scope or 0)
         jobs_residue = jobs.NAMESPACE_RESIDUE if scope_type == "namespace" else jobs.USER_RESIDUE
         out["pg:loom.jobs"] = int(await conn.fetchval(jobs_residue, org, arg) or 0)

@@ -373,11 +373,13 @@ memory.set, memory.pin, memory.delete, Undo and erasure requests):
   A pin (`memory.pin`) and an unpin hold the key's lock from their read to their insert,
   as an Undo and a conditional write do, so a pin racing a retirement lands after it,
   and its row and vector are both served. Like an Undo, a pin answers 409 while another
-  write holds the key and 503 while the lease store (Keeper) does not answer; retry it.
-  Under the Postgres authority a `memory.set` with `if_match_sha256`, and a pin that
-  changes the value or adds the pin, also commit only over the very head they read, so
-  one that another write overtook starts over; a pin that restates a pinned row commits
-  over the same value and pin ([storage authority](storage-authority.md#the-write-path)).
+  write holds the key and, under the ClickHouse authority, 503 while the lease store
+  (Keeper) does not answer; retry it. Under the Postgres authority the key's lock is the
+  writer's process's alone, and every write that takes it commits only over the very head
+  it read: a `memory.set` with `if_match_sha256`, and a pin that changes the value or adds
+  the pin, that another write overtook starts over, and a pin that restates a pinned row
+  commits over the same value and pin. The other writers that take it handle a head that
+  moved as [the write path](storage-authority.md#the-write-path) says.
 - Every retirement has a `memory.auto_supersede` record and can be undone.
 - With the default thresholds, nothing is retired below 0.98, flagged below 0.95, or
   cleared below 0.90.
@@ -1125,20 +1127,25 @@ until `graph_support.applies` answers for it:
   matched relation at their current value, which the test's read of the rows gathers.
   A relation stored only as facet edges has no row and returns no key.
 - The top entities of `namespace.summary` and the hubs of `memory.outline`
-  (`server/memory/app/graph_entities.py`) rank as before, test the first
-  `limit * WINDOW` ranked entities with the hop statement of a walk that keeps one pair
+  (`server/memory/app/graph_entities.py`) list three times the entities asked for
+  (`limit` here) and add them up per cluster of the namespace's identity
+  (`identity.per_cluster`). They rank as before, test the first `limit * WINDOW` ranked
+  entities with the hop statement of a walk that keeps one pair
   a parent, and rank once more, to `limit * SCAN`, when fewer than `limit` pass. A
   candidate that hop cannot decide (`short`) has every pair tested in a second
   statement that reads those candidates alone: a row of the first is the answer for
-  its entity. `loom.entity_degree` ranks and names no fact: it is not read under the
-  test.
+  its entity. Each statement binds its candidates in parts that fit one form field
+  (`ch_params.chunks`), one after the other. `loom.entity_degree` ranks and names no
+  fact: it is not read under the test.
 - The communities pass (`community_pairs_sql`) tests the strongest pairs it reads. A
   pass with no row replaces none, so where the tested read finds no pair the pass
   counts the pairs that read held (the same statement, `counted`). A read that held
   every pair of the namespace has shown that no live row names one: the pass removes
   the namespace's rows from `loom.entity_communities` with a lightweight delete
-  (`retire_passes`), and the entities of its last pass leave with it. A read that was
-  cut tested the strongest pairs only, so the pass removes nothing.
+  (`retire_passes`), and the entities of its last pass leave with it. A read that
+  held every pair and left none between two clusters of the namespace's identity
+  (`clustered_edges`) removes them the same way. A read that was cut tested the
+  strongest pairs only, so the pass removes nothing.
 - `loom entity-export` (`export_pairs_sql`, `export_relations_sql`) tests every fact of
   the namespace. With `--all` it exports the stored rows and its description says so.
 - `memory.backlinks` (`sharing_memories_sql`) lists the keys of the rows that hold a
@@ -2052,10 +2059,38 @@ version; `memory.set`'s answer names the degradation. Under the Postgres authori
 no fence: a delete since the write read the key's head refuses its commit, and the write
 starts over with a version drawn after it ([storage authority](storage-authority.md#the-write-path)).
 
+A copy of the row a write replaces is passed over the same way. `memory.apply`'s label and
+demotion, and the other writes that carry a row's value forward, draw their version when
+they run and check the head they copy, which a write still embedding has not replaced yet:
+the copy would land above the write and keep serving the value the write replaced. A
+version above the write that keeps the `content_sha256` of the live row the write read,
+and differs from it only in the columns a write of a new value replaces from its input or
+its insert whatever it read (`COPY_FREE_COLUMNS` in `memory/store/reads.py`: version,
+`updated_at`, `tags`, `confidence`, the entity worker's `entities`, the value, and the
+retention stamps `ch.insert` sets),
+counts as a delete's tombstone, before the insert and, for one that landed after the fence
+read, right after it. The fence reads the hash of each version above with the rest; only
+when one holds the read row's hash does it read a hash of every other column of that
+version and of the read row (`copy_hashes`) and compare them. A write with
+`if_match_sha256` is moved over a copy as well: no delete removed the row its check read.
+A version that keeps the value but changed anything else, such as a pin, a lock, a
+`memory.touch` expiry or a status, refuses the write before its insert
+with a retryable 503 (`ADMISSION_CONTENDED`, nothing stored), so the retry reads it; in
+`memory.bulk_set` that refuses the whole batch, and a conditional write meeting a delete
+answers 409 first. One that lands after the insert leaves the write under it. Under the
+Postgres authority a version above the write that keeps the value refuses the commit, and
+the write starts over above it. A write whose newest row restates the value it read is not
+moved, since the copy holds that value. A later write that restates the value read and
+changes only those columns cannot be told from a copy and is passed over too. When two
+writes race one copy, which of them wins is not defined, as with one delete. A version
+with another value is a concurrent write, and the later-drawn one wins.
+
 `memory.delete_version` removes one version a caller read (`memory.get` and the list ops
 return it as `version` and, exact for a JavaScript caller, as the decimal string
 `version_text`) and nothing when the row has moved on; the key lock orders it against
-`if_match_sha256` writes. A plain `memory.set` or `memory.bulk_set` takes no lock, so both
+`if_match_sha256` writes, under the Postgres authority those of its own process, while the
+[commit's head recheck](storage-authority.md#the-write-path) orders another replica's. A
+plain `memory.set` or `memory.bulk_set` takes no lock under either authority, so both
 sides check again after their insert, and a write after the named version stays whichever
 lands first. The delete stamps the version it removed in its tombstone's `source_trace`
 (`memory.delete_version:<v>`). Only that tombstone carries the marker; every other version
@@ -2945,9 +2980,14 @@ person corrected the agent in `loom.memory_user_corrections`
 The table is not memory: no read path serves it as a fact, no belief-revision operation
 changes it, and a row is replaced only by a replay of its own window (`event_id` is a hash
 of the scope, the session, the turn and the row kind) or, in a later rewrite, at a higher
-`version`. The recorder (`server/memory/app/user_corrections.py`, `record`) runs beside the
-evidence links, the chunks and the session summary once the batch is written, and its
-failure never fails the capture: it notes `user_corrections_record_failed`.
+`version`. A replay whose corrections call was shown a turn and listed no item for it
+writes the turn's earlier `correction` row again, dismissed by `process:user_corrections`
+and without its text, at the capture's `version`: the latest examination of a turn stands,
+and a person's dismissal, at a higher `version`, outlives it. An item that names the turn
+keeps the row even when it does not hold or is past the items the recorder reads. The recorder
+(`server/memory/app/user_corrections.py`, `record`) runs beside the evidence links, the
+chunks and the session summary once the batch is written, and its failure never fails the
+capture: it notes `user_corrections_record_failed`.
 
 - **The write path.** Every row goes through `refusals.insert_content_rows`, the fence the
   raw evidence takes: it holds the erasure lease for the rows' scope and refuses a row

@@ -584,10 +584,10 @@ def short_bound(monkeypatch):
 async def _embed_with(
     provider: _Hung, work: dict[str, Any] | None = None
 ) -> tuple[list[float], dict[str, str] | None]:
-    from server.memory.app.search.embed import _bounded_embed
+    from server.embedding.bound import bounded_embed
 
     return await app.embed_query(
-        lambda text: _bounded_embed(provider, text, work), "datalakecatalog", _input(), "m"
+        lambda text: bounded_embed(provider, text, work), "datalakecatalog", _input(), "m"
     )
 
 

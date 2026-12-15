@@ -17,6 +17,7 @@ write, so no point at which the process stops leaves a restored document without
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -24,7 +25,12 @@ from typing import Any, Literal
 from server.core import org_quota
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
-from server.core.errors import BackendUnavailableError, PreconditionFailedError
+from server.core.errors import (
+    BackendUnavailableError,
+    HoldsUnreadableError,
+    LegalHoldError,
+    PreconditionFailedError,
+)
 from server.core.hashing import sha256_document_text
 from server.core.logging_config import request_id_var
 from server.core.pg_lease import PublicationPending
@@ -37,6 +43,7 @@ from server.knowledge.app import (
     chunk_writes,
     document_effects,
     document_gate,
+    document_rules,
     source_claims,
 )
 from server.knowledge.app.document_effects import WriteContext
@@ -49,6 +56,8 @@ from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
 from server.memory.app.provenance import writer_actor
 from server.observability import audit
+
+log = logging.getLogger(__name__)
 
 RESTORE_EVENT = "knowledge.restore"
 
@@ -133,6 +142,16 @@ async def _restore(input: KnowledgeRestoreInput, call: _Call) -> KnowledgeRestor
             return _answer(doc, restored=False, reason="revision_mismatch")
         if doc.superseded_at < naive_utc_now() - RESTORE_WINDOW:
             return _answer(doc, restored=False, reason="expired")
+        # An agent's restore of a protected document (a tombstone keeps its protection);
+        # the claim's re-read refuses a version other than this one.
+        await document_rules.judge(
+            "knowledge.restore",
+            org=org,
+            namespace=ns,
+            uri=uri,
+            actor=document_rules.review_actor(),
+            prior=doc,
+        )
         # Run to its end under the claim; a cancelled caller's restore is taken back.
         try:
             return await shielded(_claimed(doc, doc.superseded_at, call), name="knowledge.restore")
@@ -232,7 +251,8 @@ async def _write_back(
         # An erasure registered while this ran may have passed the rows already.
         covering = await _ledger_covering(doc, signed=signed)
     except BaseException as e:  # the claim's timeout cancels too: the undo must run
-        await _undo_after_failure(doc, ingestions, restored_version, at, signed=signed)
+        if not await _undo_after_failure(doc, ingestions, restored_version, at, signed=signed):
+            raise  # a legal hold kept the document restored: the failure says what happened
         if isinstance(e, DocumentErased):  # an erasure removed it since: as any erasure
             await chunk_writes.reset_after_erasure(org, ns)  # the index rows it filled
             return _answer(doc, restored=False, reason="not_restorable")
@@ -242,8 +262,10 @@ async def _write_back(
                 operation="knowledge.restore",
             ) from e
         raise
-    if covering or caller_gone.is_set():
-        await _undo(doc, ingestions, restored_version, at, erased=bool(covering))
+    # An undo a legal hold refuses keeps the document restored: the restore stands.
+    if (covering or caller_gone.is_set()) and await _undo(
+        doc, ingestions, restored_version, at, erased=bool(covering)
+    ):
         if covering:  # the erasure may have passed the index rows this restore filled
             await chunk_writes.reset_after_erasure(org, ns)
         return _answer(doc, restored=False, reason="not_restorable")
@@ -270,16 +292,21 @@ async def _erasure_found(doc: DocumentRow, *, signed: bool) -> bool:
 
 async def _undo_after_failure(
     doc: DocumentRow, ingestions: list[int], restored: int, at: datetime, *, signed: bool
-) -> None:
-    await _undo(doc, ingestions, restored, at, erased=await _erasure_found(doc, signed=signed))
+) -> bool:
+    """`_undo` after a failed write-back: False when a legal hold kept the document
+    restored."""
+    return await _undo(
+        doc, ingestions, restored, at, erased=await _erasure_found(doc, signed=signed)
+    )
 
 
 async def _undo(
     doc: DocumentRow, ingestions: list[int], restored: int, at: datetime, *, erased: bool
-) -> None:
+) -> bool:
     """Take back what this call wrote and retire its ingestions again at the delete's time:
     its row deleted when an erasure may cover it, as the erasure deletes every row it
-    reaches, else the newest row written back retired."""
+    reaches, else the newest row written back retired. False when a legal hold placed
+    meanwhile refuses retiring the live row again: the document stays restored."""
     # not served: a restore writes rows back; it serves no text
     org, ns, uri = doc.org, doc.namespace, doc.source_uri
     if erased:
@@ -304,7 +331,12 @@ async def _undo(
                 pass  # the retired row is committed: the delivery worker publishes it
             except (HeadMoved, DocumentErased):
                 pass  # a later write took the source, or an erasure removed it
+            except (LegalHoldError, HoldsUnreadableError) as e:
+                if newest.superseded_at is None:
+                    log.info("knowledge.restore: %s kept restored: %s", uri, e.code)
+                    return False
     await _relist(doc, ingestions, at)
+    return True
 
 
 async def _relist(doc: DocumentRow, ingestions: list[int], at: datetime) -> None:

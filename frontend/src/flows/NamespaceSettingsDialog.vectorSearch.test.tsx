@@ -2,7 +2,9 @@
  *  method found and took in the benchmark and what an index of this namespace costs, all
  *  from the status the server answers. A pick sends nothing: the index is built or
  *  removed from its own button. A method that may not be set is a disabled entry with
- *  the server's sentence under the control, and the state of an index is said in words. */
+ *  the server's sentence under the control, and the state of an index is said in words.
+ *  Under the state of a ready index, one line says what it is built of, when it was built
+ *  and last verified, its parts and its dead rows, each from a field the status answers. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { act, cleanup, render, screen, within } from "../test/rtl";
@@ -67,6 +69,28 @@ const READY: VectorSearchStatus = {
   index_bytes: 8_160_437_862,
   memory_bytes: 805_306_368,
 };
+
+// The server's times carry their zone; these are minutes before the call.
+const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+
+/** `READY` with what the status answers about the build. Each case calls it: a list time
+ *  floors to the minute, so times fixed when the file loads would read a minute older
+ *  once the cases before have run for one. */
+function built(): VectorSearchStatus {
+  return {
+    ...READY,
+    reason: "",
+    embedding_model: "text-embedding-3-small",
+    embedding_dim: 1536,
+    parts: 12,
+    dead_share: 0.025,
+    built_at: ago(3 * 24 * 60),
+    verified_at: ago(2),
+  };
+}
+// The line under the state of the index `built()` answers.
+const BUILT_LINE =
+  "text-embedding-3-small, 1,536 dimensions · built 3d ago · last verified 2m ago · 12 parts · 2.5% of rows are dead";
 
 // The dialog runs on the real clients over a fake `fetch`, so a test reads the body the
 // server would receive. `status` is what the status op answers: null answers as a server
@@ -138,6 +162,7 @@ async function pick(option: string) {
 const block = () => screen.getByRole("group", { name: "Document vector search" });
 const state = () => within(block()).getByRole("status");
 const button = (name: string) => within(block()).queryByRole("button", { name });
+const index = () => within(block()).queryByTestId("vector-search-index");
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -294,6 +319,73 @@ describe("NamespaceSettingsDialog document vector search", () => {
     await open({ ...READY, serving: false, detail });
     expect(state().textContent).toBe(detail);
     expect(button("Build index")).toBeNull();
+  });
+
+  // Fails when a ready index shows less than the status answers about it, when a figure or
+  // a time is not the answer's, or when the line joins the announced state sentence.
+  it("a ready index shows its model, when it was built and verified, its parts and its dead rows", async () => {
+    const answer = built();
+    await open(answer);
+    expect(index()?.textContent).toBe(BUILT_LINE);
+    expect([...(index() as HTMLElement).querySelectorAll("time")].map((t) => t.getAttribute("datetime"))).toEqual([
+      answer.built_at,
+      answer.verified_at,
+    ]);
+    expect(state().textContent).toBe(
+      "Ready. Checked on 30 of this namespace's own chunks: 291 of 300 true results found. " +
+        "The index takes 7.6 GiB on disk and 768.0 MiB of ClickHouse memory.",
+    );
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when an absent field is drawn as a guess or as "never", when a zero the server
+  // answered is dropped, or when the model is named without its width.
+  it("a part whose field is absent is left out", async () => {
+    await open({ ...READY, parts: 1, dead_share: 0 });
+    expect(index()?.textContent).toBe("1 part · 0.0% of rows are dead");
+    cleanup();
+    await open({ ...built(), built_at: null, verified_at: null });
+    expect(index()?.textContent).toBe("text-embedding-3-small, 1,536 dimensions · 12 parts · 2.5% of rows are dead");
+    cleanup();
+    await open({ ...built(), embedding_dim: undefined });
+    expect(index()?.textContent).toBe("built 3d ago · last verified 2m ago · 12 parts · 2.5% of rows are dead");
+  });
+
+  // Fails when an answer with none of the fields leaves an empty paragraph under the state.
+  it("an answer without the fields shows no line", async () => {
+    await open(built());
+    expect(index()?.textContent).toBe(BUILT_LINE);
+    cleanup();
+    await open(READY);
+    expect(state()).toHaveTextContent("Ready.");
+    expect(index()).toBeNull();
+  });
+
+  // Fails when a build in progress, a failed build or a removed index reads as built.
+  it("an index that is not ready shows no line", async () => {
+    await open(built());
+    expect(index()?.textContent).toBe(BUILT_LINE);
+    for (const answer of [
+      { ...built(), state: "building" },
+      { ...built(), state: "failed", serving: false, detail: "The build failed." },
+      { ...built(), state: "off", serving: false },
+    ]) {
+      cleanup();
+      await open(answer);
+      expect(screen.getByLabelText(CONTROL)).toHaveTextContent(HNSW);
+      expect(index()).toBeNull();
+    }
+  });
+
+  // Fails when a ready index no search reads loses the line that explains the sentence
+  // above it, or when the line replaces or joins that sentence.
+  it("a ready index no search reads keeps the line under the server's sentence", async () => {
+    const detail =
+      "The index has not been verified in the last ten minutes. Searches use brute force until the index worker verifies it.";
+    await open({ ...built(), serving: false, detail });
+    expect(state().textContent).toBe(detail);
+    expect(index()?.textContent).toBe(BUILT_LINE);
+    expect(state().nextElementSibling).toBe(index());
   });
 
   // Fails when a viewer is offered a set the server refuses, or is shown no state.

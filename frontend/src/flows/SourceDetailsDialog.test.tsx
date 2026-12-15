@@ -13,6 +13,7 @@ import { ApiError } from "../lib/errors";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
 import * as api from "../api/knowledgeSources";
+import { getSuiteAt, readSuiteResults } from "../api/suiteResults";
 import { ConfirmViewport } from "../components/ConfirmDialog";
 import { ToastViewport } from "../components/Toast";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
@@ -49,6 +50,9 @@ vi.mock("../api/knowledgeSources", async (importOriginal) => ({
   excludeFromSource: vi.fn(),
 }));
 
+// The cases of a held file are read only when its administrator opens them.
+vi.mock("../api/suiteResults", () => ({ readSuiteResults: vi.fn(), getSuiteAt: vi.fn() }));
+
 beforeEach(() => vi.mocked(api.inspectKnowledgeSource).mockResolvedValue(DETAIL));
 afterEach(() => cleanup());
 
@@ -69,6 +73,30 @@ describe("SourceDetailsDialog", () => {
     expect(screen.getByText("http_403")).toBeInTheDocument();
     expect(screen.getByText("Runbook")).toBeInTheDocument();
     expect(screen.getByText("Sync failed")).toBeInTheDocument();
+  });
+
+  it("links an admin to the holds that name the source and counts its preserved documents", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      on_hold: true,
+      hold_ids: ["H-7"],
+      documents_on_hold: 31,
+    });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="legal"
+        name="design-docs"
+        noun="namespace"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    const link = await screen.findByRole("link", { name: "On legal hold H-7, open the hold" });
+    expect(link.getAttribute("href")).toContain("hold_ns=legal");
+    expect(link).not.toHaveAttribute("tabindex");
+    expect(screen.getByText("31 of its documents are preserved")).toBeInTheDocument();
   });
 
   it("shows another person's connected source's hidden details as not available", async () => {
@@ -755,14 +783,14 @@ describe("the files a required suite holds", () => {
     content_sha256,
   });
   const HEADING = "Held by a required regression suite";
-  const open = () =>
+  const open = (caller: SourceCaller = READER) =>
     render(
       <SourceDetailsDialog
         org="acme"
         namespace="docs"
         name="design-docs"
         noun="namespace"
-        caller={READER}
+        caller={caller}
         onChanged={() => {}}
         onClose={() => {}}
       />,
@@ -772,7 +800,12 @@ describe("the files a required suite holds", () => {
       ...DETAIL,
       sync: { ...DETAIL.sync, status: "ok", error: "", ...sync },
     });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    // A case that fails halfway leaves no answer and no call for the next one.
+    vi.mocked(readSuiteResults).mockReset();
+    vi.mocked(getSuiteAt).mockReset();
+  });
 
   it("the details list each held file and copy its hash", async () => {
     const copied = vi.fn(async (_text: string) => {});
@@ -838,6 +871,74 @@ describe("the files a required suite holds", () => {
     expect(held).toHaveTextContent(SHA_A);
     expect(within(held).getByRole("button", { name: `Copy hash of ${uri}` })).toBeInTheDocument();
     expect(section).toHaveTextContent("and 2 more");
+  });
+
+  // Fails if the cases of a held file are read for another address or hash than the file's,
+  // are read before they are asked for, or open inside the list's own scroll box.
+  it("an administrator opens a held file's cases", async () => {
+    vi.mocked(readSuiteResults).mockResolvedValue({
+      covered: true,
+      suite: "finance",
+      revision: 3,
+      required: true,
+      state: "failed",
+      passed: 1,
+      failed: 1,
+      unavailable: 0,
+      runner: "process:sa:eval-job",
+      config: { model: "model-a" },
+      recorded_at: "2026-03-04T10:00:00.000Z",
+      earlier: 0,
+      earlier_failed: 0,
+      cases: [
+        { case_id: "refund-window", kind: "expect", baseline: "pass", candidate: "fail", change: "regressed" },
+        { case_id: "refund-fee", kind: "expect", baseline: "pass", candidate: "pass", change: "same" },
+      ],
+      kinds: { expect: 2, decline: 0, must_not_state: 0 },
+    });
+    vi.mocked(getSuiteAt).mockResolvedValue({
+      found: true,
+      revision: 3,
+      memory_keys: [],
+      memory_key_prefixes: [],
+      cases: [],
+      written_by: "human:olga",
+      written_at: "2026-03-04T10:00:00.000Z",
+    });
+    answer({ checks_held: [file("drive/refunds.md", SHA_A), file("drive/tax.md", SHA_B)], checks_held_total: 2 });
+    const { baseElement } = open({ ...READER, admin: true });
+    const section = (await screen.findByRole("heading", { name: new RegExp(HEADING) })).closest("section")!;
+    const list = within(section).getAllByRole("list")[0];
+    expect(list.className).toContain("max-h-64");
+    expect(list.className).toContain("overflow-y-auto");
+    // Two files of one suite: each button names its file.
+    expect(within(section).getByRole("button", { name: "Show the cases of drive/tax.md" })).toBeInTheDocument();
+    const button = within(section).getByRole("button", { name: "Show the cases of drive/refunds.md" });
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(readSuiteResults).not.toHaveBeenCalled();
+    await userEvent.click(button);
+    const table = await within(section).findByRole("table", { name: "Case results" });
+    expect(vi.mocked(readSuiteResults).mock.calls.map((call) => call.slice(0, 3))).toEqual([
+      [{ org: "acme", namespace: "docs" }, { sourceUri: "drive/refunds.md" }, SHA_A],
+    ]);
+    expect(button.closest("li")).toContainElement(table);
+    expect(list.className).not.toContain("max-h-64");
+    expect(list.className).not.toContain("overflow-y-auto");
+    expect(await axeViolations(baseElement)).toEqual([]);
+    // Closed again, the list is a scroll box again.
+    await userEvent.click(button);
+    expect(within(section).queryByRole("table")).toBeNull();
+    expect(list.className).toContain("max-h-64");
+  });
+
+  // Fails if the cases are offered to a role the server refuses the read.
+  it("a reader who does not administer the place has no button", async () => {
+    answer({ checks_held: [file("drive/refunds.md", SHA_A)], checks_held_total: 1 });
+    open({ ...READER, writer: true });
+    const section = (await screen.findByRole("heading", { name: new RegExp(HEADING) })).closest("section")!;
+    expect(within(section).getByRole("button", { name: "Copy hash of drive/refunds.md" })).toBeInTheDocument();
+    expect(within(section).queryByRole("button", { name: /^Show the cases/ })).toBeNull();
+    expect(readSuiteResults).not.toHaveBeenCalled();
   });
 
   it("a mirrored source shows no held list", async () => {

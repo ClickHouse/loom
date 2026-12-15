@@ -175,11 +175,16 @@ async def test_a_users_names_are_blanked_in_the_rules_rows_that_hold_them(
     deletes: list[Any],
 ) -> None:
     """A namespace's rules row outlives its setter: the user's identity tuple and the
-    setter names that are theirs go blank, and the rest of the row stays."""
+    setter names that are theirs, a protected prefix's among them, go blank, and the rest
+    of the row stays (the prefix stays protected)."""
     ch = _user_ch(rules=1)
     await living_steps.delete_by_user("acme", ["ada"], ch=ch)
     (rewrite,) = ch.statements("INSERT INTO loom.document_rules", kind="execute")
     assert "if(auto_anchors_set_by IN {actors:Array(String)}, ''" in rewrite.sql
+    assert "arrayExists(p -> has({actors:Array(String)}, p.set_by), protected_prefixes)" in (
+        rewrite.sql
+    )
+    assert "(p.prefix, if(has({actors:Array(String)}, p.set_by), '', p.set_by)," in rewrite.sql
     assert "if(lowerUTF8(user_id) IN {uids:Array(String)}, '-', user_id)" in rewrite.sql
     assert rewrite.params == {
         "org": "acme",
@@ -298,6 +303,53 @@ async def test_count_before_reads_every_table_in_the_erasures_scope() -> None:
     # an event has no version: its time bounds it
     events = [s.sql for s in counts if "loom.document_mark_events" in s.sql]
     assert all("at < {cut:DateTime64(3)}" in sql for sql in events)
+
+
+@pytest.mark.parametrize("before", [None, datetime(2026, 1, 5, 12, 0)])
+async def test_another_writers_document_names_erased_in_place_of_the_user(
+    monkeypatch: pytest.MonkeyPatch, before: datetime | None
+) -> None:
+    """The documents step rewrites every version (no FINAL) of any writer's document that
+    names the user as its publisher from a draft, its protector or the reviewer of its
+    hidden passages, each column to ERASED only where it names them; a re-verified erasure
+    (`before`) only a publish, a protection or a review before its census."""
+    ran: list[dict[str, Any]] = []
+
+    async def mutate(table: str, **kw: Any) -> int:
+        ran.append({"table": table, **kw})
+        return 2
+
+    monkeypatch.setattr(living_steps, "count_then_mutate", mutate)
+    n = await living_steps.scrub_document_people("acme", ["ada"], before=before, ch=object())
+    (call,) = ran
+    assert (n, call["table"], call["final"]) == (2, "loom.documents", False)
+    # a person, an end user and a service account under one of the user's spellings
+    for column in ("published_by", "protected_by", "hidden_visible_by"):
+        named = f"replaceRegexpOne({column}, '^(human:(user:)?|process:)', '')"
+        assert named in call["count_where"], column
+        assert f"{column} = if(" in call["mutation"], column
+        assert f", '<erased>', {column})" in call["mutation"], column
+    assert call["count_where"] == call["mutation_where"]
+    if before is None:
+        assert "cut" not in call["params"] and "{cut" not in call["mutation"]
+    else:
+        assert call["params"]["cut"] == before
+        for set_at in ("ingested_at", "protected_at", "hidden_visible_at"):
+            assert f"{set_at} < {{cut:DateTime64(3)}}" in call["mutation"], set_at
+    assert call["params"]["spellings"] == ["ada"]
+
+
+def test_the_census_counts_a_document_naming_the_user_in_any_person_column() -> None:
+    """A person names themself on another writer's document by publishing it from a
+    draft, protecting it or showing its hidden passages: the census of a user erasure
+    reads each of those columns, as the documents step rewrites them."""
+    from server.erasure.store import census
+    from server.erasure.store.predicates import DOCUMENT_PERSON, PERSON_COLUMNS, names_user
+
+    assert set(PERSON_COLUMNS) == {"published_by", "protected_by", "hidden_visible_by"}
+    assert all(names_user(column) in DOCUMENT_PERSON for column in PERSON_COLUMNS)
+    (documents,) = [s for s in census._CENSUS if s.table == "loom.documents"]
+    assert DOCUMENT_PERSON in documents.user_pred
 
 
 def _cursor(key: str, value: dict[str, Any], version: int = 3) -> dict[str, Any]:

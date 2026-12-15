@@ -104,7 +104,14 @@ async def test_ensure_guards_every_org_table_of_an_enforced_cell(
         ]
         assert "scope_generations" in guarded and "tenancy" not in guarded
         assert "idempotency" not in guarded and "idempotency_fences" not in guarded
-        want = {(t, n, "O") for t in guarded for n in cell_triggers.ORG_TRIGGERS}
+        # Each partition of a guarded partitioned table carries a clone of its triggers.
+        partitions = await conn.fetch(
+            "SELECT p.relname AS parent, c.relname FROM pg_inherits i "
+            "JOIN pg_class c ON c.oid = i.inhrelid JOIN pg_class p ON p.oid = i.inhparent "
+            "JOIN pg_namespace n ON n.oid = p.relnamespace WHERE n.nspname = 'loom'"
+        )
+        tables = guarded + [r["relname"] for r in partitions if r["parent"] in guarded]
+        want = {(t, n, "O") for t in tables for n in cell_triggers.ORG_TRIGGERS}
         want.add(("tenancy", cell_triggers.TENANCY_TRIGGER, "O"))
         assert await _cell_triggers(conn) == want
         assert [d for d in await cell_triggers.missing(conn)] == []

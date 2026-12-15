@@ -3,7 +3,7 @@ caller's live, unsaved turns of it, at most ten threads and one bound parameter 
 under every page thread's lease, with the embeddings reconciled before and after its one
 waited mutation and the title of each thread it emptied blanked after it; the call that
 reads the last page blanks the titles a failed call left; a dry run counts the batch's
-distinct turns."""
+distinct turns, and the threads an apply changes."""
 
 from __future__ import annotations
 
@@ -216,7 +216,7 @@ async def test_undo_dry_run_counts_without_tombstoning(
     out = await _undo(dry_run=True)
     assert (out.turns_removed, out.threads, out.more) == (3, 3, False)
     assert ch.alters == [] and leases == [] and _live(rows) == {"a", "b", "c"}
-    assert [e for e, _ in ch.events] == ["size"]
+    assert [e for e, _ in ch.events] == ["size", "left"]
 
 
 async def test_another_writers_batch_finds_nothing(
@@ -378,6 +378,25 @@ async def test_a_rerun_blanks_the_title_a_failed_call_left(
     assert blanked == _thread_row("t1", "", blanked["updated_at"])
     assert blanked["updated_at"] >= ch.alters[0]["now"]
     assert await _undo() == ConversationUndoImportOutput(batch_id=BATCH)
+
+
+async def test_a_dry_run_counts_the_titles_a_failed_call_left(
+    monkeypatch: pytest.MonkeyPatch, leases: list[HeldLease]
+) -> None:
+    """Fails when a dry run after a call that failed past its mutation answers that the
+    batch holds nothing: the thread it emptied keeps the title written from its turns
+    until an apply blanks it."""
+    rows = [Row("ingest-cli", "t1", "a"), Row("ingest-cli", "t1", "b")]
+    ch = _install(monkeypatch, rows, leases)
+    ch.threads = {"t1": _thread_row("t1", "Staging deploy notes", datetime(2026, 1, 3))}
+    ch.failing_inserts = 1
+    with pytest.raises(RuntimeError):
+        await _undo()
+    out = await _undo(dry_run=True)
+    assert (out.turns_removed, out.threads, out.more) == (0, 1, False)
+    assert ch.threads["t1"]["title"] == "Staging deploy notes" and len(ch.alters) == 1
+    assert (await _undo()).threads == 1
+    assert await _undo(dry_run=True) == ConversationUndoImportOutput(batch_id=BATCH)
 
 
 async def test_the_last_page_blanks_the_titles_an_earlier_failed_call_left(

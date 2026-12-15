@@ -220,7 +220,7 @@ class World:
         self.written.append(request.source_uri)
         return SimpleNamespace()
 
-    async def _delete(self, request: Any) -> Any:
+    async def _delete(self, request: Any, **_: Any) -> Any:
         self.retired.append(request.source_uri)
         return SimpleNamespace(deleted=self.docs.pop(request.source_uri, None) is not None)
 

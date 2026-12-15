@@ -1,12 +1,12 @@
 """knowledge.list for living documents: the stale list (`stale`, `repo`, order
 `stale_since`), `mine`, and what every page carries: where each row's text is changed,
-its open marks and the repositories its sections track, and the check state of the
-repositories those name (`checked`).
+its open marks and the repositories its sections track, its open drafts to a writer of
+its namespace, and the check state of the repositories those name (`checked`).
 
 A stale or `mine` list covers a namespace's own documents: it never reads the mirrored
 leg. A source's copy on another list reads its marks at the address it is stored at
-(`stored_at`). A mark read that fails leaves the marks out and notes it; it never fails
-the list.
+(`stored_at`) and holds no draft. A mark or draft read that fails leaves those out and
+notes it; it never fails the list.
 """
 
 from __future__ import annotations
@@ -19,19 +19,24 @@ from datetime import datetime
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
+from server.auth import authz
 from server.core.background import bounded_gather
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.error_summary import error_summary
 from server.core.errors import ValidationError
 from server.core.tag_sql import list_tag_filter
-from server.knowledge.api.models_anchors import CheckStateOut, MarkOut
-from server.knowledge.app import marks_read
+from server.knowledge.api.models_anchors import CheckStateOut
+from server.knowledge.app import document_rules, drafts, marks_read
 from server.knowledge.app.code_readers import repo_display_names
+from server.knowledge.app.document_rules import ReaderDoc
 from server.knowledge.app.marks_read import Key, PageMarks, ServedDocumentMarks
 from server.knowledge.domain import mark_notes, source_fields
 from server.knowledge.domain.date_range import date_range
-from server.knowledge.domain.mark_notes import CheckView
+from server.knowledge.domain.document_review import NO_RULES, ReviewRules
+from server.knowledge.domain.drafts import OpenDraft, OpenRow
+from server.knowledge.domain.mark_notes import CheckView, WriteMode
+from server.knowledge.domain.sections import SectionLookup
 from server.knowledge.domain.text_owner import TextOwner, text_owner
 from server.knowledge.store import document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
@@ -105,6 +110,10 @@ class Selection:
     unknown: tuple[CheckView, ...] = ()
     nothing: bool = False  # no row to read
     mine_note: str = ""
+    # knowledge.list's draft filters (`drafts.ListSelection.term`); None without them
+    drafts: Term | None = None
+    # knowledge.list's `protected` filter (`ListRequest.protected_term`); None without it
+    protected: Term | None = None
 
     @property
     def active(self) -> bool:
@@ -112,13 +121,14 @@ class Selection:
 
     def exclude(self, org: str, namespaces: Sequence[str], withheld: Term) -> Term:
         """The `exclude` of the list read: the withheld copies, and the documents with an
-        open mark and those the caller is responsible for, when asked."""
+        open mark, those the caller is responsible for and those the draft and protection
+        filters keep, when asked."""
         opened = (
             document_marks.open_documents_term(org, namespaces, self.repo_id)
             if self.stale
             else None
         )
-        return both(withheld, opened, self._mine_term())
+        return both(withheld, opened, self._mine_term(), self.drafts, self.protected)
 
     def documents_term(
         self, input: KnowledgeListInput, namespaces: Sequence[str], withheld: Withheld
@@ -137,6 +147,8 @@ class Selection:
             or withheld.pairs
             or withheld.unread
             or self.mine is not None
+            or self.drafts is not None
+            or self.protected is not None
         ):
             return None
         return documents_repo.documents_term(
@@ -148,7 +160,7 @@ class Selection:
             dated=date_range(input.since, input.until),
             property_equals=input.property_equals,
             exclude_replaced=input.exclude_replaced,
-            exclude=both(withheld.sql, self._mine_term()),
+            exclude=both(withheld.sql, self._mine_term(), self.drafts, self.protected),
             hidden=hidden,
         )
 
@@ -293,6 +305,10 @@ class Living:
     # account that should act), None when its items were not read.
     stewards: Mapping[str, Mapping[str, tuple[str, str]] | None] = field(default_factory=dict)
     selection: Selection = field(default_factory=Selection)
+    # The namespaces on the page the caller writes, and the open drafts of their live
+    # documents by address; None when that read failed.
+    writers: frozenset[str] = frozenset()
+    open_drafts: Mapping[Key, Sequence[OpenDraft]] | None = field(default_factory=dict)
 
     @cached_property
     def repo_names(self) -> Mapping[str, str]:
@@ -300,18 +316,41 @@ class Living:
         marks read failed, the registry's, built once for the page."""
         return self.page.names if self.page is not None else repo_display_names(self.org)
 
-    def fields(self, row: DocumentOwnerRow) -> dict[str, Any]:
-        """The living fields of `row`'s answer entry."""
+    def fields(self, row: DocumentOwnerRow, rules: Mapping[str, ReviewRules]) -> dict[str, Any]:
+        """The living fields of `row`'s answer entry, its marks' notes worded for the
+        verdict the caller's write would get there under `rules` (namespace -> its review
+        rules; a namespace absent from them has none)."""
         key = stored_at(row)
         owner = _owner(row, self.repo_names)
         doc = self.served.get(key) if row["superseded_at"] is None else None
+        waiting = self._drafts(row)
         out: dict[str, Any] = {"text_owner": owner}
+        if waiting is not None:
+            out["open_drafts"] = [drafts.open_draft_out(d) for d in waiting]
         if doc is not None:
-            out["marks"] = _marks(doc, owner)
+            cleared = {mark_id for d in waiting or () for mark_id, _ in d.clears}
+            out["marks"] = marks_read.mark_outs(
+                doc,
+                owner=owner,
+                mode=_mode(row, owner, rules),
+                draft_clears=lambda m: m.mark_id in cleared,
+            )
             out["tracks_code_in"] = marks_read.tracks_code_in(doc)
         if self.selection.active:
             out["steward"], out["responsible"] = _stewards(self.stewards, key)
         return out
+
+    def _drafts(self, row: DocumentOwnerRow) -> Sequence[OpenDraft] | None:
+        """The open drafts of `row`'s live document to a writer of its namespace; None to
+        another reader, for a source's copy or a deleted document, or when unread."""
+        if (
+            self.open_drafts is None
+            or row["namespace"] not in self.writers
+            or row["superseded_at"] is not None
+            or row.get("stored_at")
+        ):
+            return None
+        return self.open_drafts.get((row["namespace"], row["source_uri"]), ())
 
     def checked(self, keys: Iterable[Key]) -> list[CheckStateOut]:
         """The check states of the repositories the page's rows name and the selection
@@ -346,8 +385,14 @@ def _owner(row: DocumentOwnerRow, repo_names: Mapping[str, str]) -> TextOwner:
     )
 
 
-def _marks(doc: ServedDocumentMarks, owner: TextOwner) -> list[MarkOut]:
-    return marks_read.mark_outs(doc, owner=owner, mode=mark_notes.write_mode(owner))
+def _mode(row: DocumentOwnerRow, owner: TextOwner, rules: Mapping[str, ReviewRules]) -> WriteMode:
+    """How the caller changes `row`'s text: the verdict its write would get at the
+    address `row` is listed at, judged as every read path judges it (`reader_verdict`)."""
+    reader = ReaderDoc(row["namespace"], row["source_uri"], owner.kind, row["protected_by"])
+    verdict = document_rules.reader_verdict(
+        reader, rules.get(reader.namespace, NO_RULES), actor=document_rules.review_actor()
+    )
+    return mark_notes.write_mode(owner, verdict)
 
 
 def _stewards(
@@ -383,13 +428,37 @@ async def read_living(org: str, rows: Sequence[DocumentListRow], selection: Sele
     """The marks of the live rows of `rows`, with the check states of the repositories
     `selection` adds, in one read of marks, and the items under stewardship that fill
     the rows' steward columns."""
-    keys = [stored_at(r) for r in rows if r["superseded_at"] is None]
-    page, attention = await asyncio.gather(
+    live = [r for r in rows if r["superseded_at"] is None]
+    keys = [stored_at(r) for r in live]
+    own = sorted({(r["namespace"], r["source_uri"]) for r in live if not r.get("stored_at")})
+    page, attention, (writers, waiting) = await asyncio.gather(
         _page_marks(org, keys, _selection_repos(selection)),
         _page_attention(org, rows, selection),
+        _page_drafts(org, own),
     )
     served = marks_read.served(page) if page is not None else {}
-    return Living(org, page, served, _document_stewards(attention), selection)
+    open_drafts = None
+    if waiting is not None:
+        docs = page.docs if page else {}
+        marks = {k: [r.mark for r in d.marks] for k, d in docs.items()}
+        lookups = {k: SectionLookup(d.index.sections) for k, d in docs.items() if d.index}
+        open_drafts = drafts.open_drafts_of(waiting, marks, lookups, now=naive_utc_now_ms())
+    return Living(org, page, served, _document_stewards(attention), selection, writers, open_drafts)
+
+
+async def _page_drafts(org: str, own: Sequence[Key]) -> tuple[frozenset[str], list[OpenRow] | None]:
+    """The namespaces of the page's own documents `own` the caller writes, and the open
+    drafts of those documents there; None, noted, when the read fails."""
+    namespaces = sorted({ns for ns, _ in own})
+    reach = await asyncio.gather(
+        *(authz.row_reach(org, ns, authz.Role.WRITER) for ns in namespaces)
+    )
+    writers = frozenset(ns for ns, ok in zip(namespaces, reach, strict=True) if ok)
+    try:
+        return writers, await drafts.open_rows_for(org, own, writer_namespaces=writers)
+    except Exception as e:  # noqa: BLE001 — a failed drafts read leaves the open drafts out, never fails the list
+        degradations.partial("knowledge.list", "drafts_unread", error_summary(e))
+        return writers, None
 
 
 async def _page_marks(org: str, keys: Sequence[Key], repos: set[str]) -> PageMarks | None:

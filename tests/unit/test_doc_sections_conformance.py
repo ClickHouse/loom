@@ -9,25 +9,26 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
+from loom import _section_split as sdk_split
 
+from scripts.codegen import sdk_section_split
 from server.knowledge.domain.section_split import hashed_sections
 
 CORPUS = Path(__file__).resolve().parents[1] / "fixtures" / "doc_sections"
 EXPECTED = CORPUS / "expected.json"
 
 
-def _answers() -> dict[str, list[dict[str, Any]]]:
+def _answers(split: Callable[[str], Any] = hashed_sections) -> dict[str, list[dict[str, Any]]]:
     out = {}
     for path in sorted(CORPUS.glob("*.md")):
         # Bytes as stored: a CRLF document keeps its `\r`.
         text = path.read_bytes().decode("utf-8")
-        out[path.name] = [
-            {**dataclasses.asdict(s), "path": list(s.path)} for s in hashed_sections(text)
-        ]
+        out[path.name] = [{**dataclasses.asdict(s), "path": list(s.path)} for s in split(text)]
     return out
 
 
@@ -47,3 +48,10 @@ def test_the_corpus_covers_each_rule() -> None:
     assert any(s["ordinal"] == 2 for s in sections)  # same-path siblings
     assert any(s["anchor_id"] for s in sections)  # an explicit {#id}
     assert all(s["path"] != ["title: Billing"] for s in sections)  # no frontmatter heading
+
+
+def test_the_sdk_copy_is_the_servers_split_and_gives_the_pinned_answers() -> None:
+    """`loom docs stale` hashes a checkout's sections with the SDK's copy, which
+    `scripts/codegen/sdk_section_split.py` writes from the server's module."""
+    assert sdk_section_split.TARGET.is_current(sdk_section_split.build())
+    assert _answers(sdk_split.hashed_sections) == json.loads(EXPECTED.read_text(encoding="utf-8"))

@@ -2,7 +2,8 @@
 // in that view's chunk and the shell evaluates only the functions it calls. Importers
 // still import from `api.ts`.
 import { LONG_CALL_MS, getResponse, post, postFile } from "../api";
-import type { Coverage, Identity, RequestOpts } from "../api";
+import type { Coverage, Identity, KnowledgeInspection, RequestOpts } from "../api";
+import type { Draft, OpenDraft } from "./documentDrafts";
 import { ApiError } from "../lib/errors";
 import type { Locator } from "../lib/locator";
 
@@ -21,6 +22,10 @@ export interface KnowledgeEntry {
   ingested_at: string;
   chunk_count: number;
   superseded: boolean;
+  /** Whether an active legal hold preserves the document, with the holds that do: answered
+   *  to a namespace admin alone. */
+  on_hold?: boolean;
+  hold_ids?: string[];
   /** True when the original uploaded file was preserved and is
    *  downloadable. False for plain-text uploads. */
   has_blob?: boolean;
@@ -58,6 +63,16 @@ export interface KnowledgeEntry {
   replaced_by?: ReplacedByOut | null;
   /** The frontmatter properties; null while this revision is not parsed yet. */
   properties?: Record<string, string> | null;
+  /** On a protected document only, named in `fields` or not: who protected it one by one
+   *  and when, and the prefix of its place that covers it (null for none, "" for every
+   *  document there). */
+  protected?: boolean | null;
+  protected_by?: string | null;
+  protected_at?: string | null;
+  protected_prefix?: string | null;
+  /** For a writer of its namespace, the agents' drafts of the document that wait for
+   *  review, without their text; absent when none waits or the caller does not write there. */
+  open_drafts?: OpenDraft[] | null;
 }
 
 export interface KnowledgeListResponse {
@@ -303,7 +318,17 @@ export interface DocumentAnchors {
   automatic?: { allowed: boolean; off_by?: string; excluded_by?: string } | null;
 }
 
-/** A namespace's rules for its documents' anchors (`namespace.get`'s `document_rules`). */
+/** A prefix under which only a person changes a document; "" covers every document. */
+export interface ProtectedPrefix {
+  prefix: string;
+  set_by: string;
+  set_at: string | null;
+}
+
+export type DocumentReview = "off" | "agent_drafts";
+
+/** A place's rules for its documents (`namespace.get`'s `document_rules`); mirrors
+ *  `server/knowledge/api/models_anchors.py::DocumentRulesOut`. */
 export interface DocumentRulesOut {
   namespace: string;
   /** The repository id its documents describe when they name none; "" for none. */
@@ -313,6 +338,13 @@ export interface DocumentRulesOut {
   /** The repository as the administrator wrote it (a URL as host/owner/name). */
   document_repo_ref?: string;
   document_auto_anchors: boolean;
+  protected_prefixes: ProtectedPrefix[];
+  /** Whether agents' text writes to published documents are held as drafts for a person. */
+  document_review: DocumentReview;
+  review_set_by?: string;
+  review_set_at?: string | null;
+  updated_by?: string;
+  updated_at?: string | null;
 }
 
 /** One UTC day of a repository's open code marks. */
@@ -363,6 +395,10 @@ export async function listKnowledge(
     propertyEquals?: Record<string, string>;
     /** Leave out the documents a live document replaces. */
     excludeReplaced?: boolean;
+    /** Only protected documents: one by one, or under a protected prefix. */
+    protected?: boolean;
+    /** Only documents with an agent's draft waiting for review (writers of their place). */
+    has_open_draft?: boolean;
   } & RequestOpts = {},
 ): Promise<KnowledgeListResponse> {
   const body: Record<string, unknown> = {
@@ -392,6 +428,8 @@ export async function listKnowledge(
     ...(opts.holdsHiddenText ? { holds_hidden_text: true } : {}),
     ...(opts.propertyEquals && Object.keys(opts.propertyEquals).length ? { property_equals: opts.propertyEquals } : {}),
     ...(opts.excludeReplaced ? { exclude_replaced: true } : {}),
+    ...(opts.protected ? { protected: true } : {}),
+    ...(opts.has_open_draft ? { has_open_draft: true } : {}),
   };
   if (opts.cursor) body["cursor"] = opts.cursor;
   return post<KnowledgeListResponse>("/v1/knowledge.list", body, opts.signal);
@@ -481,6 +519,8 @@ export async function updateKnowledgeMetadata(
     /** The documents this one replaces (its field-declared list), each an address in its
      *  namespace or `knowledge:<namespace>/<address>`. */
     replaces?: string[];
+    /** False keeps the document out of the content checks across later writes; true puts it back. */
+    check?: boolean;
   } & RevisionGuard,
 ): Promise<
   {
@@ -504,6 +544,7 @@ export async function updateKnowledgeMetadata(
     ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
     ...(patch.reindex ? { reindex: true } : {}),
     ...(patch.replaces !== undefined ? { replaces: patch.replaces } : {}),
+    ...(patch.check !== undefined ? { check: patch.check } : {}),
     ...guardOf(patch),
     ...(patch.hidden_visible !== undefined ? { hidden_visible: patch.hidden_visible } : {}),
   });
@@ -663,6 +704,9 @@ export interface KnowledgeDocument {
   properties?: Record<string, string> | null;
   /** With `include_hidden`: each passage the original hid, with its offsets in `content`. */
   hidden_passages?: HiddenPassage[];
+  /** To a writer of its namespace, every author's drafts of the document from the last 30
+   *  days, open first, without their text; null to another reader. */
+  drafts?: Draft[] | null;
 }
 
 /** A passage of a document's text that its original file hid. */
@@ -1096,14 +1140,30 @@ export interface VectorSearchStatus {
   state: string;
   /** Whether a search that sets only its query uses the index now. */
   serving: boolean;
+  /** The word for why such a search does not use the index (`building`, `merging`,
+   *  `page_size`, `filtered`, `unverified`, `erasure`, `fleet_upgrading`,
+   *  `recall_check_failed`, `cache_too_small`, `disabled`); "" when it does. The control
+   *  shows `detail`, the sentence for it. */
+  reason?: string;
   /** One sentence on why such a search does not use the index; "" when it does. */
   detail?: string;
+  /** The embedding model and the vector width, in dimensions, the build is of, or would be. */
+  embedding_model?: string;
+  embedding_dim?: number;
   /** The namespace's live chunks, and the rows the index holds. */
   chunks_live: number;
   chunks_indexed?: number;
+  /** The share, 0 to 1, of the index's rows whose chunk is no longer live. */
+  dead_share?: number;
+  /** The parts the index is stored in. */
+  parts?: number;
   /** recall@10 of the index against the exact scan on 30 of the namespace's own chunks;
    *  null before a build checked it. */
   checked_recall?: number | null;
+  /** When the build was first ready; null before that. */
+  built_at?: string | null;
+  /** When the index build last verified the index; null unless the state is `ready`. */
+  verified_at?: string | null;
   /** The index's bytes on disk, and the bytes of its graphs in ClickHouse's memory. */
   index_bytes?: number;
   memory_bytes?: number;
@@ -1496,4 +1556,39 @@ export async function importCuratedDoc(
     heading_level: opts.heading_level ?? 2,
     extra_tags: opts.extra_tags || [],
   });
+}
+
+// ===== Document checks =====
+
+/** The document check's codes, in report order (server/knowledge/domain/check_rules.py CODES;
+ *  tests/unit/test_dashboard_check_codes.py keeps the two equal). */
+export const DOCUMENT_CHECK_CODES = [
+  "anchor_broken",
+  "anchor_invalid",
+  "document_link_broken",
+  "derived_from_gone",
+  "anchor_precision_low",
+  "near_duplicate_sections",
+  "document_over_budget",
+  "section_over_budget",
+] as const;
+
+export type DocumentCheckCode = (typeof DOCUMENT_CHECK_CODES)[number];
+
+/** POST /v1/knowledge.inspect: the namespace's report, each finding with at most
+ *  `sample_limit` places. */
+export async function inspectChecks(
+  args: { org: string; namespace: string; sample_limit: number },
+  signal?: AbortSignal,
+): Promise<KnowledgeInspection> {
+  return post<KnowledgeInspection>("/v1/knowledge.inspect", args, signal);
+}
+
+/** POST /v1/knowledge.inspect of one finding: its next places from `sample_cursor` (a
+ *  finding's `next_sample_cursor`). */
+export async function inspectFinding(
+  args: { org: string; namespace: string; finding: DocumentCheckCode; sample_cursor: string },
+  signal?: AbortSignal,
+): Promise<KnowledgeInspection> {
+  return post<KnowledgeInspection>("/v1/knowledge.inspect", args, signal);
 }

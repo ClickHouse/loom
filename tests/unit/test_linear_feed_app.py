@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.clients.github_feed import Batch, FeedProviderError
+from server.clients.github_feed import Batch, FeedProviderError, FeedTokenRefused
 from server.tracker.app import github_feed as app
 from server.tracker.app import linear_feed
 from server.tracker.domain import linear_feed as domain
@@ -354,6 +354,25 @@ async def test_provider_failure_hides_and_keeps_the_cursor(env, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("refusing", ["team", "pages"])
+async def test_a_refused_key_hides_the_team_and_asks_once(env, monkeypatch, refusing):
+    await configure()
+    refusal = AsyncMock(side_effect=FeedTokenRefused("Linear feed CredentialRefused"))
+    team = refusal if refusing == "team" else AsyncMock(return_value=TEAM_DATA)
+    pages = refusal if refusing == "pages" else AsyncMock(return_value=Batch([], True))
+    monkeypatch.setattr(linear_feed.client, "team", team)
+    monkeypatch.setattr(linear_feed.client, "pages", pages)
+    with pytest.raises(FeedTokenRefused):
+        await sync()
+    # A Linear key has nothing to renew it: the refused request is not sent again.
+    assert team.await_count == 1
+    assert pages.await_count == (1 if refusing == "pages" else 0)
+    assert env.row["available"] == 0 and env.row["cursors"] == "{}"
+    assert env.row["token_enc"] == "sealed:lin_api_key"
+    assert not any(rows for _, rows, _, _ in env.records)
+
+
+@pytest.mark.asyncio
 async def test_sync_checks_the_team_with_the_configured_spelling(env):
     await configure()
     linear_feed.client.team.reset_mock()
@@ -539,3 +558,27 @@ async def test_a_version_4_record_holds_a_linear_teams_issues_as_private_documen
     assert len(ch.statements(looked)) == 4
     assert not ch.statements("INSERT INTO feed_documents")
     assert not ch.unused_routes()
+
+
+async def _provider(repo="acme/ENG", owner_uuid=OWNER):
+    return await app.feed_provider(object(), org="team", owner_uuid=owner_uuid, repo=repo)
+
+
+@pytest.mark.asyncio
+async def test_feed_provider_names_a_known_provider_or_none(env):
+    """What a feed report names: the provider the repository is configured for, and no
+    other text of the record's marker."""
+    # Not configured: no row and no marker.
+    assert await _provider() == ""
+    await configure()
+    assert await _provider() == "linear"
+    # A repository configured without a marker predates the markers: GitHub.
+    env.provider = None
+    env.markers.clear()
+    assert env.row is not None and await _provider() == "github"
+    # The marker is the team's own row: a value that names no provider is not copied.
+    env.provider = "other"
+    assert await _provider() == ""
+    # Another deployment's record answers nothing.
+    with pytest.raises(FeedInputError, match="another deployment"):
+        await _provider(owner_uuid=TARGET)

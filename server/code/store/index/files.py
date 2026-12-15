@@ -52,13 +52,13 @@ class FilesMixin(CodeRepoBase):
     async def live_chunk_index_for_path(
         self, org: str, ns: str, path: str, embedding_model: str
     ) -> list[dict[str, Any]]:
-        """(chunk_id, start_line, end_line, version) of one path's live
+        """(chunk_id, start_line, end_line, doc_lines, version) of one path's live
         chunks — what the content-addressed reconcile in ingest compares
         on. The full rows for the chunks it then rewrites (moved spans,
         tombstones) come from `chunks_full_by_ids`."""
         return await self._ch.query_all(
             """
-            SELECT chunk_id, start_line, end_line, kind, version
+            SELECT chunk_id, start_line, end_line, kind, doc_lines, version
             FROM loom.code_chunks FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND path = {path:String}
@@ -78,7 +78,7 @@ class FilesMixin(CodeRepoBase):
         for batch in _batched(sorted(out), 100):
             rows = await self._ch.query_all(
                 """
-                SELECT chunk_id, start_line, end_line, kind, version, path
+                SELECT chunk_id, start_line, end_line, kind, doc_lines, version, path
                 FROM loom.code_chunks FINAL
                 WHERE org = {org:String} AND namespace = {ns:String}
                   AND path IN {paths:Array(String)}
@@ -384,6 +384,20 @@ class FilesMixin(CodeRepoBase):
             for r in rows:
                 out.setdefault(str(r["path"]), []).append(r)
         return out
+
+    async def live_paths_page(self, org: str, ns: str, after: str, limit: int) -> list[str]:
+        """The next `limit` live indexed paths past `after`, in order of `path` ('' reads from
+        the first): one bounded page of the namespace, for a scan that keeps its place."""
+        rows = await self._ch.query_all(
+            """
+            SELECT path FROM loom.code_files FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+              AND path > {after:String}
+            ORDER BY path LIMIT {limit:UInt32}
+            """,
+            {"org": org, "ns": ns, "after": after, "limit": limit},
+        )
+        return [str(r["path"]) for r in rows]
 
     async def file_identities(self, org: str, ns: str) -> list[tuple[str, str, str]]:
         """(path, indexed_commit, blob_sha) for every live indexed path — the

@@ -5,7 +5,7 @@ entity-overlap neighbours. Outputs are `MemoryRow`s or plain row dicts.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -14,6 +14,7 @@ from server.core import pg, usage_counters
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text, served_content_sha256
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.tag_sql import TagFilter, tag_where
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
@@ -999,34 +1000,38 @@ async def served_heads_holding(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The live, served row of each `(memory_key, content_sha256)` pair of `said` that some
-    identity of the namespace holds, one row a pair (the namespace's own row first): its
-    key, stored hash, `agent` and `memory_id`, with no value. ClickHouse's rows under
-    either authority."""
+    identity of the namespace holds, and of each key of `said` a row that stores no hash
+    (`content_sha256` '' or the column's '0', read as ''), one row each (the namespace's
+    own row first): its key, stored hash, `agent`, `memory_id` and `version`, with no
+    value. ClickHouse's rows under either authority."""
     pairs = sorted(set(said))
     if not pairs:
         return []
+    keys = sorted({key for key, _ in pairs})
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT memory_key, content_sha256, agent, memory_id
+        SELECT memory_key, if(content_sha256 IN ('', '0'), '', toString(content_sha256)) AS sha,
+               agent, memory_id, version
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND memory_key IN {{keys:Array(String)}}
-          AND (memory_key, content_sha256) IN {{pairs:Array(Tuple(String, String))}}
+          AND ((memory_key, content_sha256) IN {{pairs:Array(Tuple(String, String))}}
+               OR content_sha256 IN ('', '0'))
           AND {served_status_sql()} AND tombstoned_at IS NULL
-        ORDER BY memory_key, content_sha256, (agent, user_id, session_id) = ('-', '-', '-') DESC
-        LIMIT 1 BY memory_key, content_sha256
+        ORDER BY memory_key, sha, (agent, user_id, session_id) = ('-', '-', '-') DESC
+        LIMIT 1 BY memory_key, sha
         LIMIT {{n:UInt32}}
         """,
         params={
             "org": org,
             "ns": namespace,
-            "keys": sorted({key for key, _ in pairs}),
+            "keys": keys,
             "pairs": pairs,
-            "n": len(pairs),
+            "n": len(pairs) + len(keys),
         },
     )
     for r in rows:
-        r["content_sha256"] = hash_text(r.get("content_sha256"))
+        r["content_sha256"] = hash_text(r.pop("sha"))
     return rows
 
 
@@ -1439,13 +1444,17 @@ async def find_related_by_entities(
     scope: ReadFilters,
     top_k: int = 10,
     min_overlap: int = 1,
+    groups: Callable[[list[str]], Awaitable[list[list[str]]]] | None = None,
     ch: _CHClient | None = None,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     """Return (source_entities, related_rows) for `memory.related`.
 
     Two-step query: first fetch the source row's entities, then scan
     the namespace for active rows that intersect the source entities,
-    ranked by overlap count desc.
+    ranked by overlap count desc. `groups` maps the source entities to the stored
+    names a row may share, one group per entity (its cluster in the namespace's
+    identity): a row shares a group once, whichever of its names it holds. Without it
+    each source entity is its own group.
 
     Returns:
       - source_entities: the entity list on the source row (may be []
@@ -1489,6 +1498,9 @@ async def find_related_by_entities(
     source_entities: list[str] = list(source.get("entities") or [])
     if not source_entities:
         return ([], [])
+    shared = await groups(source_entities) if groups else [[e] for e in source_entities]
+    if not shared:
+        return (source_entities, [])
 
     # Rank on the columns that rank. The namespace scan reads `entities` (and
     # the key columns) for every candidate (about 1.4 MB), and the excerpts of
@@ -1498,7 +1510,8 @@ async def find_related_by_entities(
     related_params: dict[str, Any] = {
         "org": identity.org,
         "ns": identity.namespace,
-        "ents": source_entities,
+        "ents": list(dict.fromkeys(n for g in shared for n in g)),
+        "groups": shared,
         "key": memory_key,
         "min_overlap": int(min_overlap),
         "top_k": int(top_k),
@@ -1512,7 +1525,7 @@ async def find_related_by_entities(
             memory_type,
             version,
             arrayIntersect(entities, {{ents:Array(String)}}) AS shared_entities,
-            length(arrayIntersect(entities, {{ents:Array(String)}})) AS overlap_count
+            arrayCount(g -> hasAny(entities, g), {{groups:Array(Array(String))}}) AS overlap_count
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
@@ -1521,7 +1534,8 @@ async def find_related_by_entities(
           AND sensitivity != 'high'
           AND memory_key != {{key:String}}
           AND hasAny(entities, {{ents:Array(String)}})
-          AND length(arrayIntersect(entities, {{ents:Array(String)}})) >= {{min_overlap:UInt32}}
+          AND arrayCount(g -> hasAny(entities, g), {{groups:Array(Array(String))}})
+              >= {{min_overlap:UInt32}}
           {related_scope}
         ORDER BY overlap_count DESC, created_at DESC
         LIMIT {{top_k:UInt32}}
@@ -1894,13 +1908,14 @@ async def versions_above(
     rows: list[dict[str, Any]],
     *,
     ch: _CHClient | None = None,
-) -> dict[tuple[str, str, str, str], list[tuple[int, bool, int]]]:
+) -> dict[tuple[str, str, str, str], list[tuple[int, bool, int, str]]]:
     """Every committed version of each row's key (agent, user_id, session_id, memory_key)
     above the lowest version among `rows`, newest first, with whether it is a delete's
-    tombstone (a blacklist sweep's is not one) and, for memory.delete_version's tombstone,
-    the version it removed (0 otherwise). From loom.memory_versions, which keeps
-    every version (a merge of loom.memory keeps only the newest). Read with sequential
-    consistency, since the answer feeds the write."""
+    tombstone (a blacklist sweep's is not one), for memory.delete_version's tombstone the
+    version it removed (0 otherwise), and the content_sha256 of a live version ('' for
+    any tombstone). From loom.memory_versions, which keeps every version (a merge of
+    loom.memory keeps only the newest). Read with sequential consistency, since the answer
+    feeds the write."""
     if not rows:
         return {}
     ch = ch or _default_client()
@@ -1916,7 +1931,7 @@ async def versions_above(
     found = await ch.query_all(
         f"""
         SELECT agent, user_id, session_id, memory_key,
-               arrayReverseSort(groupArray((version, deleted, target))) AS versions
+               arrayReverseSort(groupArray((version, deleted, target, live_sha))) AS versions
         FROM (
             SELECT agent, user_id, session_id, memory_key, version,
                    tombstoned_at IS NOT NULL
@@ -1925,7 +1940,8 @@ async def versions_above(
                        tombstoned_at IS NOT NULL AND startsWith(source_trace, {{dv:String}}),
                        toUInt64OrZero(substring(source_trace, length({{dv:String}}) + 1)),
                        0
-                   ) AS target
+                   ) AS target,
+                   if(tombstoned_at IS NULL, toString(content_sha256), '') AS live_sha
             FROM loom.memory_versions
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND (agent, user_id, session_id, memory_key)
@@ -1939,8 +1955,60 @@ async def versions_above(
     )
     return {
         (f["agent"], f["user_id"], f["session_id"], f["memory_key"]): [
-            (int(v), bool(d), int(t)) for v, d, t in f["versions"]
+            (int(v), bool(d), int(t), hash_text(sha)) for v, d, t, sha in f["versions"]
         ]
+        for f in found
+    }
+
+
+# The columns a copy of a row may change that a write of a new value replaces from its own
+# input or its insert, whatever the row it read held: the tags and confidence a label or
+# demotion changes, the entities the entity worker adds (a write of new text takes its
+# own, or none), the value (a copy keeps its hash) and the retention `ch.insert` stamps.
+# A status, a redaction and the other verdicts a revision resets stay compared: the
+# write's own checks read them.
+COPY_FREE_COLUMNS = (
+    "version",
+    "updated_at",
+    "tags",
+    "confidence",
+    "entities",
+    "value",
+    "value_json",
+    *STAMP_COLUMNS,
+)
+
+
+async def copy_hashes(
+    org: str,
+    namespace: str,
+    versions: Sequence[tuple[str, str, str, str, int]],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str, str, str, int], int]:
+    """A hash of every column but COPY_FREE_COLUMNS of each version named by (agent,
+    user_id, session_id, memory_key, version), from loom.memory_versions: two versions with
+    one hash differ only in what a write of a new value replaces. Read with sequential
+    consistency, since the answer feeds the write."""
+    if not versions:
+        return {}
+    ch = ch or _default_client()
+    found = await ch.query_all(
+        f"""
+        SELECT agent, user_id, session_id, memory_key, version,
+               cityHash64(tuple(* EXCEPT ({", ".join(COPY_FREE_COLUMNS)}))) AS kept
+        FROM loom.memory_versions
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND (agent, user_id, session_id, memory_key, version)
+              IN {{versions:Array(Tuple(String, String, String, String, UInt64))}}
+        {_SEQUENTIAL if read_your_writes_enabled() else ""}
+        """,
+        params={"org": org, "ns": namespace, "versions": list(versions)},
+    )
+    return {
+        (f["agent"], f["user_id"], f["session_id"], f["memory_key"], int(f["version"])): int(
+            f["kept"]
+        )
         for f in found
     }
 

@@ -74,7 +74,9 @@ publication and content boundaries.
 
 ### Which namespaces it reads
 
-The tool has no `namespace` argument; the server picks.
+The tool has no `namespace` argument; the server picks. A call that sends one anyway searches the namespaces below,
+and its result names `namespace` in `ignored_args`, beside any other argument the op has no field for, and on an
+`Ignored arguments:` line of the text summary.
 
 - **Fan-out:** the caller's namespaces of the kinds in `LOOM_MEMORY_SEARCH_FANOUT_KINDS` (default `memory`). Code and
   tracker namespaces have separate legs. Tracker search reads up to `LOOM_TRACKER_DUPCHECK_FANOUT_NAMESPACES`
@@ -343,8 +345,9 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
 | An exact string or a regex in documents       | `knowledge.grep`, line by line ([grepping lines](./knowledge.md#grepping-lines)) |
 | The all-plane search from HTTP or an SDK      | `search.query`                                                                   |
 
-`memory.search` and `knowledge.search` are hidden from MCP: neither listed nor callable through `loom_op`. Call them
-over HTTP or the SDKs. MCP serves `search.query` only as `loom_search`. `conversation.search` is not listed, and an agent
+`memory.search` is hidden from MCP: neither listed nor callable through `loom_op`. Call it
+over HTTP or the SDKs. `knowledge.search` is on no curated listing, and an agent calls it through `loom_op`.
+MCP serves `search.query` only as `loom_search`. `conversation.search` is not listed, and an agent
 calls it through `loom_op` to search past sessions by words, phrase or time window. An exact string or a regex in
 documents, line by line, is `knowledge.grep`, which an agent also calls through `loom_op`.
 

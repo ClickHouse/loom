@@ -5,7 +5,10 @@ and `check` probes one; both are in `server.cli.knowledge_source_inspect`. `push
 starts, confirms and ends the change notifications a source's provider sends; its
 commands are in `server.cli.knowledge_source_push`. Items are
 given as pasted links (`--link`) or as JSON objects (`--item-json`);
-a credential is read from a file, never from the command line. `update --pause` and
+a credential is read from a file, never from the command line. A `slack` add or an
+update that adds channels needs `--members-notified`: without it the command prints the
+notice to post in each channel and the command that confirms it, and writes nothing; a
+field an older server did not apply ends the command with 1. `update --pause` and
 `--resume` pause and resume a worker source. `sync-now` records a sync request and
 prints when its turn starts; `list` names on stderr each source whose turn held a
 retirement, which `sync-now --accept-absent` accepts. `assign` names the worker subject
@@ -24,7 +27,8 @@ cookie. `live` reads one resource of a
 worker source and stores nothing. Those ops answer only a call that declares session
 protection (`server.cli._client.declares`). `search` names up to three connected sources
 in one `knowledge.search` and prints each source's hits and outcome, never the stored
-passages."""
+passages. A command that words its answer ends with, on standard error, the fields the
+server did not apply and what the answer is missing (`_call`)."""
 
 from __future__ import annotations
 
@@ -49,6 +53,7 @@ from server.cli._client import (
     detail_line,
     jwt_claims,
     post_op,
+    print_notes,
     refused_for_agent,
 )
 from server.cli._paths import create_private
@@ -62,25 +67,7 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     p = ksub.add_parser("source", help="A namespace's document sources, over a running server.")
     ssub = p.add_subparsers(dest="source_command", required=True)
     _register_reads(ssub)
-    p_add = ssub.add_parser(
-        "add",
-        help="Register a source from links or items, probed with the credential before "
-        "anything is stored; a source added with a credential file is read by every reader "
-        "of the namespace (knowledge.source.add).",
-    )
-    _common(p_add)
-    p_add.add_argument("--name", required=True, help="The source's name in the namespace")
-    p_add.add_argument("--kind", required=True, help="gdrive, notion or linear")
-    _items(p_add)
-    _include(p_add)
-    p_add.add_argument(
-        "--credential-file",
-        required=True,
-        help="The file holding the source's read-only credential; - reads it from stdin",
-    )
-    p_add.add_argument("--dry-run", action="store_true", help="Probe and store nothing")
-    p_add.add_argument("--no-mining", action="store_true", help=_NO_MINING)
-    p_add.set_defaults(func=_cmd_add)
+    _register_add(ssub)
     _register_update(ssub)
     p_sync = ssub.add_parser(
         "sync-now",
@@ -223,6 +210,39 @@ def _register_push(ssub: Any) -> None:
     register_knowledge_source_push_cli(ssub)
 
 
+def _register_add(ssub: Any) -> None:
+    p_add = ssub.add_parser(
+        "add",
+        help="Register a source from links or items, probed with the credential before "
+        "anything is stored; a source added with a credential file is read by every reader "
+        "of the namespace (knowledge.source.add).",
+    )
+    _common(p_add)
+    p_add.add_argument("--name", required=True, help="The source's name in the namespace")
+    p_add.add_argument(
+        "--kind", required=True, help="The source kind: gdrive, linear, notion, recording or slack"
+    )
+    _items(p_add)
+    _include(p_add)
+    p_add.add_argument(
+        "--credential-file",
+        required=True,
+        help="The file holding the source's read-only credential (slack: the app's xoxb- bot "
+        "token, bare or as JSON); - reads it from stdin",
+    )
+    p_add.add_argument("--dry-run", action="store_true", help="Probe and store nothing")
+    p_add.add_argument("--no-mining", action="store_true", help=_NO_MINING)
+    p_add.add_argument(
+        "--backfill-days",
+        type=int,
+        default=None,
+        help="slack: how many days before each channel is added its threads are also read, "
+        "0-365 (default 30); fixed once the source is added",
+    )
+    _attesting(p_add)
+    p_add.set_defaults(func=_cmd_add)
+
+
 def _register_update(ssub: Any) -> None:
     p_update = ssub.add_parser(
         "update",
@@ -237,6 +257,7 @@ def _register_update(ssub: Any) -> None:
     _items(p_update, prefix="remove-", verb="remove")
     _mining(p_update)
     _pausing(p_update)
+    _attesting(p_update)
     p_update.set_defaults(func=_cmd_update)
 
 
@@ -500,6 +521,15 @@ def _mining(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _attesting(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--members-notified",
+        action="store_true",
+        help="slack: say you posted the notice in each channel added; a dry run, or a call "
+        "without it, prints the notice and writes nothing",
+    )
+
+
 def _pausing(p: argparse.ArgumentParser) -> None:
     """`--pause` and `--resume`; with neither, `paused` is None and the op changes no
     flag."""
@@ -645,19 +675,22 @@ def _call(
     timeout: float | None = None,
     has_status: bool = False,
     show: Callable[[dict[str, Any]], None] | None = None,
-    refused: Callable[[argparse.Namespace, str, str], list[str]] | None = None,
+    refused: Callable[[argparse.Namespace, str, dict[str, Any]], list[str]] | None = None,
     notes: Callable[[dict[str, Any]], list[str]] | None = None,
     unserved: str = "",
+    whole: bool = False,
 ) -> int:
     """Call `op` and print its answer: as JSON, followed on stderr by the lines `notes`
-    makes of it, or through `show` for a command that words it, with one line on stderr
-    when the answer shown carries the server's mark of private source text (the JSON
-    holds the mark itself). A refusal prints one line, or what `refused` makes of that line
-    and the refusal's code, and a 401 to a call sent without a token is followed by
-    `NOT_SIGNED_IN`. A `denied` or `unavailable` status of a call that declared
-    no session protection is followed by `UNDECLARED_HINT`, and so is its refusal with
-    `SESSION_PROTECTION_REQUIRED`. With `unserved`, a server that does not serve `op`
-    prints that sentence and exits 2."""
+    makes of it, or through `show` for a command that words it. After `show`, on stderr:
+    the fields the server did not apply and what the answer is missing (`print_notes`),
+    unless `whole` says that `show` printed the answer itself as JSON, which holds both;
+    then one line when the answer shown carries the server's mark of private source text
+    (the JSON holds the mark itself). A refusal prints one line, or what `refused` makes
+    of that line and the refusal's detail, and a 401 to a call sent without a token is
+    followed by `NOT_SIGNED_IN`. A `denied` or `unavailable` status of a call that
+    declared no session protection is followed by `UNDECLARED_HINT`, and so is its
+    refusal with `SESSION_PROTECTION_REQUIRED`. With `unserved`, a server that does not
+    serve `op` prints that sentence and exits 2."""
     principal = _principal(args)
     if principal is None:
         return 2
@@ -681,8 +714,9 @@ def _call(
             return 2
         # A string detail here is another server's page (a proxy's), never printed.
         line = detail_line(status, phrase, None if isinstance(detail, str) else detail)
-        code = str(detail.get("code") or "") if isinstance(detail, dict) else ""
-        lines = [f"{op} → {line}"] if refused is None else refused(args, f"{op} → {line}", code)
+        refusal = detail if isinstance(detail, dict) else {}
+        code = str(refusal.get("code") or "")
+        lines = [f"{op} → {line}"] if refused is None else refused(args, f"{op} → {line}", refusal)
         if code == "SESSION_PROTECTION_REQUIRED" and not declares():
             lines.append(UNDECLARED_HINT)
         if status == 401 and not token:
@@ -695,6 +729,8 @@ def _call(
             print(line, file=sys.stderr)
     else:
         show(out)
+        if not whole:
+            print_notes(out)
         if out.get("mirrored") is True:
             print("This answer holds text from a private source.", file=sys.stderr)
     # A worker setup op and a live read answer a refusal as a 200 carrying its `status`.
@@ -798,7 +834,119 @@ def _cmd_add(args: argparse.Namespace) -> int:
         body["include"] = args.include
     if args.no_mining:
         body["mine_decisions"] = False
-    return _call(args, "knowledge.source.add", body)
+    if getattr(args, "backfill_days", None) is not None:
+        body["backfill_days"] = args.backfill_days
+    if getattr(args, "members_notified", False):
+        body["members_notified"] = True
+    if args.kind.strip().lower() == "slack" and (args.dry_run or "members_notified" not in body):
+        return _slack_dry_run(args, body)
+    check = _AppliedCheck(body)
+    return check.exit_code(_call(args, "knowledge.source.add", body, show=check, whole=True))
+
+
+# What a Slack add or update without `--members-notified` prints before the notice.
+_TELL_MEMBERS = (
+    "Tell each channel's members that Loom reads it (notice below), then run again with "
+    "--members-notified."
+)
+_NO_NOTICE = "Loom could not build the notice. Check again."
+_NOT_APPLIED = (
+    "The server that answered did not apply {field}: a Loom process runs an older build; "
+    "retry once the rollout is done."
+)
+# The fields a Slack add or update sends that an older server may not apply.
+_CHECKED_FIELDS = ("members_notified", "backfill_days")
+
+
+def _typed(args: argparse.Namespace) -> list[str]:
+    """The server, profile and org flags as the command was given them. Read before
+    `connect`, which sets `args.server_url` to the server it resolved: one from the
+    environment, a session or the config file can carry a credential nobody typed."""
+    words: list[str] = []
+    for flag, key in (("--server-url", "server_url"), ("--profile", "profile"), ("--org", "org")):
+        if value := getattr(args, key, None):
+            words += [flag, str(value)]
+    return words
+
+
+def _again(args: argparse.Namespace, typed: list[str], verb: str, flags: list[str]) -> str:
+    """The command that runs `verb` again with `--members-notified`: the `typed` flags,
+    the namespace, then `flags`, each value quoted. Never the token."""
+    words = ["loom", "knowledge", "source", verb, *typed, "--namespace", args.namespace]
+    return shlex.join([*words, *flags, "--members-notified"])
+
+
+def _item_flags(args: argparse.Namespace, prefix: str = "") -> list[str]:
+    attr = prefix.replace("-", "_")
+    flags: list[str] = []
+    for link in getattr(args, f"{attr}link", None) or []:
+        flags += [f"--{prefix}link", link]
+    for item in getattr(args, f"{attr}item_json", None) or []:
+        flags += [f"--{prefix}item-json", item]
+    return flags
+
+
+def _notice_lines(notice: str, first: str, command: str) -> list[str]:
+    """`first`, the notice and the command that confirms it was posted; only that the
+    notice could not be built when the answer has none, since nothing may be confirmed
+    then."""
+    if not notice:
+        return [_NO_NOTICE]
+    return [first, "", notice, "", command]
+
+
+def _slack_dry_run(args: argparse.Namespace, body: dict[str, Any]) -> int:
+    """A Slack dry run, or an add without `--members-notified`: the dry run, then the
+    notice to post and the command that adds the source, with the window the notice
+    describes. Exit 0 for an asked dry run, 2 for an add that wrote nothing, 1 when the
+    notice was not built."""
+    asked = bool(args.dry_run)
+    notice = ""
+    typed = _typed(args)
+
+    def show(out: dict[str, Any]) -> None:
+        nonlocal notice
+        if asked:
+            print(json.dumps(out, indent=2, sort_keys=True))
+        notice = str(out.get("notice") or "")
+        flags = ["--name", args.name, "--kind", args.kind, *_item_flags(args)]
+        flags += ["--credential-file", args.credential_file]
+        if out.get("backfill_days") is not None:
+            flags += ["--backfill-days", str(out["backfill_days"])]
+        if args.no_mining:
+            flags.append("--no-mining")
+        first = "Post this notice in each channel:" if asked else _TELL_MEMBERS
+        lines = _notice_lines(notice, first, _again(args, typed, "add", flags))
+        if asked and notice:
+            lines[-1:] = ["Then add the source:", lines[-1]]
+        print("\n".join(lines), file=sys.stderr)
+
+    # An asked dry run prints the answer itself.
+    code = _call(args, "knowledge.source.add", body | {"dry_run": True}, show=show, whole=asked)
+    if code or not notice:
+        return code or 1
+    return 0 if asked else 2
+
+
+class _AppliedCheck:
+    """An answer's `show`: the answer as JSON, then on stderr a line for each field of
+    `_CHECKED_FIELDS` the request sent and the answer's `ignored_args` names, which an
+    older server answers without applying it."""
+
+    def __init__(self, body: dict[str, Any]) -> None:
+        self.body = body
+        self.missed: list[str] = []
+
+    def __call__(self, out: dict[str, Any]) -> None:
+        print(json.dumps(out, indent=2, sort_keys=True))
+        ignored = out.get("ignored_args") or []
+        self.missed = [f for f in _CHECKED_FIELDS if f in self.body and f in ignored]
+        for field in self.missed:
+            print(_NOT_APPLIED.format(field=field), file=sys.stderr)
+
+    def exit_code(self, code: int) -> int:
+        """1 for an answer that left a sent field unapplied, else `code`."""
+        return 1 if code == 0 and self.missed else code
 
 
 # What an answer's `copies` word says of a worker source's stored copies; `expiring`
@@ -827,10 +975,11 @@ def _copies_sentence(out: dict[str, Any], *, paused: bool = False) -> str:
     return _COPIES.get(word, word)
 
 
-def _control_refusal(args: argparse.Namespace, line: str, code: str) -> list[str]:
+def _control_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
     """What a refused pause, resume or refresh prints: a paused source's refusal with the
     command that resumes it, and for a server that manages no worker source that
     nothing changed; any other refusal as it is."""
+    code = detail.get("code")
     if code == "SOURCE_PAUSED":
         resume = (
             f"loom knowledge source update --name {shlex.quote(args.name)} "
@@ -965,7 +1114,7 @@ def _cmd_remove(args: argparse.Namespace) -> int:
     # The op compares `confirm` with the name and refuses a mismatch; the answer printed
     # carries `documents_pending` and, for a worker source, `copies`.
     body = {"name": args.name, "confirm": args.confirm, "delete_documents": args.delete_documents}
-    return _call(args, "knowledge.source.remove", body, show=_show_removed)
+    return _call(args, "knowledge.source.remove", body, show=_show_removed, whole=True)
 
 
 def _cmd_exclude(args: argparse.Namespace) -> int:
@@ -986,7 +1135,7 @@ def _show_removed(out: dict[str, Any]) -> None:
 def _pause(args: argparse.Namespace) -> int:
     """`update --pause` or `--resume`: the flag alone, and one line for the answer."""
     other = (args.item_json, args.link, args.remove_item_json, args.remove_link, args.include)
-    if any(other) or args.mining is not None:
+    if any(other) or args.mining is not None or getattr(args, "members_notified", False):
         print("--pause and --resume are given alone, with no other change", file=sys.stderr)
         return 2
 
@@ -1017,7 +1166,31 @@ def _cmd_update(args: argparse.Namespace) -> int:
         body["include"] = args.include
     if args.mining is not None:
         body["mine_decisions"] = args.mining
-    return _call(args, "knowledge.source.update", body)
+    if getattr(args, "members_notified", False):
+        body["members_notified"] = True
+    check = _AppliedCheck(body)
+    typed = _typed(args)
+
+    def refused(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
+        return _update_refusal(args, line, detail, typed)
+
+    code = _call(args, "knowledge.source.update", body, show=check, refused=refused, whole=True)
+    return check.exit_code(code)
+
+
+def _update_refusal(
+    args: argparse.Namespace, line: str, detail: dict[str, Any], typed: list[str]
+) -> list[str]:
+    """A Slack update that names channels to add without `--members-notified` is answered
+    with the notice to post: it, and the command that confirms it, from the `typed`
+    flags. Any other refusal as it is."""
+    if detail.get("reason") != "members_not_notified":
+        return [line]
+    flags = ["--name", args.name, *_item_flags(args), *_item_flags(args, "remove-")]
+    if args.mining is not None:
+        flags.append("--mining" if args.mining else "--no-mining")
+    notice = str(detail.get("notice") or "")
+    return _notice_lines(notice, _TELL_MEMBERS, _again(args, typed, "update", flags))
 
 
 def _page_body(args: argparse.Namespace) -> dict[str, Any] | None:
@@ -1341,7 +1514,8 @@ def _call_worker_source(
                 return
             print("\n".join(_saved_summary(out, save)))
 
-    code = _call(args, op, body, timeout=timeout, has_status=True, show=show)
+    # Without `save` standard output is the answer itself.
+    code = _call(args, op, body, timeout=timeout, has_status=True, show=show, whole=save is None)
     if unsaved:
         print(f"--save: {save} was not written ({unsaved[0]})", file=sys.stderr)
         code = 1

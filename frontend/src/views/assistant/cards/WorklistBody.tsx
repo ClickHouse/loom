@@ -10,6 +10,7 @@ import {
   type WorklistKind,
   type WorklistNotListed,
 } from "../../../api";
+import { reviewQuery as reviewDraftQuery } from "../../../api/documentDrafts";
 import { AgentBadge, NameBadge } from "../../../components/AgentBadge";
 import { SectionHeading, Unavailable } from "../../../components/ui";
 import { BusyButton } from "../../../components/ui/BusyButton";
@@ -30,12 +31,15 @@ import {
   LIST_ALL,
   listAllName,
   NOTHING_IN_WHAT_WAS_READ,
+  openSuiteName,
   REST_UNREAD,
   RETRY,
   retryName,
   showing,
   showingFirst,
+  SUITE_DRAFTS,
   totalWords,
+  WAITING_FOR_REVIEW,
 } from "../../../lib/worklistWords";
 import { reviewQuery, revisionState } from "../../skills/revision";
 import type { LastCorrectionRead } from "./lastCorrection";
@@ -53,9 +57,10 @@ import { useCardSection } from "./section";
  * verification opens in the memory drawer under the writer's identity; a proposal, a
  * review and a disputed definition open their address in the Review queue, a report opens
  * the queue's Reports tab at the report, a drafted answer opens its Learnings tab at the
- * candidate, a skill draft opens its skill's page on Changes, a correction opens its
- * record on the queue's Corrections tab, and a possibly stale section opens its document in
- * the Library at the section's callout. A kind the answer did not read for the caller is
+ * candidate, a skill draft opens its skill's page on Changes, a suite whose draft cases
+ * wait opens on Regression suites, a correction opens its record on the queue's
+ * Corrections tab, and a possibly stale section opens its document in the Library at the
+ * section's callout. A kind the answer did not read for the caller is
  * one line with no number. Under the sections one line names the newest correction the
  * card's read found, where it found the kind listed. The card settles nothing: it links to
  * where a person does.
@@ -142,7 +147,7 @@ const KINDS: Record<string, KindSpec> = {
             name: `Open the drafted answer ${e.label} in the Review queue`,
           }
         : null,
-    stateWords: () => "Waiting for review",
+    stateWords: () => WAITING_FOR_REVIEW,
   },
   definition_dispute: {
     label: "Disputed definitions",
@@ -216,7 +221,40 @@ const KINDS: Record<string, KindSpec> = {
     // The worst state of the mark's open anchors.
     stateWords: stateWord,
   },
+  document_draft: {
+    label: docsText("ui.review.tab"),
+    // The Library's review of the draft, over its document.
+    link: (e, namespace) =>
+      e.ref
+        ? {
+            view: "knowledge",
+            query: reviewDraftQuery(namespace, e.target_key, e.ref),
+            name: docsText("ui.review.worklist_link", { uri: e.label }),
+          }
+        : null,
+  },
   stale_verification: { label: "Stale verifications", opens: "drawer" },
+  suite_draft: {
+    label: SUITE_DRAFTS,
+    // The suite on Regression suites, where an admin takes or dismisses its drafts. The
+    // query holds the suite alone: the card lists the suites of the namespace it read.
+    link: (e) => (e.ref ? { view: "admin:suites", query: { suite: e.ref }, name: openSuiteName(e.ref) } : null),
+    // A suite is named by its name; its label holds how many of its drafts wait.
+    name: (e) => e.ref,
+    stateWords: () => WAITING_FOR_REVIEW,
+  },
+  upstream_changed: {
+    label: "Upstream changes",
+    // The Upstream changes tab, showing the changed upstream alone, where a person settles.
+    link: (e) =>
+      e.upstream
+        ? {
+            view: "admin:review_queue",
+            query: { tab: "upstream", upstream: e.upstream.key },
+            name: `Open the changes to ${e.upstream.key} in the Review queue`,
+          }
+        : null,
+  },
   // A memory two or more people said is wrong in sessions that were served it.
   user_contradicted: { label: "Contradicted by the user", opens: "drawer" },
 };
@@ -232,10 +270,11 @@ export const worklistKindLabel = (kind: string) => specOf(kind)?.label ?? kindWo
 const openQueue = (query: Record<string, string>) => useStore.getState().navigate("admin:review_queue", { query });
 
 /** Opens an entry's address: a Library document through the store, which opens it once the
- *  page lists it; any other address by a navigation. */
+ *  page lists it; a draft's review, and any other address, by a navigation, whose `doc`
+ *  opens the document the same way. */
 function openLink({ view, query }: EntryLink) {
   const store = useStore.getState();
-  if (view === "knowledge" && query.doc) store.openDocument(query.doc, { mark: query.mark });
+  if (view === "knowledge" && query.doc && !query.draft) store.openDocument(query.doc, { mark: query.mark });
   else store.navigate(view, { query });
 }
 

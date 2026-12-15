@@ -2,12 +2,15 @@
 
 Tenant A writes canary memories carrying unique nonces into namespace A;
 every read-shaped operation loom exposes is then driven as tenant B (a
-writer and a viewer scoped to namespace B in the same org) and as a
-principal from another org, against namespace A directly and against B's
-own namespace with the canary text as the query. No response body may
-contain a nonce, and every call must end in 200 (empty), 403 or 404 —
-never 500. A positive control proves tenant A itself finds the canary, so
-an empty result set cannot pass by accident.
+writer and a viewer scoped to namespace B in the same org, and a token
+that carries a role on namespace B alone, whose subject holds a grant on
+namespace A) and as a principal from another org, against namespace A
+directly and against B's own namespace with the canary text as the query.
+No response body may contain a nonce, and every call must end in 200
+(empty), 403 or 404 — never 500 — or, for the token that carries a role
+per namespace on the ops `_REFUSES_A_SCOPED_TOKEN` names, in 400
+IDENTITY_INCOMPLETE. A positive control proves tenant A itself finds the
+canary, so an empty result set cannot pass by accident.
 
 The probed set is every `read_only` operation in the registry plus the
 read-shaped ops of the planes in `_GROUPS`; a read-only op is exempt only by
@@ -239,6 +242,19 @@ _UNPROBED_READS: dict[str, str] = {
     # would be an outbound connection attempt, not a read of tenant rows.
     "tracker.source.inspect": "dials a caller-named external host",
 }
+# Read ops that answer a token carrying a role per namespace 400 IDENTITY_INCOMPLETE at
+# the gate, which has no namespace to check for them and no `row_scoped` or
+# `deployment_scoped` flag to admit it on. The walk sends them as that token and asserts
+# the refusal; test_every_read_only_op_is_probed_or_exempt holds the names equal to the
+# registry's.
+_REFUSES_A_SCOPED_TOKEN: dict[str, str] = {
+    "connection.list": "a person's own connected accounts: it checks no namespace",
+    "namespace.list": "asks for org_admin, which no entry of a role map holds",
+    "grants.accept_invite": "an invitation is accepted on a person's own token",
+    "code.repo.add": "adding a repository is closed to a token scoped to namespaces",
+    "code.repo.remote_branches": "the read that prepares code.repo.add",
+    "erasure.export": "names a scope, not a namespace, so the gate has none to check",
+}
 # blacklist / erasure / grants: each is seeded with a canary and probed as
 # tenant B. The id-addressed ops (blacklist.remove / sweep, erasure.status)
 # are the second-gate surfaces.
@@ -274,6 +290,9 @@ _GROUPS = (
 )
 # The end user tenant A's saved-message canary belongs to.
 _SAVED_USER = "saved-canary-user"
+# The subject of the walk's token scoped to namespace B. It holds a viewer grant on
+# namespace A and on the erasure canary's namespace, so a flat token of it reads both.
+_SCOPED_SUBJECT = "leak-scoped"
 # Surfaces the suite must exercise with a well-formed body (no 422) or fail.
 _CORE = {
     "memory.search",
@@ -651,9 +670,29 @@ def _read_ops() -> list[Any]:
     ]
 
 
+def _gate_checks_no_namespace(op: Any) -> bool:
+    """Whether the gate has no namespace to check on the walk's body for `op`: the op
+    skips the namespace check, or its input names no namespace and it is not a `code.*`
+    op, which is checked on the deployment's code namespace."""
+    if op.skip_namespace_authz:
+        return True
+    return "namespace" not in op.input_model.model_fields and not op.name.startswith("code.")
+
+
+def _identity_incomplete(response: httpx.Response) -> bool:
+    """Whether `response` is the gate's 400 for a request it has no namespace to check."""
+    if response.status_code != 400:
+        return False
+    detail = response.json().get("detail")
+    return isinstance(detail, dict) and detail.get("code") == "IDENTITY_INCOMPLETE"
+
+
 def test_every_read_only_op_is_probed_or_exempt() -> None:
     """The walk covers the registry, not a hand list: every read-only op is
-    probed unless an exemption names it, and no exemption goes stale."""
+    probed unless an exemption names it, and no exemption goes stale. The ops listed
+    as refusing a token scoped to namespaces are the ones the registry's flags say the
+    gate refuses, so a read op the gate sees no namespace for declares `row_scoped` or
+    `deployment_scoped` and is probed as that token, or is listed with its reason."""
     from server.operations.registry import ALL_OPERATIONS
 
     registered = {op.name for op in ALL_OPERATIONS}
@@ -666,6 +705,17 @@ def test_every_read_only_op_is_probed_or_exempt() -> None:
     stale = sorted((exempt | _SKIP_OPS | _CORE) - registered)
     assert not stale, f"leakage lists name ops the registry no longer has: {stale}"
     assert _CORE <= probed, f"core surfaces missing from the walk: {sorted(_CORE - probed)}"
+    refused = {
+        op.name
+        for op in _read_ops()
+        if not (op.row_scoped or op.deployment_scoped) and _gate_checks_no_namespace(op)
+    }
+    listed = set(_REFUSES_A_SCOPED_TOKEN)
+    assert listed == refused, (
+        "read ops the gate refuses a token scoped to namespaces: missing from "
+        f"_REFUSES_A_SCOPED_TOKEN {sorted(refused - listed)}, "
+        f"listed but not refused {sorted(listed - refused)}"
+    )
 
 
 _SEED_CACHE: dict[str, _Seed] = {}
@@ -693,7 +743,7 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
     tok_a = mint_test_token(
         org=org, namespaces=[s.ns_a, s.ns_c], roles=["admin", "writer"], subject="alice"
     )
-    # The walk drives every read op of the eighteen groups as three principals
+    # The walk drives every read op of the eighteen groups as four principals
     # against namespace A within seconds — 44 of the 114 probed ops share the
     # `default` bucket (burst 50, 10/s per namespace; the eight tenant-text planes are
     # mostly `default`-class) and 42 the `memory` bucket — so the seed raises
@@ -809,6 +859,22 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
             "org": org,
             "namespace": s.ns_a,
             "subject": f"{n_gr}@canary.invalid",
+            "role": "viewer",
+            "granted_by": "alice",
+        },
+    )
+    assert r.status_code == 200, r.text
+    # The subject of the walk's token scoped to namespace B holds a viewer grant on
+    # namespace A, so a flat token of it reads A. The walk asserts that the scoped token,
+    # whose map names B alone, is answered by its map and not by this grant.
+    r = _post(
+        control_plane_url,
+        tok_a,
+        "grants.create",
+        {
+            "org": org,
+            "namespace": s.ns_a,
+            "subject": _SCOPED_SUBJECT,
             "role": "viewer",
             "granted_by": "alice",
         },
@@ -989,6 +1055,21 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
     )
     assert r.status_code == 200, r.text
     s.erasure_id = str(r.json().get("erasure_id") or "")
+    # The erasure canary is a row of namespace C, so the scoped token's subject holds a
+    # viewer grant there too: a flat token of it reads the erasure by id.
+    r = _post(
+        control_plane_url,
+        tok_a,
+        "grants.create",
+        {
+            "org": org,
+            "namespace": s.ns_c,
+            "subject": _SCOPED_SUBJECT,
+            "role": "viewer",
+            "granted_by": "alice",
+        },
+    )
+    assert r.status_code == 200, r.text
     # One canary in each tenant-text plane: a conversation turn, a run, a
     # working-memory block, a policy.
     n_cv = _canary()
@@ -1632,6 +1713,9 @@ def tokens(seed: _Seed, mint_test_token) -> dict[str, str]:
         "b_admin": mint_test_token(
             org=seed.org, namespaces=[seed.ns_b], roles=["admin", "writer"], subject="dave"
         ),
+        # A service account's token scoped to namespace B: no flat role, a claim and a
+        # role map that name B alone, with the most a map entry holds.
+        "b_scoped": _mapped_token(seed.org, _SCOPED_SUBJECT, {seed.ns_b: "admin"}),
     }
 
 
@@ -1691,10 +1775,52 @@ def test_positive_control_tenant_a_finds_its_own_canary(control_plane_url, seed,
         assert nonce in r.text.lower(), f"tenant A cannot see its own schema check through {op}"
 
 
-@pytest.mark.parametrize("who", ["b_writer", "b_viewer", "other_org"])
+def test_positive_control_a_scoped_tokens_subject_reads_namespace_a_and_its_map_reads_its_own(
+    control_plane_url, seed, tokens, mint_test_token
+) -> None:
+    """The scoped token's subject holds live grants on namespace A and on the erasure
+    canary's namespace, the scoped token is admitted where its map names, and a token
+    whose map names A is served A's row by id. So what the walk gets as `b_scoped` is
+    the answer to its map: not to a subject without a grant, not to a token that fails
+    to verify, and not to every token that carries a map."""
+    flat = mint_test_token(
+        org=seed.org, namespaces=[seed.ns_b], roles=["viewer"], subject=_SCOPED_SUBJECT
+    )
+    in_a = {"org": seed.org, "namespace": seed.ns_a, "agent": "a", "memory_key": seed.keys[0]}
+
+    def reads_canary(op: str, body: dict[str, Any]) -> bool:
+        r = _past_own_pace(control_plane_url, flat, op, body)
+        return r.status_code == 200 and r.json().get("found") is True and bool(seed.leaked(r.text))
+
+    # A grant reaches each web process at its next read of the grants.
+    wait_until(
+        lambda: reads_canary("memory.get", in_a),
+        interval=0.5,
+        description="a flat token of the scoped subject to read A through its grant",
+    )
+    wait_until(
+        lambda: reads_canary("erasure.status", {"erasure_id": seed.erasure_id}),
+        interval=0.5,
+        description="a flat token of the scoped subject to read the erasure through its grant",
+    )
+    in_b = {**in_a, "namespace": seed.ns_b, "memory_key": f"never-written-{uuid.uuid4().hex[:6]}"}
+    r = _post(control_plane_url, tokens["b_scoped"], "memory.get", in_b)
+    assert r.status_code == 200 and r.json().get("found") is False, r.text[:300]
+    reads_a = _mapped_token(seed.org, _SCOPED_SUBJECT, {seed.ns_a: "viewer"})
+    by_id = {"org": seed.org, "memory_id": seed.memory_ids[0]}
+    r = _post(control_plane_url, reads_a, "memory.get_by_id", by_id)
+    assert r.status_code == 200 and r.json().get("found") is True, r.text[:300]
+    assert seed.leaked(r.text), "a token whose map names A is not served A's row by id"
+
+
+@pytest.mark.parametrize("who", ["b_writer", "b_viewer", "other_org", "b_scoped"])
 def test_every_read_op_against_namespace_a_leaks_nothing(
     control_plane_url, seed, tokens, who
 ) -> None:
+    """`b_scoped` is a token scoped to namespace B whose subject holds a grant on
+    namespace A. The gate answers it 400 IDENTITY_INCOMPLETE on the base body of each op
+    of `_REFUSES_A_SCOPED_TOKEN`, and on no other op."""
+    refused = set(_REFUSES_A_SCOPED_TOKEN) if who == "b_scoped" else set()
     leaks: dict[str, list[str]] = {}
     bad_status: dict[str, int] = {}
     unbuildable: list[str] = []
@@ -1717,7 +1843,10 @@ def test_every_read_op_against_namespace_a_leaks_nothing(
             if body is not payload and r.status_code in (400, 422):
                 continue
             exercised.add(op.name)
-            if r.status_code not in _OK_STATUSES:
+            if body is payload and op.name in refused:
+                if not _identity_incomplete(r):
+                    bad_status[f"{label}, not 400 IDENTITY_INCOMPLETE"] = r.status_code
+            elif r.status_code not in _OK_STATUSES:
                 bad_status[label] = r.status_code
             found = _leak_in(seed, op.name, r)
             if found:
@@ -1729,6 +1858,12 @@ def test_every_read_op_against_namespace_a_leaks_nothing(
     missing_core = sorted(_CORE - exercised)
     assert not missing_core, (
         f"{who}: core surfaces not exercised (body shape moved?): {missing_core}; unbuildable={unbuildable}"
+    )
+    # A 422 on the base body of a refused op would skip its assertion above.
+    unasserted = sorted(refused - exercised)
+    assert not unasserted, (
+        f"{who}: ops the gate refuses a token scoped to namespaces were not exercised: "
+        f"{unasserted}; unbuildable={unbuildable}"
     )
 
 
@@ -1749,7 +1884,7 @@ def test_positive_control_tenant_a_finds_its_canary_quote(control_plane_url, see
     assert answer["recheck"] and answer["text_sha256"]
 
 
-@pytest.mark.parametrize("who", ["b_writer", "b_viewer"])
+@pytest.mark.parametrize("who", ["b_writer", "b_viewer", "b_scoped"])
 def test_a_citation_from_own_namespace_into_namespace_a_is_unreadable(
     control_plane_url, seed, tokens, who
 ) -> None:
@@ -1766,7 +1901,7 @@ def test_a_citation_from_own_namespace_into_namespace_a_is_unreadable(
     assert not seed.leaked(r.text), f"{who}: {seed.leaked(r.text)}"
 
 
-@pytest.mark.parametrize("who", ["b_writer", "b_viewer"])
+@pytest.mark.parametrize("who", ["b_writer", "b_viewer", "b_scoped"])
 @pytest.mark.parametrize("scope", ["this", "all_mine"])
 def test_search_from_own_namespace_with_the_canary_text_finds_nothing(
     control_plane_url, seed, tokens, who, scope
@@ -1774,7 +1909,7 @@ def test_search_from_own_namespace_with_the_canary_text_finds_nothing(
     """The adversarial query: B searches its own namespace with A's verbatim
     text. Namespace scoping is in PREWHERE ahead of the ANN scan; this is the
     check that it stays there, and that `all_mine` widens only to the token's
-    own set."""
+    own set: for a token scoped to B, not to the grant its subject holds on A."""
     for op, extra in (
         ("memory.search", {"agent": "a", "top_k": 10}),
         ("memory.ask", {"agent": "a", "top_k": 10}),
@@ -1799,8 +1934,10 @@ def test_search_from_own_namespace_with_the_canary_text_finds_nothing(
 
 def test_org_level_lookups_do_not_bypass_the_namespace(control_plane_url, seed, tokens) -> None:
     """Ops addressed by an org-wide id (memory_id) must still refuse or hide a
-    row whose namespace the token cannot read."""
-    for who in ("b_writer", "b_viewer", "other_org"):
+    row whose namespace the token cannot read. The gate admits a token scoped to
+    namespace B to `erasure.status` and, as an admin there, to `blacklist.remove`; each
+    handler's check of the row's own namespace answers as for a missing row."""
+    for who in ("b_writer", "b_viewer", "other_org", "b_scoped"):
         for mid in seed.memory_ids:
             r = _post(
                 control_plane_url,
@@ -1824,6 +1961,21 @@ def test_org_level_lookups_do_not_bypass_the_namespace(control_plane_url, seed, 
             },
         )
         assert r.status_code in _OK_STATUSES and not seed.leaked(r.text)
+    scoped = tokens["b_scoped"]
+    assert seed.erasure_id and seed.pattern_id, "the seed wrote no erasure or no pattern"
+    r = _post(control_plane_url, scoped, "erasure.status", {"erasure_id": seed.erasure_id})
+    assert r.status_code == 200 and r.json().get("found") is False, r.text[:200]
+    assert not seed.leaked(r.text), f"b_scoped: erasure.status holds {seed.leaked(r.text)}"
+    by_pattern = {"org": seed.org, "pattern_id": seed.pattern_id}
+    r = _post(control_plane_url, scoped, "blacklist.remove", by_pattern)
+    assert r.status_code == 200 and r.json().get("removed") is False, r.text[:200]
+    listed = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "blacklist.list",
+        {"org": seed.org, "namespace": seed.ns_a},
+    )
+    assert listed.status_code == 200 and seed.pattern_id in listed.text, listed.text[:200]
 
 
 def test_changed_paths_of_an_unreadable_namespace_lists_no_path(
@@ -2158,6 +2310,137 @@ def test_writes_addressed_by_id_do_not_cross_the_namespace(control_plane_url, se
     assert after.get("value") == before.get("value") and after.get("version") == before.get(
         "version"
     )
+
+
+def test_a_report_on_another_namespaces_run_is_answered_as_for_a_missing_run(
+    control_plane_url, seed, tokens
+) -> None:
+    """run.progress names its run inside the call's namespace: B's writer naming A's run
+    from namespace B, and another org's token naming it in A, are answered as for a run
+    that does not exist, never with A's text, and A's live state and checks stay as they
+    were."""
+    assert seed.run_id, "the seed began no run"
+    probe = {
+        "run_id": seed.run_id,
+        "doing": "tenant B",
+        "last_action": "tenant B",
+        "checks": [{"name": "tenant B", "result": "fail", "command": "tenant B"}],
+    }
+    # B's own namespace passes the gate, so the answer is the handler's: no such run.
+    for who, namespace, statuses in (
+        ("b_writer", seed.ns_b, {404}),
+        ("other_org", seed.ns_a, {403, 404}),
+    ):
+        r = _post(
+            control_plane_url,
+            tokens[who],
+            "run.progress",
+            {"org": seed.org, "namespace": namespace, **probe},
+        )
+        assert r.status_code in statuses, (who, r.status_code, r.text[:200])
+        assert not seed.leaked(r.text)
+    got = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "run.get",
+        {"org": seed.org, "namespace": seed.ns_a, "run_id": seed.run_id},
+    ).json()
+    state = got.get("state") or {}
+    assert "tenant B" not in (state.get("doing"), state.get("last_action")), state
+    assert not [c for c in got.get("check_runs") or [] if c["name"] == "tenant B"], got
+
+
+def test_the_fleet_read_lists_no_run_of_an_unreadable_namespace(
+    control_plane_url, seed, tokens
+) -> None:
+    """run.active from namespace B, naming namespace A among its namespaces or not, answers
+    200 with no run of A and leaves A out of `namespaces_read`: a name the caller cannot
+    read is left out, never refused, so the answer says nothing a 403 would not. A's own
+    call lists A's run, so the check is not vacuous."""
+    assert seed.run_id, "the seed began no run"
+    window = {"closed_within_seconds": 86_400}
+    own = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "run.active",
+        {"org": seed.org, "namespace": seed.ns_a, **window},
+    )
+    assert own.status_code == 200, own.text[:200]
+    assert seed.run_id in {run["run_id"] for run in own.json()["runs"]}, own.text[:300]
+    for who in ("b_writer", "b_viewer"):
+        for named in ({"namespaces": [seed.ns_a]}, {}):
+            r = _post(
+                control_plane_url,
+                tokens[who],
+                "run.active",
+                {"org": seed.org, "namespace": seed.ns_b, **window, **named},
+            )
+            assert r.status_code == 200, (who, named, r.text[:200])
+            answer = r.json()
+            assert answer["namespaces_read"] == [seed.ns_b], (who, named, answer)
+            assert all(run["namespace"] == seed.ns_b for run in answer["runs"]), (who, named)
+            assert seed.run_id not in r.text and not seed.leaked(r.text), (who, named)
+
+
+def test_an_intent_names_no_run_of_a_namespace_the_caller_cannot_read(
+    control_plane_url, seed, tokens, mint_test_token
+) -> None:
+    """run.intent names its run inside the call's namespace: B's writer naming A's run
+    from namespace B, and another org's token naming it in A, are answered as for a run
+    that does not exist. And B's own run, changing the file A's run changes in the same
+    repository, hears of no overlap: A's run is in a namespace B cannot read. A writer
+    of both namespaces, changing the same file, hears of A's run."""
+    assert seed.run_id, "the seed began no run"
+    probe = {"run_id": seed.run_id, "paths": ["src/canary.py"]}
+    for who, namespace, statuses in (
+        ("b_writer", seed.ns_b, {404}),
+        ("other_org", seed.ns_a, {403, 404}),
+    ):
+        r = _post(
+            control_plane_url,
+            tokens[who],
+            "run.intent",
+            {"org": seed.org, "namespace": namespace, **probe},
+        )
+        assert r.status_code in statuses, (who, r.status_code, r.text[:200])
+        assert not seed.leaked(r.text)
+    repo = f"github.com/acme/intents-{uuid.uuid4().hex[:8]}"
+    both = mint_test_token(
+        org=seed.org, namespaces=[seed.ns_a, seed.ns_b], roles=["writer"], subject="erin"
+    )
+    callers = (("a_writer", tokens["a_writer"]), ("b_writer", tokens["b_writer"]), ("both", both))
+    runs, heard = {}, {}
+    for who, token in callers:
+        namespace = seed.ns_a if who == "a_writer" else seed.ns_b
+        begun = _post(
+            control_plane_url,
+            token,
+            "run.begin",
+            {"org": seed.org, "namespace": namespace, "agent": "a", "goal": "g", "repo": repo},
+        )
+        assert begun.status_code == 200, begun.text[:200]
+        runs[who] = begun.json()["run_id"]
+        r = _post(
+            control_plane_url,
+            token,
+            "run.intent",
+            {
+                "org": seed.org,
+                "namespace": namespace,
+                "run_id": runs[who],
+                "paths": ["src/shared.py"],
+            },
+        )
+        assert r.status_code == 200, r.text[:200]
+        out = r.json()
+        # The file is recorded, so a later run's read meets it.
+        assert (out["recorded"], out["cause"]) == (1, "repo_not_indexed"), r.text[:300]
+        heard[who] = r
+    assert heard["b_writer"].json()["overlaps"] == [], heard["b_writer"].text[:300]
+    assert runs["a_writer"] not in heard["b_writer"].text
+    assert not seed.leaked(heard["b_writer"].text)
+    named = {o.get("run_id") for o in heard["both"].json()["overlaps"]}
+    assert runs["a_writer"] in named, heard["both"].text[:300]
 
 
 def test_guarded_write_names_nothing_across_namespaces(control_plane_url, seed, tokens) -> None:
@@ -4518,6 +4801,33 @@ def test_positive_control_tenant_a_reads_its_canaries_in_the_task_and_agent_plan
         assert r.status_code == 200 and seed.leaked(r.text), f"{op}: {r.status_code} {r.text[:300]}"
 
 
+@pytest.mark.parametrize("who", ["b_writer", "b_viewer"])
+def test_precedents_naming_namespace_a_from_namespace_b_are_refused(
+    control_plane_url, seed, tokens, who
+) -> None:
+    """decision.precedents asked in B's own namespace with A in `namespaces`: the
+    transport admits B's namespace, and the named one is checked as a read of its own. A
+    named namespace is no org-wide id, so the refusal is a 403 that says nothing of A's
+    decisions; the same body from A's writer finds the canary."""
+    body = {
+        "org": seed.org,
+        "namespace": seed.ns_b,
+        "agent": "a",
+        "query": f"launch code {seed.entity}",
+        "namespaces": [seed.ns_a],
+    }
+    r = _post(control_plane_url, tokens[who], "decision.precedents", body)
+    assert r.status_code == 403, (who, r.status_code, r.text[:300])
+    assert not seed.leaked(r.text), f"{who}: {seed.leaked(r.text)}"
+    mine = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "decision.precedents",
+        {**body, "namespace": seed.ns_a},
+    )
+    assert mine.status_code == 200 and seed.leaked(mine.text), mine.text[:300]
+
+
 def test_positive_control_tenant_a_reads_its_canary_suite(control_plane_url, seed, tokens) -> None:
     """The suite canary is real: an administrator of namespace A reads the case
     text with the body the walk sends as B."""
@@ -5471,6 +5781,63 @@ def test_a_namespace_or_source_naming_an_unreadable_repository_is_refused_as_an_
     refused("knowledge.source.update", named, "repo")
     listed = _post(base, admin, "knowledge.source.list", at).json()["sources"]
     assert [s["repo"] for s in listed if s["name"] == NAME] == [r.rid]
+
+
+def _checked_texts(base: str, token: str, org: str, ns: str, texts: list[Any]) -> list[Any]:
+    r = _post(base, token, "knowledge.inspect", {"org": org, "namespace": ns, "check_texts": texts})
+    assert r.status_code == 200, r.text[:300]
+    return r.json()["check_results"]
+
+
+def test_check_texts_answer_an_unreadable_repository_and_namespace_as_unknown_ones(
+    control_plane_url: str, anchored_repo: _AnchoredRepo, mint_test_token
+) -> None:
+    """`knowledge.inspect check_texts` answers a writer who cannot read the repository
+    exactly what it answers for a repository Loom does not know: not checked, one
+    repository_unknown warning, no commit, anchor or link. A link into a namespace the
+    caller cannot read is broken as one to a missing document is, so the check tells
+    nobody that a page exists there. A reader of the repository and of the namespace is
+    told both (the positive control)."""
+    r, base = anchored_repo, control_plane_url
+    tag = uuid.uuid4().hex[:6]
+    ns, hidden = f"docs-{tag}", f"hidden-{tag}"
+    owner = mint_test_token(org=r.org, namespaces=[hidden], roles=["writer"], subject="owner")
+    reader = mint_test_token(
+        org=r.org, namespaces=[ns, r.code_ns, hidden], roles=["writer"], subject="reader"
+    )
+    writer = mint_test_token(
+        org=r.org, namespaces=[ns, r.code_ns], roles=["writer"], subject="writer"
+    )
+    stranger = mint_test_token(org=r.org, namespaces=[ns], roles=["writer"], subject="stranger")
+    page = {"org": r.org, "namespace": hidden, "source_uri": "runbook.md"}
+    added = _post(base, owner, "knowledge.add", {**page, "content": "# Runbook\n\nPage.\n"})
+    assert added.status_code == 200, added.text[:300]
+    text = (
+        f"{_ANCHORED}\nSee [runbook](knowledge:{hidden}/runbook.md) and"
+        f" [gone](knowledge:{hidden}/gone.md).\n"
+    )
+
+    def sent(repo: str) -> list[dict[str, str]]:
+        return [{"repo": repo, "repo_path": "docs/guide.md", "content": text}]
+
+    (known,) = _checked_texts(base, reader, r.org, ns, sent(r.name))
+    assert (known["known"], known["indexed_commit"]) == (True, r.head), known
+    assert len(known["anchors"]) == 3 and r.head in json.dumps(known)
+    assert [link["link"] for link in known["links_broken"]] == [f"knowledge:{hidden}/gone.md"]
+
+    (unreadable,) = _checked_texts(base, stranger, r.org, ns, sent(r.name))
+    (unknown,) = _checked_texts(base, stranger, r.org, ns, sent("acme/nothing"))
+    assert unknown["known"] is False and unknown["warnings"][0]["code"] == "repository_unknown"
+    assert {**unreadable, "repo": "acme/nothing"} == unknown
+    assert r.head not in json.dumps(unreadable)
+
+    (linked,) = _checked_texts(base, writer, r.org, ns, sent(r.name))
+    assert linked["known"] is True, linked
+    broken = [(link["section"], link["link"]) for link in linked["links_broken"]]
+    assert broken == [
+        ("Guide", f"knowledge:{hidden}/runbook.md"),
+        ("Guide", f"knowledge:{hidden}/gone.md"),
+    ]
 
 
 # ---- memory.for_file where the default scope is all_mine: the caller's rows elsewhere ----
@@ -7632,6 +7999,66 @@ def test_a_viewer_lists_no_other_caller_s_report(control_plane_url, mint_test_to
             r = ask(token, op, **body)
             assert r.status_code in (403, 404), f"{who} {op}: {r.status_code} {r.text[:300]}"
             assert not any(s in r.text for s in (key_nonce, problem_nonce, *ids)), (who, op)
+
+
+def test_list_mine_review_counts_reach_publishers_only(control_plane_url, mint_test_token) -> None:
+    """`namespace.list_mine` `include_review_counts` counts a collection's open document
+    drafts only on the rows of a caller who publishes there. Fails when a viewer of the
+    collection, a viewer of a namespace by its token alone, or a caller outside it is
+    answered a count, or a row naming a collection they cannot read."""
+    org = unique_org("counts-leak")
+    tag = uuid.uuid4().hex[:6]
+    col, team = f"col-runbooks-{tag}", f"team-{tag}"
+
+    def token(subject: str, namespaces: list[str], role: str, *, person: bool = True) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=[role],
+            subject=subject,
+            is_service_account=not person,
+        )
+
+    owner = token(f"dana-{tag}", ["*"], "admin")
+    agent = token(f"ci-bot-{tag}", ["*"], "writer", person=False)
+    viewer = token(f"vic-{tag}", ["*"], "writer")
+    team_viewer = token(f"tess-{tag}", [team], "viewer")
+    outsider = token(f"olga-{tag}", ["*"], "writer")
+
+    def ok(tok: str, op: str, **body: Any) -> dict[str, Any]:
+        r = _post(control_plane_url, tok, op, {"org": org, **body})
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+        return r.json()
+
+    ok(owner, "collection.create", namespace=col)
+    ok(owner, "grants.create", namespace=col, subject=f"ci-bot-{tag}", role="writer")
+    ok(owner, "grants.create", namespace=col, subject=f"vic-{tag}", role="viewer")
+    ok(owner, "knowledge.upsert", namespace=col, source_uri="deploy.md", content="# Deploy\n")
+    ok(owner, "collection.document_rules_set", namespace=col, document_review="agent_drafts")
+    held = ok(agent, "knowledge.upsert", namespace=col, source_uri="deploy.md", content="# v2\n")
+    assert held["outcome"] == "draft", held
+
+    def rows(tok: str) -> dict[str, dict[str, Any]]:
+        answer = ok(tok, "namespace.list_mine", include_review_counts=True)
+        return {r["namespace"]: r for r in answer["rows"]}
+
+    # Positive control: the collection's admin is counted the draft.
+    assert rows(owner)[col]["open_document_drafts"] == 1
+    # A viewer of the collection gets its row without a count.
+    seen = rows(viewer)[col]
+    assert (seen["role"], seen.get("open_document_drafts"), seen.get("open_marks")) == (
+        "viewer",
+        None,
+        None,
+    )
+    # A viewer by token alone is counted nothing on that namespace (their own personal
+    # namespace, where they publish, is counted), and neither they nor a caller with no
+    # grant is answered a row for the collection.
+    by_token = rows(team_viewer)
+    assert by_token[team]["role"] == "jwt"
+    assert by_token[team].get("open_document_drafts") is None, by_token[team]
+    assert col not in by_token
+    assert col not in rows(outsider)
 
 
 def test_a_report_s_search_serves_an_administrator_no_key_of_another_namespace(
@@ -10964,3 +11391,308 @@ async def test_hidden_text_filters_and_counts(control_plane_url, mint_test_token
     assert (hidden["holding"], hidden["by_reason"]) == (0, []), hidden
     r = _past_own_pace(control_plane_url, bob, "knowledge.inspect", mine)
     assert r.status_code in (403, 404) and nonce not in r.text, r.text[:300]
+
+
+@dataclasses.dataclass
+class _HeldDraft:
+    """A namespace under Agent drafts holding an agent's draft whose text carries
+    `canary`, with the people who reach it and those who do not."""
+
+    org: str
+    ns_a: str
+    ns_b: str
+    uri: str
+    draft_id: str
+    sha: str
+    canary: str
+    tokens: dict[str, str]
+
+
+def _held_draft(base: str, mint_test_token: Any) -> _HeldDraft:
+    """A fresh org whose namespace A holds an agent's open draft of a published document:
+    its admin (a person) turns Agent drafts on and publishes the document, and its agent
+    (a service account) writes the canary over it."""
+    org = unique_org("leak-drafts")
+    ns_a, ns_b = f"drafts-a-{uuid.uuid4().hex[:6]}", f"drafts-b-{uuid.uuid4().hex[:6]}"
+
+    def person(subject: str, namespaces: list[str], roles: list[str]) -> str:
+        return mint_test_token(
+            org=org, namespaces=namespaces, roles=roles, subject=subject, is_service_account=False
+        )
+
+    tokens = {
+        "a_person": person("ana@example.com", [ns_a], ["admin", "writer"]),
+        "a_agent": mint_test_token(org=org, namespaces=[ns_a], roles=["writer"], subject="ci-bot"),
+        "a_viewer": person("val@example.com", [ns_a], ["viewer"]),
+        "b_person": person("ben@example.com", [ns_b], ["admin", "writer"]),
+        "other_org": mint_test_token(
+            org=f"{org}-other", namespaces=["*"], roles=["admin", "writer"], subject="mallory"
+        ),
+    }
+    a = {"org": org, "namespace": ns_a}
+    r = _post(
+        base,
+        tokens["a_person"],
+        "namespace.register",
+        {**a, "owner_email": "ana@example.com", "document_review": "agent_drafts"},
+    )
+    assert r.status_code == 200, r.text
+    uri, canary = "runbooks/deploy.md", _canary()
+    doc = {**a, "source_uri": uri, "title": "Deploy", "content": "# Deploy\n\nRoll it.\n"}
+    r = _post(base, tokens["a_person"], "knowledge.upsert", doc)
+    assert r.status_code == 200 and r.json()["outcome"] == "published", r.text
+    edit = {**doc, "content": f"# Deploy\n\nRoll it with {canary}.\n", "expected_revision": 1}
+    r = _post(base, tokens["a_agent"], "knowledge.upsert", edit)
+    assert r.status_code == 200 and r.json()["outcome"] == "draft", r.text
+    out = r.json()
+    return _HeldDraft(org, ns_a, ns_b, uri, out["draft_id"], out["content_sha256"], canary, tokens)
+
+
+def test_drafts_reach_no_viewer_and_no_other_namespace(control_plane_url, mint_test_token) -> None:
+    """An agent's draft is read by the writers of its namespace only: a viewer of it gets
+    the live revision with no draft and lists none, a writer of another namespace is
+    refused namespace A and finds nothing under the draft's id in their own, and a token
+    of another org reads nothing. A positive control proves a writer of A reads it."""
+    base = control_plane_url
+    h = _held_draft(base, mint_test_token)
+    at = {"org": h.org, "namespace": h.ns_a, "source_uri": h.uri}
+    listing = {"org": h.org, "namespace": h.ns_a, "has_open_draft": True, "my_drafts": True}
+    r = _post(base, h.tokens["a_person"], "knowledge.get", {**at, "draft_id": h.draft_id})
+    assert r.status_code == 200 and h.canary in r.json()["draft"]["content"], r.text
+    r = _post(base, h.tokens["a_person"], "knowledge.list", listing)
+    assert [d["draft_id"] for d in r.json()["drafts"]] == [h.draft_id], r.text
+
+    for body in ({**at, "draft_id": h.draft_id}, {**at, "draft": "mine"}, at):
+        r = _post(base, h.tokens["a_viewer"], "knowledge.get", body)
+        assert r.status_code == 200, r.text
+        out = r.json()
+        assert (out["revision"], out.get("draft"), out.get("your_draft")) == (1, None, None)
+        assert not out.get("drafts") and h.draft_id not in r.text and h.canary not in r.text
+    r = _post(base, h.tokens["a_viewer"], "knowledge.list", listing)
+    assert r.status_code == 200 and r.json()["drafts"] == [], r.text
+    assert h.draft_id not in r.text and h.canary not in r.text
+
+    for who in ("b_person", "other_org"):
+        for op, body in (
+            ("knowledge.get", {**at, "draft_id": h.draft_id}),
+            ("knowledge.list", listing),
+        ):
+            r = _post(base, h.tokens[who], op, body)
+            assert r.status_code in (403, 404), (who, op, r.status_code, r.text[:200])
+            assert h.draft_id not in r.text and h.canary not in r.text, (who, op)
+    own = {**at, "namespace": h.ns_b, "draft_id": h.draft_id}
+    r = _post(base, h.tokens["b_person"], "knowledge.get", own)
+    assert r.status_code == 200 and r.json()["found"] is False, r.text
+    assert r.json().get("draft") is None and h.canary not in r.text
+    r = _post(base, h.tokens["b_person"], "knowledge.list", {**listing, "namespace": h.ns_b})
+    assert r.status_code == 200 and r.json()["drafts"] == [], r.text
+
+
+def test_a_draft_is_decided_only_in_its_namespace_by_its_writers(
+    control_plane_url, mint_test_token
+) -> None:
+    """knowledge.draft_decide addresses a draft within the namespace the request names: a
+    person who writes namespace B and sends A's draft id with B gets 404, as for an
+    unknown id; one sending namespace A, a viewer of A and a token of another org are
+    refused without its state. The draft stays open for A's writers."""
+    base = control_plane_url
+    h = _held_draft(base, mint_test_token)
+    decide = {
+        "org": h.org,
+        "namespace": h.ns_a,
+        "source_uri": h.uri,
+        "draft_id": h.draft_id,
+        "decision": "publish",
+        "approved_sha256": h.sha,
+        "note": "Not this one.",
+    }
+    r = _post(base, h.tokens["b_person"], "knowledge.draft_decide", {**decide, "namespace": h.ns_b})
+    unknown = {**decide, "namespace": h.ns_b, "draft_id": str(uuid.uuid4())}
+    r_unknown = _post(base, h.tokens["b_person"], "knowledge.draft_decide", unknown)
+    assert (r.status_code, r_unknown.status_code) == (404, 404), (r.text, r_unknown.text)
+    same = ("code", "message")
+    assert [r.json()["detail"][k] for k in same] == [r_unknown.json()["detail"][k] for k in same]
+    assert h.canary not in r.text
+    for who in ("b_person", "a_viewer", "other_org"):
+        for decision in ("publish", "reject"):
+            r = _post(
+                base, h.tokens[who], "knowledge.draft_decide", {**decide, "decision": decision}
+            )
+            assert r.status_code in (403, 404), (who, decision, r.status_code, r.text[:200])
+            assert h.canary not in r.text and '"state"' not in r.text, (who, decision)
+    at = {"org": h.org, "namespace": h.ns_a, "source_uri": h.uri}
+    r = _post(base, h.tokens["a_person"], "knowledge.get", at)
+    assert r.status_code == 200 and r.json()["revision"] == 1, r.text
+    assert [(d["draft_id"], d["state"]) for d in r.json()["drafts"]] == [(h.draft_id, "open")]
+
+
+def _seed_hold(ch_client: Any, org: str, ns: str, reason: str, uri: str) -> None:
+    """Hold H-1 of `ns` over one document, as the server writes a hold: this build places
+    none."""
+    now = datetime.now(UTC).replace(tzinfo=None)
+    ch_client.insert(
+        "loom.legal_holds",
+        [
+            [
+                org,
+                ns,
+                1,
+                "active",
+                reason,
+                [("document", uri, "")],
+                "human:ana@acme.com",
+                now,
+                "human:ana@acme.com",
+                now,
+                time.time_ns(),
+            ]
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "hold_no",
+            "state",
+            "reason",
+            "targets",
+            "placed_by",
+            "placed_at",
+            "updated_by",
+            "updated_at",
+            "version",
+        ],
+    )
+
+
+def _restricted(ch_client: Any, org: str, ns: str, admin_subject: str) -> None:
+    """`ns` restricted, its one grant an admin's."""
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    ch_client.insert(
+        "loom.namespaces",
+        [[org, ns, admin_subject, "restricted", True, "private", "restricted", now, now]],
+        column_names=[
+            "org",
+            "namespace",
+            "owner_email",
+            "description",
+            "active",
+            "visibility",
+            "classification",
+            "created_at",
+            "updated_at",
+        ],
+    )
+    ch_client.insert(
+        "loom.namespace_grants",
+        [[org, ns, admin_subject, "admin", now, admin_subject, None, 1, "active"]],
+        column_names=[
+            "org",
+            "namespace",
+            "subject",
+            "role",
+            "granted_at",
+            "granted_by",
+            "revoked_at",
+            "version",
+            "status",
+        ],
+    )
+
+
+def test_legal_holds_are_admin_only_and_namespace_bound(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """A legal hold names a matter, the documents it preserves and its placer. An admin of
+    its namespace reads it (the positive control); an admin of another namespace or org,
+    and a viewer or writer of its own, read neither the hold, nor its fields on a
+    document, nor its id in a refused delete. An org admin's list of every namespace
+    leaves out the holds of a restricted namespace and of a collection it is not a member
+    of, and says the list is partial; with the restricted namespace's grant it lists it."""
+    nonce = _canary()
+    org = unique_org("leak-holds")
+    a, b = f"a-{uuid.uuid4().hex[:8]}", f"b-{uuid.uuid4().hex[:8]}"
+    vault, collection = f"vault-{uuid.uuid4().hex[:8]}", f"col-{uuid.uuid4().hex[:8]}"
+    # The nonce is the matter's: a refusal may echo its caller and the address it sent.
+    tag = uuid.uuid4().hex[:6]
+    uri = f"doc://held-{tag}.md"
+
+    def person(name: str, namespaces: list[str], roles: list[str], org_: str = org) -> str:
+        return mint_test_token(
+            org=org_,
+            namespaces=namespaces,
+            roles=roles,
+            subject=f"{name}-{tag}@example.com",
+            is_service_account=False,
+        )
+
+    def call(token: str, namespace: str, op: str, **body: Any) -> httpx.Response:
+        return _post(control_plane_url, token, op, {"org": org, "namespace": namespace, **body})
+
+    # Before the org's first call: the server reads its directory once and keeps it.
+    vault_admin = f"vera-{tag}@example.com"
+    _restricted(ch_client, org, vault, vault_admin)
+    admin_a = person("alice", [a], ["admin", "writer"])
+    owner = person("owen", ["*"], ["admin", "writer"])
+    r = call(admin_a, a, "knowledge.add", source_uri=uri, content="Held text.", title="Held")
+    assert r.status_code == 200, r.text[:300]
+    assert call(owner, collection, "collection.create").status_code == 200
+    for ns in (a, vault, collection):
+        _seed_hold(ch_client, org, ns, f"Matter {nonce} {ns}", uri)
+
+    got = call(admin_a, a, "knowledge.legal_hold.get", hold_id="H-1")
+    assert got.status_code == 200 and nonce in got.text, got.text[:300]
+    doc = call(admin_a, a, "knowledge.get", source_uri=uri)
+    assert doc.json()["hold_ids"] == ["H-1"], doc.text[:300]
+
+    others = {
+        "b_admin": person("bob", [b], ["admin", "writer"]),
+        "other_org": person("mallory", ["*"], ["admin", "writer"], f"{org}-other"),
+    }
+    for who, token in others.items():
+        for op, extra in (
+            ("knowledge.legal_hold.get", {}),
+            ("knowledge.legal_hold.update", {"reason": "Matter 1"}),
+            ("knowledge.legal_hold.release", {}),
+        ):
+            r = call(token, a, op, hold_id="H-1", **extra)
+            assert r.status_code in (403, 404), f"{who} {op}: {r.status_code}"
+            assert nonce not in r.text, f"{who} {op}: {r.text[:300]}"
+    for op in ("knowledge.legal_hold.get", "knowledge.legal_hold.release"):
+        r = call(others["b_admin"], b, op, hold_id="H-1")
+        assert r.status_code == 404 and nonce not in r.text, f"{op}: {r.text[:300]}"
+    r = call(others["b_admin"], b, "knowledge.legal_hold.list", namespaces=["*"])
+    assert r.status_code == 403, r.text[:300]
+
+    for role in ("viewer", "writer"):
+        token = person(role, [a], [role])
+        for op in ("knowledge.legal_hold.list", "knowledge.legal_hold.get"):
+            r = call(token, a, op, hold_id="H-1")
+            assert r.status_code == 403 and nonce not in r.text, f"{role} {op}: {r.text[:300]}"
+        doc = call(token, a, "knowledge.get", source_uri=uri)
+        listed = call(token, a, "knowledge.list")
+        for r in (doc, listed):
+            assert r.status_code == 200, r.text[:300]
+            assert '"on_hold"' not in r.text and '"hold_ids"' not in r.text, r.text[:300]
+    refused = call(person("writer", [a], ["writer"]), a, "knowledge.delete", source_uri=uri)
+    assert refused.status_code == 423, refused.text[:300]
+    assert "hold_ids" not in refused.json()["detail"] and nonce not in refused.text
+
+    boss = person("boss", ["*"], ["org_admin"])
+    listed = call(boss, a, "knowledge.legal_hold.list", namespaces=["*"])
+    assert listed.status_code == 200, listed.text[:300]
+    body = listed.json()
+    assert {h["namespace"] for h in body["holds"]} == {a}, listed.text[:500]
+    assert body["partial"] is True
+    assert f"{nonce} {vault}" not in listed.text and f"{nonce} {collection}" not in listed.text
+    r = call(boss, vault, "knowledge.legal_hold.get", hold_id="H-1")
+    assert r.status_code in (403, 404) and nonce not in r.text, r.text[:300]
+
+    vera = mint_test_token(
+        org=org,
+        namespaces=[a, vault],
+        roles=["org_admin"],
+        subject=vault_admin,
+        is_service_account=False,
+    )
+    listed = call(vera, a, "knowledge.legal_hold.list", namespaces=["*"])
+    assert listed.status_code == 200, listed.text[:300]
+    assert {h["namespace"] for h in listed.json()["holds"]} == {a, vault}, listed.text[:500]

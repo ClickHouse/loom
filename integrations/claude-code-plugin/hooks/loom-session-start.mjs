@@ -19,9 +19,13 @@
 // with no index is told why none was looked up, and an indexed one is told
 // its namespace and tag unless the MCP connection carries them (`headerMay`
 // in lib/session-start.mjs): the plugin's session in an indexed checkout,
-// with no memory to prime, prints nothing. With `record_sessions` on, the
-// hook also turns recording on in an own namespace whose switch nobody ever
-// set (`recordOnce`).
+// with no memory to prime, prints nothing. The code block also names the
+// repository groups that hold the repository and, with a primer bundle
+// budget set (LOOM_CODE_PRIMER_BUNDLE), holds the repository's indexed files
+// when they fit it and the primer stays within what the client shows whole,
+// less the files the checkout changed. With
+// `record_sessions` on, the hook also turns recording on in an own namespace
+// whose switch nobody ever set (`recordOnce`).
 // Before any of it the hook saves the token
 // it was given for the MCP header helper (lib/plugin-options.mjs) and, with no
 // credential at all, signs the machine up (lib/first-session.mjs).
@@ -81,15 +85,18 @@ import { ensureCredential, renderFirstSessionNotice } from "../lib/first-session
 import { duplicateNotice } from "../lib/mcp-duplicate.mjs";
 import { localFirstOn } from "../lib/code-shunt.mjs";
 import { runLedgerEnabled, sessionRunId } from "../lib/run-hook.mjs";
+import { codexRunLine } from "../lib/run-progress.mjs";
 import { startStoreWrites } from "../lib/store-writes.mjs";
 import { serverVersionLine } from "../lib/server-version.mjs";
 import {
   bookmarkBranch,
   buildingLine,
+  bundleBlock,
   codeArbitration,
   codeBaseNotice,
   codeRecordingNotice,
   codeScopeLine,
+  groupsLine,
   headerMay,
   indexStatusBody,
   instructionsRouteCode,
@@ -99,12 +106,14 @@ import {
   notIndexedLine,
   opensConversation,
   ownsMcpEntry,
+  primerBundleBudget,
   recallFollows,
   scopedEndedAnswered,
   scopedEndedSince,
   sessionStartOutput,
   staleMirrorLine,
   startPackBody,
+  unfitBundleLine,
 } from "../lib/session-start.mjs";
 import { awaitHeaderCarries, checkoutRemotes, lookupIndexedRepo, writeCache } from "../lib/repo-scope.mjs";
 import { promptsGetPointers, setupNotice } from "../lib/agent-instructions.mjs";
@@ -393,6 +402,11 @@ async function main() {
   }
   // A capture-review gap line is told once per token: marked once printed.
   captureReviewShown(attention.printed, { key: entryKey(serverUrl, scope.org, scope.namespace) });
+  // Codex's MCP connection names no session: the agent is told its run's id.
+  const runLine =
+    client === "codex" && planeEnabled("ledger") && runLedgerEnabled() && payload.session_id
+      ? codexRunLine(sessionRunId(payload.session_id))
+      : "";
   const primer = renderPrimer({
     notices: [firstSessionNotice, versionLine, dup, optionNotice, modeNotice, setup],
     project: scope.project,
@@ -401,7 +415,8 @@ async function main() {
     repo: memory && !codeIndex?.bound ? scope.repo : null,
     rendered: result && typeof result.rendered === "string" ? result.rendered : "",
     codeBlock: codeIndex?.text || "",
-    lines: [taskLine, briefsLine, collectionsText, memory && switches ? SWITCHES_LINE : ""],
+    bundle: codeIndex?.bundle || "",
+    lines: [taskLine, briefsLine, collectionsText, memory && switches ? SWITCHES_LINE : "", runLine],
     // Without a namespace.get answer, the flusher's last append verdict. A
     // toolset without the conversation tools still hears how to stop
     // recording in an own namespace: no toolset lists the call.
@@ -587,6 +602,7 @@ function cacheNamespaceState(scope, serverUrl, state) {
     ownWithPersonalToken: state.ownWithPersonalToken,
     setAt: state.setAt,
     neverSet: state.neverSet,
+    documentRulesNote: state.documentRulesNote,
   });
 }
 
@@ -697,8 +713,9 @@ async function lookupCheckout(token, cwd) {
   return { root, remotes, entry, status };
 }
 
-/** The primer's code block as {text, indexed, entry, bound, notices}, from the
- *  promise of `lookupCheckout`: `indexed` is true when this hook's lookup found
+/** The primer's code block as {text, bundle, indexed, entry, bound, notices},
+ *  from the promise of `lookupCheckout`: `bundle` is the primer bundle's text
+ *  (primerBundle), `indexed` is true when this hook's lookup found
  *  the checkout in an index, `entry` that lookup's answer (what
  *  `promptsGetPointers` reads), `bound` when the MCP connection carries that
  *  repository (`project`: null unless `headerMay`), `notices` the code hook's
@@ -725,30 +742,79 @@ async function buildCodeBlock(scope, token, lookup, endpoint, project) {
     return { text, indexed: false };
   }
   if (!entry.indexed) return { text: notIndexedLine(remotes, entry), indexed: false };
+  // The bundle is the developer's choice, of an index with a commit, and
+  // stands down with the code hook in local-first mode, where the working
+  // tree is what is searched.
+  const budget = localFirstOn() ? 0 : primerBundleBudget();
+  const bundleOn = budget > 0 && Boolean(status?.git_head);
+  const local = localState(root, entry, bundleOn);
   // An index that is not ready says so, also on a connection that carries it.
-  const [block, local] = await Promise.all([
+  const [block, { on, state }, bundle] = await Promise.all([
     indexedBlock(scope, token, { entry, status, remotes, bound, endpoint }),
-    prewarmLocalChanges(root, entry),
+    local,
+    bundleOn ? primerBundle(token, entry, budget, local) : "",
   ]);
   const text = [block, buildingLine(entry)].filter(Boolean).join("\n");
-  const notices = [indexedRecordingNotice(entry), codeBaseNotice(root, local)];
-  return { text, indexed: true, entry, bound, notices: notices.filter(Boolean) };
+  const notices = [indexedRecordingNotice(entry), on ? codeBaseNotice(root, state) : null];
+  return { text, bundle, indexed: true, entry, bound, notices: notices.filter(Boolean) };
 }
 
-/** The checkout's local changes against the indexed commit, computed now so
- *  the session's first judged call finds them cached (lib/code-policy.mjs
- *  localChanges): their state. null where the code hook is off, and on a
- *  failure: the first judged call computes them then. */
-async function prewarmLocalChanges(root, entry) {
-  if (!root || !entry.namespace) return null;
+/** {on, state, changed}: whether the code hook runs here, the checkout's
+ *  local changes against the indexed commit (lib/code-policy.mjs
+ *  localChanges), computed now so the first judged call finds them cached,
+ *  and, with `forBundle`, every path changed since the indexed commit,
+ *  working tree included (null when they cannot be told). All empty when the
+ *  hook is off and no bundle is asked for, and on a failure. */
+async function localState(root, entry, forBundle) {
+  const none = { on: false, state: null, changed: null };
+  if (!root || !entry.namespace) return none;
   try {
     const policy = await import("../lib/code-policy.mjs");
     const deadline = Date.now() + 2500;
-    if (!policy.shuntOn() || policy.repositoryOff(root, deadline)) return null;
-    return await policy.localChanges(root, entry, { deadline });
+    const on = policy.shuntOn() && !policy.repositoryOff(root, deadline);
+    if (!on && !forBundle) return none;
+    const state = await policy.localChanges(root, entry, { deadline });
+    const told = forBundle && (state.mode === "local" || state.mode === "server");
+    const worktree = told ? policy.worktreeChanges(root, deadline) : null;
+    return { on, state, changed: worktree && new Set([...state.committed, ...worktree]) };
   } catch {
-    return null;
+    return none;
   }
+}
+
+// Below this, the bundle's read is not asked: it could not answer in time.
+const BUNDLE_READ_MIN_MS = 200;
+
+/** The primer bundle: once the files the checkout changed are told (`local`,
+ *  the promise of localState), one `code.read` count of the repository's
+ *  indexed files within `budget` tokens and, when they fit, one bundle of
+ *  them, less those files. The sentence that says why when they do not fit;
+ *  "" with no request where the changed files cannot be told, for a request
+ *  that fails or times out, and with no read when the count left under
+ *  BUNDLE_READ_MIN_MS of the one request bound both share. */
+async function primerBundle(token, entry, budget, local) {
+  const { changed } = await local;
+  if (!changed) return "";
+  const serverUrl = resolveServerUrl();
+  const body = {
+    ...indexStatusBody(entry),
+    prefix: "",
+    token_budget: budget,
+    consumer: "claude-code-session-start",
+  };
+  // One bound for the count and the read: a slow server costs the bundle one.
+  const end = Date.now() + requestTimeoutMs();
+  const count = await postBounded(
+    "code.read",
+    { ...body, count_only: true },
+    { token, serverUrl, timeoutMs: end - Date.now() },
+  );
+  if (!count?.counts) return "";
+  if (count.counts.fits !== true) return unfitBundleLine(count.counts);
+  const left = end - Date.now();
+  if (left < BUNDLE_READ_MIN_MS) return "";
+  const read = await postBounded("code.read", body, { token, serverUrl, timeoutMs: left });
+  return bundleBlock(read?.bundle, changed);
 }
 
 /** The code block of a checkout the lookup found in an index. */
@@ -775,6 +841,8 @@ async function indexedBlock(scope, token, { entry, status, remotes, bound, endpo
       [quiet ? "" : codeScopeLine(hit, { ownEntry }), ...after].filter(Boolean).join(" "),
       // Team rules are memory the pre-edit lookup delivers.
       planeEnabled("memory") ? teamRulesLine(hit) : "",
+      // No header or instruction names the groups, so a bound connection hears them too.
+      groupsLine(status),
     ]
       .filter(Boolean)
       .join("\n");

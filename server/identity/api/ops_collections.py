@@ -9,12 +9,15 @@ from server.identity.api.models_collections import (
     CollectionCreateOutput,
     CollectionDeleteInput,
     CollectionDeleteOutput,
+    CollectionDocumentRulesSetInput,
+    CollectionDocumentRulesSetOutput,
     CollectionListInput,
     CollectionListOutput,
     CollectionMoveInput,
     CollectionMoveOutput,
 )
 from server.identity.app.collection_budgets import handle_collection_budget_set
+from server.identity.app.collection_document_rules import handle_collection_document_rules_set
 from server.identity.app.collections import (
     create_audit_namespace,
     create_audit_subject,
@@ -67,6 +70,18 @@ collection_budget_set = Operation(
     audit=True,
 )
 
+collection_document_rules_set = Operation(
+    name="collection.document_rules_set",
+    maturity="experimental",
+    input_model=CollectionDocumentRulesSetInput,
+    output_model=CollectionDocumentRulesSetOutput,
+    handler=handle_collection_document_rules_set,
+    idempotent=True,
+    # Admin on the collection; the handler refuses an agent and any call not over HTTP.
+    required_role=Role.ADMIN,
+    audit=True,
+)
+
 collection_list = Operation(
     name="collection.list",
     maturity="experimental",
@@ -97,6 +112,7 @@ collection_delete = Operation(
 OPERATIONS: list[Operation] = [
     collection_budget_set,
     collection_create,
+    collection_document_rules_set,
     collection_move,
     collection_list,
     collection_delete,

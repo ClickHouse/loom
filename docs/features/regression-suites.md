@@ -278,7 +278,10 @@ add a case, open a case to change it, or remove one. The page sends the two docu
 lists only when one of them changed. When a server a release behind did not take a document selection, the page says so
 after the publish. A suite that such a server served comes without its document lists,
 and Publish is unavailable for a document change made on it. A case
-made in the page has no origin, and an edited case keeps the origin it was stored with.
+made in the page names the runs and the reports it came from in the form's
+**Came from (optional)** group, each by its id in the page's namespace, until the case is
+first published, and an edited case keeps the origin it was stored with. An opened report
+on the Review queue's Reports tab starts such a case with **Add a suite case…**.
 The case form lists the origin the server served the reader under **Origin runs** and
 **Origin reports**: each origin run is a link to the Runs page and each origin report a
 link to the Review queue's Reports tab. The id of a case that a published revision holds cannot
@@ -520,11 +523,11 @@ The panel opens with the state, then names the suite and its current revision:
 | `missing`   | **No results yet**, or **1 could not run** when the newest set holds such a case. |
 | `outdated`  | **Results are for other content or an earlier revision**                          |
 
-With a deciding set it shows who recorded the set, the `model` of its `config` and when,
-and "2 earlier result sets, 1 failed" when older sets exist. A table then lists the
-cases, 20 at a time: regressed first, then failed, could not run, fixed and unchanged.
-A row gives the case's id and prompt, its kind, the baseline and the candidate outcome
-as **Passed**, **Failed** or **Could not run**, and the change: **Regressed**,
+With a deciding set it shows who recorded the set, when, and every pair of its `config`,
+the `model` first, and "2 earlier result sets, 1 failed" when older sets exist. A table
+then lists the cases, 20 at a time: regressed first, then failed, could not run, fixed
+and unchanged. A row gives the case's id and prompt, its kind, the baseline and the
+candidate outcome as **Passed**, **Failed** or **Could not run**, and the change: **Regressed**,
 **Fixed**, **Unchanged** (the case does not tell the two apart), **Could not run** or
 **No baseline**. A case's id opens the row to its expected behaviour or rubric, or to
 the statement it withdraws, read from the revision the results name.

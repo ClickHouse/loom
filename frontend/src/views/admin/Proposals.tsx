@@ -29,6 +29,7 @@ import { openButtonRows, useRowNav } from "../../lib/useRowNav";
 import { useRowSelection } from "../../lib/useRowSelection";
 import { useLastPageFocus } from "../../lib/useLastPageFocus";
 import { actorKind, actorName } from "../../lib/tasks";
+import { CITATIONS_NOT_FOUND, citationsMissed } from "../../lib/citationReasons";
 import { toast, toastError } from "../../components/Toast";
 import { AgentBadge, NameBadge } from "../../components/AgentBadge";
 import { CopyButton } from "../../components/CopyButton";
@@ -43,8 +44,8 @@ import { TipTarget } from "../../components/ui/TipTarget";
 import { Unavailable } from "../../components/ui/Unavailable";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { TableSkeleton } from "../../components/Skeleton";
+import { ProposalChecks, requiredHold } from "../../components/SuiteChecksPanel";
 import type { SuiteResults } from "../../api/suiteResults";
-import { ProposalChecks, requiredHold } from "./ProposalChecks";
 import { ChecksCell, checksUnread, hasChecksColumn, withChecksHeader } from "./ProposalChecksCell";
 import { ProposalCitations, ReviewCitations, readCitations, type CitationRead } from "./ProposalCitations";
 import { OPINIONS_MAX, OPINIONS_OVER, ProposalOpinionsRequest } from "./ProposalOpinionsRequest";
@@ -609,9 +610,19 @@ export function ProposalsPanel() {
           `Not decided: ${UNDECIDED.get(result?.code ?? "") ?? (result?.reason || "it is no longer a proposal")}`,
           "info",
         );
-      else if (result?.status === "conflicted")
-        toast(`${words.accept.done}; it contradicts another fact, so it waits in Conflicts`, "ok");
-      else toast(words[decision].done, "ok");
+      else {
+        // What the server's check after the decision did not find among the accepted fact's
+        // citations. The review closes with the decision, so the toast names the key and
+        // stays until it is dismissed.
+        const missed = decision === "accept" ? citationsMissed(result?.citation_check) : "";
+        const conflicts = "it contradicts another fact, so it waits in Conflicts";
+        if (missed) {
+          const accepted = `${words.accept.done} ${key}`;
+          const said = result?.status === "conflicted" ? `${accepted}; ${conflicts}.` : `${accepted}.`;
+          toast(`${said} ${missed}`, "info", { stays: true });
+        } else if (result?.status === "conflicted") toast(`${words.accept.done}; ${conflicts}`, "ok");
+        else toast(words[decision].done, "ok");
+      }
     } catch (e) {
       toastError("Decision failed", e);
       // No answer, so nothing is known to be decided: the review stays open with its text
@@ -1345,12 +1356,14 @@ function undecidedWords(result: ProposalDecision | undefined, proposal: MemoryPr
   return UNDECIDED.get(result?.code ?? "") ?? (result?.reason || "Not decided.");
 }
 
-/** What a batch's answer left: how many of the proposals sent were decided, and each one
- *  left pending with the reason. */
+/** What a batch's answer left: how many of the proposals sent were decided, each one left
+ *  pending with the reason, and each one accepted with a citation the server's check after
+ *  the decision did not find, in the order sent. A rejection holds no such row. */
 interface BatchResult {
   decided: number;
   sent: number;
   undecided: { key: string; why: string }[];
+  missed: { key: string; said: string }[];
 }
 
 /** `n` memories, as a plan under Mine counts the rows it sends. */
@@ -1370,7 +1383,9 @@ const HASH_SHOWN = 12;
  *  is bound to the hashes of those reads, and leaves out a text it could not read or whose
  *  hash would name another listed row of its key, or none. A plan shows the decision, the
  *  key, the proposer, the hash the decision sends and the text, and an acceptance also what
- *  a keep records and replaces. A row with no hash is left out of the call and says why. */
+ *  a keep records and replaces. A row with no hash is left out of the call and says why.
+ *  The result says how many were decided, then lists the keys left undecided with the reason
+ *  and, in a second list, the accepted keys with a citation that was not found. */
 function BatchDialog({
   batch,
   scope,
@@ -1470,6 +1485,12 @@ function BatchDialog({
         undecided: sending
           .filter((p) => !byKey.get(p.memory_key)?.decided)
           .map((p) => ({ key: p.memory_key, why: undecidedWords(byKey.get(p.memory_key), p) })),
+        missed:
+          plan.decision === "accept"
+            ? decided
+                .map((p) => ({ key: p.memory_key, said: citationsMissed(byKey.get(p.memory_key)?.citation_check) }))
+                .filter((row) => row.said !== "")
+            : [],
       });
       onAnswered(decided.map((p) => p.memory_id));
     } catch (e) {
@@ -1505,21 +1526,38 @@ function BatchDialog({
         {result && `${done} ${result.decided} of ${result.sent}`}
       </p>
       {result ? (
-        result.undecided.length > 0 && (
-          <ul
-            aria-label="Not decided"
-            // biome-ignore lint/a11y/noNoninteractiveTabindex: the list scrolls and holds nothing focusable, so a keyboard scrolls it from here
-            tabIndex={0}
-            className={PLAN_LIST}
-          >
-            {result.undecided.map((left) => (
-              <li key={left.key} className="px-3 py-2 text-sm">
-                <span className="block font-mono text-xs break-all">{left.key}</span>
-                {left.why}
-              </li>
-            ))}
-          </ul>
-        )
+        <>
+          {result.undecided.length > 0 && (
+            <ul
+              aria-label="Not decided"
+              // biome-ignore lint/a11y/noNoninteractiveTabindex: the list scrolls and holds nothing focusable, so a keyboard scrolls it from here
+              tabIndex={0}
+              className={PLAN_LIST}
+            >
+              {result.undecided.map((left) => (
+                <li key={left.key} className="px-3 py-2 text-sm">
+                  <span className="block font-mono text-xs break-all">{left.key}</span>
+                  {left.why}
+                </li>
+              ))}
+            </ul>
+          )}
+          {result.missed.length > 0 && (
+            <ul
+              aria-label={CITATIONS_NOT_FOUND}
+              // biome-ignore lint/a11y/noNoninteractiveTabindex: the list scrolls and holds nothing focusable, so a keyboard scrolls it from here
+              tabIndex={0}
+              className={`${PLAN_LIST}${result.undecided.length > 0 ? " mt-3" : ""}`}
+            >
+              {result.missed.map((row) => (
+                <li key={row.key} className="px-3 py-2 text-sm">
+                  <span className="block font-mono text-xs break-all">{row.key}</span>
+                  {row.said}
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
       ) : (
         <>
           <ul

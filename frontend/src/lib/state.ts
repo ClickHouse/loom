@@ -45,6 +45,7 @@ export type View =
   | "admin:health"
   | "admin:guardrails"
   | "admin:policies"
+  | "admin:legal_holds"
   | "admin:suites"
   | "admin:activity"
   | "admin:usage"
@@ -75,6 +76,7 @@ export const ALL_VIEWS: View[] = [
   "admin:health",
   "admin:guardrails",
   "admin:policies",
+  "admin:legal_holds",
   "admin:suites",
   "admin:activity",
   "admin:usage",
@@ -95,6 +97,7 @@ const CANONICAL_PATH: Partial<Record<View, string>> = {
   browse: "spaces",
   setup: "settings",
   "connected-accounts": "settings/connected-accounts",
+  "admin:legal_holds": "admin/legal-holds",
   // Where a source worker profile's authorization server sends the browser back.
   "worker-connect": "worker-connect/callback",
 };
@@ -144,8 +147,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // the correction open on Corrections, the report the Corrections tab's list is filtered
   // to (`for_report`), the item the Stewardship tab marks, the name the Definitions tab's
   // differing names are filtered to (`term`) and the states the Schema checks tab is
-  // filtered to (`check_state`). That item's agent is `target_agent`: Runs owns `agent`,
-  // and a navigation keeps the keys its destination owns.
+  // filtered to (`check_state`) and the upstream the Upstream changes tab shows alone
+  // (`upstream`). That item's agent is `target_agent`: Runs owns `agent`, and a navigation
+  // keeps the keys its destination owns.
   "admin:review_queue": [
     "tab",
     "key",
@@ -155,6 +159,7 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     ...STEWARDSHIP_ITEM_KEYS,
     "term",
     "check_state",
+    "upstream",
   ],
   "connected-accounts": ["kind"],
   // The object open on a page rides its URL, so a deep link, a reload and Back reopen it:
@@ -162,17 +167,22 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // their replays.
   memories: ["memory"],
   // The Library also carries the marked section a link opens the document at (`?mark=`,
-  // which the page reads once as the document opens and drops), the place it shows
-  // (`?collection=`, or `?place=all`), whether its Sources section is open
-  // (`?sources=open`), how a connection of the person's own worker account ended
-  // (`?worker_account=`, which the section says once and drops), the list's date range
-  // (`from`, `to`) and the filter row of its passage search (the `passage_` keys).
+  // which the page reads once as the document opens and drops), the draft reviewed over
+  // the open document (`draft`), the Has draft filter a link sets (`has_draft`), the place
+  // it shows (`?collection=`, or `?place=all`), whether its Sources section is open
+  // (`?sources=open`), whether its document check is open (`?checks=1`), how a connection
+  // of the person's own worker account ended (`?worker_account=`, which the section says
+  // once and drops), the list's date range (`from`, `to`) and the filter row of its
+  // passage search (the `passage_` keys).
   knowledge: [
     "doc",
     "mark",
+    "draft",
+    "has_draft",
     "collection",
     "place",
     "sources",
+    "checks",
     "worker_account",
     "from",
     "to",
@@ -195,9 +205,13 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // The skill whose page is open (`?skill=builtin/<name>`, or `?skill=<namespace>/<name>`
   // with the revision shown), and the tab open on it.
   skills: ["skill", "tab", "revision"],
-  // The regression suite whose page is open, and the past revision of it on screen
-  // (`?revision=`; without it the page shows the current one).
-  "admin:suites": ["suite", "revision"],
+  // The regression suite whose page is open, the past revision of it on screen
+  // (`?revision=`; without it the page shows the current one), and the shared collection
+  // whose suites the page reads in place of the namespace's (`?suites_of=`).
+  "admin:suites": ["suite", "revision", "suites_of"],
+  // The hold open on Legal holds, by its namespace and id (hold numbers restart in each
+  // namespace), and whether the page lists every namespace (`all=1`).
+  "admin:legal_holds": ["hold", "hold_ns", "all"],
 };
 
 /** The key naming the namespace a page shows. The app's own addresses carry it first (a
@@ -366,6 +380,8 @@ export const SWITCH_CLEARS = [
   "ref",
   "doc",
   "mark",
+  // A draft under review in the Library is one namespace's document's.
+  "draft",
   "task",
   "key",
   "report",
@@ -382,15 +398,18 @@ export const SWITCH_CLEARS = [
   "candidate",
   // A disputed name is one namespace's.
   "term",
-  // The Library's open Sources section lists one namespace's sources, and how a connection
-  // of a worker account ended is about one namespace's collection.
+  // The Library's open Sources section lists one namespace's sources, its open Checks one
+  // namespace's findings, and how a connection of a worker account ended is about one
+  // namespace's collection.
   "sources",
+  "checks",
   "worker_account",
   ...HANDOFF_QUERY_KEYS,
 ];
 // A collection is the org's, not a namespace's: an entry made in another namespace keeps it,
-// and only the person's own switch of namespace leaves it.
-const PICK_CLEARS = [...SWITCH_CLEARS, "collection"];
+// and only the person's own switch of namespace leaves it, in the Library (`collection`)
+// and on the Regression suites page (`suites_of`).
+const PICK_CLEARS = [...SWITCH_CLEARS, "collection", "suites_of"];
 
 /** The namespace the current history entry was made in: the app's stamp, else the one its
  *  address names (the entry a link opened, which boot rewrites and never stamps). */
@@ -506,9 +525,12 @@ export interface AdminBadges {
   conflicts: number | null;
   proposals?: number | null;
   skillDrafts?: number | null;
+  documentDrafts?: number | null;
   autoResolved: boolean;
   overCap: boolean;
   newAgents: number;
+  /** Upstream notes wait in the namespace: the Review queue entry's dot. */
+  upstreamFlagged?: boolean;
 }
 
 export interface AppState {
@@ -565,10 +587,12 @@ export interface AppState {
   /** The two versions (decimal strings) a memory opens with ticked for a comparison in
    *  its History, and the key they are versions of; null opens a memory with none. */
   inspectedCompare: { key: string; versions: [string, string] } | null;
-  /** The section a memory opens with unfolded, set by the page that opens it beside its
-   *  `inspect`; the drawer takes it whenever it is set and clears it. Optional, with no initial
-   *  value and no line in `inspect`: the hand-off adds nothing to the index chunk. */
-  inspectedSection?: "served";
+  /** The section a memory opens with unfolded (`served`), or its editor open from the
+   *  Upstream changes tab's group for an upstream (`editFrom`, that upstream's key), set by
+   *  the page that opens it beside its `inspect`; the drawer takes it whenever it is set and
+   *  clears it. Optional, with no initial value and no line in `inspect`: the hand-off adds
+   *  nothing to the index chunk. */
+  inspectedSection?: "served" | { editFrom: string };
   // Tag-chip navigation target; Recent.tsx filters by it.
   memoryTagFilter: string | null;
   /** A search Memories is opened with (`openMemoriesSearching`), until Recent.tsx takes it.
@@ -733,7 +757,7 @@ export const useStore = create<AppState>((set, get) => ({
     ),
   // A memory belongs to its namespace: a switch, from any picker, closes the open one. The
   // address names the new namespace and drops the keys that name an object of the one left
-  // (`?memory=`, `?thread=`, `?doc=`, `?task=`, `?run=`, `?suite=`, `?collection=`), and the entry is stamped with the new
+  // (`?memory=`, `?thread=`, `?doc=`, `?task=`, `?run=`, `?suite=`, `?collection=`, `?suites_of=`), and the entry is stamped with the new
   // namespace and forgets the memory it remembered, so neither a reload nor Back reopens
   // the old namespace's object here. Any pick leaves a link's unreadable namespace, the
   // namespace the page already shows included.
@@ -777,6 +801,8 @@ export const useStore = create<AppState>((set, get) => ({
       sessionHandoff: linkedSessionHandoff(view),
       navNote: opts.note ?? null,
       arriveFocus: opts.arriveFocus ?? null,
+      // A Library address that names a document opens it, as a link to one does.
+      ...(view === "knowledge" && opts.query?.doc ? { pendingDocSourceUri: opts.query.doc } : {}),
     }));
   },
   bootView: (view) => {
@@ -851,12 +877,10 @@ export const useStore = create<AppState>((set, get) => ({
     set({ memoryTagFilter: tag });
   },
   setMemoryTagFilter: (tag) => set({ memoryTagFilter: tag }),
-  openDocument: (sourceUri, { mark, collection } = {}) => {
+  openDocument: (sourceUri, { mark, collection } = {}) =>
     get().navigate("knowledge", {
       query: { ...(collection ? { collection } : {}), doc: sourceUri, ...(mark ? { mark } : {}) },
-    });
-    set({ pendingDocSourceUri: sourceUri });
-  },
+    }),
   clearPendingDoc: () => set({ pendingDocSourceUri: null }),
   openConversationThread: (threadId, namespace) => {
     get().navigate("sessions", { query: { thread: threadId }, namespace });

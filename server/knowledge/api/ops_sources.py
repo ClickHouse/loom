@@ -59,6 +59,16 @@ from server.knowledge.app.sources import (
 )
 from server.operations.base import Operation, Role
 
+
+def _add_person_fields(input: KnowledgeSourceAddInput) -> tuple[str, ...]:
+    """A person says a Slack channel's members were told: a dry run asks nothing."""
+    return ("members_notified",) if input.members_notified and not input.dry_run else ()
+
+
+def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
+    return ("members_notified",) if input.members_notified else ()
+
+
 knowledge_source_list = Operation(
     name="knowledge.source.list",
     maturity="experimental",
@@ -87,6 +97,7 @@ knowledge_source_add = Operation(
     required_role=Role.WRITER,
     audit=True,
     audit_subject=source_add_audit_subject,
+    person_fields=_add_person_fields,
 )
 knowledge_source_update = Operation(
     name="knowledge.source.update",
@@ -98,6 +109,7 @@ knowledge_source_update = Operation(
     required_role=Role.WRITER,
     audit=True,
     audit_subject=source_update_audit_subject,
+    person_fields=_update_person_fields,
 )
 # No store request and nothing written: a reader may preview what links name.
 knowledge_source_parse_links = Operation(

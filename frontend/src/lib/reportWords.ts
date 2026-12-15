@@ -60,6 +60,19 @@ export const REFLECTION_ID = "Reflection id";
 export const RESOLVE_NOTE = "Note (optional)";
 export const RESOLVE_NOTE_HINT = "Shown to the reporter with the resolution.";
 
+// The action of an opened report that starts a regression suite case, and its picker.
+export const ADD_SUITE_CASE = "Add a suite case…";
+export const SUITE_CASE_TITLE = "Add a suite case";
+export const SUITE_CASE_DESCRIPTION =
+  "The suite's page opens with a new case that names this report. Nothing is saved until you publish.";
+export const SUITE_FIELD = "Suite";
+export const OPEN_SUITE = "Open suite";
+export const NO_SUITE = "This namespace has no regression suite.";
+export const OPEN_SUITES_PAGE = "Open Regression suites";
+export const SUITES_UNREAD = "The suites could not be read.";
+export const SUITE_CASE_RELEASE_BEHIND =
+  "This server is a release behind and cannot add a suite case yet. Try again after the upgrade.";
+
 /** The filter to the reports the caller filed. */
 export const FILED_BY_ME = "Filed by me";
 

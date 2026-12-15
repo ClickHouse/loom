@@ -176,7 +176,17 @@ test("a Claude Code transcript becomes typed events in order", () => {
 test("a prompt typed after an IDE's open-file block is a user event without the block", () => {
   const ide = "<ide_opened_file>The user opened the file /w/a.py in the IDE.</ide_opened_file>";
   const ev = transcriptEvents([
-    { type: "user", uuid: "u1", message: { role: "user", content: [{ type: "text", text: ide }, { type: "text", text: "fix the bug" }] } },
+    {
+      type: "user",
+      uuid: "u1",
+      message: {
+        role: "user",
+        content: [
+          { type: "text", text: ide },
+          { type: "text", text: "fix the bug" },
+        ],
+      },
+    },
     { type: "user", uuid: "u2", message: { role: "user", content: ide } },
   ]);
   assert.deepEqual(

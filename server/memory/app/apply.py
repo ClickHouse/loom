@@ -52,6 +52,7 @@ from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now, to_naive_utc_second
 from server.core.datetimes import to_naive_utc as _naive
 from server.core.errors import LoomServerError, caller_text
+from server.core.hashing import served_content_sha256
 from server.core.logging_config import request_id_var
 from server.core.numbers import float32
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -77,6 +78,7 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust
 from server.memory.domain.delete_marks import TRACE_BODY_SQL, trace_body
+from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.request_repo import without_request_repo
 from server.memory.domain.resolved_head import (
     NO_LIVE_HEAD_DETAIL,
@@ -360,7 +362,7 @@ async def _label(row: Any, spec: ApplyLabel, *, reason: str) -> int:
         row, version=version, tags=new, updated_at=memory_repo.written_now()
     )
     await memory_repo.insert_versions_over_heads([vrow], [row], ch=get_client(), exact=True)
-    await _mirror(row, tags=new)
+    await _mirror(row, version=version, tags=new)
     return version
 
 
@@ -376,13 +378,15 @@ async def _demote(row: Any, spec: ApplyDemote, *, reason: str) -> int:
         row, version=version, confidence=new_conf, updated_at=memory_repo.written_now()
     )
     await memory_repo.insert_versions_over_heads([vrow], [row], ch=get_client(), exact=True)
-    await _mirror(row, confidence=new_conf)
+    await _mirror(row, version=version, confidence=new_conf)
     return version
 
 
-async def _mirror(row: Any, **overrides: Any) -> None:
-    """Keep the embeddings rows (what search reads) in step: a versioned
-    re-emit of the key's live rows with the changed columns.
+async def _mirror(row: Any, *, version: int, **overrides: Any) -> None:
+    """Keep the embeddings rows (what search reads) in step: a re-emit of the key's
+    live rows of the content the call read, at `version` (that of the memory row it
+    wrote), with the changed columns; a search row of other content, or at or above
+    `version` (a later write's), keeps its own.
     Never a lightweight UPDATE — its patch part would switch the fact leg's
     codes-first read off for every search. Non-fatal: the
     loom.memory version row already landed; a stray embedding is the known,
@@ -391,15 +395,14 @@ async def _mirror(row: Any, **overrides: Any) -> None:
 
     if row.sensitivity == "high":  # a 'high' head keeps no vector
         return
+    key = memory_repo.identity_key(row)
     try:
-        await memory_repo.reemit_embedding_rows_for_key(
-            row.org,
-            row.namespace,
-            row.agent,
-            row.user_id,
-            row.session_id,
-            row.memory_key,
-            **overrides,
+        # A row written before hashes holds a placeholder every version shares.
+        sha = row.content_sha256
+        if not is_content_hash(sha):
+            sha = served_content_sha256(row.value)
+        await memory_repo.reemit_embedding_rows_for_keys(
+            [(key, {**overrides, "version": version})], of_content={key: sha}
         )
     except Exception as e:  # noqa: BLE001 — the loom.memory row already landed
         log.warning("memory.apply: embeddings mirror failed for %s: %s", row.memory_key, e)

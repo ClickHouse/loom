@@ -20,6 +20,7 @@ from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
 from server.core.vectors.private_first import search_private_first
 from server.embedding import get_embedder
+from server.embedding.bound import bounded_embed
 from server.identity.app import namespace_visibility
 from server.knowledge.api.models_knowledge import (
     KnowledgeSearchInput,
@@ -51,6 +52,7 @@ from server.knowledge.app.source_search_proofs import SearchProofs
 from server.knowledge.domain import mark_notes, search_cursor
 from server.knowledge.domain.chunking import embedding_text
 from server.knowledge.domain.date_range import date_range
+from server.knowledge.domain.document_review import ReviewRules
 from server.knowledge.domain.search_cursor import PageEdge, Position
 from server.knowledge.domain.search_match import check_every_token
 from server.knowledge.domain.search_order import (
@@ -145,16 +147,18 @@ class _SearchRenderer:
             await _narrow_spans(self.embedder, self.query_vec, top, proofs=proofs)
         found: dict[Key, PageDocument] = {}
         marked: hit_marks.ServedPage | None = None
+        rules: dict[str, ReviewRules] | None = None
         if self.document_fields:
-            # Both reads go to the stored addresses: a hit `fill` drops is not applied.
-            found, marked = await asyncio.gather(
+            # The reads go to the stored addresses: a hit `fill` drops is not applied.
+            found, marked, rules = await asyncio.gather(
                 hit_documents.fill(self.input.org, top),
                 hit_marks.read(self.input.org, top, op="knowledge.search"),
+                hit_marks.reader_rules(self.input.org, top, op="knowledge.search"),
             )
         if proofs is not None:
             await proofs.check()
         if marked is not None:
-            top = hit_marks.apply(top, found, marked, order=self.input.order)
+            top = hit_marks.apply(top, found, marked, order=self.input.order, rules=rules)
             hit_marks.note_lowered(top)
         else:
             for hit in top:
@@ -283,7 +287,7 @@ class SearchRequest:
 
 async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     if input.include_hidden:  # before any read
-        document_rules.require_person("include_hidden", reason="include_hidden_person_only")
+        document_rules.require_person("include_hidden")
     # Under the Postgres authority every ClickHouse read below counts on one of the org's
     # scan slots, as a memory search's do.
     with scan_slots.counting(input.org):
@@ -506,8 +510,10 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
     recent = input.order == "recent"
     query_vec: list[float] = []
     if not recent:
+        # Bounded as the memory search's: a stalled provider answers EMBED_TIMEOUT, and
+        # memory.ask drops its knowledge read, within the bound.
         with traced("embed.compute.query", model=embedder.model_name):
-            query_vec = await embedder.embed(input.query)
+            query_vec = await bounded_embed(embedder, input.query)
     endpoint = "" if recent else _rerank_endpoint(input)
     pool = _rerank_pool(endpoint)
     dropped = _Dropped()

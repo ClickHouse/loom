@@ -21,6 +21,8 @@ import pytest
 from loom import cli, cli_repo_groups
 
 from server.cli.login import SDK_COMMANDS
+from tests.unit.cli_commands import parsed
+from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.test_cli_curator import _wired
 
 PLATFORM = {
@@ -271,10 +273,33 @@ def test_delete_confirmed_prints_the_command_that_sets_it_again(wired, capsys, m
     assert code == 0
     assert out == (
         "deleted platform; recreate with: loom repo-group set platform --member a "
-        "--member 'code web'\n"
+        "--member 'code web' --org acme\n"
     )
     (body,) = server.bodies("delete")
     assert body["repo_group"] == "platform" and body["org"] == "acme"
+
+
+def test_the_recreate_command_carries_the_session_options(wired, capsys, monkeypatch) -> None:
+    """Fails when the command that makes a deleted group again leaves out the `--org` and
+    `--server` the delete was given: copied, it makes the group in the org and on the
+    server of the default session. Fails too when a run given neither prints one, or
+    when a group with no member ends its line with a space."""
+    gone = {"repo_group": "platform", "deleted": True, "members": ["a", "code web"]}
+    wired(list={"groups": [PLATFORM]}, delete=gone)
+    session = ("--org", "acme", "--server", "https://loom.example")
+    _, out, _ = _run(capsys, "delete", "platform", "--yes", *session)
+    again = parsed(out.strip().partition("recreate with: ")[2])
+    assert (again.action, again.name, again.member) == ("set", "platform", ["a", "code web"])
+    assert (again.org, again.server, again.profile) == ("acme", "https://loom.example", None)
+    assert cli_repo_groups.render_delete(gone) == (
+        "deleted platform; recreate with: loom repo-group set platform --member a "
+        "--member 'code web'"
+    )
+    empty = {"repo_group": "platform", "deleted": True, "members": []}
+    assert cli_repo_groups.render_delete(empty, ["--org", "acme"]) == (
+        "deleted platform; recreate with: loom repo-group set platform --org acme"
+    )
+    assert cli_repo_groups.render_delete(empty).endswith("loom repo-group set platform")
 
 
 def test_delete_without_a_terminal_needs_yes(wired, capsys, monkeypatch) -> None:
@@ -286,6 +311,37 @@ def test_delete_without_a_terminal_needs_yes(wired, capsys, monkeypatch) -> None
     code, out, _ = _run(capsys, "delete", "platform", "--org", "acme", "--yes")
     assert code == 0 and out.startswith("deleted platform;")
     assert [op for op, _ in server.sent] == ["code.repo_group.delete"]
+
+
+def test_each_action_prints_the_servers_notes_on_standard_error(wired, capsys) -> None:
+    """Fails when `list`, `set` or `delete` prints its text without what the answer says
+    the server did not apply or could not read, when the notes change standard output,
+    or when `--json`, whose answer holds both keys, prints them a second time. Fails too
+    when a `set` that changes nothing, which prints from the group as read and sends
+    nothing, prints the notes of that read."""
+    updated = {"group": PLATFORM | {"members": ["a", "c"]}, "created": False}
+    gone = {"repo_group": "platform", "deleted": True, "members": ["a", "b"]}
+    replies = {
+        "list": {"groups": [PLATFORM]},
+        "set": updated | {"added": ["c"], "removed": ["b"]},
+        "delete": gone,
+    }
+    server = wired(**replies)
+    runs = [
+        ("list",),
+        ("set", "platform", "--member", "a", "--member", "c"),
+        ("delete", "platform", "--yes"),
+    ]
+    plain = [_run(capsys, *argv, "--org", "acme") for argv in runs]
+    server.replies = {name: reply | NOTED for name, reply in replies.items()}
+    for argv, (code, out, err) in zip(runs, plain, strict=True):
+        assert (code, err) == (0, "")
+        assert _run(capsys, *argv, "--org", "acme") == (0, out, NOTES)
+        code, out, err = _run(capsys, *argv, "--org", "acme", "--json")
+        assert (code, err) == (0, "") and json.loads(out) == server.replies[argv[0]]
+    code, out, err = _run(capsys, "set", "platform", "--org", "acme", "--add", "a")
+    assert (code, out) == (0, "no member changed in platform\n")
+    assert err == "a is already a member of platform\n"
 
 
 def _jwt(org: str) -> str:

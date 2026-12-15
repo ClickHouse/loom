@@ -1,5 +1,6 @@
-"""`check_rules`: the document check's codes, its sample cursor and paging, and how a
-repository's closed marks fold into its flag precision. CH-free."""
+"""`check_rules`: the document check's codes, its sample cursor and paging, how a
+repository's closed marks fold into its flag precision, and how sizes are measured.
+CH-free."""
 
 from __future__ import annotations
 
@@ -21,7 +22,9 @@ from server.knowledge.domain.check_rules import (
     page,
     precision,
     remedy_for,
+    sizes,
 )
+from server.knowledge.domain.sections import DocSection
 
 
 def _part(
@@ -85,6 +88,41 @@ def test_page_lists_in_key_order_and_says_more_remain() -> None:
     assert [p.source_uri for p in listed] == ["a.md", "b.md", "c.md"] and last == ("c.md", 0)
     assert page(places, limit=4)[1] is None
     assert page(places, limit=0) == ([], None)
+
+
+def _grouped(*groups: int) -> list[Place]:
+    return [Place(f"d{i}.md", (g, f"d{i}.md", "k"), "", group=g) for i, g in enumerate(groups)]
+
+
+def test_a_page_of_groups_never_splits_one() -> None:
+    """Fails when a group of near duplicates is cut across two pages, or a first group
+    larger than a page is not listed whole."""
+    places = _grouped(1, 1, 2, 2, 2, 3)
+    listed, last = page(places, limit=4, whole_groups=True)
+    assert [p.group for p in listed] == [1, 1] and last == (1, "d1.md", "k")
+    rest = [p for p in places if p.key > (last or ())]
+    listed, last = page(rest, limit=4, whole_groups=True)
+    assert [p.group for p in listed] == [2, 2, 2, 3] and last is None
+    # a first group larger than the page is listed alone, whole
+    listed, last = page(_grouped(1, 1, 1, 2), limit=2, whole_groups=True)
+    assert [p.group for p in listed] == [1, 1, 1] and last == (1, "d2.md", "k")
+    # a page that ends on a group's last place keeps it
+    listed, last = page(_grouped(1, 1, 2), limit=2, whole_groups=True)
+    assert [p.group for p in listed] == [1, 1] and last == (1, "d1.md", "k")
+    # without whole_groups the page cuts by count
+    assert len(page(places, limit=4)[0]) == 4
+
+
+def _section(start: int, end: int) -> DocSection:
+    return DocSection("k", (), 0, 1, start, end, "h")
+
+
+def test_sizes_are_utf8_bytes_of_the_text_and_of_each_section() -> None:
+    text = "# Ä\n\nnaïve 日本\n# B\n\nx\ud800"
+    total, each = sizes(text, [_section(0, 14), _section(14, len(text))])
+    assert total == len(text.encode("utf-8", "surrogatepass"))
+    assert each == [len(text[:14].encode()), len(text[14:].encode("utf-8", "surrogatepass"))]
+    assert each[1] == len(b"# B\n\nx") + 3  # a lone surrogate is 3 bytes
 
 
 def test_returned_parts_are_reported_outside_the_ratio() -> None:
@@ -184,7 +222,15 @@ def test_the_codes_and_defaults_are_the_prd_lists() -> None:
         "document_link_broken",
         "derived_from_gone",
         "anchor_precision_low",
+        "near_duplicate_sections",
+        "document_over_budget",
+        "section_over_budget",
     )
+    assert check_rules.OWNERS_MEASURED == {"loom", "repository"}
+    assert check_rules.BYTES_SINCE_PARSE_VERSION == 6
+    budgets = KnowledgeInspectInput(org="o", namespace="n")
+    assert (budgets.document_budget_bytes, budgets.section_budget_bytes) == (32_768, 8_192)
+    assert check_rules.Budgets() == check_rules.Budgets(32_768, 8_192)
     assert check_rules.INVALID_WARNINGS == {
         "bad_syntax",
         "no_repository_scope",
@@ -196,3 +242,76 @@ def test_the_codes_and_defaults_are_the_prd_lists() -> None:
         CURSOR_CHARS_MAX
         == KnowledgeInspectInput.model_fields["sample_cursor"].metadata[0].max_length
     )
+
+
+def test_the_default_and_checkout_codes_are_codes_of_the_check() -> None:
+    from server.knowledge.domain import check_rules
+
+    assert check_rules.LINK_AND_ANCHOR_CODES == (
+        "anchor_broken",
+        "anchor_invalid",
+        "derived_from_gone",
+        "document_link_broken",
+    )
+    assert check_rules.CHECKOUT_CODES == ("anchor_invalid", "anchor_broken", "document_link_broken")
+    assert set(check_rules.CHECKOUT_CODES) < set(check_rules.LINK_AND_ANCHOR_CODES) < set(CODES)
+
+
+@pytest.mark.parametrize(
+    ("state", "reason", "muted", "is_broken"),
+    [
+        ("missing", "", False, True),
+        ("unresolved", "ambiguous", False, True),
+        ("missing", "", True, False),  # confirmed while missing
+        ("pending", "", False, False),  # a name that waits out its window
+        ("fresh", "", False, False),
+        ("missing", "not_indexed", False, False),
+        ("unresolved", "repository_unknown", False, False),  # anchor_invalid's
+        ("missing", "no_repository_scope", False, False),
+    ],
+)
+def test_broken_is_the_stored_checks_rule(
+    state: str, reason: str, muted: bool, is_broken: bool
+) -> None:
+    from server.knowledge.domain.check_rules import broken
+
+    row = {"state": state, "reason": reason, "muted_at": "2031-01-01" if muted else None}
+    assert broken(row) is is_broken
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/docs/a.md",
+        "docs/../a.md",
+        "docs//a.md",
+        "./a.md",
+        "docs/.",
+        "a\\b.md",
+        "a\nb.md",
+        "a\x85b.md",
+        "a\u2028b.md",
+        "a\ud800b.md",
+    ],
+)
+def test_a_path_not_from_the_repository_root_has_a_problem(path: str) -> None:
+    from server.knowledge.domain.check_rules import repo_path_problem
+
+    assert repo_path_problem(path).startswith("repo_path ")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "README.md",
+        "docs/a b/c.md",
+        "docs/..x.md",
+        "é/ü.md",
+        "docs/a\u00a0b.md",
+        "docs/\u0915\u094d\u200d\u0937.md",
+    ],
+)
+def test_a_path_from_the_repository_root_has_none(path: str) -> None:
+    from server.knowledge.domain.check_rules import repo_path_problem
+
+    assert repo_path_problem(path) == ""

@@ -35,7 +35,11 @@ export function runIdFor(sessionId, client = hookClient()) {
 // reads it before deriving.
 const RUN_ID_RE = /^[\w.:-]{1,128}$/;
 
-/** The session's run state ({begun, at, run_id}, or a kept begin). A read refreshes the file's
+/** A full commit id (SHA-1 or SHA-256), the one form of a server-sent commit
+ *  passed to git: any other text could read as an option. */
+export const COMMIT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+
+/** The session's run state ({begun, at, run_id, start_head}, or a kept begin). A read refreshes the file's
  *  mtime, so a session still running is never swept as stale. */
 export function readRunState(sessionId, tmp = os.tmpdir()) {
   const state = readSessionState("run", sessionId, { tmp });
@@ -44,11 +48,13 @@ export function readRunState(sessionId, tmp = os.tmpdir()) {
 }
 
 /** Mark the session's run begun, with the id run.begin answered when it is
- *  well formed; false when nothing was written. */
-export function writeRunBegun(sessionId, runId, { tmp = os.tmpdir(), now = Date.now() } = {}) {
+ *  well formed and the commit the checkout was at when it began
+ *  (`startHead`) when it is a full commit id; false when nothing was written. */
+export function writeRunBegun(sessionId, runId, { tmp = os.tmpdir(), now = Date.now(), startHead = "" } = {}) {
   if (!String(sessionId || "").trim()) return false;
   const state = { begun: true, at: now };
   if (typeof runId === "string" && RUN_ID_RE.test(runId)) state.run_id = runId;
+  if (typeof startHead === "string" && COMMIT_ID.test(startHead)) state.start_head = startHead;
   return writeJsonFile(sessionStatePath("run", sessionId, { tmp }), state);
 }
 
@@ -66,6 +72,8 @@ export function beginBody(scope, payload, prompt, view = null) {
   return markedBegin(beginBodyFor(scope, payload, text), view);
 }
 
+// The repository is the checkout's remote as `host/owner/name`. Presence is
+// `off`: no person has chosen to show the run outside its namespace.
 function beginBodyFor(scope, payload, text) {
   return {
     org: scope.org,
@@ -77,6 +85,8 @@ function beginBodyFor(scope, payload, text) {
     user_request: text.slice(0, REQUEST_MAX),
     environment: hookClient(),
     consumer: hookClient(),
+    repo: scope.repo?.canonical ?? "",
+    presence: "off",
     metadata: {
       project: scope.project,
       ...(scope.repo ? { repo_id: scope.repo.id, repo_slug: scope.repo.slug } : {}),
@@ -86,13 +96,20 @@ function beginBodyFor(scope, payload, text) {
   };
 }
 
+// What loom-run adds to a begin from the checkout when it sends it.
+const CHECKOUT_KEYS = ["branch", "head_sha", "base_commit"];
+
 /** `body` for a session that went off the record (`view`, a session view):
- *  marked with the number of its off spans, and while it is off its goal and
- *  request withheld. Any other session's body as it is. */
+ *  marked with the number of its off spans, and while it is off its goal,
+ *  request and checkout withheld and its presence off. Any other session's
+ *  body as it is. */
 export function markedBegin(body, view) {
   if (!view?.off && !view?.everOff) return body;
   const marked = { ...body, metadata: { ...body.metadata, off_record: true, off_record_spans: view.spans.length } };
-  return view.off ? { ...marked, goal: OFF_GOAL, user_request: "" } : marked;
+  if (!view.off) return marked;
+  const off = { ...marked, goal: OFF_GOAL, user_request: "", presence: "off" };
+  for (const key of CHECKOUT_KEYS) delete off[key];
+  return off;
 }
 
 /** What an off switch's confirmation names, read without a request: the
@@ -114,9 +131,9 @@ export function switchContext(payload, client = hookClient()) {
   };
 }
 
-/** LOOM_RUN_LEDGER=off: no run is opened, kept or closed. */
-export function runLedgerEnabled() {
-  return envSwitch("LOOM_RUN_LEDGER", true);
+/** LOOM_RUN_LEDGER=off: no run is opened, kept, reported on or closed. */
+export function runLedgerEnabled(env = process.env) {
+  return envSwitch("LOOM_RUN_LEDGER", true, env);
 }
 
 /**
@@ -161,10 +178,11 @@ export function retainFor(env = process.env) {
 }
 
 /** Body for run.complete at SessionEnd. A session that went off the record
- *  (`view`) carries the mark, and while it is off no final text and no
- *  recalled keys; any other carries which store it saved to, `storeWrites`
- *  (lib/store-writes.mjs's storeWritesAtEnd, which the caller loads so that
- *  this module's other importers do not). */
+ *  (`view`) carries the mark, and while it is off no final text, no recalled
+ *  keys and no `extras`; any other carries which store it saved to,
+ *  `storeWrites` (lib/store-writes.mjs's storeWritesAtEnd, which the caller
+ *  loads so that this module's other importers do not), and the fields of
+ *  `extras` (the session's checks). */
 export function completeBody(
   scope,
   payload,
@@ -173,6 +191,7 @@ export function completeBody(
   recalledKeys = [],
   view = null,
   storeWrites = null,
+  extras = {},
 ) {
   const body = {
     org: scope.org,
@@ -201,7 +220,7 @@ export function completeBody(
   // memories_used, which is the agent's own reliance label.
   const recalled = [...new Set((recalledKeys || []).map((k) => String(k || "").trim()).filter(Boolean))];
   if (recalled.length) body.recalled_keys = recalled.slice(0, 500);
-  return body;
+  return { ...body, ...extras };
 }
 
 // --- recalled-key stash ---------------------------------

@@ -984,11 +984,15 @@ async def test_label_and_demote_write_version_rows_and_mirror(
 ) -> None:
     reemits: list[tuple[str, dict[str, Any]]] = []
 
-    async def _reemit(org, ns, agent, user_id, session_id, key, *, ch=None, **overrides):
-        reemits.append((key, overrides))
+    async def _reemit(items, *, of_content):
+        from server.core.hashing import served_content_sha256
+
+        # `_row` carries no content hash: the value's scopes the copy
+        assert of_content == {k: served_content_sha256(f"v:{k[-1]}") for k, _ in items}
+        reemits.extend((key[-1], overrides) for key, overrides in items)
         return 1
 
-    monkeypatch.setattr("server.memory.store.reemit_embedding_rows_for_key", _reemit)
+    monkeypatch.setattr("server.memory.store.reemit_embedding_rows_for_keys", _reemit)
     ch = _CH()
     _stub(monkeypatch, {"a": _row("a"), "b": _row("b", tags=["q3", "done"])}, ch)
     out = await handle_memory_apply(
@@ -1005,7 +1009,8 @@ async def test_label_and_demote_write_version_rows_and_mirror(
     written = ch.inserts[0][1][0]
     assert written["memory_key"] == "a" and written["tags"] == ["q3", "infra", "done"]
     assert ch.executes == []  # No UPDATE on the vector table
-    assert reemits == [("a", {"tags": ["q3", "infra", "done"]})]
+    # at the version row's version: a later write's search row is left as it is
+    assert reemits == [("a", {"tags": ["q3", "infra", "done"], "version": written["version"]})]
 
     ch2 = _CH()
     _stub(
@@ -1026,7 +1031,97 @@ async def test_label_and_demote_write_version_rows_and_mirror(
     assert out.applied == 1 and out.refused == 1  # read_only refuses a value write
     assert ch2.inserts[0][1][0]["confidence"] == 0.4
     assert ch2.executes == []
-    assert reemits[-1] == ("a", {"confidence": 0.4})
+    assert reemits[-1] == ("a", {"confidence": 0.4, "version": ch2.inserts[0][1][0]["version"]})
+
+
+class _Searched(_CH):
+    """A `_CH` whose memory_embeddings read answers the search row of the head that is
+    live by then: `later`, a set that lands right after the label's version row."""
+
+    def __init__(self, search_row: dict[str, Any], later: MemoryRow | None) -> None:
+        super().__init__()
+        self.search_row = search_row
+        self.later = later
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+        await super().insert(table, rows, **kw)
+        if table == "loom.memory" and self.later is not None:
+            from server.memory.store.rows import build_memory_version_row, identity_key
+
+            # drawn right after the label's row, whatever the clock reads
+            later = self.later.model_copy(update={"version": rows[0]["version"] + 1})
+            self.heads[identity_key(later)] = build_memory_version_row(later)
+            self.search_row |= {
+                "content_excerpt": later.value,
+                "content_sha256": later.content_sha256,
+                "tags": later.tags,
+                "version": later.version,
+            }
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        if "FROM loom.memory_embeddings FINAL" in sql:
+            return [dict(self.search_row)]
+        return await super().query_all(sql, params, **kw)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "later_value",
+    [None, "a later value", "v:a"],
+    ids=["alone", "a_set_of_other_content_lands", "a_set_of_the_same_value_lands"],
+)
+async def test_a_label_mirrors_only_its_own_search_row(
+    monkeypatch: pytest.MonkeyPatch, later_value: str | None
+) -> None:
+    """A set that lands between the label's read and its mirror keeps its own tags on
+    its search row, whatever its value: the label applies to the row the call read."""
+    from server.core.hashing import sha256_value
+
+    head = _row("a", content_sha256=sha256_value("v:a"))
+    later = _row(
+        "a",
+        value=later_value,
+        content_sha256=sha256_value(later_value),
+        tags=["fresh"],
+    )
+    search_row = {
+        **{k: getattr(head, k) for k in ("org", "namespace", "agent", "user_id", "session_id")},
+        "memory_key": "a",
+        "scope": "private",
+        "embedding_model": "m",
+        "created_at": _NOW,
+        "embedding_dim": 3,
+        "embedding": [0.1, 0.2, 0.3],
+        "content_excerpt": "v:a",
+        "content_sha256": head.content_sha256,
+        "tags": head.tags,
+        "confidence": 0.8,
+        "version": 200,
+        "status": "active",
+    }
+    ch = _Searched(search_row, later if later_value is not None else None)
+    _stub(monkeypatch, {"a": head}, ch)
+    out = await handle_memory_apply(
+        MemoryApplyInput(
+            **_ID,
+            target=_rows("a"),
+            action="label",
+            reason="close q3",
+            dry_run=False,
+            label={"tags": ["done"], "mode": "add"},
+        )
+    )
+    assert out.applied == 1
+    copies = [r for table, rows in ch.inserts if table == "loom.memory_embeddings" for r in rows]
+    if later_value is not None:
+        assert copies == []
+    else:
+        (labelled,) = [r for table, rows in ch.inserts if table == "loom.memory" for r in rows]
+        assert [(r["tags"], r["version"]) for r in copies] == [
+            (["q3", "infra", "done"], labelled["version"])
+        ]
 
 
 # ------------------------------------------------- a demote row's confidence
@@ -1508,7 +1603,7 @@ async def test_one_failing_row_leaves_the_rows_after_it_applied_and_reported(
     async def _no_mirror(*_: Any, **__: Any) -> int:
         return 1
 
-    monkeypatch.setattr("server.memory.store.reemit_embedding_rows_for_key", _no_mirror)
+    monkeypatch.setattr("server.memory.store.reemit_embedding_rows_for_keys", _no_mirror)
     out = await handle_memory_apply(
         MemoryApplyInput(
             **_ID,

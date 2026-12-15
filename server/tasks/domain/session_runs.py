@@ -71,6 +71,12 @@ def is_curator_run_id(run_id: str) -> bool:
     return is_pass_run_id(run_id) or is_request_run_id(run_id)
 
 
+def is_reserved_run_id(run_id: str) -> bool:
+    """Whether `run_id` is one the server keeps for itself, an MCP session's run or a
+    curator's row: no caller addresses one, and none has live state."""
+    return is_session_run_id(run_id) or is_curator_run_id(run_id)
+
+
 def pass_run_id(started_s: int) -> str:
     """The id of the pass that started at `started_s`, in epoch seconds."""
     return f"cur-{started_s:010d}"

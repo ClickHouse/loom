@@ -13,20 +13,26 @@ SDK works with which server: [supported versions](./supported-versions.md).
 The journal, numbering, runner directives and the rules for writing a migration are in
 [migrations](../development/migrations.md). What an operator needs:
 
-- **At boot.** The server applies pending files before it reports ready or starts
-  workers (`LOOM_BOOT_MIGRATE=true`, the default). Every process, in any container, takes
-  the `KeeperMap` lock in `loom._migration_lock`, so each file applies once. A server
-  without a Keeper is refused.
+- **At boot.** The server applies pending files before it reports ready or starts workers
+  (`LOOM_BOOT_MIGRATE=true`, the default). Every process, in any container, takes the
+  `KeeperMap` lock in `loom._migration_lock`, so each file applies once. A server without a
+  Keeper is refused. Under the Postgres authority, the boot and `loom migrate` apply
+  Postgres's files after ClickHouse's preflight and before its files, on every run that
+  applies files (not `--status` or `--dry-run`), whether ClickHouse has files pending or
+  not: the provider configuration lock below is a row of its `loom.leases` table. Before
+  those files, they refuse a `LOOM_PG_DSN` that names another database than the deployment
+  ClickHouse records; a fresh install records none.
 - **Provider rebuilds.** No file applies while a model change is pending. A boot or
-  `loom migrate` with files pending takes the provider configuration lock (one Keeper
-  key) and refuses while a change is pending, a failed one included, naming the build
-  to settle it on. A boot refuses a pending change before it enrolls, so it leaves no
-  participant behind; otherwise it enrolls as a provider participant and holds the lock
-  for the check only. The files then apply under the migration lock alone, and a
-  reconfiguration started meanwhile waits until the booting process acknowledges it.
-  `loom migrate` is not a participant: it holds the lock until its files end, so no
-  change starts or advances beside them. Ctrl-C waits for the files to end, and further
-  interrupts are ignored until they do, a lost lock included.
+  `loom migrate` with files pending takes the provider configuration lock (one Keeper key,
+  or a `loom.leases` row under the Postgres authority) and refuses while a change is
+  pending, a failed one included, naming the build to settle it on. A boot refuses a
+  pending change before it enrolls, so it leaves no participant behind; otherwise it
+  enrolls as a provider participant and holds the lock for the check only. The files then
+  apply under the migration lock alone, and a reconfiguration started meanwhile waits
+  until the booting process acknowledges it. `loom migrate` is not a participant: it holds
+  the lock until its files end, so no change starts or advances beside them. Ctrl-C waits
+  for the files to end, and further interrupts are ignored until they do, a lost lock
+  included.
 - **A failed model change** counts as pending until it is retried to the end or
   discarded, so settle it on the running build before upgrading. One that stopped
   before publication (Admin › Models shows the step: drain, snapshot, rebuild or
@@ -290,6 +296,25 @@ their stored originals. Once every server and the extractor run the new release,
 ([hidden text](../features/knowledge.md#hidden-text)); before the rollout ends the server refuses it with 503
 `rollout_incomplete`.
 
+## Document protection
+
+Migration 238 adds the columns that hold a document's protection and a namespace's
+protected prefixes ([protected documents](../features/living-documents.md#protected-documents)).
+A build without them writes past protection, so a person can turn protection or a
+prefix on only once every live replica runs the migration: until then the call answers
+503 `rollout_incomplete` with `retry_after_s: 30`. Finish the rollout, then protect.
+Protection also needs sign-in, or a single-user server: on a server that requires no
+sign-in, turning it on answers 422 `signed_out`.
+
+## Agent drafts
+
+Migrations 241 and 242 add a namespace's Agent drafts setting, the drafts table and a
+revision's change note ([Agent drafts](../features/living-documents.md#agent-drafts)).
+A build without them publishes agents' writes, so a person can turn Agent drafts on only
+once every live replica runs migration 241: until then the call answers 503
+`rollout_incomplete`. A revision an older replica writes keeps the previous revision's
+change note until the next write by the newer build.
+
 ## Upgrade procedure
 
 Upgrading to the first release after 1.4 does not roll: it is
@@ -425,14 +450,16 @@ Upgrading to the first release after 1.4 does not roll: it is
    rollout: `loom erasure-re-verify --completed-since <when step 3 began> --resume`. An
    old replica's saga does not know the tables the new build added
    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 14). The command
-   deletes four things in each erasure's scope: orphan row links (rows of
+   deletes five things in each erasure's scope: orphan row links (rows of
    `entity_triple_rows`, `entity_edge_rows` and `entity_type_rows` whose memory has no
    live row and no row written since the erasure's census), read receipts that landed
    after that census ([read receipts](../architecture/read-receipts.md#erasure)), the
    rows of the history of shared copies stamped before that census
-   ([rolling upgrades](../architecture/rolling-upgrades.md), rule 158), and the parse
+   ([rolling upgrades](../architecture/rolling-upgrades.md), rule 158), the parse
    records and anchors of documents written before it, which an old replica's erasure
-   left (rule 247). Without `--resume` it counts them and exits 1 if any are left. Data
+   left (rule 247), and the lineage edges of mined decisions written before it, which it
+   deletes or stamps (rule 296). Without `--resume` it counts them and exits 1 if any are
+   left. Data
    written after the erasure stays. A run that stops on a store error has not checked
    the erasures after it ([maintenance](./maintenance.md#erasure)).
 8. Turn on a feature the previous build cannot honour only once every replica runs
@@ -746,6 +773,14 @@ Upgrading to the first release after 1.4 does not roll: it is
     step for the three mark tables: step 7's re-verify deletes their rows in each
     erasure's scope with the parse records and anchors
     ([rolling upgrades](../architecture/rolling-upgrades.md), rule 253).
+25. Moving to a build with the content checks (`near_duplicate_sections`,
+    `document_over_budget`, `section_over_budget`; migration
+    `232_document_check_columns.sql`): its reconcile parses every document again to store
+    its sizes, as in step 24, and until then the budget findings count it as not checked.
+    Under the Postgres memory authority, a write the previous build commits during the
+    rollout drops a document's `check: false`: once every process runs the new build, set
+    it again with `knowledge.update_metadata` on the documents that need it
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 279).
 
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in
@@ -859,10 +894,11 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    migrated schema. Stop the new build as rollback step 2 does, then start it again once the
    cause is fixed, or roll back (below).
    - **Helm**: `helm upgrade` with the new `image.tag`, `--wait` and a `--timeout` above the
-     startup budget (15 minutes), and never with `--atomic` or a deploy tool's automatic
-     rollback: like a `helm rollback`, they start old pods on that schema. The upgrade
-     scales the web Deployment back and replaces the workers Deployment with a StatefulSet
-     whose pods each get a claim: first set what
+     startup budget (15 minutes) plus `minReadySeconds` (the grace period, with
+     `postgres.connectionBudget` set), and never with `--atomic` or a deploy tool's
+     automatic rollback: like a `helm rollback`, they start old pods on that schema. The
+     upgrade scales the web Deployment back and replaces the workers Deployment with a
+     StatefulSet whose pods each get a claim: first set what
      [the chart's workers StatefulSet](#the-charts-workers-statefulset) asks for. Then
      resume the analytics export:
      `kubectl -n loom patch cronjob loom-analytics-export -p '{"spec":{"suspend":false}}'`.
@@ -1438,6 +1474,41 @@ There is no migration to undo: the previous build reads and writes the newer sch
 Its version writes to `loom.memory` and the other `ReplacingMergeTree` memory tables
 keep the columns it does not know
 ([rolling upgrades](../architecture/rolling-upgrades.md)).
+
+A build without [document protection](#document-protection) enforces none of it: an
+agent's write through it passes. Under the ClickHouse authority the documents it
+rewrites keep their protection, as the memory tables keep their columns, except the
+copy a move makes; under the Postgres authority a document it rewrites while a newer
+build still serves can lose it (rule 285 of
+[rolling upgrades](../architecture/rolling-upgrades.md)). Before rolling back to one,
+list what is protected in each org, so a person can check those documents and protect
+them again after the next upgrade; the namespaces with protected prefixes:
+
+```sql
+SELECT namespace FROM loom.document_rules FINAL
+WHERE org = {org:String} AND notEmpty(protected_prefixes)
+```
+
+and the protected documents:
+
+```sql
+SELECT namespace, source_uri FROM loom.documents FINAL
+WHERE org = {org:String} AND protected_by != ''
+```
+
+A build without [Agent drafts](#agent-drafts) publishes agents' writes again and serves
+none of the stored drafts. Before rolling back to one, list the namespaces with Agent
+drafts on, and the drafts waiting for review:
+
+```sql
+SELECT namespace FROM loom.document_rules FINAL
+WHERE org = {org:String} AND document_review != 'off'
+```
+
+```sql
+SELECT namespace, source_uri, draft_id, actor FROM loom.document_drafts FINAL
+WHERE org = {org:String} AND state = 'open'
+```
 
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).

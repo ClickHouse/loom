@@ -8,19 +8,22 @@ or `knowledge.get`, binds the definition to it, and prints what the file changes
 attached check; `detach` ends a check. Both are a dry run until `--apply`. The server
 holds every rule: the command skips, sorts and filters nothing of the list, and of a
 definition it refuses only a file that is no declaration and content with no hash to
-bind. It keeps nothing between two invocations."""
+bind. It keeps nothing between two invocations. Each command ends with, on standard
+error, the fields the server did not apply and what its answers are missing (`_noted`)."""
 
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import re
 import sys
 import time
+from collections.abc import Callable
 from typing import Any
 
 from server.cli._apply import add_apply_flags
-from server.cli._client import NOT_SIGNED_IN, detail_line, post_op
+from server.cli._client import NOT_SIGNED_IN, detail_line, post_op, print_notes
 from server.cli.knowledge_source import _common, _json_file, _phrase, _principal
 from server.tracker.domain.contract import unwrap
 
@@ -83,7 +86,7 @@ def register_knowledge_schema_checks_cli(ksub: Any) -> None:
         default=[],
         help="Only checks in this state, such as drift or never_run; repeatable",
     )
-    p_list.set_defaults(func=_cmd_list)
+    p_list.set_defaults(func=_noted(_cmd_list))
     run_help = (
         "Run one target's schema check against its source, or with --all every "
         "check the namespace lists, one at a time (knowledge.schema_checks.run). " + _EXIT_CODES
@@ -104,7 +107,7 @@ def register_knowledge_schema_checks_cli(ksub: Any) -> None:
     p_run.add_argument(
         "--all", action="store_true", help="Run every check the namespace lists, in its order"
     )
-    p_run.set_defaults(func=_cmd_run)
+    p_run.set_defaults(func=_noted(_cmd_run))
     _register_show(csub)
     _register_set(csub)
     _register_detach(csub)
@@ -141,7 +144,7 @@ def _register_show(csub: Any) -> None:
         help="The results in one page, 1 to 100 (default: 20)",
     )
     p.add_argument("--json", action="store_true", help="Print the answer as JSON")
-    p.set_defaults(func=_cmd_show)
+    p.set_defaults(func=_noted(_cmd_show))
 
 
 def _register_set(csub: Any) -> None:
@@ -166,7 +169,7 @@ def _register_set(csub: Any) -> None:
         "of `show --json` is read too; - reads standard input",
     )
     add_apply_flags(p, writes="attach the check")
-    p.set_defaults(func=_cmd_set)
+    p.set_defaults(func=_noted(_cmd_set))
 
 
 def _register_detach(csub: Any) -> None:
@@ -179,7 +182,7 @@ def _register_detach(csub: Any) -> None:
     _common(p, "The namespace that holds the target")
     _target_arguments(p)
     add_apply_flags(p, writes="detach the check")
-    p.set_defaults(func=_cmd_detach)
+    p.set_defaults(func=_noted(_cmd_detach))
 
 
 def _line(text: object) -> str:
@@ -220,30 +223,37 @@ def _refusal(status: int, out: dict[str, Any]) -> str:
 
 
 class _Calls:
-    """One command's calls: its server, its principal and the seconds it may still wait."""
+    """One command's calls: its server, its principal, the seconds it may still wait and
+    `answered`, the list that keeps each answer of status 200, in order."""
 
-    def __init__(self, args: argparse.Namespace, token: str, org: str) -> None:
+    def __init__(
+        self, args: argparse.Namespace, token: str, org: str, answered: list[dict[str, Any]]
+    ) -> None:
         self._url = args.server_url
         self._token = token
         self._scope = {"org": org, "namespace": args.namespace}
         self._wait_left_s = WAIT_BUDGET_S
+        self._answered = answered
 
     def send(
         self, op: str, body: dict[str, Any], timeout: float | None = None
     ) -> tuple[int, dict[str, Any]]:
         """Send `op`. A refusal that names a wait that fits in the budget is waited out
         and the call sent once more; the second answer stands. A 401 to a call sent
-        without a token prints `NOT_SIGNED_IN`, ahead of the caller's refusal line."""
+        without a token prints `NOT_SIGNED_IN`, ahead of the caller's refusal line. The
+        answer returned is kept when its status is 200."""
         request = {**self._scope, **body}
         status, out = self._post(op, request, timeout)
         if status == 401 and not self._token:
             print(NOT_SIGNED_IN, file=sys.stderr)
         wait_s = _named_wait(status, out)
-        if wait_s is None or wait_s > self._wait_left_s:
-            return status, out
-        self._wait_left_s -= wait_s
-        _sleep(wait_s)
-        return self._post(op, request, timeout)
+        if wait_s is not None and wait_s <= self._wait_left_s:
+            self._wait_left_s -= wait_s
+            _sleep(wait_s)
+            status, out = self._post(op, request, timeout)
+        if status == 200:
+            self._answered.append(out)
+        return status, out
 
     def _post(
         self, op: str, request: dict[str, Any], timeout: float | None
@@ -301,13 +311,33 @@ def _say_failure(op: str, status: int, out: dict[str, Any]) -> None:
     print(_failure(op, status, out), file=sys.stderr)
 
 
-def _calls(args: argparse.Namespace) -> _Calls | None:
+def _calls(args: argparse.Namespace, answered: list[dict[str, Any]]) -> _Calls | None:
     principal = _principal(args)
-    return None if principal is None else _Calls(args, *principal)
+    return None if principal is None else _Calls(args, *principal, answered)
 
 
-def _cmd_list(args: argparse.Namespace) -> int:
-    calls = _calls(args)
+def _noted(
+    command: Callable[[argparse.Namespace, list[dict[str, Any]]], int],
+) -> Callable[[argparse.Namespace], int]:
+    """`command` as a parser's `func`, under the command's own name. It runs `command`
+    with the list its calls keep their answers in, then prints on standard error, after
+    the command's last line and whatever its exit code, the fields the server did not
+    apply and what those answers are missing (`print_notes`): none under `--json`, which
+    prints the answer itself."""
+
+    @functools.wraps(command)
+    def noted(args: argparse.Namespace) -> int:
+        answered: list[dict[str, Any]] = []
+        code = command(args, answered)
+        if not getattr(args, "json", False):
+            print_notes(*answered)
+        return code
+
+    return noted
+
+
+def _cmd_list(args: argparse.Namespace, answered: list[dict[str, Any]]) -> int:
+    calls = _calls(args, answered)
     if calls is None:
         return 2
     answer = calls.listed(args.state)
@@ -445,12 +475,12 @@ def _run_all(calls: _Calls, namespace: str) -> int:
     return code
 
 
-def _cmd_run(args: argparse.Namespace) -> int:
+def _cmd_run(args: argparse.Namespace, answered: list[dict[str, Any]]) -> int:
     wrong = _wrong_run(args)
     if wrong:
         print(wrong, file=sys.stderr)
         return 2
-    calls = _calls(args)
+    calls = _calls(args, answered)
     if calls is None:
         return 2
     if args.all:
@@ -481,8 +511,8 @@ def _say_no_check(args: argparse.Namespace) -> None:
     _say(f"No schema check is attached to {kind} {key} (agent {agent}) in {args.namespace}.")
 
 
-def _cmd_show(args: argparse.Namespace) -> int:
-    calls = _calls(args)
+def _cmd_show(args: argparse.Namespace, answered: list[dict[str, Any]]) -> int:
+    calls = _calls(args, answered)
     if calls is None:
         return 2
     body = _target_body(args)
@@ -646,14 +676,14 @@ def _difference(
     return lines
 
 
-def _cmd_set(args: argparse.Namespace) -> int:
+def _cmd_set(args: argparse.Namespace, answered: list[dict[str, Any]]) -> int:
     if args.kind not in _BOUND_KINDS:
         print("--kind: set binds the content of a memory or a document", file=sys.stderr)
         return 2
     declaration = _declaration(args)
     if declaration is None:
         return 2
-    calls = _calls(args)
+    calls = _calls(args, answered)
     if calls is None:
         return 2
     source, objects = declaration
@@ -687,8 +717,8 @@ def _cmd_set(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_detach(args: argparse.Namespace) -> int:
-    calls = _calls(args)
+def _cmd_detach(args: argparse.Namespace, answered: list[dict[str, Any]]) -> int:
+    calls = _calls(args, answered)
     if calls is None:
         return 2
     target = _target_body(args)

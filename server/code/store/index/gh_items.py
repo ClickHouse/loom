@@ -11,6 +11,7 @@ opened) takes the whole table (`within_head=False`).
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from itertools import batched
 from typing import Any
 
@@ -59,6 +60,26 @@ class GhItemsMixin(CodeRepoBase):
             {"org": org, "ns": ns, "limit": int(limit)},
         )
         return {int(r["number"]): str(r["head_sha"]) for r in rows}
+
+    async def prs_by_head_sha(self, org: str, ns: str, shas: Sequence[str]) -> dict[str, set[int]]:
+        """head sha -> the PRs, open or closed, whose head the items sync holds at that sha,
+        for each of `shas`. A scan of the namespace's items (`head_sha` has no index), once
+        a resolver pass binds its pending shas, at most 500: one field."""
+        if not shas:
+            return {}
+        rows = await self._ch.query_all(
+            """
+            SELECT number, head_sha FROM loom.code_gh_items FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND tombstoned_at IS NULL AND is_pr AND head_sha IN {shas:Array(String)}
+            LIMIT 1000
+            """,
+            {"org": org, "ns": ns, "shas": sorted(set(shas))},
+        )
+        out: dict[str, set[int]] = {}
+        for r in rows:
+            out.setdefault(str(r["head_sha"]), set()).add(int(r["number"]))
+        return out
 
     async def open_prs_for_head_fill(
         self, org: str, ns: str, *, limit: int = 200

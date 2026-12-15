@@ -229,6 +229,37 @@ def _no_page_documents(request: pytest.FixtureRequest) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A delete, move, exclusion, retag, source retirement, a turn of namespace
+    retention on and an admin's document or source read read the active legal holds
+    (`server.knowledge.app.legal_holds`), and so does the funnel's backstop. The unit
+    fakes hold no hold, so each read finds none unless a test is marked `legal_holds`
+    and answers it. No `monkeypatch`, as above."""
+    from server.knowledge.store import legal_holds
+
+    names = ("active_rows", "active_rows_in", "active_count", "active_namespaces")
+    before = {name: getattr(legal_holds, name) for name in names}
+    if not request.node.get_closest_marker("legal_holds"):
+
+        async def _none(*_args: Any, **_kwargs: Any) -> list[Any]:
+            return []
+
+        async def _zero(*_args: Any, **_kwargs: Any) -> int:
+            return 0
+
+        async def _no_namespace(*_args: Any, **_kwargs: Any) -> set[str]:
+            return set()
+
+        legal_holds.active_rows = _none  # type: ignore[assignment]
+        legal_holds.active_rows_in = _none  # type: ignore[assignment]
+        legal_holds.active_count = _zero  # type: ignore[assignment]
+        legal_holds.active_namespaces = _no_namespace  # type: ignore[assignment]
+    yield
+    for name, read in before.items():
+        setattr(legal_holds, name, read)
+
+
+@pytest.fixture(autouse=True)
 def _no_upstream_edges(request: pytest.FixtureRequest) -> Iterator[None]:
     """A read that serves memory rows reads the watched edges out of their keys for
     upstream notes (`server.memory.app.upstream`), and the worklist, `memory.health` and
@@ -258,6 +289,82 @@ def _no_upstream_edges(request: pytest.FixtureRequest) -> Iterator[None]:
     yield
     for name, read in before.items():
         setattr(operator_edges, name, read)
+
+
+@pytest.fixture(autouse=True)
+def _no_review_rules(request: pytest.FixtureRequest) -> Iterator[None]:
+    """An agent's document act reads its namespace's review rules, its `replaces` the
+    protection of the documents it names, and a setting change the protected documents
+    of its scope (`document_rules`). The unit fakes hold none of them, so every namespace
+    reads as holding no rules and no protected document, unless a test is marked
+    `review_rules`. No `monkeypatch`, as `_no_page_documents`."""
+    from server.knowledge.app import document_rules
+    from server.knowledge.domain.document_review import NO_RULES
+    from server.knowledge.store import documents
+
+    before = (
+        document_rules.rules_for_many,
+        documents.protected_in,
+        documents.holds_protected,
+        documents.protections,
+    )
+    if not request.node.get_closest_marker("review_rules"):
+
+        async def _no_rules(org: str, namespaces: Any, **_: Any) -> dict[str, Any]:
+            return dict.fromkeys(namespaces, NO_RULES)
+
+        async def _none(*_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        async def _held(*_args: Any, **_kwargs: Any) -> bool:
+            return False
+
+        async def _unprotected(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            return {}
+
+        document_rules.rules_for_many = _no_rules  # type: ignore[assignment]
+        documents.protected_in = _none  # type: ignore[assignment]
+        documents.holds_protected = _held  # type: ignore[assignment]
+        documents.protections = _unprotected  # type: ignore[assignment]
+    yield
+    (
+        document_rules.rules_for_many,
+        documents.protected_in,
+        documents.holds_protected,
+        documents.protections,
+    ) = before
+
+
+@pytest.fixture(autouse=True)
+def _no_document_drafts(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A document read, and the drafts effect of a document write, read the document's
+    drafts (`document_drafts`). The unit fakes hold none, so every document reads as
+    having no draft, unless a test is marked `document_drafts`. No `monkeypatch`, as
+    `_no_page_documents`."""
+    from server.knowledge.store import document_drafts
+
+    names = ("get", "of_document", "of_documents", "full_rows", "open_of_documents", "open_counts")
+    before = {name: getattr(document_drafts, name) for name in names}
+    if not request.node.get_closest_marker("document_drafts"):
+
+        async def _none(*_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        async def _no_rows(*_args: Any, **_kwargs: Any) -> list[Any]:
+            return []
+
+        async def _no_counts(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            return {}
+
+        document_drafts.get = _none  # type: ignore[assignment]
+        document_drafts.of_document = _no_rows  # type: ignore[assignment]
+        document_drafts.of_documents = _no_rows  # type: ignore[assignment]
+        document_drafts.full_rows = _no_rows  # type: ignore[assignment]
+        document_drafts.open_of_documents = _no_rows  # type: ignore[assignment]
+        document_drafts.open_counts = _no_counts  # type: ignore[assignment]
+    yield
+    for name, fn in before.items():
+        setattr(document_drafts, name, fn)
 
 
 class RequestMarkers:
@@ -2009,6 +2116,15 @@ def isolated_retirement_gate(monkeypatch):
     from server.core import retirement
 
     monkeypatch.setattr(retirement, "_gate", retirement.RetirementGate())
+
+
+@pytest.fixture(autouse=True)
+def lease_row_table(monkeypatch):
+    """Under Postgres a lease is a row of `loom.leases`: a test that switches to Postgres
+    mode takes its leases in this table, as `memory_insert_keeper` plays the KeeperMap."""
+    from tests.unit.claims_fake import install_lease_rows
+
+    return install_lease_rows(monkeypatch)
 
 
 @pytest.fixture(autouse=True)

@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 from loom import cli, cli_docs_marks
 
+from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.docs_cli import BASE_URL, ScriptedServer, Wire, docs, terminal, wiring
 
 COMMIT = "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0"
@@ -268,6 +269,32 @@ def test_a_protected_document_without_a_terminal_is_refused(
     assert server.sent("knowledge.update_metadata") == []
 
 
+@pytest.mark.parametrize(
+    "policy",
+    [
+        {"document_rules": {"document_review": "agent_drafts"}},
+        (403, {"detail": {"code": "FORBIDDEN", "message": "rules unread"}}),
+    ],
+)
+def test_a_document_under_agent_drafts_or_unread_rules_needs_a_terminal(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    policy: Any,
+) -> None:
+    """Fails when a confirm the server would refuse an agent under Agent drafts is sent
+    from no terminal, or the namespace's rules that could not be read let it through;
+    on a terminal the person is asked why."""
+    server = wired(ScriptedServer(knowledge_get=[_read()], namespace_get=[policy]))
+    args = ["knowledge:team/guide.md", "--section", "Refunds", "--seen", "a1b2c3d", "--note", "x"]
+    assert docs(capsys, "confirm", *args)[0] == 2
+    assert server.sent("knowledge.update_metadata") == []
+    shown = terminal(monkeypatch, "n")
+    wired(ScriptedServer(knowledge_get=[_read()], namespace_get=[policy]))
+    assert docs(capsys, "confirm", *args)[0] == 1
+    assert shown == ["guide.md is under Agent drafts; confirm it as you? [y/N] "]
+
+
 def test_an_older_server_that_ignored_confirm_exits_2(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -401,6 +428,24 @@ def test_row_after_a_newer_commit_refuses_and_prints_the_change(
         "",
     )
     assert server.sent("knowledge.update_metadata") == []
+
+
+def test_json_escapes_a_line_for_the_stream_it_reaches(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Fails when, under --json with standard output piped, a stored control sequence
+    reaches a terminal on standard error, or a piped standard error gets it escaped."""
+    _save(tmp_path)
+    newer = _mark(changed_at="2026-12-02T08:00:00+00:00", note="moved\x1b[2K")
+    args = ["confirm", "--row", "1", "--note", "x", "--json"]
+    wired(ScriptedServer(knowledge_get=[_read(newer)]))
+    assert docs(capsys, *args)[2].endswith("  now: moved\x1b[2K\n")
+    monkeypatch.setattr("sys.stderr.isatty", lambda: True)
+    wired(ScriptedServer(knowledge_get=[_read(newer)]))
+    assert docs(capsys, *args)[2].endswith("  now: moved\\x1b[2K\n")
 
 
 def test_row_whose_mark_changed_since_the_listing_exits_1(
@@ -718,6 +763,74 @@ def test_json_prints_the_answer_alone(wired: Wire, capsys: pytest.CaptureFixture
     args = ["knowledge:team/guide.md", "--section", "Refunds", "--seen", "a1b2c3d", "--note", "x"]
     code, out, _ = docs(capsys, "confirm", *args, "--json")
     assert (code, json.loads(out)) == (0, answer)
+
+
+def test_confirm_prints_the_notes_of_the_answer_it_reports_and_json_prints_none(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The document form: fails when the lines made from an answer that names a field
+    the server did not apply and a part it could not read are printed without those two
+    lines on standard error, when they change standard output, or when `--json`, which
+    prints the answer, prints a note."""
+    args = ["guide.md", "--namespace", "team", "--section", "Refunds", "--seen", "a1b2c3d"]
+    answer = _answer("Refunds", **NOTED)
+    wired(ScriptedServer(knowledge_get=[_read()], knowledge_update_metadata=[answer]))
+    assert docs(capsys, "confirm", *args, "--note", "x") == (
+        0,
+        "confirmed [guide.md] Refunds\n",
+        NOTES,
+    )
+    wired(ScriptedServer(knowledge_get=[_read()], knowledge_update_metadata=[answer]))
+    code, out, err = docs(capsys, "confirm", *args, "--note", "x", "--json")
+    assert (code, err) == (0, "") and json.loads(out) == answer
+
+
+def test_commit_prints_the_notes_of_the_listing_after_the_sections(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--commit` over two documents: the notes of the listing the sections were read
+    from follow the list of sections, in text and under `--json`, whose answers are those
+    of the confirms and not the listing's. Each document's report is followed by the
+    notes of its own answer in text; under `--json` that answer is printed. Fails when
+    the listing's notes are missing in either mode, or a confirm's in text."""
+    rows = [_listed("a.md", _mark("A")), _listed("b.md", _mark("B"))]
+    listed = [
+        "2 sections where a1b2c3d moved the code; each is confirmed with its own seen commit:"
+    ]
+    listed += ["[a.md] A", "[b.md] B"]
+    confirmed = ["confirmed [a.md] A", "confirmed [b.md] B"]
+    args = ["--commit", COMMIT[:7], "--moved", "--repo", "widgets", "--note", "x"]
+
+    def server(**noted: Any) -> ScriptedServer:
+        return ScriptedServer(
+            knowledge_list=[{"rows": rows, "checked": [], **NOTED}],
+            knowledge_get=[_read(), _read()],
+            knowledge_update_metadata=[_answer("A", **noted), _answer("B")],
+        )
+
+    wired(server())
+    assert docs(capsys, "confirm", *args) == (0, "\n".join([*listed, *confirmed, ""]), NOTES)
+    wired(server(degraded=["zz_other"]))
+    code, out, err = docs(capsys, "confirm", *args)
+    assert (code, out.splitlines()) == (0, [*listed, *confirmed])
+    assert err == NOTES + "degraded: zz_other\n"
+    wired(server(degraded=["zz_other"]))
+    code, out, err = docs(capsys, "confirm", *args, "--json")
+    assert (code, err) == (0, "\n".join([*listed, ""]) + NOTES)
+    assert json.loads(out) == [_answer("A", degraded=["zz_other"]), _answer("B")]
+
+
+def test_commit_of_an_unknown_repository_prints_the_notes_after_its_line(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The exit for a repository the server does not know prints the listing's line for
+    it: the listing's notes follow, in text and under `--json`."""
+    note = "nope: not checked: unknown to this server, or you cannot read it"
+    unknown = {"repo": "nope", "state": "not_checked", "reason": "unknown", "note": note}
+    wired(ScriptedServer(knowledge_list=[{"rows": [], "checked": [unknown], **NOTED}] * 2))
+    args = ["--commit", COMMIT, "--moved", "--repo", "nope", "--note", "x"]
+    assert docs(capsys, "confirm", *args) == (2, note + "\n", NOTES)
+    assert docs(capsys, "confirm", *args, "--json") == (2, "", note + "\n" + NOTES)
 
 
 def test_a_repository_path_names_the_trunks_document(

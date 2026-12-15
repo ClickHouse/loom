@@ -1,9 +1,10 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
-import { installApi } from "./fixtures";
+import { installApi, pickOption, selectTrigger, SUITES } from "./fixtures";
 
 // An opened problem report on the Review queue's Reports tab: the section that lists the
-// corrections opened on it, and the link from one to the Corrections tab, where it opens.
+// corrections opened on it, the link from one to the Corrections tab, where it opens, the
+// runs of its revision, and the action that starts a regression suite case from it.
 
 const REPORT = "0123456789abcdef0123456789abcdef";
 const CORRECTION = "cor-0123456789abcdef0123-01";
@@ -180,3 +181,84 @@ test("an opened report unfolds the runs of its revision", async ({ page }) => {
   expect(asked[0]).not.toHaveProperty("key");
   expect(await violations(page)).toEqual([]);
 });
+
+/** Neither the document nor the scrolling main is wider than the window. */
+async function sideways(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const main = document.getElementById("main");
+    const doc = document.documentElement.scrollWidth - window.innerWidth;
+    return Math.max(doc, main ? main.scrollWidth - main.clientWidth : 0);
+  });
+}
+
+/** The Reports tab with the report open, and its dialog. */
+async function openReport(page: Page, width: number) {
+  await page.setViewportSize({ width, height: 900 });
+  await installApi(page);
+  // Registered after installApi, so these answer first.
+  await page.route("**/v1/knowledge.reports.list", (route) => route.fulfill({ json: { reports: [ROW] } }));
+  await page.route("**/v1/knowledge.reports.get", (route) => route.fulfill({ json: { found: true, report: DETAIL } }));
+  await page.route("**/v1/knowledge.corrections.list", (route) =>
+    route.fulfill({ json: { items: [], next_cursor: "" } }),
+  );
+  await page.goto(`/admin/review_queue?tab=reports&report=${REPORT}`);
+  return page.getByRole("dialog", { name: "Problem report", exact: true });
+}
+
+// A maintainer who reads a report writes the case that would have caught it: the action
+// lists the namespace's suites, and the chosen suite's page opens the Add case form on a
+// new case that names the report.
+for (const width of [1400, 375]) {
+  test(`an opened report starts a suite case at ${width}px, axe clean and no sideways scroll`, async ({ page }) => {
+    const dialog = await openReport(page, width);
+    await dialog.getByRole("button", { name: "Add a suite case…", exact: true }).click();
+    const picker = page.getByRole("dialog", { name: "Add a suite case", exact: true });
+    const suite = selectTrigger(picker, "Suite");
+    // The first suite listed is chosen, so Open suite always has a suite to open.
+    await expect(suite).toContainText(SUITES[0].suite);
+    expect(await picker.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    expect(await violations(page)).toEqual([]);
+    await suite.click();
+    await expect(page.locator("[cui-select-item]")).toHaveText(SUITES.map((s) => s.suite));
+    await page.locator(`[cui-select-item][data-value="${SUITES[1].suite}"]`).click();
+    await expect(suite).toContainText(SUITES[1].suite);
+    await pickOption(picker, "Suite", "finance");
+    await expect(suite).toContainText("finance");
+    await picker.getByRole("button", { name: "Open suite", exact: true }).click();
+
+    // The suite's page opens the Add case form with the report in its group, and the
+    // report's id has left the address.
+    const form = page.getByRole("dialog", { name: "Add case", exact: true });
+    const entry = form.getByRole("group", { name: "Entry 1", exact: true });
+    await expect(entry.getByRole("radio", { name: "Report", exact: true })).toBeChecked();
+    await expect(entry.getByLabel("Report id", { exact: true })).toHaveValue(REPORT);
+    const address = new URL(page.url());
+    expect(address.pathname).toBe("/admin/suites");
+    expect(address.searchParams.get("suite")).toBe("finance");
+    expect(address.searchParams.get("from_report")).toBeNull();
+    expect(await form.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    expect(await sideways(page)).toBeLessThanOrEqual(0);
+    expect(await violations(page)).toEqual([]);
+
+    // Nothing was typed, so Escape closes the form with no question, and the page's
+    // heading takes the focus: the control that opened the form left with the Review queue.
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.getByRole("heading", { level: 1, name: "finance", exact: true })).toBeFocused();
+    // The way back returns to the report.
+    await page.getByRole("button", { name: "Back to Review queue", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: "Problem report", exact: true })).toBeVisible();
+  });
+
+  test(`a namespace with no suite says so in the suite picker at ${width}px, axe clean`, async ({ page }) => {
+    const dialog = await openReport(page, width);
+    await page.route("**/v1/knowledge.suites.list", (route) => route.fulfill({ json: { suites: [] } }));
+    await dialog.getByRole("button", { name: "Add a suite case…", exact: true }).click();
+    const picker = page.getByRole("dialog", { name: "Add a suite case", exact: true });
+    await expect(picker.getByText("This namespace has no regression suite.", { exact: true })).toBeVisible();
+    await expect(picker.getByRole("link", { name: "Open Regression suites", exact: true })).toBeVisible();
+    await expect(picker.getByRole("button", { name: "Open suite", exact: true })).toHaveCount(0);
+    expect(await picker.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    expect(await violations(page)).toEqual([]);
+  });
+}
