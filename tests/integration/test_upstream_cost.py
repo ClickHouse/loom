@@ -16,16 +16,24 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
 import pytest
 
+from server.core import ch_names
+from server.core.ch import query_tag
+from tests.integration._in_process import stores
 from tests.integration._resources import unique_org
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("ch_target_required")]
+# `oldest_clickhouse`: the bounds are a release's granule selection and read-ahead.
+pytestmark = [
+    pytest.mark.asyncio,
+    pytest.mark.oldest_clickhouse,
+    pytest.mark.usefixtures("ch_target_required"),
+]
 
 ORG = unique_org("upstream-cost")
 AGENT = "bot"
@@ -62,12 +70,9 @@ _MIXED = (
 
 
 @pytest.fixture(scope="module")
-async def ch() -> Any:
-    from server.core.ch import get_client
-
-    client = get_client()
-    await client.connect()
-    return client
+async def ch() -> AsyncIterator[Any]:
+    async with stores() as client:
+        yield client
 
 
 async def _edges(ch: Any, namespace: str, columns: str) -> None:
@@ -114,17 +119,6 @@ def _run() -> str:
     return f"it.upstream_cost.{uuid.uuid4().hex[:8]}"
 
 
-@contextmanager
-def _tagged(run: str) -> Iterator[None]:
-    from server.core.ch import set_query_tag
-
-    set_query_tag(run)
-    try:
-        yield
-    finally:
-        set_query_tag("")
-
-
 async def _logged(ch: Any, run: str) -> list[dict[str, Any]]:
     """The finished statements tagged `run` or `run.<more>`, each with its tag alone (a
     statement digest may follow it), what it read and whether it reads the edges."""
@@ -133,13 +127,13 @@ async def _logged(ch: Any, run: str) -> list[dict[str, Any]]:
         """
         SELECT splitByChar(' ', log_comment)[1] AS tag, read_rows, read_bytes,
                ProfileEvents['SelectedMarks'] AS marks, ProfileEvents['SelectedParts'] AS parts,
-               positionCaseInsensitive(query, 'loom.operator_edges') > 0 AS edges
+               has(tables, {edges:String}) AS edges
         FROM system.query_log
         WHERE type = 'QueryFinish' AND event_date >= yesterday()
           AND startsWith(log_comment, {run:String})
         ORDER BY event_time_microseconds
         """,
-        params={"run": run},
+        params={"run": run, "edges": f"{ch_names.physical('loom')}.operator_edges"},
     )
     return rows
 
@@ -170,34 +164,42 @@ async def page(ch: Any) -> Page:
 @pytest.fixture(scope="module")
 async def mixed(ch: Any) -> str:
     """A million edges, a tenth of them counted, and `NOTES` rows resting on an upstream
-    revised after they were linked to it."""
+    revised after they were linked to it. Their keys sort before every other edge's, so
+    a walk's first window reads them."""
     ns = _namespace("mixed")
-    await _set(ns, "real/up", "What real/up says first.")
+    await _set(ns, "up/real", "What up/real says first.")
     for i in range(NOTES):
-        await _set(ns, f"real/dep-{i}", f"real/dep-{i} rests on real/up.")
-        await _link(ns, f"real/dep-{i}", "real/up")
+        await _set(ns, f"dep/{i}", f"dep/{i} rests on up/real.")
+        await _link(ns, f"dep/{i}", "up/real")
     await _edges(ch, ns, _MIXED)
     await asyncio.sleep(1.1)  # the second the links were written has passed
-    await _set(ns, "real/up", "What real/up says now.")
+    await _set(ns, "up/real", "What up/real says now.")
     return ns
 
 
 @pytest.fixture(scope="module")
 async def tombstoned(ch: Any) -> str:
-    """A million `precedes` edges and one `depends_on` edge deleted a month after it was
-    written: its older row stays in the month partition before, which no merge joins."""
+    """A million `precedes` edges, and the row `dep/gone`, whose `depends_on` edge to
+    `up/gone` was deleted a month after it was written. The edge's older row stays in the
+    month partition before, which no merge joins. `up/gone` is revised after `dep/gone`
+    was written, so a read that took the older row for the edge gives `dep/gone` a note,
+    and a walk's first window reads it."""
     ns = _namespace("tombstoned")
+    await _set(ns, "up/gone", "What up/gone says first.")
+    await _set(ns, "dep/gone", "dep/gone rests on up/gone.")
     await _edges(ch, ns, _CHAIN)
     await ch.execute(
         """
         INSERT INTO loom.operator_edges
             (org, namespace, from_key, to_key, relation, author, created_at, tombstoned_at)
-        SELECT {org:String}, {ns:String}, 'notes/0500000', 'up/gone', 'depends_on', 'fixture',
+        SELECT {org:String}, {ns:String}, 'dep/gone', 'up/gone', 'depends_on', 'fixture',
                now() - toIntervalMonth(number), if(number = 0, now(), NULL)
         FROM numbers(2)
         """,
         params={"org": ORG, "ns": ns},
     )
+    await asyncio.sleep(1.1)  # the second dep/gone was written has passed
+    await _set(ns, "up/gone", "What up/gone says now.")
     return ns
 
 
@@ -229,7 +231,6 @@ async def test_no_edge_page(ch: Any, page: Page, monkeypatch: pytest.MonkeyPatch
     """Fails when a search over namespaces without a counted edge reads the edges more
     than once in a namespace it serves rows from, selects more than one granule of a
     part for each served key, or reads the served rows' histories."""
-    from server.core.ch import query_tag
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.search.handler import handle_memory_search
     from server.memory.store import operator_edges, upstream_reads
@@ -248,7 +249,7 @@ async def test_no_edge_page(ch: Any, page: Page, monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setattr(operator_edges, "counted_edges", edges_of)
     monkeypatch.setattr(upstream_reads, "ladder_versions", ladder)
-    with _tagged(run), _reader_of(page.chained, page.bare):
+    with query_tag(run), _reader_of(page.chained, page.bare):
         out = await handle_memory_search(
             MemorySearchInput(
                 org=ORG,
@@ -267,9 +268,12 @@ async def test_no_edge_page(ch: Any, page: Page, monkeypatch: pytest.MonkeyPatch
     reads = [r for r in await _logged(ch, run) if r["edges"]]
     assert sorted(r["tag"] for r in reads) == sorted(f"{run}.edges.{ns}" for ns in served)
     for r in reads:
-        keys = len(served[r["tag"].removeprefix(f"{run}.edges.")])
+        ns = r["tag"].removeprefix(f"{run}.edges.")
+        if ns == page.chained:
+            # The million edges are there: the served keys fall in every month's part.
+            assert r["parts"] >= MONTHS, r
         # A served key holds no edge, so in a part it falls inside one granule.
-        assert r["marks"] <= keys * r["parts"], r
+        assert r["marks"] <= len(served[ns]) * r["parts"], r
         assert r["read_rows"] <= FINAL_READS * r["marks"] * GRANULE, r
     assert ladders == []
 
@@ -278,7 +282,6 @@ async def test_lister_rows_read(ch: Any, mixed: str, monkeypatch: pytest.MonkeyP
     """Fails when the worklist's walk over a million edges, nine in ten not counted,
     reads more edge rows in a window than `SCAN_ROWS` and what a read takes around its
     range in each part, takes more windows than the edge rows make, or misses a note."""
-    from server.core.ch import query_tag
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.app import upstream_worklist
     from server.memory.app.upstream_worklist import SCAN_ROWS
@@ -300,14 +303,12 @@ async def test_lister_rows_read(ch: Any, mixed: str, monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(operator_edges, "window_end", end)
     monkeypatch.setattr(operator_edges, "counted_edge_window", window)
-    with _tagged(run):
+    with query_tag(run):
         found = await upstream_worklist.evaluate(
             ORG, mixed, scope=WHOLE_NAMESPACE, slice_s=120, mode="list", op="namespace.worklist"
         )
     assert not found.capped
-    assert sorted(f.row.memory_key for f in found.flagged) == [
-        f"real/dep-{i}" for i in range(NOTES)
-    ]
+    assert sorted(f.row.memory_key for f in found.flagged) == [f"dep/{i}" for i in range(NOTES)]
     # No key holds two edges, so a window holds SCAN_ROWS + 1 edge rows, the last one
     # the rest: ten windows for the namespace's EDGES + NOTES.
     assert windows == -(-(EDGES + NOTES) // (SCAN_ROWS + 1))
@@ -346,7 +347,7 @@ async def _health(ch: Any, namespace: str, monkeypatch: pytest.MonkeyPatch) -> A
             counts.append((kwargs["slice_s"], time.perf_counter() - began))
 
     monkeypatch.setattr(upstream_worklist, "evaluate", timed)
-    with _tagged(run):
+    with query_tag(run):
         out = await handle_memory_health(MemoryHealthInput(org=ORG, namespace=namespace))
     reads = [r for r in await _logged(ch, run) if r["edges"]]
     return out.staleness, reads, counts
@@ -362,7 +363,8 @@ async def test_health_without_a_counted_edge(
     assert staleness.upstream_edges is False
     assert counts == []
     [read] = reads
-    assert read["read_rows"] <= EDGES + 2 * read["parts"] * GRANULE, read
+    # Finding no counted edge, the read scans the namespace's edges, and only them.
+    assert EDGES <= read["read_rows"] <= EDGES + 2 * read["parts"] * GRANULE, read
 
 
 async def _cut_count(ch: Any, namespace: str, monkeypatch: pytest.MonkeyPatch) -> Any:
@@ -392,7 +394,8 @@ async def test_health_slice_after_a_deletion(
     ch: Any, tombstoned: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when `memory.health`'s count on a namespace of a million edges whose one
-    counted edge was deleted in a later month partition runs past its slice or counts a
-    note: the edge's older row makes the namespace one that may hold a counted edge."""
+    counted edge was deleted in a later month partition runs past its slice or counts the
+    note the edge's older row would give: that row makes the namespace one that may hold
+    a counted edge."""
     staleness = await _cut_count(ch, tombstoned, monkeypatch)
     assert staleness.upstream_flagged == 0

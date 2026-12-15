@@ -1,26 +1,31 @@
 """What upstream notes add to the reads that carry them, in a namespace of a million edges.
 
-`--build` writes two namespaces of one org through a server, and edges straight into its
-ClickHouse (the `LOOM_CH_*` settings, from the environment or `.env`). Each namespace
-holds the memory `up/policy` and `--dependents` memories (1,000) written to rest on it.
-In `notes` each of them has a `depends_on` edge to `up/policy`, and `precedes` edges
-between other keys, dated over the last `--months` month partitions, bring the namespace
-to `--edges` edges (1,000,000); `baseline` holds no edge. `up/policy` is then revised in
-both, so every dependent in `notes` carries a note. `--other-edges N` also writes N
-`precedes` edges into namespaces of `--edges` edges each beside them, so the edge reads
+`--build` writes three namespaces of one org through a server, and edges straight into
+its ClickHouse (the `LOOM_CH_*` settings, from the environment or `.env`). Each holds the
+memory `up/policy` and `--dependents` memories (1,000) written to rest on it. In `notes`
+each of them has a `depends_on` edge to `up/policy`; `uncounted` holds no counted edge,
+and `baseline` no edge. In `notes` and `uncounted`, `precedes` edges out of keys under
+the dependents' (`dep/0001/<n>`), each dependent's dated over the last `--months` month
+partitions, bring the namespace to `--edges` edges (1,000,000). Edges link memory keys,
+so they sort among a page's keys, and a read of the page's edges selects a granule
+around each of its keys in each part. `up/policy` is then revised in all three, so every
+dependent in `notes` carries a note. `--other-edges N` also writes N `precedes` edges
+into namespaces of `--edges` edges each beside them (`other-000`, ...), so the edge reads
 run in a table of that size.
 
-`--run` sends memory.get (of a dependent), memory.search, memory.health and
-namespace.worklist (`upstream_changed`) `--calls` times to each namespace, a call to
-`notes` then one to `baseline`; first alone, then beside a writer that sets a memory in
-`notes` every `--writer-interval-ms`. For each read and namespace it reports the p50,
-p95 and p99 with the client round trip, and what the requests' statements read
+`--run` reads the dependents `--build` linked, then sends memory.get (of a dependent),
+memory.search, memory.health and namespace.worklist (`upstream_changed`) `--calls` times
+to each namespace, one call to each in turn; first alone, then beside a writer that sets
+a memory in `notes` every `--writer-interval-ms`. For each read and namespace it reports
+the p50, p95 and p99 with the client round trip, and what the requests' statements read
 (`system.query_log` under each request's tag): rows, the rows of the statements that
-read the edges, ClickHouse time and the projections used, each a call; and for `notes`
-the p99 it adds over `baseline`. `--run` exits 1 when a read's p99 in `notes` passes its
-bound (memory.get 25 ms, memory.search 200 ms, memory.health 400 ms,
-namespace.worklist 3,000 ms) or a read in `notes` answered without its notes.
-`--erase` erases every namespace the org holds edges or memories in.
+read the edges, ClickHouse time and the projections used, each a call. For `notes` and
+`uncounted` it reports the p99 they add over `baseline`: in `uncounted` what a page
+without counted edges pays, in `notes` what a page of dependents pays. `--run` exits 1
+when a read's p99 in `notes` passes its bound (memory.get 25 ms, memory.search 200 ms,
+memory.health 400 ms, namespace.worklist 3,000 ms) or a read in `notes` answered without
+its notes. `--erase` erases the namespaces `--build` writes, given the same `--edges` and
+`--other-edges`.
 
 Free: the server runs the fake embedder and the fake LLM, and `--build` refuses a
 ClickHouse that holds another org's memory, so point it only at one started for it.
@@ -59,8 +64,9 @@ from scripts.ops.benchmark import percentile
 SUBJECT = "upstream-note-cost-bench"
 TOKEN_TTL_S = 6 * 3600
 AGENT = "bench"
-NOTES, BASELINE = "notes", "baseline"
-BOTH = (NOTES, BASELINE)
+NOTES, UNCOUNTED, BASELINE = "notes", "uncounted", "baseline"
+# The namespaces holding the same memories, each sent every read.
+NAMESPACES = (NOTES, UNCOUNTED, BASELINE)
 UPSTREAM = "up/policy"
 QUERY = "deploy freeze policy for the release train"
 # The p99 each read is held to in `notes`, in ms.
@@ -81,6 +87,13 @@ class HarnessError(RuntimeError):
 
 def dependent(i: int) -> str:
     return f"dep/{i:04d}"
+
+
+def fixture_namespaces(args: argparse.Namespace) -> list[str]:
+    """The namespaces `--build` writes: `NAMESPACES`, then those holding `--other-edges`
+    at `--edges` each."""
+    others = -(-args.other_edges // args.edges)
+    return [*NAMESPACES, *(f"other-{i:03d}" for i in range(others))]
 
 
 @dataclass(frozen=True)
@@ -104,8 +117,16 @@ def reads(dependents: int) -> list[Read]:
             lambda i: {"query": QUERY},
             lambda out: any(h.get("upstream_changed") for h in out["results"]),
         ),
-        # A count cut at its slice may answer 0: that it ran is the namespace's edges.
-        Read("memory.health", lambda i: {}, lambda out: out["staleness"]["upstream_edges"]),
+        # A count cut at its slice may answer 0: that it ran is the namespace's edges,
+        # and that it answered is a count.
+        Read(
+            "memory.health",
+            lambda i: {},
+            lambda out: (
+                out["staleness"]["upstream_edges"]
+                and out["staleness"]["upstream_flagged"] is not None
+            ),
+        ),
         Read(
             "namespace.worklist",
             lambda i: {"kinds": ["upstream_changed"]},
@@ -144,40 +165,56 @@ async def _own_store(ch: Any, org: str) -> None:
         )
 
 
-async def _edges(ch: Any, org: str, namespace: str, n: int, prefix: str, months: int) -> None:
-    """`n` `precedes` edges in a chain of keys `<prefix>0000000`, `<prefix>0000001`, ...,
-    a share of them in each of the last `months` month partitions."""
+async def _edges(ch: Any, org: str, namespace: str, n: int, under: list[str], months: int) -> None:
+    """`n` `precedes` edges out of keys `<key>/<number>` under the keys `under`, so they
+    sort among them; each key's spread over the last `months` month partitions."""
     await ch.execute(
         f"""
         INSERT INTO loom.operator_edges
             (org, namespace, from_key, to_key, relation, author, created_at)
+        WITH {{under:Array(String)}} AS under, length(under) AS k
         SELECT {{org:String}}, {{ns:String}},
-               concat({{prefix:String}}, leftPad(toString(number), 7, '0')),
-               concat({{prefix:String}}, leftPad(toString(number + 1), 7, '0')),
-               'precedes', 'bench', now() - toIntervalMonth(number % {int(months)})
+               concat(under[number % k + 1], '/', toString(number)),
+               concat(under[number % k + 1], '/', toString(number + k)),
+               'precedes', 'bench', now() - toIntervalMonth(intDiv(number, k) % {int(months)})
         FROM numbers({int(n)})
         """,
-        params={"org": org, "ns": namespace, "prefix": prefix},
+        params={"org": org, "ns": namespace, "under": under},
     )
 
 
-async def _namespaces(ch: Any, org: str) -> list[str]:
+async def _held(ch: Any, org: str, names: list[str]) -> list[str]:
+    """Those of `names` that hold edges or memories in the org."""
     rows = await ch.query_all(
-        "SELECT DISTINCT namespace FROM loom.operator_edges WHERE org = {org:String}"
-        " UNION DISTINCT SELECT DISTINCT namespace FROM loom.memory WHERE org = {org:String}",
-        params={"org": org},
+        "SELECT DISTINCT namespace FROM loom.operator_edges"
+        " WHERE org = {org:String} AND namespace IN {names:Array(String)}"
+        " UNION DISTINCT SELECT DISTINCT namespace FROM loom.memory"
+        " WHERE org = {org:String} AND namespace IN {names:Array(String)}",
+        params={"org": org, "names": names},
     )
     return sorted(str(r["namespace"]) for r in rows)
 
 
+async def _dependents(ch: Any, org: str) -> int:
+    """The memories `--build` linked to `up/policy` in `notes`."""
+    rows = await ch.query_all(
+        "SELECT count() AS n FROM loom.operator_edges FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND to_key = {up:String}"
+        " AND relation = 'depends_on' AND tombstoned_at IS NULL",
+        params={"org": org, "ns": NOTES, "up": UPSTREAM},
+    )
+    return int(rows[0]["n"])
+
+
 async def _reads_of(ch: Any, op: str, request_ids: list[str]) -> dict[str, Any]:
     """What the statements of these requests read, a call."""
+    from server.core import ch_names
+
     await ch.execute("SYSTEM FLUSH LOGS query_log")
     [row] = await ch.query_all(
         """
         SELECT count() AS statements, sum(read_rows) AS rows,
-               sumIf(read_rows, positionCaseInsensitive(query, 'loom.operator_edges') > 0)
-                   AS edge_rows,
+               sumIf(read_rows, has(tables, {edges:String})) AS edge_rows,
                sum(query_duration_ms) AS ch_ms,
                groupUniqArrayArray(projections) AS projections
         FROM system.query_log
@@ -185,7 +222,11 @@ async def _reads_of(ch: Any, op: str, request_ids: list[str]) -> dict[str, Any]:
           AND startsWith(log_comment, {op:String})
           AND splitByChar(' ', log_comment)[2] IN {ids:Array(String)}
         """,
-        params={"op": op + " ", "ids": request_ids},
+        params={
+            "op": op + " ",
+            "ids": request_ids,
+            "edges": f"{ch_names.physical('loom')}.operator_edges",
+        },
     )
     n = max(1, len(request_ids))
     out = {k: round(int(row[k] or 0) / n, 1) for k in ("statements", "rows", "edge_rows")}
@@ -209,36 +250,39 @@ def _build(args: argparse.Namespace, http: httpx.Client) -> None:
     def memory_set(ns: str, key: str, value: str) -> tuple[str, dict[str, Any]]:
         return "memory.set", {"namespace": ns, "agent": AGENT, "memory_key": key, "value": value}
 
-    def link(i: int) -> tuple[str, dict[str, Any]]:
-        body = {"namespace": NOTES, "from_key": dependent(i), "to_key": UPSTREAM}
+    def link(key: str) -> tuple[str, dict[str, Any]]:
+        body = {"namespace": NOTES, "from_key": key, "to_key": UPSTREAM}
         return "memory.link", body | {"relation": "depends_on"}
 
     began = time.monotonic()
+    names = fixture_namespaces(args)
+    dependents = [dependent(i) for i in range(args.dependents)]
     with _clickhouse() as (ch, loop):
         loop.run_until_complete(_own_store(ch, args.org))
-        if loop.run_until_complete(_namespaces(ch, args.org)):
-            raise HarnessError(f"{args.org} holds rows already: run --erase first")
-        for ns in BOTH:
+        if held := loop.run_until_complete(_held(ch, args.org, names)):
+            raise HarnessError(f"{', '.join(held)} hold rows already: run --erase first")
+        for ns in names:
             if not register_bench_namespace_sync(
                 send, org=args.org, namespace=ns, description="upstream note cost fixture"
             ):
                 raise HarnessError(f"{ns} was not registered: nothing is written to it")
-        each([memory_set(ns, UPSTREAM, "Releases freeze on Thursdays.") for ns in BOTH])
+        each([memory_set(ns, UPSTREAM, "Releases freeze on Thursdays.") for ns in NAMESPACES])
         each(
             [
-                memory_set(ns, dependent(i), f"Dependent {i} follows the deploy freeze policy.")
-                for ns in BOTH
-                for i in range(args.dependents)
+                memory_set(ns, key, f"Dependent {key} follows the deploy freeze policy.")
+                for ns in NAMESPACES
+                for key in dependents
             ]
         )
-        each([link(i) for i in range(args.dependents)])
-        chain = args.edges - args.dependents
-        loop.run_until_complete(_edges(ch, args.org, NOTES, chain, "chain/", args.months))
-        for i, start in enumerate(range(0, args.other_edges, args.edges)):
+        each([link(key) for key in dependents])
+        for ns, n in ((NOTES, args.edges - args.dependents), (UNCOUNTED, args.edges)):
+            loop.run_until_complete(_edges(ch, args.org, ns, n, dependents, args.months))
+        others = zip(names[len(NAMESPACES) :], range(0, args.other_edges, args.edges), strict=True)
+        for ns, start in others:
             n = min(args.edges, args.other_edges - start)
-            loop.run_until_complete(_edges(ch, args.org, f"other-{i:03d}", n, "k/", args.months))
+            loop.run_until_complete(_edges(ch, args.org, ns, n, ["k"], args.months))
     time.sleep(1.1)  # the second the links were written has passed
-    each([memory_set(ns, UPSTREAM, "Releases freeze on Wednesdays.") for ns in BOTH])
+    each([memory_set(ns, UPSTREAM, "Releases freeze on Wednesdays.") for ns in NAMESPACES])
     print(f"built in {time.monotonic() - began:.0f} s", flush=True)
 
 
@@ -273,16 +317,20 @@ def _writer(http: httpx.Client, org: str, interval_s: float) -> Iterator[None]:
         thread.join()
 
 
+# What the statements of a read's requests read, a call: `_reads_of` on the run's store.
+ReadsOf = Callable[[str, list[str]], dict[str, Any]]
+
+
 def _measure(
-    args: argparse.Namespace, http: httpx.Client, ch: Any, loop: Any, mode: str, read: Read
+    args: argparse.Namespace, http: httpx.Client, mode: str, read: Read, reads_of: ReadsOf
 ) -> dict[str, Any]:
-    """`read` sent `args.calls` times to each namespace, a call to `notes` then one to
-    `baseline`, and what the calls took and read."""
-    times: dict[str, list[float]] = {ns: [] for ns in BOTH}
-    ids: dict[str, list[str]] = {ns: [] for ns in BOTH}
+    """`read` sent `args.calls` times to each namespace, one call to each in turn, and
+    what the calls took and read."""
+    times: dict[str, list[float]] = {ns: [] for ns in NAMESPACES}
+    ids: dict[str, list[str]] = {ns: [] for ns in NAMESPACES}
     untreated = 0
     for i in range(args.calls):
-        for ns in BOTH:
+        for ns in NAMESPACES:
             took, request_id, out = _call(
                 http, read.op, {"org": args.org, "namespace": ns} | read.body(i)
             )
@@ -291,48 +339,60 @@ def _measure(
             if ns == NOTES and not read.noted(out):
                 untreated += 1
     row: dict[str, Any] = {"mode": mode, "op": read.op, "untreated": untreated}
-    for ns in BOTH:
+    for ns in NAMESPACES:
         spread = {f"p{p}_ms": round(percentile(times[ns], p / 100), 1) for p in (50, 95, 99)}
-        row[ns] = spread | loop.run_until_complete(_reads_of(ch, read.op, ids[ns]))
-    row["added_p99_ms"] = round(row[NOTES]["p99_ms"] - row[BASELINE]["p99_ms"], 1)
+        row[ns] = spread | reads_of(read.op, ids[ns])
+    for ns in (NOTES, UNCOUNTED):
+        row[ns]["added_p99_ms"] = round(row[ns]["p99_ms"] - row[BASELINE]["p99_ms"], 1)
     row["over"] = row[NOTES]["p99_ms"] > BOUNDS_MS[read.op]
     return row
 
 
-def _measure_all(args: argparse.Namespace, http: httpx.Client) -> list[dict[str, Any]]:
+def _measure_all(
+    args: argparse.Namespace, http: httpx.Client, dependents: int, reads_of: ReadsOf
+) -> list[dict[str, Any]]:
     results = []
-    with _clickhouse() as (ch, loop):
-        for mode in ("alone", "writer"):
-            beside = (
-                _writer(http, args.org, args.writer_interval_ms / 1000)
-                if mode == "writer"
-                else nullcontext()
-            )
-            with beside:
-                for read in reads(args.dependents):
-                    results.append(_measure(args, http, ch, loop, mode, read))
-                    print(json.dumps(results[-1]), flush=True)
+    for mode in ("alone", "writer"):
+        beside = (
+            _writer(http, args.org, args.writer_interval_ms / 1000)
+            if mode == "writer"
+            else nullcontext()
+        )
+        with beside:
+            for read in reads(dependents):
+                results.append(_measure(args, http, mode, read, reads_of))
+                print(json.dumps(results[-1]), flush=True)
     return results
 
 
 def _report(results: list[dict[str, Any]]) -> str:
     lines = [
-        "| Mode | Read | p50 | p95 | p99 | Bound | Added p99 | Rows a call | Edge rows a call |"
-        " Statements a call |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| Mode | Read | Namespace | p50 | p95 | p99 | Bound | Added p99 | Rows a call |"
+        " Edge rows a call | Statements a call |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for r in results:
-        n = r[NOTES]
-        lines.append(
-            f"| {r['mode']} | {r['op']} | {n['p50_ms']} | {n['p95_ms']} | {n['p99_ms']}"
-            f" | {BOUNDS_MS[r['op']]} | {r['added_p99_ms']} | {n['rows']:,}"
-            f" | {n['edge_rows']:,} | {n['statements']} |"
-        )
+        for ns in (NOTES, UNCOUNTED):
+            n = r[ns]
+            bound = BOUNDS_MS[r["op"]] if ns == NOTES else "-"
+            lines.append(
+                f"| {r['mode']} | {r['op']} | {ns} | {n['p50_ms']} | {n['p95_ms']}"
+                f" | {n['p99_ms']} | {bound} | {n['added_p99_ms']} | {n['rows']:,}"
+                f" | {n['edge_rows']:,} | {n['statements']} |"
+            )
     return "\n".join(lines)
 
 
 def _run(args: argparse.Namespace, http: httpx.Client) -> int:
-    results = _measure_all(args, http)
+    with _clickhouse() as (ch, loop):
+        dependents = loop.run_until_complete(_dependents(ch, args.org))
+        if not dependents:
+            raise HarnessError(f"{NOTES} holds no memory linked to {UPSTREAM}: run --build first")
+
+        def reads_of(op: str, request_ids: list[str]) -> dict[str, Any]:
+            return loop.run_until_complete(_reads_of(ch, op, request_ids))
+
+        results = _measure_all(args, http, dependents, reads_of)
     memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -341,7 +401,7 @@ def _run(args: argparse.Namespace, http: httpx.Client) -> int:
             {
                 "machine": {"cores": os.cpu_count(), "memory_gb": round(memory / 2**30)},
                 "calls": args.calls,
-                "dependents": args.dependents,
+                "dependents": dependents,
                 "results": results,
             },
             indent=2,
@@ -381,8 +441,10 @@ def main(argv: list[str] | None = None) -> int:
     step.add_argument("--build", action="store_true", help="write the fixture")
     step.add_argument("--run", action="store_true", help="send the reads and report")
     step.add_argument("--erase", action="store_true", help="erase the fixture")
-    p.add_argument("--edges", type=int, default=1_000_000, help="edges in `notes`")
-    p.add_argument("--dependents", type=int, default=1_000, help="rows resting on up/policy")
+    p.add_argument("--edges", type=int, default=1_000_000, help="edges in a namespace")
+    p.add_argument(
+        "--dependents", type=int, default=1_000, help="memories resting on up/policy (--build)"
+    )
     p.add_argument("--months", type=int, default=12, help="month partitions the edges span")
     p.add_argument("--other-edges", type=int, default=0, help="edges in other namespaces")
     p.add_argument("--calls", type=int, default=100, help="calls a read and namespace")
@@ -401,8 +463,7 @@ def main(argv: list[str] | None = None) -> int:
             elif args.run:
                 return _run(args, http)
             else:
-                with _clickhouse() as (ch, loop):
-                    names = loop.run_until_complete(_namespaces(ch, args.org))
+                names = fixture_namespaces(args)
                 send = functools.partial(post_json, http, timeout_s=600)
                 if erase_bench_namespaces_sync(send, org=args.org, namespaces=names) != len(names):
                     raise HarnessError("the erasure was refused: see the command logged above")
