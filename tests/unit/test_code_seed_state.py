@@ -220,7 +220,7 @@ async def test_forget_retries_and_raises_when_the_delete_does_not_land(
     await seed_state.offer(ORG, NS, ["code-main"])
     original = seed_control.delete_if
 
-    async def refused(key: str, rev: int) -> bool:
+    async def refused(key: str, rev: int, gen: str) -> bool:
         return False
 
     seed_control.delete_if = refused

@@ -207,17 +207,18 @@ async def complete(org: str, ns: str, **fields: Any) -> None:
         raise SeedMoved(f"{ns}: the build ended before it could complete")
 
 
-async def _delete_verified(state: cs.ControlStore, key: str, rev: int) -> None:
-    """Delete `key` at its revision, re-reading and retrying a lost race; raise when it is
-    still there after the retries, so the erasure step fails and is run again."""
-    cur_rev = rev
+async def _delete_verified(state: cs.ControlStore, key: str, rev: int, gen: str) -> None:
+    """Delete `key` at its revision and incarnation, re-reading and retrying a lost race;
+    raise when it is still there after the retries, so the erasure step fails and is run
+    again."""
+    cur_rev, cur_gen = rev, gen
     for _ in range(3):
-        if await state.delete_if(key, cur_rev):
+        if await state.delete_if(key, cur_rev, cur_gen):
             return
         cur = await state.read(key)
         if cur is None:
             return
-        cur_rev = cur.rev
+        cur_rev, cur_gen = cur.rev, cur.gen
     if await state.read(key) is not None:
         from server.core.errors import OverloadedError
 
@@ -228,7 +229,7 @@ async def forget(org: str, ns: str) -> None:
     """Delete the namespace's document, verifying it is gone (raising to retry otherwise)."""
     state = cs.control_state()
     if (doc := await state.read(key_for(org, ns))) is not None:
-        await _delete_verified(state, doc.key, doc.rev)
+        await _delete_verified(state, doc.key, doc.rev, doc.gen)
 
 
 async def forget_org(org: str) -> int:
@@ -236,7 +237,7 @@ async def forget_org(org: str) -> int:
     state = cs.control_state()
     docs = await state.read_prefix(f"{PREFIX}{org}:")
     for doc in docs:
-        await _delete_verified(state, doc.key, doc.rev)
+        await _delete_verified(state, doc.key, doc.rev, doc.gen)
     return len(docs)
 
 

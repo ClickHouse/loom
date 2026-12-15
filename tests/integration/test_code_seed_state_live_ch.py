@@ -122,7 +122,7 @@ async def test_the_sweep_takes_only_the_documents_of_namespaces_with_no_head(wor
         assert doc is not None  # `note` stamps `at`: write the old time back for the test
         from server.core.control_state import control_state
 
-        await control_state().cas(doc.key, doc.rev, {**doc.body, "at": old})
+        await control_state().cas(doc.key, doc.rev, doc.gen, {**doc.body, "at": old})
 
     for ns in (built, gone):
         await _stale(ns)

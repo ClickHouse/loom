@@ -72,7 +72,9 @@ def _world(
                 (str(row.get("value") or ""), int(row.get("version", 0))) if row else ("", 0)
             )
             out.append(
-                Versioned(seed_state.key_for(org, ns), rev, "", {"phase": phase}) if row else None
+                Versioned(seed_state.key_for(org, ns), rev, "", "", {"phase": phase})
+                if row
+                else None
             )
         return out
 
