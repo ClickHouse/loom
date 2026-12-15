@@ -95,6 +95,8 @@ _NOISE: frozenset[str] = frozenset(
 )
 _OWN_RECEIVERS = frozenset({"this", "super"})
 _COMMENTS = frozenset({"comment", "block_comment"})
+# the nodes beside a file's package clauses that are no code of a package
+_NO_CODE = frozenset({"import_declaration", *_COMMENTS})
 # the definitions whose `name` declares a type, by kind and the keyword of its signature
 _TYPES: dict[str, tuple[str, str]] = {
     "class_definition": (KIND_CLASS, "class"),
@@ -319,7 +321,7 @@ class _ScalaWalk(LaneWalk):
             self.text(c) for c in node.named_children if c.type in ("type_parameters", "parameters")
         )
         returns = node.child_by_field_name("return_type")
-        inner = self.declare(
+        return self.declare(
             node,
             name,
             KIND_FUNCTION,
@@ -329,12 +331,6 @@ class _ScalaWalk(LaneWalk):
             return_type=squash(self.text(returns)) if returns is not None else "",
             doc=self.doc_above(),
         )
-        parent = node.parent
-        if parent is not None and parent.type == "extension_definition":
-            # the extension's parameters (its receiver) are the function's own
-            for params in parent.children_by_field_name("parameters"):
-                self._local(params, inner)
-        return inner
 
     def _call(self, node: Any, frame: Frame) -> None:
         """The site a call names: a bare word, a member on a receiver (`a.f(x)`) or a
@@ -480,13 +476,16 @@ def _declaration_records(
 
 def import_list(pf: ParsedFile) -> tuple[list[str], list[jvm_imports.JvmImport]]:
     """(packages in force, import records) for F1, file-wide whatever an import's scope.
-    The packages: the file-level package (`package a.b` then `package c` is `a.b.c`, '' with
-    no clause), the outer ones of its chain (`a.b`), then each packaging block's. Each
-    import's specifiers are built under the package in force where it is written."""
+    The packages: the file-level package (`package a.b` then `package c` is `a.b.c`), the
+    outer ones of its chain (`a.b`), then each packaging block's; '' for a file with no
+    package clause, and none for a file with code both in and outside packaging blocks,
+    since a site there may be in the empty package or in a block's. Each import's
+    specifiers are built under the package in force where it is written."""
     if pf.tree is None:
         return [""], []
     chain: list[str] = []
     blocks: list[str] = []
+    loose = False  # code at the top level beside the package clauses and imports
     found: list[tuple[Any, str]] = []
     values: set[str] = {"this", "super"}
     stack: list[tuple[Any, str, bool]] = [(pf.tree.root_node, "", True)]
@@ -502,6 +501,7 @@ def import_list(pf: ParsedFile) -> tuple[list[str], list[jvm_imports.JvmImport]]
         later: list[tuple[Any, str, bool]] = []
         for child in node.named_children:
             if child.type != "package_clause":
+                loose = loose or (top and child.type not in _NO_CODE)
                 later.append((child, package, False))
                 continue
             name_node = child.child_by_field_name("name")
@@ -515,8 +515,10 @@ def import_list(pf: ParsedFile) -> tuple[list[str], list[jvm_imports.JvmImport]]
                 package = inner
                 (chain if top else blocks).append(inner)
         stack.extend(reversed(later))
-    packages = list(dict.fromkeys([*(reversed(chain) if chain else [""]), *blocks]))
-    return packages, [r for n, pk in found for r in _declaration_records(pf, n, pk, values)]
+    records = [r for n, pk in found for r in _declaration_records(pf, n, pk, values)]
+    if loose and blocks and not chain:
+        return [], records
+    return list(dict.fromkeys([*reversed(chain), *blocks])) or [""], records
 
 
 def type_origins(

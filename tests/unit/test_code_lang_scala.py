@@ -252,7 +252,7 @@ def test_heritage_and_f1_implicit_types() -> None:
     }
 
 
-def test_f1_a_single_import_binds_nothing_until_s2() -> None:
+def test_f1_a_single_import_binds_nothing_while_scala_imports_do_not_resolve() -> None:
     item = ("item", "src.main.scala.com.acme.model.Item::Item", "class")
     pf = _use("object Use { val i = Item(1) }", head="import com.acme.model.Item")
     assert _bound(pf, {"Item": [item]}, {"src/main/scala/com/acme/model/Item.scala"}) == set()
@@ -300,6 +300,51 @@ def test_f1_a_repository_wildcard_is_read_through_its_directory() -> None:
     }
 
 
+def test_f1_another_subprojects_copy_of_a_wildcards_package_binds_nothing() -> None:
+    ledger = "app/src/main/scala/com/acme/billing/Ledger.scala"
+    item = ("item", "app.src.main.scala.com.acme.model.Item::Item", "class")
+    core = ("core", "core.src.main.scala.com.acme.model.Order::Order", "class")
+    own = ("own", "app.src.main.scala.com.acme.billing.Order::Order", "class")
+    present = {
+        "app/src/main/scala/com/acme/model/Item.scala",
+        "core/src/main/scala/com/acme/model/Order.scala",
+        "app/src/main/scala/com/acme/billing/Order.scala",
+    }
+    pf = parse_scala(
+        ledger,
+        b"package com.acme.billing\nimport com.acme.model._\n"
+        b"object Ledger { val i = Item(2); val o = Order(1) }\n",
+    )
+    # the wildcard's `Order` outranks the own package's, and core's copy of the wildcard's
+    # package, outside the file's roots, may hold the one in force: `Order` binds neither
+    assert _bound(pf, {"Item": [item], "Order": [core, own]}, present) == {
+        ("calls", _qn("Ledger", ledger), item[1], 0.6)
+    }
+
+
+def test_f1_packaging_blocks_put_only_their_packages_in_force() -> None:
+    wiring = "src/main/scala/app/Wiring.scala"
+    table = {
+        "Base": [
+            ("app", "src.main.scala.app.Base::Base", "class"),
+            ("acme", "src.main.scala.com.acme.Base::Base", "class"),
+        ]
+    }
+    present = {"src/main/scala/app/Base.scala", "src/main/scala/com/acme/Base.scala"}
+    blocks = parse_scala(wiring, b"package com.acme {\n  class Svc extends Base\n}\n")
+    assert import_list(blocks)[0] == ["com.acme"]
+    # code in a named package does not see the empty package's `Base`
+    assert _bound(blocks, table, present) == {
+        ("inherits", _qn("Svc", wiring), "src.main.scala.com.acme.Base::Base", 0.6)
+    }
+    # beside code outside every block, a site may be in either package: none in force
+    mixed = parse_scala(
+        wiring, b"package com.acme {\n  class Svc extends Base\n}\nclass Other extends Base\n"
+    )
+    assert import_list(mixed)[0] == []
+    assert _bound(mixed, table, present) == set()
+
+
 def test_f1_another_language_of_the_same_name_binds_nothing() -> None:
     table = {
         "Widget": [
@@ -341,7 +386,7 @@ def test_qualified_types_give_no_site() -> None:
     assert sites == [("Base", "heritage")]
 
 
-def test_f1_a_repository_object_wildcard_is_foreign_until_s2() -> None:
+def test_f1_a_repository_object_wildcard_is_foreign_while_its_file_is_unresolved() -> None:
     item = ("item", "src.main.scala.com.acme.billing.Item::Item", "class")
     present = {f"{PKG}/Item.scala", "src/main/scala/com/acme/syntax.scala"}
     body = "object Use { val i = Item(1) }"
@@ -458,8 +503,8 @@ extension (fmt: Folio => String) def show(f: Folio): String = fmt(f) + label(f)
         ("function", "src.G::show", "(f: Folio)"),
     ]
     sites = [(name, kind, owner) for _line, name, kind, owner in reference_sites(pf)]
-    # the alias's expression reads from the file; an extension's parameter is a local of
-    # its `def`s
+    # the alias's expression reads from the file; an extension's parameter joins the
+    # values of the code around it
     assert sites == [("Ordering", "heritage", 0), ("make", "bare", -1), ("label", "bare", 2)]
 
 
