@@ -327,8 +327,9 @@ async def _drop_answer_keys(conn: Any, gone: Sequence[tuple[str, str]]) -> None:
 
 
 async def drop_org_answer_keys(conn: Any, org: str) -> int:
-    """Delete the keys of the org's answers the transaction deleted before, which may be
-    a day of them: how many went."""
+    """Delete every answer key of the org whose answer row is gone (each key goes with its
+    row, so these are the keys of the rows this transaction deleted, which may be a day of
+    them): how many went."""
     done = await conn.execute(_DROP_ORG_ANSWER_KEYS, org)
     return int(done.split()[-1])
 

@@ -828,9 +828,23 @@ def test_a_plain_answer_replays_as_stored() -> None:
     assert (hit.status_code, hit.body) == (201, {"value": "v"})
 
 
-def test_the_boot_seals_every_table_a_writer_seals() -> None:
-    """A module that seals (`seal`, `seal_fields`) declares the tables it seals for the
-    boot (`SealedTable`), and the boot seals every table declared."""
+def _sealed_table_name(call: ast.Call, path: Path) -> str:
+    """The table a `SealedTable(...)` call names, as its first argument or `table=`."""
+    if call.args:
+        arg = call.args[0]
+    else:
+        arg = next((k.value for k in call.keywords if k.arg == "table"), None)
+    assert isinstance(arg, ast.Constant) and isinstance(arg.value, str), (
+        f"{path}:{call.lineno} names its SealedTable's table by no string literal"
+    )
+    return arg.value
+
+
+def test_the_boot_seals_every_table_a_sealing_module_declares() -> None:
+    """A module that uses the seal primitives (`seal`, `seal_fields`) declares the tables
+    it seals for the boot (`SealedTable`), and the boot seals every table declared. A
+    store that seals through such a module's helpers (`seal_document`, `sealed_rows`) is
+    not checked itself: that module's declared tables stand for it."""
     declared: set[str] = set()
     for path in (ROOT / "server").rglob("*.py"):
         if path == ROOT / "server/core/seal.py":
@@ -843,12 +857,11 @@ def test_the_boot_seals_every_table_a_writer_seals() -> None:
             for n in ast.walk(tree)
         )
         tables = {
-            n.args[0].value
+            _sealed_table_name(n, path)
             for n in ast.walk(tree)
             if isinstance(n, ast.Call)
             and isinstance(n.func, ast.Name)
             and n.func.id == "SealedTable"
-            and isinstance(n.args[0], ast.Constant)
         }
         assert tables or not seals, f"{path} seals, and declares no table for the boot"
         declared |= tables

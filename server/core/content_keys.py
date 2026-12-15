@@ -88,8 +88,9 @@ _PAGE_ROWS = 1000
 _PAGE_BYTES = 32 << 20
 
 
-def _names(sealed: SealedTable) -> str:
-    return ", ".join(c for c, _ in sealed.key)
+def _names(sealed: SealedTable) -> list[str]:
+    """The columns of the primary key of `sealed`, in order."""
+    return [c for c, _ in sealed.key]
 
 
 def _page(sealed: SealedTable, after: tuple[Any, ...] | None) -> str:
@@ -98,7 +99,7 @@ def _page(sealed: SealedTable, after: tuple[Any, ...] | None) -> str:
     `limit` rows, and past the first only while the rows before stored under `max_bytes`.
     `pg_column_size` reads a large value's TOAST pointer, not the value, so the statement
     reads no document."""
-    names = _names(sealed)
+    names = ", ".join(_names(sealed))
     n = len(sealed.key) if after is not None else 0
     places = ", ".join(f"${i + 1}" for i in range(n))
     cursor = f"({names}) > ({places}) AND " if after is not None else ""
@@ -115,7 +116,7 @@ def _page(sealed: SealedTable, after: tuple[Any, ...] | None) -> str:
 def _plain_rows(sealed: SealedTable) -> str:
     """The rows of `sealed` with the keys given that are stored plain, locked in key
     order, as a writer locks them."""
-    names = _names(sealed)
+    names = ", ".join(_names(sealed))
     arrays = ", ".join(f"${i + 1}::{t}[]" for i, (_, t) in enumerate(sealed.key))
     selected = ", ".join([names, *(f"t.{c}" for c in sealed.extra), f"t.{sealed.column}"])
     return (
@@ -128,7 +129,7 @@ def _plain_rows(sealed: SealedTable) -> str:
 def _update(sealed: SealedTable) -> str:
     """The statement that stores the sealed values of rows of `sealed` in place: it
     changes no head's liveness (`tests/unit/test_org_quota_census.py`)."""
-    table, names = sealed.table, [c for c, _ in sealed.key]
+    table, names = sealed.table, _names(sealed)
     arrays = ", ".join(f"${i + 1}::{t}[]" for i, (_, t) in enumerate(sealed.key))
     n = len(sealed.key) + 1
     return (
@@ -143,7 +144,7 @@ async def seal_plain(
 ) -> tuple[int, tuple[Any, ...] | None]:
     """Seal the plain rows of the next page of `sealed` after `after` (`_page`), in this
     transaction: how many, and the key of the page's last row (None: no row was left)."""
-    names = [c for c, _ in sealed.key]
+    names = _names(sealed)
     page = await conn.fetch(_page(sealed, after), *(after or ()), limit, max_bytes)
     if not page:
         return 0, None

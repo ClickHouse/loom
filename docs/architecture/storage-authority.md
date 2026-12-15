@@ -529,6 +529,15 @@ after every table a sealed row lives in, then rewrites the partition. The cipher
 freed pages, the WAL and base backups is unreadable once the rewrite has run and the base
 backups and WAL archived before it have expired.
 
+What the rewrites cost a cell is its rate of erasures that delete a key times the read stall
+of one rewrite, the time reads wait behind its lock requests. Replay-answer keys share
+`loom.content_keys` while, measured with `pg_repack` 1.5.3 on managed Postgres against a key
+partition of at least 1 GB, no lock request waits over 200 ms and that product stays under
+36 s in a cell's busiest hour. That is a hundredth of the hour, so fewer than one read in a
+hundred waits behind a rewrite and the wait stays out of the read p99; at 200 ms for each of
+a rewrite's three lock requests, the bar admits about 60 such erasures an hour. Past it,
+replay-answer keys need a table of their own, whose rewrite holds back only replays.
+
 A knowledge document's head and delivery rows hold its text sealed the same way
 (`server/knowledge/domain/sealed_documents.py`): `content` and `description` go in `enc`,
 and every other field stays plain. The title stays plain, as a memory's key does: listings

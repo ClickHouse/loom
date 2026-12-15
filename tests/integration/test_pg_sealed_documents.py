@@ -274,6 +274,35 @@ async def test_a_dropped_last_row_takes_its_sources_key(conn: Any) -> None:
     assert ("n", name_key_id("kb://b")) in await _keys(conn)
 
 
+async def test_a_read_leaves_an_unbacked_head_while_a_commit_holds_its_namespace(
+    conn: Any, dsn: str
+) -> None:
+    """A read only tries the namespace's document lock before it drops an unbacked head:
+    while a commit holds it, the head and its key stay and the read does not wait, and a
+    read after the commit drops them."""
+    import asyncpg
+
+    await _seal(conn)
+    # No delivery is owed, so nothing holds the head back but the lock.
+    await conn.execute(
+        "DELETE FROM loom.knowledge_deliveries WHERE namespace = 'n' AND source_uri = 'kb://a'"
+    )
+    commit = await asyncpg.connect(dsn)
+    try:
+        async with commit.transaction():
+            await commit.execute(
+                f"SELECT pg_advisory_xact_lock_shared({pg.KNOWLEDGE_LOCK_KEY})", "o", "n"
+            )
+            await asyncio.wait_for(pg_documents.drop_unbacked("o", "n", "kb://a", 3), 5)
+            assert "kb://a" in await pg_documents.heads("o", "n", ["kb://a"])
+            assert ("n", name_key_id("kb://a")) in await _keys(conn)
+    finally:
+        await commit.close()
+    await pg_documents.drop_unbacked("o", "n", "kb://a", 3)
+    assert await pg_documents.heads("o", "n", ["kb://a"]) == {}
+    assert ("n", name_key_id("kb://a")) not in await _keys(conn)
+
+
 @pytest.mark.parametrize("user_id", [None, "u1"])
 async def test_an_erasure_deletes_the_key_a_source_clickhouse_alone_holds_kept(
     conn: Any, monkeypatch: pytest.MonkeyPatch, user_id: str | None
