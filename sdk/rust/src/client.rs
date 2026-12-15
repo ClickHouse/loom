@@ -817,7 +817,10 @@ impl Client {
                             log::error!(target: "clickhouse_loom", "{op} invalid_response status={} attempts={sent} rid={request_id}", status.as_u16());
                         }
                         return match result {
-                            Ok(data) => Ok((CallResult { data, metadata }, token)),
+                            Ok(data) => {
+                                metadata.record_notes(&bytes);
+                                Ok((CallResult { data, metadata }, token))
+                            }
                             Err(error) => Err(CallFailure {
                                 error,
                                 metadata: Some(Box::new(metadata)),

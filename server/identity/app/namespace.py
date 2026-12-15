@@ -756,6 +756,7 @@ async def handle_namespace_register(
             document_repo=input.document_repo,
             document_auto_anchors=input.document_auto_anchors,
             protected_prefixes=input.protected_prefixes,
+            document_review=input.document_review,
         )
         setter = document_rules.review_setter()
         if change is not None:

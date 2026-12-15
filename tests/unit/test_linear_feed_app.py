@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.clients.github_feed import Batch, FeedProviderError
+from server.clients.github_feed import Batch, FeedProviderError, FeedTokenRefused
 from server.tracker.app import github_feed as app
 from server.tracker.app import linear_feed
 from server.tracker.domain import linear_feed as domain
@@ -351,6 +351,25 @@ async def test_provider_failure_hides_and_keeps_the_cursor(env, monkeypatch):
     with pytest.raises(FeedProviderError):
         await sync()
     assert env.row["available"] == 0 and env.row["cursors"] == "{}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusing", ["team", "pages"])
+async def test_a_refused_key_hides_the_team_and_asks_once(env, monkeypatch, refusing):
+    await configure()
+    refusal = AsyncMock(side_effect=FeedTokenRefused("Linear feed CredentialRefused"))
+    team = refusal if refusing == "team" else AsyncMock(return_value=TEAM_DATA)
+    pages = refusal if refusing == "pages" else AsyncMock(return_value=Batch([], True))
+    monkeypatch.setattr(linear_feed.client, "team", team)
+    monkeypatch.setattr(linear_feed.client, "pages", pages)
+    with pytest.raises(FeedTokenRefused):
+        await sync()
+    # A Linear key has nothing to renew it: the refused request is not sent again.
+    assert team.await_count == 1
+    assert pages.await_count == (1 if refusing == "pages" else 0)
+    assert env.row["available"] == 0 and env.row["cursors"] == "{}"
+    assert env.row["token_enc"] == "sealed:lin_api_key"
+    assert not any(rows for _, rows, _, _ in env.records)
 
 
 @pytest.mark.asyncio

@@ -70,6 +70,28 @@ Delete a collection with what it holds: a purging erasure of the namespace (docu
 | `erasure_id` | `str` | The erasure of what the collection held; `erasure.status` follows it. |
 | `erasure_status` | `str` | That erasure's outcome: `completed`, `failed` while the recovery worker retries it, or `in_progress` while another run of it is still at work or when the call stopped it a minute before its write deadline, for the recovery worker to resume… |
 
+## `collection.document_rules_set`
+
+Set a collection's rules for its documents: Agent drafts, protected prefixes, automatic anchors and the repository its documents describe.
+
+`POST /v1/collection.document_rules_set` · not served over MCP · role `admin` · idempotent · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | A collection (a `col-` name); a namespace takes its rules on `namespace.register`. |
+| `document_review` | `Literal['off', 'agent_drafts'] \| None` | `None` | Agent drafts: `agent_drafts` holds an agent's text edit of a published document here as a draft a person publishes or rejects, and refuses its other changes to one; `off` publishes them. |
+| `protected_prefixes` | `list[str] \| None` | `None` | The address prefixes under which only a person may change a document, created or existing ('' covers every document): the whole list, replacing the stored one. |
+| `document_auto_anchors` | `bool \| None` | `None` | Whether names written as code in this collection's documents become anchors (automatic anchors). |
+| `document_repo` | `str \| None` | `None` | The repository this collection's documents describe when they name none themselves: a repository id, `owner/name` or a remote URL the caller reads. '' clears it; None keeps the stored value. |
+| `client_channel` | `Literal['dashboard', 'cli', 'cli_unattended', 'http']` | `'http'` | The client the person set the rules from, for the audit row. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `namespace` | `str` | The namespace the op reads or writes. |
+| `rules` | `DocumentRulesOut` | The collection's rules as stored after the call. |
+| `children_without` | `list[str]` | The collections inside this one, at any depth, that the caller reaches and that lack a rule this call set (a prefix or Agent drafts they do not hold, another automatic anchors switch or repository), nearest first, then by name, at most 100… |
+
 ## `collection.list`
 
 List the collections the caller can read, by name.

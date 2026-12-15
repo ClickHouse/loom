@@ -31,6 +31,7 @@ from server.code.domain.rename.facts import (
 
 IDENT_TYPES = frozenset({"identifier"})
 BUILTINS = frozenset(dir(builtins))  # what a read no binding reaches may find
+ELEMENT_TAGS: frozenset[str] = frozenset()  # no node names an element (`Occ.tag`)
 # The nodes that always open a scope. A def's or class's `type_parameters` opens one too,
 # the annotation scope of its type parameters (PEP 695); a type alias statement is the
 # annotation scope of its own.
@@ -430,6 +431,11 @@ def _target_role(node: Any) -> tuple[Role, VarKind | None]:
     if t == "delete_statement":
         return "decl", "del"
     return "ref", None
+
+
+def space(role: Role, kind: VarKind | None) -> str:
+    """Python binds one namespace: every read finds every binding."""
+    return ""
 
 
 def redirect(node: Any) -> str:
@@ -833,6 +839,12 @@ def star_imports(root: Any, source: bytes) -> tuple[str, ...]:
         elif node.type in _COMPOUND:
             todo.extend(reversed(node.named_children))
     return tuple(out)
+
+
+def module_specs(source: bytes) -> tuple[str, ...]:
+    """No specifiers: Python's import ladder resolves a module against the includes on
+    its own, and no other import of the file explains an include away (`modules._python`)."""
+    return ()
 
 
 # ---------------------------------------------------------------------------- resolve

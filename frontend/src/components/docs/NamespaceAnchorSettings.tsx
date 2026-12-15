@@ -1,14 +1,15 @@
-import { useId, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { Select } from "@clickhouse/click-ui/Select";
 import { Switch } from "@clickhouse/click-ui/Switch";
-import type { CodeRepoSummary, DocumentRulesOut, RegisterResult } from "../../api";
+import type { CodeRepoSummary, DocumentRulesOut } from "../../api";
 import { docsText } from "../../lib/docsText";
 import { notApplied } from "../../lib/notApplied";
 import { NO_REPO, repoValue, useReadableRepos } from "../../lib/readableRepos";
 import { Alert } from "../ui";
 
-/** One field of the namespace's document rules, as `namespace.register` takes it. */
-export type DocumentRulesPatch = { document_repo: string } | { document_auto_anchors: boolean };
+/** One anchor field of a place's document rules, as `namespace.register` and
+ *  `collection.document_rules_set` take it. */
+export type AnchorRulesPatch = { document_repo: string } | { document_auto_anchors: boolean };
 
 export interface NamespaceAnchorSettingsProps {
   org: string;
@@ -18,7 +19,9 @@ export interface NamespaceAnchorSettingsProps {
   /** Why the fields are locked, for a caller who cannot manage the namespace. */
   lockedReason: string | null;
   /** Saves the one changed field; null when the save failed and the caller said so. */
-  save: (patch: DocumentRulesPatch) => Promise<RegisterResult | null>;
+  save: (patch: AnchorRulesPatch) => Promise<{ ignored_args?: string[] | null } | null>;
+  /** The place's other document rules, shown first in the same section. */
+  children?: ReactNode;
 }
 
 /** The listed repository the rules name: by the reference written, else by its name. */
@@ -32,12 +35,20 @@ function chosenRepo(rules: DocumentRulesOut, repos: readonly CodeRepoSummary[]):
 }
 
 /**
- * A namespace's rules for its documents' anchors: Automatic anchors, and the repository
- * its documents describe when they name none, with that repository's exclusions read-only.
- * Each change saves the one field; a server a release behind that ignores it says so
- * (FR-81) rather than reading as saved.
+ * A place's rules for its documents' anchors: Automatic anchors, and the repository its
+ * documents describe when they name none, with that repository's exclusions read-only.
+ * A namespace's Settings dialog and a collection's Document rules dialog both show it,
+ * with the place's other rules as its children. Each change saves the one field; a
+ * server a release behind that ignores it says so (FR-81) rather than reading as saved.
  */
-export function NamespaceAnchorSettings({ org, rules, locked, lockedReason, save }: NamespaceAnchorSettingsProps) {
+export function NamespaceAnchorSettings({
+  org,
+  rules,
+  locked,
+  lockedReason,
+  save,
+  children,
+}: NamespaceAnchorSettingsProps) {
   const id = useId();
   const [ignored, setIgnored] = useState("");
   // The repositories are read only from a server that serves the rules.
@@ -45,7 +56,7 @@ export function NamespaceAnchorSettings({ org, rules, locked, lockedReason, save
   if (!rules) return null;
   const chosen = chosenRepo(rules, repos);
   const exclusions = chosen?.documents?.auto_anchor_exclude ?? [];
-  const send = async (patch: DocumentRulesPatch) => {
+  const send = async (patch: AnchorRulesPatch) => {
     const answer = await save(patch);
     const field = answer ? notApplied(answer, Object.keys(patch))[0] : undefined;
     setIgnored(field ?? "");
@@ -63,6 +74,7 @@ export function NamespaceAnchorSettings({ org, rules, locked, lockedReason, save
         {docsText("ui.settings.group")}
       </h3>
       {locked && lockedReason && <p className="m-0 text-xs text-text-muted">{lockedReason}</p>}
+      {children}
       <div>
         <Switch
           checked={rules.document_auto_anchors}

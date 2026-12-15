@@ -5256,6 +5256,26 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::CollectionCreateOutput>, crate::CallFailure> {
         self.call("collection.create", &request, options).await
     }
+    /// Call `collection.document_rules_set`.
+    pub async fn collection_document_rules_set(
+        &self,
+        request: crate::CollectionDocumentRulesSetInput,
+    ) -> Result<crate::CollectionDocumentRulesSetOutput, crate::Error> {
+        self.collection_document_rules_set_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `collection.document_rules_set` with per-request options and metadata.
+    pub async fn collection_document_rules_set_with_options(
+        &self,
+        request: crate::CollectionDocumentRulesSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CollectionDocumentRulesSetOutput>, crate::CallFailure>
+    {
+        self.call("collection.document_rules_set", &request, options)
+            .await
+    }
     /// Call `collection.move`.
     pub async fn collection_move(
         &self,
@@ -6444,6 +6464,24 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::RunGetOutput>, crate::CallFailure> {
         self.call("run.get", &request, options).await
+    }
+    /// Call `run.active`.
+    pub async fn run_active(
+        &self,
+        request: crate::RunActiveInput,
+    ) -> Result<crate::RunActiveOutput, crate::Error> {
+        self.run_active_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `run.active` with per-request options and metadata.
+    pub async fn run_active_with_options(
+        &self,
+        request: crate::RunActiveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::RunActiveOutput>, crate::CallFailure> {
+        self.call("run.active", &request, options).await
     }
     /// Call `run.reliance`.
     pub async fn run_reliance(
@@ -9140,6 +9178,24 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::KnowledgeCoveringOutput>, crate::CallFailure> {
         self.call("knowledge.covering", &request, options).await
+    }
+    /// Call `knowledge.draft_decide`.
+    pub async fn knowledge_draft_decide(
+        &self,
+        request: crate::KnowledgeDraftDecideInput,
+    ) -> Result<crate::KnowledgeDraftDecideOutput, crate::Error> {
+        self.knowledge_draft_decide_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.draft_decide` with per-request options and metadata.
+    pub async fn knowledge_draft_decide_with_options(
+        &self,
+        request: crate::KnowledgeDraftDecideInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeDraftDecideOutput>, crate::CallFailure> {
+        self.call("knowledge.draft_decide", &request, options).await
     }
     /// Call `memory.user_corrections.list`.
     pub async fn memory_user_corrections_list(

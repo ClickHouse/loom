@@ -190,6 +190,26 @@ and booleans. Top-level `null` is not accepted. Options are sent only when `Some
 zero, false and empty collections remain values. Unset options use server defaults.
 Search requests support top-k, tags, memory type and search mode.
 
+`set`, `get`, `search` and `delete` take those inputs only. The past-time inputs
+(`known_as_of`, `as_of`, `as_of_basis`, `stated_dates_only`, `version`) and the
+review inputs (`reviewed_only`, `include_proposed`, `proposed`, `citations`) are
+on the generated requests `MemorySearchInput`, `MemoryGetInput` and
+`MemorySetInput`, sent with `memory_search(...)`, `memory_get(...)`,
+`memory_set(...)` or `send`. `Client::call` sends any field by name
+(see [Generic calls](#generic-calls)).
+
+```rust
+use clickhouse_loom::{CallOptions, MemorySearchInput};
+
+let result = MemorySearchInput::new("deploy window")
+    .known_as_of("2030-01-01T09:00:00Z")
+    .reviewed_only(true)
+    .send(&bot, CallOptions::default())
+    .await?;
+println!("{} hits, degraded: {:?}",
+    result.data.results.len(), result.metadata.degraded);
+```
+
 ### Session protection
 
 A deployment with mirrored sources answers a session-content operation only to a
@@ -519,6 +539,13 @@ schema version, app duration from Server-Timing, rate-limit headers, hint header
 and the total number of HTTP attempts, including pacing rounds. It describes the
 final attempt. Missing or invalid headers stay absent. Without an echoed ID,
 `request_id` is the sent ID.
+
+`CallMetadata` also contains the answer's `degraded` and `ignored_args` notes:
+the fallbacks the answer was served from, and the request fields the server
+served the call without. Both are read from the body of a successful answer of
+any operation and are empty otherwise. Methods without options return the
+response alone: call the `*_with_options` method or `send` to read the notes.
+Routes outside the op registry carry none.
 
 `CallFailure.error` preserves the original `Error` classification and source.
 Its metadata is absent for validation and encoding failures. A network failure

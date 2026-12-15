@@ -21,6 +21,7 @@ from server.code.app.rename import build as build_mod
 from server.code.app.rename import handler as handler_mod
 from server.code.app.rename import index_reads, parse_pool
 from server.code.app.rename import reply as reply_mod
+from server.code.domain.extract.lang_typescript_imports import BARREL_CONFIDENCE
 from server.code.domain.extract.treesitter import file_symbol_id
 from server.code.domain.git_blob import blob_sha
 from server.code.domain.rename import assemble, limits
@@ -576,6 +577,31 @@ def test_a_family_is_complete_when_no_class_lies_past_its_reads(
     assert _family(_Hierarchy(depth=1, width=1)).complete
 
 
+class _Includes:
+    """A file's include edges as the index holds them: its own import at 1.0, and the
+    forward through the barrel it imports at BARREL_CONFIDENCE."""
+
+    rows = (
+        {"path": "src/a.ts", "to_qualified_name": "src/lib/index.ts", "confidence": 1.0},
+        {
+            "path": "src/a.ts",
+            "to_qualified_name": "src/lib/redis.ts",
+            "confidence": BARREL_CONFIDENCE,
+        },
+    )
+
+    async def edges_for_symbols(
+        self, org: str, ns: str, ids: list[str], *, min_confidence: float = 0.0, **_: Any
+    ) -> list[dict[str, Any]]:
+        return [r for r in self.rows if r["confidence"] >= min_confidence]
+
+
+def test_the_include_read_holds_a_files_own_imports_and_no_barrels_forwards() -> None:
+    # a forward names no specifier the file writes: `redis` must not resolve to it
+    got = asyncio.run(index_reads.includes(_Includes(), "o", "n", ["src/a.ts"]))  # type: ignore[arg-type]
+    assert got == {"src/a.ts": frozenset({"src/lib/index.ts"})}
+
+
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [
@@ -622,11 +648,11 @@ def test_several_qualified_names_answer_ambiguous(world: World) -> None:
 
 
 def test_an_unsupported_language_is_unavailable(world: World) -> None:
-    world.rows["Foo"] = [_row("src.models::Foo", "class", "src/models.ts", 1, 3)]
+    world.rows["Foo"] = [_row("src.models::Foo", "class", "src/models.go", 1, 3)]
     out = _call(name="Foo")
     assert out.verdict == "unavailable" and out.causes == ["language_unsupported"]
     assert [(u.site, u.cause) for u in out.unresolved] == [
-        ("src/models.ts:1:", "language_unsupported")
+        ("src/models.go:1:", "language_unsupported")
     ]
     assert set(out.next_steps) == {"language_unsupported"}
     assert world.traces[0]["route"] == "rename_plan_refused"
@@ -1072,7 +1098,7 @@ def test_a_new_name_census_cut_short_keeps_a_member_rename_from_complete(
 def test_a_new_name_census_cut_short_leaves_a_module_or_nested_rename_complete(
     world: World, monkeypatch: pytest.MonkeyPatch, name: str, new_name: str, scope: str
 ) -> None:
-    """Only a member or fixture target's shadowing check reads the new name's census."""
+    """A Python module or nested target's shadowing check reads no new-name census."""
     _add(world, {"pkg/nest.py": NEST})
     world.rows["helper"] = [_row("pkg.nest::outer::helper", "function", "pkg/nest.py", 2, 3)]
     world.rows[new_name] = [
@@ -1084,6 +1110,196 @@ def test_a_new_name_census_cut_short_leaves_a_module_or_nested_rename_complete(
     assert out.target is not None and out.target.scope == scope
     assert out.verdict == "complete" and out.epistemic == "exact", (out.causes, out.unresolved)
     assert "new_name_too_common" not in out.causes
+    _apply(world, out.diff)
+
+
+@pytest.mark.parametrize(
+    ("barrel", "census"),
+    [
+        ('export * from "./w";\nexport * from "./x";\n', True),
+        ('export * from "./w";\nexport { Gizmo } from "./x";\n', False),
+        ('export { Widget } from "./w";\n', False),
+        # a file of the set with an `export *`: its explicit export of the new name wins
+        ('export { Widget } from "./w";\nexport * from "./x";\n', True),
+    ],
+)
+def test_a_new_name_census_cut_short_leaves_a_typescript_rename_through_a_barrel_unsure(
+    world: World, monkeypatch: pytest.MonkeyPatch, barrel: str, census: bool
+) -> None:
+    """A barrel's other `export *`, or an `export *` beside a named re-export of the
+    target, makes the shadowing check read the census, since it may reach a module
+    defining the new name; one `export *`, or a named re-export alone, does not. Either
+    way the TypeScript plan keeps its diff and is not complete (`scope_only`)."""
+    _add(
+        world,
+        {
+            "src/w.ts": b"export class Widget {}\n",
+            "src/x.ts": b"export class Gizmo {}\n",
+            "src/index.ts": barrel.encode(),
+            "src/use.ts": b'import { Widget } from "./index";\nnew Widget();\n',
+        },
+    )
+    world.rows["Widget"] = [_row("src.w::Widget", "class", "src/w.ts", 1, 1)]
+    world.rows["Gadget"] = [
+        _row(f"m{i:03}::Gadget", "class", f"m{i:03}.ts", 1, 1)
+        for i in range(limits.MAX_SAME_NAME_DEFS + 1)
+    ]
+    monkeypatch.setattr(index_reads, "defs_named", _DEFS_NAMED)
+    out = _call(name="Widget", new_name="Gadget")
+    assert out.target is not None and out.target.scope == "module"
+    assert ("new_name_too_common" in out.causes) == census, (out.causes, out.unresolved)
+    assert out.verdict == "review_unresolved" and out.causes[0] == "scope_only"
+    assert {f.path for f in out.files} == {"src/w.ts", "src/use.ts"} | (
+        {"src/index.ts"} if "{ Widget }" in barrel else set()
+    )
+    _apply(world, out.diff)
+
+
+@pytest.mark.parametrize(
+    ("defines", "verdict"), [("Gadget", "shadowing"), ("Gizmo", "review_unresolved")]
+)
+def test_a_barrels_other_export_star_is_read_through_a_nested_barrel(
+    world: World, monkeypatch: pytest.MonkeyPatch, defines: str, verdict: str
+) -> None:
+    """The plan reads the modules a barrel's other `export *` reaches, a nested barrel's
+    included: one that defines the new name makes the barrel export it ambiguously."""
+    _add(
+        world,
+        {
+            "src/w.ts": b"export class Widget {}\n",
+            "src/g.ts": b"export class Gadget {}\n",
+            "src/index.ts": b'export * from "./w";\nexport * from "./services";\n',
+            "src/services/index.ts": b'export * from "./account";\n',
+            "src/services/account.ts": f"export class {defines} {{}}\n".encode(),
+            "src/use.ts": b'import { Widget } from "./index";\nnew Widget();\n',
+        },
+    )
+    world.rows["Widget"] = [_row("src.w::Widget", "class", "src/w.ts", 1, 1)]
+    world.rows["Gadget"] = [
+        _row("src.g::Gadget", "class", "src/g.ts", 1, 1),
+        *(
+            [_row("src.services.account::Gadget", "class", "src/services/account.ts", 1, 1)]
+            * (defines == "Gadget")
+        ),
+    ]
+    monkeypatch.setattr(index_reads, "defs_named", _DEFS_NAMED)
+    out = _call(name="Widget", new_name="Gadget")
+    assert out.verdict == verdict, (out.causes, out.unresolved)
+    if verdict == "shadowing":
+        assert [(u.site, u.cause) for u in out.unresolved] == [("src/index.ts:0:", "shadowing")]
+    else:  # no site, but scope rules bind a TypeScript plan, not a type checker
+        assert out.causes == ["scope_only"] and out.unresolved == []
+        assert out.next_steps["scope_only"] == (
+            "This plan is bound by scope, not by a type checker:"
+            " run the project's type check and tests after applying."
+        )
+        _apply(world, out.diff)
+
+
+def test_a_barrels_other_export_star_is_read_where_the_index_defines_no_new_name(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Widget -> Gadget: the index defines Gadget nowhere, yet the module the barrel's
+    other `export *` reaches re-exports a package's binding under it, which the plan
+    reads, so the barrel would export Gadget ambiguously."""
+    _add(
+        world,
+        {
+            "src/w.ts": b"export class Widget {}\n",
+            "src/index.ts": b'export * from "./w";\nexport * from "./x";\n',
+            "src/x.ts": b'export { Thing as Gadget } from "pkg";\n',
+            "src/use.ts": b'import { Widget } from "./index";\nnew Widget();\n',
+        },
+    )
+    world.rows["Widget"] = [_row("src.w::Widget", "class", "src/w.ts", 1, 1)]
+    monkeypatch.setattr(index_reads, "defs_named", _DEFS_NAMED)
+    out = _call(name="Widget", new_name="Gadget")
+    assert out.verdict == "shadowing", (out.causes, out.unresolved)
+    assert [(u.site, u.cause) for u in out.unresolved] == [("src/index.ts:0:", "shadowing")]
+
+
+def test_a_barrel_no_candidate_imports_through_is_read_for_its_other_export_star(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Widget -> Gadget: src/index.ts never names Widget and no candidate imports through
+    it, but its include edges reach the set and its text holds `export *`, so the plan
+    reads it, and its other `export *` reaches the module that defines Gadget."""
+    _add(
+        world,
+        {
+            "src/w.ts": b"export class Widget {}\n",
+            "src/x.ts": b"export class Gadget {}\n",
+            "src/index.ts": b'export * from "./w";\nexport * from "./x";\n',
+            "src/use.ts": b'import { Widget } from "./w";\nnew Widget();\n',
+        },
+    )
+    world.includes["src/index.ts"] = frozenset({"src/w.ts", "src/x.ts"})
+    world.includes["src/use.ts"] = frozenset({"src/w.ts"})
+    world.rows["Widget"] = [_row("src.w::Widget", "class", "src/w.ts", 1, 1)]
+    world.rows["Gadget"] = [_row("src.x::Gadget", "class", "src/x.ts", 1, 1)]
+    monkeypatch.setattr(index_reads, "defs_named", _DEFS_NAMED)
+    out = _call(name="Widget", new_name="Gadget")
+    assert out.verdict == "shadowing", (out.causes, out.unresolved)
+    assert [(u.site, u.cause) for u in out.unresolved] == [("src/index.ts:0:", "shadowing")]
+
+
+@pytest.mark.parametrize("ext", ["jsx", "tsx"])
+@pytest.mark.parametrize(
+    ("new_name", "verdict"), [("card", "shadowing"), ("Tile", "review_unresolved")]
+)
+def test_a_component_renamed_to_a_lowercase_name_is_a_conflict_at_each_jsx_tag(
+    world: World, ext: str, new_name: str, verdict: str
+) -> None:
+    """JSX reads a tag that starts with a lowercase letter as an element's name: `<card />`
+    would render an unknown `card` element, not the component, so each tag of `Card` is a
+    `shadowing` site. A name that starts with a capital edits the tags."""
+    app = f"src/App.{ext}"
+    _add(
+        world,
+        {
+            f"src/Card.{ext}": b"export function Card() {}\n",
+            app: (
+                b'import { Card } from "./Card";\nexport const App = () => (\n'
+                b"  <Card>\n    <Card />\n  </Card>\n);\n"
+            ),
+        },
+    )
+    world.rows["Card"] = [_row("src.Card::Card", "function", f"src/Card.{ext}", 1, 1)]
+    out = _call(name="Card", new_name=new_name)
+    assert out.verdict == verdict, (out.causes, out.unresolved)
+    if verdict == "shadowing":
+        tags = [f"{app}:3:<Card>", f"{app}:4:<Card />", f"{app}:5:</Card>"]
+        assert [(u.site, u.cause) for u in out.unresolved] == [(t, "shadowing") for t in tags]
+        assert out.files == [] and out.diff == ""
+    else:
+        assert out.causes[0] == "scope_only" and out.unresolved == []
+        assert "+  <Tile>\n+    <Tile />\n+  </Tile>\n" in out.diff
+        _apply(world, out.diff)
+
+
+def test_a_component_file_that_names_a_typescript_definition_is_a_site_and_never_edited(
+    world: World,
+) -> None:
+    """The plan parses no `.vue` file: one that names the target is an `unsupported_file`
+    site at its first line that does, and the diff leaves it alone."""
+    _add(
+        world,
+        {
+            "src/models.ts": b"export class Widget {}\n",
+            "src/use.ts": b'import { Widget } from "./models";\nnew Widget();\n',
+            "src/App.vue": (
+                b'<script setup lang="ts">\nimport { Widget } from "./models";\n'
+                b"const w = new Widget();\n</script>\n"
+            ),
+        },
+    )
+    world.rows["Widget"] = [_row("src.models::Widget", "class", "src/models.ts", 1, 1)]
+    out = _call(name="Widget", new_name="Gadget")
+    assert out.verdict == "review_unresolved", (out.causes, out.unresolved)
+    assert [(u.site, u.cause) for u in out.unresolved] == [
+        ('src/App.vue:2:import { Widget } from "./models";', "unsupported_file")
+    ]
+    assert [f.path for f in out.files] == ["src/models.ts", "src/use.ts"]
     _apply(world, out.diff)
 
 
@@ -1236,7 +1452,7 @@ def _star_greps(monkeypatch: pytest.MonkeyPatch, error: str = "") -> list[dict[s
     greps: list[dict[str, Any]] = []
 
     async def spy(git_dir: str, rev: str, pattern: Any, paths: Any, **kwargs: Any) -> list[str]:
-        if pattern == build_mod._STAR_IMPORT:
+        if pattern in {g.pattern for g in build_mod._STAR_GREPS.values()}:
             greps.append({**kwargs, "paths": paths, "at": time.monotonic()})
             if error:
                 raise getattr(build_mod.gitrepo, error)("git grep cut short")
@@ -1249,8 +1465,8 @@ def _star_greps(monkeypatch: pytest.MonkeyPatch, error: str = "") -> list[dict[s
 def test_one_star_grep_answers_every_plan_at_a_commit(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Two targets at one commit share the grep of its Python files, a JavaScript star
-    import aside; a new commit greps again."""
+    """Two targets at one commit share the grep of its Python files, a JavaScript
+    namespace import aside; a new commit greps again."""
     _with_importers(world, b"from pkg.models import *\n\nn = len([])\n")
     _add(world, {"web/app.js": b'import * as models from "./models";\n'})
     greps = _star_greps(monkeypatch)
@@ -1259,7 +1475,7 @@ def test_one_star_grep_answers_every_plan_at_a_commit(
     parsed.clear()
     _call(name="make", new_name="build")
     assert "app/stars.py" in parsed and len(greps) == 1
-    assert build_mod._STARS.get((world.git_dir, world.head, ())) == {
+    assert build_mod._STARS.get((world.git_dir, world.head, (), build_mod._PY_STARS.pattern)) == {
         "app/barrel.py",
         "app/far.py",
         "app/stars.py",
@@ -1381,7 +1597,12 @@ def test_the_importers_of_files_are_the_files_of_the_include_edges_into_them(
     assert repo.asked == [
         (
             [file_symbol_id("pkg/m.py")],
-            {"direction": "callers", "edge_kinds": ["includes"], "limit": bound},
+            {
+                "direction": "callers",
+                "edge_kinds": ["includes"],
+                "limit": bound,
+                "min_confidence": 0.0,
+            },
         )
     ]
 

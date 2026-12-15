@@ -51,7 +51,13 @@ Commands fall into two kinds:
     that server answers 401. A stored session that cannot give a token ends the command
     (exit 1): no saved token stands in for it. The session is read through the Python SDK
     (`pip install clickhouse-loom`); without it these commands resolve in the hooks' order
-    and refuse `--profile`.
+    and refuse `--profile`. `memory-search` and the `knowledge source`,
+    `knowledge vector-search`, `knowledge schema-checks` and `knowledge query-history`
+    commands print after their text, on standard error,
+    `not applied by the server: <field>, ...` for a field the server served the call without
+    and one `degraded: <entry>` line for each part the answer is missing; with `--json` the
+    answer printed holds both, and `knowledge source search --json`, which prints the `live`
+    section alone, prints the lines too.
 
   For an agent (`LOOM_CLIENT_ID` with a workload token) they use only `--token` or
   `LOOM_API_KEY`, never a saved token or a `loom login` session, and refuse (exit 2) without
@@ -377,6 +383,8 @@ python scripts/codegen/docs_reference.py
 | `loom signing-key list` | List the keys. |  |
 | `loom provider-lock` | The provider configuration lock. |  |
 | `loom provider-lock clear` | Free the provider configuration lock of a holder whose process stopped (refused while it renews, heartbeats or has a query running). | `--holder` |
+| `loom deliveries` | Memory deliveries in Postgres mode. |  |
+| `loom deliveries release` | Make parked deliveries due again with their attempts at 0, once what refused them is fixed. | `--org`, `--namespace`, `--apply`, `--dry-run` |
 | `loom export-analytics` | Write one UTC day of usage and a namespace snapshot to S3 as Parquet, names hashed under LOOM_ANALYTICS_EXPORT_NAME_KEY. | `--bucket`, `--prefix`, `--day`, `--role-arn`, `--region`, `--expected-bucket-owner` |
 | `loom sql-access` | Make, rescope or drop a ClickHouse user that reads a tenant's memory, conversations, request ledger and runs through the sql_v1_* views. |  |
 | `loom sql-access grant` | Make the user read exactly this scope through the views named, creating it (and printing its password once) when there is none. | `--user`, `--org`, `--namespaces`, `--all`, `--views`, `--rotate` |

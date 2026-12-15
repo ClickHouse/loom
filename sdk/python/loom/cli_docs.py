@@ -22,6 +22,10 @@ repository; with neither `--namespace` nor `--repo`, a file of the current check
 that repository's document when the checkout's origin is a repository this server
 indexes.
 
+What the server did not apply or could not read is printed on standard error after the
+output; with `--json`, only when standard output does not hold the answer, which carries
+both.
+
 Exit 0 when the command did what was asked, 1 for a negative answer (nothing to print, no
 passage, a declined prompt, a section not confirmed), 2 when it could not run: a usage
 error, no terminal for what a person must do, a refusal of the server, a server out of
@@ -755,6 +759,8 @@ def _repo_document_uri(rid: str, path: str) -> str:
 async def run_enable(args: argparse.Namespace, agent: Agent) -> int:
     """Turn on a repository's Markdown files as documents, after a person at a terminal
     read what that does and answered yes."""
+    from loom.cli_output import print_notes  # it imports this module
+
     row = await repository(agent, args.repo, cmd="enable")
     repo, docs = row["namespace"], row.get("documents") or {}
     if "enable_effects" not in docs:
@@ -790,6 +796,7 @@ async def run_enable(args: argparse.Namespace, agent: Agent) -> int:
         print(json.dumps(answer, indent=2, default=str))
     else:
         say("cli.enable_done", repo=repo)
+        print_notes(answer)
     return EXIT_OK
 
 

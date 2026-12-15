@@ -1,13 +1,14 @@
-"""The delivery worker's drain rate: `scale_load.py drain`.
+"""The publication lanes' drain rate: `scale_load.py drain`.
 
 Stages a backlog of committed revisions nobody published, over `--namespaces`
-namespaces, then runs the real `pg_delivery.run_pass()` in this process, as the
-supervisor runs it, until nothing is owed (`owed`): revisions published a second, from the
-first pass's start, with the waits between passes included. The verdict is read against
-a cell's write rate (`WRITE_RATE`, `PEAK_RATE`), from the gate's shape at the default
-settings (storage-authority.md, "Release gates"). Point it only at a ClickHouse and a
-Postgres of its own, with nothing else connected to the Postgres: a server or a workers
-process there would publish the backlog too.
+namespaces, then runs the real lane pass (`pg_delivery.lane_pass`) in this process, a pass
+of each of `LOOM_PG_PUBLISH_LANES` lanes side by side in each round, the lanes' interval
+between round starts, until nothing is owed (`owed`): revisions published a second, from
+the first round's start, with the waits between rounds included. The verdict is read
+against a cell's write rate (`WRITE_RATE`, `PEAK_RATE`), from the gate's shape at the
+default settings (storage-authority.md, "Release gates"). Point it only at a ClickHouse
+and a Postgres of its own, with nothing else connected to the Postgres: a server there
+would publish the backlog too.
 
     PYTHONPATH=$PWD .venv/bin/python bench/scale_load.py drain --namespaces 500 \\
         --out bench/out/scale/drain-500.json
@@ -26,7 +27,7 @@ import uuid
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from bench.scale_load import _env, _pct, _pg_run, _save, ch_client, flush_logs, own_pg_stores
@@ -44,7 +45,7 @@ MAX_ORGS = 500
 VALUE_BYTES = 4096  # bench/cell_trigger_gate.py's value size
 FENCE_TABLE = "loom._migration_lock"  # the KeeperMap table the publication fences use
 SUBJECT = "process:benchmark"
-TAG = "worker.pg_delivery"
+TAG = "pg_lanes"
 # A run past either is saturated and gives no verdict.
 MAX_LOAD_PER_CORE = 0.5
 MAX_INSERT_P90_MS = 100.0
@@ -129,7 +130,7 @@ async def stage(
     plan: Sequence[tuple[str, str]], namespaces: int, heads: Sequence[dict[str, Any]] | None = None
 ) -> list[dict[str, Any]]:
     """Commit `plan`'s revisions owing their memory row, search document and audit row,
-    with no lease held, so the worker may claim them at once; the rows as committed."""
+    with no lease held, so a lane may claim them at once; the rows as committed."""
     from server.memory.store import pg_memory
 
     targets = pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC | pg_memory.AUDIT_ROW
@@ -157,42 +158,60 @@ async def owed() -> int:
     return (await pg_memory.backlog(1)).pending + (await pg_memory.outbox_backlog(1)).pending
 
 
+@dataclass
+class Round:
+    """What a round of lane passes did, and the audit outbox after it."""
+
+    claimed: int = 0
+    published: int = 0
+    failed: int = 0
+    unanswered: int = 0
+    published_audits: int = 0
+
+
+async def lane_round() -> Round:
+    """A pass of each of `LOOM_PG_PUBLISH_LANES` lanes side by side, then the audit outbox
+    the delivery worker publishes (a delivery claimed again defers its audit row there)."""
+    from server.memory.app import pg_delivery
+    from server.settings import settings
+
+    out = Round()
+    lanes = [pg_delivery.lane_pass() for _ in range(settings.pg_publish_lanes)]
+    for done in await asyncio.gather(*lanes):
+        out.claimed += done.claimed
+        out.published += done.published
+        out.failed += done.failed
+        out.unanswered += done.unanswered
+    out.published_audits = await pg_delivery.publish_audit_outbox(settings.pg_delivery_batch_rows)
+    return out
+
+
 class Probes:
-    """What `DeliveryResult` does not say about a pass: the namespace groups it formed and
-    started, their seconds, whether its time ran out, and what stopped it, if anything."""
+    """What `Round` does not say: the sends a round started and their seconds, whether a
+    pass's time ran out, and what stopped the audit outbox, if anything."""
 
     def __init__(self) -> None:
         self.voided = ""
         self.reset()
 
     def reset(self) -> None:
-        self.formed = 0
-        self.started = 0
-        self.group_seconds = 0.0
+        self.sends = 0
+        self.send_seconds = 0.0
         self.cut = False
 
     @contextmanager
     def installed(self) -> Iterator[None]:
         from server.memory.app import pg_delivery as app
 
-        publish_claims, publish_namespace = app.publish_claims, app._publish_namespace
-        check_time, stops_pass = app._Pass.check_time, app._stops_pass
+        send, check_time, stops_pass = app._try, app._Pass.check_time, app._stops_pass
 
-        async def counted(claims: list[Any], **kwargs: Any) -> tuple[int, int]:
-            self.formed += len({(c.org, c.namespace) for c in claims})
-            return await publish_claims(claims, **kwargs)
-
-        async def timed(group: list[Any], run: Any) -> None:
-            self.started += 1
+        async def timed(batch: list[Any], run: Any, **kwargs: Any) -> Exception | None:
+            self.sends += 1
             began = time.perf_counter()
             try:
-                await publish_namespace(group, run)
-            except app._Stopped as e:
-                if not self.cut:  # not the time limit: ClickHouse or Postgres stopped it
-                    self.voided = f"a pass stopped ({e.__cause__!r})"
-                raise
+                return await send(batch, run, **kwargs)
             finally:
-                self.group_seconds += time.perf_counter() - began
+                self.send_seconds += time.perf_counter() - began
 
         def timed_out(run: app._Pass) -> None:
             try:
@@ -207,21 +226,20 @@ class Probes:
                 self.voided = f"the audit outbox stopped a pass ({error!r})"
             return stops
 
-        # run_pass imports publish_claims at call time; the rest are module globals or
-        # a method, looked up when called.
-        app.publish_claims, app._publish_namespace = counted, timed
+        # Module globals or a method, looked up when called.
+        app._try = timed  # type: ignore[assignment]
         app._Pass.check_time = timed_out  # type: ignore[method-assign, assignment]
         app._stops_pass = outbox_stops
         try:
             yield
         finally:
-            app.publish_claims, app._publish_namespace = publish_claims, publish_namespace
+            app._try = send
             app._Pass.check_time = check_time  # type: ignore[method-assign]
             app._stops_pass = stops_pass
 
 
 async def drain_loop(
-    run_pass: Callable[[], Awaitable[Any]],
+    run_round: Callable[[], Awaitable[Round]],
     owed: Callable[[], Awaitable[int]],
     probes: Probes,
     *,
@@ -229,48 +247,41 @@ async def drain_loop(
     now: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> tuple[list[dict[str, Any]], float, str]:
-    """Run passes as the supervisor does, with its deadline and waits, until `owed()`
-    reads zero; returns each pass's figures, the wall seconds, and why the loop ended."""
-    from server.workers import pass_context, registry, supervisor
+    """Run rounds as the lanes pass, a round starting `LOOM_PG_PUBLISH_INTERVAL_MS` after
+    the last one started, until `owed()` reads zero; returns each round's figures, the
+    wall seconds, and why the loop ended."""
+    from server.settings import settings
 
-    spec = registry.worker_spec("pg_delivery")
-    deadline = spec.deadline_seconds()
+    interval = settings.pg_publish_interval_ms / 1000
     passes: list[dict[str, Any]] = []
     start = now()
     while True:
         probes.reset()
-        ctx = pass_context.begin("pg_delivery")
         began = now()
         try:
-            async with asyncio.timeout(deadline):
-                result = await run_pass()
-        except Exception as e:  # noqa: BLE001 — a failed pass voids the run; the rest is kept
+            result = await run_round()
+        except Exception as e:  # noqa: BLE001 — a failed round voids the run; the rest is kept
             return passes, now() - start, f"voided: a pass failed ({type(e).__name__}: {e})"
-        finally:
-            pass_context.clear()
-        wait = supervisor.next_interval_seconds(spec, ctx, partial=bool(ctx.count))
+        ended = now()
         passes.append(
             {
-                "claimed": result.claimed,
-                "published": result.published,
-                "failed": result.failed,
-                "published_audits": result.published_audits,
-                "groups_formed": probes.formed,
-                "groups_started": probes.started,
-                "group_seconds": round(probes.group_seconds, 4),
-                "seconds": now() - began,
+                **asdict(result),
+                "sends": probes.sends,
+                "send_seconds": round(probes.send_seconds, 4),
+                "seconds": ended - began,
                 "cut": probes.cut,
-                "idle": ctx.idle,
                 "slept": 0.0,
             }
         )
-        ended = now()
         if probes.voided:
             return passes, ended - start, f"voided: {probes.voided}"
         if result.failed:
             return passes, ended - start, f"voided: {result.failed} failed publishes"
+        if result.unanswered:
+            return passes, ended - start, f"voided: {result.unanswered} claims got no answer"
         if await owed() == 0:
             return passes, ended - start, "drained"
+        wait = max(0.0, interval - (ended - began))
         if ended + wait - start > max_seconds:
             return passes, ended - start, "max_seconds"
         await sleep(wait)
@@ -279,10 +290,10 @@ async def drain_loop(
 
 def run_figures(passes: Sequence[dict[str, Any]], wall_s: float) -> dict[str, float]:
     """The run's rates: published over its wall time (the waits included) and over the
-    passes' own seconds, and the passes' seconds per group started and per claim."""
+    rounds' own seconds, and the rounds' seconds per send started and per claim."""
     published = sum(p["published"] for p in passes)
     pass_s = sum(p["seconds"] for p in passes)
-    groups = sum(p["groups_started"] for p in passes)
+    sends = sum(p["sends"] for p in passes)
     claims = sum(p["claimed"] for p in passes)
     return {
         "published": published,
@@ -290,7 +301,7 @@ def run_figures(passes: Sequence[dict[str, Any]], wall_s: float) -> dict[str, fl
         "pass_seconds": pass_s,
         "drain_rate": published / wall_s if wall_s else 0.0,
         "pass_rate": published / pass_s if pass_s else 0.0,
-        "seconds_per_group": pass_s / groups if groups else 0.0,
+        "seconds_per_send": pass_s / sends if sends else 0.0,
         "seconds_per_claim": pass_s / claims if claims else 0.0,
     }
 
@@ -310,47 +321,38 @@ def statement_tally(rows: Sequence[Sequence[Any]]) -> dict[str, Any]:
     }
 
 
-def fence_figures(
-    tally: dict[str, Any], figures: dict[str, float], groups: int
-) -> dict[str, float]:
-    """The fences' statements and seconds per group started, and their share of a
-    group's seconds."""
-    if not groups:
-        return {
-            "fence_statements_per_group": 0.0,
-            "fence_seconds_per_group": 0.0,
-            "fence_share": 0.0,
-        }
-    per_group = tally["fence_seconds"] / groups
+def fence_figures(tally: dict[str, Any], passes: Sequence[dict[str, Any]]) -> dict[str, float]:
+    """The fences' statements and seconds per send started, and their share of the
+    sends' seconds."""
+    sends = sum(p["sends"] for p in passes)
+    send_s = sum(p["send_seconds"] for p in passes)
+    if not sends:
+        return {"fence_statements_per_send": 0.0, "fence_seconds_per_send": 0.0, "fence_share": 0.0}
     return {
-        "fence_statements_per_group": tally["fence_statements"] / groups,
-        "fence_seconds_per_group": per_group,
-        "fence_share": per_group / figures["seconds_per_group"]
-        if figures["seconds_per_group"]
-        else 0.0,
+        "fence_statements_per_send": tally["fence_statements"] / sends,
+        "fence_seconds_per_send": tally["fence_seconds"] / sends,
+        "fence_share": tally["fence_seconds"] / send_s if send_s else 0.0,
     }
 
 
-def projection(passes: Sequence[dict[str, Any]], fence_s: float, lease_s: float) -> dict[str, Any]:
-    """The rate with the fences' time taken out of every group, derived and never the
-    verdict; a projected pass still cut at `lease_s` makes it an upper bound."""
-    claimed = [p for p in passes if p["claimed"]]
-    groups = sum(p["groups_started"] for p in claimed)
-    if not groups:
-        return {"rate": 0.0, "seconds_per_group": 0.0, "upper_bound": False}
-    c = max(0.0, sum(p["seconds"] for p in claimed) - fence_s) / groups
-    published = spent = 0.0
-    upper_bound = False
-    for p in claimed:
-        cap = math.floor(lease_s / c + 1e-9) + 1 if c > 0 else p["groups_formed"]
-        n = min(p["groups_formed"], cap)
-        upper_bound |= n < p["groups_formed"]
-        published += n * p["claimed"] / p["groups_formed"]
-        spent += n * c + p["slept"]
+def projection(
+    passes: Sequence[dict[str, Any]], fence_s: float, lanes: int, interval_s: float
+) -> dict[str, Any]:
+    """The rate with the fences' time taken out of the rounds, derived and never the
+    verdict: each round loses its share of the fences' seconds, split over the lanes that
+    sent side by side, and every round but the last still lasts the lanes' interval. A
+    cut pass makes it an upper bound."""
+    pass_s = sum(p["seconds"] for p in passes)
+    if not pass_s:
+        return {"rate": 0.0, "upper_bound": False}
+    spent = 0.0
+    for i, p in enumerate(passes):
+        left = p["seconds"] * (1 - fence_s / pass_s / lanes)
+        spent += left if i == len(passes) - 1 else max(interval_s, left)
+    published = sum(p["published"] for p in passes)
     return {
-        "rate": published / spent if spent else 0.0,
-        "seconds_per_group": c,
-        "upper_bound": upper_bound,
+        "rate": published / spent if spent > 0 else 0.0,
+        "upper_bound": any(p["cut"] for p in passes),
     }
 
 
@@ -374,12 +376,12 @@ def decision(rate: float, projected: float, pass_rate: float, cpu_share: float) 
     if rate >= WRITE_RATE:
         return "no change"
     if projected >= WRITE_RATE:
-        return "drop the KeeperMap fences from the delivery sends, before any concurrency"
+        return "drop the KeeperMap fences from the delivery sends, before more lanes"
     if pass_rate >= WRITE_RATE:
-        return "set the delivery interval and batch in the hosted values"
+        return "set the lanes' interval and batch in the hosted values"
     if cpu_share >= CPU_LIMIT_SHARE:
-        return "the process is at its CPU limit: worker shards"
-    return "concurrent passes, after a model of them"
+        return "the process is at its CPU limit: lanes in more processes"
+    return "more lanes (LOOM_PG_PUBLISH_LANES)"
 
 
 def saturation(load_max: float, cores: int, insert_p90_ms: float) -> list[str]:
@@ -393,10 +395,15 @@ def saturation(load_max: float, cores: int, insert_p90_ms: float) -> list[str]:
 
 
 def delivery_settings() -> dict[str, Any]:
-    """The LOOM_PG_DELIVERY_* settings this run reads, and whether all are the defaults."""
+    """The LOOM_PG_DELIVERY_* and LOOM_PG_PUBLISH_* settings this run reads, and whether
+    all are the defaults."""
     from server.settings import settings
 
-    fields = {n: f for n, f in type(settings).model_fields.items() if n.startswith("pg_delivery_")}
+    fields = {
+        n: f
+        for n, f in type(settings).model_fields.items()
+        if n.startswith(("pg_delivery_", "pg_publish_"))
+    }
     values = {n: getattr(settings, n) for n in fields}
     return {**values, "defaults": all(values[n] == f.default for n, f in fields.items())}
 
@@ -436,8 +443,8 @@ async def postgres_profile(conn: Any) -> dict[str, Any]:
     )
     if others:
         raise SystemExit(
-            f"{others} other client sessions are connected to this Postgres: a server or "
-            "workers process there would publish the backlog too"
+            f"{others} other client sessions are connected to this Postgres: a server there "
+            "would publish the backlog too"
         )
     return {
         "server_version": await conn.fetchval("SHOW server_version"),
@@ -455,7 +462,7 @@ def check_process() -> None:
     if settings.storage_authority != "postgres":
         raise SystemExit(
             "LOOM_STORAGE_AUTHORITY is not postgres: "
-            "pg_delivery runs only under the Postgres authority"
+            "the publication lanes run only under the Postgres authority"
         )
     if not settings.pg_delivery_enabled:
         raise SystemExit("LOOM_PG_DELIVERY_ENABLED is off")
@@ -465,26 +472,26 @@ def check_process() -> None:
 
 
 def check_same_stores(env: dict[str, str]) -> None:
-    """Refuse an `--env` naming other stores than the worker's settings (`LOOM_ENV_FILE`):
+    """Refuse an `--env` naming other stores than the lanes' settings (`LOOM_ENV_FILE`):
     the run would check and verify one pair of stores and drain another. The harness's
-    statements read the `loom` database, so the worker's must be that one too."""
+    statements read the `loom` database, so the lanes' must be that one too."""
     from server.settings import settings
 
     if settings.ch_database != "loom":
         raise SystemExit(
-            f"the worker's settings name ClickHouse database {settings.ch_database}: "
+            f"the lanes' settings name ClickHouse database {settings.ch_database}: "
             "the harness reads only the loom database"
         )
     harness = (env.get("LOOM_CH_HOST", "localhost"), int(env.get("LOOM_CH_PORT", "8123")))
-    worker = (settings.ch_host, settings.ch_port)
-    if harness != worker:
+    lanes = (settings.ch_host, settings.ch_port)
+    if harness != lanes:
         raise SystemExit(
-            f"--env names ClickHouse {harness}, the worker's settings {worker}: "
+            f"--env names ClickHouse {harness}, the lanes' settings {lanes}: "
             "point LOOM_ENV_FILE at the same file"
         )
     if env.get("LOOM_PG_DSN", "") != settings.pg_dsn:
         raise SystemExit(
-            "--env names another Postgres than the worker's settings: point LOOM_ENV_FILE "
+            "--env names another Postgres than the lanes' settings: point LOOM_ENV_FILE "
             "at the same file"
         )
 
@@ -553,17 +560,18 @@ async def drain_backlog(
     import asyncpg
 
     from server.core.ch import set_query_tag
-    from server.memory.workers import pg_delivery
+    from server.memory.app import pg_delivery
+    from server.memory.store import pg_publish
 
     set_query_tag(TAG)
+    # As the lanes do before their first pass.
+    pg_delivery.split_sends(await pg_publish.read_partitions())
     probes = Probes()
     heads = None
     if args.updates:
         heads = await stage(plan, args.namespaces)
         with probes.installed():
-            _, _, ended = await drain_loop(
-                pg_delivery.run_pass, owed, probes, max_seconds=args.max_seconds
-            )
+            _, _, ended = await drain_loop(lane_round, owed, probes, max_seconds=args.max_seconds)
         if ended != "drained":
             raise SystemExit(f"the keys to revise did not drain: {ended}")
     committed = await stage(plan, args.namespaces, heads)
@@ -577,7 +585,7 @@ async def drain_backlog(
         t0 = time.time()
         with probes.installed():
             passes, wall_s, ended = await drain_loop(
-                pg_delivery.run_pass, owed, probes, max_seconds=args.max_seconds
+                lane_round, owed, probes, max_seconds=args.max_seconds
             )
         t1 = time.time()
         stop.set()
@@ -667,16 +675,17 @@ def summarize(
     ch_statements: int,
     insert_p90_ms: float,
     *,
-    lease_s: float,
+    lanes: int,
+    interval_s: float,
     gate_shape: bool,
 ) -> dict[str, Any]:
     """The run's figures, the N+1 projection, saturation, and, for the gate's shape at
     the default settings, the verdict and the change it calls for."""
     passes = measured["passes"]
     figures = run_figures(passes, measured["wall_s"])
-    groups = sum(p["groups_started"] for p in passes)
-    fences = fence_figures(tally, figures, groups)
-    projected = projection(passes, tally["fence_seconds"], lease_s)
+    sends = sum(p["sends"] for p in passes)
+    fences = fence_figures(tally, passes)
+    projected = projection(passes, tally["fence_seconds"], lanes, interval_s)
     cores = os.cpu_count() or 1
     why = saturation(measured["load_max"], cores, insert_p90_ms)
     cpu_share = measured["cpu_seconds"] / measured["wall_s"] if measured["wall_s"] else 0.0
@@ -684,9 +693,9 @@ def summarize(
         **figures,
         **fences,
         "n1_projection": {**projected, "derived": True},
-        "clickhouse_statements_per_group": ch_statements / groups if groups else 0.0,
-        "postgres_statements_per_group": measured["pg_statements"]["count"] / groups
-        if groups
+        "clickhouse_statements_per_send": ch_statements / sends if sends else 0.0,
+        "postgres_statements_per_send": measured["pg_statements"]["count"] / sends
+        if sends
         else 0.0,
         "cpu_share": cpu_share,
         "loop_lag_p99_ms": measured["loop_lag_p99_ms"],
@@ -705,8 +714,8 @@ def summarize(
 
 
 def drain(args: argparse.Namespace) -> None:
-    """Stage `--backlog` revisions over `--namespaces` namespaces and time the delivery
-    worker's passes until they are all published; see the module docstring."""
+    """Stage `--backlog` revisions over `--namespaces` namespaces and time the lanes'
+    passes until they are all published; see the module docstring."""
     from server.cli import _ch
     from server.settings import settings
     from server.wiring import wire
@@ -764,7 +773,8 @@ def drain(args: argparse.Namespace) -> None:
             tally,
             ch_statements,
             insert_p90,
-            lease_s=float(settings.pg_delivery_lease_seconds),
+            lanes=settings.pg_publish_lanes,
+            interval_s=settings.pg_publish_interval_ms / 1000,
             gate_shape=gate_shape,
         ),
         "statements": tally["by_table"],
@@ -786,14 +796,16 @@ def drain(args: argparse.Namespace) -> None:
 
 
 def apply_overrides(args: argparse.Namespace) -> None:
-    """`--batch-rows` and `--interval`, for this run's process alone: the worker's spec
-    and its passes read the settings when they run."""
+    """`--batch-rows`, `--interval` and `--lanes`, for this run's process alone: the lane
+    passes read the settings when they run."""
     from server.settings import settings
 
     if args.batch_rows is not None:
         settings.pg_delivery_batch_rows = args.batch_rows
     if args.interval is not None:
-        settings.pg_delivery_interval_seconds = args.interval
+        settings.pg_publish_interval_ms = args.interval
+    if args.lanes is not None:
+        settings.pg_publish_lanes = args.lanes
 
 
 def exit_reason(out: dict[str, Any]) -> str:
@@ -815,7 +827,7 @@ def exit_reason(out: dict[str, Any]) -> str:
 
 
 def add_parser(sub: Any, number: Callable[..., Any]) -> None:
-    d = sub.add_parser("drain", help="the delivery worker's drain rate, in this process")
+    d = sub.add_parser("drain", help="the publication lanes' drain rate, in this process")
     d.add_argument("--backlog", type=number(int), default=GATE_BACKLOG, help="revisions staged")
     d.add_argument("--namespaces", type=number(int), default=GATE_NAMESPACES)
     d.add_argument(
@@ -827,8 +839,9 @@ def add_parser(sub: Any, number: Callable[..., Any]) -> None:
     d.add_argument(
         "--interval",
         type=number(int, zero=True),
-        help="LOOM_PG_DELIVERY_INTERVAL_SECONDS for the run",
+        help="LOOM_PG_PUBLISH_INTERVAL_MS for the run",
     )
+    d.add_argument("--lanes", type=number(int), help="LOOM_PG_PUBLISH_LANES for the run")
     d.add_argument("--max-seconds", type=number(float), default=3600)
     d.add_argument(
         "--run",

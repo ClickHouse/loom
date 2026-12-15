@@ -44,6 +44,7 @@ from server.knowledge.api import ops_connections as connections
 from server.knowledge.api import ops_conversations as conversations
 from server.knowledge.api import ops_corrections as knowledge_corrections
 from server.knowledge.api import ops_covering as knowledge_covering
+from server.knowledge.api import ops_drafts as knowledge_drafts
 from server.knowledge.api import ops_gaps as knowledge_gaps
 from server.knowledge.api import ops_grep as knowledge_grep
 from server.knowledge.api import ops_knowledge as knowledge
@@ -164,6 +165,7 @@ _OPERATION_MODULES = (
     knowledge_vector_search,
     knowledge_grep,
     knowledge_covering,
+    knowledge_drafts,
     user_corrections,
     entity,
 )

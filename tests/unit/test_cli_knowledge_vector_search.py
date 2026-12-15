@@ -19,6 +19,7 @@ import pytest
 
 from server.cli import knowledge_source
 from server.cli import knowledge_vector_search as cli
+from tests.unit.cli_notes import NOTED, NOTES
 
 Call = tuple[str, dict[str, Any]]
 
@@ -259,3 +260,29 @@ def test_set_json_keeps_a_refusal_on_standard_error(
     printed = capsys.readouterr()
     assert printed.out == ""
     assert printed.err == f"knowledge.vector_search_set → HTTP 409 PRECONDITION_FAILED: {REFUSAL}\n"
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [("status", "--namespace", "docs", "--org", "acme"), SET_HNSW, (*SET_HNSW, "--apply")],
+    ids=["status", "set", "set-apply"],
+)
+def test_the_text_ends_with_the_notes_and_the_json_form_prints_none(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], argv: tuple[str, ...]
+) -> None:
+    """Fails when a command's text drops the field the server did not apply or the part
+    the answer is missing, prints another standard output for an answer that carries
+    them, or when `--json`, whose standard output is that answer, prints them as lines."""
+    _server(monkeypatch, 200, _answer())
+    args = _parse(*argv)
+    assert args.func(args) == 0
+    plain = capsys.readouterr()
+    assert plain.out and plain.err == ""
+    _server(monkeypatch, 200, _answer() | NOTED)
+    args = _parse(*argv)
+    assert args.func(args) == 0
+    assert capsys.readouterr() == (plain.out, NOTES)
+    args = _parse(*argv, "--json")
+    assert args.func(args) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == _answer() | NOTED and printed.err == ""

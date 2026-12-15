@@ -8,6 +8,7 @@ import pytest
 
 from server.clients import linear
 from server.clients import linear_feed as client
+from server.clients.github_feed import FeedTokenRefused
 
 TEAM = "6f1d3c1e-2b9a-4c47-9a2e-0d6f2f1b8a11"
 SINCE = datetime(2025, 1, 2, tzinfo=UTC)
@@ -115,6 +116,63 @@ async def test_refusal_never_quotes_the_body_or_follows_a_redirect(transport, st
         await http.aclose()
     assert str(error.value) == f"Linear feed {label}"
     assert "private-canary" not in str(error.value) and len(calls) == 1
+    # Only the refused key is the refused-credential class: a 403 or a rate limit is not.
+    assert isinstance(error.value, FeedTokenRefused) is (status == 401)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status,body",
+    [
+        (401, {"errors": [{"message": "private-canary-secret"}]}),
+        (
+            400,
+            {
+                "errors": [
+                    {
+                        "message": "private-canary-secret",
+                        "extensions": {"code": "AUTHENTICATION_ERROR"},
+                    }
+                ]
+            },
+        ),
+        (
+            200,
+            {
+                "errors": [
+                    {
+                        "message": "private-canary-secret",
+                        "extensions": {"type": "authentication error"},
+                    }
+                ],
+                "data": None,
+            },
+        ),
+    ],
+    ids=["http-401", "code-on-a-400", "type-on-a-200"],
+)
+async def test_a_key_the_api_refuses_is_the_refused_credential_error(transport, status, body):
+    calls, replies, _, http = transport
+    replies.append(httpx.Response(status, json=body))
+    try:
+        with pytest.raises(FeedTokenRefused) as error:
+            await client.team("lin_api_secret", "ENG")
+    finally:
+        await http.aclose()
+    assert str(error.value) == "Linear feed CredentialRefused"
+    assert "private-canary" not in str(error.value) and len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_string_that_cannot_be_a_key_is_refused_before_any_request(transport):
+    calls, _, _, http = transport
+    try:
+        with pytest.raises(FeedTokenRefused) as error:
+            await client.team("bad key", "ENG")
+    finally:
+        await http.aclose()
+    assert str(error.value) == "Linear feed CredentialRefused"
+    assert not calls
 
 
 @pytest.mark.asyncio

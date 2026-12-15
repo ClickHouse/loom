@@ -239,16 +239,16 @@ async def test_request_diagnostic_retains_request_or_required_record_failure(
 async def test_worker_diagnostics_and_prior_results_retain_worker_failure(
     monkeypatch, artifact_output, record, first_kind, output_kind
 ):
-    from server.memory.workers import pg_delivery
+    from server.memory.app import pg_delivery
     from server.settings import settings
 
     first, output = failure(first_kind), failure(output_kind)
-    good = pg_delivery.DeliveryResult(claimed=1, published=1)
+    good = pg_delivery.LanePass(claimed=1, published=1)
     outcomes = [good, first] if record == "worker" else [first]
     monkeypatch.setattr(gate, "BATCHES", len(outcomes))
     monkeypatch.setattr(settings, "pg_delivery_batch_rows", 1)
     worker = AsyncMock(side_effect=outcomes)
-    monkeypatch.setattr(pg_delivery, "run_pass", worker)
+    monkeypatch.setattr(pg_delivery, "lane_pass", worker)
     artifact, events = artifact_output({record: output})
     assert await observed(lambda: gate._delivery(args(), 1, emit=artifact.emit, arm=0)) is first
     assert worker.await_count == len(outcomes) and "worker_error" in events
@@ -261,14 +261,14 @@ async def test_worker_diagnostics_and_prior_results_retain_worker_failure(
 async def test_successful_worker_work_still_requires_result_output(
     monkeypatch, artifact_output, output_kind
 ):
-    from server.memory.workers import pg_delivery
+    from server.memory.app import pg_delivery
     from server.settings import settings
 
     output = failure(output_kind)
     monkeypatch.setattr(gate, "BATCHES", 1)
     monkeypatch.setattr(settings, "pg_delivery_batch_rows", 1)
-    worker = AsyncMock(return_value=pg_delivery.DeliveryResult(claimed=1, published=1))
-    monkeypatch.setattr(pg_delivery, "run_pass", worker)
+    worker = AsyncMock(return_value=pg_delivery.LanePass(claimed=1, published=1))
+    monkeypatch.setattr(pg_delivery, "lane_pass", worker)
     ticks = iter([0, 1_000_000_000])
     monkeypatch.setattr(gate.time, "perf_counter_ns", lambda: next(ticks))
     artifact, events = artifact_output({"worker": output})

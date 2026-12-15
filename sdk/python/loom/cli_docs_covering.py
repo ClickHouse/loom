@@ -43,6 +43,7 @@ from loom.cli_docs import (
     say,
     warn,
 )
+from loom.cli_output import print_notes
 from loom.errors import NotFound
 
 if TYPE_CHECKING:
@@ -118,10 +119,12 @@ async def run_covering(args: argparse.Namespace, agent: Agent) -> int:
     unknown = _unknown(answer)
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
-    elif unknown:
-        print(line(answer["checked"].get("note") or ""))
     else:
-        _print_answer(answer, args, query)
+        if unknown:
+            print(line(answer["checked"].get("note") or ""))
+        else:
+            _print_answer(answer, args, query)
+        print_notes(answer)
     return EXIT_FAILED if unknown else EXIT_OK
 
 
@@ -254,6 +257,7 @@ async def _run_changed(args: argparse.Namespace, agent: Agent, repo: str) -> int
     note = (answers[0].get("checked") or {}).get("note")
     if unknown:
         print(line(note or ""))
+        print_notes(*answers)
         return EXIT_FAILED
     if note:
         print(line(note))
@@ -264,6 +268,7 @@ async def _run_changed(args: argparse.Namespace, agent: Agent, repo: str) -> int
         say("cli.covering_changed_cut", n=left)
     empty = sum(1 for a in answers if not a.get("rows"))
     say("cli.covering_none.one" if empty == 1 else "cli.covering_none.many", m=empty)
+    print_notes(*answers)
     return EXIT_OK
 
 

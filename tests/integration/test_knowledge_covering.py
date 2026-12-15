@@ -4,7 +4,8 @@ defined in two files returns the sections of each; a namespace the caller cannot
 neither returned nor counted, and naming it is refused; a caller who cannot read the
 repository is answered as for an unknown one, by path and by symbol; a collection the
 caller did not take up is out of the hook until a visit takes it up; a lookup calls no
-model; and a document deleted at the Postgres head covers nothing."""
+model; a document deleted at the Postgres head covers nothing; and an agent's draft
+covers nothing until a person publishes it."""
 
 from __future__ import annotations
 
@@ -46,8 +47,11 @@ GLOB_DOC = "---\npaths: ['src/billing/**']\n---\n# Billing\n\nWhat the billing c
 
 
 @contextlib.contextmanager
-def acting(*namespaces: str, subject: str = MEMBER, admin: bool = False) -> Iterator[None]:
-    """In-process calls in this block act as `subject`'s writer token on `namespaces`."""
+def acting(
+    *namespaces: str, subject: str = MEMBER, admin: bool = False, agent: bool = False
+) -> Iterator[None]:
+    """In-process calls in this block act as `subject`'s writer token on `namespaces`, a
+    service account's with `agent`."""
     from server.auth.context import current_auth, set_current_auth
     from server.auth.jwt import AuthInfo
     from server.operations.base import Role
@@ -60,7 +64,7 @@ def acting(*namespaces: str, subject: str = MEMBER, admin: bool = False) -> Iter
             org=ORG,
             namespaces=namespaces,
             roles=roles,
-            is_service_account=False,
+            is_service_account=agent,
         )
     )
     try:
@@ -331,3 +335,66 @@ async def test_postgres_deleted_head_is_not_covered(repo: _Repo) -> None:
     )
     out = await repo.covering(path=INVOICE)
     assert (out.rows, out.total) == ([], 0)
+
+
+async def test_an_agents_draft_covers_nothing_until_a_person_publishes_it(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FR-54: under Agent drafts an agent's edit that names another file and adds text is
+    held as a draft; the covering read serves the live revision's sections, never the
+    draft's anchors or text, until a person publishes the draft."""
+    from server.knowledge.api.models_drafts import KnowledgeDraftDecideInput
+    from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
+    from server.knowledge.app import document_rules
+    from server.knowledge.app.drafts import handle_knowledge_draft_decide
+    from server.knowledge.app.writes import handle_knowledge_upsert
+    from server.observability import invocation
+    from server.settings import settings
+
+    async def fleet_at(_ch: Any, _migration: int) -> bool:
+        return True
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _s: True)
+    monkeypatch.setattr(document_rules, "fleet_at", fleet_at)
+    uri, canary = f"doc://held-{repo.tag}.md", f"zq{uuid.uuid4().hex[:12]}"
+    await repo.write(repo.ns, uri, FILE_DOC)
+    with acting(repo.ns, repo.trunk), invocation.http_call({}, "namespace.register"):
+        change = await document_rules.rules_change(
+            ORG,
+            document_repo=None,
+            document_auto_anchors=None,
+            protected_prefixes=None,
+            document_review="agent_drafts",
+        )
+        assert change is not None
+        await document_rules.set_namespace_rules(
+            ORG, repo.ns, change, actor=f"human:{MEMBER}", channel="http"
+        )
+    edit = FILE_DOC.replace(f"paths: [{INVOICE}]", f"paths: [{INVOICE}, {LOGIN}]")
+    with acting(repo.ns, repo.trunk, subject="ci-bot", agent=True):
+        held = await handle_knowledge_upsert(
+            KnowledgeUpsertInput(
+                org=ORG,
+                namespace=repo.ns,
+                source_uri=uri,
+                content=f"{edit}\nThe {canary} total rounds down.\n",
+                tags=[f"repo:{repo.rid}"],
+            )
+        )
+    assert held.outcome == "draft", held.note
+    assert (await repo.covering(path=LOGIN)).rows == []
+    out = await repo.covering(path=INVOICE)
+    assert _uris(out) == [uri] and canary not in out.model_dump_json()
+    with acting(repo.ns, repo.trunk), invocation.http_call({}, "knowledge.draft_decide"):
+        published = await handle_knowledge_draft_decide(
+            KnowledgeDraftDecideInput(
+                org=ORG,
+                namespace=repo.ns,
+                source_uri=uri,
+                draft_id=held.draft_id,
+                decision="publish",
+                approved_sha256=held.content_sha256,
+            )
+        )
+    assert published.outcome == "published"
+    assert _uris(await repo.covering(path=LOGIN)) == [uri]

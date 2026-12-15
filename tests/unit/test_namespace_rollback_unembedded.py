@@ -631,8 +631,8 @@ async def test_under_postgres_a_reinstated_rows_stub_goes_with_the_publish(
     async def _complete(seqs: list[Any], done: int, **_: Any) -> None:
         settled.extend(seqs)
 
-    async def _held(org: str, ns: str, ids: list[Any], **_: Any) -> set[Any]:
-        held.extend(ids)
+    async def _held(keys: list[Any], **_: Any) -> set[Any]:
+        held.extend(keys)
         return set()
 
     deleted_at = _NOW - timedelta(days=2)
@@ -641,7 +641,7 @@ async def test_under_postgres_a_reinstated_rows_stub_goes_with_the_publish(
     monkeypatch.setattr(pg_publish, "commit", _commit)
     monkeypatch.setattr(pg_publish, "publish", _published)
     monkeypatch.setattr(pg_memory, "complete", _complete)
-    monkeypatch.setattr(pg_publish, "held_documents", _held)
+    monkeypatch.setattr(pg_publish, "held_document_keys", _held)
     plan = RollbackPlan(
         reinstate=[
             _action("plain", "reinstate", 10),
