@@ -17,6 +17,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration._eventually import wait_until
 from tests.integration._resources import past_rate_limit, past_rate_limit_sync, unique_org
 from tests.integration._sources import seed_source
 
@@ -165,7 +166,8 @@ async def test_no_restore_check_counts_an_assignment(worker_source_org: Any) -> 
         assert [r["active"] for r in stored] == [True, False]
         assert org not in {named for named, _, _ in await sources.worker_restore_inventory()}
         assert await sources.worker_account_sources(org, [row.connection_id]) == []
-        assert await raw() == stored
+        # Nothing written: a merge may fold the two versions since, and keeps the newest.
+        assert (await raw())[-1:] == stored[-1:]
     finally:
         await ch.disconnect()
 
@@ -798,7 +800,14 @@ def test_a_preview_writes_no_row_no_state_and_no_audit_entry(
         control_plane_url, host, "knowledge.source.sync_now", request, key=f"k-{run}-sync"
     )
     assert asked.status_code == 200, asked.text[:300]
-    stored = _written(ch_client, org)
+
+    def audited() -> dict[str, list[tuple[Any, ...]]] | None:
+        # An op's audit row is inserted after its answer: both calls' rows land first.
+        written = _written(ch_client, org)
+        events = {event for event, _request in written["audit"]}
+        return written if {ASSIGN, "knowledge.source.sync_now"} <= events else None
+
+    stored = wait_until(audited, description="the assignment's and the sync's audit rows")
     assert [row[0] for row in stored["registry"]] == ["notes"]
     assert stored["state"] and stored["replay"] == [("knowledge.source.sync_now",)]
     assert (ASSIGN, f"as-{run}") in stored["audit"]
