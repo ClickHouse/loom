@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MemoryDetail, MemoryListEntry, MemoryListResponse, MyNamespaceEntry, WhoAmI } from "../api";
@@ -146,6 +146,17 @@ describe("Memories list chrome", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("drops the hidden profile count while the next namespace loads", async () => {
+    vi.mocked(listMemories)
+      .mockResolvedValueOnce({ entries: [], hiddenProfiles: 2, total: 2, today: 0, truncated: false })
+      .mockImplementation(() => new Promise<never>(() => {}));
+    render(<Recent />);
+    await screen.findByText(/2 profile sections/);
+    act(() => useStore.setState({ identity: { org: "dev", namespace: "other", agent: "loom-ui" } }));
+    expect(await screen.findByText("Loading memories")).toBeInTheDocument();
+    expect(screen.queryByText(/2 profile sections/)).toBeNull();
   });
 
   // A browsed page, then reads held open: a new page size, then a filter cleared.

@@ -445,18 +445,12 @@ function MemoryList({
   const authOff = isAuthDisabled();
   const onboarding = useOnboarding(whoami?.subject ?? "", namespaceKey);
   const plainRead =
-    entries !== null &&
-    listedIn === namespaceKey &&
-    filterRead &&
-    !filterPending &&
-    !loadError &&
-    page === 0 &&
-    !listFiltered &&
-    !showDeleted;
-  const memoryTotal = plainRead ? (browsedTotal ?? entries.length) : null;
+    entries !== null && listedIn === namespaceKey && filterRead && !loadError && !listFiltered && !showDeleted;
+  const firstPage = plainRead && !filterPending && page === 0;
+  const memoryTotal = firstPage ? (browsedTotal ?? entries.length) : null;
   const readEmpty = memoryTotal === 0;
   const agentSeen =
-    plainRead && entries.some((e) => !!e.agent && e.agent !== DASHBOARD_AGENT && !SENTINEL_AGENTS.has(e.agent));
+    firstPage && entries.some((e) => !!e.agent && e.agent !== DASHBOARD_AGENT && !SENTINEL_AGENTS.has(e.agent));
   const isNew = shouldShowGettingStarted({ mine, memoryTotal, authOff });
   const { start } = onboarding;
   useEffect(() => {
@@ -771,8 +765,7 @@ function MemoryList({
   // The namespace is empty only when the read worked and no filter narrowed it; a filter
   // that matches nothing keeps the toolbar and says so below.
   const failed = entries !== null && entries.length === 0 && !!loadError;
-  const hiddenProfiles =
-    !searchActive && !listFiltered && !showDeleted && filterRead && !failed ? entriesAt.hiddenProfiles : 0;
+  const hiddenProfiles = plainRead && !searchActive ? entriesAt.hiddenProfiles : 0;
   const emptyNamespace =
     entries !== null &&
     entries.length === 0 &&
