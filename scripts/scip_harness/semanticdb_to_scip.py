@@ -310,7 +310,10 @@ def convert_directory(
                     converted = convert_document(doc, package_name, package_version)
                 except ValueError as e:
                     raise ValueError(f"{Path(root) / fn}: {e}") from e
-                if converted.occurrences:
+                # A Scala document with no occurrences (a file cut down to comments)
+                # still joins: the harness counts its payload as emitted, so only its
+                # empty entry in the delta retires the file's earlier compiler rows.
+                if converted.relative_path:
                     index.documents.append(converted)
     return index
 

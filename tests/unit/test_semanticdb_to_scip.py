@@ -300,6 +300,41 @@ def test_convert_directory_walks_the_semanticdb_tree(tmp_path):
     }
 
 
+def test_a_scala_document_without_occurrences_retires_its_file_in_the_delta(tmp_path):
+    """A file cut down to comments still emits a payload, which the harness counts as
+    emitted and so does not retire: its document must reach the delta as an entry with
+    no symbols, which the apply reads as "tombstone this file's compiler rows"."""
+    pb = _semanticdb()
+    sem_dir = tmp_path / "META-INF" / "semanticdb"
+    sem_dir.mkdir(parents=True)
+    empty = pb.TextDocument()
+    empty.uri = "src/main/scala/example/Gone.scala"
+    empty.language = pb.Language.SCALA
+    wrapper = pb.TextDocuments()
+    wrapper.documents.extend([_document(pb), empty])
+    (sem_dir / "example.semanticdb").write_bytes(wrapper.SerializeToString())
+    index = c.convert_directory(
+        sourceroot=tmp_path, semanticdb_dir=sem_dir, package_name=_PKG, package_version=_VER
+    )
+    out = tmp_path / "index.scip"
+    out.write_bytes(index.SerializeToString())
+
+    spec = importlib.util.spec_from_file_location(
+        "semanticdb_test_delta_converter", _HARNESS / "scip_to_delta.py"
+    )
+    assert spec is not None and spec.loader is not None
+    delta_converter = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = delta_converter
+    spec.loader.exec_module(delta_converter)
+    paths = {"src/main/scala/example/User.scala", "src/main/scala/example/Gone.scala"}
+    delta = delta_converter.convert(str(out), paths, [], "c" * 40, "", source_root="")
+    by_path = {f["path"]: f for f in delta["files"]}
+    assert set(by_path) == paths
+    assert by_path["src/main/scala/example/User.scala"]["symbols"]
+    gone = by_path["src/main/scala/example/Gone.scala"]
+    assert gone["symbols"] == [] and gone["edges"] == [] and not gone["deleted"]
+
+
 def test_append_documents_merges_by_relative_path_with_the_appended_winning():
     pb, scip_pb = _semanticdb(), _scip()
 
