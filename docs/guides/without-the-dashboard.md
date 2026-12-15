@@ -733,7 +733,10 @@ Saved d.json.
 `--history` adds the decision's review records, oldest first: who confirmed, corrected,
 marked it wrong or withdrew, and when; for a correction, the changed fields and the text
 before and after it, or `(text no longer kept)`. A reject's reason and a reviewer's note
-print for writers of the namespace only. `--json` prints the server's answer
+print for writers of the namespace only. When the server could not read the review
+records, the confirmation reads `reviews could not be read` and the history `The review
+history could not be read.`, never `unconfirmed` or an empty list. `--json` prints the
+server's answer
 ([review records](../features/memory/history-and-provenance.md#a-decisions-review-records)).
 
 ## Remind a team of reviews that are due

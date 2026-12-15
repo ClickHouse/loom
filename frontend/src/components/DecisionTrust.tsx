@@ -204,7 +204,8 @@ function ReviewLine({ review, actions }: { review: DecisionReview; actions: Map<
 
 /** The decision's review history, oldest first, read when it is opened. An answer without
  *  `reviews` (records unread or past the cap, or a server a release behind that ignored
- *  `include_reviews`) reads as a failed read, never as a decision no one reviewed. */
+ *  `include_reviews`) reads as a failed read, never as a decision no one reviewed; the
+ *  next open reads again. */
 export function ReviewHistory({ org, memoryId }: { org: string; memoryId: string }) {
   const id = useId();
   const [open, setOpen] = useState(false);
@@ -234,7 +235,10 @@ export function ReviewHistory({ org, memoryId }: { org: string; memoryId: string
         type="button"
         aria-expanded={open}
         aria-controls={id}
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => {
+          setOpen((o) => !o);
+          setFailed(false);
+        }}
         className="flex items-center gap-1.5 font-medium text-text-muted hover:text-text transition-colors"
       >
         <Icon name={open ? "chevron-down" : "chevron-right"} size="xs" aria-hidden="true" /> Review history

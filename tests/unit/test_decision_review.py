@@ -409,7 +409,7 @@ async def test_a_stewards_confirmation_is_recorded_once(
     # The verify that follows under `via` records nothing of its own.
     _wire(monkeypatch, _decision())
     set_current_auth(_token("steward"))
-    with dr.via("stewardship.review", repeat=True):
+    with dr.via(repeat=True):
         await _verify()
     assert len(world.records) == 1
     assert (
@@ -485,7 +485,7 @@ async def test_a_stewards_new_confirm_is_projected_at_its_own_time(
     (confirm,) = world.records
     ch = _wire(monkeypatch, _decision())
     set_current_auth(_token("steward"))
-    with dr.via("stewardship.review", repeat=repeat):
+    with dr.via(repeat=repeat):
         await _verify()
     assert _written(ch)["verified_at"] == confirm.at.replace(microsecond=0, tzinfo=None)
     attested = _decision(
@@ -494,7 +494,7 @@ async def test_a_stewards_new_confirm_is_projected_at_its_own_time(
     world.heads[MID] = attested
     repeat = await dr.on_stewardship(attested, result="confirmed", actor="human:steward")
     ch = _wire(monkeypatch, attested)
-    with dr.via("stewardship.review", repeat=repeat):
+    with dr.via(repeat=repeat):
         await _verify()
     assert repeat and len(world.records) == 1
     assert _written(ch)["verified_at"] == T0.replace(tzinfo=None) + timedelta(seconds=1)
@@ -530,12 +530,15 @@ async def test_a_steward_whose_decision_changed_meanwhile_is_refused_before_a_re
     assert world.records == []
 
 
+_LEASE = f"decision_review:o:{MID}"
+
+
 @pytest.mark.parametrize(
     ("raised", "message", "retry"),
     [
-        (dr.leases.LeaseBusy("x"), dr._BUSY, 1),
+        (dr.leases.LeaseBusy(_LEASE), dr._BUSY, 1),
         (dr.leases.LeaseUnavailable("x"), dr._BUSY, 2),
-        (dr.leases.LeaseLost("x"), dr._LAPSED, 2),
+        (dr.leases.LeaseLost(_LEASE), dr._LAPSED, 2),
     ],
 )
 async def test_the_review_lease_answers_overloaded(
@@ -543,7 +546,7 @@ async def test_the_review_lease_answers_overloaded(
 ) -> None:
     @contextlib.asynccontextmanager
     async def cluster_lease(name: str, **kw: Any) -> AsyncIterator[None]:
-        assert name == f"decision_review:o:{MID}" and kw["ttl_s"] == dr.REVIEW_LEASE_TTL_S
+        assert name == _LEASE and kw["ttl_s"] == dr.REVIEW_LEASE_TTL_S
         if not isinstance(raised, dr.leases.LeaseLost):
             raise raised
         yield
@@ -555,6 +558,32 @@ async def test_the_review_lease_answers_overloaded(
             pass
     detail = e.value.to_detail()
     assert message in str(e.value) and detail.get("retry_after_s") == retry
+
+
+@pytest.mark.parametrize(
+    "raised",
+    [
+        dr.leases.LeaseUnavailable("x"),
+        dr.leases.PostgresLeaseUnavailable("x"),
+        dr.leases.LeaseBusy("memory_write:o:ns"),
+        dr.leases.LeaseLost("memory_write:o:ns"),
+    ],
+)
+async def test_a_lease_failure_of_the_reviews_own_writes_goes_up_as_it_is(
+    world: _World, monkeypatch: pytest.MonkeyPatch, raised: Exception
+) -> None:
+    """The attestation's write meets a lease store outage: that is no review contention,
+    and the Postgres outage keeps its code."""
+
+    @contextlib.asynccontextmanager
+    async def cluster_lease(name: str, **kw: Any) -> AsyncIterator[None]:
+        yield
+
+    monkeypatch.setattr(dr.leases, "cluster_lease", cluster_lease)
+    with pytest.raises(type(raised)) as e:
+        async with dr.review_lease("o", MID):
+            raise raised
+    assert e.value is raised
 
 
 # sync_projection

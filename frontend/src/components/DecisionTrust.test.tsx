@@ -400,4 +400,17 @@ describe("ReviewHistory", () => {
     expect(await screen.findByText("The review history could not be read.")).toBeInTheDocument();
     expect(screen.queryByText("No one has reviewed this decision.")).toBeNull();
   });
+
+  it("reads again when reopened after a failed read", async () => {
+    vi.mocked(getMemoryById)
+      .mockRejectedValueOnce(new Error("down"))
+      .mockResolvedValueOnce({ found: true, reviews: [] } as unknown as MemoryById);
+    render(<ReviewHistory org="acme" memoryId="m-4" />);
+    const toggle = screen.getByRole("button", { name: "Review history" });
+    await userEvent.click(toggle);
+    expect(await screen.findByText("The review history could not be read.")).toBeInTheDocument();
+    await userEvent.click(toggle);
+    await userEvent.click(toggle);
+    expect(await screen.findByText("No one has reviewed this decision.")).toBeInTheDocument();
+  });
 });

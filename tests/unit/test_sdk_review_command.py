@@ -3,7 +3,8 @@ serves it. These tests fail when the command prints other lines than the decisio
 origin and confirmation, the quote as served (its offset text, never one made from
 milliseconds), its check flags and its full hash; when `--history` prints a record
 other than as stored (the actor's prefix, a correction's texts, a withdrawn reject);
-or when it asks for the review records without `--history`."""
+when it prints review records the server did not read as a decision nobody reviewed; or
+when it asks for the review records without `--history`."""
 
 from __future__ import annotations
 
@@ -61,6 +62,7 @@ def _decision(**over: Any) -> dict[str, Any]:
         value="Decided Drop the Redis session cache.",
         content_sha256=SHA,
         origin="meeting",
+        confirmation=Confirmation(),
         check_flags=[FLAG],
         quote=QUOTE,
     )
@@ -236,6 +238,37 @@ def test_history_prints_each_record_as_stored(
         "    note: Checked with the team.\n"
     )
     assert [c.get("include_reviews") for c in server.calls] == [True]
+
+
+@pytest.mark.parametrize(
+    ("extra", "dropped"),
+    [
+        ({"degraded": ["decision_trust: review_records_unread (TimeoutError)"]}, ()),
+        ({"degraded": ["decision_trust: review_records_over_cap"]}, ()),
+        # A server a release behind: no confirmation, and include_reviews ignored.
+        ({"ignored_args": ["include_reviews"]}, ("confirmation",)),
+    ],
+)
+def test_reviews_the_server_did_not_read_never_print_as_none(
+    server: _Server,
+    capsys: pytest.CaptureFixture[str],
+    extra: dict[str, Any],
+    dropped: tuple[str, ...],
+) -> None:
+    answer = {**_decision(check_flags=[]), **extra}
+    for name in dropped:
+        del answer[name]
+    server.answer = answer
+    assert _run("--history") == 0
+    out = capsys.readouterr().out
+    assert "From a meeting transcript · reviews could not be read\n" in out
+    assert "unconfirmed" not in out
+    assert out.endswith(f"content_sha256 {SHA}\nThe review history could not be read.\n")
+    # A read with no records at all still says no one reviewed it: an empty history.
+    server.answer = _decision(check_flags=[], reviews=[])
+    assert _run("--history") == 0
+    out = capsys.readouterr().out
+    assert "· unconfirmed\n" in out and out.endswith(f"content_sha256 {SHA}\n")
 
 
 def test_a_missing_or_other_row_exits_1(

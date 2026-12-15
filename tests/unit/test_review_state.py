@@ -289,6 +289,22 @@ def test_an_erased_projected_confirmer_is_the_records_erased_actor() -> None:
     ]
 
 
+def test_a_repeat_by_a_person_since_erased_reads_beside_their_erased_record() -> None:
+    """A user erasure scrubs records, not `verified_by` (a known gap): A's repeat moved
+    `verified_at` past A's record before the scrub, and the fold cannot tell it from B's
+    attestation by a rollback build after A's erasure, which it must adopt. Scrubbing
+    `verified_by` with the records ends the double count."""
+    scrubbed = rec("confirm", ERASED, 0.4)
+    later = T0 + timedelta(minutes=5)
+    repeated = facts(verified_by=A, verified_sha256=S, verified_at=later)
+    assert by(adopted([scrubbed], repeated)) == [A, ERASED]
+    rollback = facts(verified_by=B, verified_sha256=S, verified_at=later)
+    assert by(adopted([scrubbed], rollback)) == [B, ERASED]
+    # Scrubbed with the records, the attestation names the records' `<erased>`.
+    scrubbed_too = facts(verified_by="human:" + ERASED, verified_sha256=S, verified_at=later)
+    assert by(adopted([scrubbed], scrubbed_too)) == [ERASED]
+
+
 def test_upgrade_ids_differ_by_attestation_time() -> None:
     one = upgrade_review_id(MID, S, A, T0)
     assert one != upgrade_review_id(MID, S, A, T0 + timedelta(seconds=1))

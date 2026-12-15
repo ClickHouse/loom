@@ -9,8 +9,9 @@ its speaker, offset and UTC time, its check flags, its confirmation and the full
 content_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.
 `--history` adds the review records, oldest first: who confirmed, corrected, marked it
 wrong or withdrew, when, and for a correction the text before and after it. A reject's
-reason and a reviewer's note are printed to writers of the namespace only. `--json`
-prints the server's answer.
+reason and a reviewer's note are printed to writers of the namespace only. When the
+server could not read the review records, the confirmation and the history say so.
+`--json` prints the server's answer.
 
 Exit 0 for a decision printed, 1 when no decision with that id can be read, 2 when the
 server refused the read or could not be reached.
@@ -62,6 +63,12 @@ FLAG_WORDS: Mapping[str, str] = {
 }
 NO_TEXT = "(text no longer kept)"
 AS_ADMIN = "as_admin"
+# Printed for a confirmation, or a history, the server did not read: never "unconfirmed"
+# or no line at all, which read as a decision nobody reviewed.
+REVIEWS_UNREAD = "reviews could not be read"
+HISTORY_UNREAD = "The review history could not be read."
+# The `degraded` notes of a read whose review records were not folded.
+_UNREAD_NOTES = ("decision_trust: review_records_unread", "decision_trust: review_records_over_cap")
 
 
 def add_parser(sub: Any) -> None:
@@ -138,7 +145,8 @@ def render_show(answer: Mapping[str, Any], *, history: bool = False) -> list[str
     """The lines `show` prints for a decision as memory.get_by_id answers it."""
     out = [_statement(answer.get("value"))]
     origin = str(answer.get("origin") or "recorded")
-    out.append(" · ".join([ORIGIN_WORDS.get(origin, origin), confirmation_text(answer)]))
+    confirmation = REVIEWS_UNREAD if reviews_unread(answer) else confirmation_text(answer)
+    out.append(" · ".join([ORIGIN_WORDS.get(origin, origin), confirmation]))
     quote = answer.get("quote")
     if isinstance(quote, Mapping):
         out.extend(_quote_lines(quote))
@@ -149,8 +157,21 @@ def render_show(answer: Mapping[str, Any], *, history: bool = False) -> list[str
     if sha := answer.get("content_sha256"):
         out.append(f"content_sha256 {sha}")
     if history:
-        out.extend(history_lines(answer.get("reviews") or ()))
+        # No list: the records went unread or past the cap, or a server a release behind
+        # ignored include_reviews.
+        reviews = answer.get("reviews")
+        out.extend(history_lines(reviews) if isinstance(reviews, list) else [HISTORY_UNREAD])
     return out
+
+
+def reviews_unread(answer: Mapping[str, Any]) -> bool:
+    """The answer's confirmation is not the records': its `degraded` notes say they went
+    unread or past the cap, or it serves none (a server a release behind)."""
+    degraded = answer.get("degraded")
+    notes = degraded if isinstance(degraded, list) else ()
+    return not isinstance(answer.get("confirmation"), Mapping) or any(
+        str(n).startswith(_UNREAD_NOTES) for n in notes
+    )
 
 
 def _statement(value: object) -> str:

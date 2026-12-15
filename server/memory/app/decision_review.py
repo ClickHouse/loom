@@ -106,26 +106,22 @@ class ProjectionBehind(Exception):
     or the review leg writes it."""
 
 
-class _Via(NamedTuple):
-    op: str
-    repeat: bool  # the op wrote no confirm: its actor's confirmation already stood
-
-
-# The op whose own records already stand while memory.verify writes their projection.
-_VIA: ContextVar[_Via | None] = ContextVar("decision_review_via", default=None)
+# Inside `via`, the `repeat` of the op whose own records already stand while memory.verify
+# writes their projection; None outside it.
+_VIA_REPEAT: ContextVar[bool | None] = ContextVar("decision_review_via", default=None)
 
 
 @contextmanager
-def via(name: str, *, repeat: bool) -> Iterator[None]:
-    """While set, `on_verify` inserts no record: the op named (stewardship.review) wrote
-    its own, and memory.verify writes only their projection. `repeat`: the op found its
+def via(*, repeat: bool) -> Iterator[None]:
+    """While set, `on_verify` inserts no record: the op (stewardship.review) wrote its
+    own, and memory.verify writes only their projection. `repeat`: the op found its
     actor's confirmation standing and wrote none, so the projection moves `verified_at`
     past every record as a repeat's does; otherwise it takes the op's new record's time."""
-    token = _VIA.set(_Via(name, repeat))
+    token = _VIA_REPEAT.set(repeat)
     try:
         yield
     finally:
-        _VIA.reset(token)
+        _VIA_REPEAT.reset(token)
 
 
 async def review_fleet_ready() -> bool:
@@ -144,16 +140,22 @@ async def review_fleet_ready() -> bool:
 async def review_lease(org: str, memory_id: str, *, wait_s: float = 5.0) -> AsyncIterator[None]:
     """Hold the decision's review lease for the block: one review's reads, record and
     writes at a time. Busy, unavailable or lapsed answers 503 OVERLOADED; a lapsed hold
-    may leave the record standing, and the retry takes the repeat path."""
+    may leave the record standing, and the retry takes the repeat path. A lease failure
+    of the block's own writes goes up as it is: a lease store outage is no contention."""
     name = f"decision_review:{org}:{memory_id}"
+    held = False
     try:
         async with leases.cluster_lease(name, ttl_s=REVIEW_LEASE_TTL_S, wait_s=wait_s):
+            held = True
             yield
-    except leases.LeaseBusy as e:
-        raise OverloadedError(_BUSY, retry_after_s=1) from e
-    except leases.LeaseUnavailable as e:
-        raise OverloadedError(_BUSY, retry_after_s=2) from e
+    except (leases.LeaseBusy, leases.LeaseUnavailable) as e:
+        if held:
+            raise
+        retry = 1 if isinstance(e, leases.LeaseBusy) else 2
+        raise OverloadedError(_BUSY, retry_after_s=retry) from e
     except leases.LeaseLost as e:
+        if e.args != (name,):
+            raise
         raise OverloadedError(_LAPSED, retry_after_s=2) from e
 
 
@@ -344,9 +346,9 @@ async def on_verify(row: MemoryRow, *, actor: str, revoke: bool, sha: str) -> Ve
     records = await _adopted_stored(row, facts)
     repeat = None if revoke else repeat_of(records, actor=actor, current_sha256=sha)
     new: ReviewRecord | None = None
-    outer = _VIA.get()
-    if outer is not None:
-        if not outer.repeat:
+    via_repeat = _VIA_REPEAT.get()
+    if via_repeat is not None:
+        if not via_repeat:
             repeat = None  # the confirm the op just wrote is what `repeat_of` found
     else:
         if revoke and stands_at(records, sha):
