@@ -1,6 +1,6 @@
 ---
 seo:
-  description: ClickHouse Loom is the context plane for coding agents: memory, a code index and documents, linked. A lesson is flagged when its code changes.
+  description: "ClickHouse Loom is the context plane for coding agents: memory, a code index and documents, linked. A lesson is flagged when its code changes."
   title: "ClickHouse Loom: the context plane for coding agents"
 mode: center
 pagination: false
