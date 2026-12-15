@@ -39,7 +39,7 @@ import { isLoomTool } from "./mentor-hint.mjs";
 import { appendChecks, checksOf, ranCheck, withoutRefusedChecks } from "./run-checks.mjs";
 import { COMMIT_ID, readRunState, runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
 import { offView } from "./session-switches.mjs";
-import { LIST_SEPARATORS, commandText, normalizeToolName, shellWords, splitOutsideQuotes } from "./shell-command.mjs";
+import { LIST_SEPARATORS, commandText, normalizeToolName, programWords, splitOutsideQuotes } from "./shell-command.mjs";
 import { readJsonFile, removeFile, sessionStatePath, writeJsonFile } from "./tmp-state.mjs";
 
 export const THROTTLE_MS = 60_000;
@@ -77,9 +77,6 @@ const SUBCOMMAND_PROGRAMS = new Set([
   "uv",
   "yarn",
 ]);
-// Programs whose `run` starts the program named next (`uv run pytest`).
-const RUN_LAUNCHERS = new Set(["poetry", "uv"]);
-const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const WORD_RE = /^[a-z][a-z0-9:-]*$/;
 const PYTHON_RE = /^python[0-9.]*$/;
 
@@ -185,10 +182,10 @@ export function jobSignal(payload) {
 }
 
 /** What of a tool call is due a report at once, outside the throttle, or
- *  null for nothing: a check it ran (`ranCheck`). Read on every tool call's
- *  host path, from the payload alone. */
-export function signalOf(event, payload, env = process.env) {
-  return ranCheck(payload, env) ? { check: true } : null;
+ *  null for nothing: a check it ran (`ranCheck`; `statusByEvent` as there).
+ *  Read on every tool call's host path, from the payload alone. */
+export function signalOf(event, payload, { env = process.env, statusByEvent = false } = {}) {
+  return ranCheck(payload, { env, statusByEvent }) ? { check: true } : null;
 }
 
 /** Whether a tool call is due a run.progress: one file read, no git and no
@@ -196,11 +193,19 @@ export function signalOf(event, payload, env = process.env) {
  *  prompt reported; at once to clear a wait (also off the record) or, on a
  *  host that reports turns, after a Stop or interrupt ended the turn; else
  *  at most once a minute or at once for a check it ran (`signalOf`), and
- *  never off the record. */
+ *  never off the record. `statusByEvent`: the host runs PostToolUseFailure
+ *  for every command that failed (Claude Code's launcher). */
 export function progressDue(
   event,
   payload,
-  { env = process.env, now = Date.now(), off = false, turns = reportsTurns(), tmp = os.tmpdir() } = {},
+  {
+    env = process.env,
+    now = Date.now(),
+    off = false,
+    turns = reportsTurns(),
+    statusByEvent = false,
+    tmp = os.tmpdir(),
+  } = {},
 ) {
   if (!planeEnabled("ledger", env) || !runLedgerEnabled(env) || !payload.session_id) return false;
   const m = readProgressMarker(payload.session_id, { tmp });
@@ -209,7 +214,7 @@ export function progressDue(
   if (turns && m.turn_open === false) return true;
   if (off) return false;
   if (now - m.at >= THROTTLE_MS) return true;
-  return Boolean(signalOf(event, payload, env));
+  return Boolean(signalOf(event, payload, { env, statusByEvent }));
 }
 
 /** The tool's name past a client's MCP prefix (`mcp__loom__loom_search` →
@@ -233,15 +238,13 @@ export function lastActionOf(payload, { root = "" } = {}) {
       ? `edited ${relPath(root, files[0])}${files.length > 1 ? ` +${files.length - 1}` : ""}`
       : "edited a file";
   } else if (tool === "Bash") {
-    // The last part of a list is what the call was for (`cd app && pytest`);
-    // variable assignments before its program are skipped.
+    // The last part of a list is what the call was for (`cd app && pytest`),
+    // from its program on (`programWords`): `CI=1 npx jest` ran jest.
     const parts = splitOutsideQuotes(commandText(payload.tool_input), LIST_SEPARATORS).filter((p) => p.trim());
-    const words = shellWords(parts.at(-1) || "");
+    const words = programWords(parts.at(-1) || "");
     const name = (i) => path.basename(words[i] || "");
-    let at = words.findIndex((w) => !ASSIGNMENT_RE.test(w));
-    // `uv run pytest`, `poetry run pytest` and `python -m pytest` run pytest.
-    if (RUN_LAUNCHERS.has(name(at)) && words[at + 1] === "run" && WORD_RE.test(words[at + 2] || "")) at += 2;
-    if (PYTHON_RE.test(name(at)) && words[at + 1] === "-m" && WORD_RE.test(words[at + 2] || "")) at += 2;
+    // `python -m pytest` runs pytest.
+    const at = PYTHON_RE.test(name(0)) && words[1] === "-m" && WORD_RE.test(words[2] || "") ? 2 : 0;
     const program = name(at);
     const sub = SUBCOMMAND_PROGRAMS.has(program) && WORD_RE.test(words[at + 1] || "") ? ` ${words[at + 1]}` : "";
     action = program ? `ran ${program}${sub}` : "ran a command";
@@ -347,6 +350,8 @@ export async function afterToolProgress(
   const sid = payload.session_id;
   if (!sid) return;
   const turns = reportsTurns(process.argv, env);
+  // In the hook: Codex or the generic wiring, whose PostToolUse may follow a
+  // failed command. Claude Code's copy: its host runs PostToolUseFailure for one.
   const inHook = !process.argv[4];
   if (inHook && !progressDue(event, payload, { env, now, off, turns })) return;
   if (!readRunState(sid).begun) return;
@@ -358,7 +363,6 @@ export async function afterToolProgress(
   const fields = {};
   if (!off) {
     fields.last_action = lastActionOf(payload, { root });
-    // Claude Code's copy: its host runs PostToolUseFailure for a failed command.
     const checks = checksOf(event, payload, { env, now, sessionId: sid, statusByEvent: !inHook });
     if (checks.length) {
       appendChecks(sid, checks);

@@ -3204,8 +3204,11 @@ set.
 client that runs a command with the hook payload as JSON on stdin; replace
 `${LOOM_PLUGIN_DIR}` with the plugin directory's absolute path. The scripts probe several
 common payload field names, and read the client name from their third argument
-(`… PostToolUse codex`) or `LOOM_CLIENT`; unnamed, they assume Claude Code. For a client
-that can only export a transcript, see
+(`… PostToolUse codex`) or `LOOM_CLIENT`; unnamed, they assume Claude Code. Such a
+client's [checks](../runs.md#checks) take a command's exit status only from an
+`exit_code` or `exitCode` in the tool result, since a failure event alone would leave
+the pass after a failure unrecorded; a runner's summary line counts as it does under
+Claude Code. For a client that can only export a transcript, see
 [transcript capture hooks](index.md#transcript-capture-hooks).
 
 ## Search your past sessions

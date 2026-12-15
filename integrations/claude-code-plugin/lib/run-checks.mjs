@@ -6,11 +6,11 @@
 // 12 passed in 0.52s`, ruff's `All checks passed!`, mypy's and unittest's last
 // lines). A command of the exit-status table (`go test`, `make lint`, a prefix
 // LOOM_CHECK_COMMANDS names) is a check whose result is the call's exit
-// status, read only where the command's last list part runs it with no pipe
-// and no `&`: the status is that part's alone. A command that only reads
-// (`tail` of a saved log) is no check, whatever it prints. A check's name
-// never carries the command's arguments, since the run's checks are summed
-// up by it.
+// status, read only where the host tells a pass from a failure and the
+// command's last list part runs it with no pipe and no `&`: the status is
+// that part's alone. A command that only reads (`tail` of a saved log) is no
+// check, whatever it prints. A check's name never carries the command's
+// arguments, since the run's checks are summed up by it.
 //
 // A check is sent when its call ran (run.progress) and kept in the session's
 // `run-checks` log, which SessionEnd sends again with run.complete under the
@@ -31,8 +31,8 @@ import {
   LIST_SEPARATORS,
   commandText,
   normalizeToolName,
+  programWords,
   readsOnly,
-  shellWords,
   splitOutsideQuotes,
 } from "./shell-command.mjs";
 import { startsRunner } from "./test-gate.mjs";
@@ -80,26 +80,35 @@ const CHECKER = /^\s*(?:\(\s*)?(?:(?:uv|poetry)\s+run\s+)?(?:\S*\/)?(?:python[\d
 const PART_END = /\n|;|&&|\|\|/g;
 const SETS_UP = /^\s*(?:\(\s*)?(?:cd|export|source|\.)\s/;
 
+/** `command` as the shell reads it: a backslash at a line's end joins the
+ *  next line. */
+const joinedLines = (command) => command.replace(/\\\n/g, " ");
+
+/** Whether a command part starts a check whose summary line CHECK_SUMMARY
+ *  reads: a test runner or a checker. */
+const startsSummaryCheck = (part) => startsRunner(part) || CHECKER.test(part);
+
 /** The lines of a command's output as a summary is read from them: trimmed,
  *  and pytest's `=` rule around its summary dropped. */
 export const outputLines = (text) => text.split(/\r?\n/).map((line) => line.trim().replace(/^=+\s*|\s*=+$/g, ""));
 
 // A session that edits and tests in one command leads it with the edit, and
 // the cut then hides the run: a command longer than `max` is shown from its
-// first part that names a runner or starts a checker, with the `cd`, `export`
-// and `source` parts right before it. A command that fits is whole.
+// first part that starts a check (`startsCheck`: by default a runner or a
+// checker), with the `cd`, `export` and `source` parts right before it. A
+// command that fits is whole.
 // ponytail: parts are cut at every line end, `;`, `&&` and `||`, quoted or
 // not, since a heredoc body's apostrophe would open a quote that hides the
 // run. So a script line or a part that only names a runner begins the check
 // early, a wrapper around a quoted run (`sh -c '...'`) is left out, and a
 // long command that leads with a checker CHECKER does not know is shown from
 // its runner. The caller cuts the text to `max` either way.
-export function runnerPart(command, max) {
+export function runnerPart(command, max, startsCheck = startsSummaryCheck) {
   if (command.length <= max) return command;
-  const text = command.replace(/\\\n/g, " "); // a backslash at a line's end joins the next line
+  const text = joinedLines(command);
   const starts = [0, ...[...text.matchAll(PART_END)].map((m) => m.index + m[0].length)];
   const parts = text.split(PART_END);
-  let at = parts.findIndex((part) => startsRunner(part) || CHECKER.test(part));
+  let at = parts.findIndex((part) => startsCheck(part));
   if (at < 0) return command;
   // `cd pkg &&` at a line's end leaves an empty part before the run.
   while (at > 0 && (!parts[at - 1].trim() || SETS_UP.test(parts[at - 1]))) at -= 1;
@@ -114,15 +123,16 @@ const testsResult = (line) => {
 };
 
 // Which check a CHECK_SUMMARY line is, and its result: the first rule whose
-// shape it has. vitest leads its counts with `Tests`; any other count line is
-// pytest's.
+// shape it has, and none for a line no rule claims. vitest leads its counts
+// with `Tests`; pytest ends them with its time, else says `no tests ran`. A
+// count line with neither is another runner's (Playwright's `2 skipped`).
 const SUMMARY_RULES = [
   { name: "ruff", line: /^All checks passed/i, result: () => "pass" },
   { name: "ruff", line: /^Found \d+ errors?\.$/i, result: () => "fail" },
   { name: "mypy", line: /^Success: no issues found/i, result: () => "pass" },
   { name: "mypy", line: /^Found \d+ errors? in /i, result: () => "fail" },
   { name: "vitest", line: /^Tests\s/i, result: testsResult },
-  { name: "pytest", line: /^/, result: testsResult },
+  { name: "pytest", line: /\bin [\d.]+s(?: \(\d+:\d\d:\d\d\))?$|^no tests ran/i, result: testsResult },
 ];
 
 /** unittest's result from its closing lines: `OK`, `FAILED` with failures,
@@ -151,10 +161,6 @@ const EXIT_CHECKS = [
   "make lint",
   "make check",
 ].map((name) => name.split(" "));
-// What only starts the program after it.
-const STARTERS = new Set(["time", "npx", "bunx"]);
-const LAUNCHERS = new Set(["pnpm exec", "uv run", "poetry run"]);
-const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 /** The command prefixes LOOM_CHECK_COMMANDS names, comma-separated, each 1 to
  *  80 characters: a command that starts with one is a check by its exit status. */
@@ -163,17 +169,6 @@ export function checkCommandsEnv(env = process.env) {
     .split(",")
     .map((prefix) => prefix.trim().replace(/\s+/g, " "))
     .filter((prefix) => prefix && prefix.length <= PREFIX_MAX);
-}
-
-/** The words of one command part from its program on: variable assignments
- *  and what only starts the program (`time`, `npx`, `uv run`, …) left out. */
-function programWords(part) {
-  let words = shellWords(part.trim());
-  for (;;) {
-    if (ASSIGNMENT_RE.test(words[0] || "") || STARTERS.has(words[0])) words = words.slice(1);
-    else if (LAUNCHERS.has(`${words[0]} ${words[1]}`)) words = words.slice(2);
-    else return words;
-  }
 }
 
 const leads = (prefix, words) => prefix.every((word, i) => words[i] === word);
@@ -191,13 +186,14 @@ function exitCheckName(part, env) {
 }
 
 /** Whether `command` starts a check: a test runner (`startsRunner`), a
- *  checker (`CHECKER`) or a command of the exit-status table, in any of its
- *  parts. Its output is not read: this runs on every tool call's host path. */
-export function isCheckCommand(command, env = process.env) {
+ *  checker (`CHECKER`) or, with `exits`, a command of the exit-status table,
+ *  in any of its parts. Its output is not read: this runs on every tool
+ *  call's host path. */
+export function isCheckCommand(command, env = process.env, { exits = true } = {}) {
   const text = String(command || "");
   if (startsRunner(text)) return true;
-  const parts = splitOutsideQuotes(text.replace(/\\\n/g, " "), [...LIST_SEPARATORS, "|"]);
-  return parts.some((part) => CHECKER.test(part) || exitCheckName(part, env) !== "");
+  const parts = splitOutsideQuotes(joinedLines(text), [...LIST_SEPARATORS, "|"]);
+  return parts.some((part) => CHECKER.test(part) || (exits && exitCheckName(part, env) !== ""));
 }
 
 /** The checks the summary lines of `output` name, by name in the order they
@@ -207,7 +203,7 @@ function summaryChecks(output) {
   for (const line of outputLines(output)) {
     if (!CHECK_SUMMARY.test(line)) continue;
     const rule = SUMMARY_RULES.find((r) => r.line.test(line));
-    found.set(rule.name, { result: rule.result(line), summary: line });
+    if (rule) found.set(rule.name, { result: rule.result(line), summary: line });
   }
   for (const closing of output.match(UNITTEST) || []) {
     found.set("unittest", { result: unittestResult(closing), summary: closing.replace(/\s+/g, " ") });
@@ -222,40 +218,54 @@ function printedChecks(command, payload) {
   return readsOnly(command) ? new Map() : summaryChecks(visibleOutput(payload).slice(-OUTPUT_TAIL));
 }
 
+/** The call's result as an object, {} for none or a text. */
+const responseOf = (payload) =>
+  payload.tool_response && typeof payload.tool_response === "object" ? payload.tool_response : {};
+
+/** The exit status the host gave in the call's result, null for none. */
+function exitCode(payload) {
+  const r = responseOf(payload);
+  return r.exit_code ?? r.exitCode ?? null;
+}
+
 /** Whether the shell call of `payload` may have run a check, for a report
  *  outside the throttle: its command starts one, or its output's end holds a
- *  summary line (a wrapper such as `just test` printed pytest's). */
-export function ranCheck(payload, env = process.env) {
+ *  summary line (a wrapper such as `just test` printed pytest's). A command
+ *  of the exit-status table counts only where its status can be read: the
+ *  result carries it, or `statusByEvent` (as in `checksOf`). */
+export function ranCheck(payload, { env = process.env, statusByEvent = false } = {}) {
   if (normalizeToolName(payload.tool_name || "") !== "Bash") return false;
   const command = commandText(payload.tool_input);
-  return isCheckCommand(command, env) || printedChecks(command, payload).size > 0;
+  const exits = statusByEvent || exitCode(payload) !== null;
+  return isCheckCommand(command, env, { exits }) || printedChecks(command, payload).size > 0;
 }
 
 /** The last list part of `command`, whose exit status is the call's, or ""
  *  where OTHER_STATUS makes it another's; quoted text is the program's
  *  arguments. */
 function statusPart(command) {
-  const parts = splitOutsideQuotes(command.replace(/\\\n/g, " "), LIST_SEPARATORS).filter((part) => part.trim());
+  const parts = splitOutsideQuotes(joinedLines(command), LIST_SEPARATORS).filter((part) => part.trim());
   const last = parts.at(-1)?.trim() ?? "";
   return OTHER_STATUS.test(last.replace(/"[^"]*"|'[^']*'/g, "")) ? "" : last;
 }
 
-/** Whether the call failed, or null where nothing says. A host may give the
- *  status in the result or flag a failed call. Claude Code (`statusByEvent`)
- *  runs PostToolUseFailure for a command that ended with a non-zero status,
- *  so its PostToolUse is a zero one; Codex hands its hooks the output text
- *  alone, also of a failed command. A command that did not end in the
+/** Whether the call failed, or null where its host does not tell a pass
+ *  from a failure. Claude Code (`statusByEvent`) runs PostToolUseFailure for
+ *  a command that ended with a non-zero status, so its PostToolUse is a zero
+ *  one. Elsewhere only an exit status in the result counts: a failure event
+ *  or flag with no status on a passing call (the generic wiring's) would
+ *  record a run's failures and never the pass that ends them, and Codex
+ *  hands its hooks the output text alone. A command that did not end in the
  *  foreground has no status: one sent to the background, moved there by the
  *  person or at its timeout (`backgroundTaskId`, `timedOutAfterMs`),
  *  interrupted, or ended at its timeout. */
 function callFailed(event, payload, statusByEvent) {
-  const r = payload.tool_response && typeof payload.tool_response === "object" ? payload.tool_response : {};
+  const r = responseOf(payload);
   const stopped = payload.tool_input?.run_in_background || payload.is_interrupt || r.interrupted;
   if (stopped || r.backgroundTaskId || r.timedOutAfterMs || TIMED_OUT.test(String(payload.error || ""))) return null;
-  if (isErrorEvent(event, payload)) return true;
-  const status = r.exit_code ?? r.exitCode;
-  if (status !== undefined && status !== null) return Number(status) !== 0;
-  return statusByEvent ? false : null;
+  const status = exitCode(payload);
+  if (status === null && !statusByEvent) return null;
+  return isErrorEvent(event, payload) || (status !== null && Number(status) !== 0);
 }
 
 /** The subagent that made the call: its id whole, or "" when redaction would
@@ -274,8 +284,9 @@ const durationOf = (ms) => (Number.isFinite(ms) ? Math.min(DURATION_MAX, Math.ma
  * PostToolUseFailure for every command that failed (Claude Code), so a
  * PostToolUse with no status is a pass. Each one's id is the call's
  * (`tool_use_id`, else a hash of the session, the command and `now`) and its
- * place. The command is redacted before it is cut, and the summary line read
- * before any redaction, which could take the line with a secret before it.
+ * place. The command is redacted before it is cut, from its first part that
+ * starts a check of either kind, and the summary line read before any
+ * redaction, which could take the line with a secret before it.
  */
 export function checksOf(
   event,
@@ -294,7 +305,8 @@ export function checksOf(
   const callId = CALL_ID.test(payload.tool_use_id || "")
     ? payload.tool_use_id
     : `h${crypto.createHash("sha256").update(`${sessionId}\n${command}\n${ranAt}`).digest("hex").slice(0, 24)}`;
-  const sent = runnerPart(redactSecrets(command), TEXT_MAX).slice(0, TEXT_MAX);
+  const startsCheck = (part) => startsSummaryCheck(part) || exitCheckName(part, env) !== "";
+  const sent = runnerPart(redactSecrets(command), TEXT_MAX, startsCheck).slice(0, TEXT_MAX);
   const subagent = subagentOf(payload.agent_id);
   return [...found].slice(0, CHECKS_PER_CALL).map(([check, { result, summary }], i) => ({
     check_id: `${callId}:${i}`.slice(0, ID_MAX),

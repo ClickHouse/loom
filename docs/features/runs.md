@@ -372,8 +372,10 @@ foreground (sent to the background, moved there or ended at its timeout, or
 interrupted) has no exit status, and a command that only reads, such as `tail` of a
 saved log, adds no check whatever it prints. A check's name is the tool or the command
 without its arguments, so one name sums up every run of it. Codex tells its hooks no
-exit status, so a Codex session reports summary-line checks only. A report or close
-that the run's limit of check ids refuses is sent again without its checks, so the
+exit status, so a Codex session reports summary-line checks only, and a client wired
+through `hooks/hooks.generic.json` ([other clients](integrations/claude-code.md#other-clients))
+reports a command's exit status only where the call's result carries it. A report or
+close that the run's limit of check ids refuses is sent again without its checks, so the
 run's state and its close still land. What the plugins send of a check is listed in
 [data handling](integrations/claude-code.md#data-handling).
 

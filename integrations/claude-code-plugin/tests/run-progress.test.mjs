@@ -223,6 +223,10 @@ test("the last action names a program, a tool or a path, never an argument", () 
   assert.equal(ran("uv run python -m pytest tests"), "ran pytest");
   assert.equal(ran("uv run make check"), "ran make check");
   assert.equal(ran("uv run --with rich pytest"), "ran uv run");
+  // As does what only starts a program.
+  assert.equal(ran("CI=1 npx jest --runInBand"), "ran jest");
+  assert.equal(ran("time make test"), "ran make test");
+  assert.equal(ran("pnpm exec tsc --noEmit"), "ran tsc");
   assert.equal(ran("uv sync"), "ran uv sync");
   assert.equal(ran(""), "ran a command");
   // Codex's shell tool, an argv list.

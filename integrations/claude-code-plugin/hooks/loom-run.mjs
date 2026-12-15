@@ -179,7 +179,6 @@ async function main() {
     const checks = view.off ? [] : sessionChecks(sessionId);
     endChecks(sessionId);
     let state = readRunState(sessionId);
-    let completeOpts = opts;
     let deadline;
     if (!state.begun && state.attempted) {
       // Asked with no answer: the begin may have opened a run. Asked again, it answers
@@ -222,16 +221,21 @@ async function main() {
     // id stays for the other SessionEnd hooks, which run beside this one; the
     // stale-file sweep removes it later.
     writeJsonFile(sp, { run_id: state.run_id });
-    if (deadline !== undefined) {
-      // Body and state preparation spend the same budget as both requests.
+    // A close asked inside the begin's deadline gets what is left of it, null
+    // once it has passed: body and state preparation spend the same budget
+    // as the requests.
+    const completeOpts = () => {
+      if (deadline === undefined) return opts;
       const remaining = deadline - Date.now();
-      if (remaining <= 0) return scheduleExit(0, 0);
-      completeOpts = { ...opts, timeoutMs: Math.min(opts.timeoutMs, remaining) };
-    }
-    const res = await postBoundedResult("run.complete", body, completeOpts);
+      return remaining > 0 ? { ...opts, timeoutMs: Math.min(opts.timeoutMs, remaining) } : null;
+    };
+    const first = completeOpts();
+    if (!first) return scheduleExit(0, 0);
+    const res = await postBoundedResult("run.complete", body, first);
     // Refused for the run's limit of check ids, the close goes again without them.
     const again = withoutRefusedChecks(body, res);
-    if (again) await postBoundedResult("run.complete", again, completeOpts);
+    const retry = again && completeOpts();
+    if (retry) await postBoundedResult("run.complete", again, retry);
     // The stash is removed by loom-session-memory, the last SessionEnd hook.
     return scheduleExit(0, 0);
   }

@@ -1876,7 +1876,8 @@ they had already run; none had the flag on its first <program> run.` The
 - **loom-run, checks.** After a shell call, loom-capture's report carries
   the checks the call ran (`lib/run-checks.mjs`), at once, also inside the
   minute. A summary line in the last 4,000 characters the call printed names
-  one by the tool that printed it: pytest's `1 failed, 12 passed in 0.52s`,
+  one by the tool that printed it: pytest's `1 failed, 12 passed in 0.52s`
+  (a count line with no time, as other test runners print, is none),
   vitest's `Tests 3 passed (3)`, ruff's `All checks passed!` or
   `Found 2 errors.`, mypy's last line, unittest's `Ran 4 tests in 0.1s` with
   the `OK` or `FAILED` after it. A command that only reads (`tail` of a
@@ -1890,11 +1891,13 @@ they had already run; none had the flag on its first <program> run.` The
   or `poetry run`. The status is the command's last list part's, so the
   table is read there alone, and only where no pipe or `&` takes the status
   (`go test ./... | tee log` and `go test ./... &` are none) and the host
-  says how the call ended. Claude Code runs PostToolUseFailure for a
+  tells a pass from a failure. Claude Code runs PostToolUseFailure for a
   non-zero status, so its PostToolUse is a pass; another host's call counts
-  where it ran PostToolUseFailure or its result carries an exit code or an
-  error flag. Codex hands the hook the output text alone, so under Codex
-  only summary lines are checks. A command that did not end in the
+  only where its result carries an exit code, since a failure event alone
+  (the generic wiring's) would record a run's failures and never the pass
+  that ends them. Codex hands the hook the output text alone, so under Codex
+  only summary lines are checks. Where the status cannot be read, such a
+  command is no reason to report at once. A command that did not end in the
   foreground is none: one sent to the background, moved there or ended at
   its timeout, or interrupted. A check's name never carries the command's
   arguments. Its command is redacted, then cut to 300 characters from the

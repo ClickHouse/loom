@@ -77,6 +77,20 @@ test("each summary line names its check and reads its result", () => {
   assert.deepEqual(ran(shell("python -m unittest", "Ran 2 tests in 0.1s\n\nOK\n")), [
     ["unittest", "pass", "Ran 2 tests in 0.1s OK"],
   ]);
+  // pytest ends its counts with its time: another runner's bare counts
+  // (Playwright's epilogue) name no check, failing or passing.
+  const failed = "  1 failed\n    [chromium] › a.spec.ts:3:1 › has title\n";
+  for (const output of [
+    `${failed}  2 skipped\n  3 passed (4.2s)\n`,
+    `${failed}  3 passed (4.2s)\n`,
+    "  3 passed (4.2s)\n",
+  ]) {
+    assert.deepEqual(ran(shell("npx playwright test", output)), [], output);
+    assert.equal(ranCheck(shell("npx playwright test", output)[1], { env: {} }), false, output);
+  }
+  assert.deepEqual(ran(shell("pytest", "1 passed in 62.27s (0:01:02)\n")), [
+    ["pytest", "pass", "1 passed in 62.27s (0:01:02)"],
+  ]);
 });
 
 test("a command of the exit-status table is a check that takes the call's status", () => {
@@ -175,7 +189,7 @@ test("a wrapper that prints a runner's summary reports that runner's check", () 
   assert.deepEqual(ran(call), [["pytest", "pass", "7 passed in 1.02s"]]);
   // Its command names no check, so it is due a report by its output.
   assert.equal(isCheckCommand("just test", {}), false);
-  assert.equal(ranCheck(call[1], {}), true);
+  assert.equal(ranCheck(call[1], { env: {} }), true);
 });
 
 test("where nothing says how the call ended, only a summary line is a check", () => {
@@ -188,10 +202,14 @@ test("where nothing says how the call ended, only a summary line is a check", ()
   assert.deepEqual(ran(codex("pytest -q", "1 failed, 3 passed in 0.4s\n"), {}, false), [
     ["pytest", "fail", "1 failed, 3 passed in 0.4s"],
   ]);
-  // A host other than Claude Code may run PostToolUse for a failed command:
-  // its result with no exit status says nothing, its failure event does.
+  // A host other than Claude Code may run PostToolUse for a failed command,
+  // so only an exit status in its result counts: a failure event alone would
+  // leave the pass that follows it unrecorded.
   assert.deepEqual(ran(shell("go test ./..."), {}, false), []);
-  assert.deepEqual(ran(shell("go test ./...", "", { failed: true }), {}, false), [["go test", "fail", ""]]);
+  assert.deepEqual(ran(shell("go test ./...", "", { failed: true }), {}, false), []);
+  const coded = (exitCode) => ["PostToolUse", { ...shell("go test ./...")[1], tool_response: { exitCode } }];
+  assert.deepEqual(ran(coded(1), {}, false), [["go test", "fail", ""]]);
+  assert.deepEqual(ran(coded(0), {}, false), [["go test", "pass", ""]]);
   // A command that did not end in the foreground has no status: sent to the
   // background, moved there at the timeout or by the person, interrupted, or
   // ended at the timeout.
@@ -217,7 +235,7 @@ test("where nothing says how the call ended, only a summary line is a check", ()
 test("a command that only reads prints a summary line but runs no check", () => {
   const read = shell("tail -5 /tmp/pytest.log", "==== 1 failed, 2 passed in 0.31s ====\n");
   assert.deepEqual(ran(read), []);
-  assert.equal(ranCheck(read[1], {}), false);
+  assert.equal(ranCheck(read[1], { env: {} }), false);
   assert.deepEqual(ran(shell("cd pkg && cat out.txt | grep passed", "3 passed in 0.1s\n")), []);
   // A wrapper that ran the tests is no read.
   assert.deepEqual(ran(shell("./run.sh 2>&1 | tail -5", "3 passed in 0.1s\n")), [
@@ -255,6 +273,16 @@ test("a check carries the call's id, time, length and subagent, and a redacted c
   assert.equal(check.command.length, 300);
   assert.ok(!check.command.includes("ghp_") && !check.command.includes("AAAAA"), check.command);
   assert.ok(check.command.endsWith("[redacted"), check.command);
+  // A long command is shown from the part that runs its check, also one of
+  // the exit-status table or LOOM_CHECK_COMMANDS.
+  const edits = Array.from({ length: 12 }, (_, i) => `sed -i 's/old${i}/new${i}/' src/file${i}.ts`).join(" && ");
+  for (const [run, env] of [
+    ["npx tsc --noEmit", {}],
+    ["just test", { LOOM_CHECK_COMMANDS: "just test" }],
+  ]) {
+    const [typed] = checksOf(...shell(`cd app && ${edits} && ${run}`), { env, now: NOW, statusByEvent: true });
+    assert.equal(typed.command, run, typed.command);
+  }
   // A long run is cut to the day; a subagent id that cannot go whole goes not at all.
   const long = checksOf(event, { ...payload, duration_ms: 9e9, agent_id: "x".repeat(129) }, { env: {}, now: NOW })[0];
   assert.equal(long.duration_ms, 86_400_000);
@@ -284,8 +312,15 @@ test("a check is due a report at once, inside the minute, and never off the reco
   assert.equal(due(shell("./run.sh", "1 passed in 0.1s")), true);
   assert.equal(due(shell("ls -la")), false);
   assert.equal(due(shell("pytest -q"), { off: true }), false);
-  assert.deepEqual(signalOf("PostToolUse", shell("make lint")[1], env), { check: true });
-  assert.equal(signalOf("PostToolUse", shell("git status")[1], env), null);
+  assert.equal(signalOf("PostToolUse", shell("git status")[1], { env, statusByEvent: true }), null);
+  // A command known by its exit status is due only where the status can be
+  // read: Claude Code's launcher, or a result that carries it.
+  const lint = shell("make lint")[1];
+  assert.equal(due(["PostToolUse", lint], { statusByEvent: true }), true);
+  assert.deepEqual(signalOf("PostToolUse", lint, { env, statusByEvent: true }), { check: true });
+  assert.equal(due(["PostToolUse", lint]), false);
+  assert.equal(due(["PostToolUse", { ...lint, tool_response: { exit_code: 0 } }]), true);
+  assert.equal(due(["PostToolUse", { ...lint, tool_response: "make: Nothing to be done" }]), false);
 });
 
 test("the session's log keeps one check a check id, and the close reads its newest", (t) => {
