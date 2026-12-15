@@ -56,8 +56,11 @@ async def test_a_pinned_list_collapses_only_keys_with_a_pinned_version() -> None
     )
     assert [r.memory_key for r in rows] == ["pinned", "pinned-later"]
     assert count == 2
-    # A pinned filter under FINAL alone reads every row of the namespace.
+    # The keys are found without FINAL, and a set past the cap filters without pruning.
     for sql in ch.sql:
         _, _, keys = sql.partition("(agent, user_id, session_id, memory_key) IN (")
         subquery = keys.split(")", 1)[0]
         assert "pinned = 1" in subquery and "FINAL" not in subquery, sql
+        assert sql.rstrip().endswith(
+            "SETTINGS use_index_for_in_with_subqueries_max_values = 10000"
+        ), sql
