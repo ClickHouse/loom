@@ -1214,6 +1214,21 @@ class EmbedTimeoutError(LoomServerError):
     status_code = 503
 
 
+class ProviderUnavailableError(LoomServerError):
+    """503 — a model or embedding provider did not answer after the client's own retries.
+    No connection, a timeout, or a status the client retries (`RETRYABLE_STATUS`) on its
+    last try (`LOOM_LLM_RETRY_ATTEMPTS`, `LOOM_EMBEDDING_RETRY_ATTEMPTS`). The op that
+    needed the answer stops there: `memory.set` and `memory.bulk_set` embed before they
+    write, so they have stored nothing, and `memory.ask` has no answer without its
+    synthesis. `provider` and `model` name the call; the message names the last failure's
+    status and any error code the body adds to it, never the provider's answer body. A
+    request the provider refused (another 4xx) keeps its own error, and a leg that can do
+    without the call drops and is named in `degraded` instead."""
+
+    code = "PROVIDER_UNAVAILABLE"
+    status_code = 503
+
+
 class CodedWidthMismatchError(LoomServerError):
     """503 — a vector in the write is not the width its `Quantized` column was
     created at, so ClickHouse would refuse the insert. `memory.set`, `bulk_set`,

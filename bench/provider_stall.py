@@ -284,14 +284,6 @@ class Gap:
     problem: str  # text every problem the gap leaves contains, as answer_problems words it
 
 
-# A provider failure on a set or on an ask's synthesis reaches the transport as an unhandled
-# exception.
-CRASH = Gap(
-    "a provider failure answers 500 INTERNAL_ERROR, not a dependency error",
-    "answered 500 'INTERNAL_ERROR' (internal), written: False",
-)
-
-
 @dataclass
 class Row:
     """One contract row: a provider call that stalls past its bound or fails, and what the
@@ -512,7 +504,6 @@ def contract() -> list[Row]:
             queries=["Which club does Ilan Reyes play chess at?"],
             stall={"other": "fail"},
             refused=True,
-            gap=CRASH,
         ),
         Row(
             "set_embed_fail",
@@ -521,7 +512,6 @@ def contract() -> list[Row]:
             queries=["Edda Brandt sails a small boat called Tern."],
             stall={"embed": "fail"},
             refused=True,
-            gap=CRASH,
         ),
         # Three tries; a stalled one waits http_client_timeout_s.
         Row(
@@ -532,7 +522,6 @@ def contract() -> list[Row]:
             stall={"embed": "stall"},
             bound_s=20.0,
             refused=True,
-            gap=CRASH,
         ),
     ]
 

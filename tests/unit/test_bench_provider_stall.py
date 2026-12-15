@@ -26,6 +26,11 @@ from server.memory.domain.set_expansion import collective_phrases
 
 ROWS = {row.name: row for row in ps.contract()}
 HYDE = ROWS["hyde"]
+# No contract row waits on a server gap; this one stands in for the next that does.
+KNOWLEDGE_READ_GAP = dataclasses.replace(
+    ROWS["ask_knowledge_embed"],
+    gap=ps.Gap("the knowledge read's query embed has no bound of its own", "on a call, bound 2.5s"),
+)
 
 
 def _answer(**kw: Any) -> ps.Answer:
@@ -150,36 +155,55 @@ def test_an_error_row_needs_its_code() -> None:
     assert ps.check_row(row, [internal], [], slack_s=2.0)
 
 
+def _verdict(row: ps.Row, stalled: ps.Answer, reference: list[ps.Answer]) -> str:
+    return ps.verdict(row, ps.check_row(row, [stalled], reference, slack_s=1.0))
+
+
+def test_a_refused_row_holds_on_a_dependency_error_that_wrote_nothing() -> None:
+    """A set whose embed fails and an ask whose synthesis fails answer the provider's 503;
+    a 500 is a crash's answer, and a written row or an unreached call fails too."""
+    for name in ("ask_synthesis_fail", "set_embed_fail", "set_embed_stall"):
+        row = ROWS[name]
+        refused = ps.Answer(
+            query=row.queries[0],
+            status=503,
+            elapsed_s=0.2,
+            calls=[(row.stalled, row.stall[row.stalled])] * 3,
+            error_code="PROVIDER_UNAVAILABLE",
+            error_category="dependency",
+        )
+        assert row.gap is None and _verdict(row, refused, []) == "ok", name
+        for broken in (
+            dataclasses.replace(refused, written=True),
+            dataclasses.replace(refused, calls=[]),  # never reached the failing call
+            dataclasses.replace(refused, status=200, error_code="", error_category=""),
+            dataclasses.replace(
+                refused, status=500, error_code="INTERNAL_ERROR", error_category="internal"
+            ),
+        ):
+            assert _verdict(row, broken, []) == "FAIL", (name, broken)
+
+
 def test_a_known_gap_covers_only_the_problem_it_leaves() -> None:
     """A gap row reports `gap` while each of its problems is the one its gap leaves. Any
     other problem fails the run, and so does the row once it holds: the gap is closed and
     the mark must go."""
-
-    def verdict(row: ps.Row, stalled: ps.Answer, reference: list[ps.Answer]) -> str:
-        return ps.verdict(row, ps.check_row(row, [stalled], reference, slack_s=1.0))
-
-    for name in ("ask_synthesis_fail", "set_embed_fail"):
-        row = ROWS[name]
-        crash = ps.Answer(
-            query=row.queries[0],
-            status=500,
-            elapsed_s=0.2,
-            calls=[(row.stalled, "fail")] * 3,
-            error_code="INTERNAL_ERROR",
-            error_category="internal",
-        )
-        assert verdict(row, crash, []) == "gap", name
-        for broken in (
-            dataclasses.replace(crash, written=True),
-            dataclasses.replace(crash, calls=[]),  # never reached the failing call
-            dataclasses.replace(crash, status=200, error_code="", error_category=""),
-            dataclasses.replace(crash, error_code="BACKEND_UNAVAILABLE"),
-            # Holds: the gap is closed.
-            dataclasses.replace(
-                crash, status=503, error_code="EMBED_TIMEOUT", error_category="dependency"
-            ),
-        ):
-            assert verdict(row, broken, []) == "FAIL", (name, broken)
+    row = KNOWLEDGE_READ_GAP
+    query = row.queries[0]
+    reference = [_answer(query=query, calls=[("query", "nothing")], held_s=[], degraded=[])]
+    unbounded = _answer(
+        query=query,
+        elapsed_s=61.7,
+        calls=[("query", "stall")] * 3,
+        held_s=[20.0] * 3,
+        degraded=["memory.ask: knowledge_dropped (ReadTimeout)"],
+    )
+    assert _verdict(row, unbounded, reference) == "gap"
+    bounded = dataclasses.replace(unbounded, held_s=[2.5, 2.5])
+    assert _verdict(row, bounded, reference) == "FAIL"
+    # Bounded, but the ask refuses instead of answering without the knowledge read.
+    timed_out = dataclasses.replace(bounded, status=503, error_code="EMBED_TIMEOUT")
+    assert _verdict(row, timed_out, reference) == "FAIL"
 
     assert ps.verdict(HYDE, []) == "ok"
     assert ps.verdict(HYDE, ["names no 'memory.search: hyde_dropped' in degraded []"]) == "FAIL"
@@ -205,9 +229,14 @@ def test_the_ask_drops_a_stalled_knowledge_read_within_the_bound() -> None:
 
 
 def test_the_summary_counts_a_gap_row_that_holds_as_holding() -> None:
-    crash = "answered 500 'INTERNAL_ERROR' (internal), written: False"
-    results = [(row, [crash] if row.name == "set_embed_fail" else []) for row in ps.contract()]
-    assert ps.summary(results) == "15 of 16 rows hold, 1 on a known gap, 2 with a gap mark to drop"
+    unbounded = "'What did Priya Nair visit yesterday?' waited 20.00s on a call, bound 2.5s"
+    rows = [
+        KNOWLEDGE_READ_GAP if row.name == KNOWLEDGE_READ_GAP.name else row for row in ps.contract()
+    ]
+    results = [(row, [unbounded] if row.gap else []) for row in rows]
+    assert ps.summary(results) == "15 of 16 rows hold, 1 on a known gap, 0 with a gap mark to drop"
+    held: list[tuple[ps.Row, list[str]]] = [(row, []) for row in rows]
+    assert ps.summary(held) == "16 of 16 rows hold, 0 on a known gap, 1 with a gap mark to drop"
 
 
 def test_every_row_stalls_its_call_and_keeps_its_own_texts() -> None:

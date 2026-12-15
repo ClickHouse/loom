@@ -389,7 +389,7 @@ $PS compare stall-ch.json stall-pg.json
 ```
 
 `run` writes its corpus into a fresh org and exits 1 when a row does not hold, apart from
-the known gaps below. A request the store refuses (503 `BACKEND_UNAVAILABLE`) is resent, at
+a gap row (below). A request the store refuses (503 `BACKEND_UNAVAILABLE`) is resent, at
 most twice. `run` refuses a server whose `/v1/health` reports the fake embedder, an LLM
 provider other than `local`, adaptive thresholds on or no `build_commit`, and names the
 setting to fix. Gates calibrated on the stub's vectors mark distinct corpus facts as
@@ -426,14 +426,11 @@ instead of stalling it. The judge runs only while the search's wall budget affor
 round: on a host slow enough to spend that budget, its row reports the call as never
 reached.
 
-Three rows fail on the server as it is, on one known gap. A provider failure on a set or on
-an ask's synthesis reaches the transport as an unhandled exception and answers 500
-`INTERNAL_ERROR`, which is also the answer to a crash, so the three refused rows fail until
-the server names the failure as its dependency's. Each of these rows names its gap and the
-problem the gap leaves, and reports `gap` instead of `FAIL` while that problem is the only
-one it has, so `run` exits 0 while every other row holds. Any other problem on a gap row
-fails the run, and so does a gap row that holds: the change that closes the gap drops the
-row's `gap` and this paragraph's account of it.
+A row may name a known server gap and the problem the gap leaves. It then reports `gap`
+instead of `FAIL` while that problem is the only one it has, so `run` exits 0 while every
+other row holds. Any other problem on a gap row fails the run, and so does a gap row that
+holds: the change that closes the gap drops the row's `gap`. No row names a gap on the
+server as it is.
 
 ### Sweeps and A/B
 
