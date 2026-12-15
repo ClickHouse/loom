@@ -31,15 +31,20 @@ rate limit, audit and idempotency path as `POST /v1/<op>`. The protocol is in th
 
 A plain MCP entry does not install session hooks or the code shunt. The session primer
 arrives in the `initialize` instructions where the client reads them, and `loom_activate`
-returns it on demand. The primer is the Loom rules and the caller's profile; it holds no
-[namespace guide](../namespaces-and-sharing.md#a-namespaces-guide), which a session reads
-in a pack (`loom_context_pack`, its `namespace_guide` section) or with
-`namespace.guide_get`. Loom still records an implicit run per MCP session and names the
-agent after the client's `clientInfo.name` (`Cursor` becomes `cursor`). To teach the agent
-when to call the tools, add the [agent instructions](agent-instructions.md) block to a
-coding client's rule file, with `?toolset=coding` on the entry's URL (`--toolset coding`
-with `loom install`, the default only for Claude Code, Codex, Cursor, Gemini CLI, OpenCode
-and GitHub Copilot CLI).
+returns it on demand. The primer is the Loom rules and the caller's profile. On the `core`,
+`atomic`, `readonly` and `all` toolsets, the `initialize` instructions then list up to five
+of the default namespace's pinned and newest memories that the token may read, so the first
+turn can start from them; `loom_activate` does not repeat them. A second connection of the
+same token and client to the same server process within five minutes of one whose recall
+answered or is still running, which a client that opens a session for every tool call
+makes, gets none. The primer holds no [namespace
+guide](../namespaces-and-sharing.md#a-namespaces-guide), which a session reads in a pack
+(`loom_context_pack`, its `namespace_guide` section) or with `namespace.guide_get`. Loom
+still records an implicit run per MCP session and names the agent after the client's
+`clientInfo.name` (`Cursor` becomes `cursor`). To teach the agent when to call the tools,
+add the [agent instructions](agent-instructions.md) block to a coding client's rule file,
+with `?toolset=coding` on the entry's URL (`--toolset coding` with `loom install`, the
+default only for Claude Code, Codex, Cursor, Gemini CLI, OpenCode and GitHub Copilot CLI).
 
 Where the connection reaches `skill.get`, the rules also say what to do with a
 [skill a pack lists](../skills.md#what-a-session-is-listed): load it with `skill.get` when

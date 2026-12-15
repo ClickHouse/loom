@@ -219,8 +219,10 @@ CACHE_NAMES = frozenset(
         "transport.budget_windows",
         "transport.mcp_agents",
         "transport.mcp_begin_failed",
+        "transport.mcp_claimed_runs",
         "transport.mcp_instructed",
         "transport.mcp_runs",
+        "transport.mcp_startup_recalls",
     }
 )
 # The caches whose `maxsize` is a callable reading a setting of their own, so a

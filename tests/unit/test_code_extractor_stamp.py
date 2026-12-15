@@ -156,12 +156,19 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "sites and chart dependencies; applied by a targeted backfill, never a heal"
     ),
     "java_annotations.py": (
-        "Java annotations and the string constants their values name, read for "
-        "java_routes.py; rows arrive by `loom code backfill --paths-file` over the Java files"
+        "Java annotations and the string constants their values and the functional routes' "
+        "arguments name, read for java_routes.py and java_clients.py; rows arrive by `loom "
+        "code backfill --paths-file` over the Java files and by `loom code backfill "
+        "--contract-facets`"
+    ),
+    "java_clients.py": (
+        "Java declarative HTTP client interfaces as `http_call` facets, read by "
+        "contract_facets.py; rows arrive by `loom code backfill --contract-facets`"
     ),
     "java_routes.py": (
-        "Spring, JAX-RS and Micronaut annotation routes as `http_route` facets of a Java "
-        "file; rows arrive by `loom code backfill --paths-file` over the Java files"
+        "Spring, JAX-RS and Micronaut annotation routes and Spring functional routes as "
+        "`http_route` facets of a Java file; rows arrive by `loom code backfill "
+        "--paths-file` over the Java files"
     ),
     "lang_java.py": (
         "Java parser: types, methods, constructors, imports resolved by jvm_imports, "
@@ -324,8 +331,9 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "by `loom code backfill --contract-facets`"
     ),
     "http_calls.py": (
-        "HTTP client call sites as `http_call` facets for TypeScript, JavaScript, Python "
-        "and Go, read by contract_facets.py; repaired by `loom code backfill --contract-facets`"
+        "HTTP client call sites as `http_call` facets for TypeScript, JavaScript, Python, "
+        "Go and Java, read by contract_facets.py; repaired by "
+        "`loom code backfill --contract-facets`"
     ),
     "idl_keys.py": (
         "protobuf, Thrift and GraphQL definition and reference keys as `idl_def` / `idl_ref` "
