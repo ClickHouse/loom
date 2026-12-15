@@ -387,6 +387,14 @@ class ClientTest < LoomTest
     assert_nil sent.headers["authorization"]
   end
 
+  def test_a_client_on_a_base_url_whose_path_writes_an_at_sign_as_percent_40_sends_its_calls_there
+    respond_json(200, { found: false })
+
+    client(base_url: "#{@server.base_url}/%40team").get("k")
+
+    assert_equal "/%40team/v1/memory.get", sent.path
+  end
+
   def test_an_op_name_no_request_can_carry_is_an_argument_error_that_names_no_part_of_the_base_url
     loom = client(base_url: @server.base_url.sub("://", "://ci:made-up@"))
 
