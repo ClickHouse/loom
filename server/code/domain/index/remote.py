@@ -11,6 +11,10 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 _REPO_ID = re.compile(r"[0-9a-f]{10}")
 _SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _SCP_RE = re.compile(r"^(?P<user>[A-Za-z0-9_.-]+)@(?P<host>[A-Za-z0-9.-]+):(?P<path>[^\s]+)$")
+# The user info of a URL with a scheme: its authority up to the last `@`, after any
+# remote-helper prefixes (`<helper>::`) too. `user@host:path` has no scheme and holds an
+# SSH login name alone.
+_USER_INFO = re.compile(r"^((?:[a-z0-9+.-]+::)*[a-z][a-z0-9+.-]*://)[^/?#]*@", re.IGNORECASE)
 # The one host a fork lookup asks (`code.repos`), as `repo_key` spells it.
 PUBLIC_HOST = "github.com"
 _KNOWN_HOSTS = {
@@ -217,6 +221,13 @@ def pr_web_url(repo: str, number: int, *, git_remote: str = "", forge: str = "")
     if "." in repo.split("/", 1)[0]:
         return f"https://{repo}/pulls/{number}"
     return f"https://github.com/{repo}/pull/{number}"
+
+
+def without_user_info(remote: str) -> str:
+    """A checkout's git remote without the user info of a URL with a scheme, which can be
+    a credential; any other value as given. The plugins (`withoutUserInfo` in
+    lib/code-shunt.mjs) and the Python SDK (`origin_repo`) read a remote by the same rule."""
+    return _USER_INFO.sub(r"\1", remote)
 
 
 def remote_parts(remote: str) -> list[str]:

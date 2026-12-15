@@ -32,6 +32,7 @@ import { fileURLToPath } from "node:url";
 // equals the bound: the unref'd timer only fires when a request is slower
 // than that, and a shorter grace would kill a fire-and-forget post before it
 // left a slow link.
+import { withoutUserInfo } from "./code-shunt.mjs";
 import { DEFAULT_BOUND_MS, boundMs, rttCachePath } from "./hook-bounds.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { readStdinText } from "./hook-stdin.mjs";
@@ -643,10 +644,13 @@ export function resolveProject(cwd, { top } = {}) {
 // and the readers can scope on it. The normalisation folds every URL shape of
 // one repository onto one string: scheme, user, `.git`, trailing slash and
 // case are dropped; ssh `host:owner/name` and https `host/owner/name` agree.
+// The remote is read without the user info of a URL (`withoutUserInfo`): the
+// string the id is a digest of, the slug and `host/owner/name` hold none.
 
-/** {id, slug, canonical} for a git remote URL, or null when it has no host/owner/name. */
+/** {id, slug, canonical} for a git remote URL read without its user info, or
+ *  null when it has no host/owner/name. */
 export function repoIdentity(remoteUrl) {
-  let u = String(remoteUrl || "").trim();
+  let u = withoutUserInfo(remoteUrl);
   if (!u) return null;
   u = u.replace(/^[a-z+]+:\/\//i, ""); // https://, ssh://, git+ssh://
   u = u.replace(/^[^@/]+@/, ""); // git@ / user@

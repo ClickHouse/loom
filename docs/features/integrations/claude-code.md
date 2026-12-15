@@ -66,7 +66,8 @@ end of this section are the exceptions. The plugin sends:
   observation, run record and session brief; the branch and `HEAD` commit go with each
   brief, and the absolute working directory with the run record. Observations and session
   memory are tagged with the checkout's directory name and a hash of the repository, and
-  observations also carry the working subdirectory;
+  observations also carry the working subdirectory. A remote's URL is read without any
+  user info it holds (`user:password@`), so none of it is sent, stored or shown;
 - prompts: the first 2,000 characters (20,000 to the code index), to fetch recalled memories for them
   (`context.pack`) and, where this Loom holds the checkout's own repository in its code
   index, to search that index (`code.search`; `prompt_pack=off` stops it);
