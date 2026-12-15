@@ -405,7 +405,7 @@ module ClickHouse
       CODE = "DOMAIN_CLAIMED"
     end
 
-    # `DRAFT_LIMIT`: HTTP 409. 409 — an agent's text write under Agent drafts that would hold one draft too many: 20 waiting drafts per author in a namespace (`reason: author_drafts_max`) or 100 in the namespace (`reason…
+    # `DRAFT_LIMIT`: HTTP 409. 409 — an agent's text write under Agent drafts that would hold one draft too many: 20 waiting drafts per author in a namespace (`reason: author_drafts_max`) or 100 in the namespace…
     class DraftLimit < Error
       CODE = "DRAFT_LIMIT"
     end
