@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.clickhouse.loom.Results.GetResult;
@@ -40,12 +41,15 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -61,8 +65,8 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 /**
- * Against a local server: the declaration, what marks the store, which answers are withheld and
- * which sends are refused.
+ * Against a local server: the declaration, what marks the store, which answers are withheld,
+ * which sends are refused and what a call's timeout ends.
  */
 class SessionProtectionTest {
   private static final String UNAVAILABLE = "Session protection state could not be confirmed";
@@ -78,6 +82,14 @@ class SessionProtectionTest {
       bytes(
           "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n"
               + "{\"found\":");
+  private static final byte[] HALF_A_BODY =
+      bytes(
+          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 64\r\n\r\n"
+              + "{\"found\":true,\"value\":\"aaaaaaaaa");
+  private static final byte[] HALF_A_CHUNK =
+      bytes(
+          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+              + "Transfer-Encoding: chunked\r\n\r\n40\r\n{\"found\":true,\"value\":\"aaaaaaaaa");
 
   /** One queued answer. */
   record Answer(int status, Map<String, String> headers, byte[] body) {}
@@ -125,6 +137,12 @@ class SessionProtectionTest {
     /** When set, {@code send} applies the body handler and then throws it. */
     volatile Exception failsAfterTheHead;
 
+    /**
+     * When set, {@code send} applies the body handler, waits until the read of the body has
+     * failed and throws what the runtime throws for a read that was cancelled.
+     */
+    volatile boolean reportsACancelledRead;
+
     @Override
     public <T> HttpResponse<T> send(HttpRequest request, HttpResponse.BodyHandler<T> handler)
         throws IOException, InterruptedException {
@@ -134,6 +152,17 @@ class SessionProtectionTest {
       if (failsAfterTheHead != null) {
         handler.apply(HEAD);
         throw raised(failsAfterTheHead);
+      }
+      if (reportsACancelledRead) {
+        HttpResponse.BodySubscriber<T> subscriber = handler.apply(HEAD);
+        try {
+          subscriber.getBody().toCompletableFuture().get(10, TimeUnit.SECONDS);
+        } catch (ExecutionException e) {
+          throw new IOException("subscription cancelled");
+        } catch (TimeoutException e) {
+          throw new AssertionError("the read of the body did not end", e);
+        }
+        throw new AssertionError("the read of the body ended with an answer");
       }
       return real.send(
           request,
@@ -214,8 +243,11 @@ class SessionProtectionTest {
 
   private HttpServer server;
   private final List<Seen> seen = new CopyOnWriteArrayList<>();
+  /** The client's port of each request, in the order of {@code seen}. */
+  private final List<Integer> ports = new CopyOnWriteArrayList<>();
   private final Queue<Answer> answers = new ConcurrentLinkedQueue<>();
   private final List<ServerSocket> peers = new ArrayList<>();
+  private final List<Socket> held = new CopyOnWriteArrayList<>();
   private final List<CountDownLatch> holds = new ArrayList<>();
 
   @BeforeEach
@@ -228,6 +260,7 @@ class SessionProtectionTest {
           Map<String, List<String>> headers = new HashMap<>();
           ex.getRequestHeaders().forEach((name, values) -> headers.put(name, List.copyOf(values)));
           seen.add(new Seen(ex.getRequestURI().getPath().substring("/v1/".length()), headers));
+          ports.add(ex.getRemoteAddress().getPort());
           Answer queued = answers.poll();
           Answer a = queued != null ? queued : json(200, "{}");
           a.headers().forEach((name, value) -> ex.getResponseHeaders().add(name, value));
@@ -248,6 +281,9 @@ class SessionProtectionTest {
     holds.forEach(CountDownLatch::countDown);
     for (ServerSocket peer : peers) {
       peer.close();
+    }
+    for (Socket connection : held) {
+      connection.close();
     }
   }
 
@@ -303,6 +339,86 @@ class SessionProtectionTest {
     peer.setDaemon(true);
     peer.start();
     return "http://127.0.0.1:" + socket.getLocalPort();
+  }
+
+  /**
+   * A peer on the loopback that reads the one request of each connection, waits {@code
+   * beforeTheHead}, writes {@code first} and, when it has one, {@code rest} after {@code
+   * beforeTheRest}. Then it writes nothing and reads until the client's end closes. It never
+   * closes first, so a connection it saw closed was closed by the client.
+   */
+  private final class HoldingPeer {
+    private final ServerSocket socket = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
+    private final Duration beforeTheHead;
+    private final byte[] first;
+    private final Duration beforeTheRest;
+    private final byte[] rest;
+
+    /** The requests read, over every connection. */
+    final AtomicInteger requests = new AtomicInteger();
+
+    /** Counted down once the client's end of a connection closed. */
+    final CountDownLatch closed = new CountDownLatch(1);
+
+    HoldingPeer(Duration beforeTheHead, byte[] first, Duration beforeTheRest, byte[] rest)
+        throws IOException {
+      this.beforeTheHead = beforeTheHead;
+      this.first = first;
+      this.beforeTheRest = beforeTheRest;
+      this.rest = rest;
+      peers.add(socket);
+      Thread accepting =
+          new Thread(
+              () -> {
+                try {
+                  while (true) {
+                    Socket connection = socket.accept();
+                    held.add(connection);
+                    Thread serving = new Thread(() -> serve(connection));
+                    serving.setDaemon(true);
+                    serving.start();
+                  }
+                } catch (IOException e) {
+                  // The test ended and closed the socket.
+                }
+              });
+      accepting.setDaemon(true);
+      accepting.start();
+    }
+
+    /** A peer that writes {@code answer} at once and then nothing. */
+    HoldingPeer(byte[] answer) throws IOException {
+      this(Duration.ZERO, answer, Duration.ZERO, null);
+    }
+
+    String url() {
+      return "http://127.0.0.1:" + socket.getLocalPort();
+    }
+
+    private void serve(Socket connection) {
+      try {
+        InputStream in = connection.getInputStream();
+        readRequest(in);
+        requests.incrementAndGet();
+        Thread.sleep(beforeTheHead.toMillis());
+        OutputStream out = connection.getOutputStream();
+        out.write(first);
+        out.flush();
+        if (rest != null) {
+          Thread.sleep(beforeTheRest.toMillis());
+          out.write(rest);
+          out.flush();
+        }
+        while (in.read() >= 0) {
+          // The client sends nothing more: the read ends when its end closes.
+        }
+      } catch (IOException e) {
+        // A reset closes the connection too.
+      } catch (InterruptedException e) {
+        return;
+      }
+      closed.countDown();
+    }
   }
 
   /** Reads a request's head and the body its Content-Length names. */
@@ -797,6 +913,153 @@ class SessionProtectionTest {
     LoomException e = assertThrows(LoomException.class, () -> other.get("k"));
     assertEquals("TIMEOUT", e.code());
     assertEquals(0, untouched.marks.get());
+  }
+
+  /**
+   * The last argument makes the call another way: with a store on an {@link HttpClient} of the
+   * application's, without one through a copy of the client.
+   */
+  static Stream<Arguments> bodiesThatStall() {
+    return Stream.of(
+        Arguments.of("a fixed length, a store, the application's client", HALF_A_BODY, true, true),
+        Arguments.of("a fixed length, no store, a copy of the client", HALF_A_BODY, false, true),
+        Arguments.of("a chunk and a store", HALF_A_CHUNK, true, false),
+        Arguments.of("a chunk and no store", HALF_A_CHUNK, false, false));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("bodiesThatStall")
+  void aBodyThatStallsAfterItsHeadEndsAtTheTimeout(
+      String name, byte[] sent, boolean stored, boolean anotherWay) throws Exception {
+    RecordingStore store = new RecordingStore();
+    HoldingPeer peer = new HoldingPeer(sent);
+    // One second: the head has to arrive inside it, over a socket.
+    LoomClient.Builder built = builder(peer.url()).timeout(Duration.ofSeconds(1));
+    if (stored) {
+      built.sessionProtection(store);
+    }
+    if (stored && anotherWay) {
+      built.httpClient(new Delegating());
+    }
+    LoomClient client = !stored && anotherWay ? built.build().withRun("r") : built.build();
+    AtomicReference<Throwable> thrown = new AtomicReference<>();
+    AtomicBoolean interruptedAfterTheThrow = new AtomicBoolean();
+
+    assertTimeoutPreemptively(
+        Duration.ofSeconds(10),
+        () -> {
+          try {
+            client.get("k");
+          } catch (Throwable t) {
+            thrown.set(t);
+          }
+          interruptedAfterTheThrow.set(Thread.currentThread().isInterrupted());
+        });
+
+    if (stored) {
+      assertWithheld(
+          () -> {
+            throw thrown.get();
+          });
+      assertEquals(1, store.marks.get());
+      assertEquals(State.PROTECTED, store.state);
+      assertSuppressed(() -> client.withAutomaticCapture().get("k"));
+    } else {
+      LoomException e =
+          assertThrows(
+              LoomException.class,
+              () -> {
+                throw thrown.get();
+              });
+      assertEquals("TIMEOUT", e.code());
+      assertEquals(0, e.status());
+      assertTrue(e.retryable());
+      assertTrue(e.getMessage().endsWith("timed out after PT1S"), e.getMessage());
+    }
+    // The peer never closes first: the read ended on the connection.
+    assertTrue(peer.closed.await(5, TimeUnit.SECONDS));
+    assertEquals(1, peer.requests.get());
+    assertFalse(interruptedAfterTheThrow.get());
+  }
+
+  @Test
+  void theTimeoutCoversTheHeadAndTheBodyTogether() throws IOException {
+    HoldingPeer peer =
+        new HoldingPeer(Duration.ofMillis(1200), HALF_A_BODY, Duration.ZERO, null);
+    LoomClient client = builder(peer.url()).timeout(Duration.ofSeconds(2)).build();
+
+    long began = System.nanoTime();
+    LoomException e =
+        assertTimeoutPreemptively(
+            Duration.ofSeconds(10), () -> assertThrows(LoomException.class, () -> client.get("k")));
+    long tookMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began);
+
+    assertEquals("TIMEOUT", e.code());
+    // A body with two seconds of its own would end 3.2 seconds after the call began.
+    assertTrue(tookMillis < 3000, "the call took " + tookMillis + " ms");
+    assertEquals(1, peer.requests.get());
+  }
+
+  @Test
+  void aCancelledReadTheRuntimeReportsItselfIsStillTheTimeout() {
+    Delegating http = new Delegating();
+    http.reportsACancelledRead = true;
+    LoomClient.Builder built = builder(url()).httpClient(http).timeout(Duration.ofMillis(50));
+
+    LoomException e = assertThrows(LoomException.class, () -> built.build().get("k"));
+    assertEquals("TIMEOUT", e.code());
+    assertEquals(0, e.status());
+    assertTrue(e.getMessage().endsWith("timed out after PT0.05S"), e.getMessage());
+
+    RecordingStore store = new RecordingStore();
+    LoomClient stored = built.sessionProtection(store).build();
+    assertWithheld(() -> stored.get("k"));
+    assertEquals(1, store.marks.get());
+  }
+
+  @Test
+  void aBodyThatArrivesInsideTheTimeoutIsRead() throws IOException {
+    String body = "{\"found\":true,\"value\":\"v\"}";
+    String head =
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+            + body.length()
+            + "\r\n\r\n";
+    HoldingPeer peer =
+        new HoldingPeer(
+            Duration.ZERO,
+            bytes(head + body.substring(0, 13)),
+            Duration.ofMillis(300),
+            bytes(body.substring(13)));
+    LoomClient.Builder built = builder(peer.url()).timeout(Duration.ofSeconds(5));
+
+    assertEquals("v", built.build().get("k").value().asText());
+
+    RecordingStore store = new RecordingStore();
+    assertEquals("v", built.sessionProtection(store).build().get("k").value().asText());
+    assertEquals(0, store.marks.get());
+    assertEquals(2, peer.requests.get());
+  }
+
+  @Test
+  void aCallAfterTheTimeoutOfAFinishedCallStillAnswers() throws InterruptedException {
+    LoomClient client = builder(url()).timeout(Duration.ofSeconds(1)).build();
+    answers.add(json(200, "{\"found\":true}"));
+    answers.add(json(200, "{\"found\":true}"));
+
+    assertTrue(client.get("k").found());
+    Thread.sleep(1500); // the first call's timeout passes
+    assertTrue(client.get("k").found());
+
+    // The first call's connection was kept and carried the second.
+    assertEquals(2, ports.size());
+    assertEquals(ports.get(0), ports.get(1));
+  }
+
+  @Test
+  void aTimeoutTooLongToCountStillSendsTheCall() {
+    answers.add(json(200, "{\"found\":true}"));
+
+    assertTrue(builder(url()).timeout(Duration.ofDays(365_000)).build().get("k").found());
   }
 
   static Stream<Arguments> formsOfAnAnswerThatIsNotHttp() {

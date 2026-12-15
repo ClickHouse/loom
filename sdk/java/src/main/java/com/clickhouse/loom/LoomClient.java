@@ -467,6 +467,10 @@ public final class LoomClient {
    * {@link LoomException} that names the failure's class and holds neither its message nor a
    * cause, since the runtime's message can quote what the peer sent; without a store it keeps
    * both.
+   *
+   * <p>The call's timeout runs from here to the last byte of the answer. The runtime's request
+   * timeout ends with the answer's head, so the body is read by a {@link TimedBody} with the
+   * time the head left.
    */
   private <T> HttpResponse<T> send(
       String op,
@@ -475,9 +479,20 @@ public final class LoomClient {
       ObjectNode body,
       HttpResponse.BodyHandler<T> handler,
       AtomicBoolean answered) {
+    // Set by the body's read when the call's time is up before the body is whole.
+    AtomicBoolean late = new AtomicBoolean();
     try {
       req.POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body)));
-      return http.send(req.build(), handler);
+      HttpRequest request = req.build();
+      // The start and the budget are kept apart: their sum overflows for the longest budget.
+      long budget = nanos(timeout);
+      long start = System.nanoTime();
+      return http.send(
+          request,
+          info -> {
+            HttpResponse.BodySubscriber<T> reader = handler.apply(info);
+            return new TimedBody<>(reader, budget - (System.nanoTime() - start), late);
+          });
     } catch (HttpTimeoutException e) {
       if (began(answered)) {
         throw protection.refused();
@@ -487,6 +502,10 @@ public final class LoomClient {
       // The message of a ProtocolException quotes the peer's first line.
       if (began(answered) || (protection != null && notHttp(e))) {
         throw protection.refused();
+      }
+      if (late.get()) {
+        // The runtime can report a read the timeout cancelled as its own I/O failure.
+        throw noAnswer(op, "TIMEOUT", "timed out after " + timeout, requestId, e);
       }
       if (protection != null) {
         throw noAnswerByClass(op, requestId, e);
@@ -520,6 +539,15 @@ public final class LoomClient {
 
   private static boolean began(AtomicBoolean answered) {
     return answered != null && answered.get();
+  }
+
+  /** The timeout in nanoseconds; one too long to count, past about 292 years, is the longest. */
+  private static long nanos(Duration timeout) {
+    try {
+      return timeout.toNanos();
+    } catch (ArithmeticException e) {
+      return Long.MAX_VALUE;
+    }
   }
 
   /** An answer whose first line is not HTTP: the exception or its cause, by JDK update. */
@@ -636,7 +664,12 @@ public final class LoomClient {
       return this;
     }
 
-    /** Per-request timeout (default 30 s). */
+    /**
+     * How long one call may take, from the request sent to the last byte of the answer (default
+     * 30 s). A call past it throws {@link LoomException} with the code {@code TIMEOUT} and its
+     * connection is closed. With a {@link #sessionProtection} store, a call past it once its
+     * answer began is withheld and marks the store. It does not bound the store's own calls.
+     */
     public Builder timeout(Duration timeout) {
       this.timeout = Objects.requireNonNull(timeout, "timeout");
       return this;

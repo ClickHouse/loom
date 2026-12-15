@@ -192,8 +192,8 @@ With a store, the client:
   object, that is not UTF-8 or starts with a byte order mark, whose arrays and objects
   nest more than 512 deep, that passes the walk's limits (10,000 nodes, 4 MiB of text
   blocks), whose text block starts a JSON object and is not one, whose mark is not a
-  Boolean, or that did not arrive whole (a call interrupted once the answer began
-  included), and an answer whose first line is not HTTP;
+  Boolean, or that did not arrive whole (a call interrupted, or past the client's
+  timeout, once the answer began included), and an answer whose first line is not HTTP;
 - refuses what the application sends on its own once the store reads anything but
   `CLEAN`. Such calls go through `loom.withAutomaticCapture()`: each call of that client,
   a read included, throws `AutomaticCaptureSuppressedException`, and
@@ -227,6 +227,12 @@ resending can succeed later, after `retryAfterSeconds()` when set. When the body
 neither, both follow the HTTP status, as [the errors reference](../../docs/reference/errors.md)
 describes. A call that got no answer (connection refused, timeout) has `status()` 0 and
 is a retryable `dependency` error.
+
+`.timeout(Duration)` (30 s by default) bounds one call from the request sent to the last
+byte of the answer. A call past it throws `LoomException` with code `TIMEOUT` and its
+connection is closed, whether the answer had not begun or its body had not arrived
+whole; with a [session protection](#session-protection) store, a call past it once its
+answer began is withheld and marks the store. A timeout does not say whether a write ran.
 
 ```java
 try {
