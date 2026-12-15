@@ -672,7 +672,7 @@ def test_a_concept_stored_as_a_proposal_is_counted_apart_and_named(
     out = capsys.readouterr().out.splitlines()
     assert out[-4:-1] == [
         "2 writes are stored as proposals and are served after an admin accepts them "
-        "(loom proposals list --namespace dst):",
+        "(loom proposals list --namespace dst --org acme):",
         "  a",
         "  c",
     ]

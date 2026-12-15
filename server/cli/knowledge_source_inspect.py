@@ -174,7 +174,7 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
     def waiting(out: dict[str, Any]) -> list[str]:
         # The lines `list` prints for a source, worded once.
         listed = {"sources": [out]}
-        return _held_lines(args, listed) + _suite_held_lines(listed)
+        return _held_lines(args, listed) + _suite_held_lines(args, listed)
 
     def show(out: dict[str, Any]) -> None:
         for line in _text(out, INSPECT_BLOCKS, INSPECT_SECTIONS, INSPECT_UNPRINTED):

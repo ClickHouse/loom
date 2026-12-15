@@ -23,7 +23,8 @@ and `property_equals`.
 
 `cat --turns` lists a meeting's or chat's turns, each as a header line (speaker, where the
 turn starts in the recording, its UTC time and link) and then its text indented by two
-spaces; the stored text is unchanged.
+spaces, followed for an uploaded transcript by a `low confidence:` line naming the words
+its vendor scored low; the stored text is unchanged.
 
 `ls` exits 1 when the folder holds nothing, `cat` when the document holds no line in the
 range or, with --turns, no turn, `grep` when no line matched; `cat` exits 2 when the
@@ -331,9 +332,12 @@ async def _cat_turns(args: argparse.Namespace, agent: Agent, source_uri: str) ->
             print(json.dumps(doc, indent=2, default=str))
         else:
             content = str(doc.get("content") or "")
+            spans = found.get("low_confidence_spans") or []
             for k, t in enumerate(turns):
                 print(_turn_header(t, found, first=printed + k == 0))
                 print("  " + line(_turn_text(content, t)))
+                if unsure := _unsure_words(content, t, spans):
+                    print("  low confidence: " + line(unsure))
         printed += len(turns)
         cursor = found.get("next_turns_cursor")
         if not cursor:
@@ -396,6 +400,19 @@ def _turn_text(content: str, turn: Mapping[str, Any]) -> str:
     Python indexes a string."""
     text = content[int(turn.get("char_start") or 0) : int(turn.get("char_end") or 0)]
     return " ".join(text.split())
+
+
+def _unsure_words(content: str, turn: Mapping[str, Any], spans: Sequence[Mapping[str, Any]]) -> str:
+    """The words of the turn its transcript's vendor heard with low confidence, each with
+    its score (`Rusk (0.42), eighteen (0.31)`); '' for none."""
+    lo, hi = int(turn.get("char_start") or 0), int(turn.get("char_end") or 0)
+    words = []
+    for span in spans:
+        start, end = int(span.get("char_start") or 0), int(span.get("char_end") or 0)
+        text = " ".join(content[start:end].split())
+        if text and lo <= start < hi:
+            words.append(f"{text} ({float(span.get('asr_confidence') or 0):.2f})")
+    return ", ".join(words)
 
 
 def _range_lines(content: str, start: int, end: int) -> list[str]:

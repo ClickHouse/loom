@@ -67,6 +67,7 @@ import { SkillsLink } from "./SkillsLink";
 import { MemoryDraftStart } from "../views/skills/StartDraft";
 import { type SuiteHold, SuiteHoldNotice, suiteHold } from "./SuiteHoldNotice";
 import { DiffView } from "./DiffView";
+import { OriginBadge, SaidBy, SourceGoneBanner } from "./DecisionTrust";
 import { RevisionCompare } from "./RevisionCompare";
 import { keepOpenOnToasts, toast, toastError, toastWithId } from "./Toast";
 import { committedAnyway, errorLine, toastCommitted } from "../lib/errorWords";
@@ -1780,6 +1781,11 @@ export function MemoryInspector({
                   />
                 )}
                 <section>
+                  {detail.memory_type === "decision" && detail.source_gone && (
+                    <div className="mb-3">
+                      <SourceGoneBanner />
+                    </div>
+                  )}
                   {editing ? (
                     <div className="space-y-2">
                       <InstructionFileWarning detail={detail} />
@@ -1836,6 +1842,9 @@ export function MemoryInspector({
                   ) : (
                     <EncodedAwareValue raw={formatValue(detail.value)} />
                   )}
+                  {!editing && detail.memory_type === "decision" && detail.quote && detail.origin && (
+                    <SaidBy quote={detail.quote} origin={detail.origin} />
+                  )}
                 </section>
 
                 <section>
@@ -1844,6 +1853,11 @@ export function MemoryInspector({
                   </Title>
                   <dl className="grid grid-cols-[110px_1fr] gap-y-2 text-sm">
                     <Row label="Type" value={detail.memory_type || "—"} mono />
+                    {detail.memory_type === "decision" && detail.origin && (
+                      <dd className="col-start-2">
+                        <OriginBadge origin={detail.origin} />
+                      </dd>
+                    )}
                     {/* A procedure an agent saved is a memory; the ones packaged as folders
                         are skills, listed on their own page. Its text can start one. */}
                     {detail.memory_type === "procedural" && (

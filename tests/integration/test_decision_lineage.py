@@ -78,15 +78,17 @@ async def test_each_mined_decision_gets_one_live_edge(org: str) -> None:
         quotes = json.loads(e["quotes"])
         outcomes.add(quotes[0]["text"])
         assert len(quotes) == 2
+        # A document has no turns; each quote keeps where it stands in the text.
         assert all(
-            {k: q[k] for k in ("turn_id", "speaker", "said_at", "permalink", "char_start")}
+            {k: q[k] for k in ("turn_id", "speaker", "said_at", "permalink", "recording_file")}
             == {
                 "turn_id": None,
                 "speaker": "",
                 "said_at": None,
                 "permalink": "",
-                "char_start": None,
+                "recording_file": 0,
             }
+            and lineage.DOC[q["char_start"] : q["char_end"]] == q["text"]
             for q in quotes
         ), quotes
         assert {k: e[k] for k in _FIELDS} == {

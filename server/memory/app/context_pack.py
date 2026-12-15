@@ -47,13 +47,16 @@ from server.memory.api.models_lifecycle import MemoryStackInput
 from server.memory.api.models_procedure import ProcedureMatchInput
 from server.memory.api.models_profile import ProfileRenderInput
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
+from server.memory.api.models_trust import QuoteOut
 from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.api.models_working_memory import WorkingMemoryRenderInput
+from server.memory.app.decision_trust import TrustFields, apply_trust, trust_fields
 from server.memory.app.instruction_hide import drop_stated
 from server.memory.app.provenance import writer_actor
 from server.memory.app.read_receipts import document_item, hit_item, note_row, other_claims
 from server.memory.app.scope_ended import scoped_ended
 from server.memory.app.search import taken_up
+from server.memory.app.search.guidance import hit_trust_row
 from server.memory.app.search.payload import _get_call
 from server.memory.app.serve_line import (
     current_serve_line,
@@ -102,6 +105,7 @@ from server.memory.domain.evidence_pack import (
 )
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
+from server.memory.domain.quote_turns import turn_labels
 from server.memory.domain.read_receipts import MEMORY, Item
 from server.memory.domain.request_repo import current_request_repo
 from server.memory.domain.search_types import SHARED_AGENT, hit_row, hit_row_key, names_row
@@ -1185,25 +1189,14 @@ async def _pack_decisions_from_hits(
     input = st.input
     # a decision recorded in several sessions is one line
     decision_hits = one_per_key(decision_hits, input.namespace)
-    keys = [str(h.memory_key) for h in decision_hits]
-    records: dict[str, dict[str, Any]] = {}
-    # The records are read by key alone, across users: a bounded read keeps the hit's excerpt.
-    # So does a `reviewed_only` pack: a record read by key may be another writer's row, or
-    # may have changed after the review, and the hit's text is what the review covers.
-    by_key = not request_scope().narrowed and not input.reviewed_only
-    try:
-        from server.core.ch import get_client
-        from server.memory.app.decision import _decision_records
-
-        if by_key:
-            records = await _decision_records(get_client(), input.org, input.namespace, keys)
-    except Exception as e:  # noqa: BLE001 — the excerpt is the fallback
-        degradations.partial("context.pack", "decision_records_unread", e)
-        log.warning("context.pack: decision records unavailable: %s", e)
+    records, trusts = await asyncio.gather(
+        _pack_records(input, [str(h.memory_key) for h in decision_hits]),
+        _decision_trust(input, decision_hits),
+    )
     lines: list[str] = []
     citations: list[str] = []
     labels: list[str] = []  # the label each line prints, "" for none
-    for h in decision_hits:
+    for h, t in zip(decision_hits, trusts, strict=True):
         ns = getattr(h, "namespace", "") or input.namespace
         rec = records.get(str(h.memory_key)) or {}
         excerpt = str(getattr(h, "content_excerpt", "") or "").strip()
@@ -1228,14 +1221,18 @@ async def _pack_decisions_from_hits(
             upstream=getattr(h, "upstream_change", None),
             scope=printed_scope_label(h),
         )
-        labels.append(label)
+        quote = _turn_quote(t)
+        turn = _turn_labels(t, quote)
+        labels.append(label + turn)
         served = served_label.text(
             excerpt, stage, str(getattr(h, "memory_type", "") or ""), json_text=True
         )
         scenario = str(rec.get("scenario") or "").strip() or served
-        made = str(rec.get("made_at") or "")[:10]
+        # One date per line: the said day in the bracket replaces the record's after it.
+        said = quote is not None and quote.said_at is not None
+        made = "" if said else str(rec.get("made_at") or "")[:10]
         author = _hit_author(actors, input, h)
-        line = f"- [{label_part(f'{ns}/{h.memory_key}')}{author}]"
+        line = f"- [{label_part(f'{ns}/{h.memory_key}')}{author}{turn}]"
         # The event's or upstream label is the line's one parenthetical: no code note
         # beside it.
         quiet = event or label.startswith(served_label.UPSTREAM_MARK)
@@ -1260,6 +1257,61 @@ async def _pack_decisions_from_hits(
         receipts=[hit_item(h, input.namespace) for h in decision_hits],
         guidance=[getattr(h, "use_guidance", None) for h in decision_hits],
         source_count=len(decision_hits),
+    )
+    for entry, t in zip(st.item_guidance.get("decisions") or [], trusts, strict=False):
+        if entry is not None:
+            apply_trust(entry, t)
+
+
+async def _pack_records(input: ContextPackInput, keys: list[str]) -> dict[str, dict[str, Any]]:
+    """The decision records of `keys`, read by key alone, across users; none under a
+    bounded read, which keeps each hit's excerpt. So does a `reviewed_only` pack: a record
+    read by key may be another writer's row, or may have changed after the review, and the
+    hit's text is what the review covers."""
+    if request_scope().narrowed or input.reviewed_only:
+        return {}
+    try:
+        from server.core.ch import get_client
+        from server.memory.app.decision import _decision_records
+
+        return await _decision_records(get_client(), input.org, input.namespace, keys)
+    except Exception as e:  # noqa: BLE001 — the excerpt is the fallback
+        degradations.partial("context.pack", "decision_records_unread", e)
+        log.warning("context.pack: decision records unavailable: %s", e)
+        return {}
+
+
+async def _decision_trust(input: ContextPackInput, hits: list[Any]) -> list[TrustFields | None]:
+    """Each decision hit's trust fields, with its cited document's links: one read for the
+    section."""
+    rows = [hit_trust_row(h, input.namespace, i) for i, h in enumerate(hits)]
+    trust = await trust_fields(input.org, [r for r in rows if r], with_links=True)
+    return [trust.get(str(r["memory_id"])) if r else None for r in rows]
+
+
+def _turn_quote(t: TrustFields | None) -> QuoteOut | None:
+    """The outcome quote of a meeting or chat decision, when it was located in a turn: the
+    quote its line labels; None for any other decision."""
+    q = t.quote if t is not None else None
+    if t is None or t.origin not in ("meeting", "chat") or q is None or q.turn_id is None:
+        return None
+    return q
+
+
+def _turn_labels(t: TrustFields | None, q: QuoteOut | None) -> str:
+    """The day, speaker, time, offset and link labels of `q`, the `_turn_quote` of `t`;
+    '' without one."""
+    if t is None or q is None:
+        return ""
+    return turn_labels(
+        speaker=q.speaker,
+        said_at=q.said_at,
+        offset_ms=q.offset_start_ms,
+        origin=t.origin,
+        precision=q.time_precision,
+        link=q.link,
+        file=q.recording_file,
+        files=q.recording_files,
     )
 
 
@@ -1769,10 +1821,12 @@ def _knowledge_item(
 ) -> EvidenceItem:
     """A passage's line: cited by its section, not just its document, when the chunk knows
     where it sits (`knowledge:ns/uri#A > B > C`); a passage of a meeting or chat dated by
-    when it was said and labelled with who said it (`discussion_hits.evidence_labels`)."""
+    when it was said and labelled with who said it (`discussion_hits.evidence_labels`),
+    and a transcript's followed by its low-confidence words."""
     from server.knowledge.app import discussion_hits
 
     said = h.discussion
+    unsure = discussion_hits.low_confidence_line(said, h.content) if said is not None else ""
     return EvidenceItem(
         citation=(
             f"knowledge:{h.namespace or input.namespace}/{h.source_uri}"
@@ -1790,6 +1844,7 @@ def _knowledge_item(
         discussion_labels=discussion_hits.evidence_labels(said, source_link=h.source_link)
         if said is not None
         else "",
+        after=(unsure,) if unsure else (),
     )
 
 

@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { type DiscussionDocument, type DiscussionTurn, getKnowledge, type Identity } from "../api";
-import { codePointSlice, offsetText, turnLink } from "../lib/discussion";
+import { type LowConfidenceSpan, lowConfidenceLine, offsetText, spanPieces, turnLink } from "../lib/discussion";
 import { cursorFiltersChanged, errorLine } from "../lib/errorWords";
+import { MarkedPieces } from "./SpanMark";
 import { Alert } from "./ui";
 import { ExternalLink } from "./ui/ExternalLink";
 import { ListTime } from "./ui/ListTime";
@@ -29,13 +30,16 @@ const PRECISION_LINE: Record<string, string> = {
   marker: "Times are the transcript's time markers; turns have no end time.",
   section: "This transcript has no turn times yet: citations name its 5-minute section.",
 };
+const NO_CONFIDENCE = "This store gives no confidence scores.";
 
 /** The meeting's or chat's turns in the Library preview: who spoke, where in the recording and
  *  when, a page of the server's at a time. The text stays the document's own: each turn shows
- *  its range of it. */
+ *  its range of it, the words its transcript's vendor scored low marked and listed under it. */
 export function DiscussionTurns({ place, sourceUri, discussion, sourceLink }: Props) {
   const [served, setServed] = useState<Served | null>(null);
   const [turns, setTurns] = useState<DiscussionTurn[]>([]);
+  // Each page serves the spans of its own turns.
+  const [spans, setSpans] = useState<LowConfidenceSpan[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [unsupported, setUnsupported] = useState(false);
@@ -44,6 +48,7 @@ export function DiscussionTurns({ place, sourceUri, discussion, sourceLink }: Pr
   const clear = () => {
     setServed(null);
     setTurns([]);
+    setSpans([]);
     setCursor(null);
   };
 
@@ -59,6 +64,8 @@ export function DiscussionTurns({ place, sourceUri, discussion, sourceLink }: Pr
       const page = doc.discussion?.turns ?? [];
       if (!turnsCursor) setServed(doc.discussion ? { content: doc.content ?? "", discussion: doc.discussion } : null);
       setTurns((was) => (turnsCursor ? [...was, ...page] : page));
+      const marked = doc.discussion?.low_confidence_spans ?? [];
+      setSpans((was) => (turnsCursor ? [...was, ...marked] : marked));
       setCursor(doc.discussion?.next_turns_cursor ?? null);
     } catch (e) {
       if (signal?.aborted) return;
@@ -99,6 +106,7 @@ export function DiscussionTurns({ place, sourceUri, discussion, sourceLink }: Pr
       {PRECISION_LINE[shown.time_precision] && (
         <p className="text-xs text-text-muted px-1 mt-1">{PRECISION_LINE[shown.time_precision]}</p>
       )}
+      {meeting && !shown.confidence_available && <p className="text-xs text-text-muted px-1 mt-1">{NO_CONFIDENCE}</p>}
       {files > 1 && (
         <p className="text-xs text-text-muted px-1 mt-1">
           This meeting has {files} recordings because recording was stopped and started. Each plays from 0:00 on the
@@ -128,6 +136,7 @@ export function DiscussionTurns({ place, sourceUri, discussion, sourceLink }: Pr
               turn={t}
               discussion={served.discussion}
               content={served.content}
+              spans={spans}
               link={meeting ? null : turnLink(t, served.discussion, { source_link: sourceLink })}
             />
           ))}
@@ -152,11 +161,13 @@ function TurnRow({
   turn,
   discussion,
   content,
+  spans,
   link,
 }: {
   turn: DiscussionTurn;
   discussion: DiscussionDocument;
   content: string;
+  spans: LowConfidenceSpan[];
   link: { label: string; href: string } | null;
 }) {
   const at = turn.offset_start_ms;
@@ -164,6 +175,8 @@ function TurnRow({
     discussion.kind === "meeting" && at !== null
       ? offsetText(at, discussion.time_precision, turn.recording_file, discussion.recording_files)
       : "";
+  const own = spans.filter((s) => turn.char_start <= s.char_start && s.char_start < turn.char_end);
+  const unsure = lowConfidenceLine(content, own, [turn], discussion);
   return (
     <li className="px-1 py-2 text-xs">
       <div className="flex flex-wrap items-baseline gap-x-2 text-text-muted">
@@ -177,8 +190,9 @@ function TurnRow({
         )}
       </div>
       <p className="mt-1 text-text line-clamp-2 whitespace-pre-line">
-        {codePointSlice(content, turn.char_start, turn.char_end)}
+        <MarkedPieces pieces={spanPieces(content, turn.char_start, turn.char_end, own)} />
       </p>
+      {unsure && <p className="mt-1 text-text-muted">{unsure}</p>}
     </li>
   );
 }

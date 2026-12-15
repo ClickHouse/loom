@@ -4,6 +4,7 @@ JSON of quotes and check flags."""
 
 from __future__ import annotations
 
+import inspect
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -12,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from server.knowledge.domain.discussion import discussion_kind
 from server.memory.app.decision_lineage import frozen_by
 from server.memory.domain import lineage
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG
@@ -51,6 +53,24 @@ from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG
 )
 def test_origin_and_item_type(md: dict[str, Any], origin: str, item_type: str) -> None:
     assert (lineage.origin_of(md), lineage.item_type_of(md)) == (origin, item_type)
+
+
+@pytest.mark.parametrize(
+    "md",
+    [
+        {"ingested_format": "transcript"},
+        {"source_kind": "slack", "source_item_type": "slack_thread"},
+        {"source_kind": "gdrive", "ingested_format": "markdown"},
+        {"source_kind": "upload"},
+        {},
+    ],
+)
+def test_the_origin_is_the_discussion_kind_else_document(md: dict[str, Any]) -> None:
+    assert lineage.origin_of(md) == (discussion_kind(md) or "document")
+
+
+def test_the_origin_delegates_to_the_one_discussion_test() -> None:
+    assert "discussion_kind" in inspect.getsource(lineage.origin_of)
 
 
 @pytest.mark.parametrize(
