@@ -1218,11 +1218,11 @@ nothing but its cache rows; the agent applies the diff.
   - **Resolution.** A TypeScript name binds in the type space, the value space or both,
     so an interface and a value of one name are two bindings, and a type reference reads
     only the type space. A JSX tag that starts with a lowercase letter or holds a `-`
-    (`<title>`), and a namespaced JSX name (`<svg:title>`, `xlink:href`), is a string
-    that JSX passes to `createElement`: a mention, never a variable read. Any other tag
-    reads its variable, so a new name that starts with a lowercase letter is a shadowing
-    conflict at each tag of the target: `<card />` would name an element. Inside an
-    enum's body, a read of a name that a body of that enum in the file binds is a
+    (`<title>`, `<my-title>`), and a namespaced JSX name (`<svg:title>`, `xlink:href`), is
+    a string that JSX passes to `createElement`: a mention, never a variable read. Any
+    other tag reads its variable, so a new name that starts with a lowercase letter is a
+    shadowing conflict at each tag of the target: `<card />` would name an element. Inside
+    an enum's body, a read of a name that a body of that enum in the file binds is a
     `rebound_name` site: TypeScript merges the bodies of one enum and reads the merged
     member there (`enum E { A = 1 }`, then `enum E { B = A }`), while the walker binds
     it only in the body that declares it. Namespaces merge further: the bodies of one
@@ -1230,7 +1230,8 @@ nothing but its cache rows; the agent applies the diff.
     `namespace A { namespace B }`), and an inner namespace reads its outer one's members.
     So inside any named namespace's body, a read of a name that any named namespace's
     body in the file binds is a `rebound_name` site (`namespace A { export const B = 1 }`,
-    then `namespace A.C { [B] }`). A class member binds through `this` in the class's methods, field initializers
+    then `namespace A.C { [B] }`).
+    A class member binds through `this` in the class's methods, field initializers
     and static blocks, and through a receiver whose annotation is the class, or a
     `const` constructed from it: a `let` or `var` may be assigned another object later.
     `require`, `exports`, `module.exports` and a dynamic `import()`, the parameter of its

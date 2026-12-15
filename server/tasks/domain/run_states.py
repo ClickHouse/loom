@@ -17,8 +17,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal, cast, get_args
 
-from server.core.datetimes import to_naive_utc
+from server.core.datetimes import iso_utc_ms, to_naive_utc
 from server.memory.domain.trust import PROCESS_PREFIX
+from server.tasks.domain.run_summary import stored_requirements
 
 StateLabel = Literal[
     "working", "waiting_on_person", "stuck", "unknown", "completed", "failed", "cancelled"
@@ -322,6 +323,30 @@ def coverage(requirement_ids: Iterable[str], checks: Sequence[CheckSummary]) -> 
         )
         for rid in requirement_ids
     }
+
+
+def requirement_views(stored: object, checks: Sequence[CheckSummary]) -> list[dict[str, Any]]:
+    """The requirements a run's row stores (`stored_requirements`), each `{id, text,
+    covered}` with its coverage by `checks`: what `run.get` and a linked run show."""
+    items = stored_requirements(stored)
+    covered = coverage((r["id"] for r in items), checks)
+    return [{**r, "covered": covered[r["id"]]} for r in items]
+
+
+def check_summary_views(checks: Iterable[CheckSummary]) -> list[dict[str, Any]]:
+    """One `CheckSummaryView` dict per check name, sorted by name: what `run.get` and a
+    linked run show of a run's checks."""
+    return [
+        {
+            "name": c.name,
+            "latest": c.latest,
+            "streak": c.streak,
+            "failures": c.failures,
+            "last_ran_at": iso_utc_ms(c.last_ran_at),
+            "requirements": list(c.requirements),
+        }
+        for c in sorted(checks, key=lambda c: c.name)
+    ]
 
 
 def touched(stored: Mapping[str, Any], now: datetime) -> dict[str, Any]:

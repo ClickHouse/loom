@@ -27,7 +27,7 @@ from typing import Any
 
 from server.core import org_registry
 from server.core.ch import get_client, sequential_reads
-from server.core.datetimes import UNIX_EPOCH, to_naive_utc, to_naive_utc_second
+from server.core.datetimes import UNIX_EPOCH, iso_utc_ms, to_naive_utc, to_naive_utc_second
 from server.core.datetimes import naive_utc_now as _now
 from server.core.errors import (
     AuthInsufficientError,
@@ -117,14 +117,6 @@ _FIRST_BEGIN_VERSION_BASE = 3_500_000_000_000_000_000
 # the clock: the sweep picks only rows last written more than `run_idle_close_seconds`
 # (at least 1) ago.
 _IDLE_CLOSE_VERSION_GAP = 1_000_000_000
-
-
-def _iso(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, datetime):
-        return value.replace(tzinfo=None).isoformat(timespec="milliseconds") + "Z"
-    return str(value)
 
 
 def _metadata_json(meta: dict[str, Any]) -> str:
@@ -263,8 +255,8 @@ def _row_to_model(r: RunLedgerRow) -> RunRow:
         model=str(r.get("model") or ""),
         consumer=str(r.get("consumer") or ""),
         status=r.get("status") or "active",
-        started_at=_iso(r.get("started_at")),
-        completed_at=_iso(r.get("completed_at")),
+        started_at=iso_utc_ms(r.get("started_at")),
+        completed_at=iso_utc_ms(r.get("completed_at")),
         duration_ms=int(r.get("duration_ms") or 0),
         final_response=str(r.get("final_response") or ""),
         confidence=float(r.get("confidence") or 0.0),
@@ -272,7 +264,7 @@ def _row_to_model(r: RunLedgerRow) -> RunRow:
         grade_source=str(r.get("grade_source") or ""),
         grade_reason=str(r.get("grade_reason") or ""),
         grade_ref=str(r.get("grade_ref") or ""),
-        graded_at=_iso(r.get("graded_at")),
+        graded_at=iso_utc_ms(r.get("graded_at")),
         memories_used=[str(k) for k in (r.get("memories_used") or [])],
         used_versions=_versions_text(r),
         memories_written=[str(k) for k in (r.get("memories_written") or [])],
@@ -716,7 +708,9 @@ async def _open_run(
             " The run moved to another session, so its budget_usd was dropped;"
             f" re-send budget_usd with session_id={session_id} to set one."
         )
-    return RunBeginOutput(run_id=run_id, status="active", started_at=_iso(started), next=next_step)
+    return RunBeginOutput(
+        run_id=run_id, status="active", started_at=iso_utc_ms(started), next=next_step
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -863,10 +857,13 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
     from server.tasks.app import run_progress  # run_progress imports this module
 
     # Before the close and its credit: a close the run's limit of checks refuses, or whose
-    # checks fail to land, closes nothing, so a retry never counts the run's usage twice.
+    # checks or links fail to land, closes nothing, so a retry never counts the run's
+    # usage twice.
     recorded = await run_progress.record_close_checks(ch, existing, input.checks)
+    linked = await run_progress.record_close_links(ch, existing, input.commits, input.pr_number)
     out = await _complete(ch, input, existing)
     out.checks_recorded = recorded
+    out.commits_recorded = linked
     return out
 
 
@@ -1679,7 +1676,7 @@ def _reliance_item(item: Reliance, content: run_as_served.Content | None) -> Run
         key=item.key,
         state=item.state,
         revisions=revisions,
-        last_served_at=_iso(item.last_served),
+        last_served_at=iso_utc_ms(item.last_served),
         reported_version=str(item.reported_version or ""),
         now=now,
     )

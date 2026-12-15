@@ -16248,6 +16248,13 @@ export interface CheckIn {
   subagent?: string;
 }
 
+export interface CommitIn {
+  sha: string;
+  branch?: string;
+  subject?: string;
+  committed_at?: string | null;
+}
+
 export interface RunCompleteInput {
   org: string;
   namespace: string;
@@ -16269,6 +16276,8 @@ export interface RunCompleteInput {
   retain?: "" | "keep" | "demote" | "expire";
   summary?: RunSummary | null;
   checks?: CheckIn[];
+  commits?: CommitIn[];
+  pr_number?: number | null;
 }
 
 export interface RunCompleteOutput {
@@ -16289,6 +16298,7 @@ export interface RunCompleteOutput {
   demoted?: number;
   expiring?: number;
   checks_recorded?: number;
+  commits_recorded?: number;
 }
 
 export interface RunGetInput {
@@ -16379,6 +16389,40 @@ export interface IntentView {
   last_seen: string;
 }
 
+export interface RunCode {
+  commits?: RunCommit[];
+  prs?: RunPr[];
+  pending?: RunPending[];
+}
+
+export interface RunCommit {
+  sha: string;
+  repo_id: string;
+  branch?: string;
+  subject?: string;
+  committed_at?: string;
+  pr_number?: number;
+  state: "pending" | "linked" | "direct";
+  source?: string;
+  merged?: boolean;
+  merged_at?: string;
+}
+
+export interface RunPr {
+  repo_id: string;
+  pr_number: number;
+  source?: string;
+  merged?: boolean;
+  merged_at?: string;
+  merge_sha?: string;
+}
+
+export interface RunPending {
+  sha: string;
+  repo_id: string;
+  cause: "pr_history_off" | "repo_not_indexed" | "not_merged";
+}
+
 export interface RunGetOutput {
   found: boolean;
   run?: RunRow | null;
@@ -16400,6 +16444,7 @@ export interface RunGetOutput {
   check_runs?: CheckRowView[];
   intents?: IntentView[];
   intents_expired?: boolean;
+  code?: RunCode;
 }
 
 export interface RunGradeInput {
@@ -16520,12 +16565,15 @@ export interface RunProgressInput {
   base_commit?: string | null;
   task_id?: string | null;
   checks?: CheckIn[];
+  commits?: CommitIn[];
+  pr_number?: number | null;
 }
 
 export interface RunProgressOutput {
   run_id: string;
   state_recorded?: boolean;
   checks_recorded?: number;
+  commits_recorded?: number;
   live_signal_at?: string;
   skipped?: string[];
 }

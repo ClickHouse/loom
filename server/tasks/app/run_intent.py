@@ -25,7 +25,7 @@ from server.code.app.search.priors import is_generated_file
 from server.code.app.symbol.radius import Radius, intent_radius, trunk_changes
 from server.code.domain.extract.py_layouts import is_vendored
 from server.core.ch import get_client, own_write_reads
-from server.core.datetimes import naive_utc_now_ms, to_naive_utc
+from server.core.datetimes import iso_utc_ms, naive_utc_now_ms, to_naive_utc
 from server.core.errors import RunNotYoursError
 from server.memory.app.provenance import label_actor
 from server.memory.domain.provenance import source_class_for
@@ -34,7 +34,7 @@ from server.observability.run_context import set_ledger_run
 from server.operations.base import Role
 from server.tasks.api.models_run import Overlap, RunIntentInput, RunIntentOutput, TrunkChange
 from server.tasks.app import repo_ref, run_text
-from server.tasks.app.run import _iso, _parse_metadata
+from server.tasks.app.run import _parse_metadata
 from server.tasks.app.run_progress import RunCaller
 from server.tasks.app.run_resolve import requested_run_id, resolve_run
 from server.tasks.domain.intents import (
@@ -383,7 +383,7 @@ async def _overlaps(
                 client=str(state.get("client") or ""),
                 actor=actor,
                 branch=str(state.get("branch") or ""),
-                last_activity_at=_iso(state.get("last_activity_at")),
+                last_activity_at=iso_utc_ms(state.get("last_activity_at")),
                 their_paths=their.get(p.other, []),
                 summary=summaries.get(p.other, ""),
                 own=await caller.owns(actor),

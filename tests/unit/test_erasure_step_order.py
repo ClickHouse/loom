@@ -315,7 +315,12 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("agent_runs.delete", ((D, "loom.agent_run_claims"), (D, "loom.agent_runs"))),
     (
         "run_ledger.delete",
-        ((L, "loom.run_state"), (L, "loom.run_checks"), (L, "loom.run_intents")),
+        (
+            (L, "loom.run_state"),
+            (L, "loom.run_checks"),
+            (L, "loom.run_intents"),
+            (L, "loom.code_run_links"),
+        ),
     ),
     (
         "curation.tombstone",
@@ -584,7 +589,12 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     (
         "run_ledger.delete",
-        ((L, "loom.run_state"), (L, "loom.run_checks"), (L, "loom.run_intents")),
+        (
+            (L, "loom.run_state"),
+            (L, "loom.run_checks"),
+            (L, "loom.run_intents"),
+            (L, "loom.code_run_links"),
+        ),
     ),
     ("learnings_queue.delete", ((D, "loom.learnings_supporters"),)),
     ("consolidation_runs.delete", ((D, "loom.consolidation_runs"),)),

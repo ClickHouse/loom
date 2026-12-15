@@ -86,6 +86,16 @@ def check(
     return out
 
 
+def _wire_commit(commit: Mapping[str, Any]) -> dict[str, Any]:
+    """One commit of `commits` as the body carries it: a `datetime` `committed_at` as ISO
+    8601 text."""
+    out = dict(commit)
+    at = out.get("committed_at")
+    if isinstance(at, datetime):
+        out["committed_at"] = at.isoformat()
+    return out
+
+
 def credit_answer(result: Mapping[str, Any]) -> None:
     """Inside a run scope, the keys a grounded `memory.ask` answer cited
     become the run's `memories_used`, each with the version the answer names
@@ -404,6 +414,8 @@ class RunClient:
         base_commit: str | None = None,
         task_id: str | None = None,
         checks: Sequence[Mapping[str, Any]] | None = None,
+        commits: Sequence[Mapping[str, Any]] | None = None,
+        pr_number: int | None = None,
     ) -> dict[str, Any]:
         """Report a run's live state: what it is doing, whether a turn is open
         (`turn_open`), what waits on the person (`waiting`; "" clears), its last
@@ -412,9 +424,13 @@ class RunClient:
         one than the server holds is not applied). `checks` = the checks the run
         ran, at most 50 (`check(...)` builds one), stored whatever the run's
         status; a run past 2,000 distinct check ids refuses them
-        (`RUN_CHECKS_LIMIT`). Returns {run_id, state_recorded, checks_recorded,
-        live_signal_at, skipped}: `skipped` names each field not applied, as
-        "field: reason"."""
+        (`RUN_CHECKS_LIMIT`). `commits` = the commits the run made, at most 50,
+        each {sha, branch, subject, committed_at} (`committed_at` a datetime or ISO
+        8601 text), stored once a sha; `pr_number` = the pull request the run
+        opened, which links its commits on its branch made before it merged; both
+        need the run's repository. Returns {run_id, state_recorded,
+        checks_recorded, commits_recorded, live_signal_at, skipped}: `skipped`
+        names each field not applied, as "field: reason"."""
         fields = {
             "doing": doing,
             "turn_open": turn_open,
@@ -435,6 +451,10 @@ class RunClient:
         }
         if checks:
             payload["checks"] = [dict(c) for c in checks]
+        if commits:
+            payload["commits"] = [_wire_commit(c) for c in commits]
+        if pr_number is not None:
+            payload["pr_number"] = pr_number
         return await self._agent.transport.post("/v1/run.progress", payload)
 
     async def intent(
@@ -496,6 +516,8 @@ class RunClient:
         used_versions: list[int | str] | None = None,
         summary: Mapping[str, Any] | None = None,
         checks: Sequence[Mapping[str, Any]] | None = None,
+        commits: Sequence[Mapping[str, Any]] | None = None,
+        pr_number: int | None = None,
     ) -> dict[str, Any]:
         """Close a run once. `memories_used` = memory_keys you relied on;
         `used_versions` = the version of each of them, in the same order (as
@@ -511,10 +533,12 @@ class RunClient:
         `reflection` memory, excluded from plain recall (search it with
         memory_type="reflection"). `summary` = {"done": what the run did,
         "dropped": [what it set out to do and dropped]}, stored on the run;
-        omitted keeps the stored one. `checks` = the checks the run ran, as
-        `progress` takes them. Returns {run_id, status, duration_ms,
+        omitted keeps the stored one. `checks`, `commits` and `pr_number` = the
+        checks the run ran, the commits it made and the pull request it opened,
+        as `progress` takes them. Returns {run_id, status, duration_ms,
         used_applied, evidence_applied, undelivered, memories_written,
-        recalled, observations, reflection_key, checks_recorded}."""
+        recalled, observations, reflection_key, checks_recorded,
+        commits_recorded}."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
@@ -545,6 +569,10 @@ class RunClient:
             payload["summary"] = dict(summary)
         if checks:
             payload["checks"] = [dict(c) for c in checks]
+        if commits:
+            payload["commits"] = [_wire_commit(c) for c in commits]
+        if pr_number is not None:
+            payload["pr_number"] = pr_number
         return await self._agent.transport.post("/v1/run.complete", payload)
 
     async def retract_credit(
@@ -1025,8 +1053,10 @@ class RunScope:
         base_commit: str | None = None,
         task_id: str | None = None,
         checks: Sequence[Mapping[str, Any]] | None = None,
+        commits: Sequence[Mapping[str, Any]] | None = None,
+        pr_number: int | None = None,
     ) -> dict[str, Any] | None:
-        """Report the run's live state and checks (the fields of
+        """Report the run's live state, checks, commits and pull request (the fields of
         `RunClient.progress`; None keeps the stored value). A report of `turn_open`
         or `waiting` is stamped with a `signal_seq` above the last one this scope
         sent, so the server applies them in the order they were taken. A report
@@ -1051,6 +1081,8 @@ class RunScope:
             base_commit=base_commit,
             task_id=task_id,
             checks=checks,
+            commits=commits,
+            pr_number=pr_number,
         )
 
     async def check(

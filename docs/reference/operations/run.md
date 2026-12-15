@@ -144,6 +144,8 @@ Close a run opened with run.begin — call EXACTLY ONCE when the task ends.
 | `retain` | `Literal['', 'keep', 'demote', 'expire']` | `''` | What happens to the rows this run wrote. '' = the server default (settings.memory_run_complete_retain, `keep`). |
 | `summary` | `RunSummary \| None` | `None` | What the run did and dropped, stored on the run. |
 | `checks` | `list[CheckIn]` | *(computed)* | The checks the run ran, at most 50, stored as `run.progress` stores them. |
+| `commits` | `list[CommitIn]` | *(computed)* | The commits the run made, at most 50, stored as `run.progress` stores them. |
+| `pr_number` | `int \| None` | `None` | The pull request the run opened, as `run.progress` takes it; null for none. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -164,6 +166,7 @@ Close a run opened with run.begin — call EXACTLY ONCE when the task ends.
 | `demoted` | `int` | Rows whose confidence was lowered by `retain=demote`. |
 | `expiring` | `int` | Rows given an expiry by `retain=expire`. |
 | `checks_recorded` | `int` | The checks stored, one for each distinct check id the call sent. |
+| `commits_recorded` | `int` | The commits stored: those of the call's distinct shas the run had not reported. |
 
 ## `run.get`
 
@@ -199,6 +202,7 @@ Replay one run: goal, status, final response, the memories it relied on, the mem
 | `check_runs` | `list[CheckRowView]` | The run's newest checks, at most 200, newest first. |
 | `intents` | `list[IntentView]` | What the run reported changing in its repository (run.intent), the most recently reported first, at most 500. |
 | `intents_expired` | `bool` | True when the run began more than 30 days ago, longer than intents are kept, and it lists none: any it reported have expired. |
+| `code` | `RunCode` | The commits and pull requests the run produced, and why each pending commit is pending; empty when they cannot be read (`run_get: code_failed` in `degraded`). |
 
 ## `run.grade`
 
@@ -289,7 +293,7 @@ A page of a namespace's agent runs and their match count (`total`), filtered and
 
 ## `run.progress`
 
-Record what the run reports about its live state and the checks it ran.
+Record what the run reports: its live state, the checks it ran, the commits it made and the pull request it opened.
 
 `POST /v1/run.progress` · MCP `loom_run_progress` · role `writer` · idempotent · not listed under the MCP `all` toolset
 
@@ -311,14 +315,17 @@ Record what the run reports about its live state and the checks it ran.
 | `base_commit` | `str \| None` | `None` | The commit the run's work started from, hex; null keeps. |
 | `task_id` | `str \| None` | `None` | The task the run works on now; null keeps. |
 | `checks` | `list[CheckIn]` | *(computed)* | The checks the run ran, at most 50: stored whatever the run's status and whoever of the namespace's writers reports them (a CI job included), one for each check id. |
+| `commits` | `list[CommitIn]` | *(computed)* | The commits the run made, at most 50: stored whatever the run's status and whoever of the namespace's writers reports them, once a sha, while the run has a repository. |
+| `pr_number` | `int \| None` | `None` | The pull request the run opened in its repository; null for none. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `run_id` | `str` | The run the report named. |
 | `state_recorded` | `bool` | Whether the run's live state was written. |
 | `checks_recorded` | `int` | The checks stored, one for each distinct check id the call sent. |
+| `commits_recorded` | `int` | The commits stored: those of the call's distinct shas the run had not reported. |
 | `live_signal_at` | `str` | When the run first reported live state, ISO UTC; "" before. |
-| `skipped` | `list[str]` | The fields not applied, each "field: reason": `run is <status>`, `not the run's person`, `older signal`, `blacklisted` or `run already has a repository`. |
+| `skipped` | `list[str]` | The fields not applied, each "field: reason": `run is <status>`, `not the run's person`, `older signal`, `blacklisted`, `run already has a repository` or `run has no repository` (commits and a pull request need one). |
 
 ## `run.reliance`
 

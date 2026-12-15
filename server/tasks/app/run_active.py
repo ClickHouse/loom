@@ -21,7 +21,7 @@ from pydantic import TypeAdapter
 
 from server.code.app.call_identity import own_actor_spellings
 from server.core.ch import get_client
-from server.core.datetimes import naive_utc_now_ms
+from server.core.datetimes import iso_utc_ms, naive_utc_now_ms
 from server.core.errors import ValidationError
 from server.knowledge.app.readable import readable_subset
 from server.memory.domain.trust import fold_principal
@@ -29,8 +29,7 @@ from server.observability import metrics
 from server.settings import settings
 from server.tasks.api.models_run import ActiveRun, RunActiveInput, RunActiveOutput
 from server.tasks.app import repo_ref
-from server.tasks.app.run import _iso
-from server.tasks.app.run_progress import state_facts, summary_views
+from server.tasks.app.run_progress import state_facts
 from server.tasks.domain.run_states import (
     CLOSED_STATUSES,
     CLOSED_WITHIN_ANY,
@@ -41,6 +40,7 @@ from server.tasks.domain.run_states import (
     StateLabel,
     Waits,
     check_summaries,
+    check_summary_views,
     state_of,
 )
 from server.tasks.store import run_checks as checks_store
@@ -101,7 +101,7 @@ async def handle_run_active(input: RunActiveInput) -> RunActiveOutput:
         runs=_RUNS.validate_python(runs),
         truncated=truncated,
         namespaces_read=plan.namespaces,
-        generated_at=_iso(now),
+        generated_at=iso_utc_ms(now),
     )
 
 
@@ -254,11 +254,11 @@ def _view(run: _Listed) -> dict[str, Any]:
         "last_action": stored.get("last_action") or "",
         "state": run.label,
         "reason": run.reason,
-        "state_since": _iso(run.since),
-        "last_activity_at": _iso(facts.last_activity_at),
-        "started_at": _iso(facts.started_at),
-        "closed_at": _iso(facts.closed_at) if closed else "",
-        "checks": summary_views(run.summaries),
+        "state_since": iso_utc_ms(run.since),
+        "last_activity_at": iso_utc_ms(facts.last_activity_at),
+        "started_at": iso_utc_ms(facts.started_at),
+        "closed_at": iso_utc_ms(facts.closed_at) if closed else "",
+        "checks": check_summary_views(run.summaries),
         "own": run.own,
         "cwd": (head.get("cwd") or None) if run.own else None,
     }

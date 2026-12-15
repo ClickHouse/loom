@@ -30051,6 +30051,8 @@ class RunCompleteInput(TypedDict, total=False):
     retain: NotRequired[Literal["", "keep", "demote", "expire"]]
     summary: NotRequired[Optional["RunSummary"]]
     checks: NotRequired[list["CheckIn"]]
+    commits: NotRequired[list["CommitIn"]]
+    pr_number: NotRequired[Optional[int]]
 
 
 class RunReflection(TypedDict, total=False):
@@ -30084,6 +30086,13 @@ class CheckIn(TypedDict, total=False):
     subagent: NotRequired[str]
 
 
+class CommitIn(TypedDict, total=False):
+    sha: Required[str]
+    branch: NotRequired[str]
+    subject: NotRequired[str]
+    committed_at: NotRequired[Optional[str]]
+
+
 class RunCompleteBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -30105,6 +30114,8 @@ class RunCompleteBody(TypedDict, total=False):
     retain: NotRequired[Literal["", "keep", "demote", "expire"]]
     summary: NotRequired[Optional["RunSummary"]]
     checks: NotRequired[list["CheckIn"]]
+    commits: NotRequired[list["CommitIn"]]
+    pr_number: NotRequired[Optional[int]]
 
 
 class RunCompleteOutput(TypedDict, total=False):
@@ -30125,6 +30136,7 @@ class RunCompleteOutput(TypedDict, total=False):
     demoted: NotRequired[int]
     expiring: NotRequired[int]
     checks_recorded: NotRequired[int]
+    commits_recorded: NotRequired[int]
 
 
 class RunGetInput(TypedDict, total=False):
@@ -30160,6 +30172,7 @@ class RunGetOutput(TypedDict, total=False):
     check_runs: NotRequired[list["CheckRowView"]]
     intents: NotRequired[list["IntentView"]]
     intents_expired: NotRequired[bool]
+    code: NotRequired["RunCode"]
 
 
 class RunRow(TypedDict, total=False):
@@ -30248,6 +30261,42 @@ class IntentView(TypedDict, total=False):
     kind: Required[str]
     first_seen: Required[str]
     last_seen: Required[str]
+
+
+class RunCode(TypedDict, total=False):
+    "The commits and pull requests a run produced."
+
+    commits: NotRequired[list["RunCommit"]]
+    prs: NotRequired[list["RunPr"]]
+    pending: NotRequired[list["RunPending"]]
+
+
+class RunCommit(TypedDict, total=False):
+    sha: Required[str]
+    repo_id: Required[str]
+    branch: NotRequired[str]
+    subject: NotRequired[str]
+    committed_at: NotRequired[str]
+    pr_number: NotRequired[int]
+    state: Required[Literal["pending", "linked", "direct"]]
+    source: NotRequired[str]
+    merged: NotRequired[bool]
+    merged_at: NotRequired[str]
+
+
+class RunPr(TypedDict, total=False):
+    repo_id: Required[str]
+    pr_number: Required[int]
+    source: NotRequired[str]
+    merged: NotRequired[bool]
+    merged_at: NotRequired[str]
+    merge_sha: NotRequired[str]
+
+
+class RunPending(TypedDict, total=False):
+    sha: Required[str]
+    repo_id: Required[str]
+    cause: Required[Literal["pr_history_off", "repo_not_indexed", "not_merged"]]
 
 
 class RunGradeInput(TypedDict, total=False):
@@ -30443,6 +30492,8 @@ class RunProgressInput(TypedDict, total=False):
     base_commit: NotRequired[Optional[str]]
     task_id: NotRequired[Optional[str]]
     checks: NotRequired[list["CheckIn"]]
+    commits: NotRequired[list["CommitIn"]]
+    pr_number: NotRequired[Optional[int]]
 
 
 class RunProgressBody(TypedDict, total=False):
@@ -30462,12 +30513,15 @@ class RunProgressBody(TypedDict, total=False):
     base_commit: NotRequired[Optional[str]]
     task_id: NotRequired[Optional[str]]
     checks: NotRequired[list["CheckIn"]]
+    commits: NotRequired[list["CommitIn"]]
+    pr_number: NotRequired[Optional[int]]
 
 
 class RunProgressOutput(TypedDict, total=False):
     run_id: Required[str]
     state_recorded: NotRequired[bool]
     checks_recorded: NotRequired[int]
+    commits_recorded: NotRequired[int]
     live_signal_at: NotRequired[str]
     skipped: NotRequired[list[str]]
 

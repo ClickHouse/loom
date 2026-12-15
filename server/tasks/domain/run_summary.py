@@ -31,6 +31,22 @@ def requirements_json(requirements: Iterable[Mapping[str, Any]]) -> str:
     return _dumps([{"id": r["id"], "text": r.get("text", "")} for r in requirements])
 
 
+def stored_requirements(stored: object) -> list[dict[str, str]]:
+    """The `{id, text}` requirements `stored` holds (`requirements_json`), any without an
+    id left out; none for '' and for a value that does not parse."""
+    try:
+        items = json.loads(str(stored)) if stored else []
+    except ValueError:
+        return []
+    if not isinstance(items, list):
+        return []
+    return [
+        {"id": str(r["id"]), "text": str(r.get("text") or "")}
+        for r in items
+        if isinstance(r, dict) and r.get("id")
+    ]
+
+
 def summary_json(summary: Mapping[str, Any], *, from_brief: bool = False) -> str:
     """The stored form of a `{done, dropped}` summary; '' for one that says nothing."""
     done, dropped = str(summary.get("done") or ""), list(summary.get("dropped") or [])
