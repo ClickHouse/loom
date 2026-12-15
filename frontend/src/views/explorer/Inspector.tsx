@@ -4,7 +4,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
 import { listFacts, searchMemory, type FactRow, type Identity, type SearchHit, type TaxonomyResponse } from "../../api";
-import type { DecideAnswer, DecideInput } from "../../api/entity";
+import type { Decided } from "../../components/entityDecisions";
 import { IconButton } from "../../components/IconButton";
 import { Chip, Loading, MetaList, MetaRow, Panel, SectionHeading, TextClamp, Tip } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
@@ -84,9 +84,12 @@ export interface InspectorProps {
   identityVersion?: number;
   /** The decision whose row the Identity section focuses once listed. */
   focusDecision?: string | null;
+  /** The Identity section focused that row: later reads leave the focus where it is. */
+  onDecisionFocused?: () => void;
   /** The Identity section's heading, which Open identity focuses. */
   identityHeadingRef?: React.Ref<HTMLDivElement>;
-  onDecided?: (input: DecideInput, answer: DecideAnswer) => void;
+  /** The decisions a dialog applied, and the batch's line when it was a batch. */
+  onDecided?: (done: Decided[], line?: string) => void;
 }
 
 /** The live region for an expand's result. Always rendered, so a screen
@@ -328,6 +331,7 @@ export function Inspector({
   onOpenMemory,
   identityVersion = 0,
   focusDecision = null,
+  onDecisionFocused,
   identityHeadingRef,
   onDecided = () => undefined,
 }: InspectorProps) {
@@ -784,6 +788,7 @@ export function Inspector({
         asOf={asOf}
         version={identityVersion}
         focusDecision={focusDecision}
+        onFocused={onDecisionFocused}
         headingRef={identityHeadingRef}
         onDecided={onDecided}
       />

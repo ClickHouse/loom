@@ -118,8 +118,13 @@ Structure, whose panel hosts it. Controls ask `callReason` (`entity.decide` is a
 behind turns them off with the rollout line. A commit made from one of the panel's lists patches its
 rows from the answer, then reads the list's first page again behind them and merges it by the list's
 order (`mergeReRead`): shown rows up to the answer's last position give way to the answer's, later
-rows stay, and **Show more** keeps the cursor of the furthest row shown. After a commit in the Graph,
-the canvas walks again from the current seed, or from the changed cluster's display name.
+rows stay, and **Show more** keeps the cursor of the furthest row shown. A batch sends only the names
+whose dry run is not already in force, and counts and offers to revoke only the decisions its
+commits applied. After a commit in the Graph, the canvas walks again (`afterDecision` in
+`views/explorer/notices.ts`) from the current seed, or from the node it lands on when the seed was a
+name of the changed cluster: the joined node after a `same`, the node the Inspector showed after a
+`different` or a revoke, and what is left of the node after a `not_entity`, or nothing once every name
+of it is hidden.
 
 ## Erasure and upgrades
 

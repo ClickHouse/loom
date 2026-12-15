@@ -138,6 +138,69 @@ describe("Settings → Structure → Entity identity", () => {
     );
   });
 
+  it("counts a most-written name's members past the 50 read, and the batch says how many it leaves out", async () => {
+    vi.mocked(entityHistory).mockImplementation(async (_s, input) =>
+      input.entity === "todo"
+        ? ({
+            decisions: [],
+            entity: {
+              name: "todo",
+              display_name: "todo",
+              members: [{ name: "todo" }, { name: "to-do", source: "automatic" }],
+              members_total: 62,
+            },
+          } as never)
+        : (answer(input) as never),
+    );
+    render(<EntityIdentityPanel readReason={null} decideReason={null} />);
+    const names = await region(E.NAMES);
+    await userEvent.click(await within(names).findByRole("checkbox", { name: "todo" }));
+    expect(await within(names).findByText(E.andMore(62, 2))).toBeInTheDocument();
+    await userEvent.click(within(names).getByRole("button", { name: E.NOT_AN_ENTITY }));
+    const dialog = await screen.findByRole("dialog", { name: E.BATCH_TITLE.not_entity });
+    expect(within(dialog).getByText(E.notListed(60))).toBeInTheDocument();
+  });
+
+  it("after Show more, a filter change reads the first page with no cursor and drops the late answer", async () => {
+    const late: { resolve: (v: unknown) => void } = { resolve: () => undefined };
+    const other = { ...join, mention: "payment.rs", canonical: "payments.rs" };
+    const stale = { ...join, mention: "stale.py", canonical: "stales.py" };
+    vi.mocked(entityHistory).mockImplementation(async (_s, input) => {
+      if (input.only !== "automatic_joins") return answer(input) as never;
+      if (input.cursor) return new Promise((r) => (late.resolve = r)) as never;
+      return (
+        input.exclude_decided
+          ? { decisions: [], automatic_joins: [join], next_cursor: "c1" }
+          : { decisions: [], automatic_joins: [other] }
+      ) as never;
+    });
+    render(<EntityIdentityPanel readReason={null} decideReason={null} />);
+    const list = await region(E.AUTOMATIC_JOINS);
+    await userEvent.click(await within(list).findByRole("button", { name: E.SHOW_MORE }));
+    expect(entityHistory).toHaveBeenCalledWith(scope, expect.objectContaining({ cursor: "c1" }), expect.anything());
+    await userEvent.click(within(list).getByRole("checkbox", { name: E.HIDE_DECIDED }));
+    expect(await within(list).findByText(E.joinedTo(other))).toBeInTheDocument();
+    expect(entityHistory).toHaveBeenLastCalledWith(
+      scope,
+      expect.objectContaining({ only: "automatic_joins", exclude_decided: false, cursor: undefined }),
+      expect.anything(),
+    );
+    late.resolve({ decisions: [], automatic_joins: [stale] });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(within(list).queryByText(E.joinedTo(stale))).toBeNull();
+    expect(within(list).queryByText(E.joinedTo(join))).toBeNull();
+  });
+
+  it("says when none of the decisions read is of the kind chosen", async () => {
+    render(<EntityIdentityPanel readReason={null} decideReason={null} />);
+    const list = await region(E.DECISIONS);
+    await within(list).findByText("memorycard.tsx and memory-card.tsx are not the same");
+    await userEvent.click(within(list).getByLabelText(E.KIND_FILTER));
+    const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+    await userEvent.click(await within(options).findByText(E.KIND_LABEL.same));
+    expect(await within(list).findByText(E.NONE_OF_KIND)).toBeInTheDocument();
+  });
+
   it("finds a name from 2 characters, and counts its co-mentions", async () => {
     render(<EntityIdentityPanel readReason={null} decideReason={null} />);
     const names = await region(E.NAMES);

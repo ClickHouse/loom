@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ClusterView, DecideAnswer, DecideInput } from "../../api/entity";
 import { NODE_CAP } from "./model";
 import {
   absoluteUtc,
+  afterDecision,
   communitiesCopy,
   COMMUNITIES_SHOWN,
   expandFailure,
@@ -156,5 +158,111 @@ describe("identityNotices", () => {
     expect(n.hidden).toBe(true);
     expect(n.hiddenBy).toBe("d1");
     expect(n.line).toMatch(/^'todo' is marked not an entity by a removed account on /);
+  });
+});
+
+describe("afterDecision", () => {
+  const hid = { decision_id: "h", by: "ana@x", at: "2026-03-02 10:00:00" };
+  const cluster = (display: string, names: string[], hidden: string[] = []): ClusterView => ({
+    display_name: display,
+    members: names.map((name) => ({ name, hidden: hidden.includes(name) ? hid : null })),
+    members_total: names.length,
+  });
+  const one = (input: DecideInput, answer: Partial<DecideAnswer>) => [
+    { input, answer: { dry_run: false, applied: true, ...answer } },
+  ];
+
+  it("after a same, walks from the joined cluster's node when the seed was one of its names, and focuses it", () => {
+    const land = afterDecision(
+      one(
+        { decision: "same", entity: "k8s", other: "kubernetes" },
+        { cluster_before: cluster("k8s", ["k8s"]), cluster_after: cluster("kubernetes", ["kubernetes", "k8s"]) },
+      ),
+      "k8s",
+      "k8s",
+    );
+    expect(land).toEqual({ from: "kubernetes", select: "kubernetes", focus: "node", focusDecision: null });
+  });
+
+  it("after Not the same, keeps the node the Inspector showed and focuses the new decision's row", () => {
+    // The answer's cluster is the separated name's: the node it was taken from stays selected.
+    const answer = {
+      decision_id: "d9",
+      cluster_before: cluster("kubernetes", ["kube", "kubernetes"]),
+      cluster_after: cluster("kube", ["kube"]),
+    };
+    const input: DecideInput = { decision: "different", entity: "kube", other: "kubernetes" };
+    expect(afterDecision(one(input, answer), "kubernetes", "kubernetes")).toEqual({
+      from: "kubernetes",
+      select: "kubernetes",
+      focus: null,
+      focusDecision: "d9",
+    });
+    // Seeded from the separated name, the walk moves to the node the Inspector showed.
+    expect(afterDecision(one(input, answer), "kube", "kubernetes").from).toBe("kubernetes");
+    // A seed outside the changed cluster stays.
+    expect(afterDecision(one(input, answer), "docker", "kubernetes").from).toBe("docker");
+  });
+
+  it("after a revoke, keeps the Inspector's node, or takes its cluster's display name when the answer holds it", () => {
+    const revoke: DecideInput = { decision: "revoke", decision_id: "s1" };
+    const apart = one(revoke, {
+      cluster_before: cluster("payments.py", ["payment.py", "payments.py"]),
+      cluster_after: cluster("payment.py", ["payment.py"]),
+    });
+    expect(afterDecision(apart, "payments.py", "payments.py").select).toBe("payments.py");
+    const back = one(revoke, {
+      cluster_before: cluster("payment.py", ["payment.py"]),
+      cluster_after: cluster("payments.py", ["payments.py", "payment.py"]),
+    });
+    expect(afterDecision(back, "payment.py", "payment.py")).toMatchObject({
+      from: "payments.py",
+      select: "payments.py",
+    });
+  });
+
+  it("after a Not an entity that hid every name of the node, selects nothing and focuses the search", () => {
+    // The batch's answers ran side by side: the last one still shows a name another hid.
+    const done = [
+      {
+        input: { decision: "not_entity" as const, entity: "todo" },
+        answer: {
+          dry_run: false,
+          applied: true,
+          cluster_before: cluster("todo", ["todo", "to-do"]),
+          cluster_after: cluster("to-do", ["todo", "to-do"], ["todo"]),
+        },
+      },
+      {
+        input: { decision: "not_entity" as const, entity: "to-do" },
+        answer: {
+          dry_run: false,
+          applied: true,
+          cluster_before: cluster("todo", ["todo", "to-do"]),
+          cluster_after: cluster("todo", ["todo", "to-do"], ["to-do"]),
+        },
+      },
+    ];
+    expect(afterDecision(done, "todo", "todo")).toEqual({
+      from: "todo",
+      select: null,
+      focus: "search",
+      focusDecision: null,
+    });
+  });
+
+  it("after a Not an entity on one name, selects what is left of the node", () => {
+    const land = afterDecision(
+      one(
+        { decision: "not_entity", entity: "todo" },
+        {
+          cluster_before: cluster("todo", ["todo", "to-do"]),
+          cluster_after: cluster("to-do", ["to-do", "todo"], ["todo"]),
+        },
+      ),
+      "todo",
+      "todo",
+    );
+    expect(land).toEqual({ from: "to-do", select: "to-do", focus: null, focusDecision: null });
   });
 });

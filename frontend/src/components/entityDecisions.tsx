@@ -21,6 +21,9 @@ export interface OneDecision {
   onDone?: (input: DecideInput, answer: DecideAnswer) => void;
 }
 
+/** A decision a commit applied, with the input that asked for it. */
+export type Decided = { input: DecideInput; answer: DecideAnswer };
+
 /** One decision per listed name or decision, previewed each, under one reason. */
 export interface BatchDecision {
   scope: Scope;
@@ -28,7 +31,9 @@ export interface BatchDecision {
   items: { label: string; input: DecideInput }[];
   /** Members a multi-member node holds past the 50 the dialog lists. */
   notListed?: number;
-  onDone?: (done: { input: DecideInput; answer: DecideAnswer }[]) => void;
+  /** The decisions the batch applied, and its result line. A name whose decision was already
+   *  in force, or already revoked, applied nothing and is left out. */
+  onDone?: (done: Decided[], line: string) => void;
 }
 
 export type DecisionRequest = OneDecision | BatchDecision;

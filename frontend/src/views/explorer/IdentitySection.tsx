@@ -2,14 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
-import {
-  entityHistory,
-  type ClusterMember,
-  type DecideAnswer,
-  type DecideInput,
-  type HistoryAnswer,
-} from "../../api/entity";
-import { openDecision } from "../../components/entityDecisions";
+import { entityHistory, type ClusterMember, type DecideInput, type HistoryAnswer } from "../../api/entity";
+import { openDecision, type Decided } from "../../components/entityDecisions";
 import { Loading, SectionHeading, Tip, Unavailable } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 import { callReason } from "../../lib/callReason";
@@ -35,6 +29,7 @@ export function IdentitySection({
   asOf,
   version,
   focusDecision,
+  onFocused,
   headingRef,
   onDecided,
 }: {
@@ -46,8 +41,11 @@ export function IdentitySection({
   version: number;
   /** The decision whose row takes the focus once it is listed (after a `different`). */
   focusDecision?: string | null;
+  /** The row took the focus: later reads of the section leave the focus where it is. */
+  onFocused?: () => void;
   headingRef?: React.Ref<HTMLDivElement>;
-  onDecided: (input: DecideInput, answer: DecideAnswer) => void;
+  /** The decisions a dialog applied, and the batch's line when it was a batch. */
+  onDecided: (done: Decided[], line?: string) => void;
 }) {
   const whoami = useStore((s) => s.whoami);
   const roleRead = useNamespaceRoleRead(scope.namespace);
@@ -67,7 +65,10 @@ export function IdentitySection({
   );
   useEffect(() => {
     if (!focusDecision || read.state !== "read") return;
-    listRef.current?.querySelector<HTMLElement>(`[data-decision-id="${CSS.escape(focusDecision)}"] button`)?.focus();
+    const row = listRef.current?.querySelector<HTMLElement>(`[data-decision-id="${CSS.escape(focusDecision)}"] button`);
+    if (!row) return;
+    row.focus();
+    onFocused?.();
   }, [focusDecision, read]);
 
   const answer = read.state === "read" ? read.answer : null;
@@ -83,10 +84,10 @@ export function IdentitySection({
         : unread
           ? E.UNREAD
           : read.state === "loading"
-            ? E.CHECKING
+            ? E.LOADING_IDENTITY
             : null);
   const decide = (input: DecideInput, extra: { pick?: boolean; acknowledge?: boolean } = {}) =>
-    openDecision({ scope, input, ...extra, onDone: onDecided });
+    openDecision({ scope, input, ...extra, onDone: (input, answer) => onDecided([{ input, answer }]) });
 
   const members = view?.members ?? [];
   const display = view?.display_name ?? entity;
@@ -94,15 +95,17 @@ export function IdentitySection({
   const decidedBy = (m: ClusterMember) => answer?.decisions.find((d) => d.decision_id === m.decision_id);
   const active = (answer?.decisions ?? []).filter((d) => !d.revoked_at);
   const separated = (answer?.upgrade_separated ?? []).filter((s) => !s.restored && E.stillListed(s.separated_at));
+  // Every listed name an earlier decision has not hidden yet; the rest go uncounted.
   const hideAll = () => {
-    const shown = members.length ? members : [{ name: entity }];
-    if (shown.length === 1) return decide({ decision: "not_entity", entity });
+    const shown = members.length ? members.filter((m) => !m.hidden) : [{ name: entity }];
+    const notListed = Math.max(0, (view?.members_total ?? 0) - members.length);
+    if (shown.length === 1 && !notListed) return decide({ decision: "not_entity", entity: shown[0].name });
     openDecision({
       scope,
       batch: "not_entity",
       items: shown.map((m) => ({ label: m.name, input: { decision: "not_entity", entity: m.name } })),
-      notListed: Math.max(0, (view?.members_total ?? 0) - shown.length),
-      onDone: (done) => done.forEach((d) => onDecided(d.input, d.answer)),
+      notListed,
+      onDone: onDecided,
     });
   };
 
@@ -287,7 +290,7 @@ export function HiddenNameNotice({
   asked: string;
   line: string;
   hiddenBy: string | null;
-  onDecided: (input: DecideInput, answer: DecideAnswer) => void;
+  onDecided: (done: Decided[], line?: string) => void;
 }) {
   const whoami = useStore((s) => s.whoami);
   const roleRead = useNamespaceRoleRead(scope.namespace);
@@ -322,7 +325,7 @@ export function HiddenNameNotice({
                   label: n,
                   input: { decision: "revoke", decision_id: together.ids[i] },
                 })),
-                onDone: (done) => done.forEach((d) => onDecided(d.input, d.answer)),
+                onDone: onDecided,
               })
             }
           >
@@ -336,7 +339,11 @@ export function HiddenNameNotice({
               type="secondary"
               htmlType="button"
               onClick={() =>
-                openDecision({ scope, input: { decision: "revoke", decision_id: hiddenBy }, onDone: onDecided })
+                openDecision({
+                  scope,
+                  input: { decision: "revoke", decision_id: hiddenBy },
+                  onDone: (input, answer) => onDecided([{ input, answer }]),
+                })
               }
             >
               {E.REVOKE}

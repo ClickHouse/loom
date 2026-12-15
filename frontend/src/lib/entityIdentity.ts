@@ -12,6 +12,7 @@ import type {
   DecisionView,
   GateReason,
   PersonDecisionRef,
+  PreviewCount,
   UpgradeSeparated,
 } from "../api/entity";
 import type { IdentityEntry } from "../api/facts";
@@ -162,10 +163,13 @@ export const automaticDetail = (m: Pick<ClusterMember, "strategy_label" | "confi
 export const confidenceTip = (confidence: number | null | undefined) =>
   confidence == null ? "" : `confidence ${confidence.toFixed(2)}`;
 
-/** The entity chip's alias line. */
-export function sameAsLine(display: string, how: { automatic: string } | { decidedBy: string }): string {
-  return "automatic" in how
-    ? `Same entity as ${display} (${how.automatic ? `automatic, ${how.automatic}` : "automatic"})`
+/** The entity chip's alias line. `decidedBy` is null when the decision was not among those
+ *  read: the line then names no one. */
+export function sameAsLine(display: string, how: { automatic: string } | { decidedBy: string | null }): string {
+  if ("automatic" in how)
+    return `Same entity as ${display} (${how.automatic ? `automatic, ${how.automatic}` : "automatic"})`;
+  return how.decidedBy === null
+    ? `Same entity as ${display} (decided)`
     : `Same entity as ${display} (decided by ${who(how.decidedBy)})`;
 }
 
@@ -231,6 +235,8 @@ export const SEPARATED = "Separated by the upgrade";
 export const FIND_NAME = "Find a name";
 export const NO_NAMES = "No names yet: they appear once memories name entities.";
 export const NO_DECISIONS = "No decision recorded.";
+/** The kind filter matches none of the decisions read so far; Show more reads further. */
+export const NONE_OF_KIND = "None of the decisions read so far is of this kind.";
 export const NO_JOINS = "No automatic join to review.";
 export const NO_SEPARATED = "No pair left to review.";
 export const HIDE_DECIDED = "Hide decided";
@@ -256,7 +262,6 @@ export const THINGS = {
   decisions: "decisions",
   joins: "automatic joins",
   separated: "separated pairs",
-  pass: "the upgrade's progress",
 } as const;
 
 export const reasonOption = (reason: GateReason, count: number | undefined) =>
@@ -282,12 +287,22 @@ export const LOADING_NAMES = "Loading names";
 
 export const CHECKING = "Checking what this changes…";
 export const NOT_COUNTED = "Not counted in time";
+/** The counts a dry run may leave unfinished, as the preview names them. */
+export const COUNT_LABEL: Record<PreviewCount, string> = {
+  facts_by_name: "facts per name",
+  facts_no_longer_current: "facts that stop being current",
+  rows_not_separated: "facts that stay joined in search",
+  type_conflict: "entity types",
+};
+/** "Not counted in time: facts per name", one line per count the server named. */
+export const notCounted = (count: PreviewCount) => `${NOT_COUNTED}: ${COUNT_LABEL[count]}`;
+/** A commit that applied nothing and whose answer names no decision. */
+export const NOTHING_CHANGED = "Nothing was recorded: the decision was already in force.";
 export const PREVIEW_AGAIN = "Preview again";
 export const TRY_AGAIN = "Try again";
 export const CONFIRM = "Confirm";
 export const KEEP_WHICH = "Keep which name?";
 export const REASON = "Reason";
-export const REASON_HINT = "Required. It is saved with the decision and shown to other admins.";
 export const ONE_THING = "These look like different identifiers. They are one thing.";
 export const DECIDE_UNKNOWN = "Decide before a memory names it";
 export const CAPPED_WARNING =
@@ -418,8 +433,24 @@ export const joinOrder = (a: AutomaticJoin, b: AutomaticJoin) =>
 /** The Decisions list's order: by name, then decision id. */
 export const decisionOrder = (a: DecisionView, b: DecisionView) =>
   compare(a.names[0] ?? "", b.names[0] ?? "") || compare(a.decision_id, b.decision_id);
-/** The Separated by the upgrade list's order: by name, then entry id. */
-export const separatedOrder = (a: UpgradeSeparated, b: UpgradeSeparated) =>
-  compare(a.mention, b.mention) || compare(a.decision_id, b.decision_id);
+/** Whether `name` starts with `prefix`, or one of its parts between separators does: the
+ *  server's name search (`entity_blocking.TOKEN_SPLIT`). */
+const nameMatches = (name: string, prefix: string) =>
+  name.startsWith(prefix) || name.split(/[-/._ ]+/).some((part) => part.startsWith(prefix));
+
+/** The name a Separated by the upgrade row is listed by: its first name, or under a name
+ *  search the name the search matches, the smaller one when both do. */
+function separatedName(s: UpgradeSeparated, prefix: string): string {
+  if (!prefix) return s.mention;
+  const p = prefix.normalize("NFKC").toLowerCase();
+  const [a, b] = [s.mention, s.former_canonical];
+  if (nameMatches(a, p) && nameMatches(b, p)) return a < b ? a : b;
+  return nameMatches(a, p) ? a : b;
+}
+
+/** The Separated by the upgrade list's order under a name search (`""` for none): by the
+ *  name the row is listed by, then entry id, as the server pages it. */
+export const separatedOrder = (prefix: string) => (a: UpgradeSeparated, b: UpgradeSeparated) =>
+  compare(separatedName(a, prefix), separatedName(b, prefix)) || compare(a.decision_id, b.decision_id);
 
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);

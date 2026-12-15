@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AutomaticJoin, DecisionView } from "../api/entity";
+import type { AutomaticJoin, DecisionView, UpgradeSeparated } from "../api/entity";
 import { ApiError } from "./errors";
 import * as E from "./entityIdentity";
 import { shortDay } from "./format";
@@ -73,6 +73,8 @@ describe("entity identity words", () => {
       "Same entity as k8s (automatic, spelling variant)",
     );
     expect(E.sameAsLine("k8s", { decidedBy: "<erased>" })).toBe("Same entity as k8s (decided by a removed account)");
+    // A decision older than the ones read names no one.
+    expect(E.sameAsLine("k8s", { decidedBy: null })).toBe("Same entity as k8s (decided)");
   });
 
   it("puts a person decision in place of Not the same on an automatic join", () => {
@@ -131,6 +133,9 @@ describe("entity identity words", () => {
     expect(E.notListed(12)).toBe("12 more members are not listed; mark them from the Names list.");
     expect(E.staysVisible(["to-do"])).toBe("'to-do' stays visible.");
     expect(E.andMore(62)).toBe("and 12 more");
+    // Each count the server did not finish is named, the type check too.
+    expect(E.notCounted("facts_by_name")).toBe("Not counted in time: facts per name");
+    expect(E.notCounted("type_conflict")).toBe("Not counted in time: entity types");
   });
 
   it("says who holds a refused decision, by its kind, with no quoted reason from a removed account", () => {
@@ -220,6 +225,29 @@ describe("mergeReRead", () => {
     const out = E.mergeReRead([j("a", 0.1), j("b", 0.2), j("z", 0.9)], "held", [j("b", 0.2)], null, E.joinOrder);
     expect(names(out.rows)).toEqual(["b"]);
     expect(out.cursor).toBeNull();
+  });
+
+  it("orders the upgrade's separations by the name a search matches, as the server pages them", () => {
+    const s = (decision_id: string, mention: string, former_canonical: string): UpgradeSeparated => ({
+      decision_id,
+      mention,
+      former_canonical,
+      gate_reason: "digit_runs",
+      separated_at: AT,
+      joinable: true,
+    });
+    const a = s("1", "aaa", "x-v1");
+    const b = s("2", "b-v1", "c");
+    const both = s("3", "y-v1", "a-v1");
+    const ids = (rows: UpgradeSeparated[]) => rows.map((r) => r.decision_id);
+    const order = (prefix: string, rows: UpgradeSeparated[]) => ids([...rows].sort(E.separatedOrder(prefix)));
+    expect(order("", [b, a])).toEqual(["1", "2"]);
+    // Under a search, by the name it matches (a part between separators counts), the smaller
+    // one when both do.
+    expect(order("v1", [a, b, both])).toEqual(["3", "2", "1"]);
+    // A first-page re-read under the search keeps the row listed after its last one.
+    const merged = E.mergeReRead([b, a], "held", [b], "fresh", E.separatedOrder("v1"));
+    expect(ids(merged.rows)).toEqual(["2", "1"]);
   });
 
   it("orders decisions by name, then id", () => {

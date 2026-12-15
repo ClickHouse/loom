@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { cleanup, render, screen, waitFor } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -52,5 +53,40 @@ describe("EntityNamePicker", () => {
     expect(await screen.findByText(E.noStoredName("zz"))).toBeInTheDocument();
     await userEvent.type(box, "z");
     await waitFor(() => expect(screen.getByRole("button", { name: E.RETRY })).toBeInTheDocument());
+  });
+
+  it("closes the list on Escape, and drops the pick once the field is edited", async () => {
+    vi.mocked(entityHistory).mockResolvedValue({
+      decisions: [],
+      matches: [{ name: "src/payments.py", display_name: "src/payments.py", degree: 3 }],
+    });
+    const picks: string[] = [];
+    function Picker() {
+      const [value, setValue] = useState("");
+      return (
+        <EntityNamePicker
+          scope={scope}
+          id="pick"
+          value={value}
+          onPick={(n) => {
+            picks.push(n);
+            setValue(n);
+          }}
+        />
+      );
+    }
+    render(<Picker />);
+    const box = screen.getByRole("combobox", { name: E.PICK_LABEL });
+    await userEvent.type(box, "pay");
+    await screen.findByRole("option", { name: /src\/payments\.py/ });
+    await userEvent.keyboard("{Escape}");
+    expect(box).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText(E.TYPE_TWO)).toBeNull();
+    await userEvent.type(box, "m");
+    await screen.findByRole("option", { name: /src\/payments\.py/ });
+    await userEvent.keyboard("{Enter}");
+    expect(picks).toEqual(["src/payments.py"]);
+    await userEvent.type(box, "x");
+    expect(picks).toEqual(["src/payments.py", ""]);
   });
 });

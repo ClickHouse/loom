@@ -70,6 +70,19 @@ describe("the entity chip's identity", () => {
     expect(screen.getByRole("button", { name: /^Revoke: / })).toBeInTheDocument();
   });
 
+  it("names no one when the decision that joined the alias is older than the decisions read", async () => {
+    vi.mocked(entityHistory).mockResolvedValue({
+      decisions: [],
+      entity: {
+        name: "memory-card.tsx",
+        display_name: "memorycard.tsx",
+        members: [{ name: "memorycard.tsx" }, { name: "memory-card.tsx", source: "person", decision_id: "d1" }],
+      },
+    });
+    chip();
+    expect(await screen.findByText("Same entity as memorycard.tsx (decided)")).toBeInTheDocument();
+  });
+
   it("leaves the alias out when the read fails, and keeps Open identity", async () => {
     vi.mocked(entityHistory).mockRejectedValue(new Error("down"));
     chip();

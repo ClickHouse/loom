@@ -145,6 +145,50 @@ describe("the Graph Inspector's Identity section", () => {
     });
   });
 
+  it("marks every name of the node not an entity but one a decision already hides", async () => {
+    vi.mocked(entityHistory).mockResolvedValue({
+      ...read,
+      entity: {
+        ...read.entity!,
+        members: [
+          ...(read.entity?.members ?? []),
+          { name: "memcard.tsx", hidden: { decision_id: "h1", by: "ana@x", at: AT } },
+        ],
+        members_total: 4,
+      },
+    });
+    vi.mocked(entityDecide).mockResolvedValue({ dry_run: true, applied: false });
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: E.notAnEntityName("memorycard.tsx") }));
+    const dialog = await screen.findByRole("dialog", { name: E.BATCH_TITLE.not_entity });
+    expect(
+      within(dialog)
+        .getAllByRole("checkbox")
+        .map((c) => c.getAttribute("aria-label")),
+    ).toEqual(["memorycard.tsx", "memory-card.tsx", "MemoryCard.tsx"]);
+    // A hidden name is listed, not unlisted: nothing reads as left out.
+    expect(within(dialog).queryByText(/more members are not listed/)).toBeNull();
+  });
+
+  it("focuses the row of the decision just made once, then leaves the focus to the reader", async () => {
+    const onFocused = vi.fn();
+    render(
+      <IdentitySection
+        scope={scope}
+        entity="memorycard.tsx"
+        asOf=""
+        version={0}
+        focusDecision="same1"
+        onFocused={onFocused}
+        onDecided={vi.fn()}
+      />,
+    );
+    const decisions = await screen.findByRole("region", { name: E.DECISIONS_ON_NAME });
+    const row = within(decisions).getByRole("button", { name: E.revokeName(read.decisions[0]) });
+    await waitFor(() => expect(row).toHaveFocus());
+    expect(onFocused).toHaveBeenCalledTimes(1);
+  });
+
   it("says who holds a refused decision and offers its Revoke…", async () => {
     vi.mocked(entityDecide).mockRejectedValue(
       new ApiError({

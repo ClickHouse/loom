@@ -146,7 +146,8 @@ function useRowFocus(rows: unknown) {
       (row?.querySelector<HTMLElement>("button") ?? box.current?.querySelector<HTMLElement>("[data-empty]"))?.focus();
     }, 0);
   }, [rows]);
-  return { box, leave: (i: number) => void (at.current = i) };
+  // A row a re-read already took out (-1) leaves the focus where it is.
+  return { box, leave: (i: number) => void (at.current = i < 0 ? null : i) };
 }
 
 /** A list's heading, controls, state lines, rows and Show more. */
@@ -212,6 +213,8 @@ const asRef = (d: DecisionView): PersonDecisionRef => ({
 // ─── Names ─────────────────────────────────────────────────────────────
 
 type Member = { name: string; hidden: boolean };
+/** A taxonomy row's cluster as its member read answered. */
+type Cluster = { members: Member[]; total: number };
 interface NameRow {
   name: string;
   display: string;
@@ -269,8 +272,9 @@ function Names({ scope, decideReason, onRollout }: ListProps) {
     noOrder,
     onRollout,
   );
-  // A taxonomy row's members, read when it is opened or ticked.
-  const [clusters, setClusters] = useState<Record<string, Member[] | null | "loading">>({});
+  // A taxonomy row's members and how many names its cluster holds, read when it is opened or
+  // ticked.
+  const [clusters, setClusters] = useState<Record<string, Cluster | null | "loading">>({});
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [ticked, setTicked] = useState<Set<string>>(new Set());
   useEffect(() => {
@@ -279,20 +283,30 @@ function Names({ scope, decideReason, onRollout }: ListProps) {
     setTicked(new Set());
   }, [prefix, scope.namespace]);
 
-  const membersOf = (r: NameRow) => (r.members !== undefined ? r.members : clusters[r.name]);
+  // A row's members: undefined until read, "loading", null when the read failed.
+  const membersOf = (r: NameRow) => {
+    if (r.members !== undefined) return r.members;
+    const c = clusters[r.name];
+    return c && c !== "loading" ? c.members : c;
+  };
+  const totalOf = (r: NameRow) => {
+    const c = clusters[r.name];
+    return r.total ?? (c && c !== "loading" ? c.total : 0);
+  };
   const readMembers = (name: string): Promise<Member[] | null> => {
     setClusters((c) => ({ ...c, [name]: "loading" }));
     return entityHistory(scope, { entity: name, decided_by: "person", limit: E.MEMBERS_SHOWN })
-      .then((a) => {
+      .then((a): Cluster | null => {
         const view = a.entity;
         if (!view?.members) return null;
         const ms = view.members.map((m) => ({ name: m.name, hidden: !!m.hidden }));
-        return ms.some((m) => m.name === name) ? ms : [{ name, hidden: !!view.hidden }, ...ms];
+        const members = ms.some((m) => m.name === name) ? ms : [{ name, hidden: !!view.hidden }, ...ms];
+        return { members, total: view.members_total ?? members.length };
       })
       .catch(() => null)
-      .then((ms) => {
-        setClusters((c) => ({ ...c, [name]: ms }));
-        return ms;
+      .then((c) => {
+        setClusters((cs) => ({ ...cs, [name]: c }));
+        return c?.members ?? null;
       });
   };
   // The names a row's checkbox covers: its visible members, or the name alone.
@@ -331,9 +345,7 @@ function Names({ scope, decideReason, onRollout }: ListProps) {
   const markNotEntity = () => {
     const unlisted = rows.reduce((n, r) => {
       const ms = membersOf(r);
-      return Array.isArray(ms) && covers(r).some((x) => ticked.has(x))
-        ? n + Math.max(0, (r.total ?? 0) - ms.length)
-        : n;
+      return Array.isArray(ms) && covers(r).some((x) => ticked.has(x)) ? n + Math.max(0, totalOf(r) - ms.length) : n;
     }, 0);
     openDecision({
       scope,
@@ -347,7 +359,9 @@ function Names({ scope, decideReason, onRollout }: ListProps) {
           rs.map((r) => ({ ...r, hidden: r.hidden || hid.has(r.name), members: r.members?.map(hide) ?? r.members })),
         );
         setClusters((c) =>
-          Object.fromEntries(Object.entries(c).map(([k, v]) => [k, Array.isArray(v) ? v.map(hide) : v])),
+          Object.fromEntries(
+            Object.entries(c).map(([k, v]) => [k, v && v !== "loading" ? { ...v, members: v.members.map(hide) } : v]),
+          ),
         );
         setTicked(new Set());
         list.reread();
@@ -450,8 +464,8 @@ function Names({ scope, decideReason, onRollout }: ListProps) {
                   ))}
                 </ul>
               )}
-              {listed && Array.isArray(ms) && (r.total ?? 0) > ms.length && (
-                <p className="m-0 ml-7 text-xs text-text-muted">{E.andMore(r.total ?? 0, ms.length)}</p>
+              {listed && Array.isArray(ms) && totalOf(r) > ms.length && (
+                <p className="m-0 ml-7 text-xs text-text-muted">{E.andMore(totalOf(r), ms.length)}</p>
               )}
             </li>
           );
@@ -475,16 +489,18 @@ function Decisions({ scope, decideReason, onRollout }: ListProps) {
     E.decisionOrder,
     onRollout,
   );
-  // The server lists every kind: the filter narrows what is read.
+  // The server lists every kind: the filter narrows the rows read, and Revoke selected takes
+  // only the ticked rows it shows.
   const [kind, setKind] = useState<DecisionKind | "">("");
   const [ticked, setTicked] = useState<Set<string>>(new Set());
+  const shown = list.rows && list.rows.filter((d) => !kind || d.decision === kind);
+  const chosen = (shown ?? []).filter((d) => ticked.has(d.decision_id) && !d.revoked_at);
   const replace = (made: DecisionView[]) => {
     const byId = new Map(made.map((d) => [d.decision_id, d]));
     list.patch((rs) => rs.map((r) => byId.get(r.decision_id) ?? r));
     list.reread();
   };
   const revokeSelected = () => {
-    const chosen = (list.rows ?? []).filter((d) => ticked.has(d.decision_id) && !d.revoked_at);
     openDecision({
       scope,
       batch: "revoke",
@@ -502,8 +518,8 @@ function Decisions({ scope, decideReason, onRollout }: ListProps) {
     <ListShell
       label={E.DECISIONS}
       things={E.THINGS.decisions}
-      empty={E.NO_DECISIONS}
-      list={{ ...list, rows: list.rows && list.rows.filter((d) => !kind || d.decision === kind) }}
+      empty={kind && list.rows?.length ? E.NONE_OF_KIND : E.NO_DECISIONS}
+      list={{ ...list, rows: shown }}
       controls={
         <>
           <div className="w-48">
@@ -524,7 +540,7 @@ function Decisions({ scope, decideReason, onRollout }: ListProps) {
             <Button
               type="secondary"
               htmlType="button"
-              disabled={!decideReason && ticked.size === 0}
+              disabled={!decideReason && chosen.length === 0}
               onClick={revokeSelected}
             >
               {E.REVOKE_SELECTED}
@@ -599,13 +615,14 @@ function AutomaticJoins({ scope, decideReason, onRollout }: ListProps) {
     onRollout,
   );
   const { box, leave } = useRowFocus(list.rows);
-  // A decision on a join: the row carries it, or leaves under Hide decided.
+  // A decision on a join: the row carries it, or leaves under Hide decided. Rows are found by
+  // their pair, since a background re-read may have replaced them while the dialog was open.
   const decided = (j: AutomaticJoin, made: PersonDecisionRef | null) => {
-    const i = (list.rows ?? []).indexOf(j);
+    const same = (r: AutomaticJoin) => r.mention === j.mention && r.canonical === j.canonical;
     if (made && hideDecided) {
-      leave(i);
-      list.patch((rs) => rs.filter((r) => r !== j));
-    } else list.patch((rs) => rs.map((r) => (r === j ? { ...r, person_decision: made } : r)));
+      leave((list.rows ?? []).findIndex(same));
+      list.patch((rs) => rs.filter((r) => !same(r)));
+    } else list.patch((rs) => rs.map((r) => (same(r) ? { ...r, person_decision: made } : r)));
     list.reread();
   };
   return (
@@ -735,16 +752,18 @@ function SeparatedList({ scope, decideReason, onRollout, passLine }: ListProps &
       );
       return { rows: answer.upgrade_separated ?? [], cursor: answer.next_cursor ?? null, answer };
     },
-    E.separatedOrder,
+    E.separatedOrder(prefix),
     onRollout,
   );
   const { box, leave } = useRowFocus(list.rows);
   const counts = list.answer?.upgrade_separated_counts ?? {};
+  // Found by id, since a background re-read may have replaced the rows meanwhile.
   const restored = (s: UpgradeSeparated, by: PersonDecisionRef) => {
+    const same = (r: UpgradeSeparated) => r.decision_id === s.decision_id;
     if (hideRestored) {
-      leave((list.rows ?? []).indexOf(s));
-      list.patch((rs) => rs.filter((r) => r !== s));
-    } else list.patch((rs) => rs.map((r) => (r === s ? { ...r, restored: by } : r)));
+      leave((list.rows ?? []).findIndex(same));
+      list.patch((rs) => rs.filter((r) => !same(r)));
+    } else list.patch((rs) => rs.map((r) => (same(r) ? { ...r, restored: by } : r)));
     list.reread();
   };
   return (

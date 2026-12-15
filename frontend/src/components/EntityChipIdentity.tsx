@@ -23,7 +23,8 @@ function aliasOf(entity: string, view: EntityView, decisions: DecisionView[]) {
   // The pair a `different` separates: the joined name leaves the head's cluster.
   const pair = member.name === entity ? { entity, other } : { entity: member.name, other: entity };
   if (member.source === "person") {
-    const by = decisions.find((d) => d.decision_id === member.decision_id)?.actor ?? "";
+    // The decision may be older than the decisions read: then the line names no one.
+    const by = decisions.find((d) => d.decision_id === member.decision_id)?.actor ?? null;
     return { line: E.sameAsLine(other, { decidedBy: by }), other, pair, revoke: member.decision_id ?? null };
   }
   return { line: E.sameAsLine(other, { automatic: member.strategy_label ?? "" }), other, pair, revoke: null };

@@ -18,7 +18,8 @@ import { Modal, ModalFooter } from "./ui/Modal";
  * known, with no reason; Confirm stays off until a reason is typed and every warning that asks
  * for it is acknowledged. A failed call shows its state and keeps the pick and the reason. A
  * commit closes the dialog, tells the surface (`onDone`) and raises a toast whose Revoke…
- * opens this dialog again for the decision just made.
+ * opens this dialog again for the decision just made. A commit that applied nothing (the
+ * decision was already in force, or already revoked) says so in the toast and tells no one.
  */
 export function EntityDecisionModal({ request, onClose }: { request: DecisionRequest; onClose: () => void }) {
   return isBatch(request) ? (
@@ -67,26 +68,24 @@ const hiddenNames = (c: ClusterView | null | undefined) =>
   new Set((c?.members ?? []).filter((m) => m.hidden).map((m) => m.name));
 const minus = (a: Set<string>, b: Set<string>) => [...a].filter((n) => !b.has(n));
 
-/** What the preview shows: the names joined, separated, hidden or shown again, each with its
- *  counts, then the values that stop being current and the rest. */
-function Preview({ input, answer, onAgain }: { input: DecideInput; answer: DecideAnswer; onAgain: () => void }) {
+/** The names a decision changes, by how: joined, separated, hidden or shown again. */
+function changes(answer: DecideAnswer): [string, string[]][] {
   const before = answer.cluster_before;
   const after = answer.cluster_after;
-  const incomplete = new Set(answer.preview_incomplete ?? []);
-  const groups: [string, string[]][] = [
+  return [
     [E.NAMES_JOIN, minus(names(after), names(before))],
     [E.NAMES_SEPARATE, minus(names(before), names(after))],
     [E.NAMES_HIDE, minus(hiddenNames(after), hiddenNames(before))],
     [E.NAMES_SHOW, minus(hiddenNames(before), hiddenNames(after))],
   ];
-  const notCounted = (
-    <span className="inline-flex items-center gap-2">
-      {E.NOT_COUNTED}
-      <Button type="secondary" htmlType="button" onClick={onAgain}>
-        {E.PREVIEW_AGAIN}
-      </Button>
-    </span>
-  );
+}
+
+/** What the preview shows: the names joined, separated, hidden or shown again, each with its
+ *  counts, then the values that stop being current and the rest. A count the server did not
+ *  finish is named, never printed as 0. */
+function Preview({ input, answer, onAgain }: { input: DecideInput; answer: DecideAnswer; onAgain: () => void }) {
+  const incomplete = new Set(answer.preview_incomplete ?? []);
+  const groups = changes(answer);
   const counts = (n: string) => {
     if (incomplete.has("facts_by_name")) return null;
     const c = answer.facts_by_name?.[n];
@@ -111,28 +110,29 @@ function Preview({ input, answer, onAgain }: { input: DecideInput; answer: Decid
             </ul>
           </section>
         ))}
-      {incomplete.has("facts_by_name") && <p className="m-0">{notCounted}</p>}
-      {incomplete.has("facts_no_longer_current") ? (
-        <p className="m-0">{notCounted}</p>
-      ) : (
-        lost.length > 0 && (
-          <ul className="m-0 list-none p-0">
-            {lost.map((f) => (
-              <li key={`${f.subject}|${f.relation}|${f.losing_value}`}>{E.stopsCurrent(f)}</li>
-            ))}
-            {total != null && total > lost.length && (
-              <li className="text-text-muted">{E.andMore(total, lost.length)}</li>
-            )}
-          </ul>
-        )
+      {lost.length > 0 && (
+        <ul className="m-0 list-none p-0">
+          {lost.map((f) => (
+            <li key={`${f.subject}|${f.relation}|${f.losing_value}`}>{E.stopsCurrent(f)}</li>
+          ))}
+          {total != null && total > lost.length && <li className="text-text-muted">{E.andMore(total, lost.length)}</li>}
+        </ul>
       )}
       {answer.type_conflict && <p className="m-0">{E.typeConflict(answer.type_conflict)}</p>}
-      {incomplete.has("rows_not_separated") ? (
-        <p className="m-0">{notCounted}</p>
-      ) : (
-        (answer.rows_not_separated ?? 0) > 0 && (
-          <p className="m-0">{E.rowsNotSeparated(answer.rows_not_separated ?? 0)}</p>
-        )
+      {(answer.rows_not_separated ?? 0) > 0 && (
+        <p className="m-0">{E.rowsNotSeparated(answer.rows_not_separated ?? 0)}</p>
+      )}
+      {incomplete.size > 0 && (
+        <div className="space-y-1">
+          <ul className="m-0 list-none p-0">
+            {[...incomplete].map((count) => (
+              <li key={count}>{E.notCounted(count)}</li>
+            ))}
+          </ul>
+          <Button type="secondary" htmlType="button" onClick={onAgain}>
+            {E.PREVIEW_AGAIN}
+          </Button>
+        </div>
       )}
       {Object.entries(answer.did_you_mean ?? {}).map(([n, near]) => (
         <p key={n} className="m-0">
@@ -263,8 +263,10 @@ function OneModal({ request, onClose }: { request: OneDecision; onClose: () => v
         reason: reason.trim(),
         dry_run: false,
       });
-      request.onDone?.(input, answer);
-      doneToast(request, input, answer);
+      if (answer.applied) {
+        request.onDone?.(input, answer);
+        doneToast(request, input, answer);
+      } else toast(settledLine(input, answer) ?? E.NOTHING_CHANGED, "ok");
       onClose();
     } catch (e) {
       setRefused(refusal(e));
@@ -383,7 +385,11 @@ function OneModal({ request, onClose }: { request: OneDecision; onClose: () => v
 type Item = BatchDecision["items"][number];
 type ItemState = { preview: DecideAnswer | null; refused: string | null };
 
-/** What one listed name's dry run says, in a line. */
+/** A listed name whose dry run says its decision is already in force, or already revoked. */
+const settledItem = (item: Item, s: ItemState | undefined) => (s?.preview ? settledLine(item.input, s.preview) : null);
+
+/** What one listed name's dry run says, in a line: the counts of the names this one decision
+ *  hides, shows again, joins or separates, as the single dialog's preview groups them. */
 function itemLine(item: Item, s: ItemState | undefined): string {
   if (!s) return E.CHECKING;
   if (s.refused) return s.refused;
@@ -391,11 +397,16 @@ function itemLine(item: Item, s: ItemState | undefined): string {
   if (!a) return E.CHECKING;
   const settled = settledLine(item.input, a);
   if (settled) return settled;
-  const total = Object.values(a.facts_by_name ?? {}).reduce(
-    (acc, c) => ({ triples: acc.triples + c.triples, rows: acc.rows + c.rows }),
+  if (a.preview_incomplete?.includes("facts_by_name")) return E.NOT_COUNTED;
+  const changed = new Set(changes(a).flatMap(([, list]) => list));
+  const total = [...changed].reduce(
+    (acc, n) => {
+      const c = a.facts_by_name?.[n];
+      return c ? { triples: acc.triples + c.triples, rows: acc.rows + c.rows } : acc;
+    },
     { triples: 0, rows: 0 },
   );
-  return a.preview_incomplete?.includes("facts_by_name") ? E.NOT_COUNTED : E.factCounts(total.triples, total.rows);
+  return E.factCounts(total.triples, total.rows);
 }
 
 function BatchModal({ request, onClose }: { request: BatchDecision; onClose: () => void }) {
@@ -405,7 +416,8 @@ function BatchModal({ request, onClose }: { request: BatchDecision; onClose: () 
   const [states, setStates] = useState<Map<number, ItemState>>(new Map());
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<{ done: number; refused: string[] } | null>(null);
+  // After the commits, when some names were refused or applied nothing: a line for each.
+  const [result, setResult] = useState<{ done: number; left: string[] } | null>(null);
   const [runs, setRuns] = useState(0);
   const formId = useId();
   // The dry runs read once per Preview again.
@@ -424,8 +436,10 @@ function BatchModal({ request, onClose }: { request: BatchDecision; onClose: () 
     };
   }, [runs]);
 
-  const chosen = items.filter((_, i) => ticked.has(i));
-  const untickedNames = items.filter((_, i) => !ticked.has(i)).map((it) => it.label);
+  // A name already settled by an earlier decision is shown with its line and not sent.
+  const unsettled = (i: number) => !settledItem(items[i], states.get(i));
+  const chosen = items.filter((_, i) => ticked.has(i) && unsettled(i));
+  const untickedNames = items.filter((_, i) => !ticked.has(i) && unsettled(i)).map((it) => it.label);
   const confirm = async () => {
     setBusy(true);
     const answers = await inTurn(chosen, E.BATCH_CALLS, (item) =>
@@ -434,15 +448,19 @@ function BatchModal({ request, onClose }: { request: BatchDecision; onClose: () 
         .catch((e: unknown) => ({ item, answer: null, refused: refusalText(e) })),
     );
     setBusy(false);
-    const done = answers.flatMap((a) => (a.answer ? [{ input: a.item.input, answer: a.answer }] : []));
-    const refused = answers.flatMap((a) => (a.refused ? [E.refusedLine(a.item.label, a.refused)] : []));
-    request.onDone?.(done);
+    // Only a decision the commit applied counts and can be revoked from the toast: one already
+    // in force names the earlier decision, which this batch did not make.
+    const done = answers.flatMap((a) => (a.answer?.applied ? [{ input: a.item.input, answer: a.answer }] : []));
+    const left = answers.flatMap((a) => {
+      const why = a.refused ?? (a.answer && !a.answer.applied ? settledLine(a.item.input, a.answer) : null);
+      return why ? [E.refusedLine(a.item.label, why)] : [];
+    });
     const line = E.batchDone(request.batch, done.length, chosen.length);
-    const made = done.map((d) => d.answer.decision_id).filter((id): id is string => !!id);
-    if (request.batch === "not_entity" && made.length)
+    request.onDone?.(done, line);
+    if (request.batch === "not_entity" && done.length)
       toast(line, "ok", {
         action: {
-          label: E.revokeAll(made.length),
+          label: E.revokeAll(done.length),
           run: () =>
             openDecision({
               scope,
@@ -455,7 +473,7 @@ function BatchModal({ request, onClose }: { request: BatchDecision; onClose: () 
         },
       });
     else toast(line, "ok");
-    if (refused.length) setResult({ done: done.length, refused });
+    if (left.length) setResult({ done: done.length, left });
     else onClose();
   };
 
@@ -464,9 +482,9 @@ function BatchModal({ request, onClose }: { request: BatchDecision; onClose: () 
       <div className="space-y-3">
         {result ? (
           <div role="status" className="space-y-1 text-sm">
-            <p className="m-0">{E.batchDone(request.batch, result.done, result.done + result.refused.length)}</p>
+            <p className="m-0">{E.batchDone(request.batch, result.done, result.done + result.left.length)}</p>
             <ul className="m-0 list-none p-0">
-              {result.refused.map((r) => (
+              {result.left.map((r) => (
                 <li key={r}>{r}</li>
               ))}
             </ul>
@@ -480,7 +498,8 @@ function BatchModal({ request, onClose }: { request: BatchDecision; onClose: () 
               {items.map((item, i) => (
                 <li key={`${item.label}-${i}`} className="flex flex-wrap items-center gap-2 text-sm">
                   <Checkbox
-                    checked={ticked.has(i)}
+                    checked={ticked.has(i) && unsettled(i)}
+                    disabled={!unsettled(i)}
                     onCheckedChange={(x) =>
                       setTicked((s) => {
                         const n = new Set(s);

@@ -14,8 +14,7 @@ import {
   type TrackerBinding,
   type TaxonomyResponse,
 } from "../../api";
-import type { DecideAnswer, DecideInput } from "../../api/entity";
-import { DecisionHost } from "../../components/entityDecisions";
+import { DecisionHost, type Decided } from "../../components/entityDecisions";
 import { BackLink } from "../../components/BackLink";
 import { MemoryInspector } from "../../components/MemoryInspector";
 import { toast, toastErrorLine } from "../../components/Toast";
@@ -53,6 +52,7 @@ import {
   type WalkModel,
 } from "./model";
 import {
+  afterDecision,
   COMMUNITIES_SHOWN,
   expandFailure,
   expandNotice,
@@ -480,33 +480,25 @@ export function Explorer() {
     [mode, seed, hops, perHop, typed, asOf, identity.org, identity.namespace, rewalk],
   );
 
-  // After a decision the canvas walks again, nodes being keyed by name: from the seed, or
-  // from the cluster's display name when the seed was one of its names or is now hidden.
+  // After a decision the canvas walks again, nodes being keyed by name (`afterDecision`).
   const onDecided = useCallback(
-    (input: DecideInput, answer: DecideAnswer) => {
+    (done: Decided[], line?: string) => {
+      const last = done.at(-1);
+      if (!last) return;
       setIdentityVersion((v) => v + 1);
-      const after = answer.cluster_after;
-      const display =
-        after && !after.members.find((x) => x.name === after.display_name)?.hidden ? after.display_name : null;
-      const changed = new Set([
-        ...(answer.cluster_before?.members ?? []).map((x) => x.name),
-        ...(after?.members ?? []).map((x) => x.name),
-      ]);
-      const from = changed.has(seed) && display ? display : seed;
-      setFocusDecision(input.decision === "different" ? (answer.decision_id ?? null) : null);
-      afterWalk.current = {
-        select: display,
-        focus: input.decision === "same" ? "node" : input.decision === "different" ? null : display ? null : "search",
-      };
-      const line = doneLine(input, answer);
-      setNotice({ entity: display ?? seed, line, toast: line, tone: "ok" });
-      if (from !== seed && mode === "walk") {
-        rememberInEntry(from, null, null);
-        setDraft(from);
-        setSeed(from);
+      const shown = selection?.kind === "node" ? selection.entity : null;
+      const land = afterDecision(done, seed, shown);
+      setFocusDecision(land.focusDecision);
+      afterWalk.current = { select: land.select, focus: land.focus };
+      const said = line ?? doneLine(last.input, last.answer);
+      setNotice({ entity: land.select ?? seed, line: said, toast: said, tone: "ok" });
+      if (land.from !== seed && mode === "walk") {
+        rememberInEntry(land.from, null, null);
+        setDraft(land.from);
+        setSeed(land.from);
       } else setRewalk((n) => n + 1);
     },
-    [seed, mode],
+    [seed, mode, selection],
   );
 
   // Path mode: one bounded search, drawn as a chain or stated as none.
@@ -948,6 +940,7 @@ export function Explorer() {
             onOpenMemory={setInspectKey}
             identityVersion={identityVersion}
             focusDecision={focusDecision}
+            onDecisionFocused={() => setFocusDecision(null)}
             identityHeadingRef={identityHeading}
             onDecided={onDecided}
           />
@@ -986,7 +979,7 @@ function IdentityLines({
 }: {
   scope: { org: string; namespace: string };
   notices: ReturnType<typeof identityNotices>;
-  onDecided: (input: DecideInput, answer: DecideAnswer) => void;
+  onDecided: (done: Decided[], line?: string) => void;
 }) {
   if (notices.length === 0) return null;
   return (

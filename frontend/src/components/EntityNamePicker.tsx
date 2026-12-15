@@ -4,7 +4,7 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import { entityHistory, type NameMatch } from "../api/entity";
 import { errorLine } from "../lib/errorWords";
 import * as E from "../lib/entityIdentity";
-import { Loading } from "./ui";
+import { Loading, Tip } from "./ui";
 
 type Found =
   | { state: "short" }
@@ -17,7 +17,9 @@ type Found =
  * on the field, `aria-activedescendant` names the option), as the Graph omnibox is. It asks for
  * the stored names a prefix matches (the whole name, or a path segment or word of it) from 2
  * characters, 200 ms after the last keystroke, and drops an answer older than the newest
- * request. `exclude` leaves out the name the decision is about.
+ * request. `exclude` leaves out the name the decision is about. Typing after a pick drops the
+ * pick, so the decision never names a name the field no longer shows; Escape closes the list
+ * until the next keystroke.
  */
 export function EntityNamePicker({
   scope,
@@ -36,6 +38,7 @@ export function EntityNamePicker({
   const [text, setText] = useState(value);
   const [found, setFound] = useState<Found>({ state: "short" });
   const [hi, setHi] = useState(0);
+  const [closed, setClosed] = useState(false);
   const [retries, setRetries] = useState(0);
   const typed = text.trim().toLowerCase();
   const asked = useRef(0);
@@ -67,10 +70,15 @@ export function EntityNamePicker({
   }, [org, namespace, typed, exclude, value, retries]);
 
   const matches = found.state === "read" ? found.matches : [];
-  const open = matches.length > 0;
+  const open = matches.length > 0 && !closed;
   const pick = (m: NameMatch) => {
     setText(m.name);
     onPick(m.name);
+  };
+  const type = (next: string) => {
+    setText(next);
+    setClosed(false);
+    if (value && next !== value) onPick("");
   };
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (!open) return;
@@ -85,7 +93,7 @@ export function EntityNamePicker({
       pick(matches[hi]);
     } else if (e.key === "Escape") {
       e.preventDefault();
-      setFound({ state: "short" });
+      setClosed(true);
     }
   };
   const listId = `${id}-list`;
@@ -100,7 +108,7 @@ export function EntityNamePicker({
         aria-autocomplete="list"
         aria-activedescendant={open ? `${id}-${hi}` : undefined}
         value={text}
-        onChange={setText}
+        onChange={type}
         onKeyDown={onKey}
         autoComplete="off"
         spellCheck={false}
@@ -131,9 +139,9 @@ export function EntityNamePicker({
             <span className="min-w-0 flex-1 truncate font-mono">{m.name}</span>
             {m.display_name !== m.name && <span className="truncate text-text-muted">{m.display_name}</span>}
             {m.hidden && <span className="text-text-muted">{E.HIDDEN}</span>}
-            <span className="tabular-nums text-text-muted" title={E.CO_MENTIONS_TIP}>
-              {E.coMentions(m.degree ?? 0)}
-            </span>
+            <Tip content={E.CO_MENTIONS_TIP}>
+              <span className="tabular-nums text-text-muted">{E.coMentions(m.degree ?? 0)}</span>
+            </Tip>
           </li>
         ))}
       </ul>
