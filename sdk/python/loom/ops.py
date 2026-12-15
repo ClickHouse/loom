@@ -7518,6 +7518,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.link": {"reaffirm": "", "successor_key": ""},
     "memory.set_from_messages": {"source_class": ""},
     "namespace.worklist": {"upstream_key": ""},
+    "run.active": {"pr_number": ""},
 }
 
 
@@ -29791,6 +29792,7 @@ class RunActiveInput(TypedDict, total=False):
     actors: NotRequired[list[str]]
     clients: NotRequired[list[str]]
     task_id: NotRequired[str]
+    pr_number: NotRequired[int]
     closed_within_seconds: NotRequired[int]
     stuck_idle_seconds: NotRequired[Optional[int]]
     limit: NotRequired[int]
@@ -29818,6 +29820,7 @@ class RunActiveBody(TypedDict, total=False):
     actors: NotRequired[list[str]]
     clients: NotRequired[list[str]]
     task_id: NotRequired[str]
+    pr_number: NotRequired[int]
     closed_within_seconds: NotRequired[int]
     stuck_idle_seconds: NotRequired[Optional[int]]
     limit: NotRequired[int]
@@ -29861,6 +29864,7 @@ class ActiveRun(TypedDict, total=False):
     closed_at: NotRequired[Optional[str]]
     own: NotRequired[Optional[bool]]
     cwd: NotRequired[Optional[str]]
+    pr_numbers: NotRequired[Optional[list[int]]]
 
 
 class CheckSummaryView(TypedDict, total=False):

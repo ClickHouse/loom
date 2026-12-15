@@ -79666,6 +79666,8 @@ pub struct ActiveRun {
     pub own: Option<bool>,
     #[serde(default = "default_active_run_cwd")]
     pub cwd: Option<String>,
+    #[serde(default = "default_active_run_pr_numbers")]
+    pub pr_numbers: Option<Vec<Integer>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -79762,6 +79764,12 @@ pub struct RunActiveInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub pr_number: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub closed_within_seconds: Option<Integer>,
     #[serde(
         default,
@@ -79793,6 +79801,7 @@ impl RunActiveInput {
             actors: None,
             clients: None,
             task_id: None,
+            pr_number: None,
             closed_within_seconds: None,
             stuck_idle_seconds: None,
             limit: None,
@@ -79832,6 +79841,10 @@ impl RunActiveInput {
     }
     pub fn task_id(mut self, task_id: impl Into<String>) -> Self {
         self.task_id = Some(task_id.into());
+        self
+    }
+    pub fn pr_number(mut self, pr_number: impl Into<Integer>) -> Self {
+        self.pr_number = Some(pr_number.into());
         self
     }
     pub fn closed_within_seconds(mut self, closed_within_seconds: impl Into<Integer>) -> Self {
@@ -104434,6 +104447,9 @@ fn default_active_run_own() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_active_run_cwd() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_active_run_pr_numbers() -> Option<Vec<Integer>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_run_active_output_runs() -> Vec<ActiveRun> {

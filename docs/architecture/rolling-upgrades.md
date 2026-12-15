@@ -5807,6 +5807,16 @@ full stop covers it.
      it again: a walk that starts over once its cursor expires with the status rows, as
      after a rollback longer than their retention, passes every namespace it has swept.
 
+300. **Runs by PR are served by N only; clients check `ignored_args`** (`run.active`, no
+     migration): N-1 does not know `pr_number`, so it answers the call as a fleet read of
+     the namespaces named, with runs that are not the pull request's, and names
+     `pr_number` in `ignored_args`. A client checks `ignored_args` before it shows the
+     list as the pull request's runs; `APPLIED_FIELDS` names the field, so the Python and
+     TypeScript SDKs raise `NotAppliedError`, and a client sends `pr_number` only above 0.
+     N-1 refuses `closed_within_seconds` above a day without `task_id` with 422, so such a
+     call lists nothing there. Nothing is written, so a rollback leaves nothing behind.
+     The mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

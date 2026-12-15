@@ -31,6 +31,7 @@ type ActiveRun struct {
 	ClosedAt       Optional[string]   `json:"closed_at,omitempty"`
 	Own            Optional[bool]     `json:"own,omitempty"`
 	Cwd            Optional[string]   `json:"cwd,omitempty"`
+	PrNumbers      Optional[[]int64]  `json:"pr_numbers,omitempty"`
 }
 
 // AdminUsersInput is the request to admin.users.
@@ -17256,6 +17257,7 @@ type RunActiveInput struct {
 	Actors              *[]string       `json:"actors,omitempty"`
 	Clients             *[]string       `json:"clients,omitempty"`
 	TaskID              *string         `json:"task_id,omitempty"`
+	PrNumber            *int64          `json:"pr_number,omitempty"`
 	ClosedWithinSeconds *int64          `json:"closed_within_seconds,omitempty"`
 	StuckIdleSeconds    Optional[int64] `json:"stuck_idle_seconds,omitempty"`
 	Limit               *int64          `json:"limit,omitempty"`

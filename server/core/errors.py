@@ -284,6 +284,14 @@ class RunNotYoursError(LoomServerError):
     status_code = 409
 
 
+class OneRepoRequiredError(LoomServerError):
+    """422 — `run.active` was sent `pr_number` with no entry in `repos`, or with several:
+    name exactly the one repository the pull request belongs to."""
+
+    code = "ONE_REPO_REQUIRED"
+    status_code = 422
+
+
 class DocumentLockedError(LoomServerError):
     """423 — nothing was stored because what the call changes is locked: a memory under a
     lock (only its user unlocks it), a document mirrored from a repository file (edit that

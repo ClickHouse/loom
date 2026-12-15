@@ -212,6 +212,9 @@ ACTIVE_HEAD_COLUMNS: tuple[str, ...] = (
     "environment",
     "JSONExtractString(metadata, 'cwd') AS cwd",
 )
+# What `run.active` reads of the runs linked to a pull request: `ACTIVE_HEAD_COLUMNS` and
+# the run's identity, which a run whose live state has expired takes from its run row.
+LINKED_HEAD_COLUMNS: tuple[str, ...] = (*ACTIVE_HEAD_COLUMNS, "agent", "user_id", "session_id")
 
 
 async def run_heads(
@@ -1078,6 +1081,7 @@ __all__ = [
     "ACTIVE_HEAD_COLUMNS",
     "DERIVED_LIMIT",
     "HOLLOW",
+    "LINKED_HEAD_COLUMNS",
     "LIST_ORDERS",
     "MEMORY_ACTIVE",
     "NOT_A_CURATOR_ROW",
