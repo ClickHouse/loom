@@ -2765,6 +2765,9 @@ class KnowledgeSettings(BaseModel):
     # Seconds knowledge_retired_purge waits, instead of its 3600, after a pass that
     # stopped at its 16 lists of versions or at its time budget (1 to 3600).
     knowledge_retired_purge_behind_interval_seconds: int = Field(default=300, ge=1, le=3600)
+    # Seconds knowledge_document_purge waits, instead of its 600, after a pass that left
+    # due records: 16 batches done, the page cut, or the deadline share reached (1 to 600).
+    knowledge_document_purge_behind_interval_seconds: int = Field(default=30, ge=1, le=600)
     # Seconds knowledge_chunk_terms waits, instead of its 60, after a pass that stopped
     # at its budget with postings left to write (1 to 60).
     knowledge_chunk_terms_behind_interval_seconds: int = Field(default=10, ge=1, le=60)

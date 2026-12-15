@@ -9488,6 +9488,8 @@ type KnowledgeRestoreOutput struct {
 	Degraded       *[]string          `json:"degraded,omitempty"`
 	Restored       bool               `json:"restored"`
 	Reason         *string            `json:"reason,omitempty"`
+	PurgeCause     *string            `json:"purge_cause,omitempty"`
+	PurgedAt       Optional[string]   `json:"purged_at,omitempty"`
 	DocID          *string            `json:"doc_id,omitempty"`
 	Revision       Optional[int64]    `json:"revision,omitempty"`
 	ChunksRestored *int64             `json:"chunks_restored,omitempty"`

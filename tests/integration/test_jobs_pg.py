@@ -385,6 +385,40 @@ async def test_a_redaction_scrubs_the_memory_from_the_jobs_naming_it(dsn: str) -
         assert len(await jobs.scrub_memory(conn, "o", "ns", mid)) == 1
 
 
+async def test_one_statement_scrubs_many_memories_from_every_job_naming_them(dsn: str) -> None:
+    """The decision purge's scrub: every pair taken out of each job naming it, the job
+    locked once and its token raised once, what it names besides kept."""
+    a, b, kept = uuid4(), uuid4(), uuid4()
+    both = await jobs.enqueue(
+        "o",
+        KIND,
+        {
+            "memories": {
+                "ns": {"u1": {str(a): "one", str(kept): "fine"}, "u2": {str(b): "two"}},
+                "ns2": {"u1": {str(a): "another namespace"}},
+            }
+        },
+    )
+    one = await jobs.enqueue("o", KIND, {"memories": {"ns": {"u3": {str(b): "three"}}}})
+    untouched = await jobs.enqueue("o", KIND, {"memories": {"ns": {"u1": {str(kept): "x"}}}})
+    tokens = {j: (await _row("o", j))["token"] for j in (both, one, untouched)}
+    async with pg.transaction() as conn:
+        leases = await jobs.scrub_memories(conn, "o", [("ns", a), ("ns", b)])
+    assert leases == []  # no run holds either job
+    assert (await _row("o", both))["payload"] == {
+        "memories": {
+            "ns": {"u1": {str(kept): "fine"}, "u2": {}},
+            "ns2": {"u1": {str(a): "another namespace"}},
+        }
+    }
+    assert (await _row("o", one))["payload"] == {"memories": {"ns": {"u3": {}}}}
+    assert (await _row("o", untouched))["payload"] == {"memories": {"ns": {"u1": {str(kept): "x"}}}}
+    for job, step in ((both, 1), (one, 1), (untouched, 0)):
+        assert (await _row("o", job))["token"] == tokens[job] + step
+    async with pg.transaction() as conn:
+        assert await jobs.scrub_memories(conn, "o", []) == []
+
+
 async def test_memory_redact_scrubs_the_memory_from_a_job_in_its_transaction(dsn: str) -> None:
     """`pg_memory.redact` scrubs the jobs too, and waits out their runs' leases."""
     now = datetime.now(UTC)

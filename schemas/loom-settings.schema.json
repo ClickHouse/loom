@@ -3763,6 +3763,13 @@
           "type": "integer",
           "description": "Crawl registry rows a reseal or restore reads per org and in all; a larger set refuses instead of doing partial work."
         },
+        "knowledge_document_purge_behind_interval_seconds": {
+          "default": 30,
+          "maximum": 600,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds knowledge_document_purge waits, instead of its 600, after a pass that left due records: 16 batches done, the page cut, or the deadline share reached (1 to 600)."
+        },
         "knowledge_gaps_enabled": {
           "default": false,
           "type": "boolean",

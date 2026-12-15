@@ -929,6 +929,7 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
         S._State([{"namespace": NS, "slot": "method", "value": "hnsw"}], frozenset({NS}), 8),
     )
     await S.request_purge(MEMORY_INDEX, ORG, NS, actor="process:x", ch=ch)
+    await S.request_purge_within(MEMORY_INDEX, ORG, NS, actor="process:x", ch=ch)
     S.forget(MEMORY_INDEX, ORG)
     await S.write_size(MEMORY_INDEX, ORG, NS, detail='{"rows": 1}', actor="process:x", ch=ch)
     await S.other_graph_bytes(INDEX_SPECS, MEMORY_INDEX, ORG, NS, ch=ch)

@@ -384,6 +384,28 @@ A lengthened namespace or org default has been missing from a table's installed 
 The reconcile pass has not installed a table's planned TTL for 30 minutes. The runbook is
 in [monitoring](monitoring.md#retention-restamp-behind).
 
+## LoomDocumentPurgeBehind
+
+The oldest document removed for privacy has waited more than 6 hours for its purge, for
+30 minutes (gauge `loom.knowledge.purge.lag_s`). The `knowledge_document_purge` worker
+deletes every version and copy of a removed document within 24 hours, and runs again
+`knowledge_document_purge_behind_interval_seconds` (30 s) after a pass that left work.
+
+Three causes: an unfinished mutation of a purged table (another writer's, or the purge's
+own postings delete), which ends each pass early; purge batches slower than 60 s, so a
+pass handles fewer than 12 of them; a record whose residue never reads clean, which the
+worker counts as `left` and retries every pass.
+
+First steps: `system.mutations` for unfinished mutations on the `loom` tables, and the
+worker's `last_outcome` in `loom workers status`: `stopped` names `mutations` or
+`deadline`, and `left` counts the records that did not read clean.
+
+## LoomDocumentPurgeStalled
+
+A privacy removal has waited more than 12 hours for its purge, for 30 minutes: half of
+the 24-hour bound is gone and the vector copies still have to leave. The causes and
+first steps are those of LoomDocumentPurgeBehind.
+
 ## LoomPostgresPoolSaturated
 
 A process uses 90% or more of its pooled Postgres connections for 10 minutes. Requests
