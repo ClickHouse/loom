@@ -546,7 +546,7 @@ async def linked_runs_in(
         return LinkedViews({}, 0, ())
     with code_span(f"{op.removeprefix('code.')}.runs", seeds=len(prs)) as sp:
         try:
-            # while the registry is unread, no repository would read as none configured
+            # `namespace_repo_tag` answers '' while the registry is unread, as for no repository
             require_registry_read()
             repo_id = namespace_repo_tag(org, ns).removeprefix("repo:")
             views = await linked_runs(org, repo_id, prs=prs, **view)
