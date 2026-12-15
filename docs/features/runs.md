@@ -350,7 +350,8 @@ reports a state; it never stops, reassigns or messages a run.
   unrecorded; nor for a task's end, so the run
   [closes when idle](#a-run-its-client-never-completes). A task off the record sends
   only its run's mark, as in the Claude Code plugin, but the agent learns of a switch
-  with its next tool call, and a held Loom tool call ends its turn
+  with its next tool call, a held Loom tool call ends its turn, and an `off-record`
+  kept nowhere because the temp directory cannot be written does not stop its prompt
   ([off the record under Cline](../../integrations/cline/README.md#off-the-record)).
   The primer runs at the task's first tool call, after its first prompt began the run,
   so the task whose primer first shows the presence notice keeps its own presence off.

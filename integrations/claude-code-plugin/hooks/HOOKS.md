@@ -169,7 +169,8 @@ with the person's answer; under Codex and the generic wiring
 reply with the answer (`lib/session-switches.mjs`). Cline's prompt hook
 applies it before `loom-run` and gives the agent that answer with the next
 tool call, which it cancels with the person's line for a prompt that must
-not run ([Cline hooks](../../cline/README.md#off-the-record)).
+not run, but not when the temp directory that would keep that cancel cannot
+be written ([Cline hooks](../../cline/README.md#off-the-record)).
 
 - **State.** One record per session under `~/.loom/state/sessions/`
   (`lib/session-lineage.mjs`, `lib/durable-state.mjs`): the off spans

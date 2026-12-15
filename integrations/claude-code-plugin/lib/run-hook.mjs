@@ -157,15 +157,17 @@ const LEAD_FIRST = "Start your reply with this line, word for word, then answer 
  *  prompt hook cannot block the prompt, so the answer goes to the agent.
  *  `context`: the agent's line, then the person's line with an instruction to
  *  reply with it word for word, and nothing else when the prompt was only the
- *  switch or must not run; "" for nothing. `block` and `person`, as
- *  applyPromptSwitch gives them, for a client that can stop the prompt later. */
-export function promptSwitchAnswer(payload, client = hookClient()) {
+ *  switch or must not run; "" for nothing. `lead` is that instruction for a
+ *  prompt that runs on, for a client whose agent reads the answer later than
+ *  the prompt. `block` and `person`, as applyPromptSwitch gives them, for a
+ *  client that can stop the prompt later. */
+export function promptSwitchAnswer(payload, client = hookClient(), { lead = LEAD_FIRST } = {}) {
   const { sw, person, agent, block } = applyPromptSwitch(payload, {
     client,
     context: () => switchContext(payload, client),
   });
-  const lead = !sw.rest ? LEAD_ONLY : block ? LEAD_HELD : LEAD_FIRST;
-  const lines = person ? [agent, lead + person] : [agent];
+  const instruction = !sw.rest ? LEAD_ONLY : block ? LEAD_HELD : lead;
+  const lines = person ? [agent, instruction + person] : [agent];
   return { context: lines.filter(Boolean).join("\n"), block, person };
 }
 

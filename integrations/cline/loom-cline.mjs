@@ -27,7 +27,7 @@ import { isLoomTool } from "../claude-code-plugin/lib/mentor-hint.mjs";
 import { RECALLED_TAG } from "../claude-code-plugin/lib/prompt-recall.mjs";
 import { resolveIndexedRepo } from "../claude-code-plugin/lib/repo-scope.mjs";
 import { promptSwitchAnswer, runLedgerEnabled } from "../claude-code-plugin/lib/run-hook.mjs";
-import { T_HOLD } from "../claude-code-plugin/lib/session-switches.mjs";
+import { noRecallNow, offView, T_HOLD } from "../claude-code-plugin/lib/session-switches.mjs";
 import { readSessionState, writeSessionState } from "../claude-code-plugin/lib/tmp-state.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -46,6 +46,8 @@ const PROMPT_CHARS = 2000;
 // A read's lookup goes through the plugin's pre-edit block (README), whose run part
 // would record the file as one the task's run changes: off for a read.
 const READ_ENV = Object.freeze({ LOOM_RUN_LEDGER: "off" });
+// A switch's answer reaches the agent at its next tool call, part way into its reply.
+const SWITCH_LEAD = "Tell the user this line, word for word: ";
 
 /** Run one plugin hook script with `payload` on stdin and `env` over the adapter's
  *  environment; its stdout, "" on any failure. */
@@ -137,17 +139,28 @@ function toolInput(cline) {
   return cline?.tool_call?.input || cline?.preToolUse?.parameters || {};
 }
 
-/** The plugin's name for an MCP tool call, which Cline names `<server>__<tool>`:
- *  `mcp__<server>__<tool>`, as Claude Code names it; "" for Cline's own tools. */
+/** The plugin's name for an MCP tool call, `mcp__<server>__<tool>` as Claude Code names
+ *  it: Cline's SDK names the call `<server>__<tool>`, and a payload that names it
+ *  `use_mcp_tool` gives the server and tool in its parameters. "" for Cline's own tools. */
 export function mcpToolName(cline) {
   const name = toolName(cline);
+  if (name === "use_mcp_tool") {
+    const { server_name: server, tool_name: tool } = toolInput(cline);
+    return server && tool ? `mcp__${server}__${tool}` : "";
+  }
   return name.includes("__") ? `mcp__${name}` : "";
 }
 
-/** Whether the plugin's pre-edit hook records the files a task's run changes: the
- *  run ledger's switches, as that hook reads them. */
-function runIntents() {
+/** The run ledger's on switch, as loom-run and the plugin's pre-edit hook read it. */
+function runLedgerOn() {
   return planeEnabled("ledger") && runLedgerEnabled();
+}
+
+/** Whether the plugin's recall answers this prompt as the switch left the task: not one
+ *  off the record, under a no-recall or only a switch (loom-prompt-recall's own test). */
+function recallsFor(payload) {
+  const view = offView(payload);
+  return !view.off && !noRecallNow(payload, view, "UserPromptSubmit");
 }
 
 /** The plugin's (tool name, tool input) for a Cline file edit; null for any other tool. */
@@ -218,17 +231,20 @@ export async function handle(
     // the session as the switch left it. Cline shows the model nothing this hook answers:
     // the switch's answer waits for the next tool call (`note`), and a prompt that must
     // not run stops there with the person's line (`hold`).
-    const sw = planeEnabled("ledger") ? promptSwitchAnswer(payload, CLIENT) : null;
+    const sw = planeEnabled("ledger") ? promptSwitchAnswer(payload, CLIENT, { lead: SWITCH_LEAD }) : null;
     const state = readSessionState("cline", base.session_id, { tmp });
     const next = { ...state, note: sw?.context ?? "", hold: sw?.block ? sw.person : "" };
-    // kept only where the recall reads it
-    if (promptRecallMode() !== "off" && !state.prompt) {
+    // Kept only where the recall reads it, and only a prompt it would recall for, so a
+    // prompt that is only a switch leaves the next one to be the task's. Asked here, of
+    // the whole prompt: the kept text is redacted and cut, so the recall's own test would
+    // miss a no-recall bound to the prompt.
+    if (promptRecallMode() !== "off" && !state.prompt && recallsFor(payload)) {
       // redacted before the cut, so a secret across it is still matched whole
       next.prompt = redactHead(prompt, PROMPT_CHARS).slice(0, PROMPT_CHARS);
     }
     writeSessionState("cline", base.session_id, next, { tmp });
     // begins the task's run at its first prompt and reports each prompt
-    await run("loom-run.mjs", event, payload);
+    if (runLedgerOn()) await run("loom-run.mjs", event, payload);
     return NOTHING;
   }
   if (event !== "PreToolUse") return NOTHING;
@@ -266,7 +282,7 @@ export async function handle(
   const lookups = envSwitch("LOOM_FILE_CONTEXT", true);
   const edit = editCall(cline);
   let files = [];
-  if (edit && (lookups || runIntents())) files = [{ call: edit }];
+  if (edit && (lookups || runLedgerOn())) files = [{ call: edit }];
   else if (!edit && lookups) {
     files = readPaths(cline).map((p) => ({ call: { tool_name: "Edit", tool_input: { file_path: p } }, env: READ_ENV }));
   }

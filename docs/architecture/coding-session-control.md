@@ -179,6 +179,10 @@ blocks it, and Codex tells the agent not to carry out the prompt and to reply wi
 line alone. Cline shows the model nothing its prompt hook answers, so its hook keeps the
 answer for the next tool call: that call's context starts with it, or, for a prompt that
 must not run, Cline cancels the call with the person's line, which ends the agent's turn.
+Its hook keeps that answer in the temp directory, so an `off-record` kept nowhere because
+that directory cannot be written is not held under Cline: the prompt runs and its tool
+calls read the session on. Cline gives its prompt hook no way to stop the prompt, and with
+`~/.loom/state` unwritable too the hold has nowhere else to be kept.
 
 Codex runs its prompt hooks side by side, so a hook beside the switch writer may read the
 record first. Every hook therefore reads the session through `offView`, which reads an
