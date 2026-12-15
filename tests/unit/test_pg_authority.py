@@ -1658,14 +1658,15 @@ def test_a_copy_of_the_row_a_write_replaces_drawn_above_it_sends_it_back() -> No
     keep serving it over the set's answered write. The set starts over above it. A
     later-drawn write of another value, a copy below the set, and a set that restates the
     value it read commit as before."""
-    read = _version_row(version=7)
-    row = {**read, "version": 8, "content_sha256": "b"}
+    read = _version_row(version=7, content_sha256="a" * 64)
+    row = {**read, "version": 8, "content_sha256": "b" * 64}
     label = {**read, "version": 9, "tags": ["reviewed"]}
     with pytest.raises(pg_memory.HeadMoved):
         pg_memory.write_recheck(_hydrate(read), row)(label)
     with pytest.raises(pg_memory.HeadMoved):  # the row it read, drawn after it
         pg_memory.write_recheck(_hydrate(read), {**row, "version": 6})(read)
-    pg_memory.write_recheck(_hydrate(read), row)({**label, "value": json.dumps("Fridays")})
+    fridays = {**label, "value": json.dumps("Fridays"), "content_sha256": "c" * 64}
+    pg_memory.write_recheck(_hydrate(read), row)(fridays)
     pg_memory.write_recheck(_hydrate(read), {**row, "version": 10})(label)
     pg_memory.write_recheck(_hydrate(read), row, restates=True)(label)
 
@@ -8693,7 +8694,7 @@ async def test_a_clickhouse_bulk_batch_is_fenced_after_a_failed_lift(
     monkeypatch.setattr(bulk_set, "fence_high", _fence)
     monkeypatch.setattr(bulk_set, "_bulk_announce", _announce)
     state = SimpleNamespace(
-        memory_rows=[{"org": "o", "namespace": "n"}], strict_append=False, existing_sha={}
+        memory_rows=[{"org": "o", "namespace": "n"}], strict_append=False, existing_rows={}
     )
     state.embedding_rows = []
     with pytest.raises(RuntimeError, match="lift failed"):

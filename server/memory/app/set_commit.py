@@ -385,12 +385,10 @@ async def commit_set_rows(
         raise VerdictStale() from moved
 
 
-def _read_sha(w: _SetWrite) -> dict[str, str]:
-    """The content_sha256 of the live row the write read, by its key: a copy of it that
-    committed while the write was in flight does not keep the write under it."""
-    if w.existing is None:
-        return {}
-    return {w.input.memory_key: str(getattr(w.existing, "content_sha256", "") or "")}
+def _read(w: _SetWrite) -> dict[str, Any]:
+    """The live row the write read, by its key: a copy of it that committed while the
+    write was in flight does not keep the write under it (`write_fence`)."""
+    return {} if w.existing is None else {w.input.memory_key: w.existing}
 
 
 async def _lift_above_deletes(w: _SetWrite, ch: Any) -> None:
@@ -404,7 +402,7 @@ async def _lift_above_deletes(w: _SetWrite, ch: Any) -> None:
         [w.memory_row],
         [],
         conditional=bool(w.input.if_match_sha256),
-        read_sha=_read_sha(w),
+        read=_read(w),
         ch=ch,
     )
     w.version = int(w.memory_row["version"])
@@ -415,18 +413,17 @@ async def _lift_after_insert(
 ) -> int:
     """The row's version once it is in: written again above a memory.delete_version
     tombstone, or a copy of the row it replaces, that landed after the fence read
-    (`write_fence`). A conditional write holds the key lock, which the delete takes too,
-    so it never needs this."""
-    if not w.input.if_match_sha256:
-        await lift_after_insert(
-            w.input.org,
-            w.input.namespace,
-            [w.memory_row],
-            embedding_rows or [],
-            read_sha=_read_sha(w),
-            ch=ch,
-        )
-        w.version = int(w.memory_row["version"])
+    (`write_fence`). A conditional write holds the key lock, which a delete takes too, but
+    a copy does not."""
+    await lift_after_insert(
+        w.input.org,
+        w.input.namespace,
+        [w.memory_row],
+        embedding_rows or [],
+        read=_read(w),
+        ch=ch,
+    )
+    w.version = int(w.memory_row["version"])
     return w.version
 
 

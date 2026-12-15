@@ -42,7 +42,7 @@ from server.core.errors import (
     NotFoundError,
     ValidationError,
 )
-from server.core.hashing import served_row_value
+from server.core.hashing import hash_text, served_row_value
 from server.core.numbers import FLOAT32_MAX, float32
 from server.core.pg_lease import lease_deadline
 from server.identity.domain.read_scope import ReadFilters
@@ -312,18 +312,20 @@ def write_recheck(
 
 
 def _copy_above(read: Any, head: Any, row: Mapping[str, Any]) -> bool:
-    """Whether `head` is a live version above `row`'s that keeps the value `read`
+    """Whether `head` is a live version above `row`'s that keeps the content_sha256 `read`
     held: a copy of the row the write replaces (memory.apply's label or demotion, a pin),
     drawn after the write's version, that would leave the write under it serving the
     value it replaced. A head with another value is a concurrent write, and the
     later-drawn one wins."""
     version = row.get("version")
+    sha = hash_text(_field(read, "content_sha256"))
     return (
         head is not None
         and version is not None
+        and len(sha) == 64
         and _field(head, "tombstoned_at") is None
         and int(_field(head, "version")) > int(version)
-        and _value(head) == _value(read)
+        and hash_text(_field(head, "content_sha256")) == sha
     )
 
 

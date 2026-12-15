@@ -1907,14 +1907,14 @@ async def versions_above(
     rows: list[dict[str, Any]],
     *,
     ch: _CHClient | None = None,
-) -> dict[tuple[str, str, str, str], list[tuple[int, bool, int, str]]]:
+) -> dict[tuple[str, str, str, str], list[tuple[int, bool, int, dict[str, Any] | None]]]:
     """Every committed version of each row's key (agent, user_id, session_id, memory_key)
     above the lowest version among `rows`, newest first, with whether it is a delete's
     tombstone (a blacklist sweep's is not one), for memory.delete_version's tombstone the
-    version it removed (0 otherwise), and a live version's content_sha256 ('' for any
-    tombstone). From loom.memory_versions, which keeps every version (a merge of
-    loom.memory keeps only the newest). Read with sequential consistency, since the
-    answer feeds the write."""
+    version it removed (0 otherwise), and for a live version its content_sha256 and the
+    columns `pg_memory.protection` reads (None for any tombstone). From
+    loom.memory_versions, which keeps every version (a merge of loom.memory keeps only
+    the newest). Read with sequential consistency, since the answer feeds the write."""
     if not rows:
         return {}
     ch = ch or _default_client()
@@ -1930,10 +1930,14 @@ async def versions_above(
     found = await ch.query_all(
         f"""
         SELECT agent, user_id, session_id, memory_key,
-               arrayReverseSort(groupArray((version, deleted, target, live_sha))) AS versions
+               arrayReverseSort(groupArray((
+                   version, deleted, target, live, toString(content_sha256), pinned,
+                   lock_mode, lock_until, toString(status), redacted_at
+               ))) AS versions
         FROM (
-            SELECT agent, user_id, session_id, memory_key, version,
-                   if(tombstoned_at IS NULL, toString(content_sha256), '') AS live_sha,
+            SELECT agent, user_id, session_id, memory_key, version, content_sha256, pinned,
+                   lock_mode, lock_until, status, redacted_at,
+                   tombstoned_at IS NULL AS live,
                    tombstoned_at IS NOT NULL
                        AND NOT startsWith(expire_reason, {{sweep:String}}) AS deleted,
                    if(
@@ -1954,9 +1958,23 @@ async def versions_above(
     )
     return {
         (f["agent"], f["user_id"], f["session_id"], f["memory_key"]): [
-            (int(v), bool(d), int(t), hash_text(sha)) for v, d, t, sha in f["versions"]
+            (int(v), bool(d), int(t), _live_columns(*rest) if live else None)
+            for v, d, t, live, *rest in f["versions"]
         ]
         for f in found
+    }
+
+
+def _live_columns(
+    sha: Any, pinned: Any, lock_mode: Any, lock_until: Any, status: Any, redacted_at: Any
+) -> dict[str, Any]:
+    return {
+        "content_sha256": hash_text(sha),
+        "pinned": pinned,
+        "lock_mode": lock_mode,
+        "lock_until": lock_until,
+        "status": status,
+        "redacted_at": redacted_at,
     }
 
 

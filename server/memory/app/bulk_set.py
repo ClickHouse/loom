@@ -728,7 +728,7 @@ async def _bulk_insert(ch: Any, state: _BulkWriteState) -> None:
             first["namespace"],
             state.memory_rows,
             state.embedding_rows,
-            read_sha=state.existing_sha,
+            read=state.existing_rows,
             ch=ch,
         )
         for res in state.results:
@@ -796,15 +796,15 @@ async def _land_batch(
     try:
         await _insert_batch(state, ch, on_send=mark_sent, on_inserted=mark_inserted)
         if state.memory_rows:
-            # A memory.delete_version, or a copy of a row a row replaces, that landed after
-            # the fence read: the rows go above it.
+            # A memory.delete_version, or a copy of the live row a key's rows replace,
+            # that landed after the fence read: the rows go above it.
             first = state.memory_rows[0]
             lifted = await lift_after_insert(
                 first["org"],
                 first["namespace"],
                 state.memory_rows,
                 state.embedding_rows,
-                read_sha=state.existing_sha,
+                read=state.existing_rows,
                 ch=ch,
             )
             if lifted:

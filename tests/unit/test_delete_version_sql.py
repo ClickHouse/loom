@@ -2176,26 +2176,35 @@ async def test_a_worker_pass_runs_at_most_its_batch(
     assert [c["done"] for c in await _recorded_checks(ch)] == [1, 1]
 
 
-def _label(row: dict[str, Any], version: int) -> dict[str, Any]:
-    """memory.apply's label of `row`: its value carried forward at a later version."""
-    return {**row, "version": version, "tags": ["reviewed"]}
+def _label(row: dict[str, Any], version: int, **protection: Any) -> dict[str, Any]:
+    """memory.apply's label of `row` (or a pin or lock of it, with `protection`): its value
+    carried forward at a later version."""
+    return {**row, "version": version, "tags": ["reviewed"], **protection}
 
 
-async def _replacing(ch: KeptCH, head_row: dict[str, Any]) -> set_commit._SetWrite:
-    """A set of a new value that read `head_row` live and drew its version 5 ms after it."""
+async def _replacing(ch: KeptCH, head_row: dict[str, Any], *, sha: str = "") -> Any:
+    """A set of a new value that read `head_row` live and drew its version 5 ms after it,
+    with `if_match_sha256` when `sha` is set."""
     await ch.insert("loom.memory", [head_row])
     w = _in_flight_set(int(head_row["version"]) + 5_000_000)
     w.existing = await _read_back(ch)
+    if sha:
+        w.input = w.input.model_copy(update={"if_match_sha256": sha})
     return w
 
 
+_CONDITIONAL = pytest.mark.parametrize("sha", ["", sha256_value("Tuesdays")])
+
+
+@_CONDITIONAL
 @pytest.mark.asyncio
-async def test_a_set_lands_above_a_label_of_the_row_it_replaces(ch: KeptCH) -> None:
+async def test_a_set_lands_above_a_label_of_the_row_it_replaces(ch: KeptCH, sha: str) -> None:
     # memory.apply labels the head while a set of a new value embeds: the label, drawn
     # after the set, keeps the value the set replaces and would hide the set's answered
-    # write. The set's fence moves it above the label.
+    # write. The set's fence moves it above the label, a conditional set too: no delete
+    # removed the row its precondition read.
     head_row = _row("Tuesdays", _FIXED_HEAD)
-    w = await _replacing(ch, head_row)
+    w = await _replacing(ch, head_row, sha=sha)
     label = _label(head_row, w.version + 5_000_000)
     await ch.insert("loom.memory", [label])
     await set_commit._lift_above_deletes(w, ch)
@@ -2203,33 +2212,113 @@ async def test_a_set_lands_above_a_label_of_the_row_it_replaces(ch: KeptCH) -> N
     assert w.version <= label["version"] + 1_000
 
 
+@_CONDITIONAL
 @pytest.mark.asyncio
-async def test_a_set_stays_under_a_later_drawn_write_of_another_value(ch: KeptCH) -> None:
-    # A concurrent write of another value is no copy of the row the set replaces: the
-    # later-drawn one wins, as before.
+async def test_a_set_is_written_again_above_a_label_that_landed_after_its_fence_read(
+    ch: KeptCH, sha: str
+) -> None:
+    # The label lands between the set's fence read and its insert: right after the insert
+    # the set's row is written again above it, and the key serves the set's value.
+    head_row = _row("Tuesdays", _FIXED_HEAD)
+    w = await _replacing(ch, head_row, sha=sha)
+    drawn = w.version
+    label = _label(head_row, w.version + 5_000_000)
+    await ch.insert("loom.memory", [w.memory_row, label])
+    assert await set_commit._lift_after_insert(w, ch) == w.memory_row["version"]
+    got = await _read_back(ch)
+    assert got is not None and got.value == "Thursdays"
+    assert drawn < label["version"] < got.version == w.version
+
+
+@pytest.mark.parametrize(
+    "protection",
+    [{"pinned": 1}, {"lock_mode": "read_only", "lock_reason": "audited"}],
+    ids=["pin", "lock"],
+)
+@pytest.mark.asyncio
+async def test_a_set_under_a_pin_or_lock_of_the_row_it_replaces_is_sent_back(
+    ch: KeptCH, protection: dict[str, Any]
+) -> None:
+    # A pin or lock taken while the set embeds keeps the value under a new protection:
+    # lifting the set over it would drop the pin or the lock. Before the insert the set is
+    # refused with a retryable 503 that stores nothing, and the retry meets the pin or the
+    # lock; a set that already landed stays under it.
+    from server.memory.store.pg_memory import ContendedBeforeCommitError
+
     head_row = _row("Tuesdays", _FIXED_HEAD)
     w = await _replacing(ch, head_row)
     drawn = w.version
-    await ch.insert("loom.memory", [_row("Fridays", drawn + 5_000_000)])
-    await set_commit._lift_above_deletes(w, ch)
-    assert w.version == drawn == w.memory_row["version"]
+    guarded = _label(head_row, drawn + 5_000_000, **protection)
+    await ch.insert("loom.memory", [guarded])
+    with pytest.raises(ContendedBeforeCommitError):
+        await set_commit._lift_above_deletes(w, ch)
+    await ch.insert("loom.memory", [w.memory_row])
+    assert await set_commit._lift_after_insert(w, ch) == drawn
+    got = await _read_back(ch)
+    assert got is not None and got.value == "Tuesdays" and got.version == guarded["version"]
 
 
 @pytest.mark.asyncio
-async def test_a_set_is_written_again_above_a_label_that_landed_after_its_fence_read(
-    ch: KeptCH,
-) -> None:
-    # The label lands between the set's fence read and its insert: right after the insert
-    # the set's row is written again above it.
-    from server.memory.app.write_fence import lift_after_insert
-
+async def test_a_set_stays_under_a_later_drawn_write_or_a_sweep(ch: KeptCH) -> None:
+    # A concurrent write of another value is no copy of the row the set replaces: the
+    # later-drawn one wins, as before. A sweep's tombstone keeps the row's hash and is no
+    # copy either: a write it caught stays under it.
     head_row = _row("Tuesdays", _FIXED_HEAD)
     w = await _replacing(ch, head_row)
-    label = _label(head_row, w.version + 5_000_000)
-    await ch.insert("loom.memory", [w.memory_row, label])
-    read_sha = {_KEY: head_row["content_sha256"]}
-    lifted = await lift_after_insert("o", "n", [w.memory_row], [], read_sha=read_sha, ch=ch)
+    drawn = w.version
+    swept = {
+        **_row("Tuesdays", drawn + 1_000_000),
+        "tombstoned_at": datetime.now(UTC).replace(tzinfo=None, microsecond=0),
+        "expire_reason": "blacklist.sweep:p1",
+        "status": "tombstoned",  # as the sweep writes it
+    }
+    for above in (swept, _row("Fridays", drawn + 5_000_000)):
+        await ch.insert("loom.memory", [above])
+        await set_commit._lift_above_deletes(w, ch)
+        assert w.version == drawn == w.memory_row["version"]
+
+
+@pytest.mark.parametrize("landed", ["before_the_fence_read", "after_it"])
+@pytest.mark.asyncio
+async def test_a_bulk_write_lands_above_a_label_of_the_row_it_replaces(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch, landed: str
+) -> None:
+    # Two entries of the key: the first restates the value read, the last replaces it, so
+    # the label keeps the value the batch replaces whichever lands first.
+    from server.memory.api.models_bulk import _BulkSetResult
+    from server.memory.app import bulk_set
+    from server.memory.app.bulk_rows import _BulkWriteState
+
+    async def _noop(*_a: Any, **_k: Any) -> int:
+        return 0
+
+    ch.create("SET enable_quantized_codec = 1", ddl("memory_embeddings"))
+    for name in ("index_late_rows", "retire_vectors_for_keys"):
+        monkeypatch.setattr(memory_repo, name, _noop)
+    monkeypatch.setattr("server.memory.app.high_fence.fence_high", _noop)
+    head_row = _row("Tuesdays", _FIXED_HEAD)
+    await ch.insert("loom.memory", [head_row])
+    state = _BulkWriteState()
+    state.existing_rows = {_KEY: await _read_back(ch)}
+    drawn = _FIXED_HEAD + 5_000_000
+    for i, value in enumerate(("Tuesdays", "Thursdays")):
+        state.memory_rows.append(_row(value, drawn + i))
+        state.results.append(_BulkSetResult(memory_key=_KEY, version=drawn + i))
+    label = _label(head_row, drawn + 5_000_000)
+    if landed == "before_the_fence_read":
+        await ch.insert("loom.memory", [label])
+    else:
+        insert = bulk_set._insert_batch
+
+        async def _label_first(*a: Any, **k: Any) -> None:
+            await ch.insert("loom.memory", [label])
+            await insert(*a, **k)
+
+        monkeypatch.setattr(bulk_set, "_insert_batch", _label_first)
+    await bulk_set._bulk_insert(ch, state)
     got = await _read_back(ch)
-    assert lifted == {(_KEY, w.version): w.memory_row["version"]}
     assert got is not None and got.value == "Thursdays"
-    assert got.version == w.memory_row["version"] > label["version"]
+    assert label["version"] < got.version == state.results[1].version
+    # Lifted before its insert, the batch is written once.
+    stored = await ch.query_all("SELECT count() AS n FROM loom.memory_versions")
+    assert stored[0]["n"] == (4 if landed == "before_the_fence_read" else 6)
