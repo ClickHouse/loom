@@ -804,11 +804,17 @@ memory the workers process has. The full index of such a tree takes about an hou
   `exports` to under the `require`, `types`, `node` or `default` condition, or a
   `types@<range>` one, as it resolves a config, or, without `exports`, each file the
   package's `typesVersions` can map the entry to under any version range, and the entry's
-  own path unless `*` maps it first), a package manifest or a lockfile converts the whole
+  own path unless `*` maps it first; for an entry that starts with `#`, each file the
+  `imports` of the nearest `package.json` maps it to, then the rest of that lookup), a
+  package manifest or a lockfile converts the whole
   index of the project (of each selected member, under an umbrella root; of every member
   when the changed config is an extended one, a referenced one or one a project is named
   by), since a `paths` alias or a package's `exports` can retarget an import in a file
-  that did not change. A window that deletes a config a tsconfig still extends runs the
+  that did not change. An `imports` target that names a package rather than a `./`
+  path can resolve to any file, and the harness does not follow it: while a config
+  extends an entry that can reach one, every window that changes a path other than a
+  TypeScript source converts those whole indexes. A window that deletes a config a
+  tsconfig still extends runs the
   indexer too, which cannot load that tsconfig: one project's pass fails instead of moving
   the watermark past the change, and under an umbrella root the member that extends it
   fails, so its files read stale.

@@ -1014,11 +1014,12 @@ async def test_a_listing_that_fails_after_a_module_did_not_build_keeps_the_water
     gone.mkdir()
 
     async def module_dirs(checkout: Path) -> list[str]:
-        return _MODULES if dirs.await_count == 1 else await listing(gone)
+        # the retry map's check, the window's modules, then `_mark_unbuilt`'s after the build
+        return _MODULES if dirs.await_count < 3 else await listing(gone)
 
     dirs = AsyncMock(side_effect=module_dirs)
     await _marking_pass(monkeypatch, tmp_path, state, "broken", {"svc/old.go"}, dirs=dirs)
-    assert dirs.await_count == 2
+    assert dirs.await_count == 3
     assert state["scip_commit_go"] == "b" * 40
     assert not _marks(state)
 

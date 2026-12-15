@@ -1,11 +1,11 @@
 """C++ full re-index, one entry per pass.
 
 An entry is due when its C++ tier has no `scip_commit` yet (the delta worker
-waits for one) or its last applied full run is `code_scip_full_every_hours` old:
-the full run heals deltas that hit the TU cap and any drift. A run that fails is
-retried 6 hours after it failed; one killed with its pod, 6 hours after it
-started. It runs under the entry lock, so the delta skips that entry meanwhile
-and every other entry stays fresh.
+waits for one) or its last full run that applied, or that a batch's later build
+superseded (`BuildSuperseded`), is `code_scip_full_every_hours` old: the full run heals
+deltas that hit the TU cap and any drift. A run that fails is retried 6 hours after it
+failed; one killed with its pod, 6 hours after it started. It runs under the entry
+lock, so the delta skips that entry meanwhile and every other entry stays fresh.
 """
 
 from __future__ import annotations
@@ -66,7 +66,8 @@ async def run_pass() -> CodeScipFullResult:
 async def _due(repo: CodeRepo, cfg: RepoConfig) -> bool:
     """No attempt within `code_scip_full_retry_s` (`FULL_AT` is a run's start, moved to its end
     when it fails; a run killed with its pod counts from its start), and
-    unseeded or last applied `every_hours` ago (0 = seed only)."""
+    unseeded or last applied, or superseded by a batch (`BuildSuperseded`), `every_hours`
+    ago (0 = seed only)."""
     now = time.time()
     started = await repo.get_state(cfg.org, cfg.namespace, FULL_AT)
     if now - float(started or 0) < settings.code_scip_full_retry_s:
