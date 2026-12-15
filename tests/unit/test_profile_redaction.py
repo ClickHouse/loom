@@ -278,7 +278,7 @@ def _redact_setup(monkeypatch: pytest.MonkeyPatch) -> _StatefulLocalCH:
     monkeypatch.setattr(redaction, "_default_client", lambda: ch)
     monkeypatch.setattr(history, "_default_client", lambda: ch)
 
-    async def in_scope(*_a: Any) -> bool:
+    async def in_scope(*_a: Any, **_k: Any) -> bool:
         return True
 
     async def head(*_a: Any, **_k: Any) -> _Head:

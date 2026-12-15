@@ -1,0 +1,591 @@
+"""The ledger row of a call addressed by a row's id is filed in the namespace that holds
+the row once the handler's check has admitted the caller on it, in the org the gate
+admitted the call in, and the row of a copy between two namespaces in the one it writes
+to. The row of an op addressed by a row's id that is filed before a handler's check named
+that namespace holds no text-class argument.
+
+Probe ops with the real ops' input models run behind the real router and MCP dispatch
+(`tests.unit.nesting_transports`), and their handlers call the real `namespace_for_id` and
+`authz.row_in_scope` over stand-in stores. The token reads namespace `n` of org `o`, and
+`(o, n)` is restricted unless a case says otherwise."""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import contextvars
+import dataclasses
+import inspect
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import BaseModel
+
+import server.memory.store as memory_repo
+import tests.unit.test_op_transport_contract as contract
+from server.auth import authz
+from server.auth.context import set_current_auth
+from server.auth.jwt import AuthInfo
+from server.core import request_work
+from server.core.errors import AuthInsufficientError, NotFoundError, register_exception_handler
+from server.identity.domain import policy_rules
+from server.insights.app import mentor
+from server.insights.store import mentor as mentor_store
+from server.memory.api.models_lifecycle import MemoryCopyToInput, MemoryCrossPromoteInput
+from server.memory.app import copy_ops
+from server.memory.app import handlers as memory_handlers
+from server.memory.app.id_namespace import namespace_for_id
+from server.memory.store import past_time as past_time_store
+from server.observability import budget, event_args, ledger
+from server.observability.event_args import TEXT_KEYS
+from server.operations import registry
+from server.operations.base import Operation, Role
+from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
+from server.transport import http as http_mod
+from server.transport._common import ledger_arguments, ledger_identity
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.nesting_transports import Transports, probe, wire
+from tests.unit.test_ledger_row_identity_strings import _endpoint
+
+MemoryUpdateByIdInput = OPERATIONS_BY_NAME["memory.update_by_id"].input_model
+MemoryRedactInput = OPERATIONS_BY_NAME["memory.redact"].input_model
+
+_MID = "11111111-1111-1111-1111-111111111111"
+_TEXT = "text-canary"
+_DIGEST = f"/{len(_TEXT)}"  # a text-class entry is `sha256:<16 hex>/<length>`
+_UPDATE = {"org": "o", "memory_id": _MID, "value": _TEXT}
+_REDACT = {"org": "o", "memory_id": _MID, "version": 3, "reason": _TEXT}
+_SERVER = Path(__file__).resolve().parents[2] / "server"
+
+
+class _Out(BaseModel):
+    found: bool = True
+
+
+class _Stopped(BaseException):
+    """Ends a call with no answer, as a cancelled request does."""
+
+
+class _Directory:
+    """The cached classification: `restricted` are the restricted (org, namespace)."""
+
+    def __init__(self, *restricted: tuple[str, str]) -> None:
+        self.restricted = set(restricted)
+
+    def is_restricted_cached(self, org: str, namespace: str) -> bool:
+        return (org, namespace) in self.restricted
+
+
+@dataclasses.dataclass
+class _Env:
+    wired: Transports
+    rows: list[Any]
+    by_id: Operation  # `namespace_for_id` finds `n`
+    in_scope: Operation  # `row_in_scope` admits the caller on `n`
+    unreached: Operation  # `row_in_scope` refuses the caller on `other`
+    fails: Operation  # raises after `namespace_for_id`
+    stops: Operation  # ends with no answer after `namespace_for_id` and a mirror mark
+
+
+@pytest.fixture
+def env(monkeypatch: pytest.MonkeyPatch) -> _Env:
+    rows: list[Any] = []
+
+    async def _holders(_org: str, _memory_id: str, **_: Any) -> list[str]:
+        return ["n", "other"]
+
+    async def _no(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    async def _none(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def _update(inp: Any) -> _Out:
+        found = await namespace_for_id(inp.org, inp.memory_id, Role.VIEWER, strong=True)
+        return _Out(found=found is not None)
+
+    async def _redact(inp: Any) -> _Out:
+        return _Out(found=await authz.row_in_scope(inp.org, "n", Role.VIEWER, files_row=True))
+
+    async def _redact_other(inp: Any) -> _Out:
+        return _Out(found=await authz.row_in_scope(inp.org, "other", Role.VIEWER, files_row=True))
+
+    async def _fail(inp: Any) -> _Out:
+        await _update(inp)
+        raise RuntimeError("the handler failed")
+
+    async def _stop(inp: Any) -> _Out:
+        await _update(inp)
+        assert request_work.mark_mirrored()
+        raise _Stopped
+
+    monkeypatch.setattr(memory_repo, "namespaces_of_id", _holders)
+    for name in ("may_be_restricted", "is_org_readable_code_namespace"):
+        monkeypatch.setattr(authz, name, _no)
+    for name in ("_lookup_grant", "claim_cap"):
+        monkeypatch.setattr(authz, name, _none)
+    monkeypatch.setattr(event_args, "directory", lambda: _Directory(("o", "n")))
+
+    def by_row(name: str, model: type[BaseModel], handler: Any) -> Operation:
+        return dataclasses.replace(probe(name, model, _Out, handler), row_scoped=True)
+
+    ops = {
+        "by_id": by_row("test.update_by_id", MemoryUpdateByIdInput, _update),
+        "in_scope": by_row("test.redact", MemoryRedactInput, _redact),
+        "unreached": by_row("test.redact_other", MemoryRedactInput, _redact_other),
+        "fails": by_row("test.update_by_id_fails", MemoryUpdateByIdInput, _fail),
+        "stops": by_row("test.update_by_id_stops", MemoryUpdateByIdInput, _stop),
+    }
+    wired = wire(monkeypatch, list(ops.values()), rows)
+    register_exception_handler(wired.app)
+    for op in ops.values():
+        monkeypatch.setitem(registry.OPERATIONS_BY_NAME, op.name, op)
+    return _Env(wired=wired, rows=rows, **ops)
+
+
+def _serve(env: _Env, op: Operation, body: dict[str, Any], transport: str, key: str = "") -> Any:
+    """`body` sent to `op` over `transport` and served: the one more row it left."""
+    before = len(env.rows)
+    if transport == "http":
+        assert env.wired.post(op, body, key).status_code == 200
+    else:
+        assert env.wired.call(op, body, key)["isError"] is False
+    (row,) = env.rows[before:]
+    assert (row.success, row.transport) == (True, transport)
+    return row
+
+
+def _tenant(row: Any) -> tuple[str, str]:
+    return row.org, row.namespace
+
+
+def _text_entries(row: Any) -> list[str]:
+    return sorted(TEXT_KEYS & set(row.args))
+
+
+_BY_ROW = [("by_id", _UPDATE, "value"), ("in_scope", _REDACT, "reason")]
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+@pytest.mark.parametrize(("probe_op", "body", "_text"), _BY_ROW)
+def test_a_call_by_id_is_filed_in_the_namespace_that_holds_the_row(
+    env: _Env, probe_op: str, body: dict[str, Any], _text: str, transport: str
+) -> None:
+    """Fails when the row of a served call addressed by a row's id, whose handler admitted
+    the caller on the namespace that holds the row (through `namespace_for_id`, or through
+    `row_in_scope` with `files_row`), is filed outside that namespace or outside the org
+    the gate admitted the call in."""
+    row = _serve(env, getattr(env, probe_op), body, transport)
+    assert _tenant(row) == ("o", "n")
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+@pytest.mark.parametrize(("probe_op", "body", "text"), _BY_ROW)
+def test_the_row_of_a_call_by_id_into_a_restricted_namespace_holds_no_text(
+    env: _Env,
+    monkeypatch: pytest.MonkeyPatch,
+    probe_op: str,
+    body: dict[str, Any],
+    text: str,
+    transport: str,
+) -> None:
+    """Fails when the row of a call by id into a restricted namespace holds a text-class
+    entry (`value`, `reason`), or loses the id it names; or when the row of the same call
+    into a namespace that is not restricted loses the entry's digest and length."""
+    op = getattr(env, probe_op)
+    row = _serve(env, op, body, transport)
+    assert _tenant(row) == ("o", "n")
+    assert _text_entries(row) == []
+    assert row.args["memory_id"] == _MID
+    monkeypatch.setattr(event_args, "directory", lambda: _Directory())
+    row = _serve(env, op, body, transport)
+    assert _tenant(row) == ("o", "n")
+    assert row.args[text].startswith("sha256:") and row.args[text].endswith(_DIGEST)
+
+
+def _is_unplaced(row: Any) -> None:
+    """The row is filed as the gate admitted the call and holds its id and no text."""
+    assert _tenant(row) == ("o", "-")
+    assert _text_entries(row) == []
+    assert row.args["memory_id"] == _MID
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+def test_a_call_by_id_whose_namespace_no_check_named_is_filed_as_admitted_without_text(
+    env: _Env, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when the row of a call to an op addressed by a row's id, filed before a
+    handler's check named the row's namespace, names another namespace than the gate
+    admitted the call in or holds a text-class entry: a call the handler admitted on no
+    namespace, a call answered from a stored result and a call refused at validation.
+    Whether the row's namespace is restricted is not known there. The id stays."""
+    # No directory restricts anything: the text is left out because no check placed it.
+    monkeypatch.setattr(event_args, "directory", lambda: _Directory())
+    wired, rows = env.wired, env.rows
+    _is_unplaced(_serve(env, env.unreached, _REDACT, transport))
+    # A keyed call is filed where its handler's check placed it, and its replay, which
+    # runs no handler, as the gate admitted it.
+    first = _serve(env, env.by_id, _UPDATE, transport, key=f"key-{transport}")
+    assert _tenant(first) == ("o", "n") and first.args["value"].endswith(_DIGEST)
+    _is_unplaced(_serve(env, env.by_id, _UPDATE, transport, key=f"key-{transport}"))
+    rows.clear()
+    refused = {**_UPDATE, "char_limit": "not-a-number"}
+    if transport == "http":
+        assert wired.post(env.by_id, refused).status_code == 422
+    else:
+        assert wired.call(env.by_id, refused)["isError"] is True
+    (row,) = rows
+    assert (row.success, row.error_code) == (False, "VALIDATION_FAILED")
+    _is_unplaced(row)
+
+
+@pytest.fixture
+def gated(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[contract._Env, list[Any]]]:
+    """Every op behind the real router and role gate, with the HTTP transport's own row
+    builder and each row appended to a list in place of its delivery."""
+    rows: list[Any] = []
+    emit = http_mod._emit_event
+    served = contract._patched_app(monkeypatch)
+    app_env = next(served)
+    monkeypatch.setattr(http_mod, "_emit_event", emit)
+    monkeypatch.setattr(ledger, "_dispatch_event", rows.append)
+    yield app_env, rows
+    served.close()
+
+
+def test_a_call_by_id_refused_at_the_role_gate_is_filed_without_text(
+    gated: tuple[contract._Env, list[Any]],
+) -> None:
+    """Fails when the row of `memory.update_by_id`, `memory.redact` or `blacklist.remove`
+    refused at the role gate, before its handler ran, holds a text-class entry (`value`,
+    `reason`) or names a namespace: no check named the namespace of the row it acts on."""
+    app_env, rows = gated
+    for name, text in (
+        ("memory.update_by_id", "value"),
+        ("memory.redact", "reason"),
+        ("blacklist.remove", "reason"),
+    ):
+        rows.clear()
+        op = OPERATIONS_BY_NAME[name]
+        body = {**contract._body(op), text: _TEXT}
+        response = contract._post(app_env, op, body, "Bearer tok-viewer")
+        assert (response.status_code, contract._code(response)) == (403, "AUTH_INSUFFICIENT")
+        (row,) = rows
+        assert (row.success, _tenant(row)) == (False, (contract.ORG, "-")), name
+        assert _text_entries(row) == [], name
+        assert "_sha256" in row.args, name
+    assert app_env.ran == []
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+def test_a_call_that_failed_after_its_check_is_filed_in_the_checked_namespace(
+    env: _Env, transport: str
+) -> None:
+    """Fails when the row of a call by id that failed after its handler's check admitted
+    the caller on the row's namespace is filed outside that namespace, or holds a
+    text-class entry while the namespace is restricted."""
+    if transport == "http":
+        assert env.wired.post(env.fails, _UPDATE).status_code == 500
+    else:
+        assert "error" in env.wired.frames(env.fails, _UPDATE, batch=False).json()
+    (row,) = env.rows
+    assert (row.success, row.error_code) == (False, "INTERNAL_ERROR")
+    assert _tenant(row) == ("o", "n")
+    assert _text_entries(row) == []
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+def test_the_interrupted_row_of_a_call_by_id_is_filed_as_the_gate_admitted_it(
+    env: _Env, transport: str
+) -> None:
+    """Fails when the `REQUEST_INTERRUPTED` row of a marked call by id that ended with no
+    answer after its handler's check names another namespace than the gate admitted the
+    call in, or holds an entry of the call's arguments: both transports take that row's
+    identity before the handler runs."""
+    with pytest.raises(_Stopped):
+        if transport == "http":
+            asyncio.run(_endpoint(env.stops, _UPDATE))
+        else:
+            env.wired.call(env.stops, _UPDATE)
+    (row,) = env.rows
+    assert (row.success, row.error_code) == (False, "REQUEST_INTERRUPTED")
+    assert (row.transport, _tenant(row)) == (transport, ("o", "-"))
+    assert sorted(key for key in row.args if key == "_sha256" or key in _UPDATE) == []
+
+
+_EVERY_ORG = AuthInfo(
+    subject="caller", org="*", namespaces=("*",), roles=(Role.WRITER,), is_service_account=True
+)
+
+
+def _in_request(admitted: tuple[str, str], check: Callable[[], None]) -> None:
+    """Run `check` as a request the gate admitted in `admitted`, by a token of every org."""
+
+    def request() -> None:
+        set_current_auth(_EVERY_ORG)
+        request_work.begin().admitted = admitted
+        check()
+
+    contextvars.copy_context().run(request)
+
+
+def _namespace(op: str, body: dict[str, Any] | None = None) -> str:
+    return ledger_identity(op, body or {})["namespace"]
+
+
+def test_the_noted_namespace_names_the_row_of_a_call_by_id_in_the_admitted_org() -> None:
+    """Fails when the namespace a handler's check noted names the row of a call outside
+    the org the gate admitted it in, or of a call to an op whose namespace the gate
+    checked and that is not addressed by a row's id; or when it does not name the row of
+    a call the gate admitted under no namespace, or of `memory.verify` and
+    `memory.apply_everywhere`, whose `namespace` the handler reads only with a key; or
+    when a note changes the org of a row."""
+
+    def no_namespace_admitted() -> None:
+        assert _namespace("memory.update_by_id") == "-"
+        request_work.note_row_namespace("elsewhere", "n")
+        assert _namespace("memory.update_by_id") == "-"
+        assert ledger_arguments("memory.update_by_id", _UPDATE, failed=False) == {
+            k: v for k, v in _UPDATE.items() if k != "value"
+        }
+        request_work.note_row_namespace("o", "n")
+        assert request_work.row_namespace() == ("o", "n")
+        for name in (
+            "memory.update_by_id",
+            "memory.copy_to",
+            "memory.cross_promote",
+            "erasure.status",
+        ):
+            assert ledger_identity(name, {})["org"] == "o", name
+            assert _namespace(name) == "n", name
+        assert ledger_arguments("memory.update_by_id", _UPDATE, failed=False) == _UPDATE
+
+    _in_request(("o", "-"), no_namespace_admitted)
+
+    def a_namespace_admitted() -> None:
+        request_work.note_row_namespace("o", "n")
+        body = {"org": "o", "namespace": "default-ns", "memory_id": _MID}
+        for name in ("memory.verify", "memory.apply_everywhere"):
+            assert _namespace(name, body) == "n", name
+        assert _namespace("stewardship.review", body) == "default-ns"
+
+    _in_request(("o", "default-ns"), a_namespace_admitted)
+
+    def no_org_admitted() -> None:
+        request_work.note_row_namespace("o", "n")
+        filed = ledger_identity("erasure.status", {"erasure_id": "e1"})
+        assert (filed["org"], filed["namespace"]) == ("-", "-")
+        assert ledger_arguments("erasure.status", {"erasure_id": "e1"}, failed=False) == {}
+
+    _in_request(("-", "-"), no_org_admitted)
+
+    # Outside a request there is no bag to keep a note in.
+    with request_work.http_owner({"type": "http"}):
+        request_work.note_row_namespace("o", "n")
+        assert request_work.row_namespace() is None
+
+
+@pytest.mark.parametrize(
+    ("reach", "filed"),
+    [
+        ({"gone": True}, ("o", "gone")),
+        ({"gone": True, "other": True}, None),
+        ({}, None),
+        ({"gone": True, "other": None}, None),
+    ],
+)
+def test_a_read_of_the_past_by_id_notes_the_one_namespace_whose_history_holds_it(
+    monkeypatch: pytest.MonkeyPatch, reach: dict[str, bool | None], filed: tuple[str, str] | None
+) -> None:
+    """Fails when a read of the past by id notes, for the call's ledger row, another
+    namespace than the one reachable namespace whose history holds the id, or notes one
+    when the caller reaches two of them, none, or one whose grant could not be read."""
+
+    async def _holders(_org: str, _memory_id: str) -> list[str]:
+        return ["gone", "other"]
+
+    async def _reach(_org: str, namespace: str) -> bool | None:
+        return reach.get(namespace, False)
+
+    monkeypatch.setattr(past_time_store, "namespaces_of_id", _holders)
+    monkeypatch.setattr(authz, "row_reach", _reach)
+    monkeypatch.setattr("server.auth.fail_closed.note_answered_unverified", lambda: None)
+
+    async def read() -> tuple[str | None, tuple[str, str] | None]:
+        request_work.begin()
+        answer = await memory_handlers._history_namespace_of_id("o", _MID)
+        return answer, request_work.row_namespace()
+
+    assert asyncio.run(read()) == (filed[1] if filed else None, filed)
+
+
+@pytest.mark.parametrize("op", ["memory.copy_to", "memory.cross_promote"])
+@pytest.mark.parametrize("admitted_on_destination", [True, False])
+def test_a_copy_between_namespaces_is_filed_in_the_one_it_writes_to(
+    monkeypatch: pytest.MonkeyPatch, op: str, admitted_on_destination: bool
+) -> None:
+    """Fails when a copy between two namespaces notes another namespace for its row than
+    the one it writes to, once the caller is admitted on it; or notes one when the caller
+    is refused on the destination, the check of the source having passed."""
+
+    async def _reach(_org: str, namespace: str, _role: Role) -> bool:
+        return namespace == "source" or admitted_on_destination
+
+    async def _refusal(message: str, *_a: Any) -> AuthInsufficientError:
+        return AuthInsufficientError(message)
+
+    async def _absent(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(authz, "row_reach", _reach)
+    monkeypatch.setattr(authz, "scope_refusal", _refusal)
+    monkeypatch.setattr(memory_repo, "get_by_id", _absent)
+    monkeypatch.setattr(memory_repo, "get_by_key", _absent)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: object())
+    ends = {"from_org": "o", "from_namespace": "source", "to_namespace": "destination"}
+    noted: list[tuple[str, str] | None] = []
+
+    async def copy() -> None:
+        set_current_auth(_EVERY_ORG)  # in the task's own context
+        request_work.begin()
+        try:
+            if op == "memory.copy_to":
+                await copy_ops.handle_memory_copy_to(MemoryCopyToInput(**ends, memory_key="k"))
+            else:
+                await copy_ops.handle_memory_cross_promote(
+                    MemoryCrossPromoteInput(**ends, from_memory_id=_MID)
+                )
+        finally:
+            noted.append(request_work.row_namespace())
+
+    # The source row is absent, so an admitted copy ends once both checks have run.
+    with pytest.raises(NotFoundError if admitted_on_destination else AuthInsufficientError):
+        asyncio.run(copy())
+    assert noted == [("o", "destination") if admitted_on_destination else None]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_namespaces_readers_see_a_call_by_id(env: _Env) -> None:
+    """On real SQL, over the row the transport filed: a history rule's leaf for the
+    namespace that holds the row counts the call by id, the namespace's cost cap reads
+    its spend, and the mentor's profile of the agent in that namespace counts it. Fails
+    when the row is filed in a namespace none of the three reads."""
+    row = _serve(env, env.by_id, {**_UPDATE, "agent": "a"}, "http")
+    filed = (row.org, row.namespace, row.agent, row.user_id, row.session_id, row.operation)
+    ch = LocalCH(
+        *(ddl(t) for t in ("namespaces", "agent_events", "agent_events_private")),
+        ddl("agent_spend_hourly"),
+        "INSERT INTO loom.agent_spend_hourly (org, namespace, scope, user_id, operation, hour, "
+        "cost_usd, ingested_hwm) VALUES ('', '', 'w', '', '', toStartOfHour(now()), 0, "
+        "now64(3) - INTERVAL 2 MINUTE)",
+        "INSERT INTO loom.agent_events (ts, ingested_at, org, namespace, agent, user_id, "
+        f"session_id, operation, success, upstream_cost_usd) VALUES (now(), now64(3), "
+        f"{', '.join(repr(v) for v in filed)}, 1, 0.5)",
+    )
+
+    async def read() -> tuple[Any, Any, Any]:
+        leaf = policy_rules.Formerly(op="formerly", within="1h", operation=[row.operation])
+        ctx = policy_rules.CallContext(
+            org="o", namespace="n", agent="a", user_id="-", session_id="-", operation="memory.set"
+        )
+        compiled = policy_rules.compile_leaf(leaf, ctx)
+        counted = await ch.query_one(compiled.sql, compiled.params)
+        spend = await budget._read([("o", "n")], users="capped", ch=ch)
+        profile = mentor_store.ProfileReads(
+            "o",
+            "n",
+            "a",
+            3600,
+            ops={"sets": (), "gets": (), "searches": (), "packs": ()},
+            limits=dict.fromkeys(("ttl", "large", "huge", "advisory", "clip", "episodic_chars"), 1),
+            ch=ch,
+        )
+        return counted, spend[("o", "n")].ops, await profile.op_counts()
+
+    counted, spent, calls = asyncio.run(read())
+    assert int(counted["n"]) == 1
+    assert spent == {row.operation: 0.5}
+    assert calls == {row.operation: 1}
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+def test_the_mentor_hint_of_a_call_by_id_is_for_the_namespace_its_row_is_filed_in(
+    env: _Env, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when the mentor hint of a served call by id is asked for another org and
+    namespace than the call's row is filed in: the namespace that holds the row once the
+    handler admitted the caller on it, and none when it admitted the caller on none."""
+    asked: list[dict[str, Any]] = []
+
+    def _hint(_op: str, _arguments: Any, _result: Any, **kw: Any) -> None:
+        asked.append(kw)
+
+    monkeypatch.setattr(mentor, "call_hint", _hint)
+    _serve(env, env.by_id, _UPDATE, transport)
+    _serve(env, env.unreached, _REDACT, transport)
+    placed, unplaced = asked
+    assert (placed["org"], placed["namespace"], placed["session_key"]) == ("o", "n", "o/n/-")
+    assert (unplaced["org"], unplaced["namespace"]) == ("o", "")
+
+
+def _calls(path: Path) -> Iterator[ast.Call]:
+    text = path.read_text()
+    if "note_row_namespace" not in text and "files_row" not in text:
+        return
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.Call):
+            yield node
+
+
+def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
+    """Fails when `request_work.note_row_namespace` is called outside the three checks
+    that note the namespace they admitted the caller on, or when a call outside
+    `server/auth/authz.py` passes `files_row` from a file other than the four handlers
+    whose check decides the namespace of the row their call acts on: a ledger row would
+    then be filed in a namespace no check admitted its caller on."""
+    notes: set[str] = set()
+    opted_in: set[str] = set()
+    for path in sorted(_SERVER.rglob("*.py")):
+        name = path.relative_to(_SERVER.parent).as_posix()
+        for call in _calls(path):
+            func = call.func
+            called = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+            if called == "note_row_namespace":
+                notes.add(name)
+            if any(keyword.arg == "files_row" for keyword in call.keywords):
+                opted_in.add(name)
+    assert notes == {
+        "server/auth/authz.py",
+        "server/memory/app/handlers.py",
+        "server/memory/app/id_namespace.py",
+    }
+    assert opted_in == {
+        "server/erasure/app/handlers.py",
+        "server/memory/app/blacklist.py",
+        "server/memory/app/copy_ops.py",
+        "server/memory/app/curation.py",
+    }
+
+
+def test_every_op_by_id_that_takes_text_files_its_row_through_its_handlers_check() -> None:
+    """Fails when an op addressed by a row's id that takes a text-class argument has a
+    handler that neither finds the row's namespace through `namespace_for_id` nor passes
+    `files_row=True` to its check, so its served row would hold no text; or when such an
+    op's input has a `namespace` field, whose row the gate places and whose call by key
+    would then lose its text: whoever adds one decides where its row is filed."""
+    takes_text = [
+        op
+        for op in ALL_OPERATIONS
+        if op.row_scoped and TEXT_KEYS & set(op.input_model.model_fields)
+    ]
+    assert sorted(op.name for op in takes_text) == [
+        "blacklist.remove",
+        "memory.redact",
+        "memory.update_by_id",
+    ]
+    for op in takes_text:
+        source = inspect.getsource(inspect.unwrap(op.handler))
+        assert "namespace_for_id(" in source or "files_row=True" in source, op.name
+        assert "namespace" not in op.input_model.model_fields, op.name

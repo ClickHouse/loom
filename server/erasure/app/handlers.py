@@ -516,15 +516,15 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
         # one's documents go no other way), so it sees that erasure's status.
         if sharing.is_collection(namespace) and authz.org_wide_admin(auth, row_org):
             return True
-        return await authz.row_in_scope(row_org, namespace, Role.VIEWER)
+        return await authz.row_in_scope(row_org, namespace, Role.VIEWER, files_row=True)
     if str(row["scope_type"]) == "user_id":
         return auth.org in ("*", row_org) and authz.org_wide_admin(auth, row_org)
     if str(row["scope_type"]) == "session":
         namespace = parse_session_scope(str(row["scope_value"])).namespace
         # Never '' here: with auth off the function answered above.
         if str(row["requester"]) == session_owner():
-            return await authz.row_in_scope(row_org, namespace, Role.VIEWER)
-        return await authz.row_in_scope(row_org, namespace, Role.ADMIN)
+            return await authz.row_in_scope(row_org, namespace, Role.VIEWER, files_row=True)
+        return await authz.row_in_scope(row_org, namespace, Role.ADMIN, files_row=True)
     # A namespace list spans namespaces, and a scoped token's authority is its
     # namespaces — org membership is a flat token's gate, never a scoped one's.
     return auth.org in ("*", row_org) and not auth.has_ns_roles()

@@ -1893,9 +1893,11 @@ def _by_id_output(row: Any, *, sha: str, omit_value: bool, **extra: Any) -> Memo
 async def _history_namespace_of_id(org: str, memory_id: str) -> str | None:
     """The one namespace whose history holds `memory_id` and that the caller reaches;
     None when it reaches none or several, or a grant could not be read. An id deleted
-    since has no live head, so a read of the past finds its namespace here."""
+    since has no live head, so a read of the past finds its namespace here and notes
+    it for the call's ledger row (`request_work.note_row_namespace`)."""
     from server.auth.authz import row_reach
     from server.auth.fail_closed import note_answered_unverified
+    from server.core import request_work
     from server.memory.store import past_time as past_time_store
 
     reachable: list[str] = []
@@ -1906,7 +1908,10 @@ async def _history_namespace_of_id(org: str, memory_id: str) -> str | None:
             return None
         if verdict:
             reachable.append(ns)
-    return reachable[0] if len(reachable) == 1 else None
+    if len(reachable) != 1:
+        return None
+    request_work.note_row_namespace(org, reachable[0])
+    return reachable[0]
 
 
 async def _memory_get_by_id_at(

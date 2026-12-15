@@ -321,7 +321,17 @@ that tenant's: its SLIs, the cost rollup and `subject_last_seen` see it there, a
 history policy's counts and the namespace's cost cap. A call that names no namespace is
 admitted against `-`, or against the deployment's code namespace when it is a code op, and
 so is every call to an op whose input has no `namespace` field. The history policy and a
-namespace's cost cap read no row filed under namespace `-`. An `org` or a `namespace` in the
+namespace's cost cap read no row filed under namespace `-`. A call addressed by a row's id
+(`memory.get_by_id`, `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by
+id, `memory.redact`, `blacklist.remove` of a namespace's pattern, `erasure.status` of the
+erasure of a namespace or of a session) is recorded under the namespace that holds the row
+once the handler has admitted the caller on it, and `memory.copy_to` and
+`memory.cross_promote` under the namespace they write to, so that namespace's counts and
+cost cap include them. A call the handler admitted on no namespace, one answered from a
+stored result, and the row of a call that ended with no answer (`REQUEST_INTERRUPTED`) are
+recorded where the gate admitted them: under `-` for an op whose input has no `namespace`
+field.
+An `org` or a `namespace` in the
 body of an op whose input has no such field names nothing on the row. A call that names no
 org and is refused before the gate is recorded under the token's org, or with no token under
 the install's own org on a single-user server, so `cost.summary`, the connected-agents view

@@ -10,10 +10,12 @@ async def namespace_for_id(
 ) -> str | None:
     """The one namespace holding a live head of `memory_id` (restored namespaces keep the
     ids) that the caller reaches with `role`; None when it reaches none or several, or a
-    holder's grant could not be read. `strong`: the holders are read current."""
+    holder's grant could not be read. `strong`: the holders are read current. The one
+    it answers is noted for the call's ledger row (`request_work.note_row_namespace`)."""
     import server.memory.store as memory_repo
     from server.auth.authz import row_reach
     from server.auth.fail_closed import note_answered_unverified
+    from server.core import request_work
 
     reachable: list[str] = []
     for ns in await memory_repo.namespaces_of_id(org, memory_id, strong=strong):
@@ -23,4 +25,7 @@ async def namespace_for_id(
             return None
         if verdict:
             reachable.append(ns)
-    return reachable[0] if len(reachable) == 1 else None
+    if len(reachable) != 1:
+        return None
+    request_work.note_row_namespace(org, reachable[0])
+    return reachable[0]

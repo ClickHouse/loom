@@ -100,6 +100,9 @@ class RequestWork:
     # resolved (a code op naming none runs in the code namespace): the ledger
     # row's tenant where the request named none.
     admitted: tuple[str, str] | None = None
+    # The (org, namespace) a handler's check admitted the caller on as the namespace
+    # of the row the call acts on (`note_row_namespace`).
+    row_namespace: tuple[str, str] | None = None
     # The call was answered from a stored idempotent result: no handler ran, so the usage
     # meter does not bill it again (`server.observability.usage_meter`).
     replayed: bool = False
@@ -292,6 +295,23 @@ def admitted_scope() -> tuple[str, str] | None:
     """Keep verified ledger attribution available when diagnostics hide the bag."""
     bag = _current.get()
     return bag.admitted if bag is not None else None
+
+
+def note_row_namespace(org: str, namespace: str) -> None:
+    """Note the (org, namespace) a handler's check just admitted the caller on as the
+    namespace of the row this call acts on. Called only where that check passed
+    (`authz.row_in_scope`, `id_namespace.namespace_for_id`); a later note replaces an
+    earlier one."""
+    bag = _current.get()
+    if bag is not None:
+        bag.row_namespace = (org, namespace)
+
+
+def row_namespace() -> tuple[str, str] | None:
+    """The pair `note_row_namespace` kept for this request; None when no handler check
+    noted one or outside a request."""
+    bag = _current.get()
+    return bag.row_namespace if bag is not None else None
 
 
 def mark_replayed() -> None:
@@ -536,8 +556,10 @@ __all__ = [
     "note_lowered_hit",
     "note_pg_statement",
     "note_pg_wait",
+    "note_row_namespace",
     "note_schema_skipped",
     "note_served_hits",
     "note_share_held",
     "note_share_wait",
+    "row_namespace",
 ]
