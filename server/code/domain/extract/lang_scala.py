@@ -104,7 +104,8 @@ _TYPES: dict[str, tuple[str, str]] = {
 }
 _FUNCTIONS = frozenset({"function_definition", "function_declaration"})
 _VALUES = frozenset({"val_definition", "var_definition"})
-# the nodes whose `name` binds a value an import may start from (`import ctx.implicits._`)
+# the nodes whose `name` binds a value: a local or a member no `bare` site names, and a value
+# an import may start from (`import ctx.implicits._`)
 _NAMED_VALUES = frozenset(
     {"parameter", "class_parameter", "binding", "val_declaration", "var_declaration"}
 )
@@ -168,11 +169,16 @@ class _ScalaWalk(LaneWalk):
     def __init__(self, pf: ParsedFile) -> None:
         super().__init__(pf)
         self.nodes: list[Any] = []  # the node of each symbol, in `symbols` order
-        # the class parameters of each type, by its index in `symbols`: locals of its `def`s
-        self._class_params: dict[int, set[str]] = {}
+        # the index in `symbols` of the definition around each symbol, -1 for none
+        self._parents: list[int] = []
+        # the value names bound in each definition's body, by its index in `symbols`, -1 for
+        # the top-level code: parameters, class parameters, `val`s and `var`s, and lambda,
+        # `case` and `for` names, whatever function, lambda or position in the body binds them
+        self._values: dict[int, set[str]] = {}
 
     def declare(self, node: Any, name: str, kind: str, frame: Frame, **kw: Any) -> Frame:
         self.nodes.append(node)
+        self._parents.append(frame.owner)
         return super().declare(node, name, kind, frame, **kw)
 
     def visit(self, node: Any, frame: Frame) -> Frame | Skip | None:
@@ -189,8 +195,10 @@ class _ScalaWalk(LaneWalk):
             name = self._declared(node)
             return self._type(node, name, kind, f"{case}{word} {name}", frame)
         elif t == "package_object":
-            sig = f"package object {self._declared(node)}"
-            return self._type(node, "package", KIND_CLASS, sig, frame)
+            declared = self._declared(node)
+            if not declared:
+                return None
+            return self._type(node, "package", KIND_CLASS, f"package object {declared}", frame)
         elif t in _FUNCTIONS:
             return self._function(node, frame)
         elif t == "given_definition":
@@ -202,13 +210,8 @@ class _ScalaWalk(LaneWalk):
                 sig = f"{'opaque ' if opaque else ''}type {name}"
                 self.declare(node, name, KIND_TYPE, frame, signature=sig, doc=self.doc_above())
             return SKIP
-        elif t == "parameter":
+        elif t in _NAMED_VALUES:
             self._local(node.child_by_field_name("name"), frame)
-        elif t == "class_parameter":
-            name = node.child_by_field_name("name")
-            if name is not None and frame.owner >= 0:
-                params = self._class_params.setdefault(frame.owner, set())
-                params.add(self.text(name).strip("`"))
         elif t in _VALUES:
             self._local(node.child_by_field_name("pattern"), frame)
         elif t == "lambda_expression":
@@ -251,21 +254,29 @@ class _ScalaWalk(LaneWalk):
 
     def _local(self, node: Any, frame: Frame) -> None:
         """Every identifier a parameter, a pattern or a lambda's parameters bind joins the
-        locals of the function or the top-level code it is read in; a member is no local."""
-        if node is None or not self.in_body(frame):
-            return
-        stack = [node]
-        while stack:
-            n = stack.pop()
-            if n.type == "identifier":
-                frame.locals.add(self.text(n).strip("`"))
-            else:
-                stack.extend(n.named_children)
+        values of the definition, or the top-level code, whose body it is read in."""
+        if node is not None:
+            self._values.setdefault(frame.owner, set()).update(_bound_names(node, self.source))
+
+    def reference_sites(self) -> list[OwnedSite]:
+        """The sites, less each `bare` one whose name the definition it is read in, one
+        around that, or the top-level code binds as a value: a member is visible throughout
+        its type's body, so only the whole walk tells."""
+        return [s for s in self.sites if s[2] != SITE_BARE or not self._bound(s[1], s[3])]
+
+    def _bound(self, name: str, owner: int) -> bool:
+        """Whether the body of `owner`, of a definition around it, or the top-level code
+        binds `name` as a value."""
+        while name not in self._values.get(owner, ()):
+            if owner < 0:
+                return False
+            owner = self._parents[owner]
+        return True
 
     def _type(self, node: Any, name: str, kind: str, sig: str, frame: Frame) -> Frame | None:
         """Declare a type, and a `heritage` site for each unqualified type its `extends`
         lists; its constructor arguments read in its frame."""
-        if not name or sig.endswith(" "):
+        if not name:
             return None
         inner = self.declare(node, name, kind, frame, signature=sig, doc=self.doc_above())
         extend = node.child_by_field_name("extend")
@@ -318,8 +329,6 @@ class _ScalaWalk(LaneWalk):
             return_type=squash(self.text(returns)) if returns is not None else "",
             doc=self.doc_above(),
         )
-        # the class's parameters are in scope in its methods
-        inner.locals.update(self._class_params.get(frame.owner, ()))
         parent = node.parent
         if parent is not None and parent.type == "extension_definition":
             # the extension's parameters (its receiver) are the function's own
@@ -549,10 +558,13 @@ def parse_scala(path: str, source: bytes) -> ParsedFile:
 def reference_sites(pf: ParsedFile) -> list[OwnedSite]:
     """(line, name, kind, symbol) of every `call`, `bare`, `new` and `heritage` site, in
     source order, with the index in `pf.symbols` of the definition it is read in, -1 for
-    the file's top-level code: the parse's walk run again over its tree."""
+    the file's top-level code: the parse's walk run again over its tree. A `bare` call of a
+    value is none (`_ScalaWalk.reference_sites`)."""
     if pf.tree is None:
         return []
-    return _ScalaWalk(pf).run().sites
+    walk = _ScalaWalk(pf)
+    walk.run()
+    return walk.reference_sites()
 
 
 __all__ = [

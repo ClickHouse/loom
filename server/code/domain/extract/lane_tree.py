@@ -5,11 +5,13 @@ A lane subclasses `LaneWalk` with its own `visit`. `parse_<lang>` runs the walk 
 symbols, and `reference_sites` runs the same walk again over the same tree for the sites:
 the walk is deterministic, so each site's owner index lines up with `pf.symbols`.
 
-Qualified names are file-scoped, `<dotted file scope>::<Type>[::<Nested>]::<member>`, with
-`::` as the only separator: the shape `members_of` and the dispatch hierarchy walk read, and
-two files that declare one namespace and class keep apart in `code_symbols`, whose sort key
-holds no path. A lane whose language spells members after a `.` (Scala, as Java and the JVM
-compiler tier do) sets `MEMBER_SEPARATOR`: `<dotted file scope>::<Type>.<Nested>.<member>`.
+Qualified names are file-scoped, `<dotted file scope>::<Type>[::<Nested>]::<member>`: `::`
+follows the file scope and, unless a lane sets `MEMBER_SEPARATOR`, also joins the enclosing
+names, the shape `members_of` and the dispatch hierarchy walk read. Two files that declare
+one namespace and class keep apart in `code_symbols`, whose sort key holds no path. A lane
+whose language spells members after a `.` (Scala, as Java and the JVM compiler tier do) sets
+`MEMBER_SEPARATOR` to `.`: `<dotted file scope>::<Type>.<Nested>.<member>`, which those
+readers also read.
 
 The route modules of these lanes (`cs_routes`, `php_routes`) collect a file's `http_route`
 facets in a `RouteFacets` and read call and attribute arguments with `arguments`.

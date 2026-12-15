@@ -266,6 +266,9 @@ wildcard. A name a library import, a library wildcard or Scala's implicit import
 `Predef`, `java.lang`) give binds nothing. Because Scala lets a wildcard import shadow the
 file's own package, a wildcard not known to be a repository package leaves every type name
 the file neither declares nor imports by name without an edge, its own package's included. A
+type name declared both in a package the file imports with a wildcard and in its own
+package, or in its own package and an enclosing one (`package a.b` then `package c`), binds
+to neither: an import counts for the whole file, whatever block it is written in. A
 type name imported by name has no edge, and a wildcard is known to be a repository package
 only when its directory declares one of the file's type names, so a repository object's
 wildcard (`import com.acme.syntax._`) also leaves those names without an edge. A file

@@ -179,19 +179,30 @@ def test_parameters_and_top_level_values_are_no_site() -> None:
     src = b"""class Retry(op: () => Int, val label: String)(implicit ec: Ec) {
   def run(): Int = op() + render()
   def nested(): Int = { def inner() = op(); inner() }
+  val first = op()
+  val f = (cb: Int => Int) => cb(1)
+  def head = items(0)
+  val items = Seq(1)
 }
+trait Conf { val cfg: Map[String, String]; def url = cfg("url") }
+class Outer(cfg: Map[String, String]) { class Inner { def url = cfg("url") } }
+class Sibling { def a = run(); def b = { val run = 1; run } }
 val fmt = (x: Int) => x
 fmt(1)
 List(1).foreach { g => g() }
 build()
 """
-    # a class parameter is in scope in the class's methods, and a value or a lambda
-    # parameter of the top-level code in the code after it
+    # a value of the definition a call is read in, of one around it or of the top-level
+    # code, in any position: a class parameter in a field initializer or a nested class's
+    # method, a lambda parameter in a field, a member `val` or `val` declaration called with
+    # apply; a sibling method's local is not in scope
     assert reference_sites(parse_scala("src/R.scala", src)) == [
         (2, "render", "bare", 1),
         (3, "inner", "bare", 2),
-        (7, "List", "new", -1),
-        (8, "build", "bare", -1),
+        (7, "Seq", "new", 0),
+        (11, "run", "bare", 11),
+        (14, "List", "new", -1),
+        (15, "build", "bare", -1),
     ]
 
 
@@ -275,6 +286,18 @@ def test_f1_a_repository_wildcard_is_read_through_its_directory() -> None:
     # a `given` import brings instances, never a type: the own package alone, which holds
     # no `Item`
     assert _bound(_use(body, head="import com.acme.model.given"), table, present) == set()
+    # a name of both the wildcard's package and the own package: the import may sit in a
+    # definition the site is outside of, so neither, though only the class is constructible
+    trait = ("trait", "src.main.scala.com.acme.model.Order::Order", "interface")
+    own = ("own", "src.main.scala.com.acme.billing.Order::Order", "class")
+    orders = {"src/main/scala/com/acme/model/Order.scala", f"{PKG}/Order.scala"}
+    anonymous = _use("object Use { val o = new Order {} }", head="import com.acme.model._")
+    assert _bound(anonymous, {"Order": [trait, own]}, orders) == set()
+    # the own package imported with a wildcard is one origin
+    own_wildcard = _use("object Use { val o = new Order {} }", head="import com.acme.billing._")
+    assert _bound(own_wildcard, {"Order": [trait, own]}, orders) == {
+        ("calls", _qn("Use", USE), own[1], 0.6)
+    }
 
 
 def test_f1_another_language_of_the_same_name_binds_nothing() -> None:

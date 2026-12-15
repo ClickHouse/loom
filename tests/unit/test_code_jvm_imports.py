@@ -168,7 +168,26 @@ def test_scala_names_come_from_the_packages_in_force_and_repository_wildcards() 
     # a wildcard whose directory declares a candidate opens it beside the own package
     model_wildcard = _wildcard(SCALA, "com.acme.model")
     origins = _scala_origins([model_wildcard], table, present)
-    assert origins.candidates("Item", [own, model, other]) == [own, model]
+    assert origins.candidates("Item", [model, other]) == [model]
+    assert origins.candidates("Item", [own, other]) == [own]
+    # a name of both, whatever kinds they are: an import is read file-wide, and outside a
+    # definition that holds the wildcard the own package's type is in force
+    trait = ("trait", "src.main.scala.com.acme.model.Item::Item", "interface")
+    assert origins.candidates("Item", [own, model, other]) == []
+    assert origins.candidates("Item", [trait, own]) == []
+    # the own package imported with a wildcard is one origin: every candidate stays
+    own_wildcard = _scala_origins([_wildcard(SCALA, "com.acme.billing")], table, present)
+    assert own_wildcard.candidates("Item", [own, other]) == [own]
+    # an inner package and an outer one of a chain are two origins
+    outer = ("outer", "src.main.scala.com.acme.Item::Item", "class")
+    chain = _scala_origins(
+        [],
+        table,
+        {*present, "src/main/scala/com/acme/Item.scala"},
+        packages=("com.acme.billing", "com.acme"),
+    )
+    assert chain.candidates("Item", [outer]) == [outer]
+    assert chain.candidates("Item", [own, outer]) == []
     # a type of package scala or java.lang has none; nor does a tree with an error
     assert (
         origins.candidates(
@@ -195,7 +214,9 @@ def test_scala_object_wildcard_opens_its_file_once_it_resolves() -> None:
     unresolved = _scala_origins([imp], {"Item": [own, inner]}, present)
     assert unresolved.candidates("Item", [own, inner]) == []
     resolved = _scala_origins([imp], {"Item": [own, inner]}, present, includes=(syntax,))
-    assert resolved.candidates("Item", [own, inner]) == [own, inner]
+    assert resolved.candidates("Item", [inner]) == [inner]
+    # the object's member and the own package's type: two origins
+    assert resolved.candidates("Item", [own, inner]) == []
 
 
 def test_scala_directory_scopes_read_as_written() -> None:

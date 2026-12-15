@@ -62,8 +62,8 @@ _DISPATCH_CLASS_KINDS = ("class", "struct", "enum", "type_extension", "record")
 
 def _type_and_member(q: str, path: str) -> tuple[str, str] | None:
     """(type, member) of a method's qualified name: split at the last `::`, or for a Java
-    row at the last `.` after it (`m::Outer.Inner.run` → (`m::Outer.Inner`, `run`)); None
-    for a definition outside every type."""
+    or Scala row at the last `.` after it (`m::Outer.Inner.run` → (`m::Outer.Inner`,
+    `run`)); None for a definition outside every type."""
     if path.endswith(_DOT_MEMBER_SUFFIXES):
         scope, sep, tail = q.rpartition("::")
         owner, dot, member = tail.rpartition(".")
