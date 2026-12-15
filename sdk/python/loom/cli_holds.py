@@ -32,6 +32,7 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final, TextIO
 
+from loom import cli_output
 from loom.cli_curator import _line, _session, _session_options
 from loom.errors import LoomError
 
@@ -610,6 +611,8 @@ def _confirm_at_terminal(
     preview = asyncio.run(_call(args, base_url, {**body, "dry_run": True}))
     would_run = preview.get("would_run") or {}
     _print(args, preview_lines(args, preview.get("hold") or {}, would_run))
+    # The preview's notes (fields not applied, parts unread) come before the person confirms.
+    cli_output.print_notes(preview)
     verb = "release" if args.holds_cmd == "release" else "apply"
     with contextlib.redirect_stdout(_text_out(args)):  # input() writes its prompt there
         typed = input(f"Type {hold_label(args)} to {verb} it: ").strip().upper()
@@ -652,4 +655,5 @@ def _answered(args: argparse.Namespace, answer: Any) -> int:
         print(json.dumps(answer, indent=2, default=str))
     else:
         _print(args, _render(args, answer))
+        cli_output.print_notes(answer)
     return 0

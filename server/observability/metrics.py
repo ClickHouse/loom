@@ -78,6 +78,7 @@ _hidden_reads: Any = None
 _hidden_spans_stale: Any = None
 _person_only_refusals: Any = None
 _hidden_recheck: Any = None
+_turn_map_writes: Any = None
 _enumeration_shaped: Any = None
 _attribute_tagged: Any = None
 _graph_support_rereads: Any = None
@@ -88,6 +89,7 @@ _run_progress_parts: Any = None
 _run_active_rows: Any = None
 _run_intent_overlaps: Any = None
 _run_links_resolved: Any = None
+_code_why_verdicts: Any = None
 _op_cost: Any = None
 _op_tokens: Any = None
 _llm_fallback: Any = None
@@ -154,6 +156,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_memory_instruments(meter)
         _init_anchor_instruments(meter)
         _init_hidden_text_instruments(meter)
+        _init_discussion_instruments(meter)
         _init_procedure_instruments(meter)
         _init_run_instruments(meter)
         _init_build_cost_instruments(meter)
@@ -415,6 +418,17 @@ def _init_hidden_text_instruments(meter: Any) -> None:
     )
 
 
+def _init_discussion_instruments(meter: Any) -> None:
+    """The instruments of meeting and chat documents."""
+    global _turn_map_writes
+    _turn_map_writes = meter.create_counter(
+        name="loom.knowledge.turn_map.writes",
+        description="Turn maps written beside a stored meeting or chat document, by outcome: "
+        "written, or deferred when the map insert failed after the document's row",
+        unit="1",
+    )
+
+
 def _init_procedure_instruments(meter: Any) -> None:
     """The procedure plane instruments."""
     global _procedure_runs, _procedure_evolve
@@ -437,6 +451,7 @@ def _init_procedure_instruments(meter: Any) -> None:
 def _init_run_instruments(meter: Any) -> None:
     """The run coordination instruments."""
     global _run_progress_parts, _run_active_rows, _run_intent_overlaps, _run_links_resolved
+    global _code_why_verdicts
     # The parts of each run.progress call (its live state, its checks, its commits and pull
     # request), by whether they were applied: a rising share not applied means clients
     # report on runs that are closed, not theirs or without a repository, or past a run's
@@ -465,6 +480,15 @@ def _init_run_instruments(meter: Any) -> None:
     _run_links_resolved = meter.create_counter(
         name="loom.run.links.resolved",
         description="Pending run commits resolved to a pull request or a direct push, by source",
+        unit="1",
+    )
+    # The code.why answers, by verdict and by whether a linked run was left out for the
+    # caller (`hidden_linked`, never in the answer): a high share of `no_readable_run`
+    # with hidden linked runs means runs are kept in namespaces their readers' teammates
+    # cannot read.
+    _code_why_verdicts = meter.create_counter(
+        name="loom.code_why.verdict",
+        description="code.why answers, by verdict and whether a linked run was left out",
         unit="1",
     )
 
@@ -1237,6 +1261,18 @@ def record_hidden_read(*, op: str, stale: bool) -> None:
         pass
 
 
+@public_only
+def record_turn_map_write(*, outcome: str, n: int = 1) -> None:
+    """`n` ticks of `loom.knowledge.turn_map.writes`; `outcome` is written or deferred.
+    Never raises."""
+    if _turn_map_writes is None:
+        return
+    try:
+        _turn_map_writes.add(n, attributes={"outcome": str(outcome)[:16]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def record_person_only_refusal(*, act: str, why: str) -> None:
     """One person-only act refused (`why`: agent, or mcp for a call not over HTTP)."""
     if _person_only_refusals is None:
@@ -1394,6 +1430,21 @@ def record_run_link_resolved(*, source: str) -> None:
         return
     try:
         _run_links_resolved.add(1, attributes={"source": source})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_code_why_verdict(*, verdict: str, hidden_linked: bool) -> None:
+    """Count one code.why answer by its verdict (`found`, `no_readable_run`, `unknown`)
+    and whether a run linked to its lines was left out for the caller."""
+    if _code_why_verdicts is None:
+        return
+    try:
+        _code_why_verdicts.add(
+            1,
+            attributes={"verdict": verdict, "hidden_linked": "true" if hidden_linked else "false"},
+        )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

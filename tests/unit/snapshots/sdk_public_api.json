@@ -571,6 +571,10 @@
             "verify_citations": [
               "body",
               "options"
+            ],
+            "why": [
+              "body",
+              "options"
             ]
           }
         },
@@ -794,6 +798,19 @@
               "options"
             ],
             "record": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "entity": {
+          "class": "EntityOps",
+          "methods": {
+            "decide": [
+              "body",
+              "options"
+            ],
+            "history": [
               "body",
               "options"
             ]
@@ -2825,6 +2842,15 @@
           "base_namespace",
           "pr_number",
           "limit"
+        ],
+        "why": [
+          "path",
+          "start_line",
+          "end_line",
+          "repo",
+          "at_commit",
+          "limit_prs",
+          "namespace"
         ]
       }
     },
@@ -3395,7 +3421,9 @@
           "lines",
           "known_as_of",
           "revision",
-          "include_hidden"
+          "include_hidden",
+          "include_turns",
+          "turns_cursor"
         ],
         "grep": [
           "pattern",
@@ -4345,6 +4373,7 @@
           "actors",
           "clients",
           "task_id",
+          "pr_number",
           "closed_within_seconds",
           "stuck_idle_seconds",
           "limit"

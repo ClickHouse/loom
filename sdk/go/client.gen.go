@@ -446,6 +446,9 @@ type CodeCoverageWatchInput = wire.CodeCoverageWatchInput
 // CodeCoverageWatchOutput is the response from code.coverage.watch.
 type CodeCoverageWatchOutput = wire.CodeCoverageWatchOutput
 
+// CodeDecisionRef is a model used by Loom operations.
+type CodeDecisionRef = wire.CodeDecisionRef
+
 // CodeDiagramInput is the request to code.diagram.
 type CodeDiagramInput = wire.CodeDiagramInput
 
@@ -790,6 +793,12 @@ type CodeVerifyInput = wire.CodeVerifyInput
 
 // CodeVerifyOutput is the response from code.verify.
 type CodeVerifyOutput = wire.CodeVerifyOutput
+
+// CodeWhyInput is the request to code.why.
+type CodeWhyInput = wire.CodeWhyInput
+
+// CodeWhyOutput is the response from code.why.
+type CodeWhyOutput = wire.CodeWhyOutput
 
 // CodeWorkerStatus is a model used by Loom operations.
 type CodeWorkerStatus = wire.CodeWorkerStatus
@@ -1394,6 +1403,12 @@ type DigestRow = wire.DigestRow
 // DirectoryPrefix is a model used by Loom operations.
 type DirectoryPrefix = wire.DirectoryPrefix
 
+// DiscussionDocument is a model used by Loom operations.
+type DiscussionDocument = wire.DiscussionDocument
+
+// DiscussionParticipant is a model used by Loom operations.
+type DiscussionParticipant = wire.DiscussionParticipant
+
 // DocumentChecksHeld is a model used by Loom operations.
 type DocumentChecksHeld = wire.DocumentChecksHeld
 
@@ -1585,6 +1600,12 @@ type FindingSection = wire.FindingSection
 
 // Gap is a model used by Loom operations.
 type Gap = wire.Gap
+
+// GlossaryDefinition is a model used by Loom operations.
+type GlossaryDefinition = wire.GlossaryDefinition
+
+// GlossaryResult is a model used by Loom operations.
+type GlossaryResult = wire.GlossaryResult
 
 // GrantEntry is a model used by Loom operations.
 type GrantEntry = wire.GrantEntry
@@ -2654,6 +2675,12 @@ type LineageSupporter = wire.LineageSupporter
 // LinkWarningOut is a model used by Loom operations.
 type LinkWarningOut = wire.LinkWarningOut
 
+// LinkedRequirement is a model used by Loom operations.
+type LinkedRequirement = wire.LinkedRequirement
+
+// LinkedRun is a model used by Loom operations.
+type LinkedRun = wire.LinkedRun
+
 // LiveSearchHit is a model used by Loom operations.
 type LiveSearchHit = wire.LiveSearchHit
 
@@ -2668,6 +2695,9 @@ type LiveSourceRef = wire.LiveSourceRef
 
 // LostName is a model used by Loom operations.
 type LostName = wire.LostName
+
+// LowConfidenceSpan is a model used by Loom operations.
+type LowConfidenceSpan = wire.LowConfidenceSpan
 
 // LowPrecision is a model used by Loom operations.
 type LowPrecision = wire.LowPrecision
@@ -5093,6 +5123,9 @@ type TuneProposal = wire.TuneProposal
 // TuneUndo is a model used by Loom operations.
 type TuneUndo = wire.TuneUndo
 
+// Turn is a model used by Loom operations.
+type Turn = wire.Turn
+
 // TurnUsage is a model used by Loom operations.
 type TurnUsage = wire.TurnUsage
 
@@ -5221,6 +5254,9 @@ type WebhookRemoveInput = wire.WebhookRemoveInput
 
 // WebhookRemoveOutput is the response from webhook.remove.
 type WebhookRemoveOutput = wire.WebhookRemoveOutput
+
+// WhyPr is a model used by Loom operations.
+type WhyPr = wire.WhyPr
 
 // WorkerAccountChoice is a model used by Loom operations.
 type WorkerAccountChoice = wire.WorkerAccountChoice
@@ -6714,6 +6750,20 @@ func (s CodeService) VerifyCitations(ctx context.Context, text string, opts ...O
 		in.Org = Ptr(s.client.identity.Org)
 	}
 	return callOperation[CodeVerifyCitationsOutput](s.client, ctx, "code.verify_citations", in)
+}
+
+// Why calls code.why.
+func (s CodeService) Why(ctx context.Context, in CodeWhyInput) (*CodeWhyOutput, error) {
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeWhyOutput](s.client, ctx, "code.why", in)
 }
 
 // BudgetSet calls collection.budget_set.
@@ -12749,6 +12799,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.trace":                             {idempotent: true, readOnly: true},
 	"code.verify":                            {idempotent: true, readOnly: true},
 	"code.verify_citations":                  {idempotent: true, readOnly: true},
+	"code.why":                               {idempotent: true, readOnly: true},
 	"collection.budget_set":                  {idempotent: true, readOnly: false},
 	"collection.create":                      {idempotent: true, readOnly: false},
 	"collection.delete":                      {idempotent: true, readOnly: false},

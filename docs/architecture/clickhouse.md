@@ -2148,7 +2148,8 @@ bundle and older versions.
 
 - **The retired-version purge** (`knowledge_retired_purge`,
   `server/knowledge/workers/retired_purge.py`) deletes the chunk rows of the replaced
-  versions of documents of class `imported`. Hourly, it walks
+  versions of documents of class `imported`, and the turn maps of the revisions those
+  documents no longer serve. Hourly, it walks
   `loom.chunk_supersessions FINAL` by its sort key from the pass cursor, 5,000 rows a
   read, for the versions retired longer ago than
   `knowledge_retired_version_purge_seconds`. For each `(org, namespace)` of a batch it
@@ -2159,7 +2160,24 @@ bundle and older versions.
   `knowledge.restore` that lands between the two reads: it stamps the document's row
   with its clock, removes the supersession rows of the delete it undoes and then
   writes the row, so the version the walk read as retired is live under a row stamped
-  inside that time. For the rest it runs a lightweight delete of their chunks, waiting
+  inside that time. For each of the other documents the same read answers its revision
+  and whether its row is a delete. Before any chunk of the namespace's batch, the pass
+  reads the revisions `loom.discussion_turns` holds at those addresses
+  (`SELECT DISTINCT source_uri, revision`, no `FINAL`) and deletes the maps of every
+  revision below the document's, and of the document's own revision when its row is a
+  delete past the restore window, waiting for every replica:
+
+  ```sql
+  DELETE FROM loom.discussion_turns
+  WHERE org = {org:String} AND namespace = {namespace:String}
+    AND (source_uri, revision) IN {pairs:Array(Tuple(String, UInt64))}
+  ```
+
+  The maps are judged on that one read: a revision above it was written since and
+  stays, and a document deleted after it, which `knowledge.restore` can still bring
+  back, keeps the map of its last revision. They go before the chunks because the walk
+  reads an address again only while retired chunks are left there. For the retired
+  versions of those documents it then runs a lightweight delete of their chunks, waiting
   for every replica (`lightweight_deletes_sync = 2`):
 
   ```sql
@@ -2187,18 +2205,22 @@ bundle and older versions.
   64 KiB a statement.
 
   A pass is bounded three ways. After it reads a batch and before it deletes any of it,
-  it reads `system.mutations` and ends while a mutation of `chunks` or
-  `chunk_supersessions` is unfinished, and, until it has sent a delete of postings that
-  is not waited for, while one of `chunk_terms` is. After that delete the postings are
-  left out of the read: its mutation would end the pass that sent it.
-  It sends at most 16 delete statements to `chunks` and to `chunk_supersessions`, and
-  twice as many to `chunk_terms`, across every namespace. It
+  it reads `system.mutations` and ends while a mutation of `chunks`,
+  `chunk_supersessions` or `discussion_turns` is unfinished, and, until it has sent a
+  delete of postings that is not waited for, while one of `chunk_terms` is. After that
+  delete the postings are left out of the read: its mutation would end the pass that
+  sent it. It sends at most 16 lists across every namespace: each delete of turn maps
+  is one, and so is each list of versions, which sends one delete to `chunks` and one
+  to `chunk_supersessions`, and up to two to `chunk_terms`. A pass whose lists run out
+  among a batch's turn maps keeps its cursor before the batch, and the next pass deletes
+  the rest of the maps and then the chunks. It
   starts no batch past 80% of its deadline. The cursor is the last key whose deletes
   were sent, kept on the pass's `worker_status` row, and the start of the table once the
   walk is done. After a pass that stopped at its delete statements or its deadline, the
   next one starts `knowledge_retired_purge_behind_interval_seconds` (300) later instead
   of an hour later; a pass that an unfinished mutation ended waits the hour. With the
-  setting at 0 the pass sends no statement.
+  setting at 0 the pass sends no statement. The pass record counts the maps it deleted
+  under `turn_maps_purged`.
 
   The deletes mask rows: every read stops returning them at once, and their bytes leave
   when a merge rewrites the part or when `erasure_reclaim` applies the deleted mask of
@@ -2328,14 +2350,18 @@ bundle and older versions.
   worker's pass, where no request waits.
 
 - **Instance transfers** remove a transfer's stored bundle with a lightweight
-  `DELETE FROM loom.instance_transfer_parts` by transfer id, and its row's older versions
-  with one on `loom.instance_transfers` below a version
+  `DELETE FROM loom.instance_transfer_parts` by transfer id, and under ClickHouse-only its
+  row's older versions with one on `loom.instance_transfers` below a version
   (`server/identity/store/instance_transfers.py`). `instance.transfer.delete` issues both,
   and so does the erasure step `instance_transfers.drop` for every transfer that names
-  the org, at any scope. Otherwise whatever ends a transfer, or finds it ended, drops what
-  the transfer no longer keeps: a run, a part request, a read of a stored bundle an
-  erasure reached, and the worker's pass over what a run cut off left. A part is up to
-  4 MiB, so the bundle is never rewritten in place.
+  the org, at any scope; under the Postgres authority, where a transfer is a job, they
+  issue the parts' delete alone. A boot under the Postgres authority removes every version
+  of each transfer it carried into a job with one lightweight
+  `DELETE FROM loom.instance_transfers` by transfer id
+  (`server/identity/app/transfers_boot.py`). Otherwise whatever ends a transfer, or finds
+  it ended, drops what the transfer no longer keeps: a run, a part request, a read of a
+  stored bundle an erasure reached, and the worker's pass over what a run cut off left. A
+  part is up to 4 MiB, so the bundle is never rewritten in place.
 
 - **Usage counters** never mutate `loom.memory`. A reader takes the greater of the row's
   counters and its `memory_usage_totals` sums (`server/core/usage_counters.py`), and the

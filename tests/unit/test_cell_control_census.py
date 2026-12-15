@@ -284,18 +284,20 @@ GENERIC_SQL_EXCLUSIONS = {
         ("", "INSERT INTO", "{_MAP}"): 1,
         ("_scrub_link_cursors", "DELETE FROM", "{_CURSORS}"): 1,
     },
-    # A user erasure's document scrub: an UPDATE of loom.documents' person columns.
     "server/erasure/store/steps_living_documents.py": {
         ("scrub_anchor_cursors", "DELETE FROM", "{_INDEX_STATE}"): 1,
+        # A user erasure's document scrub: an UPDATE of loom.documents' person columns.
         ("scrub_document_people", "UPDATE", "{erased}"): 1,
     },
     "server/erasure/store/steps_principals.py": {
         ("rewrite_live_rows", "INSERT INTO", "{table}"): 1
     },
-    # A transfer's stored bundle bytes, and a deleted transfer's older versions, by its id.
+    # A transfer's stored bundle bytes, a deleted transfer's older versions, and every
+    # version of one a boot carried into a job, by its id.
     "server/identity/store/instance_transfers.py": {
         ("drop_parts", "DELETE FROM", "{PARTS}"): 1,
         ("drop_older_versions", "DELETE FROM", "{LEDGER}"): 1,
+        ("drop_transfers", "DELETE FROM", "{LEDGER}"): 1,
     },
     "server/insights/domain/analysis.py": {("entity_sql", "INSERT INTO", "{db}"): 1},
     "server/insights/domain/provider_prepared_ddl.py": {
@@ -354,6 +356,10 @@ GENERIC_SQL_EXCLUSIONS = {
         ("forget_published", "DELETE FROM", "{DATASETS}"): 1,
         ("copy_snapshot", "INSERT INTO", "{ROWS}"): 1,
         ("forget_snapshot", "DELETE FROM", "{ROWS}"): 1,
+    },
+    # The turn maps of revisions no document serves: a retired version's, a failed move's copy.
+    "server/knowledge/store/discussion_turns.py": {
+        ("delete_revisions", "DELETE FROM", "{TABLE}"): 1
     },
     "server/knowledge/store/document_drafts.py": {("delete", "DELETE FROM", "{TABLE}"): 1},
     "server/knowledge/store/gaps.py": {

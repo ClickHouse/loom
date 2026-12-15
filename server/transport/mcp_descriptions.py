@@ -2277,7 +2277,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`namespaces` you name, each with its state (working, waiting_on_person, stuck "
         "or unknown), the reason and since when, repository, branch, last activity and "
         "checks; your own runs first. Filter by states, mine, actors, clients, repos or "
-        "task_id; closed_within_seconds adds runs closed since.\n"
+        "task_id; closed_within_seconds adds runs closed since. One entry in repos plus "
+        "pr_number lists the runs linked to that pull request.\n"
         "WHEN: You orchestrate runs and poll which wait on a person or are stuck.\n"
         "WHEN NOT: A coding session does not need it. One run in full — run.get."
     ),

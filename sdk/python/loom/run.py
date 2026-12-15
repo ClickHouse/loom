@@ -626,6 +626,7 @@ class RunClient:
         actors: Sequence[str] | None = None,
         clients: Sequence[str] | None = None,
         task_id: str = "",
+        pr_number: int = 0,
         closed_within_seconds: int = 0,
         stuck_idle_seconds: int | None = None,
         limit: int = 100,
@@ -638,10 +639,16 @@ class RunClient:
         `checks`; the caller's own runs first (`own`, with `cwd`). `repos`,
         `states`, `mine`, `actors`, `clients` and `task_id` keep the runs that
         match; `closed_within_seconds` adds the runs closed that recently (above
-        a day only with `task_id`); `stuck_idle_seconds` replaces the
-        deployment's idle window for this call. Returns {runs, truncated,
+        a day only with `task_id` or `pr_number`); `stuck_idle_seconds` replaces
+        the deployment's idle window for this call. Returns {runs, truncated,
         namespaces_read, generated_at}. Each filter is sent only when set; a server
-        that predates the op answers 404 (`NotFound`)."""
+        that predates the op answers 404 (`NotFound`).
+
+        `pr_number`, with exactly one entry in `repos`, lists the runs linked to
+        that pull request, open or merged, in every namespace the caller reads,
+        each with `pr_numbers`. A server that cannot filter by pull request would
+        answer every run of the namespaces as though it were the pull request's;
+        the SDK raises `NotAppliedError` instead."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
@@ -659,6 +666,8 @@ class RunClient:
             payload["mine"] = True
         if task_id:
             payload["task_id"] = task_id
+        if pr_number:
+            payload["pr_number"] = pr_number
         if closed_within_seconds:
             payload["closed_within_seconds"] = closed_within_seconds
         if stuck_idle_seconds is not None:

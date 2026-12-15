@@ -636,6 +636,8 @@ reason, and, for an admin, **Allow both** on a name whose two definitions disagr
 `memory.search` serves a governed definition first when the query names its term or one of
 its aliases, marked `governed: true`. This term leg runs wherever `memory.search` runs:
 inside `memory.ask` and `context.pack`, and in `loom_search`'s memory section.
+`knowledge.search` with `glossary: true` matches a query by the same rules and under the
+same wait ([matching the namespace's glossary](../features/knowledge.md#matching-the-namespaces-glossary)).
 
 A governed hit says whether another live definition of the namespace holds one of its
 names with different text, and carries those definitions in

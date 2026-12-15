@@ -5807,6 +5807,72 @@ full stop covers it.
      it again: a walk that starts over once its cursor expires with the status rows, as
      after a rollback longer than their retention, passes every namespace it has swept.
 
+300. **Runs by PR are served by N only; clients check `ignored_args`** (`run.active`, no
+     migration): N-1 does not know `pr_number`, so it answers the call as a fleet read of
+     the namespaces named, with runs that are not the pull request's, and names
+     `pr_number` in `ignored_args`. A client checks `ignored_args` before it shows the
+     list as the pull request's runs; `APPLIED_FIELDS` names the field, so the Python and
+     TypeScript SDKs raise `NotAppliedError`, and a client sends `pr_number` only above 0.
+     N-1 refuses `closed_within_seconds` above a day without `task_id` with 422, so such a
+     call lists nothing there. Nothing is written, so a rollback leaves nothing behind.
+     The mixed-version gate does not check this rule.
+
+301. **Discussion documents keep a turn map** (`loom.discussion_turns`, migration
+     `247_discussion_turns.sql`): nothing is gated. N writes a turn map for each meeting
+     document it publishes (a Zoom transcript, a recognized Meet export), under the
+     source's claim, after the document's row; N-1 writes none and reads none. A document
+     N-1 wrote has no map for its revision: N's reads answer `time_precision: "section"`
+     and no turns. It stays so until its item changes in the store and a sync writes it
+     again, which may be never: a sync writes nothing for an unchanged item (a stored
+     Zoom transcript is not fetched again, and a Drive export is written again only when
+     its `modifiedTime` changes). N's `knowledge.get` takes `include_turns` and
+     `turns_cursor`, which N-1 ignores and names in `ignored_args` (`APPLIED_FIELDS`
+     names both, so the SDKs raise `NotAppliedError`); its answer's `discussion` is
+     absent from N-1's. A same-text rewrite N-1 runs (a reindex, `loom rechunk`) writes
+     a new revision without the map, and N's later same-text rewrites of it carry none,
+     so it too reads `section` until its item changes and is written again. N-1's
+     erasure has no step for the table:
+     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes the rows
+     in its scope written before the census. N-1's retired-version purge leaves the maps
+     of retired revisions; N's purge deletes those whose chunks N-1 has not purged yet,
+     and the rest stay, unserved, until the document is written again or erased. A
+     rollback leaves the table, which N-1 ignores.
+
+302. **Linked runs on history and briefs come from N only** (`code.history`,
+     `code.review_brief`, no migration): N-1 answers `code.history` rows with no `runs`
+     and review briefs with no `runs` and no `run_rows` in the rationale section, which a
+     client reads as no linked run, whatever the links hold; the brief's verdict is the
+     same on both builds. Nothing is written, so a rollback leaves nothing behind and no
+     erasure is affected. The mixed-version gate does not check this rule.
+
+303. **`code.why` is served by N only** (no migration): N-1 answers 404 to it, which a
+     client reads as a server that predates the op; `loom why` checks `ops.capabilities`
+     first and exits 2 naming the op. N's blame answer adds `unmapped_commits`, which an
+     N-1 replica leaves out. Nothing is written but the call's own code trace row (the
+     blame it runs in process writes none), so a rollback leaves nothing behind. The
+     mixed-version gate does not check this rule.
+
+304. **Instance transfers as jobs** (no migration; `loom.jobs`, kind `instance_transfer`):
+     under the Postgres authority N queues a transfer as a job, runs it under the job's
+     claim and fences each of its writes by the job's token, and writes no row of
+     `loom.instance_transfers`. Before a process of N serves, its boot moves each transfer
+     the ledger holds into a job of its id, as its latest version stood, and then deletes
+     its ledger rows (`server/identity/app/transfers_boot.py`), one boot at a time under a
+     Postgres lock; a job that exists is kept. N-1 queues and runs transfers in the ledger
+     under a KeeperMap lease and would neither see N's jobs nor be fenced by them: N is the
+     first release after 1.4, whose upgrade is a full stop, so no N-1 process serves beside
+     it, and the move ends before the first process of N serves. An erasure that N runs
+     before then, from the CLI during the stop, reads the ledger and refuses while it holds
+     a transfer the erasure drops: it would find no job to delete, and the boot would move
+     the transfer's map and result into a job no org row finds. A deployment moved from the
+     ClickHouse authority has its transfers moved at its first boot under the Postgres
+     authority. Under the ClickHouse authority nothing changes. A rollback is the full
+     stop's restore: N-1 reads the ledger the backup holds.
+     `tests/integration/test_instance_transfers_pg.py` and
+     `tests/integration/test_instance_transfers_ch.py` check the move, the erasure's
+     refusal before it, and that no other path of N reads the ledger; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -2,7 +2,7 @@
 
   loom docs ls [<prefix>] [--tag T ... | --all-tags T ...] [--no-tag T ...] [--since DATE]
       [--until DATE] [--order ingested|recent] [--in NS ...] [-l] [--json]
-  loom docs cat <address> [--lines A:B | --lines A: | --lines A] [-n] [--json]
+  loom docs cat <address> [--lines A:B | --lines A: | --lines A | --turns] [-n] [--json]
   loom docs grep <pattern> [<prefix> ...] [-E] [-i] [-C N] [--in NS ...] [--limit N] [--json]
 
 A path is a document's source_uri, or `knowledge:<namespace>/<source_uri>` when the command
@@ -21,11 +21,15 @@ depth, newest first and with no subfolder: by the time Loom wrote it (`ingested`
 the document's date (`recent`). `loom call knowledge.list` reaches `include_superseded`
 and `property_equals`.
 
+`cat --turns` lists a meeting's or chat's turns, each as a header line (speaker, where the
+turn starts in the recording, its UTC time and link) and then its text indented by two
+spaces; the stored text is unchanged.
+
 `ls` exits 1 when the folder holds nothing, `cat` when the document holds no line in the
-range, `grep` when no line matched; `cat` exits 2 when the document does not exist or you
-cannot read it (for a deleted document another one replaces, after naming that one or,
-with --json, printing the answer), and every command when the server does not support
-what it asked.
+range or, with --turns, no turn, `grep` when no line matched; `cat` exits 2 when the
+document does not exist or you cannot read it (for a deleted document another one
+replaces, after naming that one or, with --json, printing the answer), and every command
+when the server does not support what it asked.
 `loom knowledge` runs on the server host.
 """
 
@@ -35,6 +39,7 @@ import argparse
 import json
 import sys
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from loom._not_applied import not_applied
@@ -119,6 +124,12 @@ def add_cat_parser(actions: Any, common: argparse.ArgumentParser) -> None:
         help="lines A to B, from 1 (A: to the end, A alone: that line)",
     )
     p.add_argument("-n", dest="numbered", action="store_true", help="print path:line:text")
+    p.add_argument(
+        "--turns",
+        action="store_true",
+        help="list a meeting's or chat's turns: speaker, offset, UTC time and link, then the "
+        "turn's text (the stored text is unchanged)",
+    )
     _include_hidden_option(p)
 
 
@@ -246,9 +257,14 @@ def _ls_line(entry: Mapping[str, Any], *, qualified: bool, long: bool) -> str:
 
 async def run_cat(args: argparse.Namespace, agent: Agent) -> int:
     """The document as stored, or with --lines or -n a range of its lines."""
+    if args.turns and (args.lines is not None or args.numbered):
+        warn("cli.files.turns_alone")
+        return EXIT_FAILED
     agent.namespace, source_uri = await resolve_document(
         agent, args.address, cmd="cat", namespace=args.namespace or ""
     )
+    if args.turns:
+        return await _cat_turns(args, agent, source_uri)
     if args.lines is None and not args.numbered:
         doc = await agent.knowledge.get(source_uri, include_hidden=args.include_hidden)
         if doc is None:
@@ -296,6 +312,93 @@ async def _cat_lines(args: argparse.Namespace, agent: Agent, source_uri: str) ->
         if at > (count if end is None else min(end, count)):
             print_note_lines(said)
             return EXIT_OK if printed else EXIT_NEGATIVE
+
+
+async def _cat_turns(args: argparse.Namespace, agent: Agent, source_uri: str) -> int:
+    """The document's turns, a page of the server's at a time, until the last."""
+    cursor: str | None = None
+    printed = 0
+    while True:
+        doc = await agent.knowledge.get(
+            source_uri,
+            include_hidden=args.include_hidden,
+            include_turns=True,
+            turns_cursor=cursor,
+        )
+        if doc is None:
+            return _no_such_document(args.address)
+        if not doc.get("found"):
+            return _replaced(args, doc, namespace=agent.namespace)
+        found = doc.get("discussion")
+        if not found:
+            warn("cli.files.not_discussion", address=args.address)
+            return EXIT_NEGATIVE
+        turns = found.get("turns") or []
+        if args.json:
+            print(json.dumps(doc, indent=2, default=str))
+        else:
+            content = str(doc.get("content") or "")
+            for k, t in enumerate(turns):
+                print(_turn_header(t, found, first=printed + k == 0))
+                print("  " + line(_turn_text(content, t)))
+        printed += len(turns)
+        cursor = found.get("next_turns_cursor")
+        if not cursor:
+            break
+    if not printed:
+        precision = found.get("time_precision") or "section"
+        warn("cli.files.no_turns", address=args.address, precision=precision)
+        return EXIT_NEGATIVE
+    return EXIT_OK
+
+
+def _clock_text(ms: int) -> str:
+    """`m:ss` under an hour, `h:mm:ss` from one hour (the server's rule)."""
+    hours, rest = divmod(max(0, ms) // 1000, 3600)
+    minutes, seconds = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
+
+
+def offset_text(ms: int, precision: str, *, file: int = 1, files: int = 1) -> str:
+    """Where a turn starts, as the server words it: `12:34 into the recording`, `12:34
+    into the meeting` at a Meet export's time markers, or `0:05 into recording 2 of 2`
+    for a meeting recorded in several files, where `ms` counts from that file's start."""
+    if precision == "marker":
+        return f"{_clock_text(ms)} into the meeting"
+    if files > 1 and file >= 1:
+        return f"{_clock_text(ms)} into recording {file} of {files}"
+    return f"{_clock_text(ms)} into the recording"
+
+
+def _turn_header(turn: Mapping[str, Any], found: Mapping[str, Any], *, first: bool) -> str:
+    """A turn's header: its speaker, where it starts in the recording, its UTC time and
+    its link (a chat message's own, or the meeting's recording link on the first turn)."""
+    parts = [str(turn.get("speaker") or "") or "(no speaker)"]
+    start = turn.get("offset_start_ms")
+    if start is not None and found.get("kind") == "meeting":
+        parts.append(
+            offset_text(
+                int(start),
+                str(found.get("time_precision") or ""),
+                file=int(turn.get("recording_file") or 0),
+                files=int(found.get("recording_files") or 0),
+            )
+        )
+    said_at = turn.get("said_at")
+    if said_at:
+        parts.append(datetime.fromisoformat(str(said_at)).strftime("%Y-%m-%d %H:%M UTC"))
+    if turn.get("permalink"):
+        parts.append(str(turn["permalink"]))
+    elif first and found.get("recording_link"):
+        parts.append(f"{found['recording_link']} (opens at the start)")
+    return " · ".join(line(p) for p in parts)
+
+
+def _turn_text(content: str, turn: Mapping[str, Any]) -> str:
+    """The turn's text, its newlines folded into spaces. Ranges count code points, as
+    Python indexes a string."""
+    text = content[int(turn.get("char_start") or 0) : int(turn.get("char_end") or 0)]
+    return " ".join(text.split())
 
 
 def _range_lines(content: str, start: int, end: int) -> list[str]:

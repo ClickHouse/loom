@@ -4,6 +4,7 @@ run commits, its cursor, its writes and its failure."""
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -440,13 +441,17 @@ async def test_two_overlapping_passes_write_the_same_keys(monkeypatch: pytest.Mo
 
 @pytest.mark.asyncio
 async def test_a_failure_leaves_the_links_pending_and_is_the_passs_error(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     ch = _ch(monkeypatch, [[_pending(A)]])
     result = _result()
-    await run_links.resolve_pending(CFG, FakeRepo(fail=RuntimeError("ledger down")), result)
+    with caplog.at_level(logging.WARNING, logger=run_links.logger.name):
+        await run_links.resolve_pending(CFG, FakeRepo(fail=RuntimeError("ledger down")), result)
     assert ch.inserted("code_run_links") == []
-    assert len(result.errors) == 1 and "ledger down" in result.errors[0]
+    # The pass's error names the failure's class; its text, which may name a host or a
+    # statement, goes to the log alone.
+    assert result.errors == [f"{CFG.label} run links: RuntimeError"]
+    assert "ledger down" in caplog.text
     assert (result.links_resolved, result.links_pending) == (0, 0)
 
 

@@ -2,7 +2,7 @@
 title: Memory tools for coding agents compared
 description: ClickHouse Loom keeps memory linked to the code it is about. This page compares it with other tools using only what each project's repository or docs state.
 seo:
-  title: Memory tools for coding agents compared
+  title: Best memory tools and memory MCP servers for coding agents, compared
 ---
 
 # Memory tools for coding agents compared

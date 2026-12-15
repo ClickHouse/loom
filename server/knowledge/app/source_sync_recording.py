@@ -17,16 +17,19 @@ from __future__ import annotations
 
 import functools
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.clients import recording
 from server.core.errors import ChecksRequiredError, ValidationError
+from server.knowledge.app import discussion_writes
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
+from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap
 from server.knowledge.domain.sources import KnowledgeSource, json_object
-from server.knowledge.domain.transcripts import parse_time, parse_vtt, transcript_markdown
+from server.knowledge.domain.transcripts import parse_time, parse_vtt, recording_turn_map
 from server.settings import settings
 
 log = logging.getLogger("loom.knowledge.source_sync")
@@ -44,6 +47,14 @@ class NoTranscript(Exception):
 class TranscriptOffHost(Exception):
     """The recording's transcript link is not on the store's own hosts, so the
     token is never sent to it."""
+
+
+@dataclass(frozen=True)
+class RecordingTranscript:
+    """A recording's transcript as Markdown sections, and its turn map."""
+
+    text: str
+    turn_map: TurnMap
 
 
 @dataclass(frozen=True)
@@ -127,22 +138,42 @@ async def _zoom_listing(token: str, meeting_id: str, since: str) -> list[dict[st
                 "name": f"Meeting {meeting_id} {_day(started)}",
                 "modifiedTime": started,
                 "uri": f"https://api.zoom.us/v2/meetings/{recording.uuid_path(uuid)}/recordings",
+                "meeting_id": meeting_id,
             }
         )
     return out
 
 
-async def transcript(session: Session, item: dict[str, Any], *, max_bytes: int) -> str:
-    """The recording's transcript as Markdown sections; NoTranscript when it has none."""
+def listing_meta(f: Mapping[str, Any]) -> ItemMeta:
+    """What a listed meeting instance says of itself before its transcript is read: its
+    start is its item time. A listing names no topic and no participant."""
+    when = parse_time(str(f.get("modifiedTime") or ""))
+    return ItemMeta(
+        item_id=str(f["id"]),
+        address=str(f["uri"]),
+        item_type="meeting_transcript",
+        item_time=when,
+        title=str(f.get("name") or ""),
+        meeting_id=str(f.get("meeting_id") or ""),
+        starts_at=when,
+    )
+
+
+async def transcript(
+    session: Session, item: dict[str, Any], *, max_bytes: int
+) -> RecordingTranscript:
+    """The recording's transcript and its turn map; NoTranscript when it has none."""
     if session.provider != "zoom":
         raise recording.VendorError(_provider_error(session.provider))
-    text = await _zoom_transcript(session.token, item, max_bytes)
-    if not text:
+    got = await _zoom_transcript(session.token, item, max_bytes)
+    if got is None or not got.text:
         raise NoTranscript(str(item["id"]))
-    return text
+    return got
 
 
-async def _zoom_transcript(token: str, item: dict[str, Any], max_bytes: int) -> str:
+async def _zoom_transcript(
+    token: str, item: dict[str, Any], max_bytes: int
+) -> RecordingTranscript | None:
     found = await recording.zoom_recording(token, str(item["id"]))
     files = [
         f
@@ -152,11 +183,16 @@ async def _zoom_transcript(token: str, item: dict[str, Any], max_bytes: int) -> 
         and f.get("status", "completed") == "completed"
     ]
     if not files:
-        return ""
+        return None
     if not recording.zoom_download_allowed(str(files[0].get("download_url") or "")):
         raise TranscriptOffHost(str(item["id"]))
     vtt = await recording.zoom_download(token, str(files[0]["download_url"]), max_bytes=max_bytes)
-    return transcript_markdown(parse_vtt(vtt))
+    text, turn_map = recording_turn_map(
+        parse_vtt(vtt),
+        recording_start=parse_time(str(files[0].get("recording_start") or "")),
+        item_time=parse_time(str(item.get("modifiedTime") or "")),
+    )
+    return RecordingTranscript(text, turn_map)
 
 
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
@@ -214,8 +250,6 @@ def _settled(f: dict[str, Any]) -> bool:
     seen = parse_time(str(f.get("modifiedTime") or ""))
     if seen is None:
         return True
-    if seen.tzinfo is None:
-        seen = seen.replace(tzinfo=UTC)
     return (datetime.now(UTC) - seen).total_seconds() > SETTLE_S
 
 
@@ -232,7 +266,7 @@ async def _fetch_and_write(
     `stop`, as `sync.sync_item` expects."""
     max_bytes = int(settings.knowledge_source_sync_max_file_bytes)
     try:
-        text = await transcript(session, f, max_bytes=max_bytes)
+        got = await transcript(session, f, max_bytes=max_bytes)
     except NoTranscript:
         if _settled(f):
             return sync.give_up(f, result, "no_transcript")
@@ -259,8 +293,9 @@ async def _fetch_and_write(
         log.warning("knowledge_source_sync: reading %s failed: %s", f["id"], e)
         return sync.wait(f, result, f"fetch_failed:{type(e).__name__}", type(e).__name__)
     await sync.require_current(src)
+    item = DiscussionItem(listing_meta(f), str(f.get("name") or ""), got.text, got.turn_map, {})
     try:
-        written = await sync.write_document(src, f, f["uri"], text, ingested_format="transcript")
+        written = await discussion_writes.write_item(src, f, item, ingested_format="transcript")
     except ChecksRequiredError as e:
         return sync.hold_for_checks(f, result, e)
     except ValidationError as e:
@@ -277,9 +312,11 @@ __all__ = [
     "SETTLE_S",
     "ZOOM_LISTING_DAYS",
     "NoTranscript",
+    "RecordingTranscript",
     "Session",
     "TranscriptOffHost",
     "list_recordings",
+    "listing_meta",
     "open_session",
     "transcript",
     "turn",

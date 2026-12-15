@@ -43,6 +43,7 @@ from server.knowledge.api.models_anchors import (
     ReplacedByOut,
     ReplacesOut,
 )
+from server.knowledge.api.models_discussion import DiscussionDocument
 from server.knowledge.api.models_legal_holds import omit_none
 from server.knowledge.api.models_live_search import KnowledgeLiveResults, LiveSourceRef
 from server.knowledge.api.models_query import (
@@ -53,6 +54,7 @@ from server.knowledge.api.models_query import (
 from server.knowledge.domain.anchor_grammar import ScopeVia
 from server.knowledge.domain.answer_plan import CALCULATION_SOURCE
 from server.knowledge.domain.datasets import DatasetType
+from server.knowledge.domain.discussion import TURNS_CURSOR_CHARS
 from server.knowledge.domain.document_links import DERIVED_FROM_MAX, REPLACES_MAX
 from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
 from server.knowledge.domain.drafts import NOTE_CHARS_MAX
@@ -332,6 +334,8 @@ class _SearchHit(BaseModel):
         if self.since is None:
             for name in _PAST_TIME_HIT_FIELDS:
                 data.pop(name, None)
+        if not self.glossary_name:
+            data.pop("glossary_name", None)  # only a hit the glossary added carries it
         return data
 
     use_guidance: UseGuidance | None = None
@@ -399,6 +403,9 @@ class _SearchHit(BaseModel):
     # The query's identifier-shaped terms this chunk defines or reads (a table, a TOML
     # key path), from the exact-key leg of a hybrid search; empty otherwise.
     keys_matched: list[str] = Field(default_factory=list)
+    # With `glossary`: the name of the query's definition this passage holds, which
+    # brought it in after the ordinary hits; absent on an ordinary hit.
+    glossary_name: str = ""
     # True when the section is unanswered questions alone, or dated notes with no decision.
     noise: bool = False
     # For a chunk of a document a source's worker uploaded or an MCP worker source
@@ -572,6 +579,15 @@ class KnowledgeSearchInput(BaseModel):
     # explicit `namespace_scope: "all_mine"`, `order: "recent"`, `cursor` and
     # `live_sources` are refused with it. None = what is held now.
     known_as_of: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # Experimental: also return, after the hits, passages that hold another name of a
+    # governed definition the query names (docs/features/knowledge.md). Default off.
+    glossary: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # With `glossary`: the namespaces whose definitions are compared (at most 8, `@me` the
+    # caller's personal collection), each one the caller may read, else the call is
+    # refused (403). Empty = `namespace` alone.
+    glossary_namespaces: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(
+        default_factory=list, max_length=8, json_schema_extra=MCP_HIDDEN
+    )
     live_sources: list[LiveSourceRef] = Field(
         default_factory=list,
         max_length=3,
@@ -594,6 +610,12 @@ class KnowledgeSearchInput(BaseModel):
         if len(set(named)) != len(named):
             raise ValueError("live_sources names a source more than once")
         return v
+
+    @model_validator(mode="after")
+    def _glossary_namespaces_need_glossary(self) -> KnowledgeSearchInput:
+        if self.glossary_namespaces and not self.glossary:
+            raise ValueError("glossary_namespaces needs glossary: true")
+        return self
 
     @field_validator("source_classes")
     @classmethod
@@ -634,12 +656,43 @@ class VectorIndexSkip(BaseModel):
     reason: str
 
 
+class GlossaryDefinition(BaseModel):
+    # The governed definition a search applied: the namespace it is shared in, its key,
+    # the revision of its shared copy, the promotion that wrote that copy and the
+    # SHA-256 of the value read.
+    namespace: str
+    memory_key: str
+    version: int
+    promotion_event: str
+    content_sha256: str
+
+
+GlossaryStatus = Literal["expanded", "no_match", "ambiguous", "capped", "timed_out", "failed"]
+
+
+class GlossaryResult(BaseModel):
+    # What `glossary` did: `expanded` (the compared namespaces agree on every name the
+    # query holds; passages that hold the definition's other names were added within
+    # `top_k`, which may be none), `no_match` (the query names no governed definition),
+    # `ambiguous` (a name the query holds has different values in two compared
+    # namespaces), `capped` (a compared
+    # namespace holds more than `memory_shared_definitions_max` definitions), `timed_out`
+    # (matching ran out of its work bound or past `memory_term_leg_wait_ms`) or `failed`
+    # (reading a compared namespace's definitions, or the pass over the other names,
+    # failed). Nothing is added but under `expanded`.
+    status: GlossaryStatus
+    # `expanded`: the definition applied, one entry per compared namespace that holds it
+    # with the same value. `ambiguous`: each alternative. Empty otherwise.
+    definitions: list[GlossaryDefinition] = Field(default_factory=list)
+
+
 class KnowledgeSearchOutput(BaseModel):
     # Hits best first (empty when nothing matched): when `reranked_by` is set, the
     # reranked head in the reranker's order, then the rest by `score`; else by `score`
     # (then similarity). With `knowledge_noise_filter` on, noise sections then move
     # below the hits close to the query. With `order: "recent"`: one hit per document,
     # newest first by the document's date, then namespace and `source_uri` descending.
+    # With `glossary`, the passages it adds follow, each with its `glossary_name`.
     results: list[_SearchHit]
     # The reranker that ordered `results`; empty when no reranker ran, it failed, it ran
     # past its time limit, or it kept the fused order.
@@ -683,6 +736,20 @@ class KnowledgeSearchOutput(BaseModel):
     # What the served hits' code states compare and, when a repository document's section
     # is marked, that a branch fix clears at the merge; '' when no hit names code.
     code_note: str = ""
+    # What the request's `glossary` did; absent when the request did not send it.
+    glossary: GlossaryResult | None = None
+    # Not on the wire: the query's vector, which the glossary's pass reuses, and whether
+    # these hits miss the query (a knowledge gap), which the glossary judges again.
+    _query_vec: list[float] = PrivateAttr(default_factory=list)
+    _missed: bool = PrivateAttr(default=False)
+
+    @property
+    def query_vec(self) -> list[float]:
+        return self._query_vec
+
+    @property
+    def missed(self) -> bool:
+        return self._missed
 
     @model_serializer(mode="wrap")
     def _drop_absent_live(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -696,6 +763,8 @@ class KnowledgeSearchOutput(BaseModel):
         # `coverage` only on an answer to a request that sent `known_as_of`.
         if self.coverage is None:
             data.pop("coverage", None)
+        if self.glossary is None:
+            data.pop("glossary", None)
         return data
 
 
@@ -897,6 +966,15 @@ class KnowledgeGetInput(BaseModel):
     # Also return the passages the original hid, each listed in hidden_passages. A
     # person's token over HTTP only; refused to agents and over MCP.
     include_hidden: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Also return every turn of a meeting or chat document, 200 a page, in
+    # `discussion.turns`, each with its char range in the whole document's text; false
+    # returns the discussion fields without turns. Not with `known_as_of` or `revision`
+    # (PAST_TIME_UNSUPPORTED), nor with `lines`, whose slice the ranges would not count
+    # (VALIDATION_FAILED).
+    include_turns: bool = False
+    # The `discussion.next_turns_cursor` of the page before, to read the next 200 turns;
+    # needs include_turns. Unset reads the first page.
+    turns_cursor: str | None = Field(default=None, max_length=TURNS_CURSOR_CHARS)
 
     # Agent drafts
 
@@ -1282,6 +1360,11 @@ class KnowledgeGetOutput(BaseModel):
     # The passages present in `content` that the original hid (hidden slides and sheets,
     # and every one with include_hidden), offsets into `content`.
     hidden_passages: list[HiddenPassageOut] = Field(default_factory=list)
+    # The document's meeting or chat fields: kind, topic, participants, links, time
+    # precision and, with include_turns, a page of turns; null for any other document, on
+    # a read at a past time, and when its turn map could not be read on a read without
+    # include_turns (`degraded` names `discussion_unread`).
+    discussion: DiscussionDocument | None = None
     # The ranges of the stored text the read left out, for the marks' heading lines; not
     # served.
     _hidden_cuts: tuple[tuple[int, int], ...] = PrivateAttr(default=())

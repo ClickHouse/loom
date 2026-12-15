@@ -226,9 +226,9 @@ bundle wrote every row; the next dry run wrote none:
 
 ```console
 $ loom import-okf memory-bundle --namespace local --no-evidence
-8 rows from the bundle into dev/local: 8 written, 0 unchanged, 0 failed (0 flagged conflicted, 0 awaiting a conflict verdict, 0 re-attested as caller), 0 typed edges linked (0 unchanged)
+8 rows from the bundle into namespace local: 8 written, 0 unchanged, 0 failed (0 flagged conflicted, 0 awaiting a conflict verdict, 0 re-attested as caller), 0 typed edges linked (0 unchanged)
 $ loom import-okf memory-bundle --namespace local --dry-run --no-evidence
-dry run: 0 of 8 rows (8 unchanged), 0 raw chunks and 0 session digests would be written to dev/local, 0 typed edges would be linked (0 unchanged)
+dry run: 0 of 8 rows (8 unchanged), 0 raw chunks and 0 session digests would be written to namespace local, 0 typed edges would be linked (0 unchanged)
 ```
 
 `--prune` deletes rows an earlier import with the same `--agent` wrote whose key has
