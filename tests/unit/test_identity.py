@@ -134,6 +134,18 @@ async def test_a_hidden_name_matches_nothing_and_says_so() -> None:
     assert entry.hidden and entry.members_used == ["misc"] and entry.members_total == 1
 
 
+async def test_an_entry_lists_no_spelling_that_no_stored_node_holds() -> None:
+    """Asked `thomas`, the read also matches the spelling `thoma`, which no map row and
+    no co-occurrence names: the entry lists the cluster's stored names only. Fails when
+    an entry counts a spelling no stored node holds."""
+    ch = _ch({"tom": "thomas", "tommy": "thomas"})
+    identity = await _resolve(ch, "thomas")
+    assert "thoma" in identity.matching("thomas"), "the read still matches the spelling"
+    [entry] = identity.block()
+    assert sorted(entry.members_used) == ["thomas", "tom", "tommy"]
+    assert entry.members_total == 3
+
+
 async def test_a_namespace_in_the_window_reads_its_decisions_sequentially() -> None:
     """I11: the key read runs beside round 1; a namespace whose key is in the window reads
     round 1's decisions again with sequential consistency, and every later round's. Map

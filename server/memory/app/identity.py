@@ -169,6 +169,17 @@ class EntityIdentity:
             return None
         return next((n for n in self.matching(raw) if n in held), None)
 
+    def _stored(self, name: str) -> bool:
+        """Whether a stored node is known to hold `name`: it shares a cluster with another
+        name, or has a map row or a co-occurrence. A spelling `matching` adds that none
+        holds fails all three."""
+        cluster = self.by_name.get(name)
+        return (
+            (cluster is not None and len(cluster.names) > 1)
+            or name in self.facts.forward
+            or name in self.facts.degree
+        )
+
     def block(
         self,
         *,
@@ -203,7 +214,7 @@ class EntityIdentity:
                 continue
             if name in self.extracted or not self.widened(name):
                 continue
-            names = self.matching(name)
+            names = tuple(n for n in self.matching(name) if n == name or self._stored(n))
             if narrowed:
                 names = tuple(n for n in names if n == name or n in seen)
                 if len(names) < 2:
