@@ -223,10 +223,10 @@ state or `removed` to `deferred` while a hold covers its document; `set_state` r
 any other move before it writes, and writes only a record still stored in the state it
 was read in, so a cancellation that read a candidate never undoes a removal written over
 it since. `changed_at` is when the record entered its state: a retried removal keeps it.
-One open record (`candidate` or `deferred`) exists per
-address and cause, and a removal writes over it, or over its own `removed` record of the
-same document when it is retried. Only a privacy record in state `removed` or `purged`
-makes a privacy removal (`removals.privacy_removal`): a `deferred` one never does.
+One open record (`candidate` or `deferred`) exists per address and cause, and a removal
+writes over it, or over its own `removed` record of the same document when it is retried.
+Only a privacy record in state `removed` or `purged` makes a privacy removal
+(`removals.privacy_removal`): a `deferred` one never does.
 
 `document_removals.privacy_remove` writes the records first, then a tombstone for each
 live document through the document funnel (`knowledge.bulk_delete`'s path, review route
@@ -247,26 +247,26 @@ The `knowledge_document_purge` worker walks the privacy records in state `remove
 order and purges up to 16 batches a pass, each of at most 1,000 addresses of one
 namespace, then reads the residue and writes `purged` for each address that reads clean.
 It starts no batch past 80% of its 900-second deadline and stops while a mutation of a
-table it purges is unfinished; a pass cut by the batch bound, a full page or the
-deadline runs again after `knowledge_document_purge_behind_interval_seconds`. A batch
-that raises (a bucket that refuses a delete, a store error) is noted on the pass and
-counted `left`: its records stay `removed`, and the walk moves past it to the batches of
-the orgs after it, so a cut pass still runs again after the behind interval, while a walk
-that ends with a failed batch waits the 600-second interval before it reads those records
-again. After its batches it deletes the finished records, selecting them at most every 6
-hours; a failed selection runs again at the next pass, after the interval.
+table it purges is unfinished; a pass cut by the batch bound, a full page or the deadline
+runs again after `knowledge_document_purge_behind_interval_seconds`. A batch that raises
+(a bucket that refuses a delete, a store error) is noted on the pass and counted `left`:
+its records stay `removed`, and the walk moves past it to the batches of the orgs after
+it, so a cut pass still runs again after the behind interval, while a walk that ends with
+a failed batch waits the 600-second interval before it reads those records again. After
+its batches it deletes the finished records, selecting them at most every 6 hours; a
+failed selection or delete of finished records runs again at the next pass, after the
+interval.
 
-`document_purge.purge_documents` reads, before any delete, every version of each
-address: the revision of the live head when one is left, every `doc_id` the address
-held, and each table's floor. A whole purge (no live head) takes every version that read
-saw: its floor is one past the highest revision it read, and its version floors one past
-the highest versions, so a version written while the purge runs numbers above them and
-stays. A live
+`document_purge.purge_documents` reads, before any delete, every version of each address:
+the revision of the live head when one is left, every `doc_id` the address held, and each
+table's floor. A whole purge (no live head) takes every version that read saw: its floor
+is one past the highest revision it read, and its version floors one past the highest
+versions, so a version written while the purge runs numbers above them and stays. A live
 head whose `doc_id` is one the record removed is never treated as written again: the
-address is answered in `unremoved`, the worker tombstones it again
-(`tombstone_again`) and purges it whole at the same pass. A live head of another
-`doc_id` is a document written again, and only the versions below its revision go. Then,
-per slice of addresses that fits one form field:
+address is answered in `unremoved`, the worker tombstones it again (`tombstone_again`)
+and purges it whole at the same pass. A live head of another `doc_id` is a document
+written again, and only the versions below its revision go. Then, per slice of addresses
+that fits one form field:
 
 1. Under the Postgres authority, the document's heads, deliveries, jobs and datasets, in
    one transaction that keeps each `doc_id` as evidence (`loom.erased_documents`), so a

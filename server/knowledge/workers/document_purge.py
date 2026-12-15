@@ -30,8 +30,8 @@ writer's mutation keeps its cursor and waits its interval.
 **Finished records.** After its batches, a pass deletes the finished records (purged,
 cancelled, a released restorable deferral) 120 days after they changed, every version by
 literal key (`_clear_finished`); the selection reads every org's records, so it runs at
-most every `SWEEP_EVERY_S`, and its deletes about daily. A failed selection runs again at
-the next pass, which waits the interval even when behind.
+most every `SWEEP_EVERY_S`, and its deletes about daily. A failed selection or delete of
+finished records runs again at the next pass, which waits the interval even when behind.
 """
 
 from __future__ import annotations

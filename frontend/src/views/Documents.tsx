@@ -302,13 +302,12 @@ const ADD_WAITS = "My files is not known until the collections are loaded.";
 
 // Why a restore left the document deleted (`knowledge.restore`'s `reason`); `purged` has
 // a sentence of its own (`restoreRefusedText`).
-const RESTORE_REFUSED: Record<RestoreRefusal, string> = {
+const RESTORE_REFUSED: Record<Exclude<RestoreRefusal, "purged">, string> = {
   not_found: "the namespace no longer holds it",
   live: "a live version is already there",
   revision_mismatch: "it changed since it was deleted",
   not_restorable: "an erasure reached it, or no delete retired it",
   expired: "the delete is too old to undo",
-  purged: "it was deleted for good",
 };
 
 /** The toast of a restore that left `label` deleted. */

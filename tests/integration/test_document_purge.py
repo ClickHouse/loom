@@ -292,7 +292,7 @@ def test_the_record_keeps_the_removal_time(ch_client: Any) -> None:
 def test_a_removed_document_leaves_every_read_at_once() -> None:
     """The removal's tombstone takes the document out of `knowledge.get`, search,
     `knowledge.grep`, `context.pack` and `knowledge.citations.check` before any purge."""
-    from server.core import request_work
+    from server.core import background, request_work
     from server.knowledge.api.models_citations import KnowledgeCitationsCheckInput
     from server.knowledge.api.models_grep import KnowledgeGrepInput
     from server.knowledge.app.citations import handle_knowledge_citations_check
@@ -336,7 +336,12 @@ def test_a_removed_document_leaves_every_read_at_once() -> None:
         out = await _add(org, ns, uri, f"Vault notes.\n\nIn short, {quote}.")
         before = await reads(int(out.revision))
         await _remove(org, ns, uri)
-        return before, await reads(int(out.revision))
+        after = await reads(int(out.revision))
+        # Under the Postgres authority a read's scan slot is released by a task sent after
+        # it answers: it lands before `run` closes the pool, or it opens one on a loop
+        # that is about to close.
+        assert await background.drain_task_sets(timeout_s=10)
+        return before, after
 
     before, after = run(write_read_remove_read)
     assert all(before.values()), before
@@ -397,13 +402,11 @@ async def _fail(org: str, ns: str, ingestion_id: str) -> None:
     assert saved == "saved"
 
 
-def test_a_job_queued_since_the_removal_stays(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The job queued before the removal goes with the document; a re-upload queued after
-    the removal, before the pass or while the purge runs, has no `loom.documents` row yet
-    and keeps its job. The record still reads `purged`. Under the Postgres authority the
-    job queued before the removal stays while it is open and holds the record `removed`;
-    once it failed, the next batch takes it."""
-    org, ns, uri = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}", "notes/requeued.md"
+def _queue_around_the_removal(
+    monkeypatch: pytest.MonkeyPatch, org: str, ns: str, uri: str
+) -> tuple[tuple[int, int], list[str]]:
+    """Queue a job of the address before its removal, one after it and one while the
+    first batch runs. Answers that batch and the three job ids in that order."""
     purge_slice = document_purge._purge_slice
     queued: list[str] = []
 
@@ -421,18 +424,44 @@ def test_a_job_queued_since_the_removal_stays(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(document_purge, "_purge_slice", queue_then_purge)
     batch = run(lambda: _purge(org, ns))
     monkeypatch.setattr(document_purge, "_purge_slice", purge_slice)
+    return batch, queued
+
+
+def _only_the_removed_job_went(org: str, ns: str, uri: str, queued: list[str]) -> None:
+    """The job queued before the removal is gone, the two queued since it stay, and the
+    record reads `purged`."""
     before, after, during = queued
-    if pg.enabled():
-        assert batch == (0, 1)
-        assert run(lambda: ingest_jobs.get(org, ns, before)) is not None
-        run(lambda: _fail(org, ns, before))
-        batch = run(lambda: _purge(org, ns))
-    assert batch == (1, 0)
     jobs = {i: run(lambda i=i: ingest_jobs.get(org, ns, i)) for i in queued}
     assert jobs[before] is None
     assert jobs[after] is not None and jobs[during] is not None
     (record,) = run(lambda: _records(org, ns, "purged"))
     assert record.source_uri == uri
+
+
+@pytest.mark.skipif(pg.enabled(), reason="the ClickHouse authority's ingestion jobs")
+def test_a_job_queued_since_the_removal_stays(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The job queued before the removal goes with the document; a re-upload queued after
+    the removal, before the pass or while the purge runs, has no `loom.documents` row yet
+    and keeps its job. The record reads `purged`."""
+    org, ns, uri = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}", "notes/requeued.md"
+    batch, queued = _queue_around_the_removal(monkeypatch, org, ns, uri)
+    assert batch == (1, 0)
+    _only_the_removed_job_went(org, ns, uri, queued)
+
+
+@pytest.mark.skipif(not pg.enabled(), reason="the Postgres authority's ingestion jobs")
+def test_an_open_job_holds_the_record_until_it_ends(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under the Postgres authority the job queued before the removal stays while it is
+    open and holds the record `removed`. Once that job failed, the next batch takes it,
+    and the jobs queued since the removal stay."""
+    org, ns, uri = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}", "notes/requeued.md"
+    batch, queued = _queue_around_the_removal(monkeypatch, org, ns, uri)
+    before = queued[0]
+    assert batch == (0, 1)
+    assert run(lambda: ingest_jobs.get(org, ns, before)) is not None
+    run(lambda: _fail(org, ns, before))
+    assert run(lambda: _purge(org, ns)) == (1, 0)
+    _only_the_removed_job_went(org, ns, uri, queued)
 
 
 def test_an_indexed_documents_vector_copies_leave_at_the_windows_rebuild(ch_client: Any) -> None:

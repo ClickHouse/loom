@@ -484,11 +484,11 @@ memories that no head or revision still holds ([erasure](#erasure)): a user's pa
 the rows of a memory's other identities, and their key with them. The decision purge
 (`pg_memory.delete_pg_memory_keys`, [decision lineage](decision-lineage.md#purge)) does
 the same in the transaction that deletes its memories' rows, with the same statement
-(`pg_followers.DELETE_CONTENT_KEYS_SQL`). The deleted key stays in
-its partition's dead row until the partition is rewritten, and in the base backups and WAL
-archived before then: the ciphertext left in freed pages, the WAL and base backups is
-unreadable once that rewrite has run and those backups and WAL have expired. An org's
-deletion deletes its keys after every table a sealed row lives in.
+(`pg_followers.DELETE_CONTENT_KEYS_SQL`). The deleted key stays in its partition's dead
+row until the partition is rewritten, and in the base backups and WAL archived before
+then: the ciphertext left in freed pages, the WAL and base backups is unreadable once
+that rewrite has run and those backups and WAL have expired. An org's deletion deletes
+its keys after every table a sealed row lives in.
 
 No build writes a key or a sealed row, or rewrites a key partition, yet: the readers and
 the erasure come first. Knowledge payloads and replay answers are not sealed yet.

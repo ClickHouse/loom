@@ -99,7 +99,10 @@ async def _ids_left(org: str, ns: str, key: str, ids: list[str]) -> dict[str, in
     return out
 
 
-async def test_a_purged_decision_leaves_every_table_and_the_other_stays(org: str) -> None:
+async def _purge_one_of_two(org: str) -> tuple[str, str]:
+    """Mine the document's two decisions, purge one and check ClickHouse: no row of the
+    purged one, its edge `deleted`, a repeat that sends no second history mutation, the
+    other decision live. Answers the purged memory id and the kept one."""
     ns = "decisions"
     await lineage.add(org, ns, URI)
     keys = sorted(await lineage.mine(org, ns, URI))
@@ -140,14 +143,26 @@ async def test_a_purged_decision_leaves_every_table_and_the_other_stays(org: str
     after = await lineage.rows(org, ns)
     assert set(after) == {kept} and after[kept]["memory_id"] == kept_id
     assert {e["state"] for e in await lineage.edges(org, memory_key=kept)} == {"live"}
-    if pg.enabled():
-        assert await _pg_left(org, [gone_id]) == {"erased": 1}
-        assert (await _pg_left(org, [kept_id]))["heads"] == 1
+    return gone_id, kept_id
 
 
-async def test_every_incarnation_of_a_key_is_purged(org: str) -> None:
+@pytest.mark.skipif(pg.enabled(), reason="the Postgres authority's case checks this too")
+async def test_a_purged_decision_leaves_every_table_and_the_other_stays(org: str) -> None:
+    await _purge_one_of_two(org)
+
+
+@pytest.mark.skipif(not pg.enabled(), reason="the Postgres authority's heads and evidence")
+async def test_a_purged_decision_leaves_postgres_and_its_id_stays_as_evidence(org: str) -> None:
+    """Under the Postgres authority the purged decision has no head, revision or content
+    key left and its id is kept in `loom.erased_memories`; the other keeps its head."""
+    gone_id, kept_id = await _purge_one_of_two(org)
+    assert await _pg_left(org, [gone_id]) == {"erased": 1}
+    assert (await _pg_left(org, [kept_id]))["heads"] == 1
+
+
+async def _purge_both_incarnations(org: str) -> list[str]:
     """A key deleted and written again holds two memory ids; the purge reads both from
-    the history and deletes the rows of both."""
+    the history and deletes the ClickHouse rows of both. Answers the two ids."""
     ns = "decisions"
     await lineage.add(org, ns, URI)
     await lineage.mine(org, ns, URI)
@@ -161,8 +176,19 @@ async def test_every_incarnation_of_a_key_is_purged(org: str) -> None:
 
     await _purge(org, ns, key)
     assert await _ids_left(org, ns, key, [first_id, second_id]) == {}
-    if pg.enabled():
-        assert await _pg_left(org, [first_id, second_id]) == {"erased": 2}
+    return [first_id, second_id]
+
+
+@pytest.mark.skipif(pg.enabled(), reason="the Postgres authority's case checks this too")
+async def test_every_incarnation_of_a_key_is_purged(org: str) -> None:
+    await _purge_both_incarnations(org)
+
+
+@pytest.mark.skipif(not pg.enabled(), reason="the Postgres authority's heads and evidence")
+async def test_every_incarnation_of_a_key_leaves_postgres(org: str) -> None:
+    """Under the Postgres authority neither id keeps a head, revision or content key,
+    and both are kept in `loom.erased_memories`."""
+    assert await _pg_left(org, await _purge_both_incarnations(org)) == {"erased": 2}
 
 
 async def _write_again(org: str, ns: str, key: str) -> None:

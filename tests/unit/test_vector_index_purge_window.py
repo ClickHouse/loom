@@ -78,6 +78,33 @@ async def test_a_second_request_in_the_window_writes_nothing(held: list[IndexSta
     assert _writes(ch) == []
 
 
+@pytest.mark.parametrize("due_by_h", [None, 3])
+async def test_a_closed_window_with_its_rebuild_owed_writes_nothing(
+    held: list[IndexState], due_by_h: int | None
+) -> None:
+    """A window newer than the build's start that closed a minute ago, which no audit
+    has answered yet: a request writes nothing, so the rebuild stays owed at the next
+    audit instead of a window opened from now."""
+    held.append(_state(due_ms=HOUR_MS, past_ms=60_000))
+    ch = RecordingCH()
+    due_by = None if due_by_h is None else utc_now() + timedelta(hours=due_by_h)
+    await index_state.request_purge_within(DOCUMENT_INDEX, ORG, NS, actor="w", due_by=due_by, ch=ch)
+    assert ch.calls == []
+
+
+async def test_a_due_by_already_past_is_the_close_written(held: list[IndexState]) -> None:
+    """A removal past its purge deadline over a window that closed after it: the row it
+    writes closes at that `due_by` (the statement takes the least close; the
+    clickhouse-local case below runs it), never a window from now."""
+    held.append(_state(due_ms=HOUR_MS, past_ms=60_000))
+    ch = RecordingCH()
+    past = utc_now() - timedelta(hours=1)
+    await index_state.request_purge_within(DOCUMENT_INDEX, ORG, NS, actor="w", due_by=past, ch=ch)
+    (write,) = _writes(ch)
+    assert write.params["due_by"] == past
+    assert _purges(ch) == []
+
+
 async def test_a_request_after_the_windows_rebuild_opens_a_new_one(held: list[IndexState]) -> None:
     # the windowed request is older than the build's start: answered already
     held.append(_state(started_ms=HOUR_MS, due_ms=13 * HOUR_MS, past_ms=HOUR_MS))
@@ -155,6 +182,7 @@ _CLOSES_IN = (
         (-3600, None, vi.PURGE_WINDOW_SECONDS),
         (7200, 1800, 1800),
         (3600, 7200, 3600),
+        (-60, -3600, -3600),
     ],
     ids=[
         "a pending close stays",
@@ -162,6 +190,7 @@ _CLOSES_IN = (
         "a close a rebuild answered opens the window",
         "a sooner due_by pulls it in",
         "a later due_by keeps the pending close",
+        "a due_by already past is the close",
     ],
 )
 def test_the_write_keeps_a_pending_window_that_closes_sooner(
