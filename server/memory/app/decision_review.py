@@ -457,7 +457,8 @@ async def sync_projection(
     is gone). An upgrade record (an attestation a build
     without decision reviews wrote after every record) is stored before any rewrite, which
     would otherwise erase the only trace of that confirmation. A head that moved is read
-    again, at most PROJECTION_ATTEMPTS times; a memory deletion's fence raises at once."""
+    again, at most PROJECTION_ATTEMPTS times; a memory deletion's fence and the recheck
+    rollout check's refusal raise at once."""
     from server.memory.app.verify import write_attestation
 
     for _ in range(PROJECTION_ATTEMPTS):

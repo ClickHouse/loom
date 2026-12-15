@@ -705,8 +705,9 @@ _PLUGIN_GREP_OMITTED_ARGS = _CODE_ONLY_GREP_OMITTED_ARGS - {"namespace"}
 _CODING_OMITTED_RECHECK_ARGS = {"recheck_at", "recheck_after_seconds", "clear_recheck"}
 
 
-def _without_coding_omitted(op_name: str, toolset: str, schema: dict[str, Any]) -> dict[str, Any]:
-    """`schema` less what a listing with a `coding` part leaves out of `op_name`'s tool."""
+def _without_coding_recheck(op_name: str, toolset: str, schema: dict[str, Any]) -> dict[str, Any]:
+    """`schema` less the recheck fields where `op_name` is memory.set and the listing has a
+    `coding` part. Not inline: `_tools_descriptor` sits at the function-length limit."""
     if op_name == "memory.set" and "coding" in toolset_parts(toolset):
         return _without(schema, _CODING_OMITTED_RECHECK_ARGS)
     return schema
@@ -854,7 +855,7 @@ async def _tools_descriptor(
             # descriptions say to pass them: a compact profile keeps one sentence of each
             # and drops the tool description's ARGS line.
             input_schema = _with_identity(input_schema, op, _NEXT_IDENTITY_ARGS)
-        input_schema = _without_coding_omitted(op.name, toolset, input_schema)
+        input_schema = _without_coding_recheck(op.name, toolset, input_schema)
         if compact_shapes(profile) and op.name in _REPO_GROUP_TOOLS:
             input_schema = _without(input_schema, {"repo_group"})
         if compact_shapes(profile) and toolset == "coding" and op.name == "code.grep":
