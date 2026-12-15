@@ -62,6 +62,7 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Against a local server: the declaration, what marks the store, which answers are withheld,
@@ -131,10 +132,16 @@ class SessionProtectionTest {
     final CountDownLatch applied = new CountDownLatch(1);
 
     /** When set, {@code send} throws it before anything is sent. */
-    volatile Exception failsBeforeTheHead;
+    volatile Throwable failsBeforeTheHead;
 
     /** When set, {@code send} applies the body handler and then throws it. */
-    volatile Exception failsAfterTheHead;
+    volatile Throwable failsAfterTheHead;
+
+    /**
+     * When set, the body handler waits longer than the request's timeout once the answer's head
+     * arrived, and applies the client's handler then: the body is left no time.
+     */
+    volatile boolean appliesTheHandlerLate;
 
     /**
      * When set, {@code send} applies the body handler, gives the read a subscription, waits
@@ -175,16 +182,29 @@ class SessionProtectionTest {
       return real.send(
           request,
           info -> {
+            if (appliesTheHandlerLate) {
+              try {
+                Thread.sleep(request.timeout().orElseThrow().plusMillis(200).toMillis());
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+            }
             HttpResponse.BodySubscriber<T> subscriber = handler.apply(info);
             applied.countDown();
             return subscriber;
           });
     }
 
-    /** Throws {@code failure} when it is an I/O failure, and returns it when it is unchecked. */
-    private static RuntimeException raised(Exception failure) throws IOException {
+    /**
+     * Throws {@code failure} when it is an I/O failure or an {@link Error}, and returns it when it
+     * is unchecked.
+     */
+    private static RuntimeException raised(Throwable failure) throws IOException {
       if (failure instanceof IOException io) {
         throw io;
+      }
+      if (failure instanceof Error error) {
+        throw error;
       }
       return (RuntimeException) failure;
     }
@@ -904,6 +924,31 @@ class SessionProtectionTest {
   }
 
   @Test
+  void anErrorAfterTheHeadMarksTheStoreAndIsThrownAgain() {
+    RecordingStore store = new RecordingStore();
+    Delegating late = new Delegating();
+    Error died = new InternalError("the exchange died");
+    late.failsAfterTheHead = died;
+    LoomClient client = builder(url()).httpClient(late).sessionProtection(store).build();
+
+    assertSame(died, assertThrows(Error.class, () -> client.get("k")));
+    assertEquals(1, store.marks.get());
+    assertEquals(State.PROTECTED, store.state);
+    assertSuppressed(() -> client.withAutomaticCapture().get("k"));
+
+    // Before the head the error marks nothing.
+    RecordingStore untouched = new RecordingStore();
+    Delegating early = new Delegating();
+    Error before = new InternalError("nothing was sent");
+    early.failsBeforeTheHead = before;
+    LoomClient other = builder(url()).httpClient(early).sessionProtection(untouched).build();
+
+    assertSame(before, assertThrows(Error.class, () -> other.get("k")));
+    assertEquals(0, untouched.marks.get());
+    assertEquals(State.CLEAN, untouched.state);
+  }
+
+  @Test
   void aTimeoutAfterTheHeadMarksTheStore() {
     RecordingStore store = new RecordingStore();
     Delegating late = new Delegating();
@@ -924,21 +969,24 @@ class SessionProtectionTest {
   }
 
   /**
-   * The last argument makes the call another way: with a store on an {@link HttpClient} of the
-   * application's, without one through a copy of the client.
+   * A row: its name, what the peer sends, whether the client has a store, whether it is built on
+   * an {@link HttpClient} of the application's, and whether the call goes through a copy of it.
    */
   static Stream<Arguments> bodiesThatStall() {
     return Stream.of(
-        Arguments.of("a fixed length, a store, the application's client", HALF_A_BODY, true, true),
-        Arguments.of("a fixed length, no store, a copy of the client", HALF_A_BODY, false, true),
-        Arguments.of("a chunk and a store", HALF_A_CHUNK, true, false),
-        Arguments.of("a chunk and no store", HALF_A_CHUNK, false, false));
+        Arguments.of(
+            "a fixed length, a store, the application's client", HALF_A_BODY, true, true, false),
+        Arguments.of(
+            "a fixed length, no store, a copy of the client", HALF_A_BODY, false, false, true),
+        Arguments.of("a chunk and a store", HALF_A_CHUNK, true, false, false),
+        Arguments.of("a chunk and no store", HALF_A_CHUNK, false, false, false));
   }
 
   @ParameterizedTest(name = "{0}")
   @MethodSource("bodiesThatStall")
   void aBodyThatStallsAfterItsHeadEndsAtTheTimeout(
-      String name, byte[] sent, boolean stored, boolean anotherWay) throws Exception {
+      String name, byte[] sent, boolean stored, boolean ownHttpClient, boolean throughACopy)
+      throws Exception {
     RecordingStore store = new RecordingStore();
     HoldingPeer peer = new HoldingPeer(sent);
     // One second: the head has to arrive inside it, over a socket.
@@ -946,10 +994,10 @@ class SessionProtectionTest {
     if (stored) {
       built.sessionProtection(store);
     }
-    if (stored && anotherWay) {
+    if (ownHttpClient) {
       built.httpClient(new Delegating());
     }
-    LoomClient client = !stored && anotherWay ? built.build().withRun("r") : built.build();
+    LoomClient client = throughACopy ? built.build().withRun("r") : built.build();
     AtomicReference<Throwable> thrown = new AtomicReference<>();
     AtomicBoolean interruptedAfterTheThrow = new AtomicBoolean();
 
@@ -994,7 +1042,27 @@ class SessionProtectionTest {
   void theTimeoutCoversTheHeadAndTheBodyTogether() throws IOException {
     HoldingPeer peer =
         new HoldingPeer(Duration.ofMillis(1200), HALF_A_BODY, Duration.ZERO, null);
-    LoomClient client = builder(peer.url()).timeout(Duration.ofSeconds(2)).build();
+    RecordingStore store = new RecordingStore();
+    LoomClient client =
+        builder(peer.url()).timeout(Duration.ofSeconds(2)).sessionProtection(store).build();
+
+    long began = System.nanoTime();
+    assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertWithheld(() -> client.get("k")));
+    long tookMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began);
+
+    // A mark is made only for an answer that began: the head arrived inside the timeout.
+    assertEquals(1, store.marks.get());
+    // A body with two seconds of its own would end 3.2 seconds after the call began.
+    assertTrue(tookMillis < 3000, "the call took " + tookMillis + " ms");
+    assertEquals(1, peer.requests.get());
+  }
+
+  @Test
+  void aHeadLaterThanTheTimeoutEndsTheCallAndMarksNothing() throws Exception {
+    HoldingPeer peer = new HoldingPeer(Duration.ofSeconds(3), HALF_A_BODY, Duration.ZERO, null);
+    RecordingStore store = new RecordingStore();
+    LoomClient client =
+        builder(peer.url()).timeout(Duration.ofSeconds(1)).sessionProtection(store).build();
 
     long began = System.nanoTime();
     LoomException e =
@@ -1003,8 +1071,45 @@ class SessionProtectionTest {
     long tookMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began);
 
     assertEquals("TIMEOUT", e.code());
-    // A body with two seconds of its own would end 3.2 seconds after the call began.
+    assertEquals(0, e.status());
+    // The peer sends its head three seconds after it read the request.
     assertTrue(tookMillis < 3000, "the call took " + tookMillis + " ms");
+    assertEquals(0, store.marks.get());
+    assertEquals(State.CLEAN, store.state);
+    // The peer never closes first: it found its connection closed.
+    assertTrue(peer.closed.await(5, TimeUnit.SECONDS));
+    assertEquals(1, peer.requests.get());
+  }
+
+  @ParameterizedTest(name = "a store: {0}")
+  @ValueSource(booleans = {true, false})
+  void aHeadThatLeavesTheBodyNoTimeEndsTheCallAndItsRead(boolean stored) throws Exception {
+    RecordingStore store = new RecordingStore();
+    HoldingPeer peer = new HoldingPeer(HALF_A_BODY);
+    Delegating http = new Delegating();
+    http.appliesTheHandlerLate = true;
+    LoomClient.Builder built = builder(peer.url()).httpClient(http).timeout(Duration.ofSeconds(1));
+    if (stored) {
+      built.sessionProtection(store);
+    }
+    LoomClient client = built.build();
+
+    if (stored) {
+      assertTimeoutPreemptively(
+          Duration.ofSeconds(10), () -> assertWithheld(() -> client.get("k")));
+      assertEquals(1, store.marks.get());
+      assertEquals(State.PROTECTED, store.state);
+    } else {
+      LoomException e =
+          assertTimeoutPreemptively(
+              Duration.ofSeconds(10),
+              () -> assertThrows(LoomException.class, () -> client.get("k")));
+      assertEquals("TIMEOUT", e.code());
+      assertEquals(0, e.status());
+      assertTrue(e.getMessage().endsWith("timed out after PT1S"), e.getMessage());
+    }
+    // The read has no timer: its subscription is cancelled as it arrives, inside the runtime.
+    assertTrue(peer.closed.await(5, TimeUnit.SECONDS));
     assertEquals(1, peer.requests.get());
   }
 

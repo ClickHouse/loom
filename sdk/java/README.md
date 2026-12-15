@@ -229,10 +229,11 @@ describes. A call that got no answer (connection refused, timeout) has `status()
 is a retryable `dependency` error.
 
 `.timeout(Duration)` (30 s by default) bounds one call from the request sent to the last
-byte of the answer. A call past it throws `LoomException` with code `TIMEOUT` and its
-connection is closed, whether the answer had not begun or its body had not arrived
-whole; with a [session protection](#session-protection) store, a call past it once its
-answer began is withheld and marks the store. A timeout does not say whether a write ran.
+byte of the answer. A call past it throws `LoomException` with code `TIMEOUT`, whether
+the answer had not begun or its body had not arrived whole, and its read is cancelled,
+which closes the connection on the JDK's `HttpClient`; with a
+[session protection](#session-protection) store, a call past it once its answer began is
+withheld and marks the store. A timeout does not say whether a write ran.
 
 ```java
 try {

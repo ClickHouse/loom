@@ -3,11 +3,13 @@ package com.clickhouse.loom;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.ByteBuffer;
@@ -20,6 +22,7 @@ import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 /** Without a socket: what a read past its time does, and what one that ended in time keeps. */
@@ -85,6 +88,32 @@ class TimedBodyTest {
   }
 
   @Test
+  void aSubscriptionThatArrivesAsTheReadExpiresIsCancelledWithTheFlagSet() throws Exception {
+    AtomicBoolean late = new AtomicBoolean();
+    AtomicReference<Boolean> lateAtTheFirstCancel = new AtomicReference<>();
+    CountDownLatch cancelled = new CountDownLatch(1);
+    Flow.Subscription subscription =
+        new Flow.Subscription() {
+          @Override
+          public void request(long n) {}
+
+          @Override
+          public void cancel() {
+            lateAtTheFirstCancel.compareAndSet(null, late.get());
+            cancelled.countDown();
+          }
+        };
+    TimedBody<byte[]> body = timed(50, late);
+    // Runs on the thread of the expiry, once it ended the body and before it goes on: the
+    // subscription arrives between the two.
+    body.getBody().whenComplete((value, failure) -> body.onSubscribe(subscription));
+
+    assertTrue(cancelled.await(5, TimeUnit.SECONDS));
+    assertEquals(Boolean.TRUE, lateAtTheFirstCancel.get());
+    assertTrue(failure(body) instanceof HttpTimeoutException);
+  }
+
+  @Test
   void aReadThatFinishedIsNotCancelledByItsTimer() throws Exception {
     AtomicBoolean late = new AtomicBoolean();
     Recording subscription = new Recording();
@@ -108,6 +137,28 @@ class TimedBodyTest {
     assertArrayEquals(ANSWER, body.getBody().toCompletableFuture().get(5, TimeUnit.SECONDS));
     assertEquals(0, subscription.cancels.get());
     assertFalse(late.get());
+  }
+
+  /** Reads a whole answer with an hour left, and returns a weak reference to that read only. */
+  private static WeakReference<TimedBody<byte[]>> aFinishedRead() throws Exception {
+    TimedBody<byte[]> body = timed(TimeUnit.HOURS.toMillis(1), new AtomicBoolean());
+    body.onSubscribe(new Recording());
+    body.onNext(List.of(ByteBuffer.wrap(ANSWER)));
+    body.onComplete();
+    assertArrayEquals(ANSWER, body.getBody().toCompletableFuture().get(5, TimeUnit.SECONDS));
+    return new WeakReference<>(body);
+  }
+
+  @Test
+  void aReadThatFinishedIsNotKeptUntilItsDeadline() throws Exception {
+    WeakReference<TimedBody<byte[]>> read = aFinishedRead();
+
+    long giveUp = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (read.get() != null && System.nanoTime() < giveUp) {
+      System.gc();
+      Thread.sleep(50);
+    }
+    assertNull(read.get(), "the timer of a read that ended still holds it");
   }
 
   @Test

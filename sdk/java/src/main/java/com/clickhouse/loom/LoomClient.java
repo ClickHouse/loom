@@ -463,7 +463,8 @@ public final class LoomClient {
    * Sends the request and reads the answer with {@code handler}. {@code answered} is set by the
    * handler of a client with a store once an answer began, and is null without a store. With a
    * store, an answer that began and did not arrive whole, and an answer that is not HTTP, mark
-   * the store and are withheld. Every other failure marks nothing. With a store, an I/O failure
+   * the store and are withheld, and an {@link Error} thrown once the answer began marks the store
+   * and is thrown again. Every other failure marks nothing. With a store, an I/O failure
    * other than a timeout, or an unchecked exception, before the answer began is a
    * {@link LoomException} that names the failure's class and holds neither its message nor a
    * cause, since the runtime's message can quote what the peer sent; without a store it keeps
@@ -534,6 +535,12 @@ public final class LoomClient {
       }
       if (protection != null) {
         throw noAnswerByClass(op, requestId, e);
+      }
+      throw e;
+    } catch (Error e) {
+      if (began(answered)) {
+        // The answer was not checked: the store is marked before the error goes on.
+        protection.refused();
       }
       throw e;
     }
@@ -660,8 +667,9 @@ public final class LoomClient {
     /**
      * How long one call may take, from the request sent to the last byte of the answer (default
      * 30 s). A call past it throws {@link LoomException} with the code {@code TIMEOUT} and its
-     * connection is closed. With a {@link #sessionProtection} store, a call past it once its
-     * answer began is withheld and marks the store. It does not bound the store's own calls.
+     * read is cancelled, which closes the connection on the JDK's {@link HttpClient}. With a
+     * {@link #sessionProtection} store, a call past it once its answer began is withheld and marks
+     * the store. It does not bound the store's own calls.
      */
     public Builder timeout(Duration timeout) {
       this.timeout = Objects.requireNonNull(timeout, "timeout");

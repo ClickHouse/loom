@@ -47,8 +47,8 @@ final class TimedBody<T> implements HttpResponse.BodySubscriber<T> {
               } else {
                 body.complete(value);
               }
-              // A normal completion drops the timer on every runtime: a call that ended holds
-              // nothing, and its pooled connection is not cancelled later.
+              // Drops the timer, so a call that ended is not kept reachable until its deadline. A
+              // normal completion does that on every runtime.
               clock.complete(null);
             });
     if (nanosLeft <= 0) {
@@ -85,6 +85,8 @@ final class TimedBody<T> implements HttpResponse.BodySubscriber<T> {
   public void onSubscribe(Flow.Subscription s) {
     subscription = s;
     if (body.isDone()) {
+      // With the client's two readers, only the expiry ends a body before its subscription.
+      late.set(true);
       s.cancel();
       return;
     }
