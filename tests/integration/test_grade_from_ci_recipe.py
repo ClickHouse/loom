@@ -11,13 +11,13 @@ page fails here. The names are the guide's own, in a fresh org.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import httpx
 import pytest
 
 from tests.integration._eventually import eventually
-from tests.integration._guide_commands import LoomCall, printed_calls
+from tests.integration._guide_commands import LoomCall, filled, printed_calls
 from tests.integration._resources import past_rate_limit, unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -29,13 +29,42 @@ REF = "https://ci.example.com/builds/4821"
 NO_GRADES = {"pass": 0, "fail": 0, "ungraded": 0}
 
 
+class _Calls(NamedTuple):
+    """The guide's `$ loom call` lines, in the page's order, each named for what it does."""
+
+    by_marker: list[str]
+    grade: list[str]
+    check_grade: list[str]
+    revisions: list[str]
+    find_runs: list[str]
+    post_check: list[str]
+    ungraded: list[str]
+
+    @classmethod
+    def of_guide(cls) -> _Calls:
+        """The guide's lines, named once their ops are the ones listed here: a line added
+        to or removed from the page fails on this list, not on the tuple's length."""
+        lines = printed_calls(GUIDE)
+        assert [line[1] for line in lines] == [
+            "run.list",
+            "run.grade",
+            "run.list",
+            "run.revision_runs",
+            # Post checks from CI, run by test_a_check_from_ci_lands_on_the_closed_run_once.
+            "run.list",
+            "run.progress",
+            "run.list",
+        ]
+        return cls(*lines)
+
+
 class _Session:
     """The session `build-4821` of a fresh org, opened and with its fact served, and the
-    guide's commands by op."""
+    guide's commands by name."""
 
     def __init__(self, client: httpx.AsyncClient, token: str, org: str, loom: LoomCall) -> None:
         self.client, self.token, self.org, self.loom = client, token, org, loom
-        self.lines = printed_calls(GUIDE)
+        self.calls = _Calls.of_guide()
 
     async def post(self, op: str, namespace: str, **body: Any) -> dict[str, Any]:
         r = await past_rate_limit(
@@ -79,11 +108,6 @@ class _Session:
             "run.complete", HOME, run_id=RUN, session_id=SESSION, status="completed", outcome="none"
         )
 
-    def line(self, op: str) -> list[str]:
-        """The one command of the guide that calls `op`."""
-        (only,) = [line for line in self.lines if line[1] == op]
-        return only
-
 
 @pytest.fixture
 async def session(
@@ -109,15 +133,16 @@ async def test_the_recipe_grades_a_sessions_run_and_the_revision_read_shows_it(
     session: _Session,
 ) -> None:
     await session.close()
-    assert [line[1] for line in session.lines] == [
-        "run.list",
-        "run.grade",
-        "run.list",
-        "run.revision_runs",
-        "run.list",
-    ]
+    calls = session.calls
     by_marker, graded, checked, revisions, ungraded = [
-        await session.loom.run(line) for line in session.lines
+        await session.loom.run(line)
+        for line in (
+            calls.by_marker,
+            calls.grade,
+            calls.check_grade,
+            calls.revisions,
+            calls.ungraded,
+        )
     ]
 
     # The marker in the first prompt finds the run.
@@ -151,11 +176,9 @@ async def test_the_recipe_grades_a_sessions_run_and_the_revision_read_shows_it(
 
 async def test_without_the_runs_namespace_the_run_counts_elsewhere(session: _Session) -> None:
     await session.close()
-    assert (await session.loom.run(session.line("run.grade")))["graded"] == 1
+    assert (await session.loom.run(session.calls.grade))["graded"] == 1
 
-    item_alone = [
-        arg for arg in session.line("run.revision_runs") if not arg.startswith("run_namespaces")
-    ]
+    item_alone = [arg for arg in session.calls.revisions if not arg.startswith("run_namespaces")]
     answer = await session.loom.run(item_alone)
 
     assert answer["found"] is True
@@ -166,7 +189,28 @@ async def test_without_the_runs_namespace_the_run_counts_elsewhere(session: _Ses
 
 
 async def test_an_open_run_is_skipped_and_the_answer_says_so(session: _Session) -> None:
-    answer = await session.loom.run(session.line("run.grade"))
+    answer = await session.loom.run(session.calls.grade)
 
     assert (answer["graded"], answer["run_ids"]) == (0, [])
     assert (answer["skipped_active"], answer["unchanged"]) == (1, 0)
+
+
+async def test_a_check_from_ci_lands_on_the_closed_run_once(session: _Session) -> None:
+    """The section on checks from CI: its list finds the session's closed run, and its
+    check, posted twice as a re-run of the job would, is stored once with the requirement
+    it names."""
+    await session.close()
+    found = await session.loom.run(session.calls.find_runs)
+    assert found["runs"] == [{"run_id": RUN, "status": "completed"}]
+    line = filled(session.calls.post_check, {"run_id": RUN})
+    for _ in range(2):
+        assert (await session.loom.run(line))["checks_recorded"] == 1
+
+    run = await session.post("run.get", HOME, run_id=RUN)
+    (check,) = run["check_runs"]
+    assert (check["check_id"], check["result"], check["source"]) == (
+        "build-4821-pytest",
+        "pass",
+        "ci",
+    )
+    assert (check["requirement"], check["actor"]) == ("R2", "process:sa:pipeline")

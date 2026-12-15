@@ -45,21 +45,19 @@ tools. Operations outside the listing are still callable through
 `loom_op {op, arguments}`. See [MCP
 clients](https://loom.clickhouse.com/docs/features/integrations/mcp-clients/).
 
-`coding` is the coding-agent toolset, and the plugin's entry lists 20 of its 24 tools
-(save / revise / read / delete, the eight code tools, the ranged read and the pre-edit
-context, bisect candidates, PR check, blast radius and rename plan, `loom_search`,
-`loom_op`), about 6k tokens per `tools/list` in the plugin's compact shapes, of which a
-session loads none up front; every other op runs through `loom_op {op, arguments}`. The
-entry leaves out three tools whose op a hook runs for the session: `loom_context_pack`
-(SessionStart and the prompt hook load the pack), `loom_working_memory_set` (a hook
-writes the session's note) and `loom_tracker_duplicate_check` (the issue-search redirect
-asks the tracker record; it needs the code plane, so memory mode keeps the tool). Each
-op still runs through `loom_op`, for example
-`{"op": "working_memory.set", "arguments": {…}}`. The listing follows the entry's URL,
-not the session's hooks: where a hook is switched off (`LOOM_INJECT_CONTEXT=false`,
-`LOOM_PROMPT_RECALL=off`, `LOOM_WORKING_MEMORY=off`, `LOOM_TRACKER_SHUNT=off`,
-`LOOM_CODE_SHUNT=off`), and for the redirect in a checkout that is not indexed or under
-`claude --bare`, no hook runs the op and `loom_op` is the way to it. The entry also
+`coding` is the coding-agent toolset, and the plugin's entry lists 21 of its 24 tools
+(save / revise / read / delete, the decision record, the eight code tools, the ranged
+read and the pre-edit context, bisect candidates, PR check, blast radius and rename
+plan, `loom_search`, `loom_op`), about 7k tokens per `tools/list` in the plugin's
+compact shapes, of which a session loads none up front; every other op runs through
+`loom_op {op, arguments}`, the duplicate check (`tracker.duplicate_check`) included.
+The entry leaves out two tools whose op a hook runs for the session:
+`loom_context_pack` (SessionStart and the prompt hook load the pack) and
+`loom_working_memory_set` (a hook writes the session's note). Each op still runs
+through `loom_op`, for example `{"op": "working_memory.set", "arguments": {…}}`. The
+listing follows the entry's URL, not the session's hooks: where a hook is switched off
+(`LOOM_INJECT_CONTEXT=false`, `LOOM_PROMPT_RECALL=off`, `LOOM_WORKING_MEMORY=off`) or
+under `claude --bare`, no hook runs the op and `loom_op` is the way to it. The entry also
 leaves out `loom_activate` and declares no MCP resources: the tool and the
 `loom://primer` resource return the Loom-first rules and the authored profile, and the
 entry's startup instructions carry the profile and one paragraph in place of the rules.
@@ -77,11 +75,11 @@ claude plugin install clickhouse-loom@loom \
   --config "server_url=https://loom.example.com/mcp?toolset=coding&schema_profile=plugin&mode=code"
 ```
 
-| Mode             | The hooks                                                                             | The MCP entry lists                                                  |
-| ---------------- | ------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| `both` (default) | capture the session, recall memory and answer from the code index                     | 20 tools: the `coding` toolset without four of its tools             |
-| `memory`         | capture the session and recall memory; no request reaches the code index              | 7 tools: the listing without its code tools, and the duplicate check |
-| `code`           | answer from the code index; nothing of the session is captured, recalled or extracted | 14 tools: the code tools alone                                       |
+| Mode             | The hooks                                                                             | The MCP entry lists                                       |
+| ---------------- | ------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| `both` (default) | capture the session, recall memory and answer from the code index                     | 21 tools: the `coding` toolset without three of its tools |
+| `memory`         | capture the session and recall memory; no request reaches the code index              | 7 tools: the listing without its code tools               |
+| `code`           | answer from the code index; nothing of the session is captured, recalled or extracted | 14 tools: the code tools alone                            |
 
 - **`code`** is for a session that wants the index and no memory. The hooks
   record no tool call, chat turn, brief or note and hand the server no session
@@ -1091,7 +1089,7 @@ Ten skills ship with the plugin and load on their triggers:
 
 | Skill                      | Trigger                                                                                                                                                                                     | What it settles                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `loom-code`                | about to grep or open files in a loom-indexed repo                                                                                                                                          | which `code.*` op replaces the reflex, how to read a result, when to stop                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `loom-code`                | about to grep or open files in a loom-indexed repo                                                                                                                                          | which `code.*` op replaces the reflex, how to read a result, when to stop; the op for why a line exists, the evidence for a pull request under review and what changed in an area since the person last caught up                                                                                                                                                                                                                                                              |
 | `loom-memory`              | about to write a fact; the user states, decides or corrects one; end of a substantial task                                                                                                  | durable vs scratchpad, how to write a fact a future session can trust (no laundered inferences, source pointer, same key on change), how to read `memory_id` / `conflict` / `abstain` / `verification`, the end-of-task review                                                                                                                                                                                                                                                 |
 | `improve-loom-for-my-repo` | end of a session in which loom's code tools missed                                                                                                                                          | turns this session's transcript into reproducible findings for the maintainers                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `loom-status`              | a loom tool answers "unauthenticated" or empty for something the user says was saved; the primer did not appear; "is loom working?"; a hook says it found no Node                           | read-only checks in order — the hook runtime (`ensure-node.sh --check`), the packaged client check (`bin/loom-client-status.mjs`: server, the session search gaps it reports, token, where the token came from, auth, writer grant, out-of-date checks, stranded captures, the instruction block, why prompts do or do not get code pointers, what the code hook answers in this checkout, the repository rules sync), plugin and MCP registration — and the one cause and fix |

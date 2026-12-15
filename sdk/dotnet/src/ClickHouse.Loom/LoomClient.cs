@@ -109,8 +109,15 @@ public sealed class LoomClient : IDisposable
             throw new ArgumentOutOfRangeException(nameof(options), "Timeout must be positive");
         }
         _baseUrl = baseUrl.TrimEnd('/');
-        var token = options.Token ?? Environment.GetEnvironmentVariable("LOOM_API_KEY");
-        _token = string.IsNullOrWhiteSpace(token) ? null : token;
+        var token = (options.Token ?? Environment.GetEnvironmentVariable("LOOM_API_KEY") ?? "").Trim();
+        if (!PrintableAscii(token))
+        {
+            // The text is a constant: it holds no part of the token.
+            throw new ArgumentException(
+                "Token (or LOOM_API_KEY) must be printable ASCII: it holds a line break or another character a header cannot carry",
+                nameof(options));
+        }
+        _token = token.Length == 0 ? null : token;
         _org = Required(options.Org, nameof(options.Org));
         _namespace = Required(options.Namespace, nameof(options.Namespace));
         _agent = Required(options.Agent, nameof(options.Agent));
@@ -173,8 +180,11 @@ public sealed class LoomClient : IDisposable
     private static string? RunLabel(string? runId)
     {
         var label = (runId ?? "").Trim();
-        return label.Length > 0 && label.All(c => c is >= ' ' and <= '~') ? label : null;
+        return label.Length > 0 && PrintableAscii(label) ? label : null;
     }
+
+    // Whether every character is U+0020 to U+007E, which a header value can always carry.
+    private static bool PrintableAscii(string value) => value.All(c => c is >= ' ' and <= '~');
 
     /// <summary>Save a fact under <paramref name="memoryKey"/>; a key that holds a row gains a new version.</summary>
     /// <param name="memoryKey">The key.</param>

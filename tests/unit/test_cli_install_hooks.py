@@ -642,15 +642,18 @@ def test_a_dry_run_of_the_claude_code_capture_previews_no_credential_of_its_addr
         ["--server-url", "<server-url>", "--token", TOKEN],
         ["--server-url", "https://loom.test", "--token", "<token>"],
         ["--server-url", "<server-url>", "--token", "<token>"],
+        ["--server-url", "<server-url>/", "--token", TOKEN],
+        ["--server-url", "https://loom.test", "--token", " <token> "],
     ],
-    ids=["address", "token", "both"],
+    ids=["address", "token", "both", "address and a slash", "token, padded"],
 )
 def test_install_refuses_a_placeholder_left_in_a_printed_command(
     home: Path, given: list[str], capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when `loom install` given a placeholder a printed command holds, as a
     quoted word or by a runner that uses no shell, stores it as the server's address or
-    as the token, in the client's entry or in ~/.loom/config.json."""
+    as the token, in the client's entry or in ~/.loom/config.json. The value is judged
+    as the command uses it: without white space around it or a slash after the address."""
     settings = home / ".gemini" / "settings.json"
     settings.parent.mkdir()
     settings.write_text("{}\n")
