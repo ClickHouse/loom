@@ -153,10 +153,11 @@ export function runLedgerEnabled(env = process.env) {
   return envSwitch("LOOM_RUN_LEDGER", true, env);
 }
 
-/** Whether the wiring of `client` begins a run at a prompt (loom-run):
- *  Claude Code's launcher, and the Codex and generic prompt hook. Cline's
- *  runs the session start and the file lookups alone. */
-export function beginsRuns(client) {
+/** Whether the wiring of `client` runs the prompt hooks, which begin the
+ *  session's run (loom-run) and apply a `loom:` switch: Claude Code's
+ *  launcher, and the Codex and generic prompt hook. Cline's runs the session
+ *  start and the file lookups alone. */
+export function promptHookWired(client) {
   return client === "claude-code" || client === "codex" || client === "generic";
 }
 

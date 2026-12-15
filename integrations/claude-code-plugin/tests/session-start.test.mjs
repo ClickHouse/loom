@@ -2966,6 +2966,25 @@ test("the presence notice follows the start's own notices and comes before the c
   assert.doesNotMatch(await startSession(loom.url, dir, home, { env }), /active Loom runs/);
 });
 
+test("with the primer off the start still keeps the run flags and asks nothing else; with the run ledger off it asks nothing", async (t) => {
+  const loom = await fakeLoom({
+    answers: { health: () => ({ run_intent_hook: true, run_presence_scope: "readers" }) },
+  });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  assert.equal(await startSession(loom.url, dir, home, { env: { LOOM_INJECT_CONTEXT: "false" } }), "");
+  assert.deepEqual(loom.ops, ["health"]);
+  assert.deepEqual(readRunFlags(loom.url, { tmp: home }), {
+    intent: { served: true, on: true },
+    presence: { served: true, scope: "readers" },
+  });
+  const other = checkout(t);
+  const env = { LOOM_INJECT_CONTEXT: "false", LOOM_RUN_LEDGER: "off" };
+  assert.equal(await startSession(loom.url, other.dir, other.home, { env }), "");
+  assert.deepEqual(loom.ops, ["health"]);
+  assert.equal(readRunFlags(loom.url, { tmp: other.home }).intent.served, false);
+});
+
 test("Codex is told who sees its runs in the section's first line, with the variable that turns it off", async (t) => {
   const loom = await fakeLoom({ answers: { health: () => ({ run_presence_scope: "maintainers" }) } });
   t.after(loom.close);

@@ -36,7 +36,8 @@
 // "needs attention" line and notice are printed locally.
 //
 // A hung server degrades to no primer; the unref'd exit timer bounds the
-// rest. LOOM_INJECT_CONTEXT=false turns the primer off.
+// rest. LOOM_INJECT_CONTEXT=false turns the primer off; the run flags of the
+// health answer are still kept, since the run ledger runs without it.
 
 import { hookClient } from "../lib/hook-client.mjs";
 import {
@@ -73,18 +74,12 @@ import { armSendGate } from "../lib/off-record-gate.mjs";
 import { startSession } from "../lib/session-lineage.mjs";
 import { recordRoot } from "../lib/main-root.mjs";
 import { NO_NATIVE, nativeAttention } from "../lib/native-memory.mjs";
-import {
-  START_LOST_NOTICE,
-  SWITCHES_LINE,
-  SWITCHES_NOTICE,
-  appliesSwitches,
-  offStartAnswer,
-} from "../lib/session-switches.mjs";
+import { START_LOST_NOTICE, SWITCHES_LINE, SWITCHES_NOTICE, offStartAnswer } from "../lib/session-switches.mjs";
 import { claudeEndpoint } from "../lib/mcp-endpoint.mjs";
 import { ensureCredential, renderFirstSessionNotice } from "../lib/first-session.mjs";
 import { duplicateNotice } from "../lib/mcp-duplicate.mjs";
 import { localFirstOn } from "../lib/code-shunt.mjs";
-import { beginsRuns, runLedgerEnabled, sessionRunId } from "../lib/run-hook.mjs";
+import { promptHookWired, runLedgerEnabled, sessionRunId } from "../lib/run-hook.mjs";
 import { writeRunFlags } from "../lib/run-flags.mjs";
 import { presenceNotice } from "../lib/run-presence.mjs";
 import { codexRunLine } from "../lib/run-progress.mjs";
@@ -233,9 +228,15 @@ async function main() {
   }
   // The native memory folder as the session found it, and the log of which
   // store each tool call saved to, for the run's close (lib/store-writes.mjs).
-  if (planeEnabled("ledger") && runLedgerEnabled()) startStoreWrites(payload, { forked: view.forked });
-  // Default ON; opt out with LOOM_INJECT_CONTEXT=false (see header).
+  const ledger = planeEnabled("ledger") && runLedgerEnabled();
+  if (ledger) startStoreWrites(payload, { forked: view.forked });
+  // Default ON; opt out with LOOM_INJECT_CONTEXT=false (see header). The run
+  // ledger is not the primer's: its flags come from the health answer either way.
   if (!envSwitch("LOOM_INJECT_CONTEXT", true)) {
+    if (ledger) {
+      const serverUrl = resolveServerUrl();
+      writeRunFlags(serverUrl, (await probeHealth(serverUrl)).body);
+    }
     scheduleExit(0);
     return;
   }
@@ -281,7 +282,7 @@ async function main() {
   const memory = planeEnabled("memory");
   const code = planeEnabled("code");
   const client = hookClient();
-  const switches = appliesSwitches(client);
+  const switches = promptHookWired(client);
   // The checkout's root, for the repository rules: their sync and their offer.
   const root = memory && scope.repo ? gitToplevel(checkoutDir(payload)) : "";
   // The markers of the attention section are kept per server and namespace.
@@ -384,7 +385,7 @@ async function main() {
   // begins runs, and for a repository in the code index, as this start's
   // lookup or the cached entry says.
   const presence =
-    beginsRuns(client) && runLedgerEnabled()
+    promptHookWired(client) && runLedgerEnabled()
       ? presenceNotice({
           health: healthBody,
           repo: scope.repo,

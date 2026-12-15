@@ -18,9 +18,10 @@
 //
 // The same diff outline goes to run.intent, which records the symbols the
 // edit touches and the files that call them under the session's run, and
-// answers the other active runs that change a symbol this file calls or edit
-// a file that calls a symbol this edit changes: each such overlap is told once
-// per run, after the line (lib/run-intent.mjs). That part is the run
+// answers the other active runs that change a symbol this edit changes or one
+// this file calls, or edit a file that calls a symbol this edit changes: each
+// such overlap is told once per run, after the line (lib/run-intent.mjs).
+// The runs on the same file were told before the edit. That part is the run
 // ledger's: it runs with LOOM_BLAST_RADIUS=off too, while the server
 // advertises run intents, and waits at most 800 ms.
 //

@@ -25,6 +25,7 @@ import path from "node:path";
 
 import { hookClient } from "./hook-client.mjs";
 import {
+  FILE_TOOLS,
   extractFiles,
   git,
   gitToplevel,
@@ -42,7 +43,7 @@ import { appendChecks, checksOf, ranCheck, withoutRefusedChecks } from "./run-ch
 import { BRANCH_MAX, GIT_MS, codeFields, codeSignalOf, movedOperands, movedPaths, onRecordSince } from "./run-code.mjs";
 import { readRunFlags } from "./run-flags.mjs";
 import { COMMIT_ID, readRunState, runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
-import { EDIT_TOOLS, editedFiles, endIntentState, intentDue, pendingIntent } from "./run-intent.mjs";
+import { editedFiles, endIntentState, intentDue, pendingIntent } from "./run-intent.mjs";
 import { offView } from "./session-switches.mjs";
 import { commandText, listParts, normalizeToolName, programWords } from "./shell-command.mjs";
 import { readJsonFile, removeFile, sessionStatePath, writeJsonFile } from "./tmp-state.mjs";
@@ -240,7 +241,7 @@ const relPath = (root, file) => (root && pathUnder(root, file)) || path.basename
 export function lastActionOf(payload, { root = "" } = {}) {
   const tool = normalizeToolName(payload.tool_name || "");
   let action;
-  if (EDIT_TOOLS.has(tool)) {
+  if (FILE_TOOLS.has(tool)) {
     const files = extractFiles(payload.tool_input);
     action = files.length
       ? `edited ${relPath(root, files[0])}${files.length > 1 ? ` +${files.length - 1}` : ""}`

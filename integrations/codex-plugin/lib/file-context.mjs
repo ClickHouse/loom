@@ -12,7 +12,16 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { git, patchFiles, patchText, pathUnder, repoHeader, repoIdentity, shuntCachePath } from "./loom-client.mjs";
+import {
+  FILE_TOOLS,
+  git,
+  patchFiles,
+  patchText,
+  pathUnder,
+  repoHeader,
+  repoIdentity,
+  shuntCachePath,
+} from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import { sessionRunId } from "./run-hook.mjs";
 import { commandText, normalizeToolName, parseBashBulkSegments } from "./shell-command.mjs";
@@ -24,8 +33,6 @@ import { readJsonFile, readSessionState, removeFile, tmpStatePath, writeSessionS
  *  the lines handed in a file's block, each under heldLine; the counts are the
  *  read lookups started and those the server did not answer. */
 export const FILE_CONTEXT_STATE = "file-context";
-
-export const FILE_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"]);
 
 /** The paths a file-editing tool call names its target files by, each once,
  *  or [] when the call has none: Codex edits through one patch tool, which may

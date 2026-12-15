@@ -876,6 +876,16 @@ export function resolveScope(cwd, { top } = {}) {
   return { ...scope, tags: [...scope.tags] };
 }
 
+/** The checkout at `cwd` as the parts of one hook share it: `root()`
+ *  (gitToplevel) and `scope()` (resolveScope), each looked up once, at its
+ *  first call, so a part that needs neither runs no git. */
+export function checkoutAt(cwd) {
+  let root;
+  let scope;
+  const top = () => (root ??= gitToplevel(cwd));
+  return { root: top, scope: () => (scope ??= resolveScope(cwd, { top: top() })) };
+}
+
 // The toplevel is looked up once: project, remote and relDir all need it.
 function scopeFor(cwd, top = gitToplevel(cwd)) {
   const project = resolveProject(cwd, { top });
@@ -930,6 +940,9 @@ export function repoHeader(scope, client = hookClient()) {
 // --- tool-input shapes across clients -----------------------------------------
 // Codex edits files through `apply_patch`, whose input is the patch text; the
 // shell tool's name and command are read by lib/shell-command.mjs.
+
+/** The tools that change files, past a client's prefix (normalizeToolName). */
+export const FILE_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"]);
 
 /** The text of an apply_patch call: Codex sends it as `input`, some clients as `patch`. */
 export function patchText(toolInput) {

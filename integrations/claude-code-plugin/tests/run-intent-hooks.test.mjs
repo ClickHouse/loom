@@ -1,8 +1,9 @@
 // The hooks that record what a session's run changes, started as the host
 // starts them against a fake Loom: the edit hook asks run.intent before a
 // file's first edit and prints what it answers, the radius hook tells the
-// runs that call or are called by the changed code, and the launcher's copy
-// records what the edit hook did not, and what a `git mv` moved.
+// runs that change, call or are called by the changed code, and the
+// launcher's copy records what the edit hook did not, and what a `git mv`
+// moved.
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -182,10 +183,14 @@ test("with the file lookup off the first edit still sends run.intent, and asks n
 
 test("a server that never answers costs the edit at most the cap, and prints nothing; a 404 prints nothing", async (t) => {
   const box = sandbox(t);
-  // The hook's own start and lookup, with nothing to ask: the cost the cap adds to.
-  const idle = await fakeLoom(t);
-  const baseline = await run("loom-file-context", "PreToolUse", env(box, idle.url, { LOOM_MODE: "code" }), editOf(box));
+  // Another file's first edit against a server that answers at once: the
+  // hook's start, its git reads and the request, the cost the cap adds to.
+  const quick = await fakeLoom(t, { "run.intent": intentReply() });
+  writeRunFlags(quick.url, { run_intent_hook: true }, { tmp: box.tmp });
+  const quickEnv = env(box, quick.url, { LOOM_MODE: "code" });
+  const baseline = await run("loom-file-context", "PreToolUse", quickEnv, editOf(box, "src/billing/notes.py"));
   assert.equal(baseline.stdout, "");
+  assert.equal(quick.intents().length, 1);
   const silent = await fakeLoom(t, { "run.intent": () => null });
   writeRunFlags(silent.url, { run_intent_hook: true }, { tmp: box.tmp });
   const slow = await run("loom-file-context", "PreToolUse", env(box, silent.url, { LOOM_MODE: "code" }), editOf(box));
@@ -278,7 +283,7 @@ test("with the radius and the test line off, the radius hook asks nothing of a s
   assert.ok(loom.calls.length > 0);
 });
 
-test("after an edit the radius hook tells each run that calls or is called by the changed code once", async (t) => {
+test("after an edit the radius hook tells each run that changes, calls or is called by the changed code once", async (t) => {
   const box = sandbox(t);
   const top = fs.realpathSync(box.cwd);
   seedCache(top, box.tmp, {
@@ -289,9 +294,8 @@ test("after an edit the radius hook tells each run that calls or is called by th
     repo: "acme/billing",
     prefixes: [],
   });
-  const radius = overlap("radius.calls");
   const loom = await fakeLoom(t, {
-    "run.intent": intentReply([overlap("same_path"), radius]),
+    "run.intent": intentReply([overlap("same_path"), overlap("same_symbol"), overlap("radius.calls")]),
     "code.impact": () => ({ status: 200, body: { hops: [], total: 0 } }),
   });
   writeRunFlags(loom.url, { run_intent_hook: true }, { tmp: box.tmp });
@@ -300,8 +304,11 @@ test("after an edit the radius hook tells each run that calls or is called by th
   const first = await run("loom-blast-radius", "PostToolUse", hookEnv, editOf(box));
   assert.equal(first.code, 0, first.stderr);
   const text = context(first)?.additionalContext || "";
-  // The same-file overlap was told before the edit; only the radius one here.
-  assert.equal(text.split("\n").filter((l) => l.startsWith("Loom: alice's")).length, 1, text);
+  // The same-file overlap was told before the edit; the same-symbol and radius
+  // ones, which only the diff can answer, here.
+  assert.equal(text.split("\n").filter((l) => l.startsWith("Loom: alice's")).length, 2, text);
+  assert.doesNotMatch(text, /is editing `src\/billing\/report\.py`/);
+  assert.match(text, /is changing `billing\.invoice\.Invoice\.total`\. Keep going if your change is separate/);
   assert.match(text, /which this file calls\. Keep going unless your edit changes `total`'s signature/);
   const [body] = loom.intents();
   assert.deepEqual(body.paths, ["src/billing/report.py"]);

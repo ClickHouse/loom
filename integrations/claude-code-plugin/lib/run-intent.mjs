@@ -6,14 +6,15 @@
 // (`firstEditIntent`), only while the server's run_intent_hook is on. After
 // an edit in an indexed checkout loom-blast-radius sends the edit's diff
 // outline, from which the server also records the symbols it touches and
-// their callers (`radiusWarning`). After a tool call the run's report step
-// sends the files no earlier call recorded, and those a `git mv` or `git rm`
-// moved (`pendingIntent`): with the switch off, or after a first-edit call
-// that timed out, that is how the run records them. Such an edit in an
-// indexed checkout is sent twice, by loom-blast-radius and by the report
-// step, which both read the state before either writes it: the server merges
-// a repeated report into its row, so the cost is one request. A checkout with
-// no remote names no repository, so nothing is sent for it.
+// their callers, and answers the runs that change the same symbols, which a
+// path alone cannot find (`radiusWarning`). After a tool call the run's
+// report step sends the files no earlier call recorded, and those a `git mv`
+// or `git rm` moved (`pendingIntent`): with the switch off, or after a
+// first-edit call that timed out, that is how the run records them. Such an
+// edit in an indexed checkout is sent twice, by loom-blast-radius and by the
+// report step, which both read the state before either writes it: the server
+// merges a repeated report into its row, so the cost is one request. A
+// checkout with no remote names no repository, so nothing is sent for it.
 //
 // Each overlap an answer names reaches the agent once per run, as one
 // sentence (`renderOverlaps`): naming the other run where the server shows
@@ -31,9 +32,10 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  FILE_TOOLS,
+  checkoutAt,
   checkoutDir,
   extractFiles,
-  gitToplevel,
   patchFiles,
   patchText,
   pathUnder,
@@ -60,11 +62,12 @@ const WARNED_MAX = 300;
 const SLOW_STOP = 2;
 const FAILS_STOP = 3;
 const STATE = "run-intent";
-// The tools that change files, past a client's prefix (normalizeToolName).
-export const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"]);
 // The answers that recorded the call's files; any other cause (a run closed,
 // off the record or with no repository) recorded none.
 const RECORDED = new Set(["", "repo_not_indexed"]);
+// The overlaps only a diff outline can answer: a pre-edit call names paths
+// alone, so the server has no symbol of this run to match there.
+const AFTER_EDIT = new Set(["same_symbol", "radius"]);
 const ACTOR_KIND = /^(?:human|agent|process):/;
 const HIDDEN_RUN = "Another active run on this repository";
 
@@ -73,7 +76,7 @@ const HIDDEN_RUN = "Another active run on this repository";
  *  an apply_patch's added, deleted, updated and moved-to files included. No
  *  git: the launcher asks it on the host path. */
 export function editedFiles(payload, cwd = checkoutDir(payload)) {
-  if (!EDIT_TOOLS.has(normalizeToolName(payload?.tool_name || ""))) return [];
+  if (!FILE_TOOLS.has(normalizeToolName(payload?.tool_name || ""))) return [];
   const input = payload.tool_input && typeof payload.tool_input === "object" ? payload.tool_input : {};
   const named = new Set(extractFiles(input));
   for (const p of patchFiles(patchText(input), { moves: true, max: INTENT_PATHS })) named.add(p);
@@ -180,10 +183,19 @@ export function unwarned(overlaps, state, now = Date.now()) {
  *  records the files then) or after three 404s. A file outside the checkout,
  *  or in one with no repository, counts as handled with no call; the others
  *  count once an answer recorded them, so an answer that recorded nothing
- *  leaves them to the report step. */
+ *  leaves them to the report step. `checkout`: the checkout at `cwd`
+ *  (checkoutAt), shared with the hook's other part, whose root and scope are
+ *  read only past the checks above. */
 export async function firstEditIntent(
   payload,
-  { token, serverUrl = resolveServerUrl(), cwd = checkoutDir(payload), now = Date.now(), tmp = os.tmpdir() } = {},
+  {
+    token,
+    serverUrl = resolveServerUrl(),
+    cwd = checkoutDir(payload),
+    checkout = checkoutAt(cwd),
+    now = Date.now(),
+    tmp = os.tmpdir(),
+  } = {},
 ) {
   const sid = payload.session_id;
   if (!sid) return "";
@@ -193,9 +205,8 @@ export async function firstEditIntent(
   if (s.slow >= SLOW_STOP || s.fails >= FAILS_STOP) return "";
   const files = editedFiles(payload, cwd).filter((abs) => !Object.hasOwn(s.sent, abs));
   if (!files.length) return "";
-  const root = gitToplevel(cwd);
-  const kept = inCheckout(files, root);
-  const scope = kept.length ? resolveScope(cwd, { top: root }) : null;
+  const kept = inCheckout(files, checkout.root());
+  const scope = kept.length ? checkout.scope() : null;
   if (!scope?.repo) {
     updateIntentState(sid, (st) => mark(st.sent, files, now), { tmp });
     return "";
@@ -226,12 +237,13 @@ export async function firstEditIntent(
 }
 
 /** After an edit of `file` (`rel` in the checkout at `root`) in an indexed
- *  checkout: the warning of the radius overlaps run.intent names for the
- *  edit's diff `outline` (another run changes a symbol this file calls, or
- *  edits a file that calls a symbol this edit changes), "" for none. Sent
- *  while the server serves the call, whatever its pre-edit switch says, once
- *  the run's begin was answered; waited for at most FIRST_EDIT_CAP_MS. The
- *  same-file and same-symbol overlaps were told before the edit. */
+ *  checkout: the warning of the overlaps run.intent names for the edit's
+ *  diff `outline` that the call before the edit could not (another run
+ *  changes a symbol this edit changes, or one this file calls, or edits a
+ *  file that calls a symbol this edit changes), "" for none. Sent while the
+ *  server serves the call, whatever its pre-edit switch says, once the run's
+ *  begin was answered; waited for at most FIRST_EDIT_CAP_MS. The same-file
+ *  overlaps were told before the edit. */
 export async function radiusWarning(
   payload,
   { file, rel, outline, root, token, serverUrl = resolveServerUrl(), now = Date.now(), tmp = os.tmpdir() } = {},
@@ -254,7 +266,7 @@ export async function radiusWarning(
       }
       if (RECORDED.has(String(res.body.cause ?? ""))) st.sent[path.resolve(cwd, file)] = now;
       fresh = unwarned(
-        overlapsOf(res.body).filter((o) => o?.kind === "radius"),
+        overlapsOf(res.body).filter((o) => AFTER_EDIT.has(o?.kind)),
         st,
         now,
       );
@@ -353,7 +365,8 @@ function whoOf(o, now) {
  *  overlap names only the session's own file or symbol and ends with who can
  *  see the run; a shown one names the run, and quotes its declared intent
  *  only when the run is in the session's namespace (`scope`), whose readers
- *  the agent's relay of the warning reaches. */
+ *  the agent's relay of the warning reaches. The intent is another agent's
+ *  text: its double quotes become single ones, so it cannot end the quote. */
 function overlapLine(o, { now, scope }) {
   const hidden = o.hidden === true;
   const who = hidden ? HIDDEN_RUN : whoOf(o, now);
@@ -387,7 +400,7 @@ function overlapLine(o, { now, scope }) {
   }
   if (hidden) return `${text} Maintainers of ${plain(scope.repo?.slug) || "this repository"} can see which run.`;
   const quoted = !o.presence_only && o.summary && o.namespace === scope.namespace;
-  return quoted ? `${text} Its declared intent: "${plain(o.summary)}".` : text;
+  return quoted ? `${text} Its declared intent: "${plain(o.summary).replace(/"/g, "'")}".` : text;
 }
 
 /** The warning for `overlaps` (fresh ones, ranked by the server): one line

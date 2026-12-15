@@ -177,9 +177,9 @@ space on the server that your token writes to. The hooks and scripts send:
   `git rm` moved or removed, and after an edit in an indexed checkout the
   outline of that file's diff, from which the server records the symbols the
   edit touches.
-  Readers of the run's namespace see them, and, where the run shares its
-  presence, the repository's maintainers (`LOOM_RUN_LEDGER=off` stops it; none
-  off the record);
+  Readers of the run's namespace see them, and so do the people who see the
+  run's presence, the repository's maintainers by default (`LOOM_RUN_LEDGER=off`
+  stops it; none off the record);
 - the checks the session's shell calls ran, when each ran and again at the
   session's end: the check's name (`pytest`, `go test`), its result, the
   runner's summary line and the command, redacted and cut to 300 characters

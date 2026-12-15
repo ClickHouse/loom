@@ -101,6 +101,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  checkoutAt,
+  checkoutDir,
   gitToplevel,
   pathUnder,
   planeEnabled,
@@ -494,16 +496,18 @@ async function afterRead(payload, token, wait) {
 }
 
 /** The lookups of an edit's files this hook took (`lookups`: {path, abs}
- *  each), asked side by side with the hooks' bound: {answered, teamNamespace,
- *  own}, `answered` being {abs, rel, answer, rendered} for each file the server
- *  answered, `rendered` its memory part without what the agent context holds,
- *  and `own` whether the request named the checkout's own repository. An
- *  unanswered file holds off its next edit lookup (`unansweredKey`). */
-async function editLookups(payload, token, root, lookups, { key, unansweredKey }) {
+ *  each) in `checkout` (checkoutAt), asked side by side with the hooks'
+ *  bound: {answered, teamNamespace, own}, `answered` being {abs, rel, answer,
+ *  rendered} for each file the server answered, `rendered` its memory part
+ *  without what the agent context holds, and `own` whether the request named
+ *  the checkout's own repository. An unanswered file holds off its next edit
+ *  lookup (`unansweredKey`). */
+async function editLookups(payload, token, checkout, lookups, { key, unansweredKey }) {
   if (!lookups.length) return { answered: [], teamNamespace: "", own: false };
   const cwd = payload.cwd || process.cwd();
   const sessionId = payload.session_id;
-  const scope = resolveScope(cwd);
+  const root = checkout.root();
+  const scope = checkout.scope();
   await renewRepoEntry(root);
   // Read where the request's ids are, not after the answer (as in afterRead).
   const emptyCounts = !repoLookupUnanswered(root);
@@ -566,8 +570,8 @@ function editTargets(toolName, toolInput, cwd) {
  *  records this agent context was handed within the TTL, unless the context
  *  was shown the file within it; then the edit lines of every target, shown or
  *  not. An edit of seen files none of which may print an edit line
- *  (editMayPrint) costs no git call. */
-async function memoryBeforeEdit(payload, token) {
+ *  (editMayPrint) costs no git call. `checkout`: the session's (checkoutAt). */
+async function memoryBeforeEdit(payload, token, checkout) {
   const cwd = payload.cwd || process.cwd();
   const targets = editTargets(payload.tool_name, payload.tool_input, cwd);
   if (!targets.length) return;
@@ -589,9 +593,12 @@ async function memoryBeforeEdit(payload, token) {
   const release = releaseOnce(sessionId, [...taken]);
 
   try {
-    const root = gitToplevel(cwd);
+    const root = checkout.root();
     const lookups = due.filter((t) => taken.has(key(t)));
-    const { answered, teamNamespace, own } = await editLookups(payload, token, root, lookups, { key, unansweredKey });
+    const { answered, teamNamespace, own } = await editLookups(payload, token, checkout, lookups, {
+      key,
+      unansweredKey,
+    });
     const edit = { targets, toolName: payload.tool_name, toolInput: payload.tool_input };
     const probe = await documentsProbe(payload, root, answered, TTL_MS, {
       own,
@@ -608,11 +615,13 @@ async function memoryBeforeEdit(payload, token) {
 /** Before an edit: the warning of other active runs on the files the edit
  *  changes (`intent`, firstEditIntent) and the files' memory and documents
  *  (`recall`, memoryBeforeEdit), asked side by side, as one context with the
- *  warning first. */
+ *  warning first. The two share one lookup of the checkout's root and scope,
+ *  made by the first that needs it. */
 async function beforeEdit(payload, token, { intent, recall }) {
+  const checkout = checkoutAt(checkoutDir(payload));
   const [warning, files] = await Promise.all([
-    intent ? firstEditIntent(payload, { token }) : "",
-    recall ? memoryBeforeEdit(payload, token) : undefined,
+    intent ? firstEditIntent(payload, { token, checkout }) : "",
+    recall ? memoryBeforeEdit(payload, token, checkout) : undefined,
   ]);
   if (!warning) return files;
   const context = files?.hookSpecificOutput?.additionalContext;

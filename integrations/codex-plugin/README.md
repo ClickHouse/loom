@@ -55,10 +55,11 @@ first sentence of the reply that ended the turn), the checks the session's shell
 ran (name, result, summary line and the redacted command), the commits and pull request
 numbers the session made, the paths of the files the run changes and the outlines of their
 diffs (`run.intent`), session summaries and outlines of
-uncommitted diffs to the configured Loom server. Once a session start told you who sees
-it, the maintainers of a repository in the code index see your active runs on it, without
-goals, summaries, replies or commands; `LOOM_RUN_PRESENCE=off` turns that off for the runs
-you start from then on.
+uncommitted diffs to the configured Loom server. Readers of the run's namespace see the
+paths and outlines, and so do the people who see the run's presence (the repository's
+maintainers by default). Once a session start told you who sees it, those people see
+your active runs on a repository in the code index, without goals, summaries, replies or
+commands; `LOOM_RUN_PRESENCE=off` turns that off for the runs you start from then on.
 The server can keep conversation turns, extract memories from the session's turns,
 which reach it in windows of up to 200, and pass text to the providers its operator
 configures. Users whose grants allow them to read a stored row, and the server's
