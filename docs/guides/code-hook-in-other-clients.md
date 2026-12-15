@@ -74,15 +74,17 @@ answers it). Yes installs Cursor's
 [transcript capture](../features/integrations/cursor.md#transcript-capture) as a
 `sessionEnd` entry, for a token that names one namespace. The capture entry is written
 with the hook's, so it needs Node 18 and a passing self-test too: when the hook fails,
-the command adds no capture, and with `--record-sessions` it says so. A rerun keeps an
-installed capture without asking; `--no-record-sessions` takes it out and says so, even
-when the hook fails, and leaves the other entries in `~/.cursor/hooks.json` as they are.
+the command adds no capture, and with `--record-sessions` it says so when no capture is
+installed. A rerun keeps an installed capture without asking; `--no-record-sessions` takes
+it out and says so, even when the hook fails, and leaves the other entries in
+`~/.cursor/hooks.json` as they are.
 With `codex` in the same command, one question covers both clients and shows what the
 answer means for each. When the run installs no Cursor code hook (`--no-hook`, or
 auto-detect without `--hook` and without a yes to the hook question), `--record-sessions`
 and `--no-record-sessions` leave `~/.cursor/hooks.json` alone: when capture is not
 installed, the first prints the command that installs it, and when it is, the second says
-it stays on and prints the command that takes it out.
+it stays on and prints the command that takes it out. Each printed command installs the
+code hook too.
 
 ## What the hook answers and observes
 

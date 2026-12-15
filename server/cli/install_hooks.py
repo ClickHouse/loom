@@ -513,16 +513,24 @@ def _put(path: Path, text: str, *, dry_run: bool) -> None:
         raise HookInstallError(f"could not write {tilde(path)} ({e})") from e
 
 
-def _preview(client: str, path: Path, ours: dict[str, list[dict[str, Any]]], after: str) -> str:
-    """What a dry run would do to `path`: Loom's own entries only, since the rest of the
-    file can hold the token of an earlier install and other servers' credentials."""
+def _preview(
+    client: str,
+    path: Path,
+    ours: dict[str, list[dict[str, Any]]],
+    after: str,
+    pattern: re.Pattern[str] = _OURS,
+) -> str:
+    """What a dry run would do to `path`, whose new text `after` holds `ours` in place of
+    the entries `pattern` finds: Loom's own entries only, since the rest of the file can
+    hold the token of an earlier install and other servers' credentials."""
     if not after:
         return f"would remove {tilde(path)}"
     if client == "opencode":
         return f"would write the code hook plugin {tilde(path)}"
     if ours:
         return f'would set under "hooks" in {tilde(path)}:\n{json.dumps(ours, indent=2)}'
-    return f"would remove Loom's entries from {tilde(path)}"
+    whose = "transcript capture's" if pattern is _CAPTURE else "Loom's"
+    return f"would remove {whose} entries from {tilde(path)}"
 
 
 # ---- install -----------------------------------------------------------------------
@@ -654,14 +662,7 @@ class _Install:
                 wrapper.chmod(0o700)
             if rewrite or wrapper not in _wrappers(before):
                 said = lines
-        if after != before:
-            _put(path, after, dry_run=self.dry_run)
-            if self.dry_run:
-                print(_preview(client, path, ours, after))
-            # Capture turned off: its wrapper goes. A wrapper moved to a new bundle
-            # version goes with the old version's directory (prune_bundles).
-            if not _wrappers(after):
-                _drop_wrappers(before, dry_run=self.dry_run)
+        self._write(client, path, before, after, ours)
         for line in said:
             print(line)
         if not verified:
@@ -672,8 +673,9 @@ class _Install:
 
     def _capture_without_hook(self, path: Path) -> None:
         """Cursor's transcript capture when the code hook step failed. Capture installs with
-        the hook, so a yes says it was not installed; a no still takes a stored capture out:
-        its entries in hooks.json, the file's other entries as they are, and its wrapper. A
+        the hook, so a yes says it was not installed; a no still takes a stored capture out
+        as a working hook's run does: its entries in hooks.json's event lists, the file's
+        other entries as they are, and its wrapper once the file names it nowhere. A
         hooks.json that cannot be parsed or written is named and left as it is; one that
         cannot be read counts as holding no capture."""
         answer = self.record_sessions.flag
@@ -684,11 +686,31 @@ class _Install:
             return
         try:
             before, after = _render("cursor", path, {}, _CAPTURE)
-            _put(path, after, dry_run=self.dry_run)
+            self._write("cursor", path, before, after, {}, _CAPTURE)
         except HookInstallError as e:
             print(f"cursor: transcript capture was not taken out: {e}", file=sys.stderr)
+
+    def _write(
+        self,
+        client: str,
+        path: Path,
+        before: str,
+        after: str,
+        ours: dict[str, list[dict[str, Any]]],
+        pattern: re.Pattern[str] = _OURS,
+    ) -> None:
+        """Put `after`, rendered from `ours` and `pattern`, in place of `before`, `path`'s
+        text, when they differ; a dry run prints what it would do instead. When `after`
+        names no capture wrapper, each one `before` names goes: capture is off. A wrapper
+        moved to a new bundle version goes with the old version's directory
+        (prune_bundles)."""
+        if after == before:
             return
-        _drop_wrappers(before, dry_run=self.dry_run)
+        _put(path, after, dry_run=self.dry_run)
+        if self.dry_run:
+            print(_preview(client, path, ours, after, pattern))
+        if not _wrappers(after):
+            _drop_wrappers(before, dry_run=self.dry_run)
 
     def _cursor_capture(self, path: Path) -> tuple[Path, str, list[str]] | None:
         """Cursor's transcript capture when the person keeps it after the record-sessions

@@ -180,13 +180,13 @@ entry. Capture is installed with the
 [code hook](../../guides/code-hook-in-other-clients.md#cursor-grok-build), in one write of
 `~/.cursor/hooks.json`, so it needs what the hook needs: macOS or Linux, Node 18 or newer
 on `PATH` and a passing self-test. When the code hook fails, the command adds no capture,
-says so when you asked for capture, and exits 1; the steps by hand below need no Node and
-no self-test. A first install with a token that names several namespaces adds no capture;
-a rerun with such a token keeps the installed capture as it is. Step 5 below is still
-yours. `loom install --client cursor --no-record-sessions` takes the entry and the wrapper
-out, and leaves the rest of `~/.cursor/hooks.json` as it is, even when the code hook fails.
-`loom install --remove --client cursor` takes them out too, and also removes the MCP entry
-`loom install` wrote.
+says so when you asked for capture and none is installed, and exits 1; the steps by hand
+below need no Node and no self-test. A first install with a token that names several
+namespaces adds no capture; a rerun with such a token keeps the installed capture as it
+is. Step 5 below is still yours. `loom install --client cursor --no-record-sessions` takes
+the entry and the wrapper out, and leaves the rest of `~/.cursor/hooks.json` as it is,
+even when the code hook fails. `loom install --remove --client cursor` takes them out too,
+and also removes the MCP entry `loom install` wrote.
 
 For a custom setup, register the hook by hand:
 

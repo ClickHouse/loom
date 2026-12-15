@@ -770,8 +770,8 @@ def _cmd_install(args: argparse.Namespace) -> int:
             "cursor: transcript capture installs with Cursor's code hook: "
             "loom install --client cursor --record-sessions"
             if record_sessions
-            else "cursor: transcript capture stays on; "
-            "loom install --client cursor --no-record-sessions takes it out"
+            else "cursor: transcript capture stays on; a run that installs Cursor's code hook "
+            "takes it out: loom install --client cursor --no-record-sessions"
         )
     # Codex's capture, and Cursor's when its hooks are installed, take one answer a run.
     sessions = RecordSessions(record_sessions, [c for c in clients if c != "cursor" or c in chosen])
