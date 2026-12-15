@@ -63,9 +63,9 @@ LINK_GROUP_COLUMNS = """pr_number, namespace, run_id,
        argMinIf(actor, version, actor != '') AS link_actor,
        argMinIf(client, version, client != '') AS link_client,
        if(minIf(presence = 'on', source != 'trailer') = 1, 'on', 'off') AS link_presence"""
-# not a setting: the shas and the run's markers come first; the resolver links the rest
+# not a setting: a call's shas and the run's markers come first; the resolver links the rest
 RUN_LINKS_LIMIT = 1000
-# not a setting: `run.get` tells clients it answers at most 500 links (`RunCode.commits`)
+# not a setting: the runs page tells clients run.get reads the run's oldest 500 links
 FOR_RUN_LIMIT = 500
 # not a setting: a page; the cursor carries the rest to the next pass
 PENDING_BATCH = 500
