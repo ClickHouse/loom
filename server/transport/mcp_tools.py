@@ -673,8 +673,9 @@ _CODE_ONLY_GREP_OMITTED_ARGS = _COMPACT_CODING_GREP_OMITTED_ARGS | {
 # A plugin's listing keeps `namespace`: its session start names the checkout's,
 # and a call may name another repository's.
 _PLUGIN_GREP_OMITTED_ARGS = _CODE_ONLY_GREP_OMITTED_ARGS - {"namespace"}
-# A listing with a `coding` part, whose roster sits at its end-state token ceiling, leaves
-# the recheck fields out of both write tools; the calls accept them.
+# The `coding` roster sits at its end-state token ceiling and the two write tools match on
+# every listing, so a listing with a `coding` part leaves the recheck fields out of both;
+# the calls accept them.
 _CODING_OMITTED_RECHECK_ARGS = {"recheck_at", "recheck_after_seconds", "clear_recheck"}
 
 

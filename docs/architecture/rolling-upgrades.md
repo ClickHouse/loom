@@ -5762,10 +5762,10 @@ full stop covers it.
      columns it does not know), so such a delivery parks. Once N serves again, retry the
      parked deliveries ([Postgres
      operations](../operations/postgres.md#what-the-boot-checks)) and set the lost times
-     again. `tests/unit/test_memory_recheck.py` and
-     `tests/integration/test_memory_recheck.py` check N's side, the unit test the refusal
-     too, and the mixed-version gate checks that a time N set survives N-1's version
-     write on ClickHouse (`recheck_time_survives`).
+     again. `tests/unit/test_memory_recheck.py` checks N's side and the refusal, with the
+     fleet read stubbed; `tests/integration/test_memory_recheck.py` checks N's side under
+     the ClickHouse authority; and the mixed-version gate checks that a time N set survives
+     N-1's version write on ClickHouse (`recheck_time_survives`).
 
 ## What checks them
 
