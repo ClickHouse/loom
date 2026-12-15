@@ -487,8 +487,8 @@ class ClickHouseStore:
     async def take_refresh(
         self, token: str, client_id: str, admit: Callable[[Grant], Awaitable[None]] | None = None
     ) -> Grant | None:
-        """`admit` (the grant's org is active) is checked before the spend: what it raises
-        goes on, and the session key is left as it was."""
+        """`admit` is awaited after the grant read and its exp and client checks and before
+        the spend; what it raises goes on and the session key is left as it was."""
         rid = token_id(token)
         grant = await self.refresh_grant(rid)
         if grant is None or grant["exp"] < int(time.time()) or grant["client_id"] != client_id:

@@ -277,6 +277,19 @@ async def test_a_suspended_refresh_asked_again_reads_no_grant(
     assert oauth.token_id("unit-refresh") not in oauth._suspended_refresh
 
 
+async def test_a_refresh_in_a_deleting_org_is_refused_and_not_held(
+    session: dict[str, Any], cell_states: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cell_states["acme"] = org_names.DELETING
+    counted = await _saved(session, monkeypatch)
+    for _ in range(2):
+        with pytest.raises(oauth.OrgSuspendedGrantError):
+            await oauth._refresh_token_grant(FORM)
+    # Only a suspended org's refusal is held: the held check answers no other state.
+    assert oauth.token_id("unit-refresh") not in oauth._suspended_refresh
+    assert counted.reads == 2 and counted.saves == 0 and not session["rotated"]
+
+
 @pytest.mark.parametrize("change", ["client", "expired", "deleting"])
 async def test_a_held_refusal_is_dropped_when_it_no_longer_fits(
     session: dict[str, Any],
@@ -288,14 +301,15 @@ async def test_a_held_refusal_is_dropped_when_it_no_longer_fits(
 
     clock = ManualClock(t=time.monotonic())
     monkeypatch.setattr(ttl_cache, "time", clock)  # not time.monotonic: asyncio reads that
-    counted = await _saved(session, monkeypatch)
+    # Before the cache's TTL, as a grant's exp (its last mint plus 30 days) usually is.
+    exp = int(time.time()) + 600
+    counted = await _saved(session, monkeypatch, exp=exp)
     with pytest.raises(oauth.OrgSuspendedGrantError):
         await oauth._refresh_token_grant(FORM)
     form = dict(FORM)
     if change == "client":
         form["client_id"] = "another-client"
-    elif change == "expired":
-        exp = session["store"].refresh[oauth.token_id("unit-refresh")]["exp"]
+    elif change == "expired":  # the held entry lives until the grant's exp, not the cache's TTL
         clock.advance(exp - time.time() + 1)
         monkeypatch.setattr(time, "time", lambda: exp + 1)
     else:  # the org_delete job erases the org's grant rows while the org is deleting
@@ -321,9 +335,10 @@ async def test_the_refused_token_record_drops_its_oldest_past_the_cap(
         with pytest.raises(oauth.OrgSuspendedGrantError):
             await oauth._refresh_token_grant({**FORM, "refresh_token": f"unit-refresh-{n}"})
 
+    evicted = oauth._suspended_refresh.evicted
     for n in range(3):
         await refused(n)
-    assert oauth._suspended_refresh.evicted == 1  # the first, for the third
+    assert oauth._suspended_refresh.evicted == evicted + 1  # the first, for the third
     await refused(1)
     await refused(2)
     assert counted.reads == 3
@@ -572,7 +587,8 @@ async def test_with_no_router_a_grant_in_a_suspended_org_mints_nothing(
     local.states = {}
     org_registry.note_local_change()
     await oauth._refresh_token_grant(FORM)
-    # One directory read, though the refresh checks the org before the spend and at the mint.
+    # One directory read, though this refresh looks the org up four times: for the held
+    # refusal, before the spend, before the IdP call and at the mint.
     assert session["rotated"] == ["unit-upstream-old"] and local.count == 2
 
 
@@ -592,7 +608,8 @@ async def test_with_no_router_an_unread_directory_answers_503_before_the_spend(
 async def test_with_auth_off_a_refresh_reads_no_directory(
     local: _Reads, session: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Loom Lite's default: no org op runs, so nothing is read and nothing refused."""
+    """Loom Lite's default: with auth off the deployment's directory gates nothing
+    (`gates_locally()` is false), so nothing is read and nothing refused."""
     monkeypatch.setattr(settings, "cell", "")
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
     local.states = {"acme": "suspended"}

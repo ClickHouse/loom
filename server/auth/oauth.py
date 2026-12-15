@@ -2129,17 +2129,19 @@ async def _refuse_held_suspension(rid: str, client_id: str) -> None:
 
 
 async def _admit_refresh(rid: str, g: Grant) -> None:
-    """take_refresh's check before the spend: a suspended org's token is refused unspent,
-    with no IdP call and nothing to put back, and held in `_suspended_refresh`. An org the
-    registry lacks is refused after the spend (`_refresh_session`), so its token is retired
-    and its IdP token revoked."""
+    """take_refresh's check before the spend: the token of an org that is not active is
+    refused unspent, with no IdP call and nothing to put back, and held in
+    `_suspended_refresh` when the org is suspended, the one state the held check answers.
+    An org the registry lacks is refused after the spend (`_refresh_session`), so its token
+    is retired and its IdP token revoked."""
     from server.auth import tenancy
 
     write_deadline.start()  # before the check that admits the org
     try:
         await tenancy.check_registry(g["org"])
-    except OrgSuspendedError:
-        _suspended_refresh.put(rid, (g["org"], g["client_id"]), ttl_s=g["exp"] - time.time())
+    except OrgSuspendedError as e:
+        if e.extra["state"] == "suspended":
+            _suspended_refresh.put(rid, (g["org"], g["client_id"]), ttl_s=g["exp"] - time.time())
         raise OrgSuspendedGrantError(g["org"]) from None
     except OrgNotFoundError:
         pass

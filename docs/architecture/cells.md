@@ -2000,14 +2000,14 @@ would then refuse its reactivation too.
   the gate checks, answer 403 `access_denied` before they mint. A refresh is refused before
   its token is spent or the identity provider is asked, and an org whose registry cannot be
   read answers 503 at the same point. A process that refused a token once refuses it again
-  from the registry alone, with no read of its grant, while the org stays suspended. Its
-  other answers wait for the org to be active: an ended session, a retired or replayed token
-  and a person SCIM refuses all answer `access_denied` until then, and a logout still ends
-  the session. Once the org is active, the session refreshes again if its refresh token and
-  the identity provider's are both still live; after a long suspension either may have
-  expired, and then the session ends and its user signs in again. A process refuses the org
-  within one sync interval and one cell-state read, and every org once its view is older
-  than the stale bound.
+  from the registry alone, with no read of its grant, while the org stays suspended. A
+  refresh's other answers wait for the org to be active: an ended session, a retired or
+  replayed token and a person SCIM refuses all answer `access_denied` until then, and a
+  logout still ends the session. Once the org is active, the session refreshes again if its
+  refresh token and the identity provider's are both still live; after a long suspension
+  either may have expired, and then the session ends and its user signs in again. A process
+  refuses the org within one sync interval and one cell-state read, and every org once its
+  view is older than the stale bound.
 - **The release.** The build before the one that writes a suspension already refuses every
   state but `active`, in its gate and in its workers' check, so a process of either build
   refuses a suspended org during the rollout and after a rollback
