@@ -5,8 +5,12 @@ The Postgres authority's backend of `server/core/control_state.py`, imported onl
 Postgres connection. A write is one statement whose WHERE tests the version and incarnation,
 so it lands or it does not and says which: `UPDATE … WHERE key = $1 AND rev = $2 AND gen = $3
 RETURNING` for a compare-and-set, `INSERT … ON CONFLICT DO NOTHING RETURNING` for a create,
-`DELETE … WHERE key, rev and gen` for a delete at a revision. Each statement is its own short
-transaction on the pool (`pg.fetchrow`), and no ClickHouse call waits inside one.
+and an `UPDATE` that writes the reserved tombstone body at `rev + 1` (same `gen`) for a
+delete. A row is never physically deleted: `read`/`read_prefix` skip tombstones, `create`
+revives a tombstone by `UPDATE` from its revision and generation with a new `gen` and
+`rev = tombstone rev + 1`, and `cas`/`delete_if` never match a tombstone, so a key's revision
+never restarts. Each statement is its own short transaction on the pool (`pg.fetchrow`), and no
+ClickHouse call waits inside one.
 """
 
 from __future__ import annotations
@@ -15,7 +19,7 @@ import secrets
 from typing import Any
 
 from server.core import pg
-from server.core.control_state import Versioned
+from server.core.control_state import TOMBSTONE_BODY, Versioned, is_tombstone
 
 READ = "SELECT key, rev, by, gen, body FROM loom.control_state"
 INSERT = (
@@ -24,9 +28,16 @@ INSERT = (
 )
 UPDATE = (
     "UPDATE loom.control_state SET rev = rev + 1, by = $4, body = $5 "
-    "WHERE key = $1 AND rev = $2 AND gen = $3 RETURNING rev"
+    "WHERE key = $1 AND rev = $2 AND gen = $3 AND body <> $6::jsonb RETURNING rev"
 )
-DELETE = "DELETE FROM loom.control_state WHERE key = $1 AND rev = $2 AND gen = $3"
+REVIVE = (
+    "UPDATE loom.control_state SET rev = rev + 1, by = $4, gen = $5, body = $6 "
+    "WHERE key = $1 AND rev = $2 AND gen = $3 AND body = $7::jsonb RETURNING rev"
+)
+TOMBSTONE_UPDATE = (
+    "UPDATE loom.control_state SET rev = rev + 1, by = $4, body = $5 "
+    "WHERE key = $1 AND rev = $2 AND gen = $3 AND body <> $6::jsonb RETURNING rev"
+)
 
 
 def _versioned(r: Any) -> Versioned:
@@ -36,28 +47,74 @@ def _versioned(r: Any) -> Versioned:
 class PgControlState:
     """The Postgres backend of the control-state contract."""
 
-    async def read(self, key: str) -> Versioned | None:
+    async def _read_raw(self, key: str) -> Versioned | None:
         row = await pg.fetchrow(f"{READ} WHERE key = $1", key)
         return None if row is None else _versioned(row)
 
-    async def read_prefix(self, prefix: str, *, limit: int | None = None) -> list[Versioned]:
-        sql = f"{READ} WHERE starts_with(key, $1) ORDER BY key"
+    async def read(self, key: str) -> Versioned | None:
+        now = await self._read_raw(key)
+        return None if now is None or is_tombstone(now.body) else now
+
+    async def read_prefix(
+        self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+    ) -> list[Versioned]:
+        sql = f"{READ} WHERE starts_with(key, $1) AND body <> $2::jsonb"
+        args: list[Any] = [prefix, TOMBSTONE_BODY]
+        if after_key is not None:
+            args.append(after_key)
+            sql += f" AND key > ${len(args)}"
+        sql += " ORDER BY key"
         if limit is not None:
-            sql += " LIMIT $2"
-            rows = await pg.fetch(sql, prefix, int(limit))
-        else:
-            rows = await pg.fetch(sql, prefix)
-        return [_versioned(r) for r in rows]
+            args.append(int(limit))
+            sql += f" LIMIT ${len(args)}"
+        rows = await pg.fetch(sql, *args)
+        live = []
+        for row in rows:
+            v = _versioned(row)
+            if not is_tombstone(v.body):
+                live.append(v)
+        return live
 
     async def create(self, key: str, body: dict[str, Any]) -> bool:
+        by = secrets.token_hex(8)
+        gen = secrets.token_hex(8)
+        row = await pg.fetchrow(INSERT, key, by, gen, body)
+        if row is not None:
+            return True
+        current = await self._read_raw(key)
+        if current is None:
+            return False
+        if current.gen == gen:
+            return True
+        if is_tombstone(current.body):
+            return await self._revive(key, current, by, gen, body)
+        return False
+
+    async def _revive(
+        self, key: str, tombstone: Versioned, by: str, gen: str, body: dict[str, Any]
+    ) -> bool:
+        row = await pg.fetchrow(
+            REVIVE, key, tombstone.rev, tombstone.gen, by, gen, body, TOMBSTONE_BODY
+        )
+        if row is not None:
+            return True
+        now = await self._read_raw(key)
+        return now is not None and now.gen == gen
+
+    async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
         return (
-            await pg.fetchrow(INSERT, key, secrets.token_hex(8), secrets.token_hex(8), body)
+            await pg.fetchrow(UPDATE, key, rev, gen, secrets.token_hex(8), body, TOMBSTONE_BODY)
             is not None
         )
 
-    async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
-        return await pg.fetchrow(UPDATE, key, rev, gen, secrets.token_hex(8), body) is not None
-
     async def delete_if(self, key: str, rev: int, gen: str) -> bool:
-        await pg.execute(DELETE, key, rev, gen)
+        await pg.fetchrow(
+            TOMBSTONE_UPDATE,
+            key,
+            rev,
+            gen,
+            secrets.token_hex(8),
+            TOMBSTONE_BODY,
+            TOMBSTONE_BODY,
+        )
         return await self.read(key) is None

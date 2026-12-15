@@ -10,10 +10,14 @@ what it read and writes it with one compare-and-set on `(rev, gen)`: of two writ
 one value one lands, the other reads again and decides again (`mutate`). `rev` is the fence a
 reader of the key waits on, never a clock. Nothing here knows what a body holds.
 
-`gen` is a random hex set when the key is created and carried unchanged by every
-compare-and-set. A key deleted and created again is another document, so a conditional write
-or delete that read the earlier incarnation cannot match the new one even though its `rev`
-starts again at 1.
+`gen` is a random hex set when the key is created (or revived) and carried unchanged by every
+compare-and-set. A delete is logical: `delete_if` writes a tombstone body
+(`TOMBSTONE_BODY`, the reserved `{"__tombstone__": true}` flag) at `rev + 1` with the same
+`gen` instead of removing the row, so the physical key is never recreated and `rev` never
+restarts. `read` and `read_prefix` skip tombstones (`read` answers None); a conditional write
+or delete never matches a tombstone. `create` revives a tombstoned key by compare-and-set from
+the tombstone's `rev` and `gen` with a new `gen` and `rev = tombstone rev + 1`, so a key
+deleted and created again is another document whose revision is past the first one.
 
 `mutate` retries a decision when a write does not read back as landed. A compare-and-set sent
 through Keeper can land and be superseded by another writer before its read-back observes it,
@@ -21,7 +25,8 @@ and a lost create answer retried by the driver can find its own key at revision 
 cases `mutate` calls `decide` again on a key that already holds its write's effect. `decide`
 must therefore be a function of the key as read alone: re-deciding after its own write landed
 returns `keep` (or the same body and answer), so the change applies once. A lost answer is not
-a lost write only where the answer is observed.
+a lost write only where the answer is observed. `mutate` writes nothing when `decide` returns
+`keep` or a body equal to the one it read, and answers the revision it read.
 
 One contract, two backends, chosen once by the storage authority (`pg.enabled()`, as
 `server/knowledge/store/documents.py` picks `pg_documents`; `control_state()`):
@@ -57,6 +62,12 @@ from server.core.errors import OverloadedError
 
 TABLE = "loom.control_state"
 
+# The reserved body a delete writes: `delete_if` posts it at `rev + 1` with the same `gen`,
+# keeping the row (and the Keeper znode) so a physical key is never recreated. No feature body
+# may carry this flag.
+TOMBSTONE_BODY: dict[str, Any] = {"__tombstone__": True}
+TOMBSTONE_JSON = json.dumps(TOMBSTONE_BODY, sort_keys=True)
+
 _STRICT = "SETTINGS keeper_map_strict_mode = 1"
 READ = f"SELECT key, rev, by, gen, body FROM {TABLE}"
 INSERT = (
@@ -65,21 +76,32 @@ INSERT = (
 )
 # The version and incarnation test sits in the WHERE: it is evaluated on the znode version the
 # write checks, so a write that read an older value or another incarnation changes nothing.
+# The tombstone term keeps a compare-and-set from matching a deleted key.
 UPDATE = (
     f"ALTER TABLE {TABLE} UPDATE rev = rev + 1, by = {{by:String}}, body = {{body:String}} "
-    f"WHERE key = {{key:String}} AND rev = {{rev:UInt64}} AND gen = {{gen:String}} {_STRICT}"
+    f"WHERE key = {{key:String}} AND rev = {{rev:UInt64}} AND gen = {{gen:String}} "
+    f"AND body != {{tombstone:String}} {_STRICT}"
 )
-DELETE = (
-    f"ALTER TABLE {TABLE} DELETE "
-    f"WHERE key = {{key:String}} AND rev = {{rev:UInt64}} AND gen = {{gen:String}} {_STRICT}"
+# A create revives a tombstoned key: a new generation at the tombstone's revision + 1.
+REVIVE = (
+    f"ALTER TABLE {TABLE} UPDATE rev = rev + 1, by = {{by:String}}, gen = {{gen:String}}, "
+    f"body = {{body:String}} "
+    f"WHERE key = {{key:String}} AND rev = {{rev:UInt64}} AND gen = {{old_gen:String}} "
+    f"AND body = {{tombstone:String}} {_STRICT}"
+)
+# delete_if writes the tombstone at rev + 1 with the same generation; never over a tombstone.
+TOMBSTONE_UPDATE = (
+    f"ALTER TABLE {TABLE} UPDATE rev = rev + 1, by = {{by:String}}, body = {{body:String}} "
+    f"WHERE key = {{key:String}} AND rev = {{rev:UInt64}} AND gen = {{gen:String}} "
+    f"AND body != {{tombstone:String}} {_STRICT}"
 )
 
 # How often a change decides again after the key moved under it before it answers OVERLOADED.
 ATTEMPTS = 30  # not a setting: bounds a loop that only repeats while other writers win
 # The pause after a lost write, drawn up to this many seconds times the attempt's number.
 PAUSE_S = 0.02  # not a setting: spreads the writers that lost together
-# One leader sweep pass stops after this many documents or this many seconds; the next pass
-# continues from the start of the prefixes.
+# One leader sweep pass stops after this many documents or this many seconds; the cursor below
+# continues from where the pass stopped on the next one.
 SWEEP_DEAD_MAX_DOCS = 100  # not a setting: bounds one pass off the heartbeat
 SWEEP_DEAD_BUDGET_S = 1.0  # not a setting: bounds one pass off the heartbeat
 
@@ -90,6 +112,11 @@ def key_exists(e: BaseException) -> bool:
 
 def lost_race(e: BaseException) -> bool:
     return "Bad version" in str(e) or "No node" in str(e)
+
+
+def is_tombstone(body: dict[str, Any]) -> bool:
+    """Whether `body` is the reserved tombstone written by `delete_if`."""
+    return body == TOMBSTONE_BODY
 
 
 @dataclass(frozen=True)
@@ -108,27 +135,33 @@ class ControlStore(Protocol):
     """What a backend promises. Each write is atomic with its version and incarnation test."""
 
     async def read(self, key: str) -> Versioned | None:
-        """The key as it reads now, None when it holds none."""
+        """The key as it reads now, None when it holds none or is tombstoned."""
         ...
 
-    async def read_prefix(self, prefix: str, *, limit: int | None = None) -> list[Versioned]:
-        """Every key that starts with `prefix` (up to `limit`), sorted by key."""
+    async def read_prefix(
+        self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+    ) -> list[Versioned]:
+        """Every live key that starts with `prefix` (up to `limit`), sorted by key, after
+        `after_key` (exclusive) when given; tombstones are skipped."""
         ...
 
     async def create(self, key: str, body: dict[str, Any]) -> bool:
-        """Make the key at revision 1 with a fresh `gen`; False when there is one."""
+        """Make the key at revision 1 with a fresh `gen`, or revive a tombstoned key at its
+        tombstone's revision + 1 with a fresh `gen`; False when a live key is there."""
         ...
 
     async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
-        """Replace the body of `key` while it is at `rev` and `gen`, raising `rev` by one; True
-        when this write landed, False when the key had moved on, is gone or is another
-        incarnation. A caller that decides again after False must decide idempotently from the
-        key it reads next: this write may have landed and been superseded."""
+        """Replace the body of a live `key` while it is at `rev` and `gen`, raising `rev` by
+        one; True when this write landed, False when the key had moved on, is gone or is
+        another incarnation. A tombstone is never matched. A caller that decides again after
+        False must decide idempotently from the key it reads next: this write may have landed
+        and been superseded."""
         ...
 
     async def delete_if(self, key: str, rev: int, gen: str) -> bool:
-        """Delete the key while it is at `rev` and `gen`; True when it is gone (whoever
-        deleted it)."""
+        """Tombstone a live `key` at `rev + 1` (same `gen`) while it is at `rev` and `gen`;
+        True when it is gone (tombstoned by this write or an earlier one). A tombstone is
+        never matched."""
         ...
 
 
@@ -179,29 +212,46 @@ class KeeperControlState:
     def ch(self) -> Any:
         return _client(self._arg)
 
-    async def read(self, key: str) -> Versioned | None:
+    async def _read_raw(self, key: str) -> Versioned | None:
         from server.core.ch import sequential_reads
 
         with sequential_reads():
             row = await self.ch.query_one(f"{READ} WHERE key = {{key:String}}", {"key": key})
         return None if row is None else _versioned(row)
 
-    async def read_prefix(self, prefix: str, *, limit: int | None = None) -> list[Versioned]:
+    async def read(self, key: str) -> Versioned | None:
+        now = await self._read_raw(key)
+        return None if now is None or is_tombstone(now.body) else now
+
+    async def read_prefix(
+        self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+    ) -> list[Versioned]:
         from server.core.ch import sequential_reads
 
-        sql = f"{READ} WHERE startsWith(key, {{prefix:String}})"
-        params: dict[str, Any] = {"prefix": prefix}
+        sql = f"{READ} WHERE startsWith(key, {{prefix:String}}) AND body != {{tombstone:String}}"
+        params: dict[str, Any] = {"prefix": prefix, "tombstone": TOMBSTONE_JSON}
+        if after_key is not None:
+            sql += " AND key > {after:String}"
+            params["after"] = after_key
+        sql += " ORDER BY key"
         if limit is not None:
             sql += " LIMIT {limit:UInt64}"
             params["limit"] = int(limit)
         with sequential_reads():
             rows = await self.ch.query_all(sql, params)
-        return sorted((_versioned(r) for r in rows), key=lambda v: v.key)
+        live = []
+        for r in rows:
+            v = _versioned(r)
+            if not is_tombstone(v.body):
+                live.append(v)
+        return sorted(live, key=lambda v: v.key)
 
     async def create(self, key: str, body: dict[str, Any]) -> bool:
         """An insert whose answer was lost reads back as ours. `Node exists` also reads back:
-        the driver's retry of an insert that landed sees its own `(rev, by, gen)` and answers
-        True; a key someone else created answers False."""
+        the driver's retry of an insert that landed sees its own `gen` (a later `cas` keeps
+        it) and answers True; a live key someone else created answers False. A tombstoned key
+        is revived by a compare-and-set from the tombstone's revision and generation with a
+        new `gen`, so its revision never restarts and the row is never recreated."""
         by = _nonce()
         gen = _nonce()
         params = {"key": key, "by": by, "gen": gen, "body": json.dumps(body, sort_keys=True)}
@@ -209,12 +259,37 @@ class KeeperControlState:
             await self.ch.execute(INSERT, params=params)
             return True
         except Exception as e:
-            now = await self.read(key)
-            if now is not None and (now.rev, now.by, now.gen) == (1, by, gen):
+            now = await self._read_raw(key)
+            if now is not None and now.gen == gen:
                 return True
+            if now is not None and is_tombstone(now.body):
+                return await self._revive(key, now, by, gen, body)
             if key_exists(e):
                 return False
             raise
+
+    async def _revive(
+        self, key: str, tombstone: Versioned, by: str, gen: str, body: dict[str, Any]
+    ) -> bool:
+        params = {
+            "key": key,
+            "rev": tombstone.rev,
+            "old_gen": tombstone.gen,
+            "gen": gen,
+            "by": by,
+            "body": json.dumps(body, sort_keys=True),
+            "tombstone": TOMBSTONE_JSON,
+        }
+        try:
+            await self.ch.execute(REVIVE, params=params)
+        except Exception as e:
+            if not lost_race(e):
+                now = await self._read_raw(key)
+                if now is not None and now.gen == gen:
+                    return True
+                raise
+        now = await self._read_raw(key)
+        return now is not None and now.gen == gen
 
     async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
         """Landed when the key reads back at `rev + 1` with this write's nonce and `gen`.
@@ -228,6 +303,7 @@ class KeeperControlState:
             "gen": gen,
             "by": by,
             "body": json.dumps(body, sort_keys=True),
+            "tombstone": TOMBSTONE_JSON,
         }
         try:
             await self.ch.execute(UPDATE, params=params)
@@ -241,17 +317,31 @@ class KeeperControlState:
         return now is not None and (now.rev, now.by, now.gen) == (rev + 1, by, gen)
 
     async def delete_if(self, key: str, rev: int, gen: str) -> bool:
+        """Post a tombstone at `rev + 1` with the same `gen` while the key is at `rev` and
+        `gen`; True when it is gone (tombstoned by this write or an earlier one)."""
+        by = _nonce()
+        params = {
+            "key": key,
+            "rev": rev,
+            "gen": gen,
+            "by": by,
+            "body": TOMBSTONE_JSON,
+            "tombstone": TOMBSTONE_JSON,
+        }
         try:
-            await self.ch.execute(DELETE, params={"key": key, "rev": rev, "gen": gen})
+            await self.ch.execute(TOMBSTONE_UPDATE, params=params)
         except Exception as e:
             if not lost_race(e):
+                if await self.read(key) is None:
+                    return True
                 raise
         return await self.read(key) is None
 
 
 @dataclass(frozen=True)
 class Change[T]:
-    """What a decision hands back: the new body (None writes nothing) and the call's answer."""
+    """What a decision hands back: the new body (None writes nothing; a body equal to the one
+    read writes nothing too) and the call's answer."""
 
     body: dict[str, Any] | None
     result: T
@@ -282,25 +372,32 @@ async def mutate[T](
     before_write: Callable[[], None] | None = None,
 ) -> Done[T]:
     """Change `key`: read it, `decide` the new body, write it with one compare-and-set on the
-    `rev` and `gen` read (a create when there is no key). A write that lost to another writer's
-    decides again from the key as it is then; `OverloadedError` (retry) when it keeps losing.
+    `rev` and `gen` read (a create when there is no key, or a revive of a tombstone). A write
+    that lost to another writer's decides again from the key as it is then; `OverloadedError`
+    (retry) when it keeps losing.
 
     `decide` must be a function of the key as read alone: re-deciding after a write of its own
     landed (a third writer superseded it before the read-back, or a driver retried a lost
     create answer) is a no-op — `keep`, or the same body and answer — so the change applies
-    once. `decide` runs between the read and the write and may wait on anything: what it saw is
-    only used if the key is still at the `rev` and `gen` it was read at when the write lands.
-    `before_write` is called before each write is sent, for a caller that must know the write
-    may land from there on whatever the answer."""
+    once. A body equal to the current body is a no-op too: nothing is written and the answer
+    carries the revision read. `decide` runs between the read and the write and may wait on
+    anything: what it saw is only used if the key is still at the `rev` and `gen` it was read
+    at when the write lands. `before_write` is called before each write is sent, for a caller
+    that must know the write may land from there on whatever the answer."""
     for attempt in range(ATTEMPTS):
         cur = await state.read(key)
         change = await decide(cur)
-        if change.body is None:
+        if change.body is None or (cur is not None and change.body == cur.body):
             return Done(change.result, cur.rev if cur is not None else 0)
         if before_write is not None:
             before_write()
         if cur is None:
-            landed, rev = await state.create(key, change.body), 1
+            landed = await state.create(key, change.body)
+            if landed:
+                now = await state.read(key)
+                rev = now.rev if now is not None else 1
+            else:
+                rev = 1
         else:
             landed, rev = await state.cas(key, cur.rev, cur.gen, change.body), cur.rev + 1
         if landed:
@@ -312,11 +409,17 @@ async def mutate[T](
 # Keys their feature lets die: per key prefix, whether a document is dead. Registered by the
 # feature when it is imported; the leader's sweep (`server/core/instances.py`) calls them.
 _DEAD: dict[str, Callable[[Versioned], Awaitable[bool]]] = {}
+# Where the leader's sweep resumes: (prefix index in `_DEAD`, last key examined there).
+_sweep_cursor: tuple[int, str | None] = (0, None)
+# The registry `_sweep_cursor` belongs to: a replacement starts the sweep from the beginning.
+_sweep_registry: dict[str, Callable[[Versioned], Awaitable[bool]]] | None = None
 
 
 def register_dead(prefix: str, is_dead: Callable[[Versioned], Awaitable[bool]]) -> None:
     """The keys under `prefix` that `is_dead` names are deleted by `sweep_dead`."""
+    global _sweep_cursor
     _DEAD[prefix] = is_dead
+    _sweep_cursor = (0, None)
 
 
 def dead_prefixes() -> bool:
@@ -333,26 +436,55 @@ async def sweep_dead(
     """Delete the dead documents of every registered feature, at the revision and incarnation
     read (a key written meanwhile is left for the next sweep); the number deleted. One call
     examines at most `max_docs` documents and stops after `budget_s` seconds, so the next pass
-    continues on the leader's next prune rather than stalling a heartbeat."""
+    continues on the leader's next prune rather than stalling a heartbeat. The sweep keeps a
+    cursor (prefix index, last key examined) across calls: a page of live documents does not
+    restart the next pass at the first key, and an exhausted prefix moves the sweep to the
+    next registered prefix, wrapping around."""
+    global _sweep_cursor, _sweep_registry
+    if _DEAD is not _sweep_registry:
+        _sweep_registry = _DEAD
+        _sweep_cursor = (0, None)
     state = control_state(ch)
     deadline = time.monotonic() + budget_s
     deleted = 0
     seen = 0
-    for prefix, is_dead in list(_DEAD.items()):
+    prefixes = list(_DEAD.items())
+    if not prefixes:
+        _sweep_cursor = (0, None)
+        return 0
+    start, after = _sweep_cursor
+    if start >= len(prefixes):
+        start, after = 0, None
+    for offset in range(len(prefixes)):
         if seen >= max_docs or time.monotonic() >= deadline:
             break
-        docs = await state.read_prefix(prefix, limit=max_docs - seen)
+        i = (start + offset) % len(prefixes)
+        prefix, is_dead = prefixes[i]
+        page_after = after if offset == 0 else None
+        remaining = max_docs - seen
+        if remaining <= 0:
+            break
+        docs = await state.read_prefix(prefix, limit=remaining, after_key=page_after)
+        last = page_after
         for doc in docs:
             if seen >= max_docs or time.monotonic() >= deadline:
-                break
+                _sweep_cursor = (i, last)
+                return deleted
             seen += 1
+            last = doc.key
             if await is_dead(doc) and await state.delete_if(doc.key, doc.rev, doc.gen):
                 deleted += 1
+        if len(docs) < remaining:
+            _sweep_cursor = ((i + 1) % len(prefixes), None)
+        else:
+            _sweep_cursor = (i, last)
+            break
     return deleted
 
 
 __all__ = [
     "TABLE",
+    "TOMBSTONE_BODY",
     "Change",
     "ControlStore",
     "Done",
@@ -360,6 +492,7 @@ __all__ = [
     "Versioned",
     "control_state",
     "dead_prefixes",
+    "is_tombstone",
     "keep",
     "key_exists",
     "lost_race",

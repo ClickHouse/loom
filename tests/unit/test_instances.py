@@ -524,3 +524,33 @@ def test_the_leader_runs_the_dead_sweep_off_its_heartbeat_without_overlap(
         await asyncio.wait_for(instances._dead_sweep, timeout=1.0)
 
     asyncio.run(run())
+
+
+def test_stop_cancels_and_awaits_the_dead_sweep(monkeypatch: pytest.MonkeyPatch) -> None:
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def slow(_ch: Any) -> int:
+        started.set()
+        try:
+            await asyncio.sleep(100)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return 0
+
+    monkeypatch.setattr(instances.control_state, "sweep_dead", slow)
+    monkeypatch.setattr(instances.control_state, "dead_prefixes", lambda: True)
+
+    async def run() -> None:
+        ch = _Ch()
+        await asyncio.wait_for(instances.tick(ch, leader=True), timeout=1.0)
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        task = instances._dead_sweep
+        assert task is not None and not task.done()
+        assert task.get_name() == "loom-control-state-sweep"
+        await asyncio.wait_for(instances.stop(ch), timeout=1.0)
+        assert task.cancelled() and cancelled.is_set()
+        assert instances._dead_sweep is None
+
+    asyncio.run(run())
