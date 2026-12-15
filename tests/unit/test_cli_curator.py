@@ -1819,7 +1819,8 @@ def test_the_status_command_of_a_sent_request_carries_the_session_options(
 ) -> None:
     """Fails when the command that shows a sent request's state leaves out the `--server`
     the request was sent with: copied, it reads the default session's server, which
-    holds no such request."""
+    holds no such request. Fails too when a request sent with no session option prints
+    one."""
     code, out, _ = _opinions(capsys, *ALL_KEYS, "--apply", "--server", "https://loom.example")
     assert code == 0
     command = out[-1].split("`")[1]
@@ -1827,6 +1828,12 @@ def test_the_status_command_of_a_sent_request_carries_the_session_options(
         "loom curator status --namespace support --org acme --server https://loom.example"
     )
     assert session_of(command) == ("acme", "https://loom.example", None)
+    # A run given no session option.
+    argv = ["curator", "opinions", "--namespace", "support", *ALL_KEYS, "--apply"]
+    assert cli.main(argv, prog="loom") == 0
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "`loom curator status --namespace support` shows its state and the opinions"
+    )
 
 
 def test_a_key_with_several_pending_rows_needs_an_id(

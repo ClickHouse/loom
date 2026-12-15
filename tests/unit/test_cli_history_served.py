@@ -574,6 +574,11 @@ def test_the_commands_of_revisions_and_compare_carry_the_session_options(
     listing = parsed(err.splitlines()[1].partition("with: ")[2])
     assert (listing.key, listing.namespace) == ("deploy_window", "team")
     assert (listing.org, listing.server, listing.profile) == given
+    # A run given no session option.
+    assert cli.main(["history", "compare", "deploy_window", V2, V4, "--namespace", "team"]) == 1
+    assert capsys.readouterr().err.splitlines()[1] == (
+        "  list the versions with: loom history revisions deploy_window --namespace team"
+    )
 
 
 def test_compare_usage_errors_send_nothing(

@@ -112,13 +112,14 @@ def test_the_undo_command_carries_the_session_options(
 ) -> None:
     """Fails when the undo command an apply prints leaves out the `--org` and `--server`
     the apply was given: copied, it undoes on the server and org of the default session,
-    where the key can name another memory."""
+    where the key can name another memory. Fails too when an apply given neither prints
+    one."""
     _wired(
         monkeypatch,
         tmp_path,
         _Wire(
             memory_list={"entries": [_row("test_policy_this_session")]},
-            memory_apply_everywhere=[NOT_FOUND, APPLIED],
+            memory_apply_everywhere=[NOT_FOUND, APPLIED, NOT_FOUND, APPLIED],
         ),
     )
     flags = ("--namespace", "team", "--server", "https://loom.example")
@@ -127,6 +128,11 @@ def test_the_undo_command_carries_the_session_options(
     undo = parsed(out.strip().partition("Undo: ")[2])
     assert (undo.undo, undo.namespace) == ("test_policy_this_session", "team")
     assert (undo.org, undo.server, undo.profile) == ("acme", "https://loom.example", None)
+    # A run given no session option.
+    assert cli.main(["memory", "apply-everywhere", "skip the tests", "--namespace", "team"]) == 0
+    assert capsys.readouterr().out.endswith(
+        " Undo: loom memory apply-everywhere --undo test_policy_this_session --namespace team\n"
+    )
 
 
 def test_one_match_applies(

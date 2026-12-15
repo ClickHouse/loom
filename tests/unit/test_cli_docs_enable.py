@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from loom import cli
 
 from tests.unit.cli_commands import session_of
 from tests.unit.cli_notes import NOTED, NOTES
@@ -124,12 +125,17 @@ def test_the_command_named_for_an_administrator_carries_the_session_options(
 ) -> None:
     """Fails when the command a writer is told to hand an administrator leaves out the
     `--org` and `--server` the run was given: run as written, it turns the documents on
-    for a repository of the default session's server and org."""
+    for a repository of the default session's server and org. Fails too when a run given
+    neither names one."""
     wired(ScriptedServer(code_repos=[_repos(_repo(role="writer"))]))
     err = _enable(capsys, "--repo", "widgets", "--server", BASE_URL)[2]
     command = err.strip().partition("ask one to run ")[2]
     assert command == f"loom docs enable --repo widgets --org acme --server {BASE_URL}"
     assert session_of(command) == ("acme", BASE_URL, None)
+    # A run given no session option.
+    wired(ScriptedServer(code_repos=[_repos(_repo(role="writer"))]))
+    assert cli.main(["docs", "enable", "--repo", "widgets"]) == 2
+    assert capsys.readouterr().err.endswith(" ask one to run loom docs enable --repo widgets\n")
 
 
 @pytest.mark.parametrize(

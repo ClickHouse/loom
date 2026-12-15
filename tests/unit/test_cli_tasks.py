@@ -904,6 +904,11 @@ def test_the_commands_a_refused_complete_names_carry_the_session_options(
     dismiss = parsed(err.split('"')[1])
     assert (dismiss.action, dismiss.task_id, dismiss.reason) == ("dismiss", TID, "TEXT")
     assert (dismiss.org, dismiss.server, dismiss.profile) == given
+    # A run given no session option.
+    assert cli.main(["tasks", "complete", TID, "--namespace", "support"]) == 1
+    assert capsys.readouterr().err.split('"')[1] == (
+        f"loom tasks dismiss {TID} --namespace support --reason TEXT"
+    )
 
 
 def test_a_claim_the_server_refuses_sends_no_complete(

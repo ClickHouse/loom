@@ -18,7 +18,7 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
-from loom import _checkout
+from loom import _checkout, cli
 from loom._checkout import CheckoutCopies, cited_name
 from loom._section_split import body_sha256
 from loom.cli_docs import CLI_TEXT
@@ -327,7 +327,8 @@ def test_a_confirm_line_carries_the_session_options(
     """Fails when the confirm command of a code mark or of a built-from mark leaves out
     the `--org` and `--server` the list was read with: copied, it confirms a section on
     the server and org of the default session. Fails too when the options follow the
-    note the reader fills in, or when the line is not a command the parser takes."""
+    note the reader fills in, when the line is not a command the parser takes, or when
+    a list read with neither option prints one."""
     rows = [
         doc("faq.md", mark("Don't retry")),
         doc("pages/revised.md", source_mark(source_part("revised", "team", "kb/refunds.md", 4))),
@@ -342,6 +343,12 @@ def test_a_confirm_line_carries_the_session_options(
     confirm = parsed(by_code)
     assert (confirm.section, confirm.note) == ("Don't retry", "<why it still holds>")
     assert parsed(by_source).seen_revision == ["knowledge:team/kb/refunds.md@4"]
+    # A run given no session option: the note follows the last word of the command.
+    wired(ScriptedServer(knowledge_list=[page(*rows)]))
+    assert cli.main(["docs", "stale", "--namespace", "team"]) == 0
+    by_code, by_source = _act_lines(capsys.readouterr().out)
+    assert by_code.endswith(f" --seen {COMMIT[:12]} --note {NOTE}")
+    assert by_source.endswith(f" --seen-revision knowledge:team/kb/refunds.md@4 --note {NOTE}")
 
 
 def _shell_words(command: str) -> list[str]:

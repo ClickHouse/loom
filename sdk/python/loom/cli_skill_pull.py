@@ -307,7 +307,7 @@ def copy_report(
     lock: Lock,
     configured: str,
     rows: dict[str, dict[str, Any]],
-    session: Sequence[str] = (),
+    session: Sequence[str],
 ) -> dict[str, Any]:
     """One pulled folder: its files against its lock, and its lock against the
     listing. A copy pulled from another server is not compared with this one's. The

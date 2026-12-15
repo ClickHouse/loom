@@ -1491,7 +1491,7 @@ def delete_plan(revision: int, answer: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def render_delete_plan(
-    skill: str, revision: int, plan: dict[str, Any], session: Sequence[str] = ()
+    skill: str, revision: int, plan: dict[str, Any], session: Sequence[str]
 ) -> str:
     """The plan as text, and the command that deletes, which ends with `session`, the
     session options the run was given."""
@@ -1621,7 +1621,7 @@ def diff_lines(base: dict[str, str], review: dict[str, str], labels: tuple[str, 
 
 
 def render_diff(
-    skill: str, lines: list[str], review: dict[str, Any], session: Sequence[str] = ()
+    skill: str, lines: list[str], review: dict[str, Any], session: Sequence[str]
 ) -> str:
     """The diff, then the revision and hash it showed and the command that publishes
     them, which ends with `session`, the session options the run was given."""
@@ -1824,9 +1824,6 @@ def _decide(args: argparse.Namespace, server: str | None) -> int:
         words += ["--sha256", args.sha256]
     elif args.note:
         sent["note"] = args.note
-        # Quoted for a shell: the printed command sends a note of printable characters,
-        # line feeds and tabs as it was given. The plan prints any other character as
-        # its escape, which a shell would send in its place.
         words += ["--note", args.note]
     if args.apply:
         answer, _ = _ask(args, server, DECIDE_OP, sent, namespace)

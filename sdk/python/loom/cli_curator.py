@@ -510,7 +510,7 @@ def render_request(
     namespace: str,
     *,
     sent: bool,
-    session: Sequence[str] = (),
+    session: Sequence[str],
 ) -> str:
     """The plan of a request for opinions as lines: the proposals asked about with
     their ids, the ones passed over with why, the estimated cost and the wait; then the
@@ -863,7 +863,7 @@ def _drafts_decided(section: Mapping[str, Any], *, zeros: bool = True) -> list[s
 
 
 def _drafts(
-    section: Mapping[str, Any], program: str, namespace: str, session: Sequence[str] = ()
+    section: Mapping[str, Any], program: str, namespace: str, session: Sequence[str]
 ) -> list[str]:
     """The drafted answers that wait for review, against the most that may, then the
     drafts decided in the last 30 days, then one line a
@@ -1074,7 +1074,7 @@ def _program(command: str) -> str:
 
 
 def _stewardship(
-    section: Mapping[str, Any], program: str, namespace: str, session: Sequence[str] = ()
+    section: Mapping[str, Any], program: str, namespace: str, session: Sequence[str]
 ) -> list[str]:
     """The stewardship lines: the items that wait by state, `current` left out, then the
     items nobody can act on; the reminder's inbox, or that reminders are off or not
