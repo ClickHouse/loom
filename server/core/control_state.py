@@ -60,9 +60,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
 from server.core import pg, write_deadline
-from server.core.errors import OverloadedError, RequestDeadlineError
-
-TABLE = "loom.control_state"
+from server.core.errors import OverloadedError
 
 # The reserved body a delete writes: `delete_if` posts it at `rev + 1` with the same `gen`,
 # keeping the row (and the Keeper znode) so a physical key is never recreated. A feature body
@@ -104,10 +102,13 @@ TOMBSTONE_UPDATE = (
 ATTEMPTS = 30  # not a setting: bounds a loop that only repeats while other writers win
 # The pause after a lost write, drawn up to this many seconds times the attempt's number.
 PAUSE_S = 0.02  # not a setting: spreads the writers that lost together
-# One leader sweep pass stops after this many documents or this many seconds; the cursor below
-# continues from where the pass stopped on the next one.
-SWEEP_DEAD_MAX_DOCS = 100  # not a setting: bounds one pass off the heartbeat
-SWEEP_DEAD_BUDGET_S = 1.0  # not a setting: bounds one pass off the heartbeat
+# One leader sweep call stops after this many documents across all prefixes. Each page (one
+# prefix fetch plus the documents examined from it) gets `SWEEP_DEAD_BUDGET_S` seconds of
+# document work, so a call that moves across k prefixes can spend up to k * budget_s seconds
+# while still capped at `SWEEP_DEAD_MAX_DOCS` documents. The cursor below continues from where
+# the call stopped on the next one.
+SWEEP_DEAD_MAX_DOCS = 100  # not a setting: bounds documents per call off the heartbeat
+SWEEP_DEAD_BUDGET_S = 1.0  # not a setting: bounds document work per page off the heartbeat
 
 
 def key_exists(e: BaseException) -> bool:
@@ -273,16 +274,20 @@ class KeeperControlState:
         return sorted(live, key=lambda v: v.key)
 
     async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]:
-        """An insert whose answer was lost reads back as ours. `Node exists` also reads back:
-        the driver's retry of an insert that landed sees its own `gen` (a later `cas` keeps
-        it) and answers its revision; a live key someone else created answers False. A
-        tombstoned key is revived by a compare-and-set from the tombstone's revision and
-        generation with a new `gen`, so its revision never restarts and the row is never
-        recreated; the answer is the revision written. False can also mean this call's
+        """An insert whose answer was lost reads back as ours. Any insert error reads back,
+        `RequestDeadlineError` included: the driver can refuse a retry after an earlier attempt
+        was sent and its answer lost to a transient network error, so the refusal does not
+        prove no write landed. A read-back at this call's `gen` answers revision 1 (even if a
+        later `cas` moved the body on, `gen` is kept); a live key someone else created answers
+        False; a tombstoned key is revived by a compare-and-set from the tombstone's revision
+        and generation with a new `gen`, so its revision never restarts and the row is never
+        recreated. `Node exists` also reads back the same way. `_revive` checks the write
+        deadline before its `ALTER … UPDATE`, so a revive after the deadline is refused
+        without sending it; a read-back with no row and an error that is not `Node exists` is
+        raised. The revive answer is the revision written. False can also mean this call's
         revive landed and a later incarnation superseded it before the read-back; `mutate`
         decides again from the key it reads next, so `decide` must be idempotent given the
-        key as read. An insert the client refused before sending it is raised as is, with no
-        read-back."""
+        key as read."""
         _reject_tombstone_body(body)
         by = _nonce()
         gen = _nonce()
@@ -290,8 +295,6 @@ class KeeperControlState:
         try:
             await self.ch.execute(INSERT, params=params)
             return 1
-        except RequestDeadlineError:
-            raise  # refused before it was sent: no write could have landed
         except Exception as e:
             now = await self._read_raw(key)
             if now is not None and now.gen == gen:
@@ -480,10 +483,12 @@ async def sweep_dead(
     """Delete the dead documents of every registered feature, at the revision and incarnation
     read (a key written meanwhile is left for the next sweep); the number deleted. The leader
     calls this on its prune clock (`server/core/instances.py`, every ten minutes, in its own
-    task), one bounded pass per call: at most `max_docs` documents and at most `budget_s`
-    seconds of document work per page. The page fetch has its own time budget, so a slow
-    page cannot consume a pass's whole budget and leave the same cursor with no document
-    examined. The sweep keeps a cursor (prefix index, last key examined) across calls: a page
+    task), one bounded pass per call: at most `max_docs` documents across all prefixes and
+    at most `budget_s` seconds of document work per page (one prefix fetch plus the documents
+    examined from it), so a call that moves across k prefixes can spend up to k * budget_s
+    seconds of document work. The page fetch has its own time budget, so a slow page cannot
+    consume the page's document budget and leave the same cursor with no document examined.
+    The sweep keeps a cursor (prefix index, last key examined) across calls: a page
     of live documents does not restart the next pass at the first key, and an exhausted
     prefix moves the sweep to the next registered prefix, wrapping around. A document whose
     predicate or delete raises is skipped and the cursor moves past it."""
@@ -512,7 +517,8 @@ async def sweep_dead(
             break
         docs = await state.read_prefix(prefix, limit=remaining, after_key=page_after)
         # The page fetch has its own budget: the document clock starts when the page
-        # arrives, so a slow fetch cannot eat the pass and leave the same cursor.
+        # arrives, so a slow fetch cannot eat the page's document budget and leave the same
+        # cursor.
         deadline = time.monotonic() + budget_s
         last = page_after
         for doc in docs:
@@ -535,7 +541,6 @@ async def sweep_dead(
 
 
 __all__ = [
-    "TABLE",
     "TOMBSTONE_BODY",
     "Change",
     "ControlStore",
