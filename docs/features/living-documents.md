@@ -322,7 +322,9 @@ record `mcp`.
 ## From a terminal: `loom docs stale` and `confirm`
 
 `loom docs stale` and `loom docs confirm` run with the session `loom login` stored, from
-any terminal. They print the server's notes as served.
+any terminal. They print the server's notes as served. A `loom docs` command run in a
+checkout without `--repo` names the repository by the URL of the checkout's `origin`
+remote, and sends and prints that URL without any `user:password@` it holds.
 
 ```bash
 loom docs stale                         # the repository of this checkout's origin remote

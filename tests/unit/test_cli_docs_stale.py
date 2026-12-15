@@ -26,7 +26,16 @@ from loom.cli_docs_marks import gone_names, section_ordinal
 
 from tests.unit.cli_commands import parsed, session_of
 from tests.unit.cli_notes import NOTED, NOTES
-from tests.unit.docs_cli import BASE_URL, ScriptedServer, Wire, checkout, docs, token, wiring
+from tests.unit.docs_cli import (
+    BASE_URL,
+    ScriptedServer,
+    Wire,
+    checkout,
+    docs,
+    holds_user_info,
+    token,
+    wiring,
+)
 
 COMMIT = "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0"
 NOTE = '"<why it still holds>"'
@@ -554,6 +563,24 @@ def test_default_repo_is_the_checkouts_origin(
     server = wired(ScriptedServer(code_repos=[{"repos": []}], knowledge_list=[page()]))
     assert docs(capsys, "stale") == (0, "", "")
     assert "repo" not in server.sent("knowledge.list")[0]
+
+
+def test_the_checkouts_repository_is_asked_for_without_its_origins_user_info(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the `repo` sent to `code.repos` holds the user info of the origin's
+    URL, or when the repository that URL names is not the one listed."""
+    origin = "https://ci:made-up@github.com/acme/widgets.git"
+    checkout(tmp_path / "widgets", origin, {"a": "1"})
+    monkeypatch.chdir(tmp_path / "widgets")
+    server = wired(
+        ScriptedServer(code_repos=[{"repos": [trunk_row("viewer")]}], knowledge_list=[page()])
+    )
+    code, out, err = docs(capsys, "stale")
+    assert code == 0
+    assert [b["repo"] for b in server.sent("code.repos")] == ["https://github.com/acme/widgets.git"]
+    assert [b["repo"] for b in server.sent("knowledge.list")] == ["widgets"]
+    assert not holds_user_info(server, out, err)
 
 
 def test_server_refusal_exits_2(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
