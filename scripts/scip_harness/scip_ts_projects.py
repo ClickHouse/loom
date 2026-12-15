@@ -302,11 +302,12 @@ def _unexported(package: Path, subpath: str, manifest: dict[str, Any], ranged: b
     """The configs TypeScript tries for an `extends` entry of a package whose `exports`
     is missing, null, false or empty, in its order: the files the package's `typesVersions`
     maps the subpath to (`_versioned`), then the path (`_as_file`), then in the directory
-    the path names, the files `typesVersions` maps to the file the `tsconfig` field of its
-    own `package.json` names, or to `tsconfig`, then that file and its tsconfig.json. A
-    subpath reads a `package.json` of its own, instead of the package's and with no
-    subpath mapped, only when the package's manifest holds no `exports` field at all. A
-    `typesVersions` key that matches ends the list."""
+    the path names, the files `typesVersions` maps to the path the `tsconfig` field of its
+    own `package.json` names, or to `tsconfig`, then that path as a file (`_as_file`) and
+    its tsconfig.json, then the directory's tsconfig.json. A subpath reads a
+    `package.json` of its own, instead of the package's and with no subpath mapped, only
+    when the package's manifest holds no `exports` field at all. A `typesVersions` key
+    that matches ends the list."""
     base = package / subpath if subpath else package
     own = not subpath or ("exports" not in manifest and (base / "package.json").is_file())
     candidates: list[Path] = []
@@ -316,15 +317,17 @@ def _unexported(package: Path, subpath: str, manifest: dict[str, Any], ranged: b
             return mapped
         candidates += mapped
     candidates += _as_file(base)
-    field = _package_config(base) if own else []
-    index = field[0] if field else base / "tsconfig"
+    field = _package_config(base) if own else None
+    index = field or base / "tsconfig"
     if index.is_relative_to(base):
         module = index.relative_to(base).as_posix()
         mapped, final = _versioned(base, module, _manifest(base) if own else manifest, ranged)
         if final:
             return candidates + mapped
         candidates += mapped
-    return [*candidates, *field, base / "tsconfig.json"]
+    if field is not None:
+        candidates += [*_as_file(field), field / "tsconfig.json"]
+    return [*candidates, base / "tsconfig.json"]
 
 
 def _versioned(
@@ -506,16 +509,13 @@ def _targets(entry: object, ranged: bool) -> list[str]:
     return []
 
 
-def _package_config(package: Path) -> list[Path]:
-    """The files the `tsconfig` field of the `package.json` in `package` can name, as
-    TypeScript tries them before the package's own tsconfig.json: the path, with `.json`
-    added, and a tsconfig.json in it. None when the manifest holds no such field or cannot
-    be read."""
+def _package_config(package: Path) -> Path | None:
+    """The path the `tsconfig` field of the `package.json` in `package` names, None when
+    the manifest holds no such field or cannot be read."""
     field = _manifest(package).get("tsconfig")
     if not isinstance(field, str) or not field:
-        return []
-    path = Path(os.path.normpath(package / field))
-    return [path, path.with_name(path.name + ".json"), path / "tsconfig.json"]
+        return None
+    return Path(os.path.normpath(package / field))
 
 
 def _extended_config(config: Path, spec: str) -> Path | None:

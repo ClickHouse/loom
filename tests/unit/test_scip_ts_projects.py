@@ -1037,6 +1037,56 @@ def test_a_package_entry_reads_the_json_config_typescript_finds_for_it(
         ), name
 
 
+@pytest.mark.parametrize(
+    ("field", "read", "unread"),
+    [
+        ("./own.ts", "own.json", "own.ts"),
+        ("./own.js", "own.json", "own.js"),
+        ("./own.d.ts", "own.json", "own.d.ts"),
+        ("./own", "own.json", "own"),
+        # with no `.json` file beside it, the field with `.json` added
+        ("./own.ts", "own.ts.json", "own.ts"),
+    ],
+    ids=["ts", "js", "declaration", "no-ending", "added-json"],
+)
+def test_a_package_tsconfig_field_reads_the_json_config_typescript_finds_for_it(
+    tmp_path: Path, field: str, read: str, unread: str
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) reads the file a package's `tsconfig` field
+    names as it reads a package entry: the `.json` file beside one ending in `.js`, `.ts`
+    or `.d.ts`, then the field with `.json` added, never the field's own file. A window
+    that edits only the file it reads rebuilds every member, and one that edits the
+    field's own file rebuilds none."""
+    _versioned_package(tmp_path, "@org/config", {"tsconfig": field})
+    for name in (read, unread, "tsconfig.json"):
+        _write(tmp_path, f"packages/config/{name}", "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    _write(tmp_path, f"packages/config/{read}", json.dumps({"compilerOptions": {"paths": {}}}))
+    _git(tmp_path, "commit", "-qam", "aliases")
+    changed = [p for p in _git(tmp_path, "diff", "--name-only", "HEAD~1", "HEAD").split("\n") if p]
+    assert changed == [f"packages/config/{read}"]
+    config = tmp_path / "apps/web/tsconfig.json"
+    assert (
+        _MOD._extended_config(config, "@org/config") == tmp_path / "node_modules/@org/config" / read
+    )
+    extended = frozenset(_MOD.extended_configs(tmp_path))
+    projects = ["apps/web", "apps/admin"]
+    for name, rebuilt in ((read, projects), (unread, [])):
+        assert select_projects_for_delta(projects, [f"packages/config/{name}"], extended) == (
+            rebuilt
+        ), name
+    listed = tmp_path / "changed.txt"
+    listed.write_bytes(os.fsencode(changed[0]) + b"\0")
+    out = subprocess.run(
+        [sys.executable, str(_SCRIPT), "has-config", "--checkout", str(tmp_path)]
+        + ["--changed-file-list", str(listed)],
+        capture_output=True,
+    )
+    assert out.returncode == 0, out.stderr
+
+
 def test_a_commit_that_deletes_a_directory_link_an_extends_passes_changes_a_config(
     tmp_path: Path,
 ) -> None:
