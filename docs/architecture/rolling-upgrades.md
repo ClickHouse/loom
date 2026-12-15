@@ -6090,7 +6090,11 @@ full stop covers it.
 316. **A JVM-tier SCIP delta is `delta_version` 3** (producer `scip-jvm`, watermark
      `scip_commit_jvm`, written by `scripts/scip_harness/run_jvm_delta.sh`; no
      migration). N's `code_scip_apply` applies versions 1 to 3 and moves the watermark
-     of the tier the batch's producer names. A delta file that a worker or
+     of the tier the batch's producer names. N fails a batch whose producer maps to
+     `scip_commit_jvm` and that names no `indexed_at` before it writes a row, while N-1
+     applies a version 1 or 2 batch under `scip-java` as C++ rows that move
+     `scip_commit`: during the upgrade, the replica that picks such a batch decides
+     which. A delta file that a worker or
      `scip-full --apply-delta` reads applies as the reader's own tier, so it stays at
      versions 1 and 2. N-1 applies versions 1 and 2 only and maps a
      producer it does not know to the C++ tier, so it fails a version-3 batch

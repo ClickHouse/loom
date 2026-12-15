@@ -350,9 +350,16 @@ spelling, one branch for both:
   edge when any other definition lies between them (a field initializer),
   when the callable shares its position with another definition (an implicit
   constructor at its class's name), without the source, or for a reference
-  outside every span of a document that carries enclosing ranges. Every
-  doubt loses the edge rather than guessing one; targets the pass index
-  defines nowhere (the JDK, a dependency) emit no edge.
+  outside every span of a document that carries enclosing ranges, nor in a
+  document holding a line break other than LF that Python's `splitlines`
+  honours (FF, VT, U+001C to U+001E, U+0085, U+2028, U+2029), whose line
+  numbers can differ from the producer's. Every doubt loses the edge rather
+  than guessing one; targets the pass index defines nowhere (the JDK, a
+  dependency) emit no edge. Two common layouts lose every such edge: Allman
+  braces put a method's `{` on its own line at the method's indent, and
+  scalafmt's default dangling `)` puts a multi-line signature's `): T = {` at
+  the def's indent, so in both the next line ends the body before any
+  statement.
 
 ```bash
 # scip-java: the release jar on PATH as a launcher, or SCIP_JAVA=<command>
@@ -390,10 +397,13 @@ server's clock when the fast tier reached `--commit` (its `git_head` state
 row's time), which the converter refuses to upload without and the server
 fails a batch without before any row: dated at the apply instead, the
 watermark would read a file the fast tier rewrote while the build ran as
-current against the build's rows. The harness reads it with the watermark;
-a CI job that runs `scip_to_delta.py --producer scip-java` reads it the same
-way. The path lists are NUL-separated, as every harness's are
-(`git_paths`).
+current against the build's rows. The harness reads it from ClickHouse with
+the watermark. An uploader with only a token, such as a CI job that runs
+`scip_to_delta.py --producer scip-java`, reads it from `code.repos`: the
+entry's `indexed_at` is the `git_head` row's time (`YYYY-MM-DD HH:MM:SS`,
+UTC), converted to Unix seconds. That time dates only the commit `git_head`
+names, so the upload's `--commit` is that commit. The path lists are
+NUL-separated, as every harness's are (`git_paths`).
 
 A module's producer failure (scip-java nonzero, a merge failure) fails the
 pass BEFORE anything uploads — nothing advances, the next pass retries the
@@ -415,9 +425,13 @@ a parent) compiles nothing, so it claims no source and the harness runs no
 build there. An upload builds only a module the entry keeps a source of: one
 whose sources all lie outside the entry's `path_prefixes` or are refused by its
 path denylist (`exclude` globs, the built-in `vendor/` and `build/` rules) is
-a skip line, since the apply drops every row of those paths, and its build
-(an IT fixture's pom Maven cannot resolve) cannot fail the pass. A tree with
-JVM sources and no `pom.xml` at all fails the pass.
+a skip line, since the apply drops every row of those paths, and gets no
+scip-java build of its own. The root `mvn install` still builds every module
+the root pom's `<modules>` lists, refused or not: when a refused one fails
+there (an IT fixture's pom Maven cannot resolve), the failed install fails every
+kept Scala-only module, and a kept module that resolves a sibling the install
+left out fails its own build. Such a module belongs outside the root pom's
+`<modules>`. A tree with JVM sources and no `pom.xml` at all fails the pass.
 One rule retires compiler rows: a Java or Scala source of the pass's change
 list (every tracked source in a full run) that the pass index holds no
 document for (its pom deleted, a source outside every module, compiler

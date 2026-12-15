@@ -47,8 +47,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 CHECKOUT_GIT=(-c gc.auto=0 -c maintenance.auto=false -c core.hooksPath=/dev/null)
 
 CHECKOUT=$(absolute_dir "${1:?checkout path}")
-# An offline delta carries no indexed_at: its watermark, if it ever applies,
-# takes the apply time.
+# An offline delta carries no indexed_at: no delta-file reader applies a
+# version-3 delta, and an upload of one without indexed_at fails before any row.
 INDEXED_AT=0
 SCIP_JAVA=${SCIP_JAVA:-scip-java}
 MAVEN=${MAVEN:-mvn}
@@ -316,9 +316,10 @@ fi
 
 # An upload builds only the modules the entry keeps a source of: the apply drops
 # every row of a path outside the entry's prefixes or refused by its denylist
-# (`vendor/`, an `exclude` glob), so such a module's build is wasted, and its
-# failure (an IT fixture's pom) would fail every pass. kept.txt: the tracked
-# sources the entry keeps, sorted for `comm`.
+# (`vendor/`, an `exclude` glob), so such a module's own build is wasted, and its
+# failure (an IT fixture's pom) would fail every pass. The root install below
+# still builds every module the root pom lists, refused or not. kept.txt: the
+# tracked sources the entry keeps, sorted for `comm`.
 if [[ -n "$KEEP" ]]; then
   (cd "$LOOM_ROOT" && KEEP="$KEEP" "$PYTHON" -c '
 import json, os, sys
@@ -334,13 +335,16 @@ fi
 
 # The root build: sibling artifacts into the local repository (a module's
 # scip-java build resolves them from there, not from the reactor), and the
-# .semanticdb files wherever a pom declares the plugin. A tree without JVM
-# sources skips it — no module below has anything to index either.
+# .semanticdb files wherever a pom declares the plugin. It builds every module
+# the root pom lists, those the entry refuses included: one that fails there
+# fails every Scala-only module, and a module that resolves a sibling the failed
+# install left out fails its own build. A tree without JVM sources skips it —
+# no module below has anything to index either.
 ROOT_BUILD_OK=1
 if ((jvm_files > 0)); then
   if ! run_build "$TREE" "$(mktemp -d)" "$MAVEN" -B -ntp install -DskipTests \
     >"$WORK/mvn.log" 2>&1; then
-    echo "jvm harness: the root mvn install failed ($(tail -1 "$WORK/mvn.log")); a Scala-only module fails the pass" >&2
+    echo "jvm harness: the root mvn install failed ($(tail -1 "$WORK/mvn.log")); it builds every module the root pom lists, kept or not, and a Scala-only module, or one that resolves a sibling it left out, fails the pass" >&2
     ROOT_BUILD_OK=0
   fi
 fi
@@ -358,16 +362,16 @@ new_part() {
   PART=$(printf '%s/%06d.scip' "$PARTS" "$PART_N")
 }
 
-# module_sources <dir> <ext>: the module's own <ext> sources, NUL-separated: its
+# module_sources <dir>: the module's own Java and Scala sources, NUL-separated: its
 # subtree minus the subtrees of the modules nested under it (for the root,
 # every other module's). A reactor's root pom holds none of its modules' files
 # (a root that counted them would build them twice: scip-java at the root
 # writes no index, and the Scala documents would merge unprefixed), and a
 # parent never tombstones a live child's sources.
 module_sources() {
-  local dir=$1 ext=$2 other specs
-  specs=("$dir/*.$ext")
-  [[ "$dir" == "." ]] && specs=("*.$ext")
+  local dir=$1 other specs
+  specs=("$dir/*.java" "$dir/*.scala")
+  [[ "$dir" == "." ]] && specs=("*.java" "*.scala")
   for other in "${DIRS[@]}"; do
     [[ "$other" == "$dir" || "$other" == "." ]] && continue
     if [[ "$dir" == "." || "$other" == "$dir/"* ]]; then
@@ -410,19 +414,18 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
   trap 'rm -rf "$work"; trap - RETURN' RETURN
   prefix=$dir
   [[ "$dir" == "." ]] && prefix=""
+  # one listing of the module's sources gives its counts and the keep check
+  module_sources "$dir" | LC_ALL=C sort -z >"$WORK/module_sources.txt"
   local n_java n_scala
-  n_java=$(module_sources "$dir" java | tr -cd '\0' | wc -c)
-  n_scala=$(module_sources "$dir" scala | tr -cd '\0' | wc -c)
+  n_java=$(grep -zc '\.java$' "$WORK/module_sources.txt" || true)
+  n_scala=$(grep -zc '\.scala$' "$WORK/module_sources.txt" || true)
   if ((n_java == 0 && n_scala == 0)); then
     echo "skip $dir (no JVM sources)"
     return 0
   fi
   if [[ -n "$KEEP" ]]; then
     local n_kept
-    n_kept=$({
-      module_sources "$dir" java
-      module_sources "$dir" scala
-    } | LC_ALL=C sort -z | LC_ALL=C comm -z -12 "$WORK/kept.txt" - | tr -cd '\0' | wc -c)
+    n_kept=$(LC_ALL=C comm -z -12 "$WORK/kept.txt" "$WORK/module_sources.txt" | tr -cd '\0' | wc -c)
     if ((n_kept == 0)); then
       echo "skip $dir (the entry keeps none of its sources)"
       return 0
