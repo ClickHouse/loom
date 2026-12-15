@@ -577,12 +577,14 @@ def digest(
     decisions: Sequence[DecisionLine],
     purpose_plan: str,
     unread: Collection[Section],
+    files_truncated: bool,
 ) -> str:
     """sha256 hex of what a draft says and what it was drafted from: the listed facts
     (purpose included), the covered files' blob shas, the listed decisions' versions,
-    the purpose plan and the sections left unread. The facts are sorted, so a change of
-    rank alone (the weekly fan-in) redrafts nothing; the commit, links and the
-    undecided count are not in it."""
+    the purpose plan, the sections left unread and whether FILES_MAX cut the files (a
+    file added past the cut changes nothing else, yet the change note then says so).
+    The facts are sorted, so a change of rank alone (the weekly fan-in) redrafts
+    nothing; the commit, links and the undecided count are not in it."""
     body = [
         "code-doc-1",
         sorted([f.section, f.text, f.path, f.start, f.end] for f in facts),
@@ -590,6 +592,7 @@ def digest(
         sorted([x.key, x.version] for x in decisions),
         purpose_plan,
         ["unread", sorted(unread)],
+        ["files_truncated", files_truncated],
     ]
     return _sha256(body)
 

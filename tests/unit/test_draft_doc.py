@@ -519,6 +519,7 @@ def test_digest_ignores_commit_links_and_rank() -> None:
             "decisions": decisions,
             "purpose_plan": "none",
             "unread": (),
+            "files_truncated": False,
         }
         return dd.digest(**{**base, **kw})
 
@@ -536,9 +537,10 @@ def test_digest_ignores_commit_links_and_rank() -> None:
                 digest(decisions=other_decision),
                 digest(purpose_plan=dd.purpose_plan("model", model="m")),
                 digest(unread=("called_by",)),
+                digest(files_truncated=True),
             }
         )
-        == 6
+        == 7
     )
     assert dd.purpose_plan("readme", text_sha="ab") == "readme:ab"
     assert dd.purpose_plan("model", model="m") == f"model:{dd.PROMPT_VERSION}:m"
