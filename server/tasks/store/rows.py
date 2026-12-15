@@ -319,3 +319,28 @@ class RunCheckRow(TypedDict):
     duration_ms: int
     recorded_at: datetime
     version: int
+
+
+class RunIntentRow(TypedDict):
+    """One ``loom.run_intents`` row as a write inserts it (``RUN_INTENT_COLUMNS``): every
+    column, since the table merges rows of one key by the column's function and a missing
+    one would read as its default."""
+
+    org: str
+    repo_id: str
+    path: str
+    symbol: str
+    namespace: str
+    run_id: str
+    source: str
+    kind: str
+    agent: str
+    user_id: str
+    session_id: str
+    actor: str
+    source_class: str
+    branch: str
+    summary: str
+    subagent: str
+    first_seen: datetime
+    last_seen: datetime

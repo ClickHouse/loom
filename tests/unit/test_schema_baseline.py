@@ -31,6 +31,10 @@ TRANSIENT_TABLES = {
     "code_search_trace": "a per-search trace of code search",
     "code_search_outcome": "the outcome of each traced code search",
     "code_hook_events": "a code hook's record of the local reads and searches it checked",
+    "code_scip_batches": "the ledger of compiler-tier index uploads, applied into the index tables",
+    "code_scip_parts": "the staged parts of an upload, applied into the index tables",
+    "code_search_memo": "memoised search results, recomputed on a miss",
+    "code_commit_cache": "per-commit results kept for reuse, recomputed on a miss",
     "context_blobs": "offloaded context whose writer sets expires_at",
     "idempotency": "replay records of idempotency keys, gone at expires_at",
     "llm_response_cache": "a cache of model responses, refilled on a miss",
@@ -47,6 +51,7 @@ TRANSIENT_TABLES = {
     "knowledge_ingest_cancels": "a cancel of an ingestion job, a row of its own beside the job",
     "document_mark_events": "the opens and closes of section marks that precision counts over",
     "run_state": "a run's live state, rewritten on every report; the run row keeps its record",
+    "run_intents": "advisory intents of active runs, expire 30 days after last seen",
 }
 
 # Objects that are gone and must not come back.
@@ -290,8 +295,14 @@ def test_the_journal_files() -> None:
         "237_slack_source_gate.sql",
         "238_document_protection.sql",
         "239_run_checks.sql",
-        "240_control_state.sql",
-        "241_code_seed_publication_gate.sql",
+        "240_entity_name_keys.sql",
+        "241_document_review_policy.sql",
+        "242_document_drafts.sql",
+        "243_run_intents.sql",
+        "244_legal_holds.sql",
+        "245_decision_sources.sql",
+        "246_code_run_links.sql",
+        "247_discussion_turns.sql",
     ]
 
 

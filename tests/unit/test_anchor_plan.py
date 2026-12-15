@@ -106,6 +106,7 @@ def _input(
     rules_changed: bool = False,
     anchor_commit: dict[str, str] | None = None,
     unread: frozenset[str] = frozenset(),
+    held: frozenset[str] = frozenset(),
 ) -> PlanInput:
     before = sections if previous is None else previous
     return PlanInput(
@@ -120,6 +121,7 @@ def _input(
         stored=stored,
         anchor_commit=anchor_commit or {},
         unread=unread,
+        held=held,
     )
 
 
@@ -404,7 +406,11 @@ def _open_mark(
 
 
 def _marks_of(
-    out: AnchorPlan, edited: Sequence[DocSection], previous: Sequence[DocSection], *marks_: Any
+    out: AnchorPlan,
+    edited: Sequence[DocSection],
+    previous: Sequence[DocSection],
+    *marks_: Any,
+    held: frozenset[str] = frozenset(),
 ) -> Any:
     from server.knowledge.domain import marks
     from server.knowledge.domain.anchor_plan import MarkPlanInput, plan_marks
@@ -422,6 +428,7 @@ def _marks_of(
             anchor_commit={},
             close=close,
             doc_version=99,
+            held=held,
         ),
         at=T1,
     )
@@ -1128,3 +1135,60 @@ def test_a_document_another_one_replaces_opens_no_mark() -> None:
     assert opened.opens and [before for before, _ in opened.changes] == [None]
     kept = marked(True)
     assert kept.opens and kept.changes == []
+
+
+def _marked(row: AnchorRow) -> AnchorRow:
+    """`row` as the follow pass leaves it once `charge`'s body changed at NEXT: no longer
+    fresh, naming the mark that change opened."""
+    return {  # type: ignore[return-value]
+        **row,
+        "state": "changed",
+        "changed_since": NEXT,
+        "checked_commit": NEXT,
+        "mark_id": "m1",
+    }
+
+
+def test_a_drafts_publish_keeps_the_row_and_mark_of_a_part_it_did_not_address() -> None:
+    """D-123: a part opened after the draft, in a section the draft edits. Resolution at
+    the head reads `charge` fresh again, yet the publish keeps the row's follow state and
+    baselines (versioning only its section hash) and the mark stays open."""
+    sections, w, first = _first_write()
+    mark = _open_mark(sections, first.rows[0])
+    marked = _marked(first.rows[0])
+    edited = _sections(TEXT.replace("Call `charge`.", "Call `charge` with a key."), sections)
+    held = frozenset({w.anchor_key})
+    inp = _input(edited, [w], [marked], previous=sections, held=held)
+    out = _plan(inp, [_resolved(w, edited, head=NEXT)], at=T1)
+    assert (out.reanchored, out.removed) == ((), ())
+    (row,) = out.rows
+    section = next(s for s in edited if s.key == w.section_key)
+    assert row == {
+        **marked,
+        "section_sha256": section.text_hash,
+        "version": version_after(marked["version"], T1),
+    }
+    ((before, after),) = _marks_of(out, edited, sections, mark, held=held).changes
+    assert before is mark and after.open and after.mark_id == mark.mark_id
+
+
+def test_a_held_part_whose_declaration_is_removed_closes_anchor_changed() -> None:
+    sections, w, first = _first_write()
+    mark = _open_mark(sections, first.rows[0])
+    edited = _sections(TEXT.replace("Call `charge`.", "Call nothing."), sections)
+    held = frozenset({w.anchor_key})
+    inp = _input(edited, [], [_marked(first.rows[0])], previous=sections, held=held)
+    out = _plan(inp, [], at=T1)
+    ((_, after),) = _marks_of(out, edited, sections, mark, held=held).changes
+    assert (after.open, after.closed_how) == (False, "anchor_changed")
+
+
+def test_a_scope_change_re_anchors_a_held_part() -> None:
+    sections, w, first = _first_write()
+    mark = _open_mark(sections, first.rows[0])
+    held = frozenset({w.anchor_key})
+    inp = _input(sections, [w], [_marked(first.rows[0])], previous_scope=("9876543210",), held=held)
+    out = _plan(inp, [_resolved(w, sections, head=NEXT)], at=T1)
+    assert [cause for _, _, cause in out.reanchored] == ["context_changed"]
+    ((_, after),) = _marks_of(out, sections, sections, mark, held=held).changes
+    assert (after.open, after.closed_how) == (False, "scope_changed")

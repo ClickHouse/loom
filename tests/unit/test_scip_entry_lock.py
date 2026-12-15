@@ -305,7 +305,7 @@ async def test_another_hosts_pass_holds_the_entry_through_clickhouse(keeper) -> 
 @pytest.mark.asyncio
 async def test_the_entry_key_is_held_for_the_block_and_deleted_after(keeper) -> None:
     async with entry_lock("acme", "code-web", wait=False):
-        assert keeper.keys[_NAME]["ttl"] == 120
+        assert keeper.keys[_NAME]["ttl"] == 180
     assert keeper.keys == {}
 
 
@@ -360,7 +360,7 @@ async def test_a_cancelled_wait_for_the_entry_takes_no_key(keeper) -> None:
 async def test_a_lost_entry_lease_stops_the_pass(keeper, monkeypatch) -> None:
     from server.code.app.index import entry_lock as el
 
-    monkeypatch.setattr(el, "ENTRY_LEASE_TTL_S", 0.6)
+    monkeypatch.setattr(el, "entry_lease_ttl_s", lambda: 0.6)
     ran_on = False
     with pytest.raises(el.EntryLockLost):
         async with entry_lock("acme", "code-web", wait=False):
@@ -501,7 +501,7 @@ def test_entry_lock_wrapper_kills_the_command_group_when_the_lease_is_lost(
     from server.cli import code_scip
     from server.code.app.index import entry_lock as el
 
-    monkeypatch.setattr(el, "ENTRY_LEASE_TTL_S", 0.6)
+    monkeypatch.setattr(el, "entry_lease_ttl_s", lambda: 0.6)
     monkeypatch.setattr(code_scip, "_ENTRY_STOP_GRACE_S", 60.0)
     pidfile = tmp_path / "child.pid"
     # A grandchild that ignores SIGTERM: killed at once, no grace to write in.

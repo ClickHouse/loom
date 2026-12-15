@@ -10,10 +10,12 @@ here."""
 from __future__ import annotations
 
 import argparse
+import contextlib
 import io
 import json
 import sys
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +33,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.operations.registry import OPERATIONS_BY_NAME
+from tests.unit.cli_notes import NOTED, NOTES
 
 LIST = "knowledge.schema_checks.list"
 RUN = "knowledge.schema_checks.run"
@@ -1454,3 +1457,146 @@ def test_run_prints_the_result_id(server: Scripted, capsys: pytest.CaptureFixtur
         "passed\tdocument\tdocs://guide\t-\t2\t",
         "listed 5\tpassed 2\tunable 1\tnot_run 1\tdrift 1\tunanswered 0",
     ]
+
+
+# ---- what the server did not apply or could not read ---------------------------
+
+
+def _noted(answer: Answer, **keys: Any) -> Answer:
+    """`answer` with `keys` beside its fields, or with the two keys of a note."""
+    status, out = answer
+    return status, out | (keys or NOTED)
+
+
+Mark = Callable[[Answer], Answer]
+
+
+def _script_list(server: Scripted, mark: Mark, path: str) -> list[str]:
+    server.lists = [mark(_listed([A, B], ["drift", "never_run"]))]
+    return ["list", *COMMON]
+
+
+def _script_run(server: Scripted, mark: Mark, path: str) -> list[str]:
+    server.runs = {A: [mark(DRIFT_A)]}
+    return ["run", "a", "--kind", "memory", *COMMON]
+
+
+def _script_show(server: Scripted, mark: Mark, path: str) -> list[str]:
+    server.answers[GET] = [mark(_got(_item(A), [_result("r1", "passed", ok_count=2)]))]
+    return SHOW_A
+
+
+def _script_set(server: Scripted, mark: Mark, path: str) -> list[str]:
+    server.answers[GET] = [mark(NOT_ATTACHED)]
+    server.answers[MEMORY_GET] = [mark(_memory())]
+    return ["set", "a", "--kind", "memory", "--from", path, *COMMON]
+
+
+def _script_set_apply(server: Scripted, mark: Mark, path: str) -> list[str]:
+    server.answers[SET] = [mark(_wrote(_item(A, "never_run")))]
+    return [*_script_set(server, mark, path), "--apply"]
+
+
+def _script_detach(server: Scripted, mark: Mark, path: str) -> list[str]:
+    server.answers[GET] = [mark(_got(_item(A, "drift")))]
+    return DETACH_A
+
+
+def _script_detach_apply(server: Scripted, mark: Mark, path: str) -> list[str]:
+    server.answers[SET] = [mark(_wrote(None))]
+    return [*DETACH_A, "--apply"]
+
+
+DRIFT_A = _ran(A, "drift", findings=[_finding("id", "column_missing")])
+NOTED_COMMANDS = [
+    (_script_list, 0),
+    (_script_run, 5),
+    (_script_show, 0),
+    (_script_set, 0),
+    (_script_set_apply, 0),
+    (_script_detach, 0),
+    (_script_detach_apply, 0),
+]
+NOTED_COMMAND_IDS = ["list", "run", "show", "set", "set-apply", "detach", "detach-apply"]
+
+
+@pytest.mark.parametrize(("script", "code"), NOTED_COMMANDS, ids=NOTED_COMMAND_IDS)
+def test_each_command_ends_with_its_answers_notes(
+    server: Scripted,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    script: Callable[[Scripted, Mark, str], list[str]],
+    code: int,
+) -> None:
+    """Fails when a command drops the field the server did not apply or the part an
+    answer is missing, prints a line twice that two of its answers share, or prints
+    another standard output or exit code for answers that carry them."""
+    path = _file(tmp_path, DECLARED)
+    assert _go(script(server, lambda answer: answer, path)) == code
+    plain = capsys.readouterr()
+    assert plain.out and plain.err == ""
+    assert _go(script(server, _noted, path)) == code
+    assert capsys.readouterr() == (plain.out, NOTES)
+
+
+def test_set_prints_the_notes_of_the_check_the_content_and_the_write(
+    server: Scripted, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Fails when `set` leaves out the notes of one of its three answers: the content
+    read prints no cell, and its hash is what the write is bound to."""
+    wrote = _wrote(_item(A, "never_run"))
+    server.answers[GET] = [_noted(NOT_ATTACHED, degraded=["the check"])]
+    server.answers[MEMORY_GET] = [_noted(_memory(), degraded=["the content"])]
+    server.answers[SET] = [_noted(wrote, ignored_args=["zz_field"], degraded=["the write"])]
+    assert _set(_file(tmp_path, DECLARED), "--apply") == 0
+    assert capsys.readouterr().err.splitlines() == [
+        "degraded: the check",
+        "degraded: the content",
+        "not applied by the server: zz_field",
+        "degraded: the write",
+    ]
+
+
+def test_run_all_prints_each_note_once_after_the_tally_line(server: Scripted) -> None:
+    """Fails when a loop prints a note once a target, prints the notes ahead of the
+    tally line, or leaves out the list's."""
+    server.targets((A, [_noted(_ran(A))]), (B, [_noted(_ran(B), degraded=["zz_part", "b"])]))
+    server.lists = [_noted(server.lists[0], degraded=["the list", "zz_part"])]
+    both = io.StringIO()
+    with contextlib.redirect_stdout(both), contextlib.redirect_stderr(both):
+        assert _all() == 0
+    assert both.getvalue().splitlines()[2:] == [
+        "listed 2\tpassed 2\tunable 0\tnot_run 0\tdrift 0\tunanswered 0",
+        "degraded: the list",
+        "degraded: zz_part",
+        "not applied by the server: zz_field",
+        "degraded: b",
+    ]
+
+
+def test_a_stopped_run_prints_the_notes_of_the_answers_it_got(server: Scripted) -> None:
+    """Fails when a loop that stops loses the notes of the targets it ran, prints them
+    ahead of the line that says where it stopped, or prints a refusal's keys as notes."""
+    refusal = {"detail": {"code": "SOME_CODE", "message": "refused"}, "degraded": ["refused"]}
+    server.targets((A, [_noted(_ran(A))]), (B, [_named(500, refusal)]), (C, [_ran(C)]))
+    both = io.StringIO()
+    with contextlib.redirect_stdout(both), contextlib.redirect_stderr(both):
+        assert _all() == 1
+    lines = both.getvalue().splitlines()
+    assert lines[1].startswith(f"{RUN} → ") and "stopped at memory b (agent bot)" in lines[1]
+    assert lines[2:] == [
+        "listed 3\tpassed 1\tunable 0\tnot_run 0\tdrift 0\tunanswered 2",
+        *NOTES.splitlines(),
+    ]
+
+
+def test_show_json_prints_the_answer_and_no_note(
+    server: Scripted, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `show --json`, whose standard output is the answer with both keys,
+    prints them as lines too."""
+    answer = _noted(_got(_item(A), [_result("r1", "passed", ok_count=2)]))
+    server.answers[GET] = [answer]
+    assert _go([*SHOW_A, "--json"]) == 0
+    streams = capsys.readouterr()
+    assert json.loads(streams.out) == answer[1] and streams.err == ""

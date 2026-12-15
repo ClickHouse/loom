@@ -20,9 +20,11 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
 
 use crate::{
-    capabilities::supports_namespace_hint, session_protection::Unchecked, ApiError, CallFailure,
-    CallMetadata, CallOptions, CallResult, Capabilities, DeleteResponse, Error, GetResponse,
-    RetryPolicy, SearchRequest, SearchResponse, SetRequest, SetResponse, TokenClaims,
+    capabilities::supports_namespace_hint,
+    session_protection::{decode_answer, Unchecked},
+    ApiError, CallFailure, CallMetadata, CallOptions, CallResult, Capabilities, DeleteResponse,
+    Error, GetResponse, RetryPolicy, SearchRequest, SearchResponse, SetRequest, SetResponse,
+    TokenClaims,
 };
 use tokio::sync::Mutex;
 use unicode_general_category::{get_general_category, GeneralCategory};
@@ -806,18 +808,20 @@ impl Client {
                                 metadata: Some(Box::new(metadata)),
                             });
                         }
-                        let result =
-                            serde_json::from_slice(&bytes).map_err(|source| Error::Protocol {
-                                status: status.as_u16(),
-                                source,
-                            });
+                        let result = decode_answer(&bytes).map_err(|source| Error::Protocol {
+                            status: status.as_u16(),
+                            source,
+                        });
                         if result.is_ok() {
                             log::info!(target: "clickhouse_loom", "{op} status={} elapsed_ms={} attempts={sent} rid={request_id}", status.as_u16(), started.elapsed().as_millis());
                         } else {
                             log::error!(target: "clickhouse_loom", "{op} invalid_response status={} attempts={sent} rid={request_id}", status.as_u16());
                         }
                         return match result {
-                            Ok(data) => Ok((CallResult { data, metadata }, token)),
+                            Ok(data) => {
+                                metadata.record_notes(&bytes);
+                                Ok((CallResult { data, metadata }, token))
+                            }
                             Err(error) => Err(CallFailure {
                                 error,
                                 metadata: Some(Box::new(metadata)),
@@ -1355,7 +1359,7 @@ fn past_time_not_answered(op: &str, request: &Value, answer: &[u8]) -> Option<Er
     if sent.is_empty() {
         return None;
     }
-    let answer: Value = serde_json::from_slice(answer).ok()?;
+    let answer: Value = decode_answer(answer).ok()?;
     if answer.get(block).is_some_and(|value| !value.is_null()) {
         return None;
     }

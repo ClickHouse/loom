@@ -51,9 +51,7 @@ async def _written_triples(inp: MemoryBulkSetInput) -> list[dict[str, Any]]:
     from server.memory.app.projections import write_entity_triples
 
     ch = _StubCH()
-    await write_entity_triples(
-        inp, [_BulkSetResult(memory_key="k1", version=0)], ch=ch, entity_map={}
-    )
+    await write_entity_triples(inp, [_BulkSetResult(memory_key="k1", version=0)], ch=ch)
     by_table = {t: rows for t, rows, _ in ch.inserts}
     return by_table.get("loom.entity_triples", [])
 

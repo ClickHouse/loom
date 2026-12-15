@@ -49,12 +49,15 @@ def test_a_runs_sessions_are_its_newest_rows_in_namespace_order(ch: KeptCH) -> N
     got = asyncio.run(runs.run_sessions(ch, "o", "r1"))
     started = datetime(2026, 12, 11, 8, 0, 0, 250000, tzinfo=UTC)
     assert got == [
-        runs.RunSession(namespace="ns-a", session_id="-", started_at=started, completed_at=None),
+        runs.RunSession(
+            namespace="ns-a", session_id="-", started_at=started, completed_at=None, agent="a"
+        ),
         runs.RunSession(
             namespace="ns-b",
             session_id="s2",
             started_at=started,
             completed_at=datetime(2026, 12, 11, 8, 10, tzinfo=UTC),
+            agent="a",
         ),
     ]
 

@@ -19,6 +19,10 @@ dismisses one, and has a declined offer made again (`loom memory user-correction
 `loom memory health`, `consolidations` and `extractions` print a namespace's health
 report or its out-of-date memories, its consolidation runs and its deferred extraction
 batches (`loom memory health --help`).
+
+What the server did not apply or could not read is printed on standard error after the
+output; with `--json`, only when standard output does not hold the answer, which carries
+both.
 """
 
 from __future__ import annotations
@@ -37,6 +41,7 @@ from typing import Any
 from loom import cli_apply_everywhere, cli_memory_health, cli_user_corrections
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _line, _session, _session_options
+from loom.cli_output import print_notes, printed_command, session_words
 from loom.errors import NETWORK_ERROR_CODE, BackendUnavailable, Overloaded
 
 APPLY_DOC = """`loom memory apply`: preview one change over a set of memories, save the rows that
@@ -586,11 +591,17 @@ def _run_preview(args: argparse.Namespace, base_url: str | None) -> int:
         text, count = plan_text(args, org, request, answer)
         Path(args.out).write_bytes(text.encode("utf-8"))
         lines.append(f"wrote {count} rows to {_line(args.out)}")
+        apply = ["loom", "memory", "apply", "--namespace", args.namespace]
+        apply += ["--from", args.out, "--apply"]
         lines.append(
-            "dry run: nothing was written; apply this plan with `loom memory apply "
-            f"--namespace {_line(args.namespace)} --from {_line(args.out)} --apply`"
+            "dry run: nothing was written; apply this plan with "
+            f"`{printed_command(apply, session_words(args))}`"
         )
-    print(json.dumps(answer, indent=2, default=str) if args.json else "\n".join(lines))
+    if args.json:
+        print(json.dumps(answer, indent=2, default=str))
+    else:
+        print("\n".join(lines))
+        print_notes(answer)
     return 0
 
 
@@ -633,7 +644,11 @@ async def _apply(args: argparse.Namespace, base_url: str | None, name: str, data
             print(f"loom memory: {NO_ANSWER}", file=sys.stderr)
             raise
     lines = render_written(answer)
-    print(json.dumps(answer, indent=2, default=str) if args.json else "\n".join(lines))
+    if args.json:
+        print(json.dumps(answer, indent=2, default=str))
+    else:
+        print("\n".join(lines))
+        print_notes(answer)
     return 1 if answer.get("refused") or answer.get("failed") else 0
 
 
@@ -822,12 +837,15 @@ def _run_consolidate_preview(args: argparse.Namespace, base_url: str | None) -> 
     _write_owner_only(args.out, json.dumps(answer, indent=2, ensure_ascii=False) + "\n")
     clusters = _clusters(answer)
     if any(not c.get("cluster_hash") for c in clusters):
+        # Nothing of the answer is printed here, so its notes are, in both modes.
+        print_notes(answer)
         print(f"loom memory: {NO_HASHES}", file=sys.stderr)
         return 1
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
     else:
         print("\n".join([*_cluster_lines(clusters), _preview_totals(answer)]))
+        print_notes(answer)
     return 0
 
 
@@ -891,10 +909,11 @@ async def _send_chosen(
     base_url: str | None,
     chosen: list[dict[str, Any]],
     results: dict[str, Mapping[str, Any]],
+    answers: list[Mapping[str, Any]],
 ) -> None:
-    """Send the chosen clusters and put each one's answer in `results` by its hash. The
-    clusters a call did not reach are sent again, until none is left or a call reaches
-    none of the clusters it was sent."""
+    """Send the chosen clusters, put each one's answer in `results` by its hash and each
+    call's answer in `answers`. The clusters a call did not reach are sent again, until
+    none is left or a call reaches none of the clusters it was sent."""
     left = chosen
     async with _session(args, base_url) as agent:
         while left:
@@ -906,6 +925,7 @@ async def _send_chosen(
                 # One attempt: a held claim is reported at once, with its wait.
                 retry={"max_attempts": 1},
             )
+            answers.append(answer)
             answered = [r for r in answer.get("clusters") or [] if isinstance(r, Mapping)]
             results.update({str(r.get("cluster_hash")): r for r in answered})
             waiting = {str(r.get("cluster_hash")) for r in answered if _not_reached(r)}
@@ -955,15 +975,16 @@ def _print_results(
     args: argparse.Namespace,
     chosen: list[dict[str, Any]],
     results: Mapping[str, Mapping[str, Any]],
+    answers: list[Mapping[str, Any]],
 ) -> None:
-    """What the calls answered, in the order named; nothing when none answered."""
-    if not results:
-        return
-    if args.json:
+    """What the calls answered, in the order named, then the notes of those calls, which
+    the object `--json` prints does not hold; nothing when none answered."""
+    if results and args.json:
         ordered = [results[c["cluster_hash"]] for c in chosen if c["cluster_hash"] in results]
         print(json.dumps({"clusters": ordered}, indent=2, default=str))
-    else:
+    elif results:
         print("\n".join(_result_lines(chosen, results)))
+    print_notes(*answers)
 
 
 def _run_consolidate(args: argparse.Namespace, base_url: str | None) -> int:
@@ -984,14 +1005,15 @@ def _run_consolidate(args: argparse.Namespace, base_url: str | None) -> int:
         return 0
     chosen = _chosen(args.clusters, by_hash, args.only)
     results: dict[str, Mapping[str, Any]] = {}
+    answers: list[Mapping[str, Any]] = []
     busy: Overloaded | None = None
     try:
-        asyncio.run(_send_chosen(args, base_url, chosen, results))
+        asyncio.run(_send_chosen(args, base_url, chosen, results, answers))
     except Overloaded as e:
         busy = e
     finally:
         # Also when a call fails after another answered: what was merged is printed.
-        _print_results(args, chosen, results)
+        _print_results(args, chosen, results, answers)
     if busy is not None:
         held = CLAIM_HELD in str(busy.detail.get("message", ""))
         what = CLAIM_HELD if held else "the server is busy"

@@ -51,7 +51,8 @@ What you get once it is installed:
 The hooks send prompts, tool inputs and outputs, file paths, repository identity,
 the run's live state (branch, `HEAD` and merge base, the turn, a permission wait, the
 last action in a few words and, where the namespace has conversation logging on, the
-first sentence of the reply that ended the turn), session summaries and outlines of
+first sentence of the reply that ended the turn), the checks the session's shell calls
+ran (name, result, summary line and the redacted command), session summaries and outlines of
 uncommitted diffs to the configured Loom server.
 The server can keep conversation turns, extract memories from the session's turns,
 which reach it in windows of up to 200, and pass text to the providers its operator
@@ -135,6 +136,7 @@ prompt already carries Loom's answer; it does not change the block.
 | No per-turn token counters in a payload                                                                        | `loom-usage` is not wired; cost rows come from the server's own accounting.                                                                                                                                                                                  |
 | `SessionEnd` hooks get one second                                                                              | Only fire-and-forget scripts run there; the conversation hook does its work at `Stop`.                                                                                                                                                                       |
 | No launcher                                                                                                    | `loom-run` reports the run's live state (`run.progress`) from its hook at each prompt and at `Stop`, waiting at most 1.5 s, and at `PermissionRequest` and `Interrupt` (from Codex 0.150), waiting at most 700 ms; `loom-capture` reports after a tool call. |
+| A shell call's result carries no exit status                                                                   | A check is reported only from a runner's summary line (pytest, unittest, vitest, ruff, mypy); a command known only by its exit status (`go test`, `cargo test`, `make lint`, a `LOOM_CHECK_COMMANDS` prefix) is not reported.                                |
 | No `AskUserQuestion` tool and no notification event                                                            | No wait on a question asked in the session and no idle prompt is reported. An older Codex ignores the events it does not know.                                                                                                                               |
 | MCP calls carry no session                                                                                     | SessionStart's primer tells the agent its run's id (`cx-<session_id>`) to pass to `run.complete` and `run.progress`; Claude Code's entry sends it in `X-Loom-Run-Id`.                                                                                        |
 | Hooks run through `$SHELL -lc`, and through `cmd.exe` on Windows                                               | Each hook starts through `bin/loom-node`, which finds Node 18+ when PATH has none; on Windows `commandWindows` runs `node` from the system PATH; it needs Codex 0.131 or later, as an earlier build runs the `sh` command through `cmd.exe` and fails.       |

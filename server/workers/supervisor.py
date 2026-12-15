@@ -243,9 +243,12 @@ class WorkerSupervisor:
                 still_running,
             )
         # A process that lost the lease runs no more passes, so it stops exporting a
-        # streak the new holder's passes would never clear.
+        # streak or a tier sweep the new holder's passes would never clear.
         for spec in self._workers:
             _publish_streak(spec.name, 0)
+        from server.observability import metrics_gauges
+
+        metrics_gauges.clear_code_tier_sweeps()
         # The last pass of a stopping colour reaches the store.
         await status_store.drain()
         # One that did not drain stays tracked: a restart must not run it twice.
@@ -336,6 +339,7 @@ class WorkerSupervisor:
                     # steps run under (`pass_context.git_fetch_timeout_s`).
                     ctx.git_fetch_timeout_s = float(settings.code_git_fetch_timeout_s)
                     deadline = spec.deadline_seconds(ctx.git_fetch_timeout_s)
+                    ctx.deadline_at = time.monotonic() + deadline
                     await _bounded_pass(spec, ctx, deadline)
                 in_pass = False
                 failures.ordinary = _after_pass(

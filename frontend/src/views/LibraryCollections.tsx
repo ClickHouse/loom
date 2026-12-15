@@ -16,6 +16,7 @@ import {
   COLLECTIONS_PAGES,
   canHold,
   collectionOrder,
+  collectionsBelow,
   collectionTitle,
   distinctTitle,
   namespaceLabel,
@@ -37,6 +38,12 @@ import { suitesQuery } from "../lib/suitesPlace";
 
 const CollectionBudgetDialog = lazy(() =>
   import("../flows/CollectionBudgetDialog").then((m) => ({ default: m.CollectionBudgetDialog })),
+);
+const DocumentRulesDialog = lazy(() =>
+  import("./library/DocumentRulesDialog").then((m) => ({ default: m.DocumentRulesDialog })),
+);
+const ProtectDialog = lazy(() =>
+  import("../components/docs/ProtectDialog").then((m) => ({ default: m.ProtectDialog })),
 );
 
 /** The select's value for the namespace picked in the header: an item cannot carry "". */
@@ -279,6 +286,8 @@ export function LibraryCollections({
   const picked = useStore((s) => s.identity?.namespace);
   const [moving, setMoving] = useState<CollectionEntry | null>(null);
   const [budgeting, setBudgeting] = useState<CollectionEntry | null>(null);
+  const [ruling, setRuling] = useState<CollectionEntry | null>(null);
+  const [protecting, setProtecting] = useState<CollectionEntry | null>(null);
   const { rows, error } = collections;
   // New collection and Move belong to the place they opened in: a move to another
   // closes them, and coming back does not reopen them. The list answering (or read again)
@@ -287,9 +296,13 @@ export function LibraryCollections({
     setCreating(false);
     setMoving(null);
     setBudgeting(null);
+    setRuling(null);
+    setProtecting(null);
   }, [place]);
   useEffect(() => {
     setBudgeting(null);
+    setRuling(null);
+    setProtecting(null);
   }, [org, current?.namespace, current?.role]);
   // The select's order; beside the tree there is no select.
   const ordered = useMemo(() => (besideTree ? [] : treeOrder(rows ?? [])), [rows, besideTree]);
@@ -389,6 +402,14 @@ export function LibraryCollections({
             ? null
             : NO_NAMESPACE_PICKED,
       onSelect: () => navigate("admin:suites", { query: suitesQuery(collection.namespace) }),
+    });
+    // Every member reads the rules; only an admin who is a person changes them.
+    items.push({ label: docsText("ui.review.menu_rules"), icon: "lock", onSelect: () => setRuling(collection) });
+    items.push({
+      label: docsText("ui.review.menu_protect_all"),
+      icon: "lock",
+      reason: collection.role === "admin" ? null : needsRole("admin", collectionTitle(collection)),
+      onSelect: () => setProtecting(collection),
     });
     if (collection.role === "admin") {
       items.push({ label: "Move…", icon: "arrow-right", onSelect: () => setMoving(collection) });
@@ -519,6 +540,32 @@ export function LibraryCollections({
             org={org}
             collection={budgeting}
             onClose={() => setBudgeting(null)}
+          />
+        </Suspense>
+      )}
+      {ruling && (
+        <Suspense fallback={null}>
+          <DocumentRulesDialog
+            key={`${org}/${ruling.namespace}`}
+            org={org}
+            collection={ruling}
+            rows={rows ?? []}
+            onClose={() => setRuling(null)}
+          />
+        </Suspense>
+      )}
+      {protecting && (
+        <Suspense fallback={null}>
+          <ProtectDialog
+            key={`${org}/${protecting.namespace}`}
+            org={org}
+            target={{
+              kind: "collection",
+              collection: protecting,
+              children: collectionsBelow(protecting.namespace, rows ?? []),
+            }}
+            onDone={() => invalidateSharedCollections()}
+            onClose={() => setProtecting(null)}
           />
         </Suspense>
       )}

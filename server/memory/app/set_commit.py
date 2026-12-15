@@ -44,7 +44,7 @@ from server.memory.app.edge_links import drop_undeclared_edges_beside, owes_unde
 from server.memory.app.high_fence import fence_high, fenced_once_committed
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import project_stated_relations
-from server.memory.app.write_fence import lift_above_deletes, lift_after_insert
+from server.memory.app.write_fence import lift_after_insert, lift_before_insert
 from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.conflicts import conflict_date
 from server.memory.domain.embed_text import embedding_texts
@@ -62,7 +62,7 @@ from server.memory.store.pg_memory import (
     PeerErased,
     write_recheck,
 )
-from server.memory.store.rows import identity_key
+from server.memory.store.rows import MemoryRow, identity_key
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
@@ -385,16 +385,24 @@ async def commit_set_rows(
         raise VerdictStale() from moved
 
 
-async def _lift_above_deletes(w: _SetWrite, ch: Any) -> None:
-    """Move the row's version just above a delete of the key that committed while it was
-    in flight (`write_fence`); the embedding row is built from it afterwards. A write with
-    `if_match_sha256` checked the row the delete removed, so it is refused."""
-    await lift_above_deletes(
+def _read(w: _SetWrite) -> dict[str, MemoryRow]:
+    """The live row the write read, by its key: a copy of it that committed while the
+    write was in flight does not keep the write under it (`write_fence`)."""
+    return {} if w.existing is None else {w.input.memory_key: w.existing}
+
+
+async def _lift_before_insert(w: _SetWrite, ch: Any) -> None:
+    """Move the row's version just above a delete of the key, or a copy of the row it
+    replaces, that committed while it was in flight (`write_fence`); the embedding row is
+    built from it afterwards. A write with `if_match_sha256` checked the row the delete
+    removed, so it is refused."""
+    await lift_before_insert(
         w.input.org,
         w.input.namespace,
         [w.memory_row],
         [],
         conditional=bool(w.input.if_match_sha256),
+        read=_read(w),
         ch=ch,
     )
     w.version = int(w.memory_row["version"])
@@ -404,13 +412,18 @@ async def _lift_after_insert(
     w: _SetWrite, ch: Any, embedding_rows: list[dict[str, Any]] | None = None
 ) -> int:
     """The row's version once it is in: written again above a memory.delete_version
-    tombstone that landed after the fence read (`write_fence`). A conditional write holds
-    the key lock, which the delete takes too, so it never needs this."""
-    if not w.input.if_match_sha256:
-        await lift_after_insert(
-            w.input.org, w.input.namespace, [w.memory_row], embedding_rows or [], ch=ch
-        )
-        w.version = int(w.memory_row["version"])
+    tombstone, or a copy of the row it replaces, that landed after the fence read
+    (`write_fence`). A conditional write holds the key lock, which a delete takes too, but
+    a copy does not."""
+    await lift_after_insert(
+        w.input.org,
+        w.input.namespace,
+        [w.memory_row],
+        embedding_rows or [],
+        read=_read(w),
+        ch=ch,
+    )
+    w.version = int(w.memory_row["version"])
     return w.version
 
 
@@ -626,7 +639,7 @@ async def _set_plain_insert(w: _SetWrite, ch: Any) -> MemorySetOutput:
             dry_run=True,
         )
     if not pg.enabled():  # under Postgres the commit orders the write after a delete
-        await _lift_above_deletes(w, ch)
+        await _lift_before_insert(w, ch)
     high = memory_row.get("sensitivity") == "high"
     try:
         version = await _land_plain_row(w, ch, high=high)
@@ -1094,7 +1107,7 @@ async def _set_dual_write(w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any
     import server.memory.store as memory_repo
 
     if not pg.enabled():  # under Postgres the commit orders the write after a delete
-        await _lift_above_deletes(w, ch)
+        await _lift_before_insert(w, ch)
     # build_embedding_row fills every persisted column so a later RMT version
     # can't resurrect a default over a real value. Denormalized columns let
     # memory.search read them without a join back to loom.memory.

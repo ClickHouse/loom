@@ -628,6 +628,28 @@ async def _term_leg_wait(mp: pytest.MonkeyPatch) -> Any:
     return await term_leg.outcome(asyncio.ensure_future(_slow()), 0.01)
 
 
+async def _glossary_wait(mp: pytest.MonkeyPatch) -> Any:
+    from server.knowledge.app import glossary_search
+
+    async def _slow() -> Any:
+        await asyncio.sleep(5)
+
+    task = asyncio.ensure_future(_slow())
+    await asyncio.sleep(0)
+    return glossary_search._outcome(task)
+
+
+async def _glossary_read(mp: pytest.MonkeyPatch) -> Any:
+    from server.knowledge.app import glossary_search
+
+    async def _broken() -> Any:
+        raise RuntimeError("shared read failed")
+
+    task = asyncio.ensure_future(_broken())
+    await asyncio.sleep(0)
+    return glossary_search._outcome(task)
+
+
 async def _term_leg_work(mp: pytest.MonkeyPatch) -> Any:
     from server.memory.app.search import term_leg
 
@@ -708,6 +730,8 @@ _CASES: list[tuple[Driver, str]] = [
     (_adoption_followed, "mentor.brief: adoption_unread (RuntimeError)"),
     (_term_leg_wait, "memory.search: term_definitions_withheld (TimeoutError)"),
     (_term_leg_work, "memory.search: term_definitions_withheld (TimeoutError)"),
+    (_glossary_wait, "knowledge.search: glossary_withheld (TimeoutError)"),
+    (_glossary_read, "knowledge.search: glossary_withheld (RuntimeError)"),
     (_branch_code_state, "code_lessons: branch_code_state_unread (GitError)"),
 ]
 

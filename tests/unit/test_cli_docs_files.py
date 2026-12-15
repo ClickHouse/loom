@@ -14,6 +14,7 @@ import pytest
 from loom import cli_docs_files
 
 from server.knowledge.domain import doc_lines
+from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.docs_cli import ScriptedServer, Wire, docs, wiring
 
 
@@ -317,6 +318,34 @@ def test_ls_prints_degraded_notes_once(wired: Wire, capsys: pytest.CaptureFixtur
     assert json.loads(out) == {"prefixes": [], "rows": [_row("a.md"), _row("b.md")]}
 
 
+def test_grep_prints_the_notes_of_every_page_once(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Two pages that name the same part: each line once, after the matches and the line
+    that says the search stopped, in text and under `--json`, whose object the command
+    builds. Fails when a line is missing, repeated for each page or printed between the
+    matches, or when the notes change standard output."""
+
+    def pages(**noted: Any) -> list[dict[str, Any]]:
+        more = {"degraded": ["zz_part", "zz_other"]} if noted else {}
+        return [
+            {**_page(_line(1, "hit"), cursor="c1"), **noted},
+            {**_page(_line(2, "hit"), cursor="c2"), **more},
+        ]
+
+    stopped = cli_docs_files.CLI_TEXT["cli.files.grep_stopped"].format(n=2) + "\n"
+    for mode in ((), ("--json",)):
+        wired(ScriptedServer(knowledge_grep=pages()))
+        code, plain, err = _docs(capsys, "grep", "hit", "--limit", "2", *mode)
+        assert (code, err) == (0, "" if mode else stopped)
+        wired(ScriptedServer(knowledge_grep=pages(**NOTED)))
+        assert _docs(capsys, "grep", "hit", "--limit", "2", *mode) == (
+            0,
+            plain,
+            err + NOTES + "degraded: zz_other\n",
+        )
+
+
 def test_a_refused_field_is_named(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
     refusal = {
         "detail": {
@@ -422,6 +451,12 @@ def test_cat_of_a_replaced_address_names_its_replacer(
     assert _docs(capsys, "cat", "old.md", "-n")[2] == (
         "loom docs cat: old.md: replaced by knowledge:ops/new.md: read that one instead\n"
     )
+    wired(ScriptedServer(knowledge_get=[renamed(**mine)]))
+    assert _docs(capsys, "cat", "old.md", "--turns") == (
+        2,
+        "",
+        "loom docs cat: old.md: replaced by new.md: read that one instead\n",
+    )
     wired(ScriptedServer(knowledge_get=[renamed(readable=False)]))
     assert _docs(capsys, "cat", "old.md")[2] == (
         "loom docs cat: old.md: replaced by a document you cannot read\n"
@@ -444,6 +479,82 @@ def test_cat_pages_by_the_servers_line_bound(
         {"start": 1, "end": 2000},
         {"start": 2001, "end": 4000},
     ]
+
+
+def test_cat_prints_the_notes_after_the_text_and_json_prints_none(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The whole document: fails when the text of an answer that names a field the
+    server did not apply and a part it could not read is printed without those two lines
+    on standard error, when an empty document drops them, when they change standard
+    output or the exit code, or when `--json`, which prints the answer, prints a note."""
+    wired(ScriptedServer(knowledge_get=[_got("one\ntwo")]))
+    assert _docs(capsys, "cat", "a.md") == (0, "one\ntwo\n", "")
+    wired(ScriptedServer(knowledge_get=[_got("one\ntwo", **NOTED)]))
+    assert _docs(capsys, "cat", "a.md") == (0, "one\ntwo\n", NOTES)
+    wired(ScriptedServer(knowledge_get=[_got("", **NOTED)]))
+    assert _docs(capsys, "cat", "a.md") == (1, "", NOTES)
+    wired(ScriptedServer(knowledge_get=[_got("one\ntwo", **NOTED)]))
+    code, out, err = _docs(capsys, "cat", "a.md", "--json")
+    assert (code, err) == (0, "") and json.loads(out) == _got("one\ntwo", **NOTED)
+
+
+def test_cat_lines_prints_the_notes_of_every_page_once_after_the_last_line(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`-n` over two pages that name the same part: each line once, after the last line
+    of the document. Under `--json` the first page's answer is printed and no note.
+    Fails when a line is repeated for each page or printed between the pages."""
+    first = "\n".join(f"l{i}" for i in range(1, cli_docs_files.CAT_PAGE_LINES + 1))
+
+    def pages(**noted: Any) -> list[dict[str, Any]]:
+        more = {"degraded": ["zz_part", "zz_other"]} if noted else {}
+        return [_got(first, 2001, **noted), _got("l2001", 2001, **more)]
+
+    wired(ScriptedServer(knowledge_get=pages()))
+    code, plain, err = _docs(capsys, "cat", "a.md", "-n")
+    assert (code, err) == (0, "") and plain.endswith("a.md:2001:l2001\n")
+    wired(ScriptedServer(knowledge_get=pages(**NOTED)))
+    assert _docs(capsys, "cat", "a.md", "-n") == (0, plain, NOTES + "degraded: zz_other\n")
+    wired(ScriptedServer(knowledge_get=pages(**NOTED)))
+    code, out, err = _docs(capsys, "cat", "a.md", "-n", "--json")
+    assert (code, err) == (0, "") and json.loads(out) == pages(**NOTED)[0]
+
+
+def test_cat_of_a_replaced_address_prints_the_notes_before_the_replacer(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A deleted address a live document replaces ends in a line made from the answer:
+    the answer's notes come before it, and under `--json`, which prints the answer,
+    there is none. Fails when the notes are missing or follow the line."""
+    replacer = {"readable": True, "namespace": "team", "source_uri": "new.md", "title": "New"}
+    renamed = {"found": False, "source_uri": "old.md", "replaced_by": replacer, **NOTED}
+    names = "loom docs cat: old.md: replaced by new.md: read that one instead\n"
+    for more in ((), ("-n",)):
+        wired(ScriptedServer(knowledge_get=[renamed]))
+        assert _docs(capsys, "cat", "old.md", *more) == (2, "", NOTES + names)
+    wired(ScriptedServer(knowledge_get=[renamed]))
+    code, out, err = _docs(capsys, "cat", "old.md", "--json")
+    assert (code, err) == (2, "") and json.loads(out) == renamed
+
+
+def test_cat_lines_prints_the_notes_of_the_pages_read_when_a_later_page_ends_the_read(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The document is deleted or replaced between two pages: the notes of the page
+    printed come before the line that ends the read. Fails when that page loses them."""
+    first = "\n".join(f"l{i}" for i in range(1, cli_docs_files.CAT_PAGE_LINES + 1))
+    replacer = {"readable": True, "namespace": "team", "source_uri": "new.md", "title": "New"}
+    renamed = {"found": False, "replaced_by": replacer, "degraded": ["zz_part", "zz_other"]}
+    replaced = "loom docs cat: a.md: replaced by new.md: read that one instead\n"
+    for gone, ends in (
+        ({"found": False, "line_count": None}, "loom docs cat: a.md: no such document\n"),
+        (renamed, "degraded: zz_other\n" + replaced),
+    ):
+        wired(ScriptedServer(knowledge_get=[_got(first, 2001, **NOTED), gone]))
+        code, out, err = _docs(capsys, "cat", "a.md", "-n")
+        assert code == 2 and out.endswith("a.md:2000:l2000\n")
+        assert err == NOTES + ends
 
 
 def test_cat_ignored_lines_exits_2(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
@@ -498,3 +609,120 @@ def test_control_characters_are_escaped_only_on_a_terminal(
     assert _docs(capsys, "grep", "red")[1] == "a\\x1b.md:1:red \\x1b[31m\ttab\\x07\n"
     wired(ScriptedServer(knowledge_get=[_got("a\x1b\nb\tc\n")]))
     assert _docs(capsys, "cat", "a.md")[1] == "a\\x1b\nb\tc\n"
+
+
+MEETING_TEXT = "Ben: I think latency is fine.\nAnd memory too.\n\nBen: picking up where we stopped."
+
+
+def _turn(n: int, start: int, end: int, ms: int | None, **more: Any) -> dict[str, Any]:
+    return {
+        "turn_id": n,
+        "speaker": "Ben",
+        "offset_start_ms": ms,
+        "offset_end_ms": None,
+        "recording_file": 1,
+        "said_at": None,
+        "permalink": "",
+        "char_start": start,
+        "char_end": end,
+        **more,
+    }
+
+
+def _discussion(
+    turns: list[dict[str, Any]], cursor: str | None = None, **more: Any
+) -> dict[str, Any]:
+    return {
+        "kind": "meeting",
+        "title": "Weekly",
+        "time_precision": "turn",
+        "recording_link": None,
+        "recording_files": 1,
+        "turns": turns,
+        "next_turns_cursor": cursor,
+        **more,
+    }
+
+
+def test_cat_turns_lists_a_meetings_turns_page_by_page(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = _turn(1, 0, 45, 754_000, said_at="2026-11-03T14:12:34Z")
+    later = _turn(2, 47, 80, 5000, recording_file=2, said_at="2026-11-03T14:20:00Z")
+    link = "https://zoom.us/rec/share/abc"
+    pages = [
+        {
+            **_got(MEETING_TEXT),
+            "discussion": _discussion([first], "c1", recording_link=link, recording_files=2),
+        },
+        {
+            **_got(MEETING_TEXT),
+            "discussion": _discussion([later], recording_link=link, recording_files=2),
+        },
+    ]
+    server = wired(ScriptedServer(knowledge_get=pages))
+    code, out, err = _docs(capsys, "cat", "a.md", "--turns")
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        f"Ben · 12:34 into recording 1 of 2 · 2026-11-03 14:12 UTC · {link} (opens at the start)",
+        "  Ben: I think latency is fine. And memory too.",
+        "Ben · 0:05 into recording 2 of 2 · 2026-11-03 14:20 UTC",
+        "  Ben: picking up where we stopped.",
+        "",
+    ]
+    bodies = server.bodies["knowledge.get"]
+    assert [(b.get("include_turns"), b.get("turns_cursor")) for b in bodies] == [
+        (True, None),
+        (True, "c1"),
+    ]
+
+
+def test_cat_turns_of_a_chat_links_each_message(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = "Ana: shipping Friday"
+    message = _turn(
+        1,
+        0,
+        len(text),
+        None,
+        speaker="Ana",
+        recording_file=0,
+        said_at="2026-12-03T09:41:00Z",
+        permalink="https://acme.slack.com/archives/C0123/p1701596460000100",
+    )
+    page = {**_got(text), "discussion": _discussion([message], kind="chat", recording_files=0)}
+    wired(ScriptedServer(knowledge_get=[page]))
+    assert _docs(capsys, "cat", "a.md", "--turns") == (
+        0,
+        "Ana · 2026-12-03 09:41 UTC · https://acme.slack.com/archives/C0123/p1701596460000100\n"
+        "  Ana: shipping Friday\n",
+        "",
+    )
+
+
+def test_cat_turns_exit_codes(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _docs(capsys, "cat", "a.md", "--turns", "--lines", "1:2") == (
+        2,
+        "",
+        "loom docs cat: --turns takes no --lines or -n\n",
+    )
+    section = {**_got(MEETING_TEXT), "discussion": _discussion([], time_precision="section")}
+    wired(ScriptedServer(knowledge_get=[section]))
+    assert _docs(capsys, "cat", "a.md", "--turns") == (
+        1,
+        "",
+        "loom docs cat: a.md: no turns (time_precision: section)\n",
+    )
+    wired(ScriptedServer(knowledge_get=[{**_got("plain"), "discussion": None}]))
+    assert _docs(capsys, "cat", "a.md", "--turns") == (
+        1,
+        "",
+        "loom docs cat: a.md: not a meeting or chat document\n",
+    )
+    wired(ScriptedServer(knowledge_get=[_got(MEETING_TEXT, None, ignored_args=["include_turns"])]))
+    assert _docs(capsys, "cat", "a.md", "--turns") == (
+        2,
+        "",
+        "this server does not support include_turns; nothing was printed\n",
+    )

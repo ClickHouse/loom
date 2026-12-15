@@ -120,9 +120,64 @@ class DocumentRulesOut(BaseModel):
     auto_anchors_set_at: datetime | None = None
     # The prefixes under which an agent's document act is refused (FR-48).
     protected_prefixes: list[ProtectedPrefixOut] = []
+    # Whether agents' text writes to the published documents here are held as drafts for
+    # a person: 'off' or 'agent_drafts'.
+    document_review: Literal["off", "agent_drafts"] = "off"
+    # Who last set `document_review`, and when (UTC).
+    review_set_by: str = ""
+    review_set_at: datetime | None = None
     # Who last changed the rules, and when (UTC).
     updated_by: str = ""
     updated_at: datetime | None = None
+
+
+class DraftOut(BaseModel):
+    """A draft of a document: an agent's edit held for a person under Agent drafts."""
+
+    draft_id: str
+    namespace: str
+    source_uri: str
+    title: str
+    # Who wrote the draft: `process:...` an agent, `human:...` a person.
+    author: str
+    author_kind: Literal["person", "agent"]
+    session_id: str
+    # The revision the draft builds on; 0 for a document no write numbered.
+    base_revision: int
+    # Send as approved_sha256 to publish it, or as expected_draft_sha256 to build on it.
+    content_sha256: str
+    change_note: str = ""
+    # open: waiting for review; outdated: a newer revision was published (or the document
+    # deleted) after it was made; published; rejected.
+    state: Literal["open", "outdated", "published", "rejected"]
+    # The decision note, or what outdated the draft ("revision 7 was published").
+    note: str = ""
+    decided_by: str = ""
+    decided_channel: str = ""
+    decided_at: datetime | None = None
+    # The revision publishing the draft made; 0 until then.
+    published_revision: int = 0
+    # The size of the draft's text in bytes.
+    bytes: int = 0
+    created_at: datetime
+    updated_at: datetime
+    # The draft's text: only with knowledge.get `draft_id`, or `draft: "mine"`.
+    content: str | None = None
+    # What publishing it does, for a person reviewing it: only with knowledge.get
+    # `draft_id`, to writers of the namespace.
+    review: DraftReviewOut | None = None
+
+
+class LastDecisionOut(BaseModel):
+    """What became of your last draft of this document in the last 30 days."""
+
+    draft_id: str
+    state: Literal["outdated", "published", "rejected"]
+    # The decision note, or what outdated the draft.
+    note: str = ""
+    decided_by: str = ""
+    decided_at: datetime | None = None
+    published_revision: int = 0
 
 
 class PlaceOut(BaseModel):
@@ -409,6 +464,47 @@ class MarkRef(BaseModel):
     # The anchors this write settled (marks_cleared) or that stay open (marks_open), as
     # declared.
     parts: list[str] = Field(default_factory=list)
+
+
+class OpenDraftOut(BaseModel):
+    """An open draft of a document, waiting for a person to publish or reject it."""
+
+    draft_id: str
+    # Who wrote the draft: `process:...` an agent, `human:...` a person.
+    author: str
+    author_kind: Literal["person", "agent"]
+    # Seconds since the draft was written.
+    age_s: int
+    # The section addresses of the open marks publishing it clears, as the document's
+    # marks name them (`section`; "" for the document level): leave those sections to the
+    # draft.
+    clears_marks: list[str] = Field(default_factory=list)
+    change_note: str = ""
+    # The revision the draft builds on.
+    base_revision: int = 0
+    # The draft's size in bytes minus the live revision's.
+    bytes_delta: int = 0
+
+
+class DraftReviewOut(BaseModel):
+    """What publishing a draft does, as a person reviewing it reads it."""
+
+    # The open marks publishing clears: every open anchor of each is one the draft's dry
+    # run closes.
+    clears_marks: list[MarkRef] = Field(default_factory=list)
+    # The open marks the draft does not address, opened or given an anchor after it was
+    # written: publishing leaves them open.
+    after_draft_marks: list[MarkRef] = Field(default_factory=list)
+    # The other open drafts of the document publishing this one outdates.
+    outdates: list[OpenDraftOut] = Field(default_factory=list)
+    # The source the document syncs from, whose next sync replaces a published edit; ""
+    # when none.
+    synced_from: str = ""
+    # The live revision the draft would replace, and who published it when (UTC).
+    live_revision: int = 0
+    published_author: str = ""
+    published_author_kind: Literal["person", "agent", "worker", ""] = ""
+    published_at: datetime | None = None
 
 
 class ConfirmResultOut(BaseModel):

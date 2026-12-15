@@ -1,7 +1,7 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
 instructions | repo-group | docs | agent-use | rename-plan | suites | definitions |
-learnings | stewardship | tasks | git-hook | runs | guardrails`:
+learnings | stewardship | tasks | git-hook | runs | guardrails | why`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -133,6 +133,10 @@ under, `loom guardrails rules set` and `clear` change them, and `loom guardrails
 never-save list`, `add`, `remove` and `sweep` manage the patterns a namespace never
 saves (`loom guardrails --help`).
 
+`loom why PATH:L1-L2` prints why lines of a file exist: the merged pull requests that last
+changed them, the runs you can read linked to each, with their goal, decisions and
+checks, and the decisions linked to the file (`loom why --help`).
+
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). Its fields are typed from the op table of
 the installed SDK. `name=text` sends a number or a boolean where the field takes
@@ -195,6 +199,7 @@ from loom import (
     cli_git_hook,
     cli_guardrails,
     cli_history,
+    cli_holds,
     cli_instructions,
     cli_learnings,
     cli_memory,
@@ -209,6 +214,7 @@ from loom import (
     cli_stewardship,
     cli_suites,
     cli_tasks,
+    cli_why,
     cli_worklist,
     credentials,
 )
@@ -240,6 +246,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("corrections", cli_corrections),
     ("reports", cli_reports),
     ("worklist", cli_worklist),
+    ("holds", cli_holds),
     ("memory", cli_memory),
     ("namespace", cli_namespace),
     ("instructions", cli_instructions),
@@ -255,6 +262,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("git-hook", cli_git_hook),
     ("runs", cli_runs),
     ("guardrails", cli_guardrails),
+    ("why", cli_why),
 )
 
 COMMANDS = (

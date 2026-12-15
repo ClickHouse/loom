@@ -17,8 +17,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal, cast, get_args
 
-from server.core.datetimes import to_naive_utc
+from server.core.datetimes import iso_utc_ms, to_naive_utc
 from server.memory.domain.trust import PROCESS_PREFIX
+from server.tasks.domain.run_summary import stored_requirements
 
 StateLabel = Literal[
     "working", "waiting_on_person", "stuck", "unknown", "completed", "failed", "cancelled"
@@ -48,6 +49,17 @@ CheckSource = Literal["hook", "agent", "ci"]
 # The class a check's row is stored with, by who reported it.
 CHECK_SOURCE_CLASS: Mapping[str, str] = {"hook": "observed", "agent": "asserted", "ci": "external"}
 CLOSED_STATUSES: frozenset[str] = frozenset({"completed", "failed", "cancelled"})
+# The order run.active lists runs in, within the caller's own and then everyone else's:
+# what waits on a person, what is stuck, what works, what has not reported, what closed.
+STATE_ORDER: Mapping[str, int] = {
+    "waiting_on_person": 0,
+    "stuck": 1,
+    "working": 2,
+    "unknown": 3,
+    "completed": 4,
+    "failed": 4,
+    "cancelled": 4,
+}
 WAITING_VALUES: frozenset[str] = frozenset(get_args(Waiting))
 
 # The bounds of what a run reports, on the wire and as stored: its texts, then its names.
@@ -64,7 +76,11 @@ CHECK_TEXT_CHARS = 300
 REQUIREMENT_ID_CHARS = 40
 SUBAGENT_CHARS = 128
 CHECKS_PER_CALL = 50
-RUN_CHECKS_MAX = 2_000
+RUN_CHECKS_MAX = 2_000  # not a setting: the distinct check ids of a run every build admits alike
+# How far back run.active lists closed runs: a day for any call, 30 days for one task's
+# or one pull request's.
+CLOSED_WITHIN_ANY = 86_400
+CLOSED_WITHIN_TASK = 2_592_000
 # How far a check's `ran_at` may sit from the time the server received it; outside it, the
 # check takes the receive time, so a client's clock never picks the partition it lands in.
 CHECK_RAN_BEFORE = timedelta(days=30)
@@ -308,6 +324,30 @@ def coverage(requirement_ids: Iterable[str], checks: Sequence[CheckSummary]) -> 
         )
         for rid in requirement_ids
     }
+
+
+def requirement_views(stored: object, checks: Sequence[CheckSummary]) -> list[dict[str, Any]]:
+    """The requirements a run's row stores (`stored_requirements`), each `{id, text,
+    covered}` with its coverage by `checks`: what `run.get` and a linked run show."""
+    items = stored_requirements(stored)
+    covered = coverage((r["id"] for r in items), checks)
+    return [{**r, "covered": covered[r["id"]]} for r in items]
+
+
+def check_summary_views(checks: Iterable[CheckSummary]) -> list[dict[str, Any]]:
+    """One `CheckSummaryView` dict per check name, sorted by name: what `run.get` and a
+    linked run show of a run's checks."""
+    return [
+        {
+            "name": c.name,
+            "latest": c.latest,
+            "streak": c.streak,
+            "failures": c.failures,
+            "last_ran_at": iso_utc_ms(c.last_ran_at),
+            "requirements": list(c.requirements),
+        }
+        for c in sorted(checks, key=lambda c: c.name)
+    ]
 
 
 def touched(stored: Mapping[str, Any], now: datetime) -> dict[str, Any]:

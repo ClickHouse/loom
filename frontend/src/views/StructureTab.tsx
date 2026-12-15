@@ -40,15 +40,17 @@ import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
 import { PastTimeControl, timeChosen, usePastTime } from "../components/PastTimeControl";
-import { NOT_ANSWERED, SINCE } from "../lib/pastTimeWords";
+import { NO_STATED_DATE, NOT_ANSWERED, RECORDED, SINCE } from "../lib/pastTimeWords";
 import { ListState } from "../components/ui/ListState";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, ListTime, Loading, Panel, SectionHeading, Unavailable } from "../components/ui";
+import { EntityIdentityPanel } from "./EntityIdentityPanel";
 
 /**
  * Settings → Structure: what a namespace declares about the shape of its memory. The
  * typed-record schemas (and the records written against them), the schema profiles are
- * built to, the graph's entity types and relations, and the category registry. Anyone
+ * built to, the graph's entity types and relations, which stored entity names are one
+ * entity (the Entity identity panel), and the category registry. Anyone
  * who reads the namespace sees them; each change is offered to the role its op asks, and
  * shown unavailable, with the role it needs, to anyone else.
  * Setup keys it by namespace, so a switch starts it afresh.
@@ -63,6 +65,7 @@ export function StructureTab() {
       <RecordSchemas registerReason={why("memory_schema.register")} decideReason={why("memory_schema.approve")} />
       <ProfileSchemaPanel setReason={why("profile_schema.set")} clearReason={why("profile_schema.clear")} />
       <Ontology registerReason={why("namespace.register_ontology")} />
+      <EntityIdentityPanel readReason={why("entity.history")} decideReason={why("entity.decide")} />
       <Categories addReason={why("namespace.register_category")} />
     </div>
   );
@@ -329,10 +332,16 @@ function formatCell(v: unknown): string {
   return v === null || v === undefined ? "—" : typeof v === "object" ? JSON.stringify(v) : String(v);
 }
 
+// Under 769 px Click UI's Table lays each row out as a card of wrapping cells: with a time
+// chosen the key and the recorded time take a whole line each.
+const CARD_WIDE = "[@media(max-width:768px)]:min-w-0 [@media(max-width:768px)]:basis-full";
+
 /** The records of one schema as they stand, or with a time chosen as they were then,
- *  and the fields where a newer record disagreed with the one it superseded; a
- *  disagreement opens the superseded record's versions. The two times are kept in the
- *  address. An answer for a time that carries no coverage is not shown: it is today's. */
+ *  each with when its version was recorded, a mark where it states no date and what
+ *  happened to it since; and the fields where a newer record disagreed with the one it
+ *  superseded, where a disagreement opens the superseded record's versions. The two times
+ *  are kept in the address. An answer for a time that carries no coverage is not shown:
+ *  it is today's. */
 function RecordsDialog({ schema, onClose }: { schema: RecordSchema; onClose: () => void }) {
   const identity = useIdentity();
   const [time, setTime] = usePastTime();
@@ -394,7 +403,7 @@ function RecordsDialog({ schema, onClose }: { schema: RecordSchema; onClose: () 
             size="sm"
             headers={[
               { label: "Key" },
-              ...(then ? [{ label: "Since then" }] : []),
+              ...(then ? [{ label: RECORDED }, { label: "Since then" }] : []),
               ...columns.map((c) => ({ label: c })),
             ]}
             rows={rows.rows.map((r) => {
@@ -402,8 +411,28 @@ function RecordsDialog({ schema, onClose }: { schema: RecordSchema; onClose: () 
               return {
                 id: r.record_id,
                 items: [
-                  { label: <span className="font-mono text-xs">{r.memory_key}</span> },
-                  ...(then ? [{ label: since ? <Badge size="sm" state={since.state} text={since.text} /> : "" }] : []),
+                  {
+                    className: then ? CARD_WIDE : undefined,
+                    label: <span className="font-mono text-xs">{r.memory_key}</span>,
+                  },
+                  ...(then
+                    ? [
+                        {
+                          className: CARD_WIDE,
+                          label: r.recorded_at ? (
+                            <span className="inline-flex flex-wrap items-baseline gap-x-1.5 text-xs">
+                              <ListTime time={r.recorded_at} quiet />
+                              {r.valid_basis === "first_write" && (
+                                <span className="text-xs text-text-muted">{NO_STATED_DATE}</span>
+                              )}
+                            </span>
+                          ) : (
+                            ""
+                          ),
+                        },
+                        { label: since ? <Badge size="sm" state={since.state} text={since.text} /> : "" },
+                      ]
+                    : []),
                   ...columns.map((c) => ({ label: <span className="text-xs">{formatCell(r.record[c])}</span> })),
                 ],
               };

@@ -1270,6 +1270,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # (`identity: <gate>_unverified`, no namespace).
         ("server/code/app/search_fanout.py", "readable_subset", never),
         ("server/memory/app/code_link_reads.py", "readable_namespaces", never),
+        # (the merge times of a run's pull requests, from its repository's code namespace:
+        # `run_links: merges_unread`)
+        ("server/code/app/run_links.py", "_merge_times", never),
         # (the session start's out-of-date slot: none, and every memory stays in the pack)
         ("server/memory/app/event_ref_reads.py", "out_of_date_slot", never),
         # The memory is readable without guidance about its supporting source.
@@ -1314,6 +1317,13 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/identity/app/conversation_logging.py", "check_may_set_logging", cond),
         # The wording of a refusal another check decided.
         ("server/memory/app/decision_extract.py", "_readable_names", never),
+        # (a legal hold refuses either way; this picks whether the refusal names the hold)
+        ("server/knowledge/app/legal_holds.py", "assert_not_held", never),
+        # A document or source is served either way; this picks whether its legal hold
+        # fields are shown.
+        ("server/knowledge/app/legal_holds.py", "admin_held_sets", never),
+        # Each namespace a legal hold listing names: an unverified verdict marks.
+        ("server/knowledge/app/legal_holds.py", "_named_scope", cond),
         # (the ADMIN check refused the link; this picks 403 or NOT_A_TRACKER_NAMESPACE)
         ("server/code/app/repo_admin.py", "_tracker_or_refuse", never),
         # (the scope's protection refused the change; this picks whether it is named)
@@ -1350,6 +1360,11 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A document's anchors are stored and served either way; this picks whether a
         # repository's code is read for them (`knowledge: code_reader_unverified`).
         ("server/knowledge/app/code_readers.py", "reads", never),
+        # A listed document and a stewardship item are served either way; this picks
+        # whether their open drafts are shown, and whether a list row's mark says a draft
+        # already changes its section, which only a writer of the namespace sees.
+        ("server/knowledge/app/list_living.py", "_page_drafts", never),
+        ("server/memory/app/stewardship.py", "_with_open_drafts", never),
         # A namespace's user-correction totals are answered either way; this picks whether
         # every author's events are listed with them.
         ("server/memory/app/user_corrections_ops.py", "_shown", never),
@@ -1384,6 +1399,15 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # The pairs the publication gate checks are the ones the caller reads; one it cannot
         # read, or whose grant could not be verified, is left to its handler, which refuses it.
         ("server/transport/gates.py", "_readable", never),
+        # A document is served either way; this picks what a writer reads of its drafts:
+        # the other authors' drafts, the marks an open draft clears and what publishing
+        # the named draft does. An unread writer check marks where it alone withholds the
+        # draft the caller named.
+        ("server/knowledge/app/drafts.py", "get_reads", cond),
+        # The namespaces of the other runs that touch a run's files, which Loom adds on its
+        # own: the intent is recorded either way, and an overlap in one the caller may not
+        # read is left out.
+        ("server/tasks/app/run_intent.py", "_readable", never),
         # The SQL users whose grant covers a namespace are listed either way; this picks
         # whether their names are shown.
         ("server/insights/app/sql_access.py", "handle_insights_sql_access", never),

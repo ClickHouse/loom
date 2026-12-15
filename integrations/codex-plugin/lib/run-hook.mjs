@@ -178,10 +178,11 @@ export function retainFor(env = process.env) {
 }
 
 /** Body for run.complete at SessionEnd. A session that went off the record
- *  (`view`) carries the mark, and while it is off no final text and no
- *  recalled keys; any other carries which store it saved to, `storeWrites`
- *  (lib/store-writes.mjs's storeWritesAtEnd, which the caller loads so that
- *  this module's other importers do not). */
+ *  (`view`) carries the mark, and while it is off no final text, no recalled
+ *  keys and no `extras`; any other carries which store it saved to,
+ *  `storeWrites` (lib/store-writes.mjs's storeWritesAtEnd, which the caller
+ *  loads so that this module's other importers do not), and the fields of
+ *  `extras` (the session's checks). */
 export function completeBody(
   scope,
   payload,
@@ -190,6 +191,7 @@ export function completeBody(
   recalledKeys = [],
   view = null,
   storeWrites = null,
+  extras = {},
 ) {
   const body = {
     org: scope.org,
@@ -218,7 +220,7 @@ export function completeBody(
   // memories_used, which is the agent's own reliance label.
   const recalled = [...new Set((recalledKeys || []).map((k) => String(k || "").trim()).filter(Boolean))];
   if (recalled.length) body.recalled_keys = recalled.slice(0, 500);
-  return body;
+  return { ...body, ...extras };
 }
 
 // --- recalled-key stash ---------------------------------

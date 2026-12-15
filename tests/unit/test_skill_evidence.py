@@ -9,7 +9,9 @@ in its docstring which defect fails it.
 from __future__ import annotations
 
 import json
+import re
 import uuid
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -231,6 +233,20 @@ async def test_a_fork_carries_no_evidence(store: Skills) -> None:
     fork = store.rows[-1]
     assert fork["namespace"] == NAMESPACE and list(json.loads(fork["origin"])) == ["forked_from"]
     assert store.evidence_reads == []
+
+
+def test_the_dashboard_reads_the_place_a_refusal_names() -> None:
+    """Fails when the refusal is reworded so that the dashboard can no longer place it: the
+    editor reads the refused entry's place from the sentence, which carries it in no
+    field, and would mark no entry."""
+    src = (Path(__file__).resolve().parents[2] / "frontend/src/api/skills.ts").read_text()
+    m = re.search(r"export const EVIDENCE_REFUSAL_AT = /(.+)/;", src)
+    assert m, "EVIDENCE_REFUSAL_AT not found in frontend/src/api/skills.ts"
+    pattern = re.compile(m.group(1))
+    for n in (1, 12, 50):
+        placed = pattern.match(skill_evidence.unreadable_note(n).message)
+        assert placed is not None, n
+        assert int(placed.group(1)) == n
 
 
 def test_evidence_is_no_close_match_of_a_save_field() -> None:

@@ -3,7 +3,9 @@ router migration 010): rows keyed by an HMAC of the email, written only by the o
 cell, raised and never lowered but by a reconcile pass, read whole by the first cell and by
 a later cell for its own orgs; personal orgs made once per email under the email lock; the
 org's deleted post and the reconcile deleting rows; and a key rotation leaving no row under
-the old key. Needs LOOM_ROUTER_PG_DSN."""
+the old key; and the mail domains orgs verify, one org a domain, claimed only by the org's
+own cell, listed for it, answered by `check` and `lookup`, and deleted with the org. Needs
+LOOM_ROUTER_PG_DSN."""
 
 from __future__ import annotations
 
@@ -11,6 +13,7 @@ import asyncio
 import hashlib
 import os
 from collections.abc import AsyncIterator
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -148,7 +151,7 @@ async def test_the_first_cell_looks_up_every_active_org_best_first(
         _entry("bob@acme.com", "delta", "owner", True),
     ]
     await identity.add(FIRST, _presented(FIRST), rows)
-    found = await identity.lookup(FIRST, _presented(FIRST), "BOB@acme.com")
+    found = (await identity.lookup(FIRST, _presented(FIRST), "BOB@acme.com"))["orgs"]
     assert [(r["org"], r["role"], r["verified"]) for r in found] == [
         ("delta", "owner", True),
         ("gamma", "member", True),
@@ -156,7 +159,10 @@ async def test_the_first_cell_looks_up_every_active_org_best_first(
         ("beta", "invited", False),
     ]
     assert found[0]["display_name"] == "Delta" and found[0]["host"] == f"{FIRST}.example.test"
-    assert await identity.lookup(FIRST, _presented(FIRST), "ann@acme.com") == []
+    assert await identity.lookup(FIRST, _presented(FIRST), "ann@acme.com") == {
+        "orgs": [],
+        "domain": None,
+    }
     with pytest.raises(orgs.OrgRefused):
         await identity.lookup(LATER, _presented(FIRST), "bob@acme.com")
     # A suspended org is not listed.
@@ -171,7 +177,7 @@ async def test_the_first_cell_looks_up_every_active_org_best_first(
         actor="admin@example.com",
         state="suspended",
     )
-    listed = await identity.lookup(FIRST, _presented(FIRST), "bob@acme.com")
+    listed = (await identity.lookup(FIRST, _presented(FIRST), "bob@acme.com"))["orgs"]
     assert "delta" not in {r["org"] for r in listed}
 
 
@@ -181,9 +187,9 @@ async def test_a_later_cell_looks_up_only_its_own_orgs(router_db: Any) -> None:
     assert placed["cell"] == LATER
     await identity.add(FIRST, _presented(FIRST), [_entry("bob@acme.com", "acme")])
     await identity.add(LATER, _presented(LATER), [_entry("bob@acme.com", "beta", "owner")])
-    everywhere = await identity.lookup(FIRST, _presented(FIRST), "bob@acme.com")
+    everywhere = (await identity.lookup(FIRST, _presented(FIRST), "bob@acme.com"))["orgs"]
     assert {(r["org"], r["cell"]) for r in everywhere} == {("acme", FIRST), ("beta", LATER)}
-    own = await identity.lookup(LATER, _presented(LATER), "bob@acme.com")
+    own = (await identity.lookup(LATER, _presented(LATER), "bob@acme.com"))["orgs"]
     assert [(r["org"], r["role"], r["host"]) for r in own] == [
         ("beta", "owner", f"{LATER}.example.test")
     ]
@@ -217,8 +223,8 @@ async def test_a_personal_org_is_made_once_per_email(router_db: Any) -> None:
         "SELECT detail::text FROM loom_router.audit WHERE action = 'org_create' AND actor = 'jit'"
     )
     assert "bob" not in audit.lower()
-    assert await identity.check(FIRST, _presented(FIRST), "bob@acme.com", org) == "owner"
-    assert await identity.check(FIRST, _presented(FIRST), "ann@acme.com", org) is None
+    assert await identity.check(FIRST, _presented(FIRST), "bob@acme.com", org) == ["owner"]
+    assert await identity.check(FIRST, _presented(FIRST), "ann@acme.com", org) == []
     again = await ask()
     assert (again["org"], again["created"]) == (org, False)
 
@@ -226,7 +232,7 @@ async def test_a_personal_org_is_made_once_per_email(router_db: Any) -> None:
 async def test_check_answers_only_a_personal_orgs_owner_row(router_db: Any) -> None:
     await _org("acme")  # origin admin
     await identity.add(FIRST, _presented(FIRST), [_entry("bob@acme.com", "acme", "owner")])
-    assert await identity.check(FIRST, _presented(FIRST), "bob@acme.com", "acme") is None
+    assert await identity.check(FIRST, _presented(FIRST), "bob@acme.com", "acme") == []
 
 
 async def test_a_reconcile_lowers_and_deletes_what_its_pass_did_not_see(router_db: Any) -> None:
@@ -319,7 +325,7 @@ async def test_a_rotation_reads_both_keys_and_leaves_no_row_under_the_old_key(
         settings, "router_identity_lookup_keys", f'{{"1": "{KEY_1}", "2": "{KEY_2}"}}'
     )
     # Read under both keys, written under the newest.
-    (found,) = await identity.lookup(FIRST, p, "bob@acme.com")
+    (found,) = (await identity.lookup(FIRST, p, "bob@acme.com"))["orgs"]
     assert found["role"] == "owner"
     await identity.add(FIRST, p, [_entry("bob@acme.com", "acme")])
     assert [r["key_id"] for r in await _rows(router_db)] == [1, 2]
@@ -333,3 +339,113 @@ async def test_a_rotation_reads_both_keys_and_leaves_no_row_under_the_old_key(
     assert await identity.reconcile_finish(FIRST, p, "acme", t0, keep_owner=False) == 1
     assert await identity.rows_under(1) == 0
     assert await identity.remove(FIRST, p, "bob@acme.com", "acme") == 1
+
+
+# ── verified mail domains ─────────────────────────────────────────────────
+async def _domains(conn: Any) -> list[tuple[str, str]]:
+    rows = await conn.fetch("SELECT domain, org FROM loom_router.org_domains ORDER BY domain")
+    return [(r["domain"], r["org"]) for r in rows]
+
+
+async def test_one_org_holds_a_domain(router_db: Any) -> None:
+    await _org("acme")
+    await _org("beta")
+    p = _presented(FIRST)
+    first = await identity.domain_claim(FIRST, p, "acme", "acme.com")
+    again = await identity.domain_claim(FIRST, p, "acme", "acme.com")
+    assert again >= first  # the same org's claim only moves its time
+    with pytest.raises(orgs.OrgRefused) as claimed:
+        await identity.domain_claim(FIRST, p, "beta", "acme.com")
+    assert (claimed.value.status, claimed.value.code) == (409, "DOMAIN_CLAIMED")
+    assert await _domains(router_db) == [("acme.com", "acme")]
+    await identity.domain_claim(FIRST, p, "acme", "acme.de")
+    listed = await identity.domains(FIRST, p, "acme")
+    assert [d["domain"] for d in listed] == ["acme.com", "acme.de"]
+    assert datetime.fromisoformat(listed[0]["verified_at"]) == again
+    assert await identity.domains(FIRST, p, "beta") == []
+    assert await identity.domain_release(FIRST, p, "beta", "acme.com") == 0
+    assert await identity.domain_release(FIRST, p, "acme", "acme.com") == 1
+    await identity.domain_claim(FIRST, p, "beta", "acme.com")  # free once released
+    assert await _domains(router_db) == [("acme.com", "beta"), ("acme.de", "acme")]
+
+
+async def test_a_cell_claims_domains_only_for_its_own_orgs(router_db: Any) -> None:
+    await _org("acme")  # placed on the first cell
+    with pytest.raises(orgs.OrgRefused) as refused:
+        await identity.domain_claim(LATER, _presented(LATER), "acme", "acme.com")
+    assert refused.value.code == "ORG_NOT_PLACED"
+    with pytest.raises(orgs.OrgRefused):
+        await identity.domain_claim(FIRST, _presented(LATER), "acme", "acme.com")
+    await identity.domain_claim(FIRST, _presented(FIRST), "acme", "acme.com")
+    with pytest.raises(orgs.OrgRefused) as refused:
+        await identity.domain_release(LATER, _presented(LATER), "acme", "acme.com")
+    assert refused.value.code == "ORG_NOT_PLACED"
+    with pytest.raises(orgs.OrgRefused) as refused:
+        await identity.domains(LATER, _presented(LATER), "acme")
+    assert refused.value.code == "ORG_NOT_PLACED"
+    assert await _domains(router_db) == [("acme.com", "acme")]
+
+
+async def test_check_and_lookup_answer_the_domains_org(router_db: Any) -> None:
+    await _org("acme")
+    placed = await _org("beta", any_cell=True)
+    assert placed["cell"] == LATER
+    await identity.domain_claim(FIRST, _presented(FIRST), "acme", "acme.com")
+    await identity.domain_claim(LATER, _presented(LATER), "beta", "xn--bcher-kva.de")
+    p = _presented(FIRST)
+    assert await identity.check(FIRST, p, "Ann@ACME.com", "acme") == ["domain"]
+    assert await identity.check(FIRST, p, "ann@sub.acme.com", "acme") == []
+    found = await identity.lookup(FIRST, p, "ann@Acme.com")
+    assert found["orgs"] == [] and found["domain"] == {
+        "org": "acme",
+        "display_name": "Acme",
+        "legacy_name": False,
+        "role": "member",
+        "verified": False,
+        "cell": FIRST,
+        "host": f"{FIRST}.example.test",
+    }
+    # An internationalized domain matches its email's in either spelling; a later cell
+    # reads only its own orgs' domains.
+    assert (await identity.lookup(FIRST, p, "ann@bücher.de"))["domain"]["org"] == "beta"
+    later = _presented(LATER)
+    assert (await identity.lookup(LATER, later, "ann@bücher.de"))["domain"]["org"] == "beta"
+    assert (await identity.lookup(LATER, later, "ann@acme.com"))["domain"] is None
+    # A suspended org's domain routes nobody.
+    row = await router_db.fetchrow(
+        "SELECT version FROM loom_router.org_directory WHERE org = 'acme'"
+    )
+    await orgs.update(FIRST, p, name="acme", version=row["version"], actor="a", state="suspended")
+    assert (await identity.lookup(FIRST, p, "ann@acme.com"))["domain"] is None
+
+
+async def test_check_answers_a_personal_orgs_owner_and_its_domain_together(
+    router_db: Any,
+) -> None:
+    made = await identity.personal_org(FIRST, _presented(FIRST), "bob@acme.com", placement_refusal)
+    org, cell_name = made["org"], made["cell"]
+    await identity.domain_claim(cell_name, _presented(cell_name), org, "acme.com")
+    answer = await identity.check(cell_name, _presented(cell_name), "bob@acme.com", org)
+    assert answer == ["owner", "domain"]
+
+
+async def test_an_orgs_deleted_post_frees_its_domains(router_db: Any) -> None:
+    await _org("acme")
+    await _org("beta")
+    p = _presented(FIRST)
+    await identity.domain_claim(FIRST, p, "acme", "acme.com")
+    await identity.domain_claim(FIRST, p, "beta", "beta.com")
+    row = await router_db.fetchrow(
+        "SELECT version FROM loom_router.org_directory WHERE org = 'acme'"
+    )
+    await orgs.update(FIRST, p, name="acme", version=row["version"], actor="a", state="suspended")
+    with pytest.raises(orgs.OrgRefused):  # a suspended org keeps its domain
+        await identity.domain_claim(FIRST, p, "beta", "acme.com")
+    await orgs.delete(FIRST, p, name="acme", actor="a", grace_s=0, immediate=True, reason="test")
+    await orgs.deleted(FIRST, p, "acme")
+    assert await _domains(router_db) == [("beta.com", "beta")]
+    await orgs.deleted(FIRST, p, "acme")  # a repeated post changes nothing
+    assert await _domains(router_db) == [("beta.com", "beta")]
+    with pytest.raises(orgs.OrgRefused):  # nothing is claimed for a deleted org
+        await identity.domain_claim(FIRST, p, "acme", "acme.com")
+    await identity.domain_claim(FIRST, p, "beta", "acme.com")

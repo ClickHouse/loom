@@ -190,6 +190,26 @@ and booleans. Top-level `null` is not accepted. Options are sent only when `Some
 zero, false and empty collections remain values. Unset options use server defaults.
 Search requests support top-k, tags, memory type and search mode.
 
+`set`, `get`, `search` and `delete` take those inputs only. The past-time inputs
+(`known_as_of`, `as_of`, `as_of_basis`, `stated_dates_only`, `version`) and the
+review inputs (`reviewed_only`, `include_proposed`, `proposed`, `citations`) are
+on the generated requests `MemorySearchInput`, `MemoryGetInput` and
+`MemorySetInput`, sent with `memory_search(...)`, `memory_get(...)`,
+`memory_set(...)` or `send`. `Client::call` sends any field by name
+(see [Generic calls](#generic-calls)).
+
+```rust
+use clickhouse_loom::{CallOptions, MemorySearchInput};
+
+let result = MemorySearchInput::new("deploy window")
+    .known_as_of("2030-01-01T09:00:00Z")
+    .reviewed_only(true)
+    .send(&bot, CallOptions::default())
+    .await?;
+println!("{} hits, degraded: {:?}",
+    result.data.results.len(), result.metadata.degraded);
+```
+
 ### Session protection
 
 A deployment with mirrored sources answers a session-content operation only to a
@@ -254,12 +274,13 @@ With a store, the client:
   `mirrored: true`, and before it yields the `AssistantEvent::Mirrored` of an
   assistant stream;
 - withholds an answer or a stream event it cannot check, marks the store and does
-  not retry: a body that is not one JSON object, a body that did not arrive whole
-  and a flagged answer whose mark the store did not confirm. On the assistant's
-  route these are also an answer that is not an event stream, a stream whose body
-  fails while it is read (a read timeout, a transport failure, the body limit, a
-  byte that is not UTF-8), a body that ends inside an event and an event with
-  empty data;
+  not retry: a body that is not one JSON object, a body that is not UTF-8 or
+  starts with a byte order mark, one whose arrays and objects nest more than 127
+  deep, a body that did not arrive whole and a flagged answer whose mark the store
+  did not confirm. On the assistant's route these are also an answer that is not
+  an event stream, a stream whose body fails while it is read (a read timeout, a
+  transport failure, the body limit, a byte that is not UTF-8), a body that ends
+  inside an event and an event with empty data;
 - marks the store for an answer that ends before it was checked to its end: a
   call or a stream the caller drops once the answer began, a stream past its
   total deadline, and a stream the client stops reading at an event it checked
@@ -275,6 +296,14 @@ With a store, the client:
   an event stream read whole (read the assistant's stream through `assistant()`).
   A document `knowledge_download` served with status 200 is the stored file's
   bytes and is returned as they are.
+
+With or without a store, the client decodes an answer whose arrays and objects
+nest up to 127 deep, the bound of its JSON decoder, where the other Loom clients
+read 512 deep. The depth is bounded while the answer is parsed, so every value
+of a key written twice counts. With a store a deeper answer is withheld; without
+one, decoding it into a type that keeps the nested value fails with
+`Error::Protocol`. An escape for half of a surrogate pair is read as U+FFFD, and
+a number of any length keeps its digits as written.
 
 `client.with_automatic_capture()` returns a client for what the application sends
 on its own: a hook, a callback, a background flush. Its calls of a session-content
@@ -519,6 +548,13 @@ schema version, app duration from Server-Timing, rate-limit headers, hint header
 and the total number of HTTP attempts, including pacing rounds. It describes the
 final attempt. Missing or invalid headers stay absent. Without an echoed ID,
 `request_id` is the sent ID.
+
+`CallMetadata` also contains the answer's `degraded` and `ignored_args` notes:
+the fallbacks the answer was served from, and the request fields the server
+served the call without. Both are read from the body of a successful answer of
+any operation and are empty otherwise. Methods without options return the
+response alone: call the `*_with_options` method or `send` to read the notes.
+Routes outside the op registry carry none.
 
 `CallFailure.error` preserves the original `Error` classification and source.
 Its metadata is absent for validation and encoding failures. A network failure

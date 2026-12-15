@@ -571,6 +571,10 @@
             "verify_citations": [
               "body",
               "options"
+            ],
+            "why": [
+              "body",
+              "options"
             ]
           }
         },
@@ -586,6 +590,10 @@
               "options"
             ],
             "delete": [
+              "body",
+              "options"
+            ],
+            "document_rules_set": [
               "body",
               "options"
             ],
@@ -790,6 +798,19 @@
               "options"
             ],
             "record": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "entity": {
+          "class": "EntityOps",
+          "methods": {
+            "decide": [
+              "body",
+              "options"
+            ],
+            "history": [
               "body",
               "options"
             ]
@@ -1066,6 +1087,10 @@
               "body",
               "options"
             ],
+            "draft_decide": [
+              "body",
+              "options"
+            ],
             "formats": [
               "body",
               "options"
@@ -1099,6 +1124,26 @@
               "options"
             ],
             "inspect": [
+              "body",
+              "options"
+            ],
+            "legal_hold_get": [
+              "body",
+              "options"
+            ],
+            "legal_hold_list": [
+              "body",
+              "options"
+            ],
+            "legal_hold_place": [
+              "body",
+              "options"
+            ],
+            "legal_hold_release": [
+              "body",
+              "options"
+            ],
+            "legal_hold_update": [
               "body",
               "options"
             ],
@@ -1974,6 +2019,22 @@
               "body",
               "options"
             ],
+            "domain_add": [
+              "body",
+              "options"
+            ],
+            "domain_list": [
+              "body",
+              "options"
+            ],
+            "domain_remove": [
+              "body",
+              "options"
+            ],
+            "domain_verify": [
+              "body",
+              "options"
+            ],
             "get": [
               "body",
               "options"
@@ -2139,6 +2200,10 @@
         "run": {
           "class": "RunOps",
           "methods": {
+            "active": [
+              "body",
+              "options"
+            ],
             "begin": [
               "body",
               "options"
@@ -2156,6 +2221,10 @@
               "options"
             ],
             "grade": [
+              "body",
+              "options"
+            ],
+            "intent": [
               "body",
               "options"
             ],
@@ -2773,6 +2842,15 @@
           "base_namespace",
           "pr_number",
           "limit"
+        ],
+        "why": [
+          "path",
+          "start_line",
+          "end_line",
+          "repo",
+          "at_commit",
+          "limit_prs",
+          "namespace"
         ]
       }
     },
@@ -3308,7 +3386,9 @@
           "source_modified_at",
           "expected_revision",
           "derived_from",
-          "replaces"
+          "replaces",
+          "change_note",
+          "expected_draft_sha256"
         ],
         "bulk_add": [
           "entries",
@@ -3341,7 +3421,11 @@
           "lines",
           "known_as_of",
           "revision",
-          "include_hidden"
+          "include_hidden",
+          "include_turns",
+          "turns_cursor",
+          "draft",
+          "draft_id"
         ],
         "grep": [
           "pattern",
@@ -3400,7 +3484,10 @@
           "mine",
           "holds_hidden_text",
           "hidden_not_checked",
-          "exclude_replaced"
+          "exclude_replaced",
+          "has_open_draft",
+          "my_drafts",
+          "protected"
         ],
         "outline": [
           "source_uri",
@@ -3468,7 +3555,9 @@
           "source_modified_at",
           "expected_revision",
           "derived_from",
-          "replaces"
+          "replaces",
+          "change_note",
+          "expected_draft_sha256"
         ],
         "wait_for_ingest": [
           "ingestion_id",
@@ -4095,7 +4184,8 @@
           "reminder_inbox",
           "proposal_policy",
           "user_corrections",
-          "coverage_sweep"
+          "coverage_sweep",
+          "document_review"
         ],
         "register_category": [
           "name",
@@ -4278,6 +4368,19 @@
     "run": {
       "class": "RunClient",
       "methods": {
+        "active": [
+          "namespaces",
+          "repos",
+          "states",
+          "mine",
+          "actors",
+          "clients",
+          "task_id",
+          "pr_number",
+          "closed_within_seconds",
+          "stuck_idle_seconds",
+          "limit"
+        ],
         "begin": [
           "goal",
           "user_request",
@@ -4326,7 +4429,9 @@
           "retain",
           "used_versions",
           "summary",
-          "checks"
+          "checks",
+          "commits",
+          "pr_number"
         ],
         "get": [
           "run_id"
@@ -4338,6 +4443,17 @@
           "source",
           "reason",
           "ref"
+        ],
+        "intent": [
+          "run_id",
+          "paths",
+          "symbols",
+          "diff",
+          "summary",
+          "source",
+          "repo",
+          "branch",
+          "subagent"
         ],
         "list": [
           "agent",
@@ -4364,7 +4480,9 @@
           "head_sha",
           "base_commit",
           "task_id",
-          "checks"
+          "checks",
+          "commits",
+          "pr_number"
         ],
         "reliance": [
           "run_id",

@@ -282,6 +282,39 @@ async def test_jit_and_an_idp_redeem_walk_past_a_live_admin_row_with_no_account(
     assert roles == ["org_admin"]
 
 
+@pytest.mark.parametrize("first", ["jit", "redeem"])
+async def test_jit_and_an_idp_redeem_walk_past_a_name_holding_a_grant_with_no_account(
+    ch: Any, monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    """A live grant on the email's first name, with no account there: an account under it
+    would let the grant's holder read the person's rows. JIT and the redeem both give the
+    email the next name, whichever runs first, and the redeem makes it the org admin."""
+    org = unique_org("held")
+    email = f"ann-{uuid.uuid4().hex[:8]}@example.test"
+    base = jit.account_name(email)
+    monkeypatch.setattr(settings, "oidc_jit_provision", True)
+    monkeypatch.setattr(settings, "oidc_jit_org", org)
+    monkeypatch.setattr(settings, "oidc_jit_email_domains", "")
+    await ch.execute(
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, granted_at,"
+        " granted_by, version, status) VALUES"
+        " ({org:String}, {ns:String}, 'mallory', 'reader', now(), 'o', 1, 'active')",
+        params={"org": org, "ns": base},
+    )
+    if first == "jit":
+        identity = await jit.jit_provision_for_email(email)
+        assert identity is not None and identity[:2] == (f"{base}-2", org)
+    made = await _created(org)
+    pending = {"org": org, "claim": made.owner_claim, "claim_email": ""}
+    page = await org_claims.finish_oidc(pending, email, "")
+    assert page.status_code == 200, page.body
+    if first == "redeem":
+        identity = await jit.jit_provision_for_email(email)
+        assert identity is not None and identity[:2] == (f"{base}-2", org)
+    assert await org_admins.is_admin(org, f"{base}-2")
+    assert await jit.registry_row(org, base) is None
+
+
 async def test_an_idp_redeem_takes_a_name_holding_a_grant_as_jit_does(ch: Any) -> None:
     """A grant made to the email's SSO subject before it ever signed in: a sign-up refuses
     the name, but JIT takes it with the grant, and so does the redeem."""

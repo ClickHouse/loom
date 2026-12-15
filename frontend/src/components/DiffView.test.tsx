@@ -51,4 +51,19 @@ describe("DiffView", () => {
     expect(box).toHaveAttribute("tabindex", "0");
     expect(box.textContent).toBe("−old+new");
   });
+
+  // Fails if two texts past the edit cap are drawn line by line rather than refused.
+  it("says when the versions differ too much to diff", () => {
+    const many = (tag: string) => Array.from({ length: 2_001 }, (_, i) => `${tag}${i}`).join("\n");
+    const { container } = render(<DiffView prev={many("a")} next={many("b")} prevLabel="v1" nextLabel="v2" />);
+    expect(screen.getByText("Too many changes to show a diff; compare the two sides.")).toBeTruthy();
+    expect(lines(container)).toEqual([]);
+  });
+
+  // Fails if a character that renders as nothing reaches the page raw.
+  it("writes a character that does not display as its escape", () => {
+    const { container } = render(<DiffView prev="run" next={"run\u{E0041}"} prevLabel="v1" nextLabel="v2" />);
+    expect(container.textContent).not.toContain("\u{E0041}");
+    expect(container.querySelector('mark.invisible-char[title="invisible character U+E0041"]')).not.toBeNull();
+  });
 });

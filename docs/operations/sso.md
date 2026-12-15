@@ -174,7 +174,8 @@ For a person with no account:
 - A JIT account's namespace is `u-<name>-<8 hex>`, named from the email.
   With JIT on, nobody else can create one. A name someone made before JIT
   was turned on stays theirs, and the person gets the next free one
-  (`-2`, `-3`, then a random suffix).
+  (`-2`, `-3`, then a random suffix). The same goes for a name that already
+  holds data, or grants on it, with no account.
 
 ### Personal orgs
 
@@ -202,6 +203,37 @@ To rotate the index's key, add a key with a higher id, restart the router, run
 `loom identity reindex` on every cell, then check with
 `loom router identity check-key <old id>` that no row is left under the old key, and
 remove it from the setting.
+
+### Verified domains
+
+Under `personal`, an org's admin can verify the org's mail domain ([platform
+sign-in](../architecture/cells.md#platform-sign-in)). A first sign-in with an email at that
+domain then joins the org instead of getting an org of its own. To verify one:
+
+1. Call `org.domain.add` with the org and the domain. It answers a DNS name,
+   `_loom-challenge.<domain>`, and a TXT value; publish that record.
+2. Call `org.domain.verify` with the same org and domain once DNS serves the record. One org
+   holds a domain: another org's verify answers 409 `DOMAIN_CLAIMED`.
+3. Call `org.domain.list` with the org to see the domains it holds, each with when it was
+   verified. A verified domain is not checked again and does not expire: a first sign-in at
+   any domain listed joins the org.
+
+A person who joins this way gets an account with their own namespace and no grant on the
+org's other namespaces; an admin grants those (`namespace.join` asks the org's admins).
+`org.domain.remove` stops new joins and removes no account. Public mail domains (gmail.com
+and the like, and any listed in `LOOM_PLATFORM_PUBLIC_EMAIL_DOMAINS`) cannot be verified.
+After a root-secret rotation, or once the org moves to another cell, the TXT value changes:
+call `org.domain.add` again before a new verify.
+
+A verified email joins only where the deployment's provider is trusted for its domain,
+`LOOM_OIDC_DOMAIN_AUTHORITY`:
+
+- `hd` (the default): the verified ID token's `hd` claim must be the email's domain. A
+  provider can verify a consumer account made under a work address, which carries no `hd`
+  and outlives its owner's job; such an account gets an org of its own.
+- `issuer`: every verified email of the domain joins. Set it only for a provider that signs
+  only addresses of domains it administers, such as a company's own.
+- `off`: nobody joins by domain.
 
 ### Platform admins
 

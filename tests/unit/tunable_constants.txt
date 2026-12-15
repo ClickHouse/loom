@@ -357,7 +357,6 @@ server/memory/app/drops.py::_FLUSH_BATCH
 server/memory/app/drops.py::_FLUSH_DELAY_S
 server/memory/app/drops.py::_ITEM_MAX_LEN
 server/memory/app/durability_verifier.py::CONTEXT_LOOKUPS_MAX
-server/memory/app/entity_resolution.py::_MAX_NAMESPACE_CANDIDATES
 server/memory/app/entity_resolution.py::_MAX_NORMALIZED_ENTROPY
 server/memory/app/extract/dates.py::_IMMEDIACY_MAX_DAYS
 server/memory/app/extract/dates.py::_RECOVER_MAX_DAYS

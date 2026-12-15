@@ -1,9 +1,9 @@
 """A namespace-scope erasure of a code namespace purges the
 repository index. The step reads the code tables from the live schema and
 runs them through the saga's count-then-mutate (DELETE in every mode,
-lightweight on the two content tables, awaited by tag); the two content
-tables are census rows the step owns, the rest are its step-only tables, and
-the static tuple is held to the schema. CH-free."""
+lightweight on the two content tables, awaited by tag); every table it purges
+is a census row the step owns, bar the one a refreshable view rebuilds, and the
+static tuple is held to the schema. CH-free."""
 
 from __future__ import annotations
 
@@ -111,10 +111,8 @@ def test_the_step_is_in_the_namespace_saga_and_owns_the_content_tables() -> None
     assert names[-1] == "code_index.purge"
     assert "code_index.purge" not in {name for name, _ in saga_steps._LATE_STEPS_USER}
     owners = erasure_census.step_owners("namespace")
-    assert set(owners["code_index.purge"]) == {
-        "loom.code_chunks",
-        "loom.code_summaries",
-        "control_state.seed_documents",
+    assert set(owners["code_index.purge"]) == set(erasure_census.CODE_INDEX_TABLES) | {
+        erasure_census.SEED_DOCUMENTS
     }
     assert "code_index.purge" not in erasure_census.step_owners(
         "user_id"
@@ -150,8 +148,15 @@ def test_the_static_table_set_matches_the_schema() -> None:
     for kept in ("loom.code_search_trace", "loom.code_search_outcome", "loom.code_hook_events"):
         assert kept in retire.KEEP_TABLES
         assert census[kept].ns_step == census[kept].user_step == "code_search_trace.delete"
-    # the content tables are the lightweight-delete ones; none of the rest is
-    assert censused <= erasure_mutations.LIGHTWEIGHT_PURGE_TABLES
+    # run links carry the run's namespace and are the run ledger's step in every scope
+    links = census["loom.code_run_links"]
+    assert "loom.code_run_links" in retire.KEEP_TABLES
+    assert links.ns_step == links.user_step == links.session_step == "run_ledger.delete"
+    # Census coverage is independent of which delete form the table supports.
+    assert censused & erasure_mutations.LIGHTWEIGHT_PURGE_TABLES == {
+        "loom.code_chunks",
+        "loom.code_summaries",
+    }
     assert (
         not set(erasure_census.STEP_ONLY_TABLES["code_index.purge"])
         & erasure_mutations.LIGHTWEIGHT_PURGE_TABLES

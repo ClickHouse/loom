@@ -18,9 +18,18 @@ from unittest.mock import patch
 import pytest
 from pydantic import ValidationError
 
+from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import NotFoundError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
-from server.tasks.api.models_run import RunBeginInput, RunCompleteInput, RunGetInput, RunListInput
+from server.tasks.api.models_run import (
+    RunBeginInput,
+    RunCode,
+    RunCommit,
+    RunCompleteInput,
+    RunGetInput,
+    RunListInput,
+    RunPending,
+)
 from server.tasks.store import runs as runs_store
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
@@ -44,6 +53,8 @@ class _FakeCH:
 
     async def query_all(self, sql, params=None):
         self.calls.append(("all", sql, params or {}))
+        if "FROM loom.run_intents" in sql:
+            return []  # nor intents
         return self.all.pop(0) if self.all else []
 
     async def insert(self, table, rows, settings=None):
@@ -100,9 +111,14 @@ def env(monkeypatch):
     async def no_decisions(*_: Any, **__: Any) -> dict[str, Any]:
         return {}
 
+    async def no_code(*_: Any, **__: Any) -> RunCode:
+        return RunCode()
+
     monkeypatch.setattr(memory_repo, "record_usage_event", record)
-    # run.get's decisions come from the memory plane's own client.
+    # run.get's decisions come from the memory plane's own client, its commits from the
+    # code plane's.
     monkeypatch.setattr(run_progress, "decisions_for_runs", no_decisions)
+    monkeypatch.setattr(run_progress.run_links, "for_run", no_code)
     monkeypatch.setattr(h, "_now", lambda: datetime(2026, 9, 11, 12, 0, 42, 500000))
     with patch.object(h, "get_client", return_value=fake):
         yield fake, events, h
@@ -992,6 +1008,220 @@ def test_a_failed_live_state_read_answers_none_and_says_so(env, monkeypatch) -> 
     out = _get_with(env, _run_row(), cost=0.0)
     assert out.found and out.state is None and out.own is False
     assert noted == [("run_get", "state_failed")]
+
+
+def test_get_lists_the_runs_intents_in_its_repository(env, monkeypatch) -> None:
+    from server.tasks.app import run_progress
+
+    asked: list[tuple[str, ...]] = []
+
+    async def state(ch: Any, org: str, ns: str, run_id: str) -> dict[str, Any]:
+        return {"repo_id": "aaaaaaaaaa", "actor": ""}
+
+    async def for_run(ch: Any, org: str, repo_id: str, ns: str, run_id: str) -> Any:
+        asked.append((org, repo_id, ns, run_id))
+        seen = {"seen_first": T0, "seen_last": T0 + timedelta(minutes=5)}
+        key = {"repo_id": repo_id, "path": "src/a.py", "symbol": "", "source": "edited"}
+        return [{**key, "kind": "path", **seen}]
+
+    monkeypatch.setattr(run_progress.state_store, "fetch_state", state)
+    monkeypatch.setattr(run_progress.intent_store, "for_run", for_run)
+    out = _get_with(env, _run_row(), cost=0.0)
+    assert [i.model_dump() for i in out.intents] == [
+        {
+            "repo_id": "aaaaaaaaaa",
+            "path": "src/a.py",
+            "symbol": "",
+            "source": "edited",
+            "kind": "path",
+            "first_seen": "2026-09-11T12:00:00.000Z",
+            "last_seen": "2026-09-11T12:05:00.000Z",
+        }
+    ]
+    assert not out.intents_expired
+    assert asked == [("o", "aaaaaaaaaa", "n", "r1")]
+
+
+@pytest.mark.parametrize(
+    ("days", "stored", "expired"),
+    [
+        (40, {"repo_id": "aaaaaaaaaa", "actor": ""}, True),
+        (1, {"repo_id": "aaaaaaaaaa", "actor": ""}, False),
+        (31, {"repo_id": "", "actor": ""}, True),
+        (31, None, True),
+        (29, None, False),
+    ],
+    ids=["older", "younger", "no-repository", "no-state", "no-state-younger"],
+)
+def test_a_run_older_than_its_intents_says_they_expired(
+    env, monkeypatch, days: int, stored: dict[str, Any] | None, expired: bool
+) -> None:
+    """Read from the run's row: a state row expires with the intents, so a run whose
+    state is gone, or names no repository, is judged by when it began too."""
+    from server.tasks.app import run_progress
+
+    async def state(ch: Any, org: str, ns: str, run_id: str) -> dict[str, Any] | None:
+        return stored
+
+    async def for_run(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(run_progress.state_store, "fetch_state", state)
+    monkeypatch.setattr(run_progress.intent_store, "for_run", for_run)
+    started = naive_utc_now_ms() - timedelta(days=days)
+    out = _get_with(env, _run_row(started_at=started), cost=0.0)
+    assert out.intents == [] and out.intents_expired is expired
+
+
+def test_a_run_with_no_live_state_lists_its_intents_in_any_repository(env, monkeypatch) -> None:
+    """A run an older build began records under the repository its call names: with no
+    state to name one, its intents are read in every repository."""
+    from server.tasks.app import run_progress
+
+    asked: list[str] = []
+
+    async def for_run(ch: Any, org: str, repo_id: str, ns: str, run_id: str) -> Any:
+        asked.append(repo_id)
+        seen = {"seen_first": T0, "seen_last": T0}
+        return [
+            {"repo_id": repo, "path": "src/a.py", "symbol": "", "source": "edited", "kind": "path"}
+            | seen
+            for repo in ("aaaaaaaaaa", "bbbbbbbbbb")
+        ]
+
+    monkeypatch.setattr(run_progress.intent_store, "for_run", for_run)
+    started = naive_utc_now_ms() - timedelta(days=31)
+    out = _get_with(env, _run_row(started_at=started), cost=0.0)
+    # One path in two repositories is two intents, each naming its repository.
+    assert [(i.repo_id, i.path, i.kind) for i in out.intents] == [
+        ("aaaaaaaaaa", "src/a.py", "path"),
+        ("bbbbbbbbbb", "src/a.py", "path"),
+    ]
+    assert not out.intents_expired
+    assert asked == [""]
+
+
+@pytest.mark.parametrize("repo_id", ["aaaaaaaaaa", ""])
+def test_a_code_index_row_is_listed_only_to_a_reader_of_that_index(
+    env, monkeypatch, repo_id: str
+) -> None:
+    """A writer who reads the code index recorded a diff: its callers (one in a group
+    member) and its symbol at its file. A viewer of the namespace who cannot read a
+    repository's code namespace is listed none of that repository's, as run.intent
+    answers none of them: any would show that the repository is indexed. Its files and
+    unplaced symbols are listed to anyone, with or without a live state naming the
+    repository."""
+    from server.tasks.app import repo_ref, run_progress
+
+    async def state(ch: Any, org: str, ns: str, run_id: str) -> dict[str, Any]:
+        return {"repo_id": repo_id, "actor": ""}
+
+    rows = [
+        ("aaaaaaaaaa", "billing/models.py", "", "path"),
+        ("aaaaaaaaaa", "", "pkg.unknown", "symbol"),
+        ("aaaaaaaaaa", "billing/models.py", "pkg.Invoice", "symbol"),
+        ("aaaaaaaaaa", "billing/api.py", "pkg.Invoice", "radius"),
+        ("bbbbbbbbbb", "svc/use.py", "pkg.Invoice", "radius"),
+    ]
+
+    async def for_run(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        seen = {"seen_first": T0, "seen_last": T0, "source": "edited"}
+        return [{"repo_id": r, "path": p, "symbol": s, "kind": k, **seen} for r, p, s, k in rows]
+
+    gated: list[str] = []
+
+    async def readable(org: str, repo: str, *, noted_as: str) -> str:
+        gated.append(repo)
+        return "code-acme-lib" if repo == "bbbbbbbbbb" else ""
+
+    monkeypatch.setattr(run_progress.state_store, "fetch_state", state)
+    monkeypatch.setattr(run_progress.intent_store, "for_run", for_run)
+    monkeypatch.setattr(repo_ref, "readable_code_namespace", readable)
+    out = _get_with(env, _run_row(), cost=0.0)
+    assert [(i.repo_id, i.path, i.symbol, i.kind) for i in out.intents] == [
+        rows[0],
+        rows[1],
+        rows[4],
+    ]
+    assert sorted(gated) == ["aaaaaaaaaa", "bbbbbbbbbb"], "each repository is gated once"
+
+
+def test_an_mcp_session_run_reads_no_intents(env, monkeypatch) -> None:
+    """A run that records no intents never reads as one whose intents expired."""
+    from server.tasks.app import run_progress
+
+    asked: list[str] = []
+
+    async def for_run(ch: Any, org: str, repo_id: str, ns: str, run_id: str) -> Any:
+        asked.append(run_id)
+        return []
+
+    monkeypatch.setattr(run_progress.intent_store, "for_run", for_run)
+    started = naive_utc_now_ms() - timedelta(days=40)
+    out = _get_with(env, _run_row(run_id="mcp-" + "a" * 40, started_at=started), cost=0.0)
+    assert out.intents == [] and out.intents_expired is False
+    assert asked == []
+
+
+@pytest.mark.parametrize("unread", ["state", "intents"])
+def test_intents_that_could_not_be_read_never_read_as_expired(env, monkeypatch, unread) -> None:
+    from server.observability import degradations
+    from server.tasks.app import run_progress
+
+    async def state(ch: Any, org: str, ns: str, run_id: str) -> dict[str, Any]:
+        if unread == "state":
+            raise RuntimeError("run_state unreadable")
+        return {"repo_id": "aaaaaaaaaa", "actor": ""}
+
+    async def for_run(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("run_intents unreadable")
+
+    monkeypatch.setattr(run_progress.state_store, "fetch_state", state)
+    monkeypatch.setattr(run_progress.intent_store, "for_run", for_run)
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(degradations, "partial", lambda p, e, r="": noted.append((p, e)))
+    started = naive_utc_now_ms() - timedelta(days=40)
+    out = _get_with(env, _run_row(started_at=started), cost=0.0)
+    assert out.intents == [] and out.intents_expired is False
+    assert noted == [("run_get", f"{unread}_failed")]
+
+
+def test_get_answers_the_runs_commits_from_the_repository_its_state_names(env, monkeypatch) -> None:
+    from server.tasks.app import run_progress
+
+    asked: list[tuple[str, ...]] = []
+
+    async def for_run(org: str, ns: str, run_id: str, repo_id: str) -> RunCode:
+        asked.append((org, ns, run_id, repo_id))
+        return RunCode(
+            commits=[RunCommit(sha="a" * 40, repo_id="abc1234567", state="pending")],
+            pending=[RunPending(sha="a" * 40, repo_id="abc1234567", cause="not_merged")],
+        )
+
+    async def state(ch: Any, org: str, ns: str, run_id: str) -> dict[str, Any]:
+        return {"actor": "human:ana@x.io", "repo_id": "abc1234567"}
+
+    monkeypatch.setattr(run_progress.run_links, "for_run", for_run)
+    monkeypatch.setattr(run_progress.state_store, "fetch_state", state)
+    out = _get_with(env, _run_row(), cost=0.0)
+    assert asked == [("o", "n", "r1", "abc1234567")]
+    assert [c.sha for c in out.code.commits] == ["a" * 40]
+    assert out.code.pending[0].cause == "not_merged"
+
+
+def test_a_failed_code_read_answers_empty_and_says_so(env, monkeypatch) -> None:
+    from server.observability import degradations
+    from server.tasks.app import run_progress
+
+    async def failing(*_: Any, **__: Any) -> RunCode:
+        raise RuntimeError("links unreadable")
+
+    monkeypatch.setattr(run_progress.run_links, "for_run", failing)
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(degradations, "partial", lambda p, e, r="": noted.append((p, e)))
+    out = _get_with(env, _run_row(), cost=0.0)
+    assert out.found and out.code == RunCode()
+    assert noted == [("run_get", "code_failed")]
 
 
 def test_get_missing_run(env) -> None:

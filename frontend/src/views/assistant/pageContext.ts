@@ -28,6 +28,7 @@ export const PAGE_NAMES: Record<View, string> = {
   "admin:health": "Health",
   "admin:guardrails": "Guardrails",
   "admin:policies": "Policies",
+  "admin:legal_holds": "Legal holds",
   "admin:suites": "Regression suites",
   "admin:activity": "Audit log",
   "admin:usage": "Usage",

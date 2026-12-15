@@ -21,6 +21,7 @@ import pytest
 from loom import cli, cli_repo_groups
 
 from server.cli.login import SDK_COMMANDS
+from tests.unit.cli_commands import parsed
 from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.test_cli_curator import _wired
 
@@ -272,10 +273,33 @@ def test_delete_confirmed_prints_the_command_that_sets_it_again(wired, capsys, m
     assert code == 0
     assert out == (
         "deleted platform; recreate with: loom repo-group set platform --member a "
-        "--member 'code web'\n"
+        "--member 'code web' --org acme\n"
     )
     (body,) = server.bodies("delete")
     assert body["repo_group"] == "platform" and body["org"] == "acme"
+
+
+def test_the_recreate_command_carries_the_session_options(wired, capsys, monkeypatch) -> None:
+    """Fails when the command that makes a deleted group again leaves out the `--org` and
+    `--server` the delete was given: copied, it makes the group in the org and on the
+    server of the default session. Fails too when a run given neither prints one, or
+    when a group with no member ends its line with a space."""
+    gone = {"repo_group": "platform", "deleted": True, "members": ["a", "code web"]}
+    wired(list={"groups": [PLATFORM]}, delete=gone)
+    session = ("--org", "acme", "--server", "https://loom.example")
+    _, out, _ = _run(capsys, "delete", "platform", "--yes", *session)
+    again = parsed(out.strip().partition("recreate with: ")[2])
+    assert (again.action, again.name, again.member) == ("set", "platform", ["a", "code web"])
+    assert (again.org, again.server, again.profile) == ("acme", "https://loom.example", None)
+    assert cli_repo_groups.render_delete(gone) == (
+        "deleted platform; recreate with: loom repo-group set platform --member a "
+        "--member 'code web'"
+    )
+    empty = {"repo_group": "platform", "deleted": True, "members": []}
+    assert cli_repo_groups.render_delete(empty, ["--org", "acme"]) == (
+        "deleted platform; recreate with: loom repo-group set platform --org acme"
+    )
+    assert cli_repo_groups.render_delete(empty).endswith("loom repo-group set platform")
 
 
 def test_delete_without_a_terminal_needs_yes(wired, capsys, monkeypatch) -> None:

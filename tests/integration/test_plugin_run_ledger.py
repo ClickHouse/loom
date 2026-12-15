@@ -1,7 +1,7 @@
-"""The coding plugins report a run's repository, branch and live state. One coding session
-of each plugin (`integrations/claude-code-plugin/tests/e2e/run-ledger-session.mjs`) prompts,
-meets a permission prompt, runs a shell call and replies; after each step `run.get` reads
-the run's state.
+"""The coding plugins report a run's repository, branch, live state and checks. One coding
+session of each plugin (`integrations/claude-code-plugin/tests/e2e/run-ledger-session.mjs`)
+prompts, meets a permission prompt, runs the tests three times (failing twice, then passing)
+and replies; after each step `run.get` reads the run.
 
 Runs against a real Control Plane + ClickHouse (LOOM_BASE_URL, LOOM_CH_*), with node and
 git on PATH.
@@ -78,6 +78,31 @@ def test_a_permission_prompt_waits_on_the_person_until_the_next_tool_call(
     assert states["permission"]["state"] == "waiting_on_person"
     assert states["tool"]["waiting"] == ""
     assert states["tool"]["last_action"] == "ran pytest"
+
+
+def test_each_test_run_is_a_check_and_the_close_adds_none(session: dict[str, Any]) -> None:
+    plugin = session["plugin"]
+    first = session["checks"]["tool"]["check_runs"]
+    assert [(c["name"], c["result"]) for c in first] == [("pytest", "fail")], plugin
+    after = session["checks"]["checks"]
+    assert [c["name"] for c in after["checks"]] == ["pytest"], plugin
+    summary = after["checks"][0]
+    assert (summary["latest"], summary["streak"], summary["failures"]) == ("pass", 1, 2), plugin
+    runs = after["check_runs"]
+    # Newest first; the name carries no argument and the summary is the runner's line.
+    assert [c["result"] for c in runs] == ["pass", "fail", "fail"], plugin
+    assert {c["name"] for c in runs} == {"pytest"}
+    assert {c["source"] for c in runs} == {"hook"}
+    assert runs[0]["summary"] == "3 passed in 0.02s"
+    assert runs[1]["summary"] == "1 failed, 2 passed in 0.03s"
+    assert {c["command"] for c in runs} == {"python3 -m pytest -q"}
+    # The close sends the three again under their ids, and the run still holds three.
+    closes = [json.loads(r["body"]) for r in session["requests"] if r["path"] == "/v1/run.complete"]
+    assert len(closes) == 1, plugin
+    assert sorted(c["check_id"] for c in closes[0]["checks"]) == sorted(c["check_id"] for c in runs)
+    end = session["checks"]["end"]
+    assert len(end["check_runs"]) == 3, plugin
+    assert (end["checks"][0]["latest"], end["checks"][0]["failures"]) == ("pass", 2)
 
 
 def test_the_reply_ends_the_turn_and_says_nothing_of_it_with_recording_off(

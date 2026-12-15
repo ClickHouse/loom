@@ -310,7 +310,7 @@ async def test_the_write_stores_each_typed_entity_its_row_names() -> None:
         "k": {"billing api": "service", "maria": "person", "gone": "team"},
         "k2": {"payments": "team"},
     }
-    await write_entity_types(bulk, results, types, ch=ch, entity_map={"maria": "maria carvalho"})
+    await write_entity_types(bulk, results, types, ch=ch)
     sha = value_sha256(bulk.entries[0])
     row = {
         "org": "o",
@@ -324,7 +324,7 @@ async def test_the_write_stores_each_typed_entity_its_row_names() -> None:
     }
     assert ch.inserted("loom.entity_type_rows") == [
         {**row, "entity": "billing api", "entity_type": "service"},
-        {**row, "entity": "maria carvalho", "entity_type": "person"},
+        {**row, "entity": "maria", "entity_type": "person"},
     ]
 
 
@@ -342,7 +342,7 @@ async def test_a_failed_type_write_leaves_the_batch_standing(
         bulk_set.degradations, "partial", lambda op, reason, *_a: noted.append((op, reason))
     )
     state = _BulkWriteState(entity_types={"k": {"billing api": "service"}})
-    await bulk_set._write_types(RecordingCH(), SCOPE, [], state, {})  # type: ignore[arg-type]
+    await bulk_set._write_types(RecordingCH(), SCOPE, [], state)  # type: ignore[arg-type]
     assert noted == [("memory.bulk_set", "entity_types_dropped")]
 
 
@@ -390,7 +390,7 @@ async def test_a_typed_batch_types_its_plain_rows_and_never_a_high_one(
     state.memory_rows = [
         {"memory_id": secret, "memory_key": "secret", "version": 1, "sensitivity": "high"}
     ]
-    await bulk_set._bulk_run_projections(RecordingCH(), bulk, state, None, None, {}, {})  # type: ignore[arg-type]
+    await bulk_set._bulk_run_projections(RecordingCH(), bulk, state, None, None, {})  # type: ignore[arg-type]
     assert typed == ([["plain"]] if types else [])
 
 
@@ -480,7 +480,7 @@ async def test_a_failed_type_read_leaves_the_facts_read_standing(
                 raise RuntimeError("SCHEMA_PENDING")
             return await super().query_all(sql, *a, **kw)
 
-    types = await facts._types_of(
+    types = await facts.cluster_types(
         Refusing(), SCOPE, ["billing api"], EntityIdentity("o", "n"), op="facts.list"
     )
     assert (types, noted) == ({}, [("facts.list", "entity_types_unread")])
@@ -507,7 +507,7 @@ async def test_a_failed_ontology_read_is_said_and_read_again(
 
     monkeypatch.setattr(namespace_ontology, "get_client", lambda: Down())
     namespace_ontology._ontology_cache.pop(("o", "n"), None)
-    types = await facts._types_of(
+    types = await facts.cluster_types(
         RecordingCH(), SCOPE, ["billing api"], EntityIdentity("o", "n"), op="facts.related"
     )
     assert (types, noted) == ({}, [("facts.related", "entity_types_unread")])
@@ -557,7 +557,7 @@ async def test_facts_related_takes_no_type_from_another_spelling(
     ) -> dict[str, str]:
         return {"mar": "defect"}
 
-    monkeypatch.setattr(facts, "_types_of", types_of)
+    monkeypatch.setattr(facts, "cluster_types", types_of)
     monkeypatch.setattr(facts, "get_client", lambda: RecordingCH(strict=False))
     out = await facts.handle_facts_related(FactsRelatedInput(org="o", namespace="n", entity="Mars"))
     assert (out.entity, out.entity_type) == ("mars", "")

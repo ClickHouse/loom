@@ -27,6 +27,7 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         frozenset(),
     ),
     ("server.knowledge.store.document_links", "COLUMNS", "loom.document_links", frozenset()),
+    ("server.knowledge.store.document_drafts", "COLUMNS", "loom.document_drafts", frozenset()),
     ("server.auth.local_orgs", "COLUMNS", "loom.org_directory", frozenset()),
     ("server.core.org_admins", "CH_COLUMNS", "loom.org_admins", frozenset()),
     ("server.erasure.store.org_deletions", "_CH_COLUMNS", "loom.org_deletions", frozenset()),
@@ -166,6 +167,7 @@ ROW_TYPES: list[tuple[str, str, str]] = [
     ("server.knowledge.store.document_marks", "OpenMarkRow", "loom.document_open_marks"),
     ("server.knowledge.store.document_rules", "RulesRow", "loom.document_rules"),
     ("server.knowledge.store.document_links", "LinkRow", "loom.document_links"),
+    ("server.knowledge.store.discussion_turns", "TurnRow", "loom.discussion_turns"),
 ]
 
 

@@ -2658,7 +2658,7 @@ async def test_a_delivery_pass_counts_no_attempt_while_a_user_erasure_is_unfinis
     )
     claims = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
     assert len(claims) == 1
-    assert await pg_delivery.publish_claims(claims, refused=[]) == (0, 0)
+    assert await pg_delivery.publish_claims(claims, refused=[], worker=True) == (0, 0)
     assert [tuple(r) for r in await pg_conn.fetch(delivery, org, ns)] == [(False, False, 0)]
     await pg_conn.execute(
         "UPDATE loom.erasure_ledger SET completed_at = now() WHERE org = $1 AND id = $2",
@@ -2672,7 +2672,7 @@ async def test_a_delivery_pass_counts_no_attempt_while_a_user_erasure_is_unfinis
         ns,
     )
     claims = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
-    assert await pg_delivery.publish_claims(claims, refused=[]) == (1, 0)
+    assert await pg_delivery.publish_claims(claims, refused=[], worker=True) == (1, 0)
     assert [r["settled"] for r in await pg_conn.fetch(delivery, org, ns)] == [True]
 
 

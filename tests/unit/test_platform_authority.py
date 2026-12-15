@@ -154,8 +154,8 @@ SITES: dict[str, Callable[[AuthInfo], Awaitable[bool | None]]] = {
     "org-wide rollup": lambda a: _ok(context.reads_every_namespace(a, OTHER)),
     "collection gate": lambda a: _passes(sharing.check(a, Role.ADMIN, OTHER, "col-team")),
     "collection filter": _no_collection_filter,
-    "erasure org-wide view": lambda a: _ok(erasure._org_wide_admin(a, OTHER)),
-    "erasure of a mirror": lambda a: _ok(erasure._is_platform_admin(a)),
+    "erasure org-wide view": lambda a: _ok(authz.org_wide_admin(a, OTHER)),
+    "erasure of a mirror": lambda a: _ok(authz.is_platform_admin(a)),
     "global blacklist pattern": lambda a: _admits_as(
         a, lambda: blacklist._require_scope_authority("global", "add")
     ),

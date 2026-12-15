@@ -334,6 +334,14 @@ class AuthSettings(BaseModel):
     # "Platform sign-in"). `personal` needs LOOM_CELL, LOOM_CELL_ROUTER_URL,
     # LOOM_ORG_REGISTRY_REQUIRED and LOOM_OAUTH_LOGIN_PROVIDER=oidc.
     oidc_jit_org_mode: Literal["fixed", "personal"] = "fixed"
+    # Under `personal`, when the deployment's IdP is trusted for an email's domain, so a first
+    # sign-in joins the org that verified that domain (org.domain.verify): `hd` when the ID
+    # token's `hd` claim is the email's domain; `issuer` always (the IdP signs only addresses
+    # of domains it administers); `off` never.
+    oidc_domain_authority: Literal["hd", "issuer", "off"] = "hd"
+    # Comma-separated mail domains that no org may verify, beside the built-in public ones
+    # (gmail.com and the like): domains whose addresses unrelated people hold.
+    platform_public_email_domains: Annotated[str, LIVE] = ""
     # Seconds the identity_index_reconcile worker waits, instead of its day, after a pass
     # that stopped at its budget with orgs of the round left (1 to 3600).
     identity_index_reconcile_behind_interval_seconds: int = Field(default=60, ge=1, le=3600)
@@ -1610,6 +1618,11 @@ class CodeSettings(BaseModel):
     # entries run side by side.
     # `loom code entry-lock` takes the same lock.
     code_scip_lock_dir: str = "var/cron/locks"
+    # Seconds a compiler-tier pass (the four delta tiers and the C/C++ full re-index)
+    # waits, instead of its interval, after it ended before an entry whose last run
+    # would not fit the time the pass had left; the next pass starts at that entry
+    # (1 to 300).
+    code_tier_behind_interval_seconds: int = Field(default=5, ge=1, le=300)
     # TypeScript compiler-tier deltas: scip-typescript over an entry with
     # `scip_producer` "typescript" when git_head outruns scip_commit_ts. The
     # worker prepares dependencies with lifecycle scripts disabled; needs Node
@@ -2380,7 +2393,8 @@ class CodeSettings(BaseModel):
     # Changed paths the `rationale` section reads, source paths first; paths past it make
     # `rationale` say `unknown` (`paths_not_read`).
     code_review_brief_rationale_paths: Annotated[int, LIVE] = Field(default=10, ge=1, le=50)
-    # Decision and constraint rows the `rationale` section serves.
+    # Decision and constraint rows the `rationale` section serves in `rows`. It caps the
+    # linked runs' decisions in `run_rows` separately, so a section can cite twice as many.
     code_review_brief_rationale_rows: Annotated[int, LIVE] = Field(default=8, ge=1, le=50)
     # The `rationale` section's own token budget; 0 means unlimited.
     code_review_brief_rationale_tokens: Annotated[int, LIVE] = Field(default=0, ge=0)
@@ -3291,8 +3305,9 @@ class MemorySettings(BaseModel):
     # many definitions memory.definitions.disputes compares, the first by key
     # (docs/concepts/identities-and-namespaces.md).
     memory_shared_definitions_max: Annotated[int, LIVE] = Field(default=500, ge=1)
-    # How much longer memory.search waits for its term leg once the other legs are done;
-    # past it the leg adds nothing (docs/concepts/identities-and-namespaces.md).
+    # How much longer memory.search waits for its term leg once the other legs are done,
+    # and knowledge.search for its `glossary` match once its ordinary search is done; past
+    # it nothing is added (docs/concepts/identities-and-namespaces.md).
     memory_term_leg_wait_ms: Annotated[int, LIVE] = Field(default=100, ge=1)
 
     # ---- prompt safety and search priors ----
@@ -4515,8 +4530,9 @@ class MemorySearchSettings(BaseModel):
     memory_search_floor_mode: Annotated[
         Literal["readmit", "ids_only", "drop"], CaseFolded, LIVE
     ] = "readmit"
-    # Per-attempt bound (seconds) on every embed a search makes. After the retries the query
-    # embed answers 503 EMBED_TIMEOUT, a side leg's embed (sub-query, set-expansion
+    # Per-attempt bound (seconds) on every embed a memory search makes and on a knowledge
+    # search's query embed. After the retries a query embed answers 503 EMBED_TIMEOUT
+    # (memory.ask drops its knowledge read), a side leg's embed (sub-query, set-expansion
     # phrase, date-difference operand) drops its leg, and an entity's embed drops that
     # entity's boost. 0 = unbounded.
     memory_search_embed_bound_s: Annotated[float, LIVE] = 2.5
@@ -6458,9 +6474,11 @@ class StorageSettings(BaseModel):
     retention_memory_embeddings_days: int = 0
     # Days `loom.conversations` rows are kept; 0 = forever.
     retention_conversations_days: int = 0
-    # Days `loom.chunks` rows are kept; 0 = forever.
+    # Days `loom.chunks` rows are kept; 0 = forever. Leave it unset while legal holds are in
+    # use: a table TTL deletes rows a hold keeps.
     retention_chunks_days: int = 0
     # Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it.
+    # Leave it unset while legal holds are in use: a table TTL deletes rows a hold keeps.
     retention_documents_days: int = 0
     # Days `loom.memory_usage_events` rows are kept, for every namespace (a namespace's
     # retention_days does not reach it); 0 = forever, else at least 31. Its readers count
@@ -6608,7 +6626,7 @@ class StorageSettings(BaseModel):
     # leases (`LOOM_PG_REQUEST_LEASE_SECONDS`, `LOOM_PG_DELIVERY_LEASE_SECONDS`).
     pg_lease_margin_seconds: float = Field(default=1.0, ge=0)
     # Revisions a waiting admission publishes itself for a writer that stopped before
-    # publishing them; the delivery worker publishes the rest.
+    # publishing them; the publication lanes publish the rest.
     pg_admission_help_rows: int = Field(default=20, ge=1)
     # Milliseconds a read or a check waits for earlier commits in its scope to reach
     # search before answering 503 PROJECTION_BEHIND; a diagnostic report waits as long,
@@ -6621,26 +6639,31 @@ class StorageSettings(BaseModel):
     # Seconds each process keeps its own backlog reading for
     # `GET /v1/health?include=postgres`.
     pg_backlog_health_cache_seconds: float = Field(default=10.0, ge=0, allow_inf_nan=False)
-    # Seconds the writing request holds its revisions' delivery; past it, the delivery
-    # worker or a waiting admission in the namespace publishes them instead.
+    # Seconds the writing request holds its revisions' delivery; past it, a publication
+    # lane or a waiting admission in the namespace publishes them instead.
     pg_request_lease_seconds: int = Field(default=5, ge=1)
     # Average ms between a process's publication flushes (one insert per table each),
     # capped at half `LOOM_PG_PROJECTION_WAIT_MS`; bursts up to a second's worth; 0: none.
+    # Also the ms between the starts of a publication lane's passes, at least 50.
     pg_publish_interval_ms: Annotated[int, LIVE] = Field(default=250, ge=0, le=2000)
+    # Publication lanes a cell runs, which publish the revisions a request did not; a
+    # process holds at most this many divided by the live processes, rounded up.
+    pg_publish_lanes: int = Field(default=2, ge=1)
     # Seconds the delivery workers hold a memory revision's or a knowledge document's
     # delivery before another may take it; also how long the conflict resolver sets aside
     # a row whose flagged peer is not yet in ClickHouse.
     pg_delivery_lease_seconds: int = Field(default=30, ge=5)
     # Background delivery of committed memory revisions and knowledge documents a request
-    # did not publish (the pg_delivery and knowledge_pg_delivery workers). The retention
-    # sweep workers run whatever it says.
+    # did not publish (the publication lanes, the pg_delivery and knowledge_pg_delivery
+    # workers). The retention sweep workers run whatever it says.
     pg_delivery_enabled: bool = True
     # Seconds between delivery and retention sweep passes while there is work.
     pg_delivery_interval_seconds: int = 2
     # Seconds between delivery and retention sweep passes that found nothing.
     pg_delivery_idle_interval_seconds: int = 10
-    # Deliveries one delivery pass publishes, the rows one retention sweep batch deletes,
-    # and the revisions one payload clearing batch checks.
+    # Deliveries one publication lane pass claims (a tenth in outage mode), the audit rows
+    # one delivery pass publishes, the rows one retention sweep batch deletes, and the
+    # revisions one payload clearing batch checks.
     pg_delivery_batch_rows: int = Field(default=500, ge=1)
     # Seconds between a retention sweep's walks from the head of its index, which find the
     # rows left below its cursor (one a concurrent sweep skipped, a job saved with an
@@ -6803,6 +6826,10 @@ class TaskSettings(BaseModel):
     # Failing results (fail or error) of one check name in a row, over its 50 newest, that
     # make a run read stuck (reason repeated_failure; 0 = off).
     run_stuck_fail_streak: Annotated[int, LIVE] = Field(default=3, ge=0, le=50)
+    # Advertised in GET /v1/health as run_intent_hook, for a coding plugin to call
+    # run.intent before the first edit of a file only while it is on. No plugin calls
+    # run.intent, and the op answers either way.
+    run_intent_hook_enabled: Annotated[bool, LIVE] = True
 
 
 # ===== Tracker ================================================================
@@ -7201,9 +7228,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # (≤400 lines, 5 s cap, cached 10 min) beside one rev-list and two
     # ledger reads, gathered; optional bounded tracker reads
     "code.blame_range": 6000,
-    # Four ClickHouse reads, two writes and the sampling. A remote embedder's probe
-    # calls are provider waits, which the budget does not judge; the local embedder runs
-    # in process, so under it raise `latency_budget_overrides` for code.calibrate.
+    # At the default probe count, five ClickHouse reads, two writes and the sampling. A
+    # remote embedder's probe calls are provider waits, which the budget does not judge;
+    # the local embedder runs in process, so under it raise `latency_budget_overrides`
+    # for code.calibrate.
     "code.calibrate": 30000,
     "code.callees": 400,
     "code.callers": 400,
@@ -7247,7 +7275,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # real calls through handle_code_grep in process, caches warm and cold (the
     # replica-restart worst case). `message` also ranks templates in Python.
     "code.grep": 600,
-    "code.history": 300,
+    # the ledger read beside the review read, then one link read and one run read for the
+    # page's PRs (at most 50)
+    "code.history": 400,
     # <= 200 events checked in memory + the hook-events insert wait
     "code.hook_events": 300,
     # Two edge hops + test map + PR co-change.
@@ -7333,10 +7363,18 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # (batched), items by number, one name lookup per qualified name
     # (<=8 gathered); the optional mirror leg is capped at 20 calls / 5 s
     "code.verify_citations": 1500,
+    # The ledger's oldest merge (cached 10 min) beside an `at_commit` placement, then one
+    # code.blame_range in process for the lines alone, no tracker facts or release points
+    # (its blame bounded at 6 s, warm p50 about 1 s), then the linked runs and the file's
+    # decisions at once.
+    "code.why": 7000,
     "collection.budget_set": 80,
     "collection.create": 80,
     # It runs the purging erasure inline, as `erasure.request` does.
     "collection.delete": 2000,
+    # A rules write: the fleet's schema versions, the rules lease and one waited insert,
+    # as namespace.register's `document_rules` shape. Not measured.
+    "collection.document_rules_set": 150,
     "collection.list": 80,
     "collection.move": 80,
     "conflicts.allowlist_list": 80,
@@ -7407,6 +7445,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "decision.outcome": 1500,
     "decision.precedents": 800,
     "decision.record": 1500,
+    # A strict identity read of the names (150 ms), the preview counts in the 150 ms
+    # left; a commit adds the audit row, the identity key and the decision's rows.
+    "entity.decide": 300,
+    # The cluster's identity read, then its decisions by name; namespace-wide, one page
+    # of each list the call answers.
+    "entity.history": 150,
     # Multi-table scan; not on hot path.
     "erasure.export": 2000,
     "erasure.list": 150,
@@ -7490,6 +7534,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.dedup_resolve": 400,
     # + the source's claim, as knowledge.add's.
     "knowledge.delete": 165,
+    # A reject: the document's claim, the draft, the head and the document's drafts read
+    # under it, the audit row (synchronous) and one insert, as knowledge.upsert's.
+    "knowledge.draft_decide": 165,
     # At most 50 documents, four at a time, in server/knowledge/app/move.py: the clock once
     # a call, then per document about 30 statements (the erasure ledger for both namespaces
     # twice, its claim in both namespaces, not waited for, its rows by (org, namespace,
@@ -7497,6 +7544,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # tables' cleanup), its original copied inside ClickHouse or read and stored again. 50
     # documents took 3.7-3.9 s on a development ClickHouse.
     "knowledge.move": 8000,
+    # Each answers a hold's coverage: a few reads of the namespace's documents.
+    "knowledge.legal_hold.place": 3000,
+    "knowledge.legal_hold.update": 3000,
+    "knowledge.legal_hold.release": 3000,
+    "knowledge.legal_hold.list": 1500,
+    "knowledge.legal_hold.get": 2000,
     # The reads and writes in server/knowledge/app/restore.py: the document's rows by (org,
     # namespace, source_uri) (the chunk and supersession reads range over the namespace's key
     # prefix), the erasure ledger twice (every namespace list of the org's last 90 days is
@@ -7574,7 +7627,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.suites.dismiss_drafts": 400,
     # The row read, with the document's open marks and parse record read beside it; a
     # document with an open code mark then reads its repositories' code reads and check
-    # states, never its tracking sections.
+    # states, never its tracking sections. A meeting or chat document's read is the
+    # `discussion` or `turns` shape.
     "knowledge.get": 30,
     # One read of the anchors on a path's point ranges, then four keyed reads of the page.
     "knowledge.covering": 150,
@@ -7927,6 +7981,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "org.create": 300,
     "org.delete": 300,
     "org.get": 100,
+    # add: an HMAC; list, remove: one router call; verify: a TXT lookup and a router call.
+    "org.domain.add": 50,
+    "org.domain.list": 400,
+    "org.domain.remove": 400,
+    "org.domain.verify": 1500,
     # A Postgres read or one-row write; a set with a jwks_url resolves its host once to vet it.
     "org.issuers.delete": 200,
     "org.issuers.get": 100,
@@ -7973,6 +8032,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "profile_schema.get": 50,
     # One synchronous insert.
     "profile_schema.set": 100,
+    # One read of the live state of up to 5,000 runs by the namespaces' key prefix, then
+    # two pairs reads side by side, four slices at a time: the run rows, and the check
+    # summaries folded in SQL (one row a run and check name).
+    "run.active": 400,
     # For a sent run id, its Keeper claim and the run row's read; then the run row's insert
     # beside its live state's write, then the claim's release. For a run that exists, that
     # write reads the live state (sequentially consistent), then, concurrently, a new Loom
@@ -7984,11 +8047,17 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # one join of the two revisions' run labels to the run rows of the namespaces read.
     "run.compare_revisions": 800,
     "run.complete": 800,
-    # The run row; then its live state, its checks (one grouped read of the run's key
-    # prefix and one of its newest 200 rows), its decisions and the reads of what it
-    # wrote, observed and recalled, concurrent; then its cost.
+    # The run row; then its live state and then its intents (by the run_id bloom index
+    # inside the repository), its checks (one grouped read of the run's key prefix and one
+    # of its newest 200 rows), its decisions and the reads of what it wrote, observed and
+    # recalled, concurrent; then its cost.
     "run.get": 400,
     "run.grade": 800,
+    # Two point reads with sequential consistency (the run row and its live state), one
+    # batched insert, then two concurrent overlap reads with sequential consistency over
+    # the repository's leading key and the live state of the runs holding rows on those
+    # keys; the code-index reads stop at their own 0.38 s deadline.
+    "run.intent": 400,
     "run.list": 200,
     # Two point reads with sequential consistency (the run row and its live state,
     # concurrent; two Keeper transactions each); with checks, one count of the run's check
@@ -8203,6 +8272,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
         "ranked": 3000,
         "uses_brief": 1500,
     },
+    # "document_rules": a child of a collection holding document rules, which copies them
+    # under the rules lease with one waited insert. Not measured.
+    "collection.create": {"document_rules": 150},
     # The batched-insert shapes below (audited, webhook, undo, rewrite) are the base +
     # the default ch_batched_insert_wait_max_ms (50 ms), not a measured p99.
     # "audited": a high-sensitivity row was read, + its audit-row wait.
@@ -8237,6 +8309,18 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "knowledge.corrections.close": {"plan": 800},
     "knowledge.corrections.get": {"plan": 800},
     "knowledge.corrections.open": {"plan": 800},
+    # "discussion": a meeting or chat document read without `include_turns`. Once its row
+    # is read, it reads its turn map's header (one row of under 1 KB) with the row read's
+    # sequential consistency, so on a replicated store a second Keeper round trip (about
+    # 10 ms) follows the row read's. Fifteen runs of 300 warm calls of a 600-turn hour on
+    # a local server, where that consistency costs nothing, measured p99 21-29 ms in
+    # fourteen and 41 ms in one, against 15-22 ms for the same text as a plain document.
+    # "turns": the same read with `include_turns`, a page of up to 200 turns: the map read
+    # takes the turn arrays too (one row, about 40 KB for a 600-turn hour) and the page is
+    # served beside the text. Fifteen such runs measured p99 30-39 ms, the map read's own
+    # p99 6-8 ms; a replicated store adds the same round trip. Any other document's read
+    # keeps the op's budget, `include_turns` or not.
+    "knowledge.get": {"discussion": 50, "turns": 60},
     # "directory": a folder (`delimiter`): one aggregation over the keys under the prefix,
     # then up to 500 keyed rows and their chunk counts. Not measured.
     "knowledge.list": {"directory": 300},
@@ -8250,6 +8334,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "knowledge.source.worker.commit": {"revoked": 12000},
     # "anchored": as knowledge.add's.
     "knowledge.upsert": {"anchored": 195},
+    # "publish": the draft text embedded and written through knowledge.upsert's path, with
+    # its anchors and marks; skill.decide's figure. Not measured.
+    "knowledge.draft_decide": {"publish": 600},
     # "rewrite": a curator draft's rewrite, which holds one `memory.set` of the reviewer's
     # text: that op's 250 ms on the review's 150 ms. Not measured.
     "learnings.review": {"rewrite": 400},
@@ -8288,6 +8375,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "mail": the request read its admins' mail limits and sent any email they allowed, a
     # mail server's round trip. grants.invite's figure, not a measured p99.
     "namespace.join": {"mail": 3000},
+    # "review_counts": `include_review_counts`, which counts the open document drafts and
+    # the open marks of the namespaces the caller publishes in, one grouped read each,
+    # side by side. The drafts count first reads the namespaces' copy stamps, their
+    # assigned sources and read states, kept 30 s. Not measured.
+    "namespace.list_mine": {"review_counts": 180},
     # "document_rules": a call that sets the namespace's document rules, which takes the
     # rules lease, reads the stored rules, waits for its insert to be committed and
     # queues a reconcile focus item. "review_policy": a call that changes the namespace's

@@ -31,6 +31,7 @@ from server.code.api.models_rename import CodeRenamePlanInput
 from server.code.domain.rename.causes import NEXT_STEP
 from server.code.domain.rename.patch import APPLY_LINE, patch_command
 from server.code.domain.rename.plan import TargetInfo
+from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.test_cli_curator import _wired
 
 NS = "code-api"
@@ -439,6 +440,21 @@ def test_a_refusal_or_a_capped_plan_prints_no_diff_and_exits_3(
     first, *rest = err.splitlines()
     assert first.startswith(f"{reply['verdict']}: Foo -> Account")
     assert rest == lines
+
+
+def test_patch_prints_the_notes_after_its_report(repo, wired, capsysbinary) -> None:
+    """Fails when `--patch` prints the report of a reply that names a field the server
+    did not apply and a part it could not read without those two lines after it, when
+    they change a byte of the diff on standard output, or when a plan the server refuses
+    prints its report without them."""
+    plan = _plan(as_of=_head(repo), diff="diff --git a/x b/x\n+y\n")
+    wired(plan, {**plan, **NOTED}, {**_plan("refused", files=[], diff=""), **NOTED})
+    code, diff, report = _run(capsysbinary, "--patch")
+    assert (code, diff) == (0, b"diff --git a/x b/x\n+y\n") and "zz_" not in report
+    assert _run(capsysbinary, "--patch") == (0, diff, report + NOTES)
+    code, out, err = _run(capsysbinary, "--patch")
+    assert (code, out) == (3, b"") and err.startswith("refused: Foo -> Account")
+    assert err.endswith("\n" + NOTES)
 
 
 def test_an_as_of_missing_from_the_clone_exits_4(repo, wired, capsysbinary) -> None:

@@ -239,12 +239,16 @@ def test_paid_runner_remains_main_only_with_finite_cumulative_default() -> None:
     update = workflow["jobs"]["update"]
     assert update["env"]["LOOM_I18N_BATCH_LANGUAGES"] == "${{ inputs.languages }}"
     assert "github.ref == 'refs/heads/main'" in update["if"]
+    # Unset runner labels skip the updater, as they skip the finalizer.
+    assert "vars.LOOM_I18N_RUNNER != ''" in update["if"]
     assert update["environment"] == "i18n"
     assert update["needs"] == "finalize"
     assert "!cancelled()" in update["if"]
     finalize = workflow["jobs"]["finalize"]
     assert "github.event.schedule == '37 */6 * * *'" in update["if"]
-    assert finalize["if"] == "github.ref == 'refs/heads/main' && github.event_name == 'schedule'"
+    assert finalize["if"] == (
+        "github.ref == 'refs/heads/main' && github.event_name == 'schedule' && vars.LOOM_I18N_RUNNER != ''"
+    )
     assert finalize["runs-on"] == "ubuntu-latest"
     assert finalize["timeout-minutes"] == "20"
     assert "environment" not in finalize

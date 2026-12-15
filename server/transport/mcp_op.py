@@ -247,12 +247,14 @@ DESCRIPTOR: dict[str, Any] = {
 def catalog(
     query: str = "", *, toolset: str | None = None, limit: int = _CATALOG_LIMIT
 ) -> dict[str, Any]:
-    """The ops `loom_op` reaches that match any word of `query`, ranked by
-    the words their NAME carries (twice) plus those their purpose carries,
-    capped at `limit`. "tracker similar flaky test_signal" asks for three
-    ops at once, so a word need not match every op."""
+    """The ops `loom_op` reaches that match any word of `query`, ranked by how
+    many of its words they carry, then by the words their NAME carries (twice)
+    plus those their purpose carries, capped at `limit`. "tracker similar
+    flaky test_signal" asks for three ops at once, so a word need not match
+    every op; "merge names" ranks the op whose purpose carries both words over
+    every `namespace.*` op, whose name carries "names"."""
     words = [w for w in re.split(r"[^\w.]+", query.lower()) if w]
-    hits: list[tuple[int, str, dict[str, Any]]] = []
+    hits: list[tuple[int, int, str, dict[str, Any]]] = []
     writes = routes_writes(toolset)
     for op in ALL_OPERATIONS:
         if not _routed(op, writes):  # leaves out hidden ops, and writes on readonly
@@ -262,12 +264,14 @@ def catalog(
         score = sum(2 * (w in name_l) + (w in purpose_l) for w in words)
         if words and score == 0:
             continue
-        row = _row(op, purpose)
-        hits.append((-score, op.name, row))
-    hits.sort(key=lambda h: (h[0], h[1]))
-    rows = [h[2] for h in hits[:limit]]
+        carried = sum(w in name_l or w in purpose_l for w in words)
+        hits.append((-carried, -score, op.name, _row(op, purpose)))
+    hits.sort(key=lambda h: h[:3])
+    rows = [h[3] for h in hits[:limit]]
     return {"ops": rows, "matched": len(hits), "truncated": len(hits) > len(rows)}
 
+
+_NO_WORKAROUND = "Don't look for another route, token or credential to do it yourself"
 
 # What an agent does instead of an op hidden from MCP. A model that reaches
 # for one ("write two facts in one call", a locked key) would otherwise read
@@ -276,6 +280,11 @@ def catalog(
 # One text for both writes: it names the person, as for an owner-only op below.
 _COPY_RULE_PERSON = (
     "only a person saves or deletes a copy rule: tell the user; memory.copy_rule.list reads them"
+)
+# It names no reading op: a read-only connection routes no admin op, so none would reach.
+_LEGAL_HOLD_PERSON = (
+    "only a namespace admin changes or releases a legal hold, on the Legal holds page or "
+    "with loom holds: tell the user"
 )
 # One text for both group edits: a maintainer makes them outside the chat.
 _REPO_GROUP_EDIT = (
@@ -294,8 +303,14 @@ _INSTEAD: dict[str, str] = {
         "only the user can unlock a memory: leave the key as it is and tell them it is "
         "locked. Don't look for another route, token or credential to unlock it yourself"
     ),
+    "knowledge.draft_decide": (
+        "this needs the user: a person publishes or rejects document drafts in the "
+        f"Library. {_NO_WORKAROUND}"
+    ),
     "memory.copy_rule.set": _COPY_RULE_PERSON,
     "memory.copy_rule.delete": _COPY_RULE_PERSON,
+    "knowledge.legal_hold.update": _LEGAL_HOLD_PERSON,
+    "knowledge.legal_hold.release": _LEGAL_HOLD_PERSON,
     "memory.search": "call loom_search (memory, profile, knowledge and conversations in one call)",
     "memory.recall": "call conversation.search with phrase or thread_id, or loom_search",
     "namespace.list": "call namespace.list_mine",
@@ -337,10 +352,16 @@ _INSTEAD: dict[str, str] = {
     "knowledge.suites.list": "a maintainer keeps the suite from a file; nothing to call",
     "knowledge.suites.submit_results": "a runner records results; nothing to call",
     "knowledge.suites.dismiss_drafts": "a maintainer dismisses drafts in the dashboard",
+    # The refusal names the dashboard places where a namespace admin decides identity.
+    "entity.decide": (
+        "this needs the user: a namespace admin decides identity in the dashboard (Graph "
+        "view, select the name, then Identity; or Settings → Structure → Entity identity). "
+        "Tell the user which names and what you believe is wrong, such as 'not the same as "
+        "…'. Don't look for another route, token or credential to do it yourself"
+    ),
 }
 
 
-_NO_WORKAROUND = "Don't look for another route, token or credential to do it yourself"
 _NEEDS_THE_USER = f"this needs the user: ask them to do it in the dashboard. {_NO_WORKAROUND}"
 # For an op without the `dashboard` reach kind (server/operations/reach.py).
 _NEEDS_AN_OPERATOR = f"this needs the user or an operator, outside this chat. {_NO_WORKAROUND}"

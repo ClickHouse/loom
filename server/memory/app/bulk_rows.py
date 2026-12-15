@@ -31,9 +31,7 @@ from server.memory.api.models_bulk import (
 )
 from server.memory.api.models_common import ChecksHeld
 from server.memory.app.bulk_verdicts import NOT_LANDING, BulkVerdictPlan, verdict_target
-from server.memory.app.projections import (
-    resolved_entity_list,
-)
+from server.memory.app.projections import entity_list
 from server.memory.app.provenance import capture_origin, revision_capture_origin, writer_actor
 from server.memory.app.sensitivity_level import decoded_text, resolve_level
 from server.memory.app.set_commit import count_attribute_tags, set_next
@@ -47,7 +45,7 @@ from server.memory.domain.memory_types import is_definition, is_embedded
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
 from server.memory.domain.sensitive_retention import sensitive_retention
 from server.memory.store.pg_memory import policy_part
-from server.memory.store.rows import next_version, version_over
+from server.memory.store.rows import MemoryRow, next_version, version_over
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -174,7 +172,7 @@ class _BulkWriteState:
     # per-entry skip, and every written version row carries them forward.
     existing_carried: dict[str, dict[str, Any]] = field(default_factory=dict)
     # The live rows themselves, from the same read: a revision carries them forward.
-    existing_rows: dict[str, Any] = field(default_factory=dict)
+    existing_rows: dict[str, MemoryRow] = field(default_factory=dict)
     # Under Postgres, each other key's deleted head: a write goes above it too.
     deleted_heads: dict[str, Any] = field(default_factory=dict)
     # Under the Postgres authority: the scope generations the verdicts are reached at.
@@ -824,7 +822,6 @@ async def _bulk_build_rows(
     input: MemoryBulkSetInput,
     state: _BulkWriteState,
     identity_dupes: IdentityDupes,
-    entity_resolution: dict[str, str],
 ) -> None:
     """Phase 4: walk the entries in order — skip gate, TTL and retention,
     char_limit (raises 422), blacklist, procedural retype — and append one
@@ -898,7 +895,7 @@ async def _bulk_build_rows(
         entry = _retyped(state, entry)
         entry_tags = list(entry.tags or [])
         entry_anchor_dt = parse_iso_dt(entry.temporal_anchor)
-        entry_entities = resolved_entity_list(entry.entities or [], entity_resolution)
+        entry_entities = entity_list(entry.entities or [])
         # The protected-attribute and sensitivity labels ride the row's tags, and the
         # embedding row's: the ranking reads them there.
         base_tags = _with_attribute_tags(entry_tags, decoded_value)
@@ -1063,7 +1060,6 @@ async def _bulk_embed_rows(
     input: MemoryBulkSetInput,
     state: _BulkWriteState,
     embedder: Any,
-    entity_resolution: dict[str, str],
     clock: StageClock,
     *,
     retired: Sequence[tuple[str, str]] = (),
@@ -1081,12 +1077,7 @@ async def _bulk_embed_rows(
     # entity-vector projection makes no provider call of its own (a separate round trip
     # would be the longest tail leg).
     entity_texts: list[str] = sorted(
-        {
-            ent
-            for entry in input.entries
-            for ent in resolved_entity_list(list(entry.entities or []), entity_resolution)
-            if ent
-        }
+        {ent for entry in input.entries for ent in entity_list(entry.entities or [])}
     )
     entity_embeddings: dict[str, list[float]] = {}
     state.pending = await _bulk_contextualize(input, state.pending, clock, state.retry.contexts)

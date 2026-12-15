@@ -7,6 +7,9 @@ module ClickHouse
   module Loom
     # Every served operation: its spec in OPS, and one method per op on the class
     # of its group (`client.memory.set(...)` is `memory.set`).
+    # A method's comment names the op's role, `read-only` when the registry declares that
+    # a call changes nothing a reader could observe, `Idempotency-Key` when the client
+    # sends one that the server deduplicates on, and a maturity other than stable.
     module Generated
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
@@ -85,9 +88,11 @@ module ClickHouse
         "code.trace" => OpSpec.new("code.trace", "code", "trace", true, true, "viewer", "stable", %w[org namespace agent user_id consumer trace max_frames token_budget].freeze, %w[trace].freeze),
         "code.verify" => OpSpec.new("code.verify", "code", "verify", true, true, "viewer", "stable", %w[org namespace agent user_id consumer kind subject object depth].freeze, %w[kind subject].freeze),
         "code.verify_citations" => OpSpec.new("code.verify_citations", "code", "verify_citations", true, true, "viewer", "experimental", %w[pr_files pr_diff pr_head_sha pr_base_sha org namespace agent user_id consumer text at_commit pr_number base_namespace limit].freeze, %w[text].freeze),
+        "code.why" => OpSpec.new("code.why", "code", "why", true, true, "viewer", "experimental", %w[org namespace agent user_id consumer repo path start_line end_line at_commit limit_prs].freeze, %w[path start_line end_line].freeze),
         "collection.budget_set" => OpSpec.new("collection.budget_set", "collection", "budget_set", true, false, "admin", "experimental", %w[org namespace daily_cost_cap_usd daily_user_cost_cap_usd budget_alert_inbox].freeze, %w[org namespace].freeze),
         "collection.create" => OpSpec.new("collection.create", "collection", "create", true, false, "viewer", "experimental", %w[org namespace title derive_name parent description].freeze, %w[org].freeze),
         "collection.delete" => OpSpec.new("collection.delete", "collection", "delete", true, false, "admin", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
+        "collection.document_rules_set" => OpSpec.new("collection.document_rules_set", "collection", "document_rules_set", true, false, "admin", "experimental", %w[org namespace document_review protected_prefixes document_auto_anchors document_repo client_channel].freeze, %w[org namespace].freeze),
         "collection.list" => OpSpec.new("collection.list", "collection", "list", true, true, "viewer", "experimental", %w[org limit include_document_counts cursor].freeze, %w[org].freeze),
         "collection.move" => OpSpec.new("collection.move", "collection", "move", true, false, "admin", "experimental", %w[org namespace parent].freeze, %w[org namespace].freeze),
         "conflicts.allowlist_list" => OpSpec.new("conflicts.allowlist_list", "conflicts", "allowlist_list", true, true, "viewer", "experimental", %w[org namespace limit].freeze, %w[org namespace].freeze),
@@ -129,6 +134,8 @@ module ClickHouse
         "decision.outcome" => OpSpec.new("decision.outcome", "decision", "outcome", false, false, "writer", "experimental", %w[org namespace memory_key realized_outcome success agent].freeze, %w[org namespace memory_key realized_outcome].freeze),
         "decision.precedents" => OpSpec.new("decision.precedents", "decision", "precedents", true, true, "viewer", "experimental", %w[org namespace agent query category top_k with_outcome_only namespaces].freeze, %w[org namespace query].freeze),
         "decision.record" => OpSpec.new("decision.record", "decision", "record", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id category scenario reasoning outcome alternatives confidence stage decision_maker caused_by influenced_by depends_on tags valid_at files source_class source_resource_id answered_via].freeze, %w[org namespace agent category scenario reasoning outcome].freeze),
+        "entity.decide" => OpSpec.new("entity.decide", "entity", "decide", true, false, "admin", "experimental", %w[org namespace decision entity other keep decision_id reason dry_run allow_identifier_mismatch allow_unknown].freeze, %w[org namespace decision].freeze),
+        "entity.history" => OpSpec.new("entity.history", "entity", "history", true, true, "viewer", "experimental", %w[org namespace entity prefix decided_by gate_reason exclude_restored exclude_decided include_revoked only limit cursor].freeze, %w[org namespace].freeze),
         "erasure.export" => OpSpec.new("erasure.export", "erasure", "export", true, false, "admin", "stable", %w[org scope_type scope_value requester include_tombstoned section_limit].freeze, %w[org scope_type scope_value requester].freeze),
         "erasure.list" => OpSpec.new("erasure.list", "erasure", "list", true, true, "viewer", "experimental", %w[org limit status cursor].freeze, %w[org].freeze),
         "erasure.request" => OpSpec.new("erasure.request", "erasure", "request", true, false, "writer", "stable", %w[org scope_type scope_value requester urgency purge external].freeze, %w[org scope_type scope_value requester].freeze),
@@ -169,7 +176,7 @@ module ClickHouse
         "instance.transfer.delete" => OpSpec.new("instance.transfer.delete", "instance", "transfer_delete", true, false, "platform_admin", "experimental", %w[transfer_id].freeze, %w[transfer_id].freeze),
         "instance.transfer.get" => OpSpec.new("instance.transfer.get", "instance", "transfer_get", true, false, "platform_admin", "experimental", %w[transfer_id].freeze, %w[transfer_id].freeze),
         "instance.transfer.list" => OpSpec.new("instance.transfer.list", "instance", "transfer_list", true, false, "platform_admin", "experimental", %w[limit].freeze, [].freeze),
-        "knowledge.add" => OpSpec.new("knowledge.add", "knowledge", "add", true, false, "writer", "stable", %w[org namespace source_uri content title description tags metadata source_link source_modified_at original_bytes_b64 original_filename blob_content_type agent session_id source_class expected_revision derived_from replaces].freeze, %w[org namespace source_uri content].freeze),
+        "knowledge.add" => OpSpec.new("knowledge.add", "knowledge", "add", true, false, "writer", "stable", %w[org namespace source_uri content title description tags metadata source_link source_modified_at original_bytes_b64 original_filename blob_content_type agent session_id source_class expected_revision derived_from replaces change_note expected_draft_sha256].freeze, %w[org namespace source_uri content].freeze),
         "knowledge.bulk_add" => OpSpec.new("knowledge.bulk_add", "knowledge", "bulk_add", true, false, "writer", "stable", %w[org namespace entries agent session_id source_class replace].freeze, %w[org namespace entries].freeze),
         "knowledge.bulk_delete" => OpSpec.new("knowledge.bulk_delete", "knowledge", "bulk_delete", true, false, "writer", "experimental", %w[org namespace source_uris].freeze, %w[org namespace source_uris].freeze),
         "knowledge.citations.check" => OpSpec.new("knowledge.citations.check", "knowledge", "citations_check", true, true, "viewer", "experimental", %w[org namespace citations].freeze, %w[org namespace citations].freeze),
@@ -186,16 +193,22 @@ module ClickHouse
         "knowledge.dedup_list" => OpSpec.new("knowledge.dedup_list", "knowledge", "dedup_list", true, false, "admin", "experimental", %w[org namespace limit include_chunk_clusters].freeze, %w[org namespace].freeze),
         "knowledge.dedup_resolve" => OpSpec.new("knowledge.dedup_resolve", "knowledge", "dedup_resolve", true, false, "admin", "experimental", %w[org namespace canonical_uri duplicate_uri decision confirm_duplicate_uri].freeze, %w[org namespace canonical_uri duplicate_uri decision confirm_duplicate_uri].freeze),
         "knowledge.delete" => OpSpec.new("knowledge.delete", "knowledge", "delete", true, false, "writer", "experimental", %w[org namespace source_uri expected_revision].freeze, %w[org namespace source_uri].freeze),
+        "knowledge.draft_decide" => OpSpec.new("knowledge.draft_decide", "knowledge", "draft_decide", true, false, "writer", "experimental", %w[org namespace source_uri draft_id decision approved_sha256 note client_channel].freeze, %w[org namespace source_uri draft_id decision].freeze),
         "knowledge.formats" => OpSpec.new("knowledge.formats", "knowledge", "formats", true, true, "viewer", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
         "knowledge.gaps.draft" => OpSpec.new("knowledge.gaps.draft", "knowledge", "gaps_draft", true, false, "admin", "experimental", %w[org namespace gap_id].freeze, %w[org namespace gap_id].freeze),
         "knowledge.gaps.list" => OpSpec.new("knowledge.gaps.list", "knowledge", "gaps_list", true, false, "admin", "experimental", %w[org namespace limit].freeze, %w[org namespace].freeze),
-        "knowledge.get" => OpSpec.new("knowledge.get", "knowledge", "get", true, true, "viewer", "stable", %w[org namespace source_uri include_superseded known_as_of revision lines include_hidden].freeze, %w[org namespace source_uri].freeze),
+        "knowledge.get" => OpSpec.new("knowledge.get", "knowledge", "get", true, true, "viewer", "stable", %w[org namespace source_uri include_superseded known_as_of revision lines include_hidden include_turns turns_cursor draft draft_id].freeze, %w[org namespace source_uri].freeze),
         "knowledge.grep" => OpSpec.new("knowledge.grep", "knowledge", "grep", true, true, "viewer", "experimental", %w[org namespace pattern mode uri_prefix namespaces ignore_case context limit cursor include_hidden].freeze, %w[org namespace pattern].freeze),
         "knowledge.ingest" => OpSpec.new("knowledge.ingest", "knowledge", "ingest", false, false, "writer", "experimental", %w[org namespace upload_id source_uri title description tags metadata source_link source_modified_at expected_revision allow_partial options agent session_id source_class recheck_hidden].freeze, %w[org namespace source_uri].freeze),
         "knowledge.ingest_cancel" => OpSpec.new("knowledge.ingest_cancel", "knowledge", "ingest_cancel", true, false, "writer", "experimental", %w[org namespace ingestion_id].freeze, %w[org namespace ingestion_id].freeze),
         "knowledge.ingest_status" => OpSpec.new("knowledge.ingest_status", "knowledge", "ingest_status", true, true, "viewer", "experimental", %w[org namespace ingestion_id].freeze, %w[org namespace ingestion_id].freeze),
         "knowledge.inspect" => OpSpec.new("knowledge.inspect", "knowledge", "inspect_", true, true, "viewer", "experimental", %w[org namespace sample_limit source_uri finding sample_cursor document_budget_bytes section_budget_bytes check_texts].freeze, %w[org namespace].freeze),
-        "knowledge.list" => OpSpec.new("knowledge.list", "knowledge", "list", true, true, "viewer", "stable", %w[org namespace namespaces tags tags_every tags_none since until uri_prefix include_superseded property_equals exclude_replaced order limit cursor delimiter fields stale repo mine holds_hidden_text hidden_not_checked].freeze, %w[org namespace].freeze),
+        "knowledge.legal_hold.get" => OpSpec.new("knowledge.legal_hold.get", "knowledge", "legal_hold_get", true, false, "admin", "experimental", %w[org namespace hold_id documents limit cursor].freeze, %w[org namespace hold_id].freeze),
+        "knowledge.legal_hold.list" => OpSpec.new("knowledge.legal_hold.list", "knowledge", "legal_hold_list", true, false, "admin", "experimental", %w[org namespace namespaces include_released limit cursor].freeze, %w[org namespace].freeze),
+        "knowledge.legal_hold.place" => OpSpec.new("knowledge.legal_hold.place", "knowledge", "legal_hold_place", false, false, "admin", "experimental", %w[org namespace reason targets dry_run].freeze, %w[org namespace reason targets].freeze),
+        "knowledge.legal_hold.release" => OpSpec.new("knowledge.legal_hold.release", "knowledge", "legal_hold_release", false, false, "admin", "experimental", %w[org namespace hold_id dry_run confirm preview_sha256].freeze, %w[org namespace hold_id].freeze),
+        "knowledge.legal_hold.update" => OpSpec.new("knowledge.legal_hold.update", "knowledge", "legal_hold_update", false, false, "admin", "experimental", %w[org namespace hold_id add_targets remove_targets reason dry_run confirm preview_sha256].freeze, %w[org namespace hold_id].freeze),
+        "knowledge.list" => OpSpec.new("knowledge.list", "knowledge", "list", true, true, "viewer", "stable", %w[org namespace namespaces tags tags_every tags_none since until uri_prefix include_superseded property_equals exclude_replaced order limit cursor delimiter fields has_open_draft my_drafts protected stale repo mine holds_hidden_text hidden_not_checked].freeze, %w[org namespace].freeze),
         "knowledge.move" => OpSpec.new("knowledge.move", "knowledge", "move", true, false, "writer", "experimental", %w[org namespace to_namespace source_uris].freeze, %w[org namespace to_namespace source_uris].freeze),
         "knowledge.outline" => OpSpec.new("knowledge.outline", "knowledge", "outline", true, true, "viewer", "experimental", %w[org namespace source_uri section_path include_children include_hidden].freeze, %w[org namespace source_uri].freeze),
         "knowledge.query" => OpSpec.new("knowledge.query", "knowledge", "query", true, true, "viewer", "experimental", %w[org namespace datasets where joins group_by aggregates select order_by limit].freeze, %w[org namespace datasets].freeze),
@@ -213,7 +226,7 @@ module ClickHouse
         "knowledge.schema_checks.list" => OpSpec.new("knowledge.schema_checks.list", "knowledge", "schema_checks_list", true, true, "viewer", "experimental", %w[org namespace state].freeze, %w[org namespace].freeze),
         "knowledge.schema_checks.run" => OpSpec.new("knowledge.schema_checks.run", "knowledge", "schema_checks_run", false, false, "writer", "experimental", %w[org namespace target_kind target_key agent].freeze, %w[org namespace target_kind target_key].freeze),
         "knowledge.schema_checks.set" => OpSpec.new("knowledge.schema_checks.set", "knowledge", "schema_checks_set", true, false, "admin", "experimental", %w[org namespace target_kind target_key agent if_match_sha256 source objects].freeze, %w[org namespace target_kind target_key objects].freeze),
-        "knowledge.search" => OpSpec.new("knowledge.search", "knowledge", "search", true, true, "viewer", "stable", %w[org namespace query tags tags_every since_seconds since until top_k namespace_scope namespaces search_mode order cursor match contains lexical_weight narrow_spans collapse_sections uri_prefix session_ids source_classes formats block_types rerank brute_force known_as_of live_sources include_hidden].freeze, %w[org namespace query].freeze),
+        "knowledge.search" => OpSpec.new("knowledge.search", "knowledge", "search", true, true, "viewer", "stable", %w[org namespace query tags tags_every since_seconds since until top_k namespace_scope namespaces search_mode order cursor match contains lexical_weight narrow_spans collapse_sections uri_prefix session_ids source_classes formats block_types rerank brute_force known_as_of glossary glossary_namespaces live_sources include_hidden].freeze, %w[org namespace query].freeze),
         "knowledge.source.add" => OpSpec.new("knowledge.source.add", "knowledge", "source_add", false, false, "writer", "experimental", %w[org namespace name kind items links config include credential_mode crawl_options credential mine_decisions repo members_notified backfill_days dry_run].freeze, %w[org namespace name kind].freeze),
         "knowledge.source.check" => OpSpec.new("knowledge.source.check", "knowledge", "source_check", true, false, "writer", "experimental", %w[org namespace name].freeze, %w[org namespace name].freeze),
         "knowledge.source.exclude" => OpSpec.new("knowledge.source.exclude", "knowledge", "source_exclude", false, false, "writer", "experimental", %w[org namespace name add remove].freeze, %w[org namespace name].freeze),
@@ -254,7 +267,7 @@ module ClickHouse
         "knowledge.suites.submit_results" => OpSpec.new("knowledge.suites.submit_results", "knowledge", "suites_submit_results", true, false, "admin", "experimental", %w[org namespace suite revision memory_key source_uri content_sha256 outcomes config].freeze, %w[org namespace suite revision content_sha256 outcomes config].freeze),
         "knowledge.synthesize" => OpSpec.new("knowledge.synthesize", "knowledge", "synthesize", true, false, "viewer", "experimental", %w[org namespace user_id source_uris datasets task window_chars max_answer_chars max_windows include_hidden].freeze, %w[org namespace task].freeze),
         "knowledge.update_metadata" => OpSpec.new("knowledge.update_metadata", "knowledge", "update_metadata", true, false, "writer", "experimental", %w[org namespace source_uri title description tags auto_anchors replaces check reindex expected_revision confirm note client_channel hidden_visible protected].freeze, %w[org namespace source_uri].freeze),
-        "knowledge.upsert" => OpSpec.new("knowledge.upsert", "knowledge", "upsert", true, false, "writer", "experimental", %w[org namespace source_uri content title description tags metadata source_link source_modified_at original_bytes_b64 original_filename blob_content_type agent session_id source_class expected_revision derived_from replaces].freeze, %w[org namespace source_uri content].freeze),
+        "knowledge.upsert" => OpSpec.new("knowledge.upsert", "knowledge", "upsert", true, false, "writer", "experimental", %w[org namespace source_uri content title description tags metadata source_link source_modified_at original_bytes_b64 original_filename blob_content_type agent session_id source_class expected_revision derived_from replaces change_note expected_draft_sha256].freeze, %w[org namespace source_uri content].freeze),
         "knowledge.vector_search_set" => OpSpec.new("knowledge.vector_search_set", "knowledge", "vector_search_set", true, false, "admin", "experimental", %w[org namespace method dry_run].freeze, %w[org namespace method].freeze),
         "knowledge.vector_search_status" => OpSpec.new("knowledge.vector_search_status", "knowledge", "vector_search_status", true, true, "viewer", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
         "learnings.list" => OpSpec.new("learnings.list", "learnings", "list", true, true, "viewer", "experimental", %w[org namespace status limit source_kind].freeze, %w[org namespace].freeze),
@@ -377,10 +390,10 @@ module ClickHouse
         "namespace.leave" => OpSpec.new("namespace.leave", "namespace", "leave", true, false, "viewer", "experimental", %w[org namespace subject].freeze, %w[org namespace].freeze),
         "namespace.list" => OpSpec.new("namespace.list", "namespace", "list", true, false, "org_admin", "experimental", %w[org active_only tags limit cursor].freeze, %w[org].freeze),
         "namespace.list_categories" => OpSpec.new("namespace.list_categories", "namespace", "list_categories", true, true, "viewer", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
-        "namespace.list_mine" => OpSpec.new("namespace.list_mine", "namespace", "list_mine", true, true, "viewer", "stable", %w[org subject].freeze, %w[org].freeze),
+        "namespace.list_mine" => OpSpec.new("namespace.list_mine", "namespace", "list_mine", true, true, "viewer", "stable", %w[org subject include_review_counts].freeze, %w[org].freeze),
         "namespace.list_ontology" => OpSpec.new("namespace.list_ontology", "namespace", "list_ontology", true, true, "viewer", "experimental", %w[org namespace kind status].freeze, %w[org namespace].freeze),
         "namespace.mark_seen" => OpSpec.new("namespace.mark_seen", "namespace", "mark_seen", true, false, "viewer", "experimental", %w[org namespace subject].freeze, %w[org namespace].freeze),
-        "namespace.register" => OpSpec.new("namespace.register", "namespace", "register", true, false, "viewer", "stable", %w[org namespace owner_email description kind tags traffic_class active conversation_logging_enabled capture_generation_io coverage_sweep user_corrections consolidation_enabled daily_cost_cap_usd daily_user_cost_cap_usd budget_alert_inbox reminder_inbox conflict_threshold retention_days warm_days visibility requires_approval join_policy retrieval_defaults rerank_endpoint rerank_prompt_template classify_endpoint classify_prompt_template tag_registry default_conflict_policy captured_conflict_policy captured_conflict_confidence document_repo document_auto_anchors protected_prefixes proposal_policy code_change_policy curator_mode review_policy].freeze, %w[org namespace owner_email].freeze),
+        "namespace.register" => OpSpec.new("namespace.register", "namespace", "register", true, false, "viewer", "stable", %w[org namespace owner_email description kind tags traffic_class active conversation_logging_enabled capture_generation_io coverage_sweep user_corrections consolidation_enabled daily_cost_cap_usd daily_user_cost_cap_usd budget_alert_inbox reminder_inbox conflict_threshold retention_days warm_days visibility requires_approval join_policy retrieval_defaults rerank_endpoint rerank_prompt_template classify_endpoint classify_prompt_template tag_registry default_conflict_policy captured_conflict_policy captured_conflict_confidence document_repo document_auto_anchors protected_prefixes document_review proposal_policy code_change_policy curator_mode review_policy].freeze, %w[org namespace owner_email].freeze),
         "namespace.register_category" => OpSpec.new("namespace.register_category", "namespace", "register_category", false, false, "writer", "experimental", %w[org namespace name description summary if_match_sha256].freeze, %w[org namespace name].freeze),
         "namespace.register_ontology" => OpSpec.new("namespace.register_ontology", "namespace", "register_ontology", true, false, "admin", "stable", %w[org namespace kind name description status cardinality].freeze, %w[org namespace kind name].freeze),
         "namespace.restore" => OpSpec.new("namespace.restore", "namespace", "restore", true, false, "viewer", "experimental", %w[org target_namespace payload rebind_agent].freeze, %w[org target_namespace payload].freeze),
@@ -392,7 +405,7 @@ module ClickHouse
         "namespace.tune" => OpSpec.new("namespace.tune", "namespace", "tune", true, true, "viewer", "experimental", %w[org namespace window_seconds sample_limit min_rows max_category_proposals max_ontology_proposals draft_entity_types].freeze, %w[org namespace].freeze),
         "namespace.tune_apply" => OpSpec.new("namespace.tune_apply", "namespace", "tune_apply", true, false, "writer", "experimental", %w[org namespace proposals min_rows max_category_proposals].freeze, %w[org namespace proposals].freeze),
         "namespace.validate" => OpSpec.new("namespace.validate", "namespace", "validate", true, true, "viewer", "stable", %w[org namespace sample_limit conflict_age_seconds confidence_floor embed_grace_seconds strict keys].freeze, %w[org namespace].freeze),
-        "namespace.worklist" => OpSpec.new("namespace.worklist", "namespace", "worklist", true, true, "viewer", "experimental", %w[org namespace window_days limit kinds upstream_key].freeze, %w[org namespace].freeze),
+        "namespace.worklist" => OpSpec.new("namespace.worklist", "namespace", "worklist", true, true, "viewer", "experimental", %w[org namespace window_days limit kinds upstream_key count_only].freeze, %w[org namespace].freeze),
         "observe.crystallize" => OpSpec.new("observe.crystallize", "observe", "crystallize", true, false, "writer", "stable", %w[org namespace agent user_id session_id max_observations].freeze, %w[org namespace agent].freeze),
         "observe.record" => OpSpec.new("observe.record", "observe", "record", true, false, "writer", "stable", %w[org namespace agent user_id session_id run_id tool_name tool_input tool_output file_paths error tags observation_date action_type metadata observed_at].freeze, %w[org namespace agent tool_name].freeze),
         "ops.capabilities" => OpSpec.new("ops.capabilities", "ops", "capabilities", true, true, "viewer", "stable", %w[org consumer].freeze, [].freeze),
@@ -403,6 +416,10 @@ module ClickHouse
         "ops.projection_failures.retry" => OpSpec.new("ops.projection_failures.retry", "ops", "projection_failures_retry", true, false, "org_admin", "experimental", %w[org namespace projection limit].freeze, %w[org].freeze),
         "org.create" => OpSpec.new("org.create", "org", "create", true, false, "platform_admin", "experimental", %w[name display_name].freeze, %w[name].freeze),
         "org.delete" => OpSpec.new("org.delete", "org", "delete", true, false, "platform_admin", "experimental", %w[name immediate reason].freeze, %w[name].freeze),
+        "org.domain.add" => OpSpec.new("org.domain.add", "org", "domain_add", true, false, "org_admin", "experimental", %w[org domain].freeze, %w[org domain].freeze),
+        "org.domain.list" => OpSpec.new("org.domain.list", "org", "domain_list", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
+        "org.domain.remove" => OpSpec.new("org.domain.remove", "org", "domain_remove", true, false, "org_admin", "experimental", %w[org domain].freeze, %w[org domain].freeze),
+        "org.domain.verify" => OpSpec.new("org.domain.verify", "org", "domain_verify", true, false, "org_admin", "experimental", %w[org domain].freeze, %w[org domain].freeze),
         "org.get" => OpSpec.new("org.get", "org", "get", true, false, "platform_admin", "experimental", %w[name].freeze, %w[name].freeze),
         "org.issuers.delete" => OpSpec.new("org.issuers.delete", "org", "issuers_delete", true, false, "org_admin", "experimental", %w[org issuer].freeze, %w[org issuer].freeze),
         "org.issuers.get" => OpSpec.new("org.issuers.get", "org", "issuers_get", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
@@ -438,13 +455,15 @@ module ClickHouse
         "profile_schema.clear" => OpSpec.new("profile_schema.clear", "profile_schema", "clear", true, false, "admin", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
         "profile_schema.get" => OpSpec.new("profile_schema.get", "profile_schema", "get", true, true, "viewer", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
         "profile_schema.set" => OpSpec.new("profile_schema.set", "profile_schema", "set", true, false, "admin", "experimental", %w[org namespace json_schema].freeze, %w[org namespace json_schema].freeze),
+        "run.active" => OpSpec.new("run.active", "run", "active", true, true, "viewer", "experimental", %w[org namespace namespaces repos states mine actors clients task_id pr_number closed_within_seconds stuck_idle_seconds limit].freeze, %w[org namespace].freeze),
         "run.begin" => OpSpec.new("run.begin", "run", "begin", true, false, "writer", "stable", %w[org namespace agent user_id session_id run_id goal user_request expected_outcome environment model consumer role metadata budget_usd budget_seconds requirements repo branch head_sha base_commit task_id presence].freeze, %w[org namespace agent goal].freeze),
         "run.compare_revisions" => OpSpec.new("run.compare_revisions", "run", "compare_revisions", true, true, "viewer", "experimental", %w[org namespace kind key baseline compared task_set run_namespaces since until].freeze, %w[org namespace key baseline compared].freeze),
-        "run.complete" => OpSpec.new("run.complete", "run", "complete", false, false, "writer", "stable", %w[org namespace user_id session_id run_id status final_response confidence memories_used used_versions memories_delivered recalled_keys outcome weight duration_ms metadata reflection retain summary checks].freeze, %w[org namespace run_id status].freeze),
+        "run.complete" => OpSpec.new("run.complete", "run", "complete", false, false, "writer", "stable", %w[org namespace user_id session_id run_id status final_response confidence memories_used used_versions memories_delivered recalled_keys outcome weight duration_ms metadata reflection retain summary checks commits pr_number].freeze, %w[org namespace run_id status].freeze),
         "run.get" => OpSpec.new("run.get", "run", "get", true, true, "viewer", "stable", %w[org namespace run_id].freeze, %w[org namespace run_id].freeze),
         "run.grade" => OpSpec.new("run.grade", "run", "grade", true, false, "writer", "experimental", %w[org namespace run_id session_id grade source reason ref].freeze, %w[org namespace grade].freeze),
+        "run.intent" => OpSpec.new("run.intent", "run", "intent", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id repo branch paths symbols diff summary source subagent].freeze, %w[org namespace].freeze),
         "run.list" => OpSpec.new("run.list", "run", "list", true, true, "viewer", "stable", %w[org namespace agent session_id status limit offset order_by q memory_activity grade served_key served_kind fields].freeze, %w[org namespace].freeze),
-        "run.progress" => OpSpec.new("run.progress", "run", "progress", true, false, "writer", "experimental", %w[org namespace user_id session_id run_id doing turn_open waiting signal_seq last_action repo branch head_sha base_commit task_id checks].freeze, %w[org namespace run_id].freeze),
+        "run.progress" => OpSpec.new("run.progress", "run", "progress", true, false, "writer", "experimental", %w[org namespace user_id session_id run_id doing turn_open waiting signal_seq last_action repo branch head_sha base_commit task_id checks commits pr_number].freeze, %w[org namespace run_id].freeze),
         "run.reliance" => OpSpec.new("run.reliance", "run", "reliance", true, true, "viewer", "experimental", %w[org namespace run_id request_id namespaces include_content keys].freeze, %w[org namespace].freeze),
         "run.retract_credit" => OpSpec.new("run.retract_credit", "run", "retract_credit", true, false, "writer", "experimental", %w[org namespace run_id since until dry_run].freeze, %w[org namespace].freeze),
         "run.revision_runs" => OpSpec.new("run.revision_runs", "run", "revision_runs", true, true, "viewer", "experimental", %w[org namespace kind key report_id since until limit run_namespaces].freeze, %w[org namespace].freeze),
@@ -578,6 +597,7 @@ module ClickHouse
         "observe.record",
         "run.begin",
         "run.complete",
+        "run.intent",
         "run.progress",
         "session.brief_save",
         "tracker.duplicate_check",
@@ -588,7 +608,7 @@ module ClickHouse
 
       # The `admin.*` operations.
       class AdminOps < OpGroup
-        # `admin.users` (org_admin, writes, Idempotency-Key, experimental).
+        # `admin.users` (org_admin, Idempotency-Key, experimental).
         # Required: org.
         def users(body = nil, request_options: nil, **fields)
           call_op("admin.users", body, fields, request_options)
@@ -606,7 +626,7 @@ module ClickHouse
 
       # The `assistant.*` operations.
       class AssistantOps < OpGroup
-        # `assistant.ask` (viewer, writes, experimental).
+        # `assistant.ask` (viewer, experimental).
         # Required: org, namespace, question.
         def ask(body = nil, request_options: nil, **fields)
           call_op("assistant.ask", body, fields, request_options)
@@ -624,7 +644,7 @@ module ClickHouse
 
       # The `blacklist.*` operations.
       class BlacklistOps < OpGroup
-        # `blacklist.add` (writer, writes, Idempotency-Key, experimental).
+        # `blacklist.add` (writer, Idempotency-Key, experimental).
         # Refuse future memory writes whose value matches a pattern.
         # Required: org, namespace, pattern.
         def add(body = nil, request_options: nil, **fields)
@@ -637,13 +657,13 @@ module ClickHouse
           call_op("blacklist.list", body, fields, request_options)
         end
 
-        # `blacklist.remove` (admin, writes, Idempotency-Key, experimental).
+        # `blacklist.remove` (admin, Idempotency-Key, experimental).
         # Required: org, pattern_id.
         def remove(body = nil, request_options: nil, **fields)
           call_op("blacklist.remove", body, fields, request_options)
         end
 
-        # `blacklist.sweep` (writer, writes, Idempotency-Key, experimental).
+        # `blacklist.sweep` (writer, Idempotency-Key, experimental).
         # Required: org, namespace, pattern_id.
         def sweep(body = nil, request_options: nil, **fields)
           call_op("blacklist.sweep", body, fields, request_options)
@@ -704,7 +724,7 @@ module ClickHouse
           call_op("code.blame_range", body, fields, request_options)
         end
 
-        # `code.calibrate` (admin, writes).
+        # `code.calibrate` (admin).
         def calibrate(body = nil, request_options: nil, **fields)
           call_op("code.calibrate", body, fields, request_options)
         end
@@ -747,13 +767,13 @@ module ClickHouse
           call_op("code.coverage", body, fields, request_options)
         end
 
-        # `code.coverage.unwatch` (viewer, writes, Idempotency-Key).
+        # `code.coverage.unwatch` (viewer, Idempotency-Key).
         # Required: commit, inbox.
         def coverage_unwatch(body = nil, request_options: nil, **fields)
           call_op("code.coverage.unwatch", body, fields, request_options)
         end
 
-        # `code.coverage.watch` (viewer, writes, Idempotency-Key).
+        # `code.coverage.watch` (viewer, Idempotency-Key).
         # Required: commit, inbox.
         def coverage_watch(body = nil, request_options: nil, **fields)
           call_op("code.coverage.watch", body, fields, request_options)
@@ -813,7 +833,7 @@ module ClickHouse
           call_op("code.history", body, fields, request_options)
         end
 
-        # `code.hook_events` (viewer, writes, Idempotency-Key).
+        # `code.hook_events` (viewer, Idempotency-Key).
         # Record what a code hook decided about the local reads and searches of one session.
         # Required: session_id, events.
         def hook_events(body = nil, request_options: nil, **fields)
@@ -841,7 +861,7 @@ module ClickHouse
           call_op("code.map", body, fields, request_options)
         end
 
-        # `code.outcome` (viewer, writes, Idempotency-Key).
+        # `code.outcome` (viewer, Idempotency-Key).
         # Required: action.
         def outcome(body = nil, request_options: nil, **fields)
           call_op("code.outcome", body, fields, request_options)
@@ -877,13 +897,13 @@ module ClickHouse
           call_op("code.recent_commits", body, fields, request_options)
         end
 
-        # `code.refresh` (writer, writes).
+        # `code.refresh` (writer).
         # CI calls this right after a merge lands: run one ingest pass now
         def refresh(body = nil, request_options: nil, **fields)
           call_op("code.refresh", body, fields, request_options)
         end
 
-        # `code.reindex` (admin, writes, experimental).
+        # `code.reindex` (admin, experimental).
         # Required: git_head.
         def reindex(body = nil, request_options: nil, **fields)
           call_op("code.reindex", body, fields, request_options)
@@ -895,14 +915,14 @@ module ClickHouse
           call_op("code.rename_plan", body, fields, request_options)
         end
 
-        # `code.repo.add` (writer, writes).
+        # `code.repo.add` (writer).
         # Add a repository's branch as a new read-only index. Any signed-in person of the
         # Required: org, repo.
         def repo_add(body = nil, request_options: nil, **fields)
           call_op("code.repo.add", body, fields, request_options)
         end
 
-        # `code.repo.add_branch` (admin, writes).
+        # `code.repo.add_branch` (admin).
         # Index another branch of a repository the caller maintains. `namespace` is any
         # Required: org, namespace, branch.
         def repo_add_branch(body = nil, request_options: nil, **fields)
@@ -916,42 +936,42 @@ module ClickHouse
           call_op("code.repo.remote_branches", body, fields, request_options)
         end
 
-        # `code.repo.remove` (admin, writes, Idempotency-Key).
+        # `code.repo.remove` (admin, Idempotency-Key).
         # Retire a repository index. `confirm` must equal the namespace. The registry row and
         # Required: org, namespace.
         def repo_remove(body = nil, request_options: nil, **fields)
           call_op("code.repo.remove", body, fields, request_options)
         end
 
-        # `code.repo.remove_all` (admin, writes, Idempotency-Key, experimental).
+        # `code.repo.remove_all` (admin, Idempotency-Key, experimental).
         # Retire the listed `namespaces`, branches of one repository, in one call. `namespace`
         # Required: org, namespace, namespaces.
         def repo_remove_all(body = nil, request_options: nil, **fields)
           call_op("code.repo.remove_all", body, fields, request_options)
         end
 
-        # `code.repo.set_access` (admin, writes, Idempotency-Key, experimental).
+        # `code.repo.set_access` (admin, Idempotency-Key, experimental).
         # A maintainer sets a repository's access — its classification (`standard` |
         # Required: org, namespace, classification, join_policy.
         def repo_set_access(body = nil, request_options: nil, **fields)
           call_op("code.repo.set_access", body, fields, request_options)
         end
 
-        # `code.repo.set_documents` (admin, writes, Idempotency-Key, experimental).
+        # `code.repo.set_documents` (admin, Idempotency-Key, experimental).
         # A maintainer turns a repository's Markdown files into documents, or off again.
         # Required: org, namespace, enabled.
         def repo_set_documents(body = nil, request_options: nil, **fields)
           call_op("code.repo.set_documents", body, fields, request_options)
         end
 
-        # `code.repo.set_source` (admin, writes, Idempotency-Key, experimental).
+        # `code.repo.set_source` (admin, Idempotency-Key, experimental).
         # A maintainer sets the trackers this repository reads (records of issues, PRs,
         # Required: org, namespace, tracker_namespaces.
         def repo_set_source(body = nil, request_options: nil, **fields)
           call_op("code.repo.set_source", body, fields, request_options)
         end
 
-        # `code.repo_group.delete` (viewer, writes, Idempotency-Key, experimental).
+        # `code.repo_group.delete` (viewer, Idempotency-Key, experimental).
         # A maintainer (admin) of every member deletes a repository group.
         # Required: repo_group.
         def repo_group_delete(body = nil, request_options: nil, **fields)
@@ -964,7 +984,7 @@ module ClickHouse
           call_op("code.repo_group.list", body, fields, request_options)
         end
 
-        # `code.repo_group.set` (viewer, writes, Idempotency-Key, experimental).
+        # `code.repo_group.set` (viewer, Idempotency-Key, experimental).
         # A maintainer (admin) of every member, old and new, creates or replaces a repository
         # Required: repo_group, members.
         def repo_group_set(body = nil, request_options: nil, **fields)
@@ -983,7 +1003,7 @@ module ClickHouse
           call_op("code.review_brief", body, fields, request_options)
         end
 
-        # `code.scip_ingest` (writer, writes, Idempotency-Key).
+        # `code.scip_ingest` (writer, Idempotency-Key).
         # Required: batch_id, seq, total_parts, payload.
         def scip_ingest(body = nil, request_options: nil, **fields)
           call_op("code.scip_ingest", body, fields, request_options)
@@ -1064,29 +1084,43 @@ module ClickHouse
         def verify_citations(body = nil, request_options: nil, **fields)
           call_op("code.verify_citations", body, fields, request_options)
         end
+
+        # `code.why` (viewer, read-only, experimental).
+        # Why these lines exist: the merged pull requests that last changed them, the runs that
+        # Required: path, start_line, end_line.
+        def why(body = nil, request_options: nil, **fields)
+          call_op("code.why", body, fields, request_options)
+        end
       end
 
       # The `collection.*` operations.
       class CollectionOps < OpGroup
-        # `collection.budget_set` (admin, writes, Idempotency-Key, experimental).
+        # `collection.budget_set` (admin, Idempotency-Key, experimental).
         # Change only a collection's spend caps and warning destination.
         # Required: org, namespace.
         def budget_set(body = nil, request_options: nil, **fields)
           call_op("collection.budget_set", body, fields, request_options)
         end
 
-        # `collection.create` (viewer, writes, Idempotency-Key, experimental).
+        # `collection.create` (viewer, Idempotency-Key, experimental).
         # Create a collection: a namespace read and written only through grants.
         # Required: org.
         def create(body = nil, request_options: nil, **fields)
           call_op("collection.create", body, fields, request_options)
         end
 
-        # `collection.delete` (admin, writes, Idempotency-Key, experimental).
+        # `collection.delete` (admin, Idempotency-Key, experimental).
         # Delete a collection with what it holds: a purging erasure of the
         # Required: org, namespace.
         def delete(body = nil, request_options: nil, **fields)
           call_op("collection.delete", body, fields, request_options)
+        end
+
+        # `collection.document_rules_set` (admin, Idempotency-Key, experimental).
+        # Set a collection's rules for its documents: Agent drafts, protected prefixes,
+        # Required: org, namespace.
+        def document_rules_set(body = nil, request_options: nil, **fields)
+          call_op("collection.document_rules_set", body, fields, request_options)
         end
 
         # `collection.list` (viewer, read-only, experimental).
@@ -1096,7 +1130,7 @@ module ClickHouse
           call_op("collection.list", body, fields, request_options)
         end
 
-        # `collection.move` (admin, writes, Idempotency-Key, experimental).
+        # `collection.move` (admin, Idempotency-Key, experimental).
         # Put a collection under another one, or detach it.
         # Required: org, namespace.
         def move(body = nil, request_options: nil, **fields)
@@ -1112,14 +1146,14 @@ module ClickHouse
           call_op("conflicts.allowlist_list", body, fields, request_options)
         end
 
-        # `conflicts.allowlist_remove` (admin, writes, Idempotency-Key, experimental).
+        # `conflicts.allowlist_remove` (admin, Idempotency-Key, experimental).
         # Revoke an allow decision; the pair will re-flag on future writes.
         # Required: org, namespace, memory_key_a, memory_key_b.
         def allowlist_remove(body = nil, request_options: nil, **fields)
           call_op("conflicts.allowlist_remove", body, fields, request_options)
         end
 
-        # `conflicts.bulk_accept` (admin, writes, Idempotency-Key, experimental).
+        # `conflicts.bulk_accept` (admin, Idempotency-Key, experimental).
         # Required: org, namespace, items.
         def bulk_accept(body = nil, request_options: nil, **fields)
           call_op("conflicts.bulk_accept", body, fields, request_options)
@@ -1137,7 +1171,7 @@ module ClickHouse
           call_op("conflicts.propose_revision", body, fields, request_options)
         end
 
-        # `conflicts.resolve` (admin, writes, Idempotency-Key).
+        # `conflicts.resolve` (admin, Idempotency-Key).
         # Required: org, namespace, memory_id, decision.
         def resolve(body = nil, request_options: nil, **fields)
           call_op("conflicts.resolve", body, fields, request_options)
@@ -1146,7 +1180,7 @@ module ClickHouse
 
       # The `connection.*` operations.
       class ConnectionOps < OpGroup
-        # `connection.disconnect` (viewer, writes, Idempotency-Key, experimental).
+        # `connection.disconnect` (viewer, Idempotency-Key, experimental).
         # Disconnect the caller's own provider account and stop its connected sources.
         # Required: org, kind.
         def disconnect(body = nil, request_options: nil, **fields)
@@ -1179,7 +1213,7 @@ module ClickHouse
           call_op("context.fetch", body, fields, request_options)
         end
 
-        # `context.offload` (writer, writes, Idempotency-Key, experimental).
+        # `context.offload` (writer, Idempotency-Key, experimental).
         # Required: org, namespace, agent, content.
         def offload(body = nil, request_options: nil, **fields)
           call_op("context.offload", body, fields, request_options)
@@ -1194,27 +1228,27 @@ module ClickHouse
 
       # The `conversation.*` operations.
       class ConversationOps < OpGroup
-        # `conversation.append` (writer, writes, Idempotency-Key).
+        # `conversation.append` (writer, Idempotency-Key).
         # Required: org, namespace, agent, thread_id, role, content.
         def append(body = nil, request_options: nil, **fields)
           call_op("conversation.append", body, fields, request_options)
         end
 
-        # `conversation.compact` (writer, writes, Idempotency-Key, experimental).
+        # `conversation.compact` (writer, Idempotency-Key, experimental).
         # Summarize old turns into one embedded system turn and tombstone the originals.
         # Required: org, namespace, agent, thread_id.
         def compact(body = nil, request_options: nil, **fields)
           call_op("conversation.compact", body, fields, request_options)
         end
 
-        # `conversation.create` (writer, writes, Idempotency-Key, experimental).
+        # `conversation.create` (writer, Idempotency-Key, experimental).
         # Open a thread container. Optional — append creates the thread on
         # Required: org, namespace, agent, thread_id.
         def create(body = nil, request_options: nil, **fields)
           call_op("conversation.create", body, fields, request_options)
         end
 
-        # `conversation.delete` (writer, writes, Idempotency-Key, experimental).
+        # `conversation.delete` (writer, Idempotency-Key, experimental).
         # Delete one session for good: its recorded turns, thread row and embeddings, and the
         # Required: org, namespace, agent, confirm_thread_id.
         def delete(body = nil, request_options: nil, **fields)
@@ -1228,7 +1262,7 @@ module ClickHouse
           call_op("conversation.get", body, fields, request_options)
         end
 
-        # `conversation.import` (writer, writes, Idempotency-Key, experimental).
+        # `conversation.import` (writer, Idempotency-Key, experimental).
         # Historical turn import payload (keeps `conversation.append` wire-unchanged).
         # Required: org, namespace, agent, thread_id, role, content.
         def import(body = nil, request_options: nil, **fields)
@@ -1248,7 +1282,7 @@ module ClickHouse
           call_op("conversation.list_saved_messages", body, fields, request_options)
         end
 
-        # `conversation.save_message` (writer, writes, Idempotency-Key, experimental).
+        # `conversation.save_message` (writer, Idempotency-Key, experimental).
         # Save one chat message a user picked for search, whether or not the
         # Required: org, namespace, agent, conversation_id, message_id, role, content, user_id.
         def save_message(body = nil, request_options: nil, **fields)
@@ -1276,7 +1310,7 @@ module ClickHouse
           call_op("conversation.search_saved_messages", body, fields, request_options)
         end
 
-        # `conversation.set_logging` (writer, writes, Idempotency-Key, experimental).
+        # `conversation.set_logging` (writer, Idempotency-Key, experimental).
         # Toggle whether this namespace records conversation transcripts. When
         # Required: org, namespace, enabled.
         def set_logging(body = nil, request_options: nil, **fields)
@@ -1289,21 +1323,21 @@ module ClickHouse
           call_op("conversation.threads", body, fields, request_options)
         end
 
-        # `conversation.undo_import` (writer, writes, Idempotency-Key, experimental).
+        # `conversation.undo_import` (writer, Idempotency-Key, experimental).
         # Tombstone the turns one `loom ingest-transcript` run wrote, by its batch id.
         # Required: org, namespace, batch_id.
         def undo_import(body = nil, request_options: nil, **fields)
           call_op("conversation.undo_import", body, fields, request_options)
         end
 
-        # `conversation.unsave_message` (writer, writes, Idempotency-Key, experimental).
+        # `conversation.unsave_message` (writer, Idempotency-Key, experimental).
         # Withdraw one message from a user's saved-message search.
         # Required: org, namespace, agent, conversation_id, message_id, user_id.
         def unsave_message(body = nil, request_options: nil, **fields)
           call_op("conversation.unsave_message", body, fields, request_options)
         end
 
-        # `conversation.update` (writer, writes, Idempotency-Key, experimental).
+        # `conversation.update` (writer, Idempotency-Key, experimental).
         # Update one thread's title/metadata/run_id. Identity
         # Required: org, namespace, agent, thread_id.
         def update(body = nil, request_options: nil, **fields)
@@ -1326,7 +1360,7 @@ module ClickHouse
           call_op("cost.budget_status", body, fields, request_options)
         end
 
-        # `cost.record_turns` (writer, writes, Idempotency-Key, experimental).
+        # `cost.record_turns` (writer, Idempotency-Key, experimental).
         # The coding agent's own spend for one session, a batch of turns per
         # Required: org, namespace, session_id, turns.
         def record_turns(body = nil, request_options: nil, **fields)
@@ -1343,14 +1377,14 @@ module ClickHouse
 
       # The `curator.*` operations.
       class CuratorOps < OpGroup
-        # `curator.opinions_request` (admin, writes, Idempotency-Key, experimental).
+        # `curator.opinions_request` (admin, Idempotency-Key, experimental).
         # Ask the deployment's model whether each named pending proposal fits the
         # Required: org, namespace, memory_ids.
         def opinions_request(body = nil, request_options: nil, **fields)
           call_op("curator.opinions_request", body, fields, request_options)
         end
 
-        # `curator.status` (admin, writes, Idempotency-Key, experimental).
+        # `curator.status` (admin, Idempotency-Key, experimental).
         # Report what in a namespace needs a person and what its sessions start with.
         # Required: org, namespace.
         def status(body = nil, request_options: nil, **fields)
@@ -1366,7 +1400,7 @@ module ClickHouse
           call_op("decision.chain", body, fields, request_options)
         end
 
-        # `decision.outcome` (writer, writes, experimental).
+        # `decision.outcome` (writer, experimental).
         # Required: org, namespace, memory_key, realized_outcome.
         def outcome(body = nil, request_options: nil, **fields)
           call_op("decision.outcome", body, fields, request_options)
@@ -1378,16 +1412,33 @@ module ClickHouse
           call_op("decision.precedents", body, fields, request_options)
         end
 
-        # `decision.record` (writer, writes, Idempotency-Key, experimental).
+        # `decision.record` (writer, Idempotency-Key, experimental).
         # Required: org, namespace, agent, category, scenario, reasoning, outcome.
         def record(body = nil, request_options: nil, **fields)
           call_op("decision.record", body, fields, request_options)
         end
       end
 
+      # The `entity.*` operations.
+      class EntityOps < OpGroup
+        # `entity.decide` (admin, Idempotency-Key, experimental).
+        # Record that two names are the same entity, that they are not, or that a name is
+        # Required: org, namespace, decision.
+        def decide(body = nil, request_options: nil, **fields)
+          call_op("entity.decide", body, fields, request_options)
+        end
+
+        # `entity.history` (viewer, read-only, experimental).
+        # A name's cluster, the decisions people made and the automatic joins: by name
+        # Required: org, namespace.
+        def history(body = nil, request_options: nil, **fields)
+          call_op("entity.history", body, fields, request_options)
+        end
+      end
+
       # The `erasure.*` operations.
       class ErasureOps < OpGroup
-        # `erasure.export` (admin, writes, Idempotency-Key).
+        # `erasure.export` (admin, Idempotency-Key).
         # Required: org, scope_type, scope_value, requester.
         def export(body = nil, request_options: nil, **fields)
           call_op("erasure.export", body, fields, request_options)
@@ -1399,7 +1450,7 @@ module ClickHouse
           call_op("erasure.list", body, fields, request_options)
         end
 
-        # `erasure.request` (writer, writes, Idempotency-Key).
+        # `erasure.request` (writer, Idempotency-Key).
         # Required: org, scope_type, scope_value, requester.
         def request(body = nil, request_options: nil, **fields)
           call_op("erasure.request", body, fields, request_options)
@@ -1414,7 +1465,7 @@ module ClickHouse
 
       # The `extraction_policy.*` operations.
       class ExtractionPolicyOps < OpGroup
-        # `extraction_policy.clear` (org_admin, writes, Idempotency-Key, experimental).
+        # `extraction_policy.clear` (org_admin, Idempotency-Key, experimental).
         # Required: org, scope.
         def clear(body = nil, request_options: nil, **fields)
           call_op("extraction_policy.clear", body, fields, request_options)
@@ -1426,7 +1477,7 @@ module ClickHouse
           call_op("extraction_policy.get", body, fields, request_options)
         end
 
-        # `extraction_policy.set` (org_admin, writes, Idempotency-Key, experimental).
+        # `extraction_policy.set` (org_admin, Idempotency-Key, experimental).
         # Required: org, scope, policy.
         def set(body = nil, request_options: nil, **fields)
           call_op("extraction_policy.set", body, fields, request_options)
@@ -1435,7 +1486,7 @@ module ClickHouse
 
       # The `facts.*` operations.
       class FactsOps < OpGroup
-        # `facts.expire_by_adapter` (admin, writes, experimental).
+        # `facts.expire_by_adapter` (admin, experimental).
         # Tombstone graph-level triples emitted by a specific extractor
         # Required: org, namespace, adapter_name.
         def expire_by_adapter(body = nil, request_options: nil, **fields)
@@ -1471,34 +1522,34 @@ module ClickHouse
 
       # The `grants.*` operations.
       class GrantsOps < OpGroup
-        # `grants.accept_invite` (viewer, writes, experimental).
+        # `grants.accept_invite` (viewer, experimental).
         # Accept an invitation link as the signed-in person.
         # Required: org, namespace, secret.
         def accept_invite(body = nil, request_options: nil, **fields)
           call_op("grants.accept_invite", body, fields, request_options)
         end
 
-        # `grants.approve` (admin, writes, Idempotency-Key, experimental).
+        # `grants.approve` (admin, Idempotency-Key, experimental).
         # Approve (or reject) a pending grant request.
         # Required: org, namespace, subject.
         def approve(body = nil, request_options: nil, **fields)
           call_op("grants.approve", body, fields, request_options)
         end
 
-        # `grants.cancel_invite` (admin, writes, Idempotency-Key, experimental).
+        # `grants.cancel_invite` (admin, Idempotency-Key, experimental).
         # Cancel an open invitation, so its link admits nobody.
         # Required: org, namespace, invite_id.
         def cancel_invite(body = nil, request_options: nil, **fields)
           call_op("grants.cancel_invite", body, fields, request_options)
         end
 
-        # `grants.create` (admin, writes, Idempotency-Key).
+        # `grants.create` (admin, Idempotency-Key).
         # Required: org, namespace, subject, role.
         def create(body = nil, request_options: nil, **fields)
           call_op("grants.create", body, fields, request_options)
         end
 
-        # `grants.invite` (admin, writes, experimental).
+        # `grants.invite` (admin, experimental).
         # Give a person a role on a namespace by login handle or email.
         # Required: org, namespace, to, role.
         def invite(body = nil, request_options: nil, **fields)
@@ -1511,7 +1562,7 @@ module ClickHouse
           call_op("grants.list", body, fields, request_options)
         end
 
-        # `grants.list_invites` (admin, writes, Idempotency-Key, experimental).
+        # `grants.list_invites` (admin, Idempotency-Key, experimental).
         # List a namespace's open invitations.
         # Required: org, namespace.
         def list_invites(body = nil, request_options: nil, **fields)
@@ -1524,19 +1575,19 @@ module ClickHouse
           call_op("grants.pending_for_me", body, fields, request_options)
         end
 
-        # `grants.revoke` (admin, writes, Idempotency-Key, experimental).
+        # `grants.revoke` (admin, Idempotency-Key, experimental).
         # Required: org, namespace, subject.
         def revoke(body = nil, request_options: nil, **fields)
           call_op("grants.revoke", body, fields, request_options)
         end
 
-        # `grants.share_agent` (writer, writes, Idempotency-Key, experimental).
+        # `grants.share_agent` (writer, Idempotency-Key, experimental).
         # Required: org, namespace, grantee.
         def share_agent(body = nil, request_options: nil, **fields)
           call_op("grants.share_agent", body, fields, request_options)
         end
 
-        # `grants.unshare_agent` (writer, writes, Idempotency-Key, experimental).
+        # `grants.unshare_agent` (writer, Idempotency-Key, experimental).
         # Required: org, namespace, grantee.
         def unshare_agent(body = nil, request_options: nil, **fields)
           call_op("grants.unshare_agent", body, fields, request_options)
@@ -1575,20 +1626,20 @@ module ClickHouse
           call_op("inbox.policy_list", body, fields, request_options)
         end
 
-        # `inbox.policy_set` (admin, writes, Idempotency-Key, experimental).
+        # `inbox.policy_set` (admin, Idempotency-Key, experimental).
         # Required: org, namespace, inbox, poster, mode.
         def policy_set(body = nil, request_options: nil, **fields)
           call_op("inbox.policy_set", body, fields, request_options)
         end
 
-        # `inbox.principals` (admin, writes, Idempotency-Key, experimental).
+        # `inbox.principals` (admin, Idempotency-Key, experimental).
         # The identities loom already knows in the org — the poster picker's
         # Required: org, namespace, inbox.
         def principals(body = nil, request_options: nil, **fields)
           call_op("inbox.principals", body, fields, request_options)
         end
 
-        # `inbox.register` (admin, writes, Idempotency-Key, experimental).
+        # `inbox.register` (admin, Idempotency-Key, experimental).
         # ``namespace`` is the owner namespace (the caller must be its admin).
         # Required: org, namespace, inbox, owner_agent.
         def register(body = nil, request_options: nil, **fields)
@@ -1619,49 +1670,49 @@ module ClickHouse
 
       # The `instance.*` operations.
       class InstanceOps < OpGroup
-        # `instance.bundle.get_part` (platform_admin, writes, Idempotency-Key, experimental).
+        # `instance.bundle.get_part` (platform_admin, Idempotency-Key, experimental).
         # One part of a stored bundle's tar, base64 (platform admin).
         # Required: transfer_id, seq.
         def bundle_get_part(body = nil, request_options: nil, **fields)
           call_op("instance.bundle.get_part", body, fields, request_options)
         end
 
-        # `instance.bundle.put_part` (platform_admin, writes, Idempotency-Key, experimental).
+        # `instance.bundle.put_part` (platform_admin, Idempotency-Key, experimental).
         # Store one part of an uploaded bundle's tar; the last queues its check (platform admin).
         # Required: seq, data_b64.
         def bundle_put_part(body = nil, request_options: nil, **fields)
           call_op("instance.bundle.put_part", body, fields, request_options)
         end
 
-        # `instance.export` (platform_admin, writes, experimental).
+        # `instance.export` (platform_admin, experimental).
         # Queue an export of whole orgs into a bundle the server stores (platform admin).
         # Required: orgs.
         def export(body = nil, request_options: nil, **fields)
           call_op("instance.export", body, fields, request_options)
         end
 
-        # `instance.import` (platform_admin, writes, experimental).
+        # `instance.import` (platform_admin, experimental).
         # Queue an import of a stored bundle: a plan, or the reviewed plan written (platform admin).
         # Required: bundle_id.
         def import(body = nil, request_options: nil, **fields)
           call_op("instance.import", body, fields, request_options)
         end
 
-        # `instance.transfer.delete` (platform_admin, writes, Idempotency-Key, experimental).
+        # `instance.transfer.delete` (platform_admin, Idempotency-Key, experimental).
         # Drop an instance transfer's stored bundle, map and result (platform admin).
         # Required: transfer_id.
         def transfer_delete(body = nil, request_options: nil, **fields)
           call_op("instance.transfer.delete", body, fields, request_options)
         end
 
-        # `instance.transfer.get` (platform_admin, writes, Idempotency-Key, experimental).
+        # `instance.transfer.get` (platform_admin, Idempotency-Key, experimental).
         # One instance transfer, with its map and result (platform admin).
         # Required: transfer_id.
         def transfer_get(body = nil, request_options: nil, **fields)
           call_op("instance.transfer.get", body, fields, request_options)
         end
 
-        # `instance.transfer.list` (platform_admin, writes, Idempotency-Key, experimental).
+        # `instance.transfer.list` (platform_admin, Idempotency-Key, experimental).
         # The newest instance transfers first, without maps or results (platform admin).
         def transfer_list(body = nil, request_options: nil, **fields)
           call_op("instance.transfer.list", body, fields, request_options)
@@ -1670,20 +1721,20 @@ module ClickHouse
 
       # The `knowledge.*` operations.
       class KnowledgeOps < OpGroup
-        # `knowledge.add` (writer, writes, Idempotency-Key).
+        # `knowledge.add` (writer, Idempotency-Key).
         # Required: org, namespace, source_uri, content.
         def add(body = nil, request_options: nil, **fields)
           call_op("knowledge.add", body, fields, request_options)
         end
 
-        # `knowledge.bulk_add` (writer, writes, Idempotency-Key).
+        # `knowledge.bulk_add` (writer, Idempotency-Key).
         # Batched ingestion: many documents in one CH round-trip.
         # Required: org, namespace, entries.
         def bulk_add(body = nil, request_options: nil, **fields)
           call_op("knowledge.bulk_add", body, fields, request_options)
         end
 
-        # `knowledge.bulk_delete` (writer, writes, Idempotency-Key, experimental).
+        # `knowledge.bulk_delete` (writer, Idempotency-Key, experimental).
         # Soft-delete multiple documents by source_uri, in one commit.
         # Required: org, namespace, source_uris.
         def bulk_delete(body = nil, request_options: nil, **fields)
@@ -1697,49 +1748,49 @@ module ClickHouse
           call_op("knowledge.citations.check", body, fields, request_options)
         end
 
-        # `knowledge.corrections.apply` (admin, writes, Idempotency-Key, experimental).
+        # `knowledge.corrections.apply` (admin, Idempotency-Key, experimental).
         # Accept a change plan by its hash: each item is published as your own write, under
         # Required: org, namespace, correction_id, approved_sha256.
         def corrections_apply(body = nil, request_options: nil, **fields)
           call_op("knowledge.corrections.apply", body, fields, request_options)
         end
 
-        # `knowledge.corrections.cancel` (writer, writes, Idempotency-Key, experimental).
+        # `knowledge.corrections.cancel` (writer, Idempotency-Key, experimental).
         # End an open correction, or reject the change plan of a closed one, with a reason.
         # Required: org, namespace, correction_id, reason.
         def corrections_cancel(body = nil, request_options: nil, **fields)
           call_op("knowledge.corrections.cancel", body, fields, request_options)
         end
 
-        # `knowledge.corrections.checkpoint` (writer, writes, Idempotency-Key, experimental).
+        # `knowledge.corrections.checkpoint` (writer, Idempotency-Key, experimental).
         # Record one stage of an open correction you opened: what it inspected, what it read
         # Required: org, namespace, correction_id, stage, outcome.
         def corrections_checkpoint(body = nil, request_options: nil, **fields)
           call_op("knowledge.corrections.checkpoint", body, fields, request_options)
         end
 
-        # `knowledge.corrections.close` (writer, writes, Idempotency-Key, experimental).
+        # `knowledge.corrections.close` (writer, Idempotency-Key, experimental).
         # End an open correction you opened with a result. `awaiting_review` takes `plan`,
         # Required: org, namespace, correction_id, result, reason.
         def corrections_close(body = nil, request_options: nil, **fields)
           call_op("knowledge.corrections.close", body, fields, request_options)
         end
 
-        # `knowledge.corrections.get` (writer, writes, Idempotency-Key, experimental).
+        # `knowledge.corrections.get` (writer, Idempotency-Key, experimental).
         # One correction, for its opener or an admin of the namespace; anyone else is answered
         # Required: org, namespace, correction_id.
         def corrections_get(body = nil, request_options: nil, **fields)
           call_op("knowledge.corrections.get", body, fields, request_options)
         end
 
-        # `knowledge.corrections.list` (writer, writes, Idempotency-Key, experimental).
+        # `knowledge.corrections.list` (writer, Idempotency-Key, experimental).
         # The namespace's corrections, newest change first: all of them for an admin of the
         # Required: org, namespace.
         def corrections_list(body = nil, request_options: nil, **fields)
           call_op("knowledge.corrections.list", body, fields, request_options)
         end
 
-        # `knowledge.corrections.open` (writer, writes, Idempotency-Key, experimental).
+        # `knowledge.corrections.open` (writer, Idempotency-Key, experimental).
         # Open a correction: the record of one investigation of doubtful shared knowledge,
         # Required: org, namespace, inputs.
         def corrections_open(body = nil, request_options: nil, **fields)
@@ -1753,7 +1804,7 @@ module ClickHouse
           call_op("knowledge.covering", body, fields, request_options)
         end
 
-        # `knowledge.dataset_approve` (writer, writes, experimental).
+        # `knowledge.dataset_approve` (writer, experimental).
         # Approve a dataset's schema, retyping the columns named: its rows are
         # Required: org, namespace, source_uri, dataset_id, snapshot_id.
         def dataset_approve(body = nil, request_options: nil, **fields)
@@ -1767,25 +1818,32 @@ module ClickHouse
           call_op("knowledge.dataset_get", body, fields, request_options)
         end
 
-        # `knowledge.dedup_list` (admin, writes, Idempotency-Key, experimental).
+        # `knowledge.dedup_list` (admin, Idempotency-Key, experimental).
         # List cross-URI doc duplicates and (optionally) chunk-overlap
         # Required: org, namespace.
         def dedup_list(body = nil, request_options: nil, **fields)
           call_op("knowledge.dedup_list", body, fields, request_options)
         end
 
-        # `knowledge.dedup_resolve` (admin, writes, Idempotency-Key, experimental).
+        # `knowledge.dedup_resolve` (admin, Idempotency-Key, experimental).
         # Resolve one document duplicate pair.
         # Required: org, namespace, canonical_uri, duplicate_uri, decision, confirm_duplicate_uri.
         def dedup_resolve(body = nil, request_options: nil, **fields)
           call_op("knowledge.dedup_resolve", body, fields, request_options)
         end
 
-        # `knowledge.delete` (writer, writes, Idempotency-Key, experimental).
+        # `knowledge.delete` (writer, Idempotency-Key, experimental).
         # Soft-delete a document by source_uri: writes its tombstone.
         # Required: org, namespace, source_uri.
         def delete(body = nil, request_options: nil, **fields)
           call_op("knowledge.delete", body, fields, request_options)
+        end
+
+        # `knowledge.draft_decide` (writer, Idempotency-Key, experimental).
+        # Publish or reject a document draft: an agent's edit held under Agent drafts. A
+        # Required: org, namespace, source_uri, draft_id, decision.
+        def draft_decide(body = nil, request_options: nil, **fields)
+          call_op("knowledge.draft_decide", body, fields, request_options)
         end
 
         # `knowledge.formats` (viewer, read-only, experimental).
@@ -1795,14 +1853,14 @@ module ClickHouse
           call_op("knowledge.formats", body, fields, request_options)
         end
 
-        # `knowledge.gaps.draft` (admin, writes, Idempotency-Key, experimental).
+        # `knowledge.gaps.draft` (admin, Idempotency-Key, experimental).
         # Draft a definition from a knowledge gap for an admin to review.
         # Required: org, namespace, gap_id.
         def gaps_draft(body = nil, request_options: nil, **fields)
           call_op("knowledge.gaps.draft", body, fields, request_options)
         end
 
-        # `knowledge.gaps.list` (admin, writes, Idempotency-Key, experimental).
+        # `knowledge.gaps.list` (admin, Idempotency-Key, experimental).
         # The questions people keep asking in a namespace that nothing answers.
         # Required: org, namespace.
         def gaps_list(body = nil, request_options: nil, **fields)
@@ -1823,14 +1881,14 @@ module ClickHouse
           call_op("knowledge.grep", body, fields, request_options)
         end
 
-        # `knowledge.ingest` (writer, writes, experimental).
+        # `knowledge.ingest` (writer, experimental).
         # Extract an uploaded file (the extractor service parses it, the server
         # Required: org, namespace, source_uri.
         def ingest(body = nil, request_options: nil, **fields)
           call_op("knowledge.ingest", body, fields, request_options)
         end
 
-        # `knowledge.ingest_cancel` (writer, writes, Idempotency-Key, experimental).
+        # `knowledge.ingest_cancel` (writer, Idempotency-Key, experimental).
         # Required: org, namespace, ingestion_id.
         def ingest_cancel(body = nil, request_options: nil, **fields)
           call_op("knowledge.ingest_cancel", body, fields, request_options)
@@ -1850,6 +1908,41 @@ module ClickHouse
           call_op("knowledge.inspect", body, fields, request_options)
         end
 
+        # `knowledge.legal_hold.get` (admin, Idempotency-Key, experimental).
+        # One legal hold, released ones too, and with `documents` a page of the documents it
+        # Required: org, namespace, hold_id.
+        def legal_hold_get(body = nil, request_options: nil, **fields)
+          call_op("knowledge.legal_hold.get", body, fields, request_options)
+        end
+
+        # `knowledge.legal_hold.list` (admin, Idempotency-Key, experimental).
+        # A namespace's legal holds, newest first, with what each covers.
+        # Required: org, namespace.
+        def legal_hold_list(body = nil, request_options: nil, **fields)
+          call_op("knowledge.legal_hold.list", body, fields, request_options)
+        end
+
+        # `knowledge.legal_hold.place` (admin, experimental).
+        # Preserve a namespace's documents for a legal matter: the documents of each source
+        # Required: org, namespace, reason, targets.
+        def legal_hold_place(body = nil, request_options: nil, **fields)
+          call_op("knowledge.legal_hold.place", body, fields, request_options)
+        end
+
+        # `knowledge.legal_hold.release` (admin, experimental).
+        # Release a legal hold: its documents can be deleted and moved again. When anything
+        # Required: org, namespace, hold_id.
+        def legal_hold_release(body = nil, request_options: nil, **fields)
+          call_op("knowledge.legal_hold.release", body, fields, request_options)
+        end
+
+        # `knowledge.legal_hold.update` (admin, experimental).
+        # Add or remove a hold's targets, or change its matter. When a removal lets
+        # Required: org, namespace, hold_id.
+        def legal_hold_update(body = nil, request_options: nil, **fields)
+          call_op("knowledge.legal_hold.update", body, fields, request_options)
+        end
+
         # `knowledge.list` (viewer, read-only).
         # Paginated listing of the documents of one namespace or several, for curation tools.
         # Required: org, namespace.
@@ -1857,7 +1950,7 @@ module ClickHouse
           call_op("knowledge.list", body, fields, request_options)
         end
 
-        # `knowledge.move` (writer, writes, Idempotency-Key, experimental).
+        # `knowledge.move` (writer, Idempotency-Key, experimental).
         # Move documents to another namespace of the org: a collection, `@me` (an end user's
         # Required: org, namespace, to_namespace, source_uris.
         def move(body = nil, request_options: nil, **fields)
@@ -1878,21 +1971,21 @@ module ClickHouse
           call_op("knowledge.query", body, fields, request_options)
         end
 
-        # `knowledge.query_history.add` (admin, writes, experimental).
+        # `knowledge.query_history.add` (admin, experimental).
         # Register a read-only ClickHouse source: for definition drafts from its query log,
         # Required: org, namespace, name, host, user, password, databases.
         def query_history_add(body = nil, request_options: nil, **fields)
           call_op("knowledge.query_history.add", body, fields, request_options)
         end
 
-        # `knowledge.query_history.list` (admin, writes, Idempotency-Key, experimental).
+        # `knowledge.query_history.list` (admin, Idempotency-Key, experimental).
         # List the namespace's registered query-history sources.
         # Required: org, namespace.
         def query_history_list(body = nil, request_options: nil, **fields)
           call_op("knowledge.query_history.list", body, fields, request_options)
         end
 
-        # `knowledge.query_history.remove` (admin, writes, Idempotency-Key, experimental).
+        # `knowledge.query_history.remove` (admin, Idempotency-Key, experimental).
         # Remove a query-history source registration from the namespace.
         # Required: org, namespace, name.
         def query_history_remove(body = nil, request_options: nil, **fields)
@@ -1906,7 +1999,7 @@ module ClickHouse
           call_op("knowledge.reads", body, fields, request_options)
         end
 
-        # `knowledge.reports.evidence` (writer, writes, experimental).
+        # `knowledge.reports.evidence` (writer, experimental).
         # The reporter adds evidence to their own report, for example after a maintainer
         # Required: org, namespace, report_id, evidence.
         def reports_evidence(body = nil, request_options: nil, **fields)
@@ -1927,21 +2020,21 @@ module ClickHouse
           call_op("knowledge.reports.list", body, fields, request_options)
         end
 
-        # `knowledge.reports.submit` (writer, writes, Idempotency-Key, experimental).
+        # `knowledge.reports.submit` (writer, Idempotency-Key, experimental).
         # Report that a memory claim or a document passage is incorrect or outdated, or that
         # Required: org, namespace, kind, problem.
         def reports_submit(body = nil, request_options: nil, **fields)
           call_op("knowledge.reports.submit", body, fields, request_options)
         end
 
-        # `knowledge.reports.update` (admin, writes, experimental).
+        # `knowledge.reports.update` (admin, experimental).
         # A maintainer takes, releases, asks for evidence on, resolves, dismisses or reopens
         # Required: org, namespace, report_id.
         def reports_update(body = nil, request_options: nil, **fields)
           call_op("knowledge.reports.update", body, fields, request_options)
         end
 
-        # `knowledge.restore` (writer, writes, Idempotency-Key, experimental).
+        # `knowledge.restore` (writer, Idempotency-Key, experimental).
         # Undo a `knowledge.delete` or `knowledge.bulk_delete` of one document.
         # Required: org, namespace, source_uri.
         def restore(body = nil, request_options: nil, **fields)
@@ -1962,14 +2055,14 @@ module ClickHouse
           call_op("knowledge.schema_checks.list", body, fields, request_options)
         end
 
-        # `knowledge.schema_checks.run` (writer, writes, experimental).
+        # `knowledge.schema_checks.run` (writer, experimental).
         # Run the schema check attached to a shared memory or a document against its
         # Required: org, namespace, target_kind, target_key.
         def schema_checks_run(body = nil, request_options: nil, **fields)
           call_op("knowledge.schema_checks.run", body, fields, request_options)
         end
 
-        # `knowledge.schema_checks.set` (admin, writes, Idempotency-Key, experimental).
+        # `knowledge.schema_checks.set` (admin, Idempotency-Key, experimental).
         # Attach a schema check to a shared memory or a document: the tables and columns of
         # Required: org, namespace, target_kind, target_key, objects.
         def schema_checks_set(body = nil, request_options: nil, **fields)
@@ -1982,21 +2075,21 @@ module ClickHouse
           call_op("knowledge.search", body, fields, request_options)
         end
 
-        # `knowledge.source.add` (writer, writes, experimental).
+        # `knowledge.source.add` (writer, experimental).
         # Register a document source on a namespace, read with a shared credential, the
         # Required: org, namespace, name, kind.
         def source_add(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.add", body, fields, request_options)
         end
 
-        # `knowledge.source.check` (writer, writes, Idempotency-Key, experimental).
+        # `knowledge.source.check` (writer, Idempotency-Key, experimental).
         # Probe a registered document source with its stored credential or its owner's
         # Required: org, namespace, name.
         def source_check(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.check", body, fields, request_options)
         end
 
-        # `knowledge.source.exclude` (writer, writes, experimental).
+        # `knowledge.source.exclude` (writer, experimental).
         # Keep documents of one source out of it, or let them back in. `add` and `remove`
         # Required: org, namespace, name.
         def source_exclude(body = nil, request_options: nil, **fields)
@@ -2031,77 +2124,77 @@ module ClickHouse
           call_op("knowledge.source.parse_links", body, fields, request_options)
         end
 
-        # `knowledge.source.push_configure` (admin, writes, experimental).
+        # `knowledge.source.push_configure` (admin, experimental).
         # Enable provider sync hints for an existing source, or disable its setup.
         # Required: org, namespace, name.
         def source_push_configure(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.push_configure", body, fields, request_options)
         end
 
-        # `knowledge.source.push_confirm` (admin, writes, experimental).
+        # `knowledge.source.push_confirm` (admin, experimental).
         # Activate the exact pending setup.
         # Required: org, namespace, name, generation.
         def source_push_confirm(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.push_confirm", body, fields, request_options)
         end
 
-        # `knowledge.source.push_status` (admin, writes, experimental).
+        # `knowledge.source.push_status` (admin, experimental).
         # Read push setup as a namespace admin.
         # Required: org, namespace, name.
         def source_push_status(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.push_status", body, fields, request_options)
         end
 
-        # `knowledge.source.remove` (writer, writes, experimental).
+        # `knowledge.source.remove` (writer, experimental).
         # Retire a registered document source: its registry row goes inactive and its
         # Required: org, namespace, name, confirm.
         def source_remove(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.remove", body, fields, request_options)
         end
 
-        # `knowledge.source.rotate` (admin, writes, experimental).
+        # `knowledge.source.rotate` (admin, experimental).
         # Replace a registered document source's credential. A namespace admin may;
         # Required: org, namespace, name, credential.
         def source_rotate(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.rotate", body, fields, request_options)
         end
 
-        # `knowledge.source.sync_now` (writer, writes, Idempotency-Key, experimental).
+        # `knowledge.source.sync_now` (writer, Idempotency-Key, experimental).
         # Record a request to sync one document source in its sync state. Nothing is
         # Required: org, namespace, name.
         def source_sync_now(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.sync_now", body, fields, request_options)
         end
 
-        # `knowledge.source.update` (writer, writes, experimental).
+        # `knowledge.source.update` (writer, experimental).
         # Add items to a registered document source or remove them, change a gdrive
         # Required: org, namespace, name.
         def source_update(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.update", body, fields, request_options)
         end
 
-        # `knowledge.source.worker.claim` (writer, writes, experimental).
+        # `knowledge.source.worker.claim` (writer, experimental).
         # Ask for one turn of one document source assigned to the calling worker subject.
         # Required: org, readers, profile_digests.
         def source_worker_claim(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.worker.claim", body, fields, request_options)
         end
 
-        # `knowledge.source.worker.commit` (writer, writes, experimental).
+        # `knowledge.source.worker.commit` (writer, experimental).
         # Record a claimed turn's progress, and with `done` its outcome, which ends the
         # Required: org, namespace, name, claim, seq.
         def source_worker_commit(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.worker.commit", body, fields, request_options)
         end
 
-        # `knowledge.source.worker.put` (writer, writes, experimental).
+        # `knowledge.source.worker.put` (writer, experimental).
         # Upload one document of a claimed source: its text becomes the source's copy of
         # Required: org, namespace, name, claim, document_id, revision, text_sha256, title, mime_type, payload.
         def source_worker_put(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.worker.put", body, fields, request_options)
         end
 
-        # `knowledge.source.worker.stored` (writer, writes, Idempotency-Key, experimental).
+        # `knowledge.source.worker.stored` (writer, Idempotency-Key, experimental).
         # Read one page of what a claimed source holds: for each copy the host's document
         # Required: org, namespace, name, claim.
         def source_worker_stored(body = nil, request_options: nil, **fields)
@@ -2115,21 +2208,21 @@ module ClickHouse
           call_op("knowledge.source.worker_accounts", body, fields, request_options)
         end
 
-        # `knowledge.source.worker_approve` (admin, writes, experimental).
+        # `knowledge.source.worker_approve` (admin, experimental).
         # Set or revoke the collection's approval of one provisioned worker profile.
         # Required: org, namespace, worker_id, profile_digest, modes, expected_generation.
         def source_worker_approve(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.worker_approve", body, fields, request_options)
         end
 
-        # `knowledge.source.worker_assign` (admin, writes, experimental).
+        # `knowledge.source.worker_assign` (admin, experimental).
         # Assign a document source to a worker subject, or change that assignment: the
         # Required: org, namespace, name, worker_subject, reader, ref, generation, profile_digest, selection, items.
         def source_worker_assign(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.worker_assign", body, fields, request_options)
         end
 
-        # `knowledge.source.worker_assign_preview` (admin, writes, experimental).
+        # `knowledge.source.worker_assign_preview` (admin, experimental).
         # Preview an assignment of a document source to a worker subject and write nothing.
         # Required: org, namespace, name, worker_subject, reader, ref, generation, profile_digest, selection, items.
         def source_worker_assign_preview(body = nil, request_options: nil, **fields)
@@ -2143,130 +2236,130 @@ module ClickHouse
           call_op("knowledge.source.worker_capabilities", body, fields, request_options)
         end
 
-        # `knowledge.source.worker_disconnect` (viewer, writes, Idempotency-Key, experimental).
+        # `knowledge.source.worker_disconnect` (viewer, Idempotency-Key, experimental).
         # Disconnect the caller's own worker accounts on one profile of a collection.
         # Required: org, namespace, worker_id, profile_digest.
         def source_worker_disconnect(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.worker_disconnect", body, fields, request_options)
         end
 
-        # `knowledge.source.worker_enroll` (viewer, writes, experimental).
+        # `knowledge.source.worker_enroll` (viewer, experimental).
         # Link the caller's own operator-provisioned worker account to an approved profile.
         # Required: org, namespace, worker_id, profile_digest, connection_id, connection_generation.
         def source_worker_enroll(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.worker_enroll", body, fields, request_options)
         end
 
-        # `knowledge.source.worker_link` (viewer, writes, experimental).
+        # `knowledge.source.worker_link` (viewer, experimental).
         # Link the caller's own enrolled worker account to a collection's team worker source.
         # Required: org, namespace, name, connection_id.
         def source_worker_link(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.worker_link", body, fields, request_options)
         end
 
-        # `knowledge.source.worker_preview` (writer, writes, experimental).
+        # `knowledge.source.worker_preview` (writer, experimental).
         # Preview a worker source on the caller's linked account; nothing is written.
         # Required: org, namespace, name, worker_id, profile_digest, connection_id, mode, selection.
         def source_worker_preview(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.worker_preview", body, fields, request_options)
         end
 
-        # `knowledge.source.worker_profiles` (admin, writes, Idempotency-Key, experimental).
+        # `knowledge.source.worker_profiles` (admin, Idempotency-Key, experimental).
         # List provisioned source worker profiles and their current collection approval.
         # Required: org, namespace.
         def source_worker_profiles(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.worker_profiles", body, fields, request_options)
         end
 
-        # `knowledge.source.worker_register` (writer, writes, experimental).
+        # `knowledge.source.worker_register` (writer, experimental).
         # Register the worker source a preview showed, with its fingerprint and evidence.
         # Required: org, namespace, name, worker_id, profile_digest, connection_id, mode, selection, fingerprint, evidence.
         def source_worker_register(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.worker_register", body, fields, request_options)
         end
 
-        # `knowledge.source.worker_resources` (writer, writes, Idempotency-Key, experimental).
+        # `knowledge.source.worker_resources` (writer, Idempotency-Key, experimental).
         # List or search the resources of the caller's own worker account; nothing is stored.
         # Required: org, namespace, worker_id, profile_digest, connection_id.
         def source_worker_resources(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.worker_resources", body, fields, request_options)
         end
 
-        # `knowledge.source.worker_unlink` (viewer, writes, Idempotency-Key, experimental).
+        # `knowledge.source.worker_unlink` (viewer, Idempotency-Key, experimental).
         # Unlink a reader's worker account from a worker source.
         # Required: org, namespace, name.
         def source_worker_unlink(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.worker_unlink", body, fields, request_options)
         end
 
-        # `knowledge.suites.add_draft` (writer, writes, Idempotency-Key, experimental).
+        # `knowledge.suites.add_draft` (writer, Idempotency-Key, experimental).
         # File a draft case for the regression suite that covers a memory key. A maintainer
         # Required: org, namespace, memory_key, case.
         def suites_add_draft(body = nil, request_options: nil, **fields)
           call_op("knowledge.suites.add_draft", body, fields, request_options)
         end
 
-        # `knowledge.suites.dismiss_drafts` (admin, writes, Idempotency-Key, experimental).
+        # `knowledge.suites.dismiss_drafts` (admin, Idempotency-Key, experimental).
         # Dismiss pending drafts of one suite. A dismissed draft cannot be restored, and
         # Required: org, namespace, suite, case_ids.
         def suites_dismiss_drafts(body = nil, request_options: nil, **fields)
           call_op("knowledge.suites.dismiss_drafts", body, fields, request_options)
         end
 
-        # `knowledge.suites.get` (admin, writes, Idempotency-Key, experimental).
+        # `knowledge.suites.get` (admin, Idempotency-Key, experimental).
         # Required: org, namespace, suite.
         def suites_get(body = nil, request_options: nil, **fields)
           call_op("knowledge.suites.get", body, fields, request_options)
         end
 
-        # `knowledge.suites.list` (admin, writes, Idempotency-Key, experimental).
+        # `knowledge.suites.list` (admin, Idempotency-Key, experimental).
         # Required: org, namespace.
         def suites_list(body = nil, request_options: nil, **fields)
           call_op("knowledge.suites.list", body, fields, request_options)
         end
 
-        # `knowledge.suites.publish` (admin, writes, Idempotency-Key, experimental).
+        # `knowledge.suites.publish` (admin, Idempotency-Key, experimental).
         # Publish one frozen revision of a namespace's regression suite: the memory keys,
         # Required: org, namespace, suite, expected_revision, memory_keys, memory_key_prefixes, cases.
         def suites_publish(body = nil, request_options: nil, **fields)
           call_op("knowledge.suites.publish", body, fields, request_options)
         end
 
-        # `knowledge.suites.results` (admin, writes, Idempotency-Key, experimental).
+        # `knowledge.suites.results` (admin, Idempotency-Key, experimental).
         # Required: org, namespace, content_sha256.
         def suites_results(body = nil, request_options: nil, **fields)
           call_op("knowledge.suites.results", body, fields, request_options)
         end
 
-        # `knowledge.suites.submit_results` (admin, writes, Idempotency-Key, experimental).
+        # `knowledge.suites.submit_results` (admin, Idempotency-Key, experimental).
         # Record how every case of a suite's current revision went for one exact content of
         # Required: org, namespace, suite, revision, content_sha256, outcomes, config.
         def suites_submit_results(body = nil, request_options: nil, **fields)
           call_op("knowledge.suites.submit_results", body, fields, request_options)
         end
 
-        # `knowledge.synthesize` (viewer, writes, Idempotency-Key, experimental).
+        # `knowledge.synthesize` (viewer, Idempotency-Key, experimental).
         # Complete a task over WHOLE documents, not a search slice:
         # Required: org, namespace, task.
         def synthesize(body = nil, request_options: nil, **fields)
           call_op("knowledge.synthesize", body, fields, request_options)
         end
 
-        # `knowledge.update_metadata` (writer, writes, Idempotency-Key, experimental).
+        # `knowledge.update_metadata` (writer, Idempotency-Key, experimental).
         # Edit doc-level metadata (title, description, tags, automatic anchors, content checks,
         # Required: org, namespace, source_uri.
         def update_metadata(body = nil, request_options: nil, **fields)
           call_op("knowledge.update_metadata", body, fields, request_options)
         end
 
-        # `knowledge.upsert` (writer, writes, Idempotency-Key, experimental).
+        # `knowledge.upsert` (writer, Idempotency-Key, experimental).
         # Same fields as knowledge.add. Behavior: replaces existing chunks for
         # Required: org, namespace, source_uri, content.
         def upsert(body = nil, request_options: nil, **fields)
           call_op("knowledge.upsert", body, fields, request_options)
         end
 
-        # `knowledge.vector_search_set` (admin, writes, Idempotency-Key, experimental).
+        # `knowledge.vector_search_set` (admin, Idempotency-Key, experimental).
         # Set a namespace's document vector search method. Setting the method the
         # Required: org, namespace, method.
         def vector_search_set(body = nil, request_options: nil, **fields)
@@ -2295,7 +2388,7 @@ module ClickHouse
           call_op("learnings.quality", body, fields, request_options)
         end
 
-        # `learnings.review` (admin, writes, Idempotency-Key, experimental).
+        # `learnings.review` (admin, Idempotency-Key, experimental).
         # Required: org, namespace, candidate_id, decision.
         def review(body = nil, request_options: nil, **fields)
           call_op("learnings.review", body, fields, request_options)
@@ -2318,28 +2411,28 @@ module ClickHouse
           call_op("memory.aggregate", body, fields, request_options)
         end
 
-        # `memory.amend` (writer, writes, experimental).
+        # `memory.amend` (writer, experimental).
         # Correct what a memory says about a past period that is over.
         # Required: org, namespace, memory_key, value, valid_from, valid_to.
         def amend(body = nil, request_options: nil, **fields)
           call_op("memory.amend", body, fields, request_options)
         end
 
-        # `memory.append_batch` (writer, writes, Idempotency-Key, experimental).
+        # `memory.append_batch` (writer, Idempotency-Key, experimental).
         # Append distinct episodic occurrences atomically on the Postgres authority.
         # Required: org, namespace, agent, entries.
         def append_batch(body = nil, request_options: nil, **fields)
           call_op("memory.append_batch", body, fields, request_options)
         end
 
-        # `memory.apply` (writer, writes, Idempotency-Key, experimental).
+        # `memory.apply` (writer, Idempotency-Key, experimental).
         # One scope grammar for every write that can touch more than one row.
         # Required: org, namespace, agent, target, action, reason.
         def apply(body = nil, request_options: nil, **fields)
           call_op("memory.apply", body, fields, request_options)
         end
 
-        # `memory.apply_everywhere` (writer, writes, Idempotency-Key, experimental).
+        # `memory.apply_everywhere` (writer, Idempotency-Key, experimental).
         # Make a memory kept for one session, branch or person apply everywhere, as a new
         # Required: org.
         def apply_everywhere(body = nil, request_options: nil, **fields)
@@ -2353,7 +2446,7 @@ module ClickHouse
           call_op("memory.ask", body, fields, request_options)
         end
 
-        # `memory.assign_category` (writer, writes, Idempotency-Key, experimental).
+        # `memory.assign_category` (writer, Idempotency-Key, experimental).
         # Link a memory to one of the namespace's registered categories.
         # Required: org, namespace, memory_key, category_name.
         def assign_category(body = nil, request_options: nil, **fields)
@@ -2388,7 +2481,7 @@ module ClickHouse
           call_op("memory.bulk_get", body, fields, request_options)
         end
 
-        # `memory.bulk_set` (writer, writes, Idempotency-Key).
+        # `memory.bulk_set` (writer, Idempotency-Key).
         # Insert many memory entries in one batched CH insert.
         # Required: org, namespace, agent, entries.
         def bulk_set(body = nil, request_options: nil, **fields)
@@ -2402,28 +2495,28 @@ module ClickHouse
           call_op("memory.changes", body, fields, request_options)
         end
 
-        # `memory.clear` (admin, writes, Idempotency-Key).
+        # `memory.clear` (admin, Idempotency-Key).
         # Bulk-tombstone memories in one scope.
         # Required: org, namespace, confirm_subject.
         def clear(body = nil, request_options: nil, **fields)
           call_op("memory.clear", body, fields, request_options)
         end
 
-        # `memory.consolidate` (writer, writes).
+        # `memory.consolidate` (writer).
         # Periodic consolidation pass — merges fragmented memories about the same
         # Required: org, namespace, agent.
         def consolidate(body = nil, request_options: nil, **fields)
           call_op("memory.consolidate", body, fields, request_options)
         end
 
-        # `memory.consolidate_apply` (writer, writes, Idempotency-Key, experimental).
+        # `memory.consolidate_apply` (writer, Idempotency-Key, experimental).
         # Write the clusters a `memory.consolidate` dry run previewed, with no model call.
         # Required: org, namespace, agent, clusters.
         def consolidate_apply(body = nil, request_options: nil, **fields)
           call_op("memory.consolidate_apply", body, fields, request_options)
         end
 
-        # `memory.copy_rule.delete` (writer, writes, Idempotency-Key, experimental).
+        # `memory.copy_rule.delete` (writer, Idempotency-Key, experimental).
         # Delete a copy rule. No memory is deleted.
         # Required: org, namespace, rule_id.
         def copy_rule_delete(body = nil, request_options: nil, **fields)
@@ -2437,49 +2530,49 @@ module ClickHouse
           call_op("memory.copy_rule.list", body, fields, request_options)
         end
 
-        # `memory.copy_rule.run` (writer, writes, experimental).
+        # `memory.copy_rule.run` (writer, experimental).
         # Preview a copy rule memory by memory, or with `dry_run: false` propose each new match.
         # Required: org, namespace, rule_id.
         def copy_rule_run(body = nil, request_options: nil, **fields)
           call_op("memory.copy_rule.run", body, fields, request_options)
         end
 
-        # `memory.copy_rule.set` (writer, writes, Idempotency-Key, experimental).
+        # `memory.copy_rule.set` (writer, Idempotency-Key, experimental).
         # Save a copy rule in the namespace it writes into, or consent to its schedule; a
         # Required: org, namespace, rule_id, from_namespace, conditions.
         def copy_rule_set(body = nil, request_options: nil, **fields)
           call_op("memory.copy_rule.set", body, fields, request_options)
         end
 
-        # `memory.copy_to` (writer, writes, experimental).
+        # `memory.copy_to` (writer, experimental).
         # Self-service copy of a memory into another namespace.
         # Required: from_org, from_namespace, memory_key, to_namespace.
         def copy_to(body = nil, request_options: nil, **fields)
           call_op("memory.copy_to", body, fields, request_options)
         end
 
-        # `memory.cross_promote` (viewer, writes, experimental).
+        # `memory.cross_promote` (viewer, experimental).
         # Cross-namespace promotion with provenance.
         # Required: from_org, from_namespace, from_memory_id, to_namespace.
         def cross_promote(body = nil, request_options: nil, **fields)
           call_op("memory.cross_promote", body, fields, request_options)
         end
 
-        # `memory.dedup_collapse` (writer, writes, Idempotency-Key, experimental).
+        # `memory.dedup_collapse` (writer, Idempotency-Key, experimental).
         # Collapse every duplicate pair of a namespace onto its canonical — no
         # Required: org, namespace.
         def dedup_collapse(body = nil, request_options: nil, **fields)
           call_op("memory.dedup_collapse", body, fields, request_options)
         end
 
-        # `memory.dedup_list` (admin, writes, Idempotency-Key).
+        # `memory.dedup_list` (admin, Idempotency-Key).
         # List clusters of status='duplicate' rows in a namespace.
         # Required: org, namespace.
         def dedup_list(body = nil, request_options: nil, **fields)
           call_op("memory.dedup_list", body, fields, request_options)
         end
 
-        # `memory.dedup_resolve` (admin, writes, Idempotency-Key).
+        # `memory.dedup_resolve` (admin, Idempotency-Key).
         # Resolve one duplicate pair.
         # Required: org, namespace, canonical_id, duplicate_id, decision, confirm_canonical_key.
         def dedup_resolve(body = nil, request_options: nil, **fields)
@@ -2493,20 +2586,20 @@ module ClickHouse
           call_op("memory.definitions.disputes", body, fields, request_options)
         end
 
-        # `memory.definitions.list` (admin, writes, Idempotency-Key, experimental).
+        # `memory.definitions.list` (admin, Idempotency-Key, experimental).
         # The namespace's shared definitions and whether each is governed.
         # Required: org, namespace.
         def definitions_list(body = nil, request_options: nil, **fields)
           call_op("memory.definitions.list", body, fields, request_options)
         end
 
-        # `memory.delete` (writer, writes, Idempotency-Key).
+        # `memory.delete` (writer, Idempotency-Key).
         # Required: org, namespace, agent, memory_key.
         def delete(body = nil, request_options: nil, **fields)
           call_op("memory.delete", body, fields, request_options)
         end
 
-        # `memory.delete_version` (writer, writes, Idempotency-Key, experimental).
+        # `memory.delete_version` (writer, Idempotency-Key, experimental).
         # Required: org, namespace, agent, memory_key, version.
         def delete_version(body = nil, request_options: nil, **fields)
           call_op("memory.delete_version", body, fields, request_options)
@@ -2518,7 +2611,7 @@ module ClickHouse
           call_op("memory.demonstrate", body, fields, request_options)
         end
 
-        # `memory.demote` (admin, writes, Idempotency-Key, experimental).
+        # `memory.demote` (admin, Idempotency-Key, experimental).
         # Required: org, namespace, memory_key.
         def demote(body = nil, request_options: nil, **fields)
           call_op("memory.demote", body, fields, request_options)
@@ -2544,14 +2637,14 @@ module ClickHouse
           call_op("memory.export_evidence", body, fields, request_options)
         end
 
-        # `memory.exposure_summary` (admin, writes, Idempotency-Key, experimental).
+        # `memory.exposure_summary` (admin, Idempotency-Key, experimental).
         # Per-(actor, agent) distinct memory keys returned by reads of a
         # Required: org, namespace.
         def exposure_summary(body = nil, request_options: nil, **fields)
           call_op("memory.exposure_summary", body, fields, request_options)
         end
 
-        # `memory.extraction_retry_mine` (writer, writes, Idempotency-Key, experimental).
+        # `memory.extraction_retry_mine` (writer, Idempotency-Key, experimental).
         # Replay your failed deferred memory.set_from_messages batches once more, by queue_id.
         # Required: org, namespace, queue_ids.
         def extraction_retry_mine(body = nil, request_options: nil, **fields)
@@ -2604,20 +2697,20 @@ module ClickHouse
           call_op("memory.history", body, fields, request_options)
         end
 
-        # `memory.import` (writer, writes, Idempotency-Key, experimental).
+        # `memory.import` (writer, Idempotency-Key, experimental).
         # Import items another memory system distilled, through every check a write makes.
         # Required: org, namespace, agent, entries.
         def import(body = nil, request_options: nil, **fields)
           call_op("memory.import", body, fields, request_options)
         end
 
-        # `memory.import_curated` (writer, writes, experimental).
+        # `memory.import_curated` (writer, experimental).
         # Required: org, namespace, content.
         def import_curated(body = nil, request_options: nil, **fields)
           call_op("memory.import_curated", body, fields, request_options)
         end
 
-        # `memory.import_evidence` (writer, writes).
+        # `memory.import_evidence` (writer).
         # Required: org, namespace, agent.
         def import_evidence(body = nil, request_options: nil, **fields)
           call_op("memory.import_evidence", body, fields, request_options)
@@ -2637,7 +2730,7 @@ module ClickHouse
           call_op("memory.instructions_plan", body, fields, request_options)
         end
 
-        # `memory.instructions_sync` (viewer, writes, Idempotency-Key, experimental).
+        # `memory.instructions_sync` (viewer, Idempotency-Key, experimental).
         # Record which memories a repository's instruction files carry at one default-branch
         # Required: org, repo.
         def instructions_sync(body = nil, request_options: nil, **fields)
@@ -2657,7 +2750,7 @@ module ClickHouse
           call_op("memory.lineage", body, fields, request_options)
         end
 
-        # `memory.link` (writer, writes).
+        # `memory.link` (writer).
         # Author an explicit edge between two memories (or two entities).
         # Required: org, namespace, from_key, to_key.
         def link(body = nil, request_options: nil, **fields)
@@ -2671,28 +2764,28 @@ module ClickHouse
           call_op("memory.list", body, fields, request_options)
         end
 
-        # `memory.lock` (writer, writes, experimental).
+        # `memory.lock` (writer, experimental).
         # Lock one row, refusing a changed source with retryable 503
         # Required: org, namespace, agent, memory_key, reason.
         def lock(body = nil, request_options: nil, **fields)
           call_op("memory.lock", body, fields, request_options)
         end
 
-        # `memory.move` (writer, writes).
+        # `memory.move` (writer).
         # Rename `from_key` to `to_key`, leaving the old key answering.
         # Required: org, namespace, agent, from_key, to_key.
         def move(body = nil, request_options: nil, **fields)
           call_op("memory.move", body, fields, request_options)
         end
 
-        # `memory.outcome` (writer, writes, experimental).
+        # `memory.outcome` (writer, experimental).
         # External outcome signal for a memory row.
         # Required: org, namespace, outcome.
         def outcome(body = nil, request_options: nil, **fields)
           call_op("memory.outcome", body, fields, request_options)
         end
 
-        # `memory.outcome_run` (writer, writes).
+        # `memory.outcome_run` (writer).
         # Apply one outcome to many recalled memories in a single call — the bulk
         # Required: org, namespace, outcome.
         def outcome_run(body = nil, request_options: nil, **fields)
@@ -2713,20 +2806,20 @@ module ClickHouse
           call_op("memory.owner_report", body, fields, request_options)
         end
 
-        # `memory.pin` (writer, writes, Idempotency-Key, experimental).
+        # `memory.pin` (writer, Idempotency-Key, experimental).
         # Required: org, namespace, agent, memory_key, value.
         def pin(body = nil, request_options: nil, **fields)
           call_op("memory.pin", body, fields, request_options)
         end
 
-        # `memory.promote` (admin, writes, experimental).
+        # `memory.promote` (admin, experimental).
         # Promote a single source memory to the namespace's shared layer.
         # Required: org, namespace, agent, memory_key.
         def promote(body = nil, request_options: nil, **fields)
           call_op("memory.promote", body, fields, request_options)
         end
 
-        # `memory.proposal_decide` (writer, writes, Idempotency-Key, experimental).
+        # `memory.proposal_decide` (writer, Idempotency-Key, experimental).
         # Required: org, namespace, memory_keys, decision.
         def proposal_decide(body = nil, request_options: nil, **fields)
           call_op("memory.proposal_decide", body, fields, request_options)
@@ -2771,26 +2864,26 @@ module ClickHouse
           call_op("memory.record.query", body, fields, request_options)
         end
 
-        # `memory.record.write` (writer, writes).
+        # `memory.record.write` (writer).
         # Required: org, namespace, schema_name, fields.
         def record_write(body = nil, request_options: nil, **fields)
           call_op("memory.record.write", body, fields, request_options)
         end
 
-        # `memory.redact` (admin, writes, Idempotency-Key, experimental).
+        # `memory.redact` (admin, Idempotency-Key, experimental).
         # Scrub the value of a historical memory row, preserving its audit entry.
         # Required: org, memory_id, version.
         def redact(body = nil, request_options: nil, **fields)
           call_op("memory.redact", body, fields, request_options)
         end
 
-        # `memory.reindex` (admin, writes, Idempotency-Key, experimental).
+        # `memory.reindex` (admin, Idempotency-Key, experimental).
         # Required: org, namespace.
         def reindex(body = nil, request_options: nil, **fields)
           call_op("memory.reindex", body, fields, request_options)
         end
 
-        # `memory.reject` (writer, writes, Idempotency-Key, experimental).
+        # `memory.reject` (writer, Idempotency-Key, experimental).
         # Mark a memory as explicitly rejected (extractor / user review decided the
         # Required: org, namespace, agent, memory_key.
         def reject(body = nil, request_options: nil, **fields)
@@ -2804,14 +2897,14 @@ module ClickHouse
           call_op("memory.related", body, fields, request_options)
         end
 
-        # `memory.resolve_orphan_duplicates` (writer, writes, Idempotency-Key).
+        # `memory.resolve_orphan_duplicates` (writer, Idempotency-Key).
         # Scan (org, namespace) for orphaned duplicate rows and re-activate them.
         # Required: org, namespace.
         def resolve_orphan_duplicates(body = nil, request_options: nil, **fields)
           call_op("memory.resolve_orphan_duplicates", body, fields, request_options)
         end
 
-        # `memory.restore` (writer, writes, Idempotency-Key).
+        # `memory.restore` (writer, Idempotency-Key).
         # Reverse automatic retirement when no deletion or erasure refusal blocks the value.
         # Required: org, namespace, agent, memory_key.
         def restore(body = nil, request_options: nil, **fields)
@@ -2839,13 +2932,13 @@ module ClickHouse
           call_op("memory.search_trace_log", body, fields, request_options)
         end
 
-        # `memory.set` (writer, writes, Idempotency-Key).
+        # `memory.set` (writer, Idempotency-Key).
         # Required: org, namespace, agent, memory_key, value.
         def set(body = nil, request_options: nil, **fields)
           call_op("memory.set", body, fields, request_options)
         end
 
-        # `memory.set_from_messages` (writer, writes).
+        # `memory.set_from_messages` (writer).
         # Run LLM extraction on `messages` and write the extracted facts.
         # Required: org, namespace, agent, messages.
         def set_from_messages(body = nil, request_options: nil, **fields)
@@ -2866,7 +2959,7 @@ module ClickHouse
           call_op("memory.statuses", body, fields, request_options)
         end
 
-        # `memory.sweep_expired` (admin, writes, Idempotency-Key, experimental).
+        # `memory.sweep_expired` (admin, Idempotency-Key, experimental).
         # Run one expiry-sweep pass now — the same pass the
         # Required: org, namespace.
         def sweep_expired(body = nil, request_options: nil, **fields)
@@ -2880,56 +2973,56 @@ module ClickHouse
           call_op("memory.timeline", body, fields, request_options)
         end
 
-        # `memory.touch` (writer, writes, experimental).
+        # `memory.touch` (writer, experimental).
         # Change only a memory's expiry: set a new TTL (`ttl_seconds`) or clear
         # Required: org, namespace, agent.
         def touch(body = nil, request_options: nil, **fields)
           call_op("memory.touch", body, fields, request_options)
         end
 
-        # `memory.unlock` (admin, writes, Idempotency-Key, experimental).
+        # `memory.unlock` (admin, Idempotency-Key, experimental).
         # Unlock one row, refusing a changed source with retryable 503
         # Required: org, namespace, agent, memory_key.
         def unlock(body = nil, request_options: nil, **fields)
           call_op("memory.unlock", body, fields, request_options)
         end
 
-        # `memory.unpin` (admin, writes, Idempotency-Key, experimental).
+        # `memory.unpin` (admin, Idempotency-Key, experimental).
         # Remove the write-time pin from one live memory.
         # Required: org, namespace, agent, memory_key.
         def unpin(body = nil, request_options: nil, **fields)
           call_op("memory.unpin", body, fields, request_options)
         end
 
-        # `memory.update` (writer, writes).
+        # `memory.update` (writer).
         # Update a fact by key; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call.
         # Required: org, namespace, memory_key.
         def update(body = nil, request_options: nil, **fields)
           call_op("memory.update", body, fields, request_options)
         end
 
-        # `memory.update_by_id` (writer, writes, Idempotency-Key).
+        # `memory.update_by_id` (writer, Idempotency-Key).
         # Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call.
         # Required: org, memory_id.
         def update_by_id(body = nil, request_options: nil, **fields)
           call_op("memory.update_by_id", body, fields, request_options)
         end
 
-        # `memory.user_corrections.accept` (writer, writes, Idempotency-Key, experimental).
+        # `memory.user_corrections.accept` (writer, Idempotency-Key, experimental).
         # Accept one of the caller's offers, on the user's yes: pin the correction as a memory
         # Required: org, namespace, agent, offer_id.
         def user_corrections_accept(body = nil, request_options: nil, **fields)
           call_op("memory.user_corrections.accept", body, fields, request_options)
         end
 
-        # `memory.user_corrections.decline` (writer, writes, Idempotency-Key, experimental).
+        # `memory.user_corrections.decline` (writer, Idempotency-Key, experimental).
         # Decline one of the caller's offers, on the user's no: it is not offered again until
         # Required: org, namespace, offer_id.
         def user_corrections_decline(body = nil, request_options: nil, **fields)
           call_op("memory.user_corrections.decline", body, fields, request_options)
         end
 
-        # `memory.user_corrections.dismiss` (writer, writes, Idempotency-Key, experimental).
+        # `memory.user_corrections.dismiss` (writer, Idempotency-Key, experimental).
         # Dismiss user corrections: one event, or the corrections of a served memory that
         # Required: org, namespace.
         def user_corrections_dismiss(body = nil, request_options: nil, **fields)
@@ -2943,14 +3036,14 @@ module ClickHouse
           call_op("memory.user_corrections.list", body, fields, request_options)
         end
 
-        # `memory.user_corrections.undecline` (writer, writes, Idempotency-Key, experimental).
+        # `memory.user_corrections.undecline` (writer, Idempotency-Key, experimental).
         # Undo the caller's declines of an offer, so it is offered again while it is open.
         # Required: org, namespace, subject.
         def user_corrections_undecline(body = nil, request_options: nil, **fields)
           call_op("memory.user_corrections.undecline", body, fields, request_options)
         end
 
-        # `memory.verify` (writer, writes, Idempotency-Key).
+        # `memory.verify` (writer, Idempotency-Key).
         # Attest or revoke, refusing content other than `if_match_sha256` with 409
         # Required: org.
         def verify(body = nil, request_options: nil, **fields)
@@ -2960,7 +3053,7 @@ module ClickHouse
 
       # The `memory_schema.*` operations.
       class MemorySchemaOps < OpGroup
-        # `memory_schema.approve` (admin, writes, experimental).
+        # `memory_schema.approve` (admin, experimental).
         # Required: org, namespace, name, decision.
         def approve(body = nil, request_options: nil, **fields)
           call_op("memory_schema.approve", body, fields, request_options)
@@ -2972,13 +3065,13 @@ module ClickHouse
           call_op("memory_schema.list", body, fields, request_options)
         end
 
-        # `memory_schema.propose` (writer, writes, experimental).
+        # `memory_schema.propose` (writer, experimental).
         # Required: org, namespace, name, fields.
         def propose(body = nil, request_options: nil, **fields)
           call_op("memory_schema.propose", body, fields, request_options)
         end
 
-        # `memory_schema.register` (admin, writes).
+        # `memory_schema.register` (admin).
         # Required: org, namespace, name, fields.
         def register(body = nil, request_options: nil, **fields)
           call_op("memory_schema.register", body, fields, request_options)
@@ -3016,14 +3109,14 @@ module ClickHouse
           call_op("namespace.browse", body, fields, request_options)
         end
 
-        # `namespace.cancel_request` (viewer, writes, Idempotency-Key, experimental).
+        # `namespace.cancel_request` (viewer, Idempotency-Key, experimental).
         # Withdraw the caller's own pending elevation request.
         # Required: org, namespace.
         def cancel_request(body = nil, request_options: nil, **fields)
           call_op("namespace.cancel_request", body, fields, request_options)
         end
 
-        # `namespace.delete` (admin, writes, Idempotency-Key, experimental).
+        # `namespace.delete` (admin, Idempotency-Key, experimental).
         # Required: org, namespace.
         def delete(body = nil, request_options: nil, **fields)
           call_op("namespace.delete", body, fields, request_options)
@@ -3054,7 +3147,7 @@ module ClickHouse
           call_op("namespace.guide_history", body, fields, request_options)
         end
 
-        # `namespace.guide_set` (writer, writes, Idempotency-Key, experimental).
+        # `namespace.guide_set` (writer, Idempotency-Key, experimental).
         # Required: org, namespace, content, expected_revision.
         def guide_set(body = nil, request_options: nil, **fields)
           call_op("namespace.guide_set", body, fields, request_options)
@@ -3074,19 +3167,19 @@ module ClickHouse
           call_op("namespace.inventory", body, fields, request_options)
         end
 
-        # `namespace.join` (viewer, writes, Idempotency-Key, experimental).
+        # `namespace.join` (viewer, Idempotency-Key, experimental).
         # Required: org, namespace.
         def join(body = nil, request_options: nil, **fields)
           call_op("namespace.join", body, fields, request_options)
         end
 
-        # `namespace.leave` (viewer, writes, Idempotency-Key, experimental).
+        # `namespace.leave` (viewer, Idempotency-Key, experimental).
         # Required: org, namespace.
         def leave(body = nil, request_options: nil, **fields)
           call_op("namespace.leave", body, fields, request_options)
         end
 
-        # `namespace.list` (org_admin, writes, Idempotency-Key, experimental).
+        # `namespace.list` (org_admin, Idempotency-Key, experimental).
         # Required: org.
         def list(body = nil, request_options: nil, **fields)
           call_op("namespace.list", body, fields, request_options)
@@ -3110,40 +3203,40 @@ module ClickHouse
           call_op("namespace.list_ontology", body, fields, request_options)
         end
 
-        # `namespace.mark_seen` (viewer, writes, Idempotency-Key, experimental).
+        # `namespace.mark_seen` (viewer, Idempotency-Key, experimental).
         # Required: org, namespace.
         def mark_seen(body = nil, request_options: nil, **fields)
           call_op("namespace.mark_seen", body, fields, request_options)
         end
 
-        # `namespace.register` (viewer, writes, Idempotency-Key).
+        # `namespace.register` (viewer, Idempotency-Key).
         # Required: org, namespace, owner_email.
         def register(body = nil, request_options: nil, **fields)
           call_op("namespace.register", body, fields, request_options)
         end
 
-        # `namespace.register_category` (writer, writes, experimental).
+        # `namespace.register_category` (writer, experimental).
         # Register a category in a namespace. Its description + summary are
         # Required: org, namespace, name.
         def register_category(body = nil, request_options: nil, **fields)
           call_op("namespace.register_category", body, fields, request_options)
         end
 
-        # `namespace.register_ontology` (admin, writes, Idempotency-Key).
+        # `namespace.register_ontology` (admin, Idempotency-Key).
         # Register an entity type or relation verb for a namespace.
         # Required: org, namespace, kind, name.
         def register_ontology(body = nil, request_options: nil, **fields)
           call_op("namespace.register_ontology", body, fields, request_options)
         end
 
-        # `namespace.restore` (viewer, writes, Idempotency-Key, experimental).
+        # `namespace.restore` (viewer, Idempotency-Key, experimental).
         # Restore a snapshot payload into a target namespace.
         # Required: org, target_namespace, payload.
         def restore(body = nil, request_options: nil, **fields)
           call_op("namespace.restore", body, fields, request_options)
         end
 
-        # `namespace.rollback` (admin, writes, experimental).
+        # `namespace.rollback` (admin, experimental).
         # Return every memory head in a namespace to the version it had at
         # Required: org, namespace, as_of.
         def rollback(body = nil, request_options: nil, **fields)
@@ -3156,7 +3249,7 @@ module ClickHouse
           call_op("namespace.search_categories", body, fields, request_options)
         end
 
-        # `namespace.snapshot` (admin, writes, Idempotency-Key, experimental).
+        # `namespace.snapshot` (admin, Idempotency-Key, experimental).
         # Freeze a namespace's curated state as a portable JSON payload.
         # Required: org, namespace.
         def snapshot(body = nil, request_options: nil, **fields)
@@ -3184,7 +3277,7 @@ module ClickHouse
           call_op("namespace.tune", body, fields, request_options)
         end
 
-        # `namespace.tune_apply` (writer, writes, Idempotency-Key, experimental).
+        # `namespace.tune_apply` (writer, Idempotency-Key, experimental).
         # Apply the guide and category drafts of `namespace.tune` that a person reviewed,
         # Required: org, namespace, proposals.
         def tune_apply(body = nil, request_options: nil, **fields)
@@ -3208,13 +3301,13 @@ module ClickHouse
 
       # The `observe.*` operations.
       class ObserveOps < OpGroup
-        # `observe.crystallize` (writer, writes, Idempotency-Key).
+        # `observe.crystallize` (writer, Idempotency-Key).
         # Required: org, namespace, agent.
         def crystallize(body = nil, request_options: nil, **fields)
           call_op("observe.crystallize", body, fields, request_options)
         end
 
-        # `observe.record` (writer, writes, Idempotency-Key).
+        # `observe.record` (writer, Idempotency-Key).
         # Required: org, namespace, agent, tool_name.
         def record(body = nil, request_options: nil, **fields)
           call_op("observe.record", body, fields, request_options)
@@ -3229,7 +3322,7 @@ module ClickHouse
           call_op("ops.capabilities", body, fields, request_options)
         end
 
-        # `ops.health` (org_admin, writes, Idempotency-Key).
+        # `ops.health` (org_admin, Idempotency-Key).
         # Required: org.
         def health(body = nil, request_options: nil, **fields)
           call_op("ops.health", body, fields, request_options)
@@ -3241,19 +3334,19 @@ module ClickHouse
           call_op("ops.incidents", body, fields, request_options)
         end
 
-        # `ops.projection_failures.list` (org_admin, writes, Idempotency-Key, experimental).
+        # `ops.projection_failures.list` (org_admin, Idempotency-Key, experimental).
         # Required: org.
         def projection_failures_list(body = nil, request_options: nil, **fields)
           call_op("ops.projection_failures.list", body, fields, request_options)
         end
 
-        # `ops.projection_failures.resolve` (org_admin, writes, Idempotency-Key, experimental).
+        # `ops.projection_failures.resolve` (org_admin, Idempotency-Key, experimental).
         # Required: org, failure_ids.
         def projection_failures_resolve(body = nil, request_options: nil, **fields)
           call_op("ops.projection_failures.resolve", body, fields, request_options)
         end
 
-        # `ops.projection_failures.retry` (org_admin, writes, Idempotency-Key, experimental).
+        # `ops.projection_failures.retry` (org_admin, Idempotency-Key, experimental).
         # Required: org.
         def projection_failures_retry(body = nil, request_options: nil, **fields)
           call_op("ops.projection_failures.retry", body, fields, request_options)
@@ -3262,94 +3355,122 @@ module ClickHouse
 
       # The `org.*` operations.
       class OrgOps < OpGroup
-        # `org.create` (platform_admin, writes, Idempotency-Key, experimental).
+        # `org.create` (platform_admin, Idempotency-Key, experimental).
         # Required: name.
         def create(body = nil, request_options: nil, **fields)
           call_op("org.create", body, fields, request_options)
         end
 
-        # `org.delete` (platform_admin, writes, Idempotency-Key, experimental).
+        # `org.delete` (platform_admin, Idempotency-Key, experimental).
         # Required: name.
         def delete(body = nil, request_options: nil, **fields)
           call_op("org.delete", body, fields, request_options)
         end
 
-        # `org.get` (platform_admin, writes, Idempotency-Key, experimental).
+        # `org.domain.add` (org_admin, Idempotency-Key, experimental).
+        # Answer the DNS TXT record that proves the org holds a mail domain; nothing is
+        # Required: org, domain.
+        def domain_add(body = nil, request_options: nil, **fields)
+          call_op("org.domain.add", body, fields, request_options)
+        end
+
+        # `org.domain.list` (org_admin, Idempotency-Key, experimental).
+        # List the mail domains the org verified, each with when it was verified.
+        # Required: org.
+        def domain_list(body = nil, request_options: nil, **fields)
+          call_op("org.domain.list", body, fields, request_options)
+        end
+
+        # `org.domain.remove` (org_admin, Idempotency-Key, experimental).
+        # Release a mail domain the org verified: new sign-ins at it stop joining the org, and
+        # Required: org, domain.
+        def domain_remove(body = nil, request_options: nil, **fields)
+          call_op("org.domain.remove", body, fields, request_options)
+        end
+
+        # `org.domain.verify` (org_admin, Idempotency-Key, experimental).
+        # Record that the org holds a mail domain once DNS serves the TXT record org.domain.add
+        # Required: org, domain.
+        def domain_verify(body = nil, request_options: nil, **fields)
+          call_op("org.domain.verify", body, fields, request_options)
+        end
+
+        # `org.get` (platform_admin, Idempotency-Key, experimental).
         # Required: name.
         def get(body = nil, request_options: nil, **fields)
           call_op("org.get", body, fields, request_options)
         end
 
-        # `org.issuers.delete` (org_admin, writes, Idempotency-Key, experimental).
+        # `org.issuers.delete` (org_admin, Idempotency-Key, experimental).
         # Remove one of the org's own end-user token issuers.
         # Required: org, issuer.
         def issuers_delete(body = nil, request_options: nil, **fields)
           call_op("org.issuers.delete", body, fields, request_options)
         end
 
-        # `org.issuers.get` (org_admin, writes, Idempotency-Key, experimental).
+        # `org.issuers.get` (org_admin, Idempotency-Key, experimental).
         # List the org's own end-user token issuers, enabled or not.
         # Required: org.
         def issuers_get(body = nil, request_options: nil, **fields)
           call_op("org.issuers.get", body, fields, request_options)
         end
 
-        # `org.issuers.set` (org_admin, writes, Idempotency-Key, experimental).
+        # `org.issuers.set` (org_admin, Idempotency-Key, experimental).
         # Register or change one of the org's own end-user token issuers.
         # Required: org, issuer.
         def issuers_set(body = nil, request_options: nil, **fields)
           call_op("org.issuers.set", body, fields, request_options)
         end
 
-        # `org.list` (platform_admin, writes, Idempotency-Key, experimental).
+        # `org.list` (platform_admin, Idempotency-Key, experimental).
         def list(body = nil, request_options: nil, **fields)
           call_op("org.list", body, fields, request_options)
         end
 
-        # `org.model_calls` (org_admin, writes, Idempotency-Key, experimental).
+        # `org.model_calls` (org_admin, Idempotency-Key, experimental).
         # Required: org.
         def model_calls(body = nil, request_options: nil, **fields)
           call_op("org.model_calls", body, fields, request_options)
         end
 
-        # `org.retention` (org_admin, writes, Idempotency-Key, experimental).
+        # `org.retention` (org_admin, Idempotency-Key, experimental).
         # Required: org.
         def retention(body = nil, request_options: nil, **fields)
           call_op("org.retention", body, fields, request_options)
         end
 
-        # `org.set_model_calls` (org_admin, writes, Idempotency-Key, experimental).
+        # `org.set_model_calls` (org_admin, Idempotency-Key, experimental).
         # Required: org, enabled.
         def set_model_calls(body = nil, request_options: nil, **fields)
           call_op("org.set_model_calls", body, fields, request_options)
         end
 
-        # `org.set_retention` (org_admin, writes, Idempotency-Key, experimental).
+        # `org.set_retention` (org_admin, Idempotency-Key, experimental).
         # Required: org, retention_days.
         def set_retention(body = nil, request_options: nil, **fields)
           call_op("org.set_retention", body, fields, request_options)
         end
 
-        # `org.sso.delete` (org_admin, writes, Idempotency-Key, experimental).
+        # `org.sso.delete` (org_admin, Idempotency-Key, experimental).
         # Required: org, connection_id.
         def sso_delete(body = nil, request_options: nil, **fields)
           call_op("org.sso.delete", body, fields, request_options)
         end
 
-        # `org.sso.get` (org_admin, writes, Idempotency-Key, experimental).
+        # `org.sso.get` (org_admin, Idempotency-Key, experimental).
         # Required: org.
         def sso_get(body = nil, request_options: nil, **fields)
           call_op("org.sso.get", body, fields, request_options)
         end
 
-        # `org.sso.set` (org_admin, writes, Idempotency-Key, experimental).
+        # `org.sso.set` (org_admin, Idempotency-Key, experimental).
         # A field left out keeps its stored value on a change, or takes its default on a create.
         # Required: org.
         def sso_set(body = nil, request_options: nil, **fields)
           call_op("org.sso.set", body, fields, request_options)
         end
 
-        # `org.update` (platform_admin, writes, Idempotency-Key, experimental).
+        # `org.update` (platform_admin, Idempotency-Key, experimental).
         # Required: name, version.
         def update(body = nil, request_options: nil, **fields)
           call_op("org.update", body, fields, request_options)
@@ -3371,7 +3492,7 @@ module ClickHouse
           call_op("policy.decisions", body, fields, request_options)
         end
 
-        # `policy.delete` (admin, writes, Idempotency-Key, experimental).
+        # `policy.delete` (admin, Idempotency-Key, experimental).
         # Required: org, namespace, policy_id.
         def delete(body = nil, request_options: nil, **fields)
           call_op("policy.delete", body, fields, request_options)
@@ -3383,7 +3504,7 @@ module ClickHouse
           call_op("policy.list", body, fields, request_options)
         end
 
-        # `policy.set` (admin, writes, Idempotency-Key, experimental).
+        # `policy.set` (admin, Idempotency-Key, experimental).
         # Required: org, namespace, policy_id, effect, actions, condition.
         def set(body = nil, request_options: nil, **fields)
           call_op("policy.set", body, fields, request_options)
@@ -3392,19 +3513,19 @@ module ClickHouse
 
       # The `procedure.*` operations.
       class ProcedureOps < OpGroup
-        # `procedure.add` (writer, writes).
+        # `procedure.add` (writer).
         # Required: org, namespace, name, situation, steps.
         def add(body = nil, request_options: nil, **fields)
           call_op("procedure.add", body, fields, request_options)
         end
 
-        # `procedure.evolve` (writer, writes, experimental).
+        # `procedure.evolve` (writer, experimental).
         # Required: org, namespace, memory_key.
         def evolve(body = nil, request_options: nil, **fields)
           call_op("procedure.evolve", body, fields, request_options)
         end
 
-        # `procedure.fork` (writer, writes, experimental).
+        # `procedure.fork` (writer, experimental).
         # Copy a procedure from a namespace the caller can read into the
         # Required: org, namespace, from_namespace, memory_key.
         def fork(body = nil, request_options: nil, **fields)
@@ -3429,13 +3550,13 @@ module ClickHouse
           call_op("procedure.match", body, fields, request_options)
         end
 
-        # `procedure.record_run` (writer, writes, experimental).
+        # `procedure.record_run` (writer, experimental).
         # Required: org, namespace, memory_key.
         def record_run(body = nil, request_options: nil, **fields)
           call_op("procedure.record_run", body, fields, request_options)
         end
 
-        # `procedure.revise` (writer, writes, experimental).
+        # `procedure.revise` (writer, experimental).
         # Required: org, namespace, memory_key, graph.
         def revise(body = nil, request_options: nil, **fields)
           call_op("procedure.revise", body, fields, request_options)
@@ -3451,7 +3572,7 @@ module ClickHouse
           call_op("profile.activity", body, fields, request_options)
         end
 
-        # `profile.append` (writer, writes, experimental).
+        # `profile.append` (writer, experimental).
         # Required: org, namespace, agent, label, addition.
         def append(body = nil, request_options: nil, **fields)
           call_op("profile.append", body, fields, request_options)
@@ -3464,13 +3585,13 @@ module ClickHouse
           call_op("profile.render", body, fields, request_options)
         end
 
-        # `profile.replace` (writer, writes, Idempotency-Key, experimental).
+        # `profile.replace` (writer, Idempotency-Key, experimental).
         # Required: org, namespace, agent, label, old, new.
         def replace(body = nil, request_options: nil, **fields)
           call_op("profile.replace", body, fields, request_options)
         end
 
-        # `profile.set` (writer, writes, Idempotency-Key, experimental).
+        # `profile.set` (writer, Idempotency-Key, experimental).
         # Required: org, namespace, agent, label, value.
         def set(body = nil, request_options: nil, **fields)
           call_op("profile.set", body, fields, request_options)
@@ -3485,7 +3606,7 @@ module ClickHouse
 
       # The `profile_schema.*` operations.
       class ProfileSchemaOps < OpGroup
-        # `profile_schema.clear` (admin, writes, Idempotency-Key, experimental).
+        # `profile_schema.clear` (admin, Idempotency-Key, experimental).
         # Required: org, namespace.
         def clear(body = nil, request_options: nil, **fields)
           call_op("profile_schema.clear", body, fields, request_options)
@@ -3497,7 +3618,7 @@ module ClickHouse
           call_op("profile_schema.get", body, fields, request_options)
         end
 
-        # `profile_schema.set` (admin, writes, Idempotency-Key, experimental).
+        # `profile_schema.set` (admin, Idempotency-Key, experimental).
         # Required: org, namespace, json_schema.
         def set(body = nil, request_options: nil, **fields)
           call_op("profile_schema.set", body, fields, request_options)
@@ -3506,7 +3627,13 @@ module ClickHouse
 
       # The `run.*` operations.
       class RunOps < OpGroup
-        # `run.begin` (writer, writes, Idempotency-Key).
+        # `run.active` (viewer, read-only, experimental).
+        # Required: org, namespace.
+        def active(body = nil, request_options: nil, **fields)
+          call_op("run.active", body, fields, request_options)
+        end
+
+        # `run.begin` (writer, Idempotency-Key).
         # Required: org, namespace, agent, goal.
         def begin(body = nil, request_options: nil, **fields)
           call_op("run.begin", body, fields, request_options)
@@ -3519,7 +3646,7 @@ module ClickHouse
           call_op("run.compare_revisions", body, fields, request_options)
         end
 
-        # `run.complete` (writer, writes).
+        # `run.complete` (writer).
         # Required: org, namespace, run_id, status.
         def complete(body = nil, request_options: nil, **fields)
           call_op("run.complete", body, fields, request_options)
@@ -3531,11 +3658,18 @@ module ClickHouse
           call_op("run.get", body, fields, request_options)
         end
 
-        # `run.grade` (writer, writes, Idempotency-Key, experimental).
+        # `run.grade` (writer, Idempotency-Key, experimental).
         # A verdict on a CLOSED run, usually days after it —
         # Required: org, namespace, grade.
         def grade(body = nil, request_options: nil, **fields)
           call_op("run.grade", body, fields, request_options)
+        end
+
+        # `run.intent` (writer, Idempotency-Key, experimental).
+        # Record what a run is changing (files, symbols, a diff) and hear of the other active
+        # Required: org, namespace.
+        def intent(body = nil, request_options: nil, **fields)
+          call_op("run.intent", body, fields, request_options)
         end
 
         # `run.list` (viewer, read-only).
@@ -3544,7 +3678,7 @@ module ClickHouse
           call_op("run.list", body, fields, request_options)
         end
 
-        # `run.progress` (writer, writes, Idempotency-Key, experimental).
+        # `run.progress` (writer, Idempotency-Key, experimental).
         # Required: org, namespace, run_id.
         def progress(body = nil, request_options: nil, **fields)
           call_op("run.progress", body, fields, request_options)
@@ -3557,7 +3691,7 @@ module ClickHouse
           call_op("run.reliance", body, fields, request_options)
         end
 
-        # `run.retract_credit` (writer, writes, Idempotency-Key, experimental).
+        # `run.retract_credit` (writer, Idempotency-Key, experimental).
         # Cancel the usage credit of one run, or of the caller's labels over at most 30 days.
         # Required: org, namespace.
         def retract_credit(body = nil, request_options: nil, **fields)
@@ -3584,7 +3718,7 @@ module ClickHouse
 
       # The `session.*` operations.
       class SessionOps < OpGroup
-        # `session.brief_delete` (writer, writes, Idempotency-Key, experimental).
+        # `session.brief_delete` (writer, Idempotency-Key, experimental).
         # Required: org, namespace, agent, brief_key.
         def brief_delete(body = nil, request_options: nil, **fields)
           call_op("session.brief_delete", body, fields, request_options)
@@ -3603,7 +3737,7 @@ module ClickHouse
           call_op("session.brief_list", body, fields, request_options)
         end
 
-        # `session.brief_save` (writer, writes, Idempotency-Key, experimental).
+        # `session.brief_save` (writer, Idempotency-Key, experimental).
         # Revise (or start) one brief. Give `events` (what happened since the
         # Required: org, namespace, agent.
         def brief_save(body = nil, request_options: nil, **fields)
@@ -3620,21 +3754,21 @@ module ClickHouse
           call_op("skill.check", body, fields, request_options)
         end
 
-        # `skill.decide` (admin, writes, Idempotency-Key, experimental).
+        # `skill.decide` (admin, Idempotency-Key, experimental).
         # Publish or reject a revision of a namespace's skill, or archive the skill.
         # Required: org, namespace, name, decision.
         def decide(body = nil, request_options: nil, **fields)
           call_op("skill.decide", body, fields, request_options)
         end
 
-        # `skill.delete` (admin, writes, Idempotency-Key, experimental).
+        # `skill.delete` (admin, Idempotency-Key, experimental).
         # Delete one revision of a namespace's skill, or the whole skill.
         # Required: org, namespace, name.
         def delete(body = nil, request_options: nil, **fields)
           call_op("skill.delete", body, fields, request_options)
         end
 
-        # `skill.fork` (writer, writes, Idempotency-Key, experimental).
+        # `skill.fork` (writer, Idempotency-Key, experimental).
         # Copy another namespace's published skill into this namespace as its next draft.
         # Required: org, namespace, from_namespace, name.
         def fork(body = nil, request_options: nil, **fields)
@@ -3655,7 +3789,7 @@ module ClickHouse
           call_op("skill.list", body, fields, request_options)
         end
 
-        # `skill.save` (writer, writes, Idempotency-Key, experimental).
+        # `skill.save` (writer, Idempotency-Key, experimental).
         # Save a skill folder as the next draft revision of the namespace's skill.
         # Required: org, namespace, files.
         def save(body = nil, request_options: nil, **fields)
@@ -3672,7 +3806,7 @@ module ClickHouse
 
       # The `stewardship.*` operations.
       class StewardshipOps < OpGroup
-        # `stewardship.assign` (admin, writes, Idempotency-Key, experimental).
+        # `stewardship.assign` (admin, Idempotency-Key, experimental).
         # Name who answers for a shared memory or a document and how often it is reviewed,
         # Required: org, namespace, target_kind.
         def assign(body = nil, request_options: nil, **fields)
@@ -3693,7 +3827,7 @@ module ClickHouse
           call_op("stewardship.list", body, fields, request_options)
         end
 
-        # `stewardship.review` (writer, writes, Idempotency-Key, experimental).
+        # `stewardship.review` (writer, Idempotency-Key, experimental).
         # Record a person's review of the content they read: that it is still right, that
         # Required: org, namespace, target_kind, result, if_match_sha256.
         def review(body = nil, request_options: nil, **fields)
@@ -3703,32 +3837,32 @@ module ClickHouse
 
       # The `task.*` operations.
       class TaskOps < OpGroup
-        # `task.accept` (writer, writes, experimental).
+        # `task.accept` (writer, experimental).
         # Required: org, namespace, task_id.
         def accept(body = nil, request_options: nil, **fields)
           call_op("task.accept", body, fields, request_options)
         end
 
-        # `task.block` (writer, writes, experimental).
+        # `task.block` (writer, experimental).
         # Required: org, namespace, task_id, fence, reason.
         def block(body = nil, request_options: nil, **fields)
           call_op("task.block", body, fields, request_options)
         end
 
-        # `task.cancel` (writer, writes, experimental).
+        # `task.cancel` (writer, experimental).
         # A transition anyone entitled may make, with a reason; ``fence`` is
         # Required: org, namespace, task_id, reason.
         def cancel(body = nil, request_options: nil, **fields)
           call_op("task.cancel", body, fields, request_options)
         end
 
-        # `task.claim` (writer, writes, experimental).
+        # `task.claim` (writer, experimental).
         # Required: org, namespace, task_id.
         def claim(body = nil, request_options: nil, **fields)
           call_op("task.claim", body, fields, request_options)
         end
 
-        # `task.complete` (writer, writes, experimental).
+        # `task.complete` (writer, experimental).
         # Required: org, namespace, task_id, fence.
         def complete(body = nil, request_options: nil, **fields)
           call_op("task.complete", body, fields, request_options)
@@ -3740,20 +3874,20 @@ module ClickHouse
           call_op("task.counts", body, fields, request_options)
         end
 
-        # `task.create` (writer, writes, Idempotency-Key, experimental).
+        # `task.create` (writer, Idempotency-Key, experimental).
         # ``namespace`` is the poster's own namespace; ``inbox`` the target.
         # Required: org, namespace, inbox, kind, title.
         def create(body = nil, request_options: nil, **fields)
           call_op("task.create", body, fields, request_options)
         end
 
-        # `task.defer` (writer, writes, experimental).
+        # `task.defer` (writer, experimental).
         # Required: org, namespace, task_id, fence, reason.
         def defer(body = nil, request_options: nil, **fields)
           call_op("task.defer", body, fields, request_options)
         end
 
-        # `task.fail` (writer, writes, experimental).
+        # `task.fail` (writer, experimental).
         # Required: org, namespace, task_id, fence, reason.
         def fail(body = nil, request_options: nil, **fields)
           call_op("task.fail", body, fields, request_options)
@@ -3765,7 +3899,7 @@ module ClickHouse
           call_op("task.get", body, fields, request_options)
         end
 
-        # `task.heartbeat` (writer, writes, Idempotency-Key, experimental).
+        # `task.heartbeat` (writer, Idempotency-Key, experimental).
         # Required: org, namespace, task_id, fence.
         def heartbeat(body = nil, request_options: nil, **fields)
           call_op("task.heartbeat", body, fields, request_options)
@@ -3784,46 +3918,46 @@ module ClickHouse
           call_op("task.list", body, fields, request_options)
         end
 
-        # `task.progress` (writer, writes, experimental).
+        # `task.progress` (writer, experimental).
         # Required: org, namespace, task_id, fence, note.
         def progress(body = nil, request_options: nil, **fields)
           call_op("task.progress", body, fields, request_options)
         end
 
-        # `task.pull` (writer, writes, experimental).
+        # `task.pull` (writer, experimental).
         # ``namespace`` is the inbox's owner namespace; the caller must be a
         # Required: org, namespace, inbox.
         def pull(body = nil, request_options: nil, **fields)
           call_op("task.pull", body, fields, request_options)
         end
 
-        # `task.reassign` (writer, writes, experimental).
+        # `task.reassign` (writer, experimental).
         # Required: org, namespace, task_id, to_inbox, reason.
         def reassign(body = nil, request_options: nil, **fields)
           call_op("task.reassign", body, fields, request_options)
         end
 
-        # `task.reopen` (writer, writes, experimental).
+        # `task.reopen` (writer, experimental).
         # A transition anyone entitled may make, with a reason; ``fence`` is
         # Required: org, namespace, task_id, reason.
         def reopen(body = nil, request_options: nil, **fields)
           call_op("task.reopen", body, fields, request_options)
         end
 
-        # `task.resume` (writer, writes, experimental).
+        # `task.resume` (writer, experimental).
         # A deferred task back to ``todo`` now, ahead of its ``resume_at``.
         # Required: org, namespace, task_id.
         def resume(body = nil, request_options: nil, **fields)
           call_op("task.resume", body, fields, request_options)
         end
 
-        # `task.unblock` (writer, writes, experimental).
+        # `task.unblock` (writer, experimental).
         # Required: org, namespace, task_id.
         def unblock(body = nil, request_options: nil, **fields)
           call_op("task.unblock", body, fields, request_options)
         end
 
-        # `task.update` (writer, writes, experimental).
+        # `task.update` (writer, experimental).
         # Edit the brief. ``if_match_version`` must equal the current row's
         # Required: org, namespace, task_id, if_match_version.
         def update(body = nil, request_options: nil, **fields)
@@ -3837,7 +3971,7 @@ module ClickHouse
           call_op("task.updates", body, fields, request_options)
         end
 
-        # `task.wont_do` (writer, writes, experimental).
+        # `task.wont_do` (writer, experimental).
         # A transition anyone entitled may make, with a reason; ``fence`` is
         # Required: org, namespace, task_id, reason.
         def wont_do(body = nil, request_options: nil, **fields)
@@ -3917,7 +4051,7 @@ module ClickHouse
           call_op("tracker.similar", body, fields, request_options)
         end
 
-        # `tracker.source.add` (writer, writes, experimental).
+        # `tracker.source.add` (writer, experimental).
         # Register a tracker source: a ClickHouse endpoint and database
         # Required: org, name, host, database, user, password, namespaces.
         def source_add(body = nil, request_options: nil, **fields)
@@ -3945,21 +4079,21 @@ module ClickHouse
           call_op("tracker.source.list", body, fields, request_options)
         end
 
-        # `tracker.source.remove` (writer, writes, Idempotency-Key, experimental).
+        # `tracker.source.remove` (writer, Idempotency-Key, experimental).
         # Retire a registered tracker source and its namespaces. An admin of
         # Required: org, name, confirm.
         def source_remove(body = nil, request_options: nil, **fields)
           call_op("tracker.source.remove", body, fields, request_options)
         end
 
-        # `tracker.source.rotate` (writer, writes, experimental).
+        # `tracker.source.rotate` (writer, experimental).
         # Replace a registered source's credential. An admin of every one
         # Required: org, name, user, password.
         def source_rotate(body = nil, request_options: nil, **fields)
           call_op("tracker.source.rotate", body, fields, request_options)
         end
 
-        # `tracker.source.set_mapping` (writer, writes, Idempotency-Key, experimental).
+        # `tracker.source.set_mapping` (writer, Idempotency-Key, experimental).
         # Change a registered tracker's mapping, with the same
         # Required: org, name.
         def source_set_mapping(body = nil, request_options: nil, **fields)
@@ -3976,7 +4110,7 @@ module ClickHouse
 
       # The `ui.*` operations.
       class UiOps < OpGroup
-        # `ui.vitals` (viewer, writes, Idempotency-Key, experimental).
+        # `ui.vitals` (viewer, Idempotency-Key, experimental).
         # Required: org, namespace, route.
         def vitals(body = nil, request_options: nil, **fields)
           call_op("ui.vitals", body, fields, request_options)
@@ -3985,28 +4119,28 @@ module ClickHouse
 
       # The `webhook.*` operations.
       class WebhookOps < OpGroup
-        # `webhook.deliveries` (admin, writes, Idempotency-Key, experimental).
+        # `webhook.deliveries` (admin, Idempotency-Key, experimental).
         # The namespace's webhook events of the last 3 days and their delivery state.
         # Required: org, namespace.
         def deliveries(body = nil, request_options: nil, **fields)
           call_op("webhook.deliveries", body, fields, request_options)
         end
 
-        # `webhook.list` (admin, writes, Idempotency-Key, experimental).
+        # `webhook.list` (admin, Idempotency-Key, experimental).
         # The namespace's memory webhooks.
         # Required: org, namespace.
         def list(body = nil, request_options: nil, **fields)
           call_op("webhook.list", body, fields, request_options)
         end
 
-        # `webhook.register` (admin, writes, Idempotency-Key, experimental).
+        # `webhook.register` (admin, Idempotency-Key, experimental).
         # Register a URL that is told when memory in the namespace changes.
         # Required: org, namespace, url, secret_ref.
         def register(body = nil, request_options: nil, **fields)
           call_op("webhook.register", body, fields, request_options)
         end
 
-        # `webhook.remove` (admin, writes, Idempotency-Key, experimental).
+        # `webhook.remove` (admin, Idempotency-Key, experimental).
         # Remove one memory webhook; none of its events is sent after the call, save a
         # Required: org, namespace, webhook_id.
         def remove(body = nil, request_options: nil, **fields)
@@ -4016,14 +4150,14 @@ module ClickHouse
 
       # The `working_memory.*` operations.
       class WorkingMemoryOps < OpGroup
-        # `working_memory.append` (writer, writes, experimental).
+        # `working_memory.append` (writer, experimental).
         # Append text to a working-memory block, creating it when missing.
         # Required: org, namespace, agent, addition.
         def append(body = nil, request_options: nil, **fields)
           call_op("working_memory.append", body, fields, request_options)
         end
 
-        # `working_memory.delete` (writer, writes, Idempotency-Key, experimental).
+        # `working_memory.delete` (writer, Idempotency-Key, experimental).
         # Required: org, namespace, agent.
         def delete(body = nil, request_options: nil, **fields)
           call_op("working_memory.delete", body, fields, request_options)
@@ -4041,13 +4175,13 @@ module ClickHouse
           call_op("working_memory.render", body, fields, request_options)
         end
 
-        # `working_memory.replace` (writer, writes, Idempotency-Key, experimental).
+        # `working_memory.replace` (writer, Idempotency-Key, experimental).
         # Required: org, namespace, agent, old.
         def replace(body = nil, request_options: nil, **fields)
           call_op("working_memory.replace", body, fields, request_options)
         end
 
-        # `working_memory.set` (writer, writes, Idempotency-Key).
+        # `working_memory.set` (writer, Idempotency-Key).
         # Overwrite one working-memory block.
         # Required: org, namespace, agent.
         def set(body = nil, request_options: nil, **fields)
@@ -4073,6 +4207,7 @@ module ClickHouse
         "cost" => CostOps,
         "curator" => CuratorOps,
         "decision" => DecisionOps,
+        "entity" => EntityOps,
         "erasure" => ErasureOps,
         "extraction_policy" => ExtractionPolicyOps,
         "facts" => FactsOps,
@@ -4170,6 +4305,10 @@ module ClickHouse
 
         def decision
           op_group("decision")
+        end
+
+        def entity
+          op_group("entity")
         end
 
         def erasure

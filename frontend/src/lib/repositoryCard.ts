@@ -410,14 +410,13 @@ export function retireAllMessage(repo: string, branches: readonly RetiredBranch[
  *  token and the page can retire, under the name the first of them is written with, which
  *  is the call's anchor. The server matches the repository's name exactly; a card groups
  *  names case-blind. */
-export function retireAllTargets<
-  T extends { repo: string; my_role?: string; unreadable_reason?: string | null },
->(branches: readonly T[], selfService = true): T[] {
+export function retireAllTargets<T extends { repo: string; my_role?: string; unreadable_reason?: string | null }>(
+  branches: readonly T[],
+  selfService = true,
+): T[] {
   // With `self_service` off `code.repos` lists only configured branches, which the server
   // refuses to retire (REPO_FROM_CONFIG). A branch this token does not name is refused too.
-  const mine = selfService
-    ? branches.filter((b) => b.my_role === "admin" && !maintainsOutOfScope(b))
-    : [];
+  const mine = selfService ? branches.filter((b) => b.my_role === "admin" && !maintainsOutOfScope(b)) : [];
   const anchor = mine[0];
   return anchor ? mine.filter((b) => b.repo === anchor.repo) : [];
 }

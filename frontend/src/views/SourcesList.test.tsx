@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { LegalHoldList } from "../api/legalHolds";
 import { ConfirmViewport } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
 import { ApiError } from "../lib/errors";
@@ -37,6 +38,16 @@ vi.mock("../api/knowledgeSources", async (importOriginal) => ({
 }));
 const grants = vi.hoisted(() => ({ listGrants: vi.fn() }));
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), ...grants }));
+// No hold is read unless a case says so: this release places none.
+const holds = vi.hoisted(() => ({
+  listLegalHolds: vi.fn(
+    async (): Promise<LegalHoldList> => ({ holds: [], next_cursor: null, partial: false, placement: "not_in_release" }),
+  ),
+}));
+vi.mock("../api/legalHolds", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/legalHolds")>()),
+  ...holds,
+}));
 vi.mock("../components/Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../components/Toast")>()),
   toast: vi.fn(),
@@ -224,6 +235,65 @@ describe("SourcesList", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Actions for design-docs" }));
     const menu = await screen.findByRole("menu", { name: "Actions for design-docs" });
     expect(within(menu).getByRole("menuitem", { name: "Push notifications" })).toBeInTheDocument();
+  });
+
+  it("opens a held source's legal holds from its row menu, its badge taking no tab stop", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [{ ...LISTED.sources[0]!, on_hold: true, hold_ids: ["H-9", "H-7"] }],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const badge = await screen.findByRole("link", { name: "On legal holds H-7 and H-9, open H-7" });
+    expect(badge).toHaveAttribute("tabindex", "-1");
+    await userEvent.click(screen.getByRole("button", { name: "Actions for design-docs" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for design-docs" });
+    expect(within(menu).getByRole("menuitem", { name: "Open legal hold H-7" })).toBeInTheDocument();
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Open legal hold H-9" }));
+    const query = new URLSearchParams(window.location.search);
+    expect([query.get("hold"), query.get("hold_ns")]).toEqual(["H-9", "docs"]);
+  });
+
+  it("names a held source's hold facts in its badge's tooltip, from one read of the holds", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [{ ...LISTED.sources[0]!, on_hold: true, hold_ids: ["H-7"] }],
+    });
+    holds.listLegalHolds.mockResolvedValue({
+      holds: [
+        {
+          hold_id: "H-7",
+          namespace: "docs",
+          state: "active",
+          reason: "Matter 2026-14",
+          targets: [],
+          placed_by: "human:ana@acme.com",
+          placed_at: "2025-12-03 10:00:00",
+          updated_by: "human:ana@acme.com",
+          updated_at: "2025-12-03 10:00:00",
+          released_by: "",
+          released_at: null,
+          coverage: [],
+          documents: 1,
+        },
+      ],
+      next_cursor: null,
+      partial: false,
+      placement: "not_in_release",
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const badge = await screen.findByRole("link", { name: "On legal hold H-7, open the hold" });
+    await waitFor(() => expect(holds.listLegalHolds).toHaveBeenCalledTimes(1));
+    expect(holds.listLegalHolds).toHaveBeenCalledWith(
+      { org: "acme", namespace: "docs" },
+      { namespaces: ["docs"], limit: 200 },
+      expect.anything(),
+    );
+    await userEvent.hover(badge);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "On legal hold H-7 since Dec 3, 2025, placed by ana@acme.com · Matter 2026-14",
+    );
   });
 
   it("lets a writer add a source through their own connected account", async () => {

@@ -14,13 +14,14 @@ import pytest
 from pydantic import BaseModel
 
 from server.code.domain.index.remote import repo_id_of, repo_tag
-from server.tasks.api.models_run import RunBeginInput, RunProgressInput
+from server.tasks.api.models_run import RunBeginInput, RunCompleteInput, RunProgressInput
 
 _PLUGIN = Path(__file__).resolve().parents[2] / "integrations/claude-code-plugin"
 
 _MODELS: dict[str, type[BaseModel]] = {
     "run.begin": RunBeginInput,
     "run.progress": RunProgressInput,
+    "run.complete": RunCompleteInput,
 }
 
 
@@ -69,6 +70,15 @@ def test_the_plugin_begins_a_run_with_its_presence_off() -> None:
     # stored one, so a retried begin would keep whatever an earlier one chose.
     for key in ("run.begin", "run.begin.off"):
         assert _wire()["requests"][key]["presence"] == "off"
+
+
+def test_the_close_sends_again_the_checks_each_report_sent() -> None:
+    # The same ids, so the server's one row a check id keeps the replay from adding any.
+    progress = RunProgressInput.model_validate(_wire()["requests"]["run.progress.checks"])
+    complete = RunCompleteInput.model_validate(_wire()["requests"]["run.complete"])
+    assert progress.checks and complete.checks == progress.checks
+    assert {check.source for check in progress.checks} == {"hook"}
+    assert len({check.check_id for check in progress.checks}) == len(progress.checks)
 
 
 def test_the_plugin_and_server_agree_on_the_repository_id() -> None:

@@ -10,8 +10,8 @@ update that adds channels needs `--members-notified`: without it the command pri
 notice to post in each channel and the command that confirms it, and writes nothing; a
 field an older server did not apply ends the command with 1. `update --pause` and
 `--resume` pause and resume a worker source. `sync-now` records a sync request and
-prints when its turn starts; `list` names on stderr each source whose turn held a
-retirement, which `sync-now --accept-absent` accepts. `assign` names the worker subject
+prints when its sync pass starts; `list` names on stderr each source whose sync pass held
+a retirement, which `sync-now --accept-absent` accepts. `assign` names the worker subject
 that syncs a source and takes no credential; with `--dry-run` it previews the assignment
 in words and writes nothing. `exclude` keeps documents out of a source by their
 addresses, and with `--remove` lets them back in. `remove` retires a source of any kind and sends
@@ -27,7 +27,8 @@ cookie. `live` reads one resource of a
 worker source and stores nothing. Those ops answer only a call that declares session
 protection (`server.cli._client.declares`). `search` names up to three connected sources
 in one `knowledge.search` and prints each source's hits and outcome, never the stored
-passages."""
+passages. A command that words its answer ends with, on standard error, the fields the
+server did not apply and what the answer is missing (`_call`)."""
 
 from __future__ import annotations
 
@@ -52,6 +53,7 @@ from server.cli._client import (
     detail_line,
     jwt_claims,
     post_op,
+    print_notes,
     refused_for_agent,
 )
 from server.cli._paths import create_private
@@ -69,8 +71,8 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     _register_update(ssub)
     p_sync = ssub.add_parser(
         "sync-now",
-        help="Record a request to sync a source and print when its turn starts; nothing is "
-        "fetched on the request (knowledge.source.sync_now).",
+        help="Record a request to sync a source and print when its sync pass starts; nothing "
+        "is fetched on the request (knowledge.source.sync_now).",
     )
     _common(p_sync)
     p_sync.add_argument("--name", required=True, help="The source's name in the namespace")
@@ -82,7 +84,7 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     p_sync.add_argument(
         "--accept-absent",
         action="store_true",
-        help="Run a full turn that may retire every document the source no longer lists. "
+        help="Run a full sync pass that may retire every document the source no longer lists. "
         "Use after `loom knowledge source list` shows a held retirement you have checked.",
     )
     p_sync.set_defaults(func=_cmd_sync_now)
@@ -180,9 +182,9 @@ def _register_reads(ssub: Any) -> None:
 def _register_exclude(ssub: Any) -> None:
     text = (
         "Keep documents of this source out of search: each copy is retired, and the source's "
-        "turns store the document no more. --id is a "
+        "sync passes store the document no more. --id is a "
         "document's address, its source_uri as `loom knowledge source inspect` and a search "
-        "hit show it. With --remove the documents return at the next full turn "
+        "hit show it. With --remove the documents return at the next full sync pass "
         "(knowledge.source.exclude)."
     )
     p_exclude = ssub.add_parser("exclude", help=text, description=text)
@@ -676,16 +678,19 @@ def _call(
     refused: Callable[[argparse.Namespace, str, dict[str, Any]], list[str]] | None = None,
     notes: Callable[[dict[str, Any]], list[str]] | None = None,
     unserved: str = "",
+    whole: bool = False,
 ) -> int:
     """Call `op` and print its answer: as JSON, followed on stderr by the lines `notes`
-    makes of it, or through `show` for a command that words it, with one line on stderr
-    when the answer shown carries the server's mark of private source text (the JSON
-    holds the mark itself). A refusal prints one line, or what `refused` makes of that line
-    and the refusal's detail, and a 401 to a call sent without a token is followed by
-    `NOT_SIGNED_IN`. A `denied` or `unavailable` status of a call that declared
-    no session protection is followed by `UNDECLARED_HINT`, and so is its refusal with
-    `SESSION_PROTECTION_REQUIRED`. With `unserved`, a server that does not serve `op`
-    prints that sentence and exits 2."""
+    makes of it, or through `show` for a command that words it. After `show`, on stderr:
+    the fields the server did not apply and what the answer is missing (`print_notes`),
+    unless `whole` says that `show` printed the answer itself as JSON, which holds both;
+    then one line when the answer shown carries the server's mark of private source text
+    (the JSON holds the mark itself). A refusal prints one line, or what `refused` makes
+    of that line and the refusal's detail, and a 401 to a call sent without a token is
+    followed by `NOT_SIGNED_IN`. A `denied` or `unavailable` status of a call that
+    declared no session protection is followed by `UNDECLARED_HINT`, and so is its
+    refusal with `SESSION_PROTECTION_REQUIRED`. With `unserved`, a server that does not
+    serve `op` prints that sentence and exits 2."""
     principal = _principal(args)
     if principal is None:
         return 2
@@ -724,6 +729,8 @@ def _call(
             print(line, file=sys.stderr)
     else:
         show(out)
+        if not whole:
+            print_notes(out)
         if out.get("mirrored") is True:
             print("This answer holds text from a private source.", file=sys.stderr)
     # A worker setup op and a live read answer a refusal as a 200 carrying its `status`.
@@ -736,7 +743,7 @@ def _call(
 
 
 def _held_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
-    """One line for each listed source whose last full turn held a retirement: how many
+    """One line for each listed source whose last full sync pass held a retirement: how many
     of its copies the listing no longer named, and the command that accepts the loss.
     An answer without the fields, an older server's, names none."""
     lines = []
@@ -834,7 +841,7 @@ def _cmd_add(args: argparse.Namespace) -> int:
     if args.kind.strip().lower() == "slack" and (args.dry_run or "members_notified" not in body):
         return _slack_dry_run(args, body)
     check = _AppliedCheck(body)
-    return check.exit_code(_call(args, "knowledge.source.add", body, show=check))
+    return check.exit_code(_call(args, "knowledge.source.add", body, show=check, whole=True))
 
 
 # What a Slack add or update without `--members-notified` prints before the notice.
@@ -914,7 +921,8 @@ def _slack_dry_run(args: argparse.Namespace, body: dict[str, Any]) -> int:
             lines[-1:] = ["Then add the source:", lines[-1]]
         print("\n".join(lines), file=sys.stderr)
 
-    code = _call(args, "knowledge.source.add", body | {"dry_run": True}, show=show)
+    # An asked dry run prints the answer itself.
+    code = _call(args, "knowledge.source.add", body | {"dry_run": True}, show=show, whole=asked)
     if code or not notice:
         return code or 1
     return 0 if asked else 2
@@ -985,12 +993,12 @@ def _control_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]
 
 def _show_sync_request(out: dict[str, Any], *, accepts: bool = False) -> None:
     """A recorded sync request: the source, whether the server runs the sync worker, and
-    when the turn starts. `starts_after` is the earliest time the request worker starts
-    the turn; an empty one, and an older server's answer without the field, is a request
-    that waits for a pass. A deployment with sync off starts nothing, whatever time it
-    answered. A worker source's answer also says what becomes of its stored copies;
+    when the sync pass starts. `starts_after` is the earliest time the request worker
+    starts the sync pass; an empty one, and an older server's answer without the field,
+    is a request that waits for a pass. A deployment with sync off starts nothing,
+    whatever time it answered. A worker source's answer also says what becomes of its stored copies;
     with `accepts`, a request that accepts a held retirement, it says what the accepted
-    turn of an assigned source retires, and that a registration keeps its copies, in
+    sync pass of an assigned source retires, and that a registration keeps its copies, in
     place of the sentence that the copies are kept."""
     enabled = out.get("enabled") is True
     if not enabled:
@@ -1016,8 +1024,8 @@ def _show_sync_request(out: dict[str, Any], *, accepts: bool = False) -> None:
     # none. A source the sync worker lists itself answers no word.
     if accepts and not ignored and out.get("copies") == "kept":
         sentence = (
-            "An assigned source's next full turn retires every copy its listing no longer "
-            "names; a source worker's registration keeps its copies."
+            "An assigned source's next full sync pass retires every copy its listing no "
+            "longer names; a source worker's registration keeps its copies."
         )
     if sentence:
         print(sentence)
@@ -1106,7 +1114,7 @@ def _cmd_remove(args: argparse.Namespace) -> int:
     # The op compares `confirm` with the name and refuses a mismatch; the answer printed
     # carries `documents_pending` and, for a worker source, `copies`.
     body = {"name": args.name, "confirm": args.confirm, "delete_documents": args.delete_documents}
-    return _call(args, "knowledge.source.remove", body, show=_show_removed)
+    return _call(args, "knowledge.source.remove", body, show=_show_removed, whole=True)
 
 
 def _cmd_exclude(args: argparse.Namespace) -> int:
@@ -1166,7 +1174,7 @@ def _cmd_update(args: argparse.Namespace) -> int:
     def refused(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
         return _update_refusal(args, line, detail, typed)
 
-    code = _call(args, "knowledge.source.update", body, show=check, refused=refused)
+    code = _call(args, "knowledge.source.update", body, show=check, refused=refused, whole=True)
     return check.exit_code(code)
 
 
@@ -1506,7 +1514,8 @@ def _call_worker_source(
                 return
             print("\n".join(_saved_summary(out, save)))
 
-    code = _call(args, op, body, timeout=timeout, has_status=True, show=show)
+    # Without `save` standard output is the answer itself.
+    code = _call(args, op, body, timeout=timeout, has_status=True, show=show, whole=save is None)
     if unsaved:
         print(f"--save: {save} was not written ({unsaved[0]})", file=sys.stderr)
         code = 1

@@ -165,6 +165,18 @@ async def test_a_name_two_hold_goes_to_the_latest_promotion(store: dict[str, Any
     assert await _keys("annual revenue") == ("complete", ["definition/old"])
 
 
+async def test_named_definitions_list_the_names_each_keeps(store: dict[str, Any]) -> None:
+    """Fails when a definition is listed with a name a later promotion took from it, so
+    knowledge.search's glossary would search it."""
+    store["rows"] = [
+        _row("definition/new", "ARR", age_days=1),
+        _row("definition/old", "Annual revenue", ["ARR", "AR rate"], age_days=5),
+    ]
+    named = await term_leg.named_definitions("o", "n", "annual revenue")
+    assert [d.memory_key for d in named.definitions] == ["definition/old"]
+    assert named.names == {"definition/old": ["Annual revenue", "AR rate"]}
+
+
 async def test_a_copy_not_promoted_from_its_namespace_wide_row_is_not_served(
     store: dict[str, Any],
 ) -> None:

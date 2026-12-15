@@ -9,12 +9,14 @@ from __future__ import annotations
 import json
 import shlex
 import sys
+from functools import partial
 from types import ModuleType
 from typing import Any
 
 import pytest
 import pytest_asyncio
 
+from tests.integration._resources import past_rate_limit
 from tests.integration.test_sdk_example_knowledge_factory import OWN, TEAM, Setup, read
 from tests.knowledge_factory_example import EXAMPLE, comparable, load_example
 
@@ -26,6 +28,8 @@ STAND_IN = shlex.join([sys.executable, str(EXAMPLE.parent / MODULE), "--scripted
 SDK = EXAMPLE.parents[1]
 DEFINITION = "definition/active-account"
 SOURCE = "urn:loom:example:kf:data-dictionary"
+# Each turn's role, by turn name.
+TURNS = {"run_1": "reporter", "investigation": "curator", "run_2": "reporter"}
 
 
 @pytest.fixture(scope="module")
@@ -48,6 +52,14 @@ async def agent_run(
         patch.setenv("PYTHONPATH", str(SDK))
         setup.code = await example.main(["run", *flags, *names])
     setup.result = read(setup.path)
+    # Each turn's receipts, read before any test: the cleanup test erases the run's
+    # namespaces, and the tests run in random order.
+    if setup.code == 0:
+        for name, role in TURNS.items():
+            run_id = stage(setup.result, name)["agent_turn"]["run_id"]
+            setup.receipts[name] = await past_rate_limit(
+                partial(setup.send, role, "run.reliance", run_id=run_id)
+            )
     return setup
 
 
@@ -92,10 +104,11 @@ async def test_the_scripted_commands_reads_are_in_the_runs_receipts(agent_run: S
     result = agent_run.result
     assert agent_run.code == 0, not_passed(result)
 
-    async def items(role: str, name: str) -> dict[tuple[str, str], list[str]]:
+    def items(name: str) -> dict[tuple[str, str], list[str]]:
         """The versions the run of the turn `name` was served, by kind and key."""
-        run_id = stage(result, name)["agent_turn"]["run_id"]
-        got = await agent_run.call(role, "run.reliance", run_id=run_id)
+        answer = agent_run.receipts[name]
+        assert answer.status_code == 200, answer.text
+        got = answer.json()
         assert got["found"] is True
         return {
             (item["kind"], item["key"]): [
@@ -107,11 +120,11 @@ async def test_the_scripted_commands_reads_are_in_the_runs_receipts(agent_run: S
     # Each reporter turn's run holds the definition at the version of the published
     # copy: the example's own reads carried no label, so the receipt is the command's.
     for name, published in (("run_1", "setup"), ("run_2", "publication")):
-        served = await items("reporter", name)
+        served = items(name)
         assert stage(result, published)["copy"]["version"] in served[("memory", DEFINITION)]
         assert stage(result, name)["revision"]["version"] in served[("memory", DEFINITION)]
     # The curator's run holds the definition and the source document it read.
-    read_by_the_curator = await items("curator", "investigation")
+    read_by_the_curator = items("investigation")
     assert read_by_the_curator[("memory", DEFINITION)]
     assert read_by_the_curator[("document", SOURCE)]
 

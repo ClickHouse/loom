@@ -21,6 +21,7 @@ from server.cli._transcript_exports import (
     redact_secrets,
     sanitize_display_title,
 )
+from tests.unit.cli_notes import NOTED, run_notes_of
 from tests.unit.transcript_fakes import Server as _Server
 
 
@@ -1718,3 +1719,24 @@ def test_plain_text_after_many_blank_lines_redacts_in_linear_time(sep: str) -> N
     assert redact_secrets(text) == text
     quoted = "password:" + sep * 5000 + '"far_value_secret"'
     assert "far_value_secret" not in redact_secrets(quoted)
+
+
+def test_an_export_import_ends_with_the_notes_of_its_answers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an export archive's import ends with its counts alone while its turn
+    answers name a field the server did not apply and a part it could not read, or when
+    the notes change standard output or the exit code."""
+    monkeypatch.setattr(shell, "new_batch_id", lambda: "imp_0123456789abcdef")
+    src = tmp_path / "claude_export.zip"
+    _make_zip(src, _claude_export())
+    printed = []
+    for noted in (False, True):
+        server = _Server()
+        if noted:
+            server.ignored_args, server.degraded = NOTED["ignored_args"], NOTED["degraded"]
+        monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+        assert shell._cmd_ingest_transcript(_args(src, select="all")) == 0
+        printed.append(capsys.readouterr())
+    assert printed[0].err == "" and printed[1].out == printed[0].out
+    assert printed[1].err == run_notes_of(answer for _op, answer in server.answered)

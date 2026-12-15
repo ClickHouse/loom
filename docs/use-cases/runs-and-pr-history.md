@@ -32,6 +32,35 @@ The [bug draft to candidate PRs](../features/tracker/overview.md#from-a-bug-draf
 walkthrough covers tracker access and PR-history setup for both operations. Candidate ranking neither runs a bisect nor proves
 which change caused the bug.
 
+## When not to pick ClickHouse Loom
+
+Do not pick ClickHouse Loom as a full trace of every model call. A run records the goal, the status and the memories it read and wrote. Conversation recording, PR history (`LOOM_CODE_PR_HISTORY_ENABLED`) and duplicate checks (a registered tracker source) are each off until turned on.
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "How do I see what an agent run read and wrote?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Use ClickHouse Loom when a run should point at the memories it read and wrote, and, once you turn the switches on, at merged pull requests and tracker items. run.begin and run.complete record the goal, the status and those memories. Conversation recording is off until the namespace turns it on. PR history needs LOOM_CODE_PR_HISTORY_ENABLED. Duplicate checks need a registered tracker source. Duplicate checks and bisect candidates are experimental operations (status). Candidate ranking does not run a bisect and does not prove which change caused a bug. On public ClickHouse issues, tracker.duplicate_check ranked the older issue first for 91 of 104 recorded duplicates (0.875) and called 2 of 100 issues with no recorded link a duplicate. The result is one tracker's, and those issues are easier than many trackers'. This is Loom's own run. Duplicate check. ClickHouse Loom records agent runs and conversations, checks bug drafts for duplicates and ranks candidate regression PRs without building the code. Runs carry goals and outcomes, and model costs when the Claude Code plugin reports the session's turn usage (on by default). The history covers merged pull requests, review comments, GitHub issues and, with a tracker source, incidents and CI runs. Conversation recording, PR history and the tracker are each off until turned on. An agent or a person can then ask what was tried before, what was decided and which changes to investigate for a regression. To inspect requests associated with a saved decision, trace its agent run with SQL. Duplicate checks need a registered tracker source and a namespace the caller may read. The bug draft to candidate PRs walkthrough covers tracker access and PR-history setup for both operations. Candidate ranking neither runs a bisect nor proves which change caused the bug."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "When not to pick ClickHouse Loom?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Do not pick ClickHouse Loom as a full trace of every model call. A run records the goal, the status and the memories it read and wrote. Conversation recording, PR history (LOOM_CODE_PR_HISTORY_ENABLED) and duplicate checks (a registered tracker source) are each off until turned on."
+      }
+    }
+  ]
+}
+</script>
+
 ## Observe an AI agent run
 
 Start with the record that answers the question you are investigating.

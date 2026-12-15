@@ -14,7 +14,7 @@ from server.core.ch_writes import async_insert_settings
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.error_summary import error_summary
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetResult
-from server.memory.app import graph_holders
+from server.memory.app import entity_resolution, graph_holders
 from server.memory.app.projection_errors import (
     ProjectionScope,
     bulk_projection_payload,
@@ -35,7 +35,6 @@ from server.memory.app.projections import (
     open_triples_among,
     reopen_triples,
     repair_intervals,
-    resolve_projection_entity_map,
     triple_row_link,
     write_entity_triples,
 )
@@ -101,8 +100,13 @@ async def _write_stated_relations(
     except Exception as e:  # noqa: BLE001 — a projection; the write stands
         log.warning("%s: relations not projected: %s", op, error_summary(e))
         return
+    ends = [str(t[i]) for t in relations for i in (0, 2)]
     try:
-        await write_entity_triples(write, results, ch=ch)
+        # The triples store the names as written; the map only keeps reads current.
+        await asyncio.gather(
+            write_entity_triples(write, results, ch=ch),
+            entity_resolution.resolve_entities_for_write(write.org, write.namespace, ends, ch=ch),
+        )
     except Exception as e:  # noqa: BLE001 — a projection; the write stands
         log.warning(
             "%s: relations projection failed (recorded for repair): %s", op, error_summary(e)
@@ -218,12 +222,16 @@ async def link_rows(input: Any, links: Sequence[tfr.RowLink], *, ch: Any) -> Non
         await ch.insert("loom.entity_triple_rows", [_link_row(input, link) for link in links])
 
 
-async def link_carried_facts(input: Any, ids: list[str], *, ch: Any) -> int:
+async def link_carried_facts(input: Any, ids: list[str], *, ch: Any, two_step: bool = False) -> int:
     """Link the facts the rows `ids` carry from a value they were revised from to the
     value each holds now, for a write that gives a row a new value and reconciles
-    nothing. It closes nothing. Returns the number of links written."""
+    nothing. It closes nothing. Returns the number of links written. `two_step` reads
+    the rows' heads in two steps by sort key, as the relink pass does
+    (`graph_holders.live_holders`)."""
     linked = await linked_triples(input, ids, ch=ch)
-    found = await graph_holders.live_holders(input.org, input.namespace, linked, ch=ch, rows=ids)
+    found = await graph_holders.live_holders(
+        input.org, input.namespace, linked, ch=ch, rows=ids, two_step=two_step
+    )
     await link_rows(input, found.owed, ch=ch)
     return len(found.owed)
 
@@ -501,16 +509,14 @@ async def write_derived_facts(
     results: list[_BulkSetResult],
     *,
     ch: Any,
-    entity_map: dict[str, str] | None = None,
 ) -> None:
     """Persist per-occurrence derived operands to loom.derived_facts.
 
     ONE row per occurrence — never deduped/summed at write time — so
     cross-session SUM / COUNT / max-min(occurred_at) stay correct at read
-    time. Mirrors write_entity_triples: shared canonicalizer, fail-open,
-    async insert. Empty `derived` produces zero rows.
+    time. Mirrors write_entity_triples: shared canonicalizer, names as written,
+    fail-open, async insert. Empty `derived` produces zero rows.
     """
-    from server.memory.app.entity_resolution import apply_entity_resolution
     from server.memory.app.extract import MAX_DERIVED_PER_FACT
     from server.memory.domain.graph_quality import canonical_entity_text
     from server.memory.domain.search_text import canonicalize_verb
@@ -520,14 +526,6 @@ async def write_derived_facts(
     # Same cap the extractor applies when emitting `derived`; a lower cap here would silently
     # drop the operands past it.
     _MAX_DERIVED_PER_MEMORY = MAX_DERIVED_PER_FACT
-
-    if entity_map is None:
-        objs: list[str] = []
-        for entry in input.entries:
-            for d in list(getattr(entry, "derived", None) or []):
-                if isinstance(d, dict) and d.get("object"):
-                    objs.append(str(d["object"]))
-        entity_map = await resolve_projection_entity_map(input, objs, ch=ch)
 
     for entry, result in zip(input.entries, results, strict=True):
         derived = list(getattr(entry, "derived", None) or [])
@@ -541,12 +539,12 @@ async def write_derived_facts(
             if not isinstance(d, dict):
                 continue
             predicate = canonicalize_verb(str(d.get("predicate", "")).strip())
-            obj = apply_entity_resolution(str(d.get("object", "")).strip(), entity_map)
+            obj = canonical_entity_text(str(d.get("object", "")).strip())
             if len(predicate) < 2 or len(obj) < 1:
                 continue
             # subject defaults to "user"; the extractor may override for
             # third-party occurrences.
-            subject = apply_entity_resolution(str(d.get("subject") or "user").strip(), entity_map)
+            subject = canonical_entity_text(str(d.get("subject") or "user").strip())
             nv = d.get("numeric_value")
             try:
                 numeric_value = None if nv is None else float(nv)
