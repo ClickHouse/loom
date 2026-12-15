@@ -42,6 +42,9 @@ export interface DraftReview {
   /** The sources publishing records the text as built from; absent from an older server. */
   derived_from?: DerivedFromOut[];
   outdates: OpenDraft[];
+  /** False for a draft of the live text whose links alone publishing applies, keeping the
+   *  live revision; absent from an older server. */
+  writes_revision?: boolean;
   synced_from: string;
   live_revision: number;
   published_author: string;

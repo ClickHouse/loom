@@ -924,15 +924,19 @@ and `derived_from` as JSON), not an original, so `writes._verdict` refuses a wri
 bulk entry alone). It refuses the same way a `replaces` a stored row cannot tell apart
 (`drafts.holds_replaces`): `[]` over a document whose field links others, since `[]`
 reads back as not sent, and a list over a document live at revision 0, whose draft would
-read as a new address's. An unchanged write that
-sends links (a rebuild) is held as a draft of the live text (`writes._rebuild`). A write
-that names its author's open draft (`expected_draft_sha256`) and leaves out
-`derived_from` or `replaces` takes those of the draft it builds on, picked as
-`drafts.builds_on` picks it (`writes._draft_links`, one sequential read of the drafts
-before the links resolve), so it is judged, stored and published with them: a new
-address's next draft stays a draft, as the field it no longer sends still names a live
-document, and a retry of such a write, whose hash names the draft it replaced, takes the
-same links from its session's draft and stores nothing. A
+read as a new address's. An unchanged write that sends links a draft carries,
+`derived_from` or a non-empty `replaces` (`drafts.Proposal.sends_links`), is held as a
+draft of the live text (`writes._rebuild`); one that sends only `replaces: []` stores
+nothing and answers `unchanged`, since a write judged a draft never applies its links to
+the live row. A write that names its author's open draft (`expected_draft_sha256`) and
+leaves out `derived_from` or `replaces` takes those of the draft it builds on, picked by
+`drafts.builds_on` among the author's drafts stored `open` (`writes._draft_links`, one
+sequential read of the drafts before the links resolve), so it is judged, stored and
+published with them: a new address's next draft stays a draft, as the field it no longer
+sends still names a live document, and a retry of such a write, whose hash names the
+draft it replaced, takes the same links from its session's draft and stores nothing. No
+head is read there, so a draft a newer revision overtook still lends its links, to a
+write that stores nothing: `DraftBatch.store` answers it a conflict. A
 `draft` verdict stores the proposal in `loom.document_drafts` instead of publishing it;
 nothing a reader, the search, the coverage reads or the hook reads ever reads that table
 but the draft reads below ([feature](../features/living-documents.md#agent-drafts)).

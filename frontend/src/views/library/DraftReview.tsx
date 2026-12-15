@@ -6,6 +6,7 @@ import {
   authorLabel,
   decideDraft,
   getDraft,
+  type DecideResult,
   type Draft,
   type DraftRead,
   type MarkRef,
@@ -38,16 +39,29 @@ const markLine = (m: MarkRef) =>
     section: m.section || docsText("ui.review.whole_document"),
   });
 
+/** Whether the publish of `d` wrote its `published_revision`: one that applied the links of
+ *  a draft of the live text alone records the revision it linked, its base. */
+const wroteRevision = (d: Draft) => (d.published_revision ?? 0) > d.base_revision;
+
 /** What became of a decided or outdated draft: who decided it and their note, or the
  *  revision `live` published after it. */
 function decisionLine(d: Draft, live: number): string {
   if (d.state === "outdated") return docsText("ui.review.outdated", { revision: String(live) });
   const by = authorLabel(d.decided_by ?? "", "");
+  const revision = String(d.published_revision ?? 0);
   const decision =
     d.state === "published"
-      ? docsText("ui.review.published", { revision: String(d.published_revision ?? 0), by })
+      ? docsText(wroteRevision(d) ? "ui.review.published" : "ui.review.published_links", { revision, by })
       : docsText("ui.review.rejected", { by });
   return d.note ? docsText("ui.review.decision_note", { decision, note: d.note }) : decision;
+}
+
+/** What a decision's toast says: the revision a publish wrote, or the live one whose links
+ *  it applied. */
+function decidedToast(r: DecideResult): string {
+  if (r.outcome === "rejected") return docsText("ui.review.rejected_toast");
+  const key = wroteRevision(r.draft) ? "ui.review.published_toast" : "ui.review.published_links_toast";
+  return docsText(key, { revision: String(r.revision) });
 }
 
 /** Whether a draft is a new document: base revision 0 with documents it replaces. */
@@ -71,9 +85,9 @@ function Side({ heading, text }: { heading: string; text: string }) {
   );
 }
 
-/** The review's lines for publishing: the document it creates, those it marks replaced
- *  and the sources it records, the marks it clears, those it leaves, the drafts it
- *  outdates and the source that syncs the document. */
+/** The review's lines for publishing: the document it creates or the live revision it
+ *  keeps, those it marks replaced and the sources it records, the marks it clears, those
+ *  it leaves, the drafts it outdates and the source that syncs the document. */
 function Consequences({ draft, namespace }: { draft: Draft; namespace: string }) {
   const review = draft.review;
   if (!review) return null;
@@ -83,6 +97,9 @@ function Consequences({ draft, namespace }: { draft: Draft; namespace: string })
   return (
     <div className="flex flex-col gap-2 text-sm">
       {createsDocument(draft) && <p className="m-0">{docsText("ui.review.creates", { uri: draft.source_uri })}</p>}
+      {review.writes_revision === false && (
+        <p className="m-0">{docsText("ui.review.links_only", { revision: String(review.live_revision) })}</p>
+      )}
       {replaced.length > 0 && (
         <div>
           <h3 className="m-0 text-xs font-semibold text-text-muted">{docsText("ui.review.replaces")}</h3>
@@ -211,12 +228,7 @@ export function DraftReview({
     try {
       const r = await decideDraft(scope, draft, decision, note.trim());
       if (!mounted.current) return;
-      toast(
-        r.outcome === "published"
-          ? docsText("ui.review.published_toast", { revision: String(r.revision) })
-          : docsText("ui.review.rejected_toast"),
-        "ok",
-      );
+      toast(decidedToast(r), "ok");
       setNote("");
       // The sidebar's Review queue badge counts again.
       useStore.setState((st) => ({ reviewDecisions: st.reviewDecisions + 1 }));

@@ -1182,10 +1182,11 @@ async def _rebuild(
     the documents the write's `replaces` names, first, as `commit_text` judges, since a
     rebuild changes the page's links. While the head still holds the text sent, the
     write's links apply to it as the live row (a rebuild), or for a write judged a draft
-    are held with that text as the author's draft (`drafts.store_draft`); a guarded write
-    over a head that moved settles again (`conflict`). An unguarded write over a head that
-    now holds other text is HeadMoved (409, retried): its text was never embedded, so
-    there is nothing to store."""
+    are held with that text as the author's draft (`drafts.store_draft`, `unchanged` for
+    links no draft carries, a bare `replaces: []`); a guarded write over a head that
+    moved settles again (`conflict`). An unguarded write over a head that now holds other
+    text is HeadMoved (409, retried): its text was never embedded, so there is nothing to
+    store."""
     # not served: a write's prior row; the write serves no text
     org, ns, uri = body.org, body.namespace, body.source_uri
     with own_write_reads():
@@ -2551,9 +2552,9 @@ async def _hold_drafts(
     b: _Bulk, entries: list[_KnowledgeBulkEntry], heads: Mapping[str, DocumentRow | None]
 ) -> None:
     """Under the claims: each of `entries` held as its author's draft over its head (or
-    `unchanged`, when the head holds it and it sends no links), the drafts limits counted
-    over the batch, and every draft version written by one insert; an entry past the
-    limits is `refused` DRAFT_LIMIT."""
+    `unchanged`, when the head holds it and it sends no links a draft carries), the drafts
+    limits counted over the batch, and every draft version written by one insert; an entry
+    past the limits is `refused` DRAFT_LIMIT."""
     batch = drafts.DraftBatch(
         b.input.org,
         b.input.namespace,
@@ -2661,9 +2662,9 @@ async def _store_bulk_under_claim(
     one held before the claims that would now publish refused `OVERLOADED`
     `rules_changed`, having no embedding; then one insert of every
     chunk and one of every document row, each over its head (`_insert_bulk`), and the
-    effects of the committed entries and of every entry that settles `unchanged` with
-    `derived_from` or `replaces`, which their `published` and `unchanged` outcomes answer.
-    Answers the entries committed."""
+    effects of the committed entries and of every entry not judged a draft that settles
+    `unchanged` with `derived_from` or `replaces`, which their `published` and `unchanged`
+    outcomes answer. Answers the entries committed."""
     org, ns = b.input.org, b.input.namespace
     every = [e for e, _ in writing] + rebuilding + held
     heads = await source_claims.heads_under_claim(
@@ -2724,10 +2725,10 @@ async def _store_bulk_under_claim(
         )
         for s in committed
     ]
-    rebuilt = [
+    rebuilt = [  # a draft's links apply only at its publish
         _rebuilt(b, e.source_uri, heads.rows[e.source_uri])
         for e in every
-        if _rebuilds_entry(b, e.source_uri)
+        if e.source_uri not in judged.drafts and _rebuilds_entry(b, e.source_uri)
     ]
     anchors = await document_effects.after_publish_many(published + rebuilt)
     for i, (c, a) in enumerate(zip(published + rebuilt, anchors, strict=True)):

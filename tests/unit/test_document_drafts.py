@@ -371,8 +371,10 @@ async def test_a_batch_holds_each_entry_with_its_links(monkeypatch: pytest.Monke
     documents its frontmatter replaces: a new document whose `replaces` (or frontmatter
     `supersedes`) names a live one is held at its new address with base revision 0, an
     edit that sends `derived_from` keeps it on its draft, an unchanged entry that would
-    rebuild its links is held with the live text, and an entry that sends `replaces: []`
-    over a document whose field links others is refused 403 `review_required` alone. Nothing is embedded or published."""
+    rebuild its links is held with the live text, one that sends only `replaces: []`,
+    which no draft carries, is `unchanged` and neither stored nor rebuilt, and an entry
+    that sends `replaces: []` over a document whose field links others is refused 403
+    `review_required` alone. Nothing is embedded or published."""
     from unittest.mock import AsyncMock
 
     from server.knowledge.api.models_knowledge import KnowledgeBulkAddInput
@@ -384,7 +386,7 @@ async def test_a_batch_holds_each_entry_with_its_links(monkeypatch: pytest.Monke
     from tests.unit.test_bulk_add_replace import _Store
 
     world = _Store(monkeypatch)
-    uris = ("a.md", "built.md", "kept.md", "ended.md", "old.md", "old2.md", "src.md")
+    uris = ("a.md", "built.md", "kept.md", "ended.md", "same.md", "old.md", "old2.md", "src.md")
     world.documents = {uri: _head(uri) for uri in uris}
     # holds what kept.md sends: `derived_from` stores the text as `derived`
     world.documents["kept.md"] = _head("kept.md").model_copy(update={"source_class": "derived"})
@@ -395,6 +397,7 @@ async def test_a_batch_holds_each_entry_with_its_links(monkeypatch: pytest.Monke
         "built.md": LinkPlan(derived_from=sources),
         "kept.md": LinkPlan(derived_from=sources),
         "ended.md": LinkPlan(replaces=()),
+        "same.md": LinkPlan(replaces=()),
     }
     resolved = AsyncMock(side_effect=lambda _o, _n, sent: [plans.get(e.source_uri) for e in sent])
     monkeypatch.setattr(link_targets, "resolve_many", resolved)
@@ -405,7 +408,8 @@ async def test_a_batch_holds_each_entry_with_its_links(monkeypatch: pytest.Monke
         return {("ns", "fm.md"): [ResolvedTarget(0, "ns", "old2.md", 3, live, "old2.md")]}
 
     monkeypatch.setattr(link_targets, "_usable_targets", usable)
-    monkeypatch.setattr(link_targets, "declares_replaces", AsyncMock(return_value=True))
+    declares = AsyncMock(side_effect=lambda _org, key: key == ("ns", "ended.md"))
+    monkeypatch.setattr(link_targets, "declares_replaces", declares)
     monkeypatch.setattr(document_rules, "review_actor", lambda: AGENT)
     read = AsyncMock(side_effect=lambda _o, namespaces: dict.fromkeys(namespaces, DRAFTS_ON))
     monkeypatch.setattr(document_rules, "rules_for_many", read)
@@ -427,6 +431,7 @@ async def test_a_batch_holds_each_entry_with_its_links(monkeypatch: pytest.Monke
         {"source_uri": "built.md", "content": "# A\n\nEdited.\n", "derived_from": built},
         {"source_uri": "kept.md", "content": "# A\n", "title": "A", "derived_from": built},
         {"source_uri": "ended.md", "content": "# A\n\nEdited.\n", "replaces": []},
+        {"source_uri": "same.md", "content": "# A\n", "title": "A", "replaces": []},
         {"source_uri": "a.md", "content": "# A\n\nEdited.\n", "title": "A"},
     ]
     body = KnowledgeBulkAddInput(org="o", namespace="ns", entries=entries)
@@ -440,10 +445,11 @@ async def test_a_batch_holds_each_entry_with_its_links(monkeypatch: pytest.Monke
         "built.md": ("draft", ""),
         "kept.md": ("draft", ""),
         "ended.md": ("refused", "review_required"),
+        "same.md": ("unchanged", ""),
         "a.md": ("draft", ""),
     }
     assert (world.embedder.texts, world.document_inserts) == ([], 0)
-    effects.assert_awaited_once_with([])  # kept.md's links were not rebuilt
+    effects.assert_awaited_once_with([])  # neither kept.md's links nor same.md's rebuilt
     ((written,), _) = insert.await_args
     stored = {r.source_uri: (r.base_revision, r.replaces, r.derived_from) for r in written}
     sent = '[{"namespace": null, "revision": 4, "source_uri": "src.md"}]'
@@ -454,6 +460,43 @@ async def test_a_batch_holds_each_entry_with_its_links(monkeypatch: pytest.Monke
         "kept.md": (4, (), sent),
         "a.md": (4, (), ""),
     }
+
+
+async def test_an_unchanged_write_judged_a_draft_that_sends_only_an_empty_replaces_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An agent's write of the live text with `replaces: []`, over a document whose field
+    links nothing, rebuilds under the claim as a draft, which cannot carry `[]`: it
+    answers `unchanged` and stores no draft. Fails when it stores a draft of the live text
+    with no links, which no publish can apply."""
+    from unittest.mock import AsyncMock
+
+    from server.knowledge.api.models_knowledge import KnowledgeAddInput
+    from server.knowledge.app import document_rules, link_targets, writes
+    from server.knowledge.app.link_targets import LinkPlan
+    from server.knowledge.domain.write_outcome import Settled
+    from server.knowledge.store import document_drafts as store
+
+    async def judged(*_a: Any, **_k: Any) -> dr.Verdict:
+        return dr.Verdict("draft")
+
+    monkeypatch.setattr(document_rules, "judge", judged)
+    monkeypatch.setattr(link_targets, "declares_replaces", AsyncMock(return_value=False))
+    monkeypatch.setattr(writes.documents_repo, "get_one", AsyncMock(return_value=_head("a.md")))
+    reads, insert = AsyncMock(return_value=[]), AsyncMock()
+    monkeypatch.setattr(store, "of_documents", reads)
+    monkeypatch.setattr(store, "insert", insert)
+    body = KnowledgeAddInput(
+        org="o", namespace="ns", source_uri="a.md", title="A", content="# A\n", replaces=[]
+    )
+    stamp = {**STAMP, "agent": "ci-bot", "user_id": "-", "source_class": "direct"}
+    links = LinkPlan(replaces=())
+    out = await writes._rebuild(
+        body, links, route="knowledge.add", review_route="knowledge.add", stamp=stamp
+    )
+    assert isinstance(out, Settled) and (out.outcome, out.live.revision) == ("unchanged", 4)
+    reads.assert_not_awaited()
+    assert [r for call in insert.await_args_list for r in call.args[0]] == []
 
 
 def test_a_person_and_a_namespace_without_the_policy_publish() -> None:

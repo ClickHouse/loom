@@ -1282,10 +1282,10 @@ Readers find no document at the address until a person publishes the draft.
 
 A draft keeps the `derived_from` and `replaces` its write sent, and a write that builds
 on it and leaves either field out keeps the draft's; `replaces: []` drops the draft's
-while the document's own `replaces` field links nothing. A write the live
-revision already holds answers `outcome: "unchanged"` with no draft, unless it sends
-`derived_from` or `replaces`: then it is held as a draft of the live text that carries
-them. A write without `expected_draft_sha256` opens one draft of a document per author
+while the document's own `replaces` field links nothing. A write the live revision
+already holds answers `outcome: "unchanged"` with no draft, unless it sends
+`derived_from` or a non-empty `replaces`: then it is held as a draft of the live text
+that carries them. A write without `expected_draft_sha256` opens one draft of a document per author
 and session. The author's next write of the document sends `expected_draft_sha256`, the
 `content_sha256` of one of its open drafts, and replaces that draft, from any session:
 `your_draft` serves the author's newest open draft whatever session wrote it. A write
@@ -1318,9 +1318,9 @@ An agent's `ingest` over a live document fails with that refusal rather than sto
 draft, though the product requirements list an ingest's publish among the writes held as
 drafts: a draft holds text, not the original file, its extraction artifact and its
 datasets. An upsert that sends an original file (`original_bytes_b64`) is refused the
-same way, and so is a write held for review that sends `replaces: []` while it builds
-on no draft or the document's `replaces` field links others, which a stored draft cannot
-tell from a write that leaves the field out, or that sends `replaces` for a live
+same way, and so is a write held for review that sends `replaces: []` while the
+document's `replaces` field links others, which a stored draft cannot tell from a write
+that leaves the field out, or that sends `replaces` for a live
 document no write numbered (revision 0), whose draft would read as a new document's. A
 setting that would close the marks of such documents (as for
 [protected documents](#settings-that-would-close-marks-on-protected-documents)) answers
@@ -1433,7 +1433,7 @@ a writer of the namespace reads:
 | `clears_marks`                                                               | **Publishing clears**: the open marks the draft settled when it was made                                                                                      |
 | `after_draft_marks`                                                          | **Opened after this draft; publishing does not address it**: they stay open after publish                                                                     |
 | `outdates`                                                                   | `Publishing outdates N other open drafts (<authors>)`; none when publishing writes no revision                                                                |
-| `writes_revision`                                                            | false for a draft of the live text that carries links: publishing applies its links and keeps the live revision                                               |
+| `writes_revision`                                                            | `Publishing applies its links; revision N stays live` when false: the draft holds the live text, and publishing applies its links alone                       |
 | `synced_from`                                                                | the source whose next sync overwrites a published edit: fix it upstream                                                                                       |
 | `live_revision`, `published_author`, `published_author_kind`, `published_at` | the published side's revision and who published it                                                                                                            |
 

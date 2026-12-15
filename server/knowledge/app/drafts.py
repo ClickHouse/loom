@@ -115,7 +115,9 @@ class Proposal:
     derived_from: str = ""  # JSON as sent; '' when not sent
 
     def sends_links(self) -> bool:
-        return self.replaces is not None or bool(self.derived_from)
+        """Whether it sends links a stored draft carries: `derived_from`, or entries of
+        `replaces`, since a stored `[]` reads as none sent."""
+        return bool(self.replaces) or bool(self.derived_from)
 
 
 @dataclass
@@ -203,13 +205,13 @@ class DraftBatch:
     ) -> DraftStored | write_outcome.Settled:
         """Hold `proposal`, written over `prior` (the head read under the claim), as the
         author's draft of the document. A proposal the live document already holds is
-        `unchanged` and stores nothing, as a guarded write would, unless it sends links: a
-        draft holds them with the live text. A retry of the author's
-        open draft stores nothing; a write builds on the author's open draft its hash
-        names, from any session, else on its session's own (`drafts.builds_on`); one that
-        does not is a conflict (`_conflict`); a new draft past the limits raises
-        DraftLimitError 409. Drafts a newer revision overtook are stored `outdated` on the
-        way."""
+        `unchanged` and stores nothing, as a guarded write would, unless it sends links a
+        draft carries (`Proposal.sends_links`): a draft holds them with the live text. A
+        retry of the author's open draft stores nothing; a write builds on the author's
+        open draft its hash names, from any session, else on its session's own
+        (`drafts.builds_on`); one that does not is a conflict (`_conflict`); a new draft
+        past the limits raises DraftLimitError 409. Drafts a newer revision overtook are
+        stored `outdated` on the way."""
         head = write_outcome.live_of(prior)
         if not proposal.sends_links() and holds(prior, proposal):
             return write_outcome.Settled("unchanged", head, None)
@@ -329,12 +331,14 @@ class SentLinks:
 async def sent_links(
     org: str, namespace: str, named: Mapping[str, str], *, stamp: Mapping[str, str]
 ) -> dict[str, SentLinks]:
-    """The link fields of the open draft a write of each document `named` builds on
-    (source_uri -> its `expected_draft_sha256`), picked as `DraftBatch.store` picks it
-    (`drafts.builds_on`): the author's draft of that hash, else the one of the write's
-    session, so a retry of a write that took them takes them again. Read with sequential
-    consistency: the `replaces` its publish sends (`_sent_replaces`, which reads a new
-    document's draft text) and its `derived_from`."""
+    """The link fields of the draft a write of each document `named` builds on
+    (source_uri -> its `expected_draft_sha256`), picked by `drafts.builds_on` among the
+    author's drafts stored `open`: the one of that hash, else the one of the write's
+    session, so a retry of a write that took them takes them again. No head is read, so
+    a draft a newer revision overtook still lends its links; the write stores nothing,
+    since `DraftBatch.store` picks among the effective-open drafts and answers a conflict.
+    Read with sequential consistency: the `replaces` its publish sends (`_sent_replaces`,
+    which reads a new document's draft text) and its `derived_from`."""
     with sequential_reads():
         rows = await store.of_documents(
             org, namespace, list(named), since=naive_utc_now_ms() - _KEEP

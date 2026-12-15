@@ -10,6 +10,7 @@ import { useStore } from "../../lib/state";
 import * as draftsApi from "../../api/documentDrafts";
 import type { Draft, DraftRead, DraftReview as Review } from "../../api/documentDrafts";
 import { docsText } from "../../lib/docsText";
+import { toast } from "../../components/Toast";
 import { DraftReview } from "./DraftReview";
 
 vi.mock("../../api/documentDrafts", async (original) => ({
@@ -281,6 +282,15 @@ describe("DraftReview", () => {
     expect(screen.queryByText("Publishing clears")).toBeNull();
   });
 
+  // Fails if a published links-only draft reads as published as the revision it linked.
+  it("says a published links-only draft linked its base revision", async () => {
+    vi.mocked(draftsApi.getDraft).mockResolvedValue(
+      read(draft({ state: "published", published_revision: 4, decided_by: "human:dana" })),
+    );
+    view();
+    expect(await screen.findByText("Links published on revision 4 by dana")).toBeInTheDocument();
+  });
+
   // Fails if a time the server sends without a zone is read as local time: east of UTC
   // the draft would read hours older than it is.
   it("reads a draft's zoneless time as UTC", async () => {
@@ -303,7 +313,7 @@ describe("DraftReview", () => {
     vi.mocked(draftsApi.decideDraft).mockResolvedValue({
       outcome: "published",
       revision: 5,
-      draft: draft({ state: "published" }),
+      draft: draft({ state: "published", published_revision: 5 }),
     });
     view();
     await userEvent.click(await screen.findByRole("button", { name: "Publish" }));
@@ -313,7 +323,31 @@ describe("DraftReview", () => {
       "publish",
       "",
     );
+    expect(toast).toHaveBeenCalledWith("Published as revision 5", "ok");
     await waitFor(() => expect(draftsApi.getDraft).toHaveBeenCalledTimes(2));
+  });
+
+  // Fails if a draft of the live text held for its links says, before or after its publish,
+  // that it writes a revision: its publish applies the links and keeps the live one.
+  it("says a links-only publish keeps the live revision", async () => {
+    vi.mocked(draftsApi.getDraft).mockResolvedValue(
+      read(
+        draft({
+          content: "# Runbook\nRun old.sh",
+          replaces: ["docs/old.md"],
+          review: review({ writes_revision: false }),
+        }),
+      ),
+    );
+    vi.mocked(draftsApi.decideDraft).mockResolvedValue({
+      outcome: "published",
+      revision: 4,
+      draft: draft({ state: "published", published_revision: 4 }),
+    });
+    view();
+    expect(await screen.findByText("Publishing applies its links; revision 4 stays live")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Publish" }));
+    expect(toast).toHaveBeenCalledWith("Links published; revision 4 stays live", "ok");
   });
 
   // Fails if a suite's hold is not shown beside the form, or the draft is not left open.
