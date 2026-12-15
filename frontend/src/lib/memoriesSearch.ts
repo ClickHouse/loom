@@ -13,7 +13,7 @@ import {
   type SearchHit,
   type WhoAmI,
 } from "../api";
-import { endUserToken, tokenReadScope } from "../views/assistant/tokenScope";
+import { memoryReadLimits } from "./readScope";
 import { SENTINEL_AGENTS } from "./format";
 
 /** Keyword matches a search shows ahead of the ranked hits (a viewer's list page is 100). */
@@ -68,12 +68,10 @@ export function memoryListScope(
   known: Pick<Identity, "user_id" | "session_id">,
   whoami: WhoAmI | null,
 ) {
-  const scope = tokenReadScope(token);
-  const limit = whoami?.read_scope ?? scope?.readScope;
-  const pinned = whoami?.read_user_pinned || endUserToken(token);
+  const { readScope, readUserId, pinned } = memoryReadLimits(token, whoami);
   const named = (id?: string) => (id && id !== "*" && id !== "-" ? id : "");
-  const user_id = pinned ? undefined : scope?.readUserId || (limit ? named(known.user_id) : "*");
-  const session_id = limit === "own_session" ? named(known.session_id) : "*";
+  const user_id = pinned ? (readUserId ?? undefined) : readScope ? named(known.user_id) : "*";
+  const session_id = readScope === "own_session" ? named(known.session_id) : "*";
   return { user_id, session_id };
 }
 

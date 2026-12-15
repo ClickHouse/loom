@@ -66,7 +66,7 @@ import {
 } from "../lib/memoriesSearch";
 import { inFile } from "../lib/instructionRefs";
 import { factScopeOf } from "../lib/factScope";
-import { narrowedToken } from "./assistant/tokenScope";
+import { narrowedToken } from "../lib/readScope";
 import { oneOf } from "../lib/oneOf";
 import { isPublicationPending } from "../lib/errors";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";

@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MemoryListEntry, MemoryListResponse, MyNamespaceEntry, WhoAmI } from "../api";
@@ -140,6 +140,20 @@ describe("Memories Applies-to statuses", () => {
     const id = vi.mocked(listMemories).mock.calls[0]?.[0];
     expect(id?.user_id).toBe(user);
     expect(id?.session_id).toBe("*");
+  });
+
+  it("drops rows when a token for the same subject pins another user", async () => {
+    const pinned: WhoAmI = { ...owner, read_scope: "own_user", read_user_pinned: true };
+    vi.mocked(storedToken).mockReturnValue(jwt({ read_user_id: "u1" }));
+    useStore.setState({ whoami: pinned });
+    render(<Recent />);
+    await screen.findByText("d/person");
+    vi.mocked(listMemories).mockResolvedValue({ entries: [entry("other")], total: 1, today: 1, truncated: false });
+    vi.mocked(storedToken).mockReturnValue(jwt({ read_user_id: "u2" }));
+    act(() => useStore.setState({ whoami: { ...pinned } }));
+    await screen.findByText("other");
+    expect(screen.queryByText("d/person")).toBeNull();
+    expect(vi.mocked(listMemories).mock.calls.at(-1)?.[0].user_id).toBe("u2");
   });
 
   it("lets the server apply a proxy's user pin", async () => {

@@ -4,7 +4,8 @@ import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { IconButton } from "../components/IconButton";
 import { Tip } from "../components/ui/Tooltip";
 import { useStore, viewHref, type AdminBadges, type View } from "../lib/state";
-import { countNewAgents, type MyNamespaceEntry, type WhoAmI } from "../api";
+import { countNewAgents, storedToken, type MyNamespaceEntry, type WhoAmI } from "../api";
+import { memoryReadLimits } from "../lib/readScope";
 import { countDocumentDrafts } from "../api/documentDraftCount";
 import { readSession, useAfterPaint, writeSession } from "../lib/afterPaint";
 import {
@@ -299,8 +300,9 @@ export function Sidebar() {
   const pollsBadges = review === "counted";
   // Drafts, agents and health require the whole namespace. The server can scope
   // conflicts and retirements to a pinned user. The sidebar has no IDs to supply.
-  const wholeNamespace = !whoami?.read_scope;
-  const canCountRows = wholeNamespace || (whoami?.read_scope === "own_user" && whoami.read_user_pinned);
+  const { readScope, pinned } = memoryReadLimits(storedToken(), whoami);
+  const wholeNamespace = !readScope;
+  const canCountRows = wholeNamespace || (readScope === "own_user" && pinned);
 
   const rail = railGroups(review, badges);
   const visibleAdmin = adminItems(whoami, myNamespaces, namespaceHere, badges);

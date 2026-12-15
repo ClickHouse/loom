@@ -291,29 +291,39 @@ describe("call budget: each page asks each question once on load", () => {
   });
 
   it.each([
-    ["own_user", true],
-    ["own_user", false],
-    ["own_session", true],
-  ] as const)("Memories skips forbidden counts under %s, pinned %s", async (read_scope, read_user_pinned) => {
-    const calls = stubNetwork();
-    seed("memories");
-    useStore.setState({ whoami: { ...whoami, read_scope, read_user_pinned } });
-    render(
-      <>
-        <Sidebar />
-        <Recent />
-      </>,
-    );
-    await settle();
-    const pinnedUser = read_scope === "own_user" && read_user_pinned;
-    expect(calls().has("/v1/memory.list")).toBe(pinnedUser);
-    expect(calls().has("/v1/conflicts.list")).toBe(pinnedUser);
-    expect(calls().has("/v1/memory.auto_retirements")).toBe(pinnedUser);
-    expect(calls().has("/v1/cost.budget_status")).toBe(true);
-    for (const op of ["memory.health", "skill.list", "namespace.worklist", "agents.connected"]) {
-      expect(calls().has(`/v1/${op}`), op).toBe(false);
-    }
-  });
+    ["own_user", true, "proxy"],
+    ["own_user", false, "proxy"],
+    ["own_session", true, "proxy"],
+    ["own_user", true, "browser"],
+    ["own_session", true, "browser"],
+  ] as const)(
+    "Memories skips forbidden counts under %s, pinned %s, %s token",
+    async (read_scope, read_user_pinned, source) => {
+      const calls = stubNetwork();
+      seed("memories");
+      if (source === "proxy") {
+        useStore.setState({ whoami: { ...whoami, read_scope, read_user_pinned } });
+      } else {
+        const claims = { read_scope, read_user_id: "u1" };
+        localStorage.setItem("loom_token_v1", `h.${btoa(JSON.stringify(claims))}.s`);
+      }
+      render(
+        <>
+          <Sidebar />
+          <Recent />
+        </>,
+      );
+      await settle();
+      const pinnedUser = read_scope === "own_user" && read_user_pinned;
+      expect(calls().has("/v1/memory.list")).toBe(pinnedUser);
+      expect(calls().has("/v1/conflicts.list")).toBe(pinnedUser);
+      expect(calls().has("/v1/memory.auto_retirements")).toBe(pinnedUser);
+      expect(calls().has("/v1/cost.budget_status")).toBe(true);
+      for (const op of ["memory.health", "skill.list", "namespace.worklist", "agents.connected"]) {
+        expect(calls().has(`/v1/${op}`), op).toBe(false);
+      }
+    },
+  );
 
   for (const [page, spec] of Object.entries(BUDGET)) {
     it(`${page}`, async () => {
