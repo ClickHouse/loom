@@ -3713,6 +3713,8 @@ export interface Turn {
   char_start: number;
   /** Where the turn ends (exclusive), counted as char_start is. */
   char_end: number;
+  /** The vendor's confidence for the turn, 0 to 1; null when the format has none. */
+  asr_confidence?: number | null;
 }
 
 export interface ScopedEnded {

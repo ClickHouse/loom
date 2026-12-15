@@ -4646,7 +4646,8 @@ request open:
 The `knowledge_ingest` worker then sends the original's bytes to the extractor service
 its format is routed to, which returns the extraction artifact the server checks as
 untrusted input ([document extraction](../architecture/document-extraction.md)); the
-server parses nothing itself. It stores the artifact, cuts structural chunks, embeds
+server parses nothing itself but a transcript upload, which it converts ([transcript
+uploads](#transcript-uploads)). It stores the artifact, cuts structural chunks, embeds
 them (an input this namespace already embedded under the same model keeps its stored
 vector) and publishes the next **revision** of the source: chunks first, then the
 document row, then the earlier version's chunks retired. A document row carries its
@@ -4684,6 +4685,7 @@ last change, an upload's for 7 days after it expires. A failed job names why in
 | `invalid_option`        | an unknown encoding or SQL dialect                                                                                                      |
 | `incomplete_extraction` | coverage is incomplete and `allow_partial` was off                                                                                      |
 | `no_text`               | the file holds no text to index                                                                                                         |
+| `transcript_invalid`    | a transcript upload breaks its format; `error_message` names the field first (`turns[3].end: ...`)                                      |
 | `too_large`             | the original is over the extractor's `max_bytes`, or it cut more chunks than `LOOM_KNOWLEDGE_INGEST_MAX_CHUNKS`                         |
 | `revision_conflict`     | the live revision is not `expected_revision`, or a later write of the source landed after this ingest began to publish                  |
 | `checks_required`       | a [required regression suite](regression-suites.md#a-document) holds the text; `error_message` names the hash to record results for     |
@@ -4703,14 +4705,15 @@ after `LOOM_KNOWLEDGE_INGEST_MAX_PASS_SECONDS` (15 minutes); a job cut off there
 process that stopped, runs again from its start and counts the attempt. A job that fails,
 or is cancelled, publishes nothing, so the earlier revision keeps serving.
 `knowledge.ingest_cancel` stops a pending job at once and a running one before it
-publishes; a job past its publish check finishes. The reference extractor reads Markdown,
-HTML, plain text, SQL, TOML, CSV, PDF (as laid out, its tables typed like a sheet's, and a
-scanned page read with OCR; an extractor without OCR leaves it partial, so the job needs
-`allow_partial`), DOCX, PPTX (a whiteboard photo read with OCR), XLSX (a table of
-each sheet, and its rows as passages) and Parquet (a table, a decimal's digits kept; its
-dataset holds them as [Datasets](#datasets) says); any unit of a tabular file the
-extractor could not read, or a capability it lost, such as a table cut at its budget, a
-workbook saved without its formulas' values or a Parquet column of bytes, makes the job
+publishes; a job past its publish check finishes, and so does a published transcript's
+job that waits to write its turns (`turn_map_retrying`). The reference extractor reads
+Markdown, HTML, plain text, SQL, TOML, CSV, PDF (as laid out, its tables typed like a
+sheet's, and a scanned page read with OCR; an extractor without OCR leaves it partial, so
+the job needs `allow_partial`), DOCX, PPTX (a whiteboard photo read with OCR), XLSX (a
+table of each sheet, and its rows as passages) and Parquet (a table, a decimal's digits
+kept; its dataset holds them as [Datasets](#datasets) says); any unit of a tabular file
+the extractor could not read, or a capability it lost, such as a table cut at its budget,
+a workbook saved without its formulas' values or a Parquet column of bytes, makes the job
 partial, and it needs `allow_partial`: see
 [tables](../architecture/document-extraction.md#formats-in-the-reference-extractor);
 another format fails `format_unavailable` until an extractor that declares it is
@@ -4722,8 +4725,8 @@ extractor a file of it can go to declares it, and false when none does (an inges
 most 5 s for each service's capabilities (cached a minute), and one it could not read is
 not asked again for up to a minute, until a capabilities read of it succeeds; an ingest
 sent meanwhile waits for the service and retries. `knowledge.update_metadata` with
-`reindex=true` refuses an ingested document (its chunks come from the artifact): ingest it
-again to re-index it. A chunk's context (the title, description and section breadcrumb
+`reindex=true` refuses an ingested document (its chunks come from the artifact): ingest
+it again to re-index it. A chunk's context (the title, description and section breadcrumb
 both search legs read) is filled as for `knowledge.add`.
 
 The Python and TypeScript SDKs run the two steps (TypeScript: `loom.knowledge.upload`,
@@ -4740,6 +4743,32 @@ job ends (a `TimeoutError` after `timeout_s`, 600 by default, with the job still
 status = await agent.knowledge.ingest_file("specs/q3.pdf", tags=["rfc"], allow_partial=True)
 print(status["state"], status["revision"], status["coverage"])
 ```
+
+### Transcript uploads
+
+A meeting transcript a speech-to-text vendor produced is uploaded as a `.vtt` file or a
+`.transcript.json` file (Loom's JSON form, which keeps each word's confidence), through
+the same two steps; the dashboard's **Add document** reads both names. The server
+converts them itself, so no extractor is asked and `knowledge.formats` lists
+`transcript` as available. The text is laid out as a [recording
+source's](#a-recording-source) transcript, one section per five minutes and a paragraph
+per speaker turn, and the job writes the transcript's turn map beside it, so a search hit,
+`knowledge.get` and `context.pack` name who spoke and when as they do for a synced
+meeting. A `.vtt` upload reads exactly as the same file synced from the meeting store.
+
+Words the vendor scored below `LOOM_KNOWLEDGE_TRANSCRIPT_LOW_CONFIDENCE` (0.6) are
+reported beside the text, never changed in it: a hit's `discussion.low_confidence_spans`
+gives each one's char range and offset in the recording, agent text prints them on a line
+after the passage (`Low-confidence words, check the recording: Rusk at 12:40 into the
+recording`), `loom docs cat --turns` prints them under each turn, and the Library marks
+them in the text. The marks are made when the transcript is stored: a new threshold
+applies to transcripts ingested after it. A file that breaks the format fails
+`transcript_invalid`, naming the field. A turn map that could not be written with the
+document is written by the job's next attempt (`turn_map_retrying` while it waits, the
+document already served); past `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` the job ends `ready`
+and the document cites its 5-minute sections. The format, the `.vtt` rules and recipes
+for converting a vendor's output are in [transcript
+uploads](../guides/transcript-uploads.md).
 
 ### Many files from the dashboard
 
@@ -5005,9 +5034,9 @@ a lifecycle rule expires their noncurrent versions ([backup and recovery](../ope
 
 For a one-off push of a local file, an `s3://` object or an `https://` page,
 `dev/loom_ingest.py` uploads the bytes as they are and ingests them
-([ingesting files](#ingesting-files)), so the server's extractor parses them and the CLI
-parses nothing. A folder registered as a [document source](#document-sources) is pulled
-by the server instead.
+([ingesting files](#ingesting-files)), so the server's extractor parses them (the server
+converts a [transcript upload](#transcript-uploads)) and the CLI parses nothing. A folder
+registered as a [document source](#document-sources) is pulled by the server instead.
 
 ```bash
 make ingest FILE=docs/runbook.md TAGS=ops,runbooks      # wraps dev/loom_ingest.py
@@ -5026,7 +5055,8 @@ python dev/loom_ingest.py https://example.com/page.html --dry-run
 
 It reads the token from `--token`, `LOOM_API_KEY`, `~/.loom/config.json` or `~/.loom/token`, the
 server from `--base-url` or `LOOM_BASE_URL`, and defaults `--namespace` to the token's first
-namespace, `--title` to the file name less its extension and `--source-uri` to `file://<absolute path>`.
+namespace, `--title` to the file name less its extension (for a `.transcript.json` file, to the
+file's own `title`, else its name) and `--source-uri` to `file://<absolute path>`.
 Each ingest publishes the source's next revision. The CLI waits for each job (`--timeout`,
 600 seconds) and prints its revision, chunks, format and warnings, or its `error_code`
 when it failed; `--no-wait` prints the job's id instead. `--format` names a format the file

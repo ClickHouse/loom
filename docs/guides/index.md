@@ -61,6 +61,9 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   Sync a shared namespace's sources with a service account's token, from a process that listens to nothing.
 - [Read Slack channels into a namespace](slack-channels.md). Create an internal app,
   invite it to named public channels, post the notice Loom writes, and add the source.
+- [Upload a meeting transcript](transcript-uploads.md). Convert a speech-to-text
+  service's output to a `.transcript.json` or `.vtt` file, so cited passages name who
+  spoke and the words heard with low confidence.
 
 ## Choose memory for a coding agent
 

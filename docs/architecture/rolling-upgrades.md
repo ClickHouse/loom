@@ -5836,7 +5836,23 @@ full stop covers it.
      in its scope written before the census. N-1's retired-version purge leaves the maps
      of retired revisions; N's purge deletes those whose chunks N-1 has not purged yet,
      and the rest stay, unserved, until the document is written again or erased. A
-     rollback leaves the table, which N-1 ignores.
+     rollback leaves the table, which N-1 ignores. N converts a transcript upload
+     (`.vtt`, `.transcript.json`) itself and queues its ingest job with
+     `format: transcript` in its options; N-1 knows no such format, so an ingest job of
+     a transcript format queued by N fails `unsupported_format` on an N-1 worker, and the
+     caller ingests the upload again once N serves. A `.vtt` job N-1 queued carries no
+     format: an N-1 worker stores the file as text, an N worker converts it by its name.
+     N leaves a transcript job's title empty when the ingest names none, for its worker
+     to take the file's own title, else its name; an N-1 worker fails that job before it
+     reads the title, and a job N-1 queued keeps the file name N-1 gave it as its title.
+     A published transcript's job waiting to write its map again (`turn_map_retrying`)
+     that an N-1 worker takes ends `ready` without the map, so its document reads
+     `section`, while a document row still names the job. N reads the published revision
+     from the job row, but N-1 reads it only from that document row: once a later write
+     of the source has landed and a merge has folded the row into it, N-1 runs the job
+     again. One N queued then fails `unsupported_format`, and a `.vtt` job N-1 queued
+     stores the file as text over the later write. N-1 omits a turn's `asr_confidence`,
+     which a client reads as none.
 
 302. **Linked runs on history and briefs come from N only** (`code.history`,
      `code.review_brief`, no migration): N-1 answers `code.history` rows with no `runs`

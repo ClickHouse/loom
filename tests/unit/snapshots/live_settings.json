@@ -151,6 +151,7 @@
  "knowledge_source_worker_copy_max_age_seconds",
  "knowledge_source_worker_copy_withhold_seconds",
  "knowledge_sources_max_per_namespace",
+ "knowledge_transcript_low_confidence",
  "knowledge_upload_max_bytes",
  "knowledge_vector_index_max_namespaces_per_org",
  "knowledge_vector_index_min_chunks",

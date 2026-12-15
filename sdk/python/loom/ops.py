@@ -12726,6 +12726,7 @@ class Turn(TypedDict, total=False):
     permalink: NotRequired[str]
     char_start: Required[int]
     char_end: Required[int]
+    asr_confidence: NotRequired[Optional[float]]
 
 
 class ScopedEnded(TypedDict, total=False):
