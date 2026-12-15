@@ -222,8 +222,8 @@ async def work(agent: Agent) -> None:
             print(f"answer it: loom questions answer {short} recommended --namespace {ns}")
         await question.wait()
         print(f"answer: {question.label or '-'} ({question.status})")
-        if not question.label:
-            # Dismissed: nobody decided, so the task stops here.
+        if question.status == "dismissed":
+            # Nobody decided, so the task stops here.
             run.status = "cancelled"
             return
         await run.progress(doing=f"Applying the answer: {question.label}")
@@ -346,12 +346,11 @@ that count how the team uses them.
 
 ## Every action on every surface
 
-The runs and PR history pages each hold one table of every way to take their actions,
-from the operation to the dashboard and the coding plugins:
-[runs](../features/runs.md#every-action-on-every-surface) and
+The runs, questions and PR history pages each hold one table of every way to take their
+actions, from the operation to the dashboard and the coding plugins:
+[runs](../features/runs.md#every-action-on-every-surface),
+[questions](../features/tasks-and-decisions.md#every-action-on-every-surface) and
 [PR history](../features/code-index/history-and-prs.md#every-action-on-every-surface).
-[Questions](../features/tasks-and-decisions.md#questions) covers asking and answering
-through the op, the SDK, the command line and the Tasks page.
 [Client coverage](../features/runs.md#client-coverage) says what each coding client
 reports: the Claude Code and Codex plugins report a run's live state, Cline's hooks begin
 no run, and a client that reaches Loom only through MCP begins no run of its own.

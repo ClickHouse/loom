@@ -84,8 +84,8 @@ async def work(agent: Agent) -> None:
             print(f"answer it: loom questions answer {short} recommended --namespace {ns}")
         await question.wait()
         print(f"answer: {question.label or '-'} ({question.status})")
-        if not question.label:
-            # Dismissed: nobody decided, so the task stops here.
+        if question.status == "dismissed":
+            # Nobody decided, so the task stops here.
             run.status = "cancelled"
             return
         await run.progress(doing=f"Applying the answer: {question.label}")

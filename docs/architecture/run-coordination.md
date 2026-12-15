@@ -1283,7 +1283,9 @@ reported, and the request ledger keeps what the deployment's retention keeps.
 
 The runs of the Claude Code and Codex plugins that their run row holds active
 ([status comes from the run row](#status-comes-from-the-run-row)), those that report a
-repository and a branch, and those with no live signal, which read `unknown`:
+repository and a branch, and those with no live signal, which read `unknown`. The
+subquery reads the run rows of the runs with a live-state row only, since `agent_runs`
+also keeps every closed run and its rows do not expire:
 
 ```sql
 SELECT count() AS active_plugin_runs,
@@ -1295,6 +1297,8 @@ WHERE client IN ('claude-code', 'codex')
   AND (namespace, run_id) IN (
       SELECT namespace, run_id FROM loom.agent_runs FINAL
       PREWHERE org = {org:String}
+        AND (namespace, run_id) IN (
+            SELECT namespace, run_id FROM loom.run_state PREWHERE org = {org:String})
       WHERE status = 'active')
 ```
 
@@ -1328,10 +1332,11 @@ WHERE merged_at >= now() - toIntervalDay(30) AND tombstoned_at IS NULL
 
 The people who read the board in the last 7 days: those who opened the dashboard's Runs
 page, from the `ui.vitals` row the dashboard posts for each page view, and those whose
-own token called `run.active` naming no consumer, as `loom runs` does. A person's own
-script that names none is counted with them; the dashboard's other calls, such as its
-Runs badge, name `loom-ui` and are not. A browser that showed text of a private source
-posts no `ui.vitals` row:
+own token called `run.active` over HTTP naming no consumer, as `loom runs` does. A
+person's own script that names none is counted with them; the dashboard's other calls,
+such as its Runs badge, name `loom-ui` and are not. An agent's call over MCP under its
+person's token records the same consumer and is left out. A browser that showed text of
+a private source posts no `ui.vitals` row:
 
 ```sql
 SELECT uniqExactIf(subject, operation = 'ui.vitals') AS runs_page_viewers,
@@ -1339,7 +1344,7 @@ SELECT uniqExactIf(subject, operation = 'ui.vitals') AS runs_page_viewers,
        uniqExact(subject) AS fleet_viewers
 FROM loom.agent_events
 PREWHERE org = {org:String} AND ts >= now64(3) - toIntervalDay(7)
-WHERE success AND subject != ''
+WHERE success AND subject != '' AND transport = 'http'
   AND ((operation = 'ui.vitals' AND args['route'] = 'runs')
        OR (operation = 'run.active' AND consumer = 'user'))
 ```
@@ -1375,11 +1380,12 @@ WHERE is_deleted = 0 AND created_at >= now() - toIntervalDay(30)
 ```
 
 The people who caught up in the last 30 days on the dashboard or with `loom catch-up`,
-and those who did on two days or more. The dashboard names `loom-ui`; `loom catch-up`
-names no consumer, so its calls with a person's own token record `user`, and a person's
-own script that names none is counted with them. A service account's call, and one that
-names another consumer, are not. A day counts once, since one visit to the **Catch up**
-tab and its **Mark as caught up** are two calls:
+and those who did on two days or more. Both call over HTTP. The dashboard names
+`loom-ui`; `loom catch-up` names no consumer, so its calls with a person's own token
+record `user`, and a person's own script that names none is counted with them. A
+service account's call, one that names another consumer, and an agent's call over MCP
+under its person's token, which records `user` too, are not. A day counts once, since one
+visit to the **Catch up** tab and its **Mark as caught up** are two calls:
 
 ```sql
 SELECT countIf(days >= 2) AS repeat_people, count() AS people
@@ -1387,7 +1393,7 @@ FROM (
     SELECT subject, uniqExact(toDate(ts)) AS days
     FROM loom.agent_events
     PREWHERE org = {org:String} AND ts >= now64(3) - toIntervalDay(30)
-    WHERE operation = 'code.catch_up' AND success AND subject != ''
+    WHERE operation = 'code.catch_up' AND success AND subject != '' AND transport = 'http'
       AND consumer IN ('loom-ui', 'user')
     GROUP BY subject
 )

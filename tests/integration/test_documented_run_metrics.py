@@ -292,15 +292,16 @@ def _event(org: str, operation: str, subject: str, **fields: Any) -> Row:
         "consumer": "user",
         "subject": subject,
         "args": {},
+        "transport": "http",
     }
     row.update(fields)
     return row
 
 
 def test_people_who_read_the_board(ch_client: Any) -> None:
-    """A Runs page view and a `run.active` call that names no consumer count; the
-    dashboard's badge, another page, a failed call, an old call and a service account's
-    poll do not."""
+    """A Runs page view and a `run.active` call over HTTP that names no consumer count;
+    the dashboard's badge, another page, a failed call, an old call, a service account's
+    poll and an agent's call over MCP under its person's token do not."""
     org, other_org = unique_org("run-metrics"), unique_org("run-metrics")
     runs_page = {"route": "runs"}
     _insert(
@@ -317,6 +318,7 @@ def test_people_who_read_the_board(ch_client: Any) -> None:
             _event(org, "run.active", "erin", ts=_ago(days=10)),
             _event(org, "run.active", "sa:orchestrator", consumer="service-account"),
             _event(org, "run.active", ""),
+            _event(org, "run.active", "grace", transport="mcp"),
             _event(other_org, "run.active", "frank"),
         ],
     )
@@ -326,9 +328,10 @@ def test_people_who_read_the_board(ch_client: Any) -> None:
 
 
 def test_people_who_catch_up_on_two_days(ch_client: Any) -> None:
-    """Two calls of one day are one day; a coding plugin's call, a service account's, a
-    failed one and an old one are not counted. `loom catch-up` sends no agent or consumer,
-    so the server records a person's call as agent `-`, consumer `user`."""
+    """Two calls of one day are one day; an agent's call over MCP under its person's
+    token, a service account's, a failed one and an old one are not counted.
+    `loom catch-up` sends no agent or consumer, so the server records a person's call as
+    agent `-`, consumer `user`, as it records the agent's call over MCP."""
     org, other_org = unique_org("run-metrics"), unique_org("run-metrics")
     yesterday, three_days_ago = NOON - timedelta(days=1), NOON - timedelta(days=3)
     ui, cli = {"consumer": "loom-ui"}, {"consumer": "user"}
@@ -342,22 +345,8 @@ def test_people_who_catch_up_on_two_days(ch_client: Any) -> None:
             _event(org, "code.catch_up", "bob", ts=yesterday + timedelta(seconds=1), **cli),
             _event(org, "code.catch_up", "carol", ts=yesterday, **ui),
             _event(org, "code.catch_up", "carol", ts=yesterday + timedelta(seconds=2), **ui),
-            _event(
-                org,
-                "code.catch_up",
-                "dave",
-                ts=three_days_ago,
-                agent="claude-code",
-                consumer="claude-code",
-            ),
-            _event(
-                org,
-                "code.catch_up",
-                "dave",
-                ts=yesterday,
-                agent="claude-code",
-                consumer="claude-code",
-            ),
+            _event(org, "code.catch_up", "dave", ts=three_days_ago, transport="mcp"),
+            _event(org, "code.catch_up", "dave", ts=yesterday, transport="mcp"),
             _event(org, "code.catch_up", "erin", ts=NOON - timedelta(days=40), **ui),
             _event(org, "code.catch_up", "erin", ts=yesterday, **ui),
             _event(org, "code.catch_up", "frank", ts=yesterday, success=False, **ui),

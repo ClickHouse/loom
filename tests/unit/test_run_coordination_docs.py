@@ -436,8 +436,8 @@ def test_the_use_case_page_links_each_table_and_copies_none() -> None:
     text = USE_CASE.read_text()
     for target in (
         "../features/runs.md#every-action-on-every-surface",
+        "../features/tasks-and-decisions.md#every-action-on-every-surface",
         "../features/code-index/history-and-prs.md#every-action-on-every-surface",
-        "../features/tasks-and-decisions.md#questions",
         "../features/runs.md#client-coverage",
     ):
         assert f"]({target})" in text, target
