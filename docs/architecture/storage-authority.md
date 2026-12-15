@@ -1439,7 +1439,7 @@ confirm is sent and no marker is written.
 
 The write stamps are raised on every searched clear, confirmed or not: the delivery's
 evidence rule reads them, and so does the barrier's read-your-writes window. Metrics:
-`loom.pg.publish_confirm_ms` {outcome}, `loom.pg.publish_confirm_budget_total`,
+`loom.pg.publish_confirm_ms` `{outcome}`, `loom.pg.publish_confirm_budget_total`,
 `loom.pg.unconfirmed_markers` and `loom.pg.unconfirmed_oldest_age_s`
 ([telemetry](../features/observability/telemetry.md)).
 
