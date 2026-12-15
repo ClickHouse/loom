@@ -1,9 +1,9 @@
 """The namespaces a person's view of runs and questions reads: every namespace the person
 can read that can hold them, at most `FLEET_MAX`, the configured one first, then by name.
 
-The dashboard and the coding plugins apply the same rule, and all three are tested
-against the cases of `tests/fixtures/fleet_namespaces.json`
-(docs/features/runs.md, "Which namespaces a person's view reads").
+The rule is docs/features/runs.md's ("Which namespaces a person's view reads").
+`tests/fixtures/fleet_namespaces.json` holds the cases every copy of it is tested
+against, this one included.
 """
 
 from __future__ import annotations
@@ -66,14 +66,14 @@ def fleet_namespaces(
 
 async def read_fleet(agent: Agent, configured: str, *, only: Sequence[str] = ()) -> Fleet:
     """The fleet of the caller's memberships, or the namespaces of `only` (`--namespace`)
-    as given. When the membership read fails, `configured` alone, as the dashboard reads
-    its selected namespace alone."""
+    as given. When the membership read fails, `configured` alone when the rule keeps its
+    name, as a row of no kind (never `*` or a collection); else none."""
     if only:
         names = tuple(dict.fromkeys(only))
         return Fleet(names, len(names))
     try:
         answer = await agent.call("namespace.list_mine", {})
     except LoomError:
-        return Fleet((configured,), 1) if configured else Fleet((), 0)
+        return Fleet((configured,), 1) if _kept({"namespace": configured}) else Fleet((), 0)
     rows = [row for row in answer.get("rows") or [] if isinstance(row, Mapping)]
     return fleet_namespaces(rows, configured)

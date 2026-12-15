@@ -429,13 +429,13 @@ A decision record holds how its answer reached Loom and whom it was for, in thre
 `answered_via`, `addressed_to` and `question_id`. `decision.record` answers the first two, and `decision.precedents`,
 `decision.chain` and `run.get` read all three on each decision.
 
-| `answered_via`             | How the answer came                                                                               | Stored when                                                                                                                                |
-| -------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `in_session`               | The run's person answered in the agent's session                                                  | a `decision.record` call over HTTP with `answered_via: "in_session"` and a `run_id` that names a run of the caller in the call's namespace |
-| `mcp`                      | An agent recorded it over MCP                                                                     | every `decision.record` call over MCP, whatever the body says                                                                              |
-| `agent_http`               | A client recorded it as consumer `loom-cli-agent`, which speaks for an agent                      | every `decision.record` call whose consumer is `loom-cli-agent`, whatever the body says                                                    |
-| `dashboard`, `cli`, `http` | A person answered a question from the dashboard or a terminal, or another HTTP client answered it | never from a `decision.record` body                                                                                                        |
-| `''`                       | Not known                                                                                         | every other call                                                                                                                           |
+| `answered_via`             | How the answer came                                                                                                                                                                                                     | Stored when                                                                                                                                |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `in_session`               | The run's person answered in the agent's session                                                                                                                                                                        | a `decision.record` call over HTTP with `answered_via: "in_session"` and a `run_id` that names a run of the caller in the call's namespace |
+| `mcp`                      | An agent recorded it over MCP                                                                                                                                                                                           | every `decision.record` call over MCP, whatever the body says                                                                              |
+| `agent_http`               | A client recorded it as consumer `loom-cli-agent`, which speaks for an agent                                                                                                                                            | every `decision.record` call whose consumer is `loom-cli-agent`, whatever the body says                                                    |
+| `dashboard`, `cli`, `http` | A person answered a question from the dashboard or from a terminal (`cli`, consumer `loom-cli`, which [`loom questions`](#from-the-command-line) sends only at a person's terminal), or another HTTP client answered it | never from a `decision.record` body                                                                                                        |
+| `''`                       | Not known                                                                                                                                                                                                               | every other call                                                                                                                           |
 
 `dashboard`, `cli` and `in_session` mean a person answered; `mcp`, `agent_http` and `http` mean an agent or another
 program did. A reader reads a stored value it does not know as `''`.
@@ -1000,14 +1000,17 @@ loom questions dismiss 1a2b3c4d --reason "Settled in the design review."
 ```
 
 - **Ids.** A list prints the first 8 characters of each id. Four characters or more are enough: they are matched
-  against the open questions, then against the 100 most recently asked closed questions of each inbox known, so the
-  id a list printed still reaches a question answered a moment ago. Several matches exit 2 and print them.
+  against the open questions, up to 500 of each inbox, then against the 100 most recently asked closed questions of
+  each inbox known, so the id a list printed still reaches a question answered a moment ago. Several matches exit 2
+  and print them.
+- **Namespaces.** Each read is sent from a namespace of your memberships; with `--namespace`, from your token's. A
+  named namespace you cannot read is named on standard error, and the others are read.
 - **Choices.** `answer` takes an option's id, its number as `show` prints it (an option whose id is the same digit
   wins), `recommended`, or `other` with `--text`. The answer goes to the question's inbox namespace, where you need the
-  writer role.
+  writer role: a question you only read exits 1 and names that role, as `dismiss` does.
 - **Who answered.** At a terminal, with standard input and output both on it, the command sends consumer `loom-cli`
   and the decision is `cli`, a person's answer that settles later questions. In an agent's shell or a pipe it sends
-  `loom-cli-agent` and the decision is `agent_http`.
+  `loom-cli-agent` and the decision is `agent_http`, which settles none; in an agent's shell `show` says so.
 - **Closed questions.** An answered or dismissed question exits 1 and says which; the answered case names the
   decision. `dismiss` calls `task.cancel`.
 

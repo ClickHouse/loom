@@ -437,11 +437,12 @@ What an agent framework holds between turns:
   and `bot.questions.answer(question_id, choice, text=..., note=...)` answers one as a
   writer of its namespace.
   `bot.questions.list(namespaces=[...])` lists the open questions for you or for anyone
-  (`all=True`: every one) as rows of `view_of`, after one `task.counts` call names the
-  inboxes that hold one; for other `statuses` it reads `inboxes` when given, else each
-  namespace's default inbox. Its answer names the `inboxes_read`, the `unreadable`
-  ones, and `for_me_applied`, false when a server a release behind listed other
-  people's questions too ([questions](../features/tasks-and-decisions.md#questions)).
+  (`all=True`: every one) as rows of `view_of`, after
+  `bot.questions.open_inboxes(namespaces)` names the inboxes that hold one (one
+  `task.counts` call per 20 namespaces); for other `statuses` it reads `inboxes` when
+  given, else each namespace's default inbox. Its answer names the `inboxes_read`, the
+  `unreadable` ones, and `for_me_applied`, false when a server a release behind listed
+  other people's questions too ([questions](../features/tasks-and-decisions.md#questions)).
   In a `SyncAgent` scope, `ask` blocks and the caller waits with
   `sa.questions.wait(q.question_id, inbox=q.inbox)`.
 

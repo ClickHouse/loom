@@ -1,7 +1,7 @@
 """What the person commands share: times and days as the dashboard writes them, tables cut
 to a terminal's width, the not-served check, the refusal line, whether a person or an
 agent's shell runs them, the consumer that tells the server which of the two answered,
-and the answer words the dashboard prints (tests/fixtures/run_words.json)."""
+and the answer words of tests/fixtures/run_words.json."""
 
 from __future__ import annotations
 
@@ -104,6 +104,11 @@ def test_a_table_is_cut_to_the_width_in_the_order_given_and_never_below_a_floor(
     assert cli_person.table(HEADER, ROWS, width=0, shrink=[1]) == cli_person.table(HEADER, ROWS)
 
 
+def test_cut_keeps_what_fits_and_ends_what_does_not_in_an_ellipsis() -> None:
+    assert cli_person.cut("retry", 5) == "retry"
+    assert cli_person.cut("retry policy", 6) == "retry…"
+
+
 def test_a_drop_column_is_left_out_below_its_width_and_kept_at_it() -> None:
     assert "AUTHOR" not in cli_person.table(HEADER, ROWS, width=99, drop={2: 100})[0]
     assert "AUTHOR" in cli_person.table(HEADER, ROWS, width=100, drop={2: 100})[0]
@@ -194,7 +199,7 @@ def test_a_closed_stream_is_no_terminal(monkeypatch: pytest.MonkeyPatch) -> None
 RUN_WORDS = json.loads((REPO_ROOT / "tests" / "fixtures" / "run_words.json").read_text("utf-8"))
 
 
-def test_the_answer_words_are_the_dashboards() -> None:
+def test_the_answer_words_are_the_fixtures() -> None:
     assert cli_person.ANSWERED_VIA_WORDS == RUN_WORDS["answered_via"]
     assert cli_person.ANSWER_NOTES == RUN_WORDS["answer_notes"]
 

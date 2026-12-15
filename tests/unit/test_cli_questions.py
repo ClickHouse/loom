@@ -34,6 +34,8 @@ from tests.unit.test_cli_curator import _wired
 
 ME = "human:sam"
 MAYA = "human:maya"
+# The namespace a token with no claims sends, as the command's session reads it.
+TOKEN_NAMESPACE = "local"
 OPTIONS = [
     {"id": "a", "label": "Exponential backoff", "why": "Fewer duplicate charges"},
     {"id": "b", "label": "Fixed 30 s", "why": "Simpler to reason about"},
@@ -127,7 +129,12 @@ class _Server:
     (`ME` is the caller), counts the open ones per namespace, gets one by id, and answers
     `question.answer` and `task.cancel` with `answer` and `cancel` (a body or a `(status,
     body)` pair). `for_me` False answers a `for_me` list as a server a release behind:
-    every question, with the field named in `ignored_args`."""
+    every question, with the field named in `ignored_args`.
+
+    The caller reads the token's namespace and those of its memberships: a call sent
+    from another is refused, as the transport's gate refuses it; the count leaves another
+    out, and an inbox of another answers 404, as for an inbox that is not there. `task.get`
+    serves every task, as it serves a question to the one who asked it."""
 
     def __init__(
         self,
@@ -144,6 +151,7 @@ class _Server:
         self.tasks, self.ops, self.for_me, self.unread = tasks, ops, for_me, unread
         self.memberships = MEMBERSHIPS if memberships is None else memberships
         self.answer, self.cancel, self.run_status = answer, cancel, run_status
+        self.readable = {TOKEN_NAMESPACE, *(row["namespace"] for row in self.memberships)}
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     def sent(self, op: str) -> list[dict[str, Any]]:
@@ -156,6 +164,9 @@ class _Server:
         body = json.loads(request.content)
         self.calls.append((op, body))
         INPUTS[op].model_validate(body)
+        if body["namespace"] not in self.readable:
+            refusal = {"code": "AUTH_INSUFFICIENT", "message": "role viewer required"}
+            return httpx.Response(403, json={"detail": refusal})
         reply = getattr(self, "_" + op.replace(".", "_"))(body)
         status, answer = reply if isinstance(reply, tuple) else (200, reply)
         return httpx.Response(status, json=answer)
@@ -167,7 +178,11 @@ class _Server:
         return row["status"] == "blocked"
 
     def _task_counts(self, body: dict[str, Any]) -> Any:
-        read = [ns for ns in body["question_namespaces"] if ns not in self.unread]
+        read = [
+            ns
+            for ns in body["question_namespaces"]
+            if ns in self.readable and ns not in self.unread
+        ]
         rows = [
             {"namespace": t["namespace"], "inbox": t["inbox"], "for_me": True, "n": 1}
             for t in self.tasks
@@ -177,7 +192,7 @@ class _Server:
 
     def _task_list(self, body: dict[str, Any]) -> Any:
         inbox = body["inbox"]
-        if not any(t["inbox"] == inbox for t in self.tasks):
+        if not any(t["inbox"] == inbox and t["namespace"] in self.readable for t in self.tasks):
             return 404, {"detail": {"code": "RESOURCE_NOT_FOUND", "message": "no such inbox"}}
         rows = [
             t
@@ -192,7 +207,9 @@ class _Server:
                 ignored = ["for_me"]
         rows.sort(key=lambda t: t["created_at"], reverse=bool(body.get("newest_first")))
         if body.get("fields"):
-            rows = [{k: t[k] for k in ("task_id", "inbox", "namespace")} for t in rows]
+            # The fields asked for, and the identity columns that always ride along.
+            kept = {*body["fields"], "org", "inbox", "task_id", "status", "version"}
+            rows = [{k: v for k, v in t.items() if k in kept} for t in rows]
         return {"tasks": rows[: body["limit"]], "truncated": False, "ignored_args": ignored}
 
     def _task_get(self, body: dict[str, Any]) -> Any:
@@ -338,6 +355,40 @@ def test_an_unreadable_namespace_and_an_older_server_are_named_on_stderr(
     assert err.splitlines() == ["This server lists every question.", "Could not read billing"]
 
 
+def test_a_named_namespace_you_cannot_read_is_named_and_the_others_are_read(
+    monkeypatch, tmp_path, questions
+) -> None:
+    server = _wire(monkeypatch, tmp_path, _Server([task(1)]))
+    named = ("--namespace", "typo", "--namespace", "team")
+    code, out, err = questions(*named)
+    assert code == 0 and out.startswith("ID ") and "\n1a2b3c4d  " in out
+    assert err == "Could not read typo\n"
+    assert server.sent("task.counts")[0]["question_namespaces"] == ["typo", "team"]
+    # Every read is sent from the token's namespace, never from a name given unchecked.
+    assert {body["namespace"] for _, body in server.calls} == {TOKEN_NAMESPACE}
+    assert questions("show", "1a2b", *named)[0] == 0
+    assert server.sent("task.get")[-1]["namespace"] == TOKEN_NAMESPACE
+
+
+def test_all_against_a_server_that_cannot_tell_whose_questions_says_so(
+    monkeypatch, tmp_path, questions
+) -> None:
+    tasks = [task(1, addressed_to=ME), task(2, start="5a5a5a5a", addressed_to=MAYA)]
+    _wire(monkeypatch, tmp_path, _Server(tasks, for_me=False))
+    code, out, err = questions("--all")
+    assert code == 0 and "For sam" in out and "For maya" in out and "For you" not in out
+    assert err == "This server cannot tell which questions are for you.\n"
+
+
+def test_all_as_json_reads_nothing_about_whom_questions_are_for(
+    monkeypatch, tmp_path, questions
+) -> None:
+    server = _wire(monkeypatch, tmp_path, _Server([task(1, addressed_to=MAYA)]))
+    code, out, err = questions("--all", "--json")
+    assert (code, err) == (0, "") and json.loads(out)["questions"][0]["addressed_to"] == MAYA
+    assert not any(body.get("for_me") for body in server.sent("task.list"))
+
+
 def test_a_cut_fleet_says_so(monkeypatch, tmp_path, questions) -> None:
     rows = [{"namespace": f"ns-{n:02d}", "role": "viewer"} for n in range(25)]
     _wire(monkeypatch, tmp_path, _Server([task(1, namespace="ns-00")], memberships=rows))
@@ -361,6 +412,38 @@ def test_a_short_id_names_one_open_question(monkeypatch, tmp_path, questions) ->
     code, out, _ = questions("show", "9F8E")
     assert code == 0 and out.startswith("Which retry policy")
     assert server.sent("task.get")[-1]["task_id"] == _id(2, "9f8e7d6c")
+
+
+def _minute(n: int) -> str:
+    return f"2026-12-15T{8 + n // 60:02d}:{n % 60:02d}:00Z"
+
+
+def test_a_short_id_reaches_an_open_question_past_a_listings_cut(
+    monkeypatch, tmp_path, questions
+) -> None:
+    # 120 older questions for maya, then 30 for the caller: a listing for the caller
+    # prints all 30, while one of every question, cut to the 100 oldest, holds none.
+    tasks = [task(n, addressed_to=MAYA, created_at=_minute(n)) for n in range(120)]
+    tasks += [
+        task(
+            n, start="7e7e7e7e" if n == 149 else "6d6d6d6d", addressed_to=ME, created_at=_minute(n)
+        )
+        for n in range(120, 150)
+    ]
+    server = _wire(monkeypatch, tmp_path, _Server(tasks))
+    code, out, _ = questions()
+    assert code == 0 and "\n7e7e7e7e  " in out
+    code, out, _ = questions("show", "7e7e7e7e")
+    assert code == 0 and server.sent("task.get")[-1]["task_id"] == _id(149, "7e7e7e7e")
+    (opened,) = [b for b in server.sent("task.list") if b["fields"] and "title" in b["fields"]]
+    assert (opened["inbox"], opened["statuses"], opened["limit"]) == (
+        "questions-team",
+        ["blocked"],
+        500,
+    )
+    assert not opened.get("for_me")
+    # Found among the open questions: no closed one is read.
+    assert all(body["statuses"] == ["blocked"] for body in server.sent("task.list"))
 
 
 def test_an_id_that_names_several_exits_2_listing_them(monkeypatch, tmp_path, questions) -> None:
@@ -477,6 +560,33 @@ def test_show_says_what_an_answer_to_an_addressed_question_does(
         "fields": ["task_id"],
         "limit": 500,
     }
+
+
+def test_show_of_a_question_asked_into_an_inbox_you_do_not_read_says_it_is_final(
+    monkeypatch, tmp_path, questions
+) -> None:
+    # The caller's run asked it into a namespace the caller does not read: `task.get`
+    # serves it to its asker, while a list of its inbox answers 404.
+    server = _wire(monkeypatch, tmp_path, _Server([task(1, namespace="ops", addressed_to=MAYA)]))
+    code, out, err = questions("show", _id(1))
+    assert (code, err) == (0, "")
+    assert "For maya" in out.splitlines() and FINAL in out.splitlines()
+    assert ANSWER_NOTES["other"].replace("<person>", "maya") not in out
+    assert [b["inbox"] for b in server.sent("task.list")] == ["questions-ops"]
+
+
+def test_show_in_an_agents_shell_says_an_answer_from_there_is_the_agents(
+    monkeypatch, tmp_path, questions
+) -> None:
+    monkeypatch.setenv("CLAUDECODE", "1")
+    _wire(monkeypatch, tmp_path, _Server([task(1)]))
+    code, out, _ = questions("show", _id(1))
+    assert code == 0
+    assert (
+        "An answer from an agent's shell is recorded as the agent's and is not reused for "
+        f"later questions. {FINAL}"
+    ) in out.splitlines()
+    assert ANSWER_NOTES["anyone"] not in out
 
 
 def test_show_names_an_ended_asking_run(monkeypatch, tmp_path, questions) -> None:
@@ -619,7 +729,7 @@ def test_a_question_a_teammate_answered_first_exits_1(monkeypatch, tmp_path, que
             404,
             {"code": "RESOURCE_NOT_FOUND", "message": "no"},
             1,
-            "No question you can read has this id\n",
+            "Answering needs the writer role on team.\n",
         ),
         (
             422,
@@ -659,3 +769,11 @@ def test_dismissing_a_closed_question_exits_1_with_its_status(
     closed = {"detail": {"code": "TASK_TERMINAL", "message": "finished", "state": "done"}}
     _wire(monkeypatch, tmp_path, _Server([answered(1)], cancel=(409, closed)))
     assert questions("dismiss", _id(1)) == (1, "", "This question is already answered.\n")
+
+
+def test_dismissing_a_question_you_only_read_names_the_role_it_needs(
+    monkeypatch, tmp_path, questions
+) -> None:
+    missing = {"detail": {"code": "RESOURCE_NOT_FOUND", "message": "task not found"}}
+    _wire(monkeypatch, tmp_path, _Server([task(1, namespace="billing")], cancel=(404, missing)))
+    assert questions("dismiss", _id(1)) == (1, "", "Dismissing needs the writer role on billing.\n")

@@ -42,10 +42,10 @@ TEXT: Mapping[str, str] = {
     "no_such_run": "No run you can read has this id",
     "not_served": "loom {cmd}: the server does not serve {op}",
 }
-# How an answer reached Loom and what an answer to a question does, in the words the
-# dashboard prints. The installed SDK cannot read tests/fixtures/run_words.json, which
-# holds them for both; tests/unit/test_cli_person.py keeps them equal. `<maker>` stands
-# for the agent that answered and `<person>` for the person a question is for.
+# How an answer reached Loom, in the words the dashboard prints, and what an answer to a
+# question does. tests/fixtures/run_words.json holds both; the installed SDK cannot read
+# it, so tests/unit/test_cli_person.py keeps these equal to it. `<maker>` stands for the
+# agent that answered and `<person>` for the person a question is for.
 ANSWERED_VIA_WORDS: Mapping[str, str] = {
     "dashboard": "answered in the dashboard",
     "in_session": "answered in session",
@@ -167,8 +167,9 @@ def day_text(text: object) -> str:
         return ""
 
 
-def _cut(cell: str, width: int) -> str:
-    return cell if len(cell) <= width else cell[: max(width - 1, 0)] + _ELLIPSIS
+def cut(text: str, width: int) -> str:
+    """`text`, or its first `width - 1` characters and "…" when it is longer than `width`."""
+    return text if len(text) <= width else text[: max(width - 1, 0)] + _ELLIPSIS
 
 
 def table(
@@ -199,7 +200,7 @@ def table(
                 break
             widths[c] = max(min(floor, widths[c]), widths[c] - over)
     return [
-        "  ".join(_cut(cell, w).ljust(w) for cell, w in zip(line, widths, strict=True)).rstrip()
+        "  ".join(cut(cell, w).ljust(w) for cell, w in zip(line, widths, strict=True)).rstrip()
         for line in lines
     ]
 
@@ -249,9 +250,9 @@ def answered_via_words(via: str, maker: str = "") -> str:
 
 
 def answer_note(addressed_to: str, for_me: bool | None) -> str:
-    """What answering an open question does, as the dashboard's answer dialog says it,
-    then that the answer is final. `for_me` says whether the question is for the caller;
-    None when the server could not tell, which leaves the final sentence alone."""
+    """What answering an open question does, in `ANSWER_NOTES`' words, then that the
+    answer is final. `for_me` says whether the question is for the caller; None when the
+    server could not tell, which leaves the final sentence alone."""
     final = ANSWER_NOTES["final"]
     if not addressed_to:
         return f"{ANSWER_NOTES['anyone']} {final}"

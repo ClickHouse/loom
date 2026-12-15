@@ -53,8 +53,10 @@ _REFUSED = re.compile(r"[^A-Za-z0-9._:-]")
 # The question namespaces one `task.counts` call reads.
 _COUNTED = 20
 # Inboxes listed at once.
-_LISTED_AT_ONCE = 5
-_DISMISSED = frozenset({"cancelled", "wont_do", "failed"})
+LISTED_AT_ONCE = 5
+# The task statuses of a dismissed question, and of every closed one.
+DISMISSED_STATUSES = ("cancelled", "wont_do", "failed")
+CLOSED_STATUSES = ("done", *DISMISSED_STATUSES)
 
 
 def default_inbox(namespace: str) -> str:
@@ -91,7 +93,7 @@ def status_of(
     once the deadline passed, else `open`."""
     if task_status == "done":
         return "settled_by_precedent" if outcome.get("settled_by_precedent") else "answered"
-    if task_status in _DISMISSED:
+    if task_status in DISMISSED_STATUSES:
         return "dismissed"
     due = _naive(deadline)
     at = _naive(now or datetime.now(UTC))
@@ -334,7 +336,7 @@ class QuestionsClient:
     ) -> dict[str, Any]:
         """The questions of `namespaces` (default: this agent's), for you or for anyone
         unless `all`, as `view_of` rows, oldest first. For open questions (the default
-        `statuses`), one count names the inboxes that hold one. For statuses other than
+        `statuses`), `open_inboxes` names the inboxes that hold one. For statuses other than
         open, `list` reads `inboxes` when given, else only each namespace's default inbox;
         questions asked with `to` into other inboxes need `inboxes`. `inboxes_read` names
         the inboxes listed; `for_me_applied` is False when the server could not leave out
@@ -344,11 +346,7 @@ class QuestionsClient:
         if inboxes is not None:
             wanted = builtins.list(dict.fromkeys(inboxes))
         elif tuple(statuses) == ("blocked",):
-            try:
-                wanted, read = await self._open_inboxes(names)
-            except NotAppliedError:
-                # A server a release behind counts no question namespaces.
-                wanted = [default_inbox(ns) for ns in names]
+            wanted, read = await self.open_inboxes(names)
         else:
             wanted = [default_inbox(ns) for ns in names]
         rows: builtins.list[dict[str, Any]] = []
@@ -358,8 +356,8 @@ class QuestionsClient:
         # Whether every inbox listed so far left out other people's questions; once one
         # could not, the rest are not asked to.
         applied = True
-        for at in range(0, len(wanted), _LISTED_AT_ONCE):
-            batch = wanted[at : at + _LISTED_AT_ONCE]
+        for at in range(0, len(wanted), LISTED_AT_ONCE):
+            batch = wanted[at : at + LISTED_AT_ONCE]
             for_me = not all and applied
             answers = await asyncio.gather(
                 *(self._listed(i, statuses, limit, newest_first, for_me) for i in batch)
@@ -382,15 +380,20 @@ class QuestionsClient:
             "for_me_applied": all or applied,
         }
 
-    async def _open_inboxes(
-        self, names: Sequence[str]
+    async def open_inboxes(
+        self, namespaces: Sequence[str]
     ) -> tuple[builtins.list[str], builtins.list[str]]:
-        """The inboxes that hold an open question of `names`, and the namespaces read."""
+        """The inboxes that hold an open question of `namespaces`, and the namespaces read:
+        one `task.counts` call per 20 namespaces. A server a release behind counts no
+        question namespaces; then each namespace's default inbox, every namespace read."""
+        names = builtins.list(dict.fromkeys(namespaces))
         inboxes: builtins.list[str] = []
         read: builtins.list[str] = []
         for at in range(0, len(names), _COUNTED):
-            part = builtins.list(names[at : at + _COUNTED])
-            out = await self._agent.tasks.counts(question_namespaces=part)
+            try:
+                out = await self._agent.tasks.counts(question_namespaces=names[at : at + _COUNTED])
+            except NotAppliedError:
+                return [default_inbox(ns) for ns in names], names
             read += [str(n) for n in out.get("question_namespaces_read") or []]
             for row in out.get("questions") or []:
                 name = str(row.get("inbox") or "")

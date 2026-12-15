@@ -1,7 +1,7 @@
 """The Python SDK's copy of the rule that picks the namespaces a person's view reads
-(`loom.fleet`): every case of `tests/fixtures/fleet_namespaces.json`, which the dashboard
-and the coding plugins are tested against too, the note a cut fleet prints, and where
-`read_fleet` takes the fleet from."""
+(`loom.fleet`): every case of `tests/fixtures/fleet_namespaces.json`, which every copy of
+the rule is tested against, the note a cut fleet prints, and where `read_fleet` takes the
+fleet from."""
 
 from __future__ import annotations
 
@@ -67,4 +67,6 @@ async def test_named_namespaces_replace_the_rule_and_read_nothing() -> None:
 async def test_a_failed_membership_read_reads_the_configured_namespace_alone() -> None:
     agent = _Agent(LoomError("unavailable"))
     assert await read_fleet(agent, "team") == Fleet(("team",), 1)  # type: ignore[arg-type]
-    assert await read_fleet(agent, "") == Fleet((), 0)  # type: ignore[arg-type]
+    # Only a name the rule keeps: never the wildcard, a collection or an invalid name.
+    for configured in ("", "*", "col-docs", "Team"):
+        assert await read_fleet(agent, configured) == Fleet((), 0)  # type: ignore[arg-type]
