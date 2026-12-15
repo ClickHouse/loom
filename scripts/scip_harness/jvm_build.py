@@ -112,11 +112,7 @@ def main() -> int:
         return 2
 
     # Imported after the path insert above, which a module-level import would precede.
-    from server.code.app.index.sandbox import (
-        SandboxRequiredError,
-        run_job,
-        sandbox_available,
-    )
+    from server.code.app.index.sandbox import run_job, sandbox_available
     from server.settings import settings
 
     sandboxed = sandbox_available()
@@ -148,22 +144,20 @@ def main() -> int:
             # must exist before the job starts (Maven would create it later).
             cache.mkdir(parents=True, exist_ok=True)
             writable.append(cache)
-    try:
-        result = asyncio.run(
-            run_job(
-                in_sandbox(argv) if sandboxed else argv,
-                env=env,
-                timeout_s=args.timeout,
-                writable=writable,
-                readonly=readonly,
-                cwd=cwd,
-                merge_stderr=True,
-                network=True,
-            )
+    # The refusal above is the only one: `sandbox_available` keeps its answer, so
+    # `run_job` starts the job and never raises SandboxRequiredError here.
+    result = asyncio.run(
+        run_job(
+            in_sandbox(argv) if sandboxed else argv,
+            env=env,
+            timeout_s=args.timeout,
+            writable=writable,
+            readonly=readonly,
+            cwd=cwd,
+            merge_stderr=True,
+            network=True,
         )
-    except SandboxRequiredError as e:
-        print(f"jvm_build.py: {e}", file=sys.stderr)
-        return 2
+    )
     if result.returncode != 0:
         # merge_stderr=True puts the merged stream on stdout; report both so
         # the compiler diagnostic reaches the harness's log either way.
