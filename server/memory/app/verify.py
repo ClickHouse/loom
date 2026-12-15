@@ -50,6 +50,7 @@ from server.auth.single_user import single_user_person, single_user_subject
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import AuthInsufficientError, PreconditionFailedError
+from server.core.hashing import sha256_value
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryVerifyInput, MemoryVerifyOutput
 from server.memory.domain import trust
@@ -189,6 +190,7 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
         return MemoryVerifyOutput(found=False)
 
     sha = current_content_sha256(row)
+    full_sha = sha256_value(row.value)
     if input.if_match_sha256 and input.if_match_sha256 != sha:
         # The caller read other content than the row holds: an attestation or a revoke
         # would record a verdict on text the caller did not see.
@@ -198,7 +200,9 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
             # A refusal leaves no audit row, so it carries no hash of a `high` row.
             current_sha256="" if row.sensitivity == "high" else sha,
         )
-    before = trust.verification_state(row.verified_by, row.verified_sha256, sha)
+    before = trust.verification_state(
+        row.verified_by, row.verified_sha256, trust.row_content_sha256(row)
+    )
 
     if input.revoke and before == "none":  # nothing to revoke
         return MemoryVerifyOutput(
@@ -222,7 +226,7 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
         # out-of-date mark from an event after the earlier attestation.
         actor = _actor_for_caller(input.actor)
         verified_at = naive_utc_now()
-        verified_sha = sha
+        verified_sha = full_sha
 
     version = version_over(row)
     new_row = memory_repo.build_memory_version_row(
@@ -231,18 +235,17 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
         verified_by=actor,
         verified_at=verified_at,
         verified_sha256=verified_sha,
-        # Populate the stored hash on the way past so the row's own column
-        # agrees with the attestation (a row holding the DEFAULT reads '0').
-        content_sha256=sha,
+        # The approval token can omit fields; stored content and attestation bind all of them.
+        content_sha256=full_sha,
     )
     await memory_repo.insert_versions_over_heads([new_row], [row], ch=get_client(), exact=True)
     # The caller waits for the durable attestation, not for the ranking signal. The
     # embeddings mirror (a FINAL read of the row's vector plus a second committed insert,
     # best-effort by contract) runs after this answer on the request's loop, and the next
     # embedding write covers a loss. Three chained round trips (~11 s p50) become one.
-    _schedule_mirror(row, verified=not input.revoke, version=version, content_sha256=sha)
+    _schedule_mirror(row, verified=not input.revoke, version=version, content_sha256=full_sha)
 
-    after = trust.verification_state(actor, verified_sha, sha)
+    after = trust.verification_state(actor, verified_sha, full_sha)
     log.info(
         "memory.verify %s/%s %s by %s (%s -> %s)",
         row.namespace,

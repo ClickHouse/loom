@@ -40,7 +40,7 @@ from fastapi import HTTPException
 
 from server.core.ch import sequential_reads
 from server.core.errors import ChecksRequiredError, ValidationError
-from server.core.hashing import hash_text
+from server.core.hashing import hash_text, sha256_value
 from server.core.repo_base import query_all_sliced
 from server.core.ttl_cache import TtlCache
 from server.identity.app.reviewers import NotAReviewer, Reviewer, reviewer_subjects
@@ -783,7 +783,6 @@ def _decided_version(
         )
         return memory_repo.build_memory_version_row(row, **overrides)
     from server.memory.domain import memory_stage
-    from server.memory.domain.trust import row_content_sha256
 
     # An accepted proposal that met a contradiction on trial lands as a conflicted fact
     # in the same version (no re-read that a lagging replica could answer with the
@@ -795,7 +794,8 @@ def _decided_version(
         overrides.update(
             verified_by=actor,
             verified_at=naive_utc_now(),
-            verified_sha256=row_content_sha256(row),
+            verified_sha256=sha256_value(row.value),
+            content_sha256=sha256_value(row.value),
         )
     if self_review or adopt:
         overrides["tags"] = memory_stage.adopted_tags(row.tags or [], roles=("user",))

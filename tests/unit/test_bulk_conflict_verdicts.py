@@ -11,10 +11,10 @@ from server.memory.domain.conflicts import ConflictPeer, ConflictResult
 
 
 def _sha(value: Any) -> str:
-    """The token a bulk entry records and the skip gate compares: the canonical hash."""
-    from server.memory.domain.trust import canonical_content_sha256
+    """The complete-content hash a bulk entry records and compares."""
+    from server.core.hashing import sha256_value
 
-    return canonical_content_sha256(value)
+    return sha256_value(value)
 
 
 def _rows(n: int):
@@ -451,6 +451,39 @@ def test_a_stored_value_repeated_with_a_new_label_is_written() -> None:
         NS(memory_key="k", value="v", sensitivity="high"), _sha("v"), state, None
     )
     assert state.skipped_pinned == []
+
+
+def test_projection_collision_is_written_instead_of_skipped() -> None:
+    from server.memory.app.bulk_rows import _bulk_skip_gate
+
+    state = _stored(k=("K1", {"keep": 1}))
+    value = {"keep": 1, "note": None, "nested": {}}
+    assert not _bulk_skip_gate(NS(memory_key="k", value=value), _sha(value), state, None)
+    assert state.skipped_unchanged == 0
+
+
+def test_full_content_restatement_keeps_previous_build_pin_on_settlement() -> None:
+    value = {"keep": 1, "note": None, "nested": {}}
+    state = _stored(k=("K1", value))
+    state.existing_pinned = {"k": True}
+    _entry(state, "k", "K1", value, sensitivity="high")
+    assert _settle(state, {}) == set()
+    assert state.memory_rows[0]["pinned"] == 1
+
+
+def test_full_content_restatement_preserves_locked_expiry_on_settlement() -> None:
+    from datetime import datetime, timedelta
+
+    value = {"keep": 1, "note": None, "nested": {}}
+    state = _stored(k=("K1", value))
+    expiry = datetime.now() + timedelta(days=2)
+    state.existing_carried = {"k": {"lock_mode": "read_only", "expires_at": expiry}}
+    state.existing_rows = {
+        "k": NS(value=value, sensitivity="", expires_at=expiry, tags=[], session_id="-")
+    }
+    _entry(state, "k", "K1", value, pinned=True, expires_at=expiry, tags=[])
+    assert _settle(state, {}) == set()
+    assert state.memory_rows[0]["expires_at"] == expiry
 
 
 def test_a_repeat_that_relabels_a_landed_row_lands_and_keeps_its_pin() -> None:

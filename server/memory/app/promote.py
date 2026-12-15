@@ -25,6 +25,7 @@ from server.core.errors import (
     SensitiveDefinitionRefusedError,
     ValidationError,
 )
+from server.core.hashing import sha256_value
 from server.embedding import get_embedder
 from server.embedding.documents import document_vector
 from server.embedding.embedder import Embedder
@@ -344,7 +345,7 @@ def _shared_vector_row(
         "memory_type": src.memory_type,
         "scope": "shared",
         "content_excerpt": excerpt,
-        "content_sha256": row_content_hash(src),
+        "content_sha256": sha256_value(src.value),
         "embedding_model": embedder.model_name,
         "embedding_dim": embedder.dim if embedding else 0,
         "embedding": embedding,  # [] when embed failed
@@ -357,7 +358,7 @@ def _shared_vector_row(
         # counts only while it binds the promoted content's hash.
         "source_class": src.source_class,
         "verified": int(
-            verification_state(src.verified_by, src.verified_sha256, row_content_hash(src))
+            verification_state(src.verified_by, src.verified_sha256, sha256_value(src.value))
             in ("human", "process")
         ),
     }

@@ -39,6 +39,7 @@ from server.core.datetimes import (
     to_naive_utc_second,
 )
 from server.core.errors import ValidationError
+from server.core.hashing import sha256_value
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryAmendInput, MemoryAmendOutput
 from server.memory.app.provenance import writer_actor
@@ -130,7 +131,7 @@ async def _correction_row(
         head.entities,
         (
             input.value
-            if not same_content_as_stored(input.value, str(head.content_sha256 or ""))
+            if not same_content_as_stored(input.value, sha256_value(head.value))
             else None
         ),
         high=sensitivity == "high",
@@ -220,7 +221,7 @@ async def handle_memory_amend(input: MemoryAmendInput) -> MemoryAmendOutput:
     check_update_precondition(input, head)
     start, end = _span(input, head)
     serialized = json.dumps(input.value)
-    sha = canonical_content_sha256(input.value)
+    sha = sha256_value(input.value)
     enforce_char_limit(head.char_limit, serialized)
     policy = await refuse_blacklisted(input.org, head.namespace, serialized)
 
@@ -242,7 +243,7 @@ async def handle_memory_amend(input: MemoryAmendInput) -> MemoryAmendOutput:
         memory_key=head.memory_key,
         correction_version=correction_version,
         head_version=head_version,
-        content_sha256=sha,
+        content_sha256=canonical_content_sha256(input.value),
         head_valid_from=as_aware_utc(copy["valid_at"]),
     )
 

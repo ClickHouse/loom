@@ -126,6 +126,43 @@ async def test_list_serves_the_usage_counters(served) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["projection", "complete"])
+async def test_list_and_bulk_get_return_approval_tokens(monkeypatch, served, mode):
+    import json
+
+    from server.core.hashing import sha256_value
+    from server.memory.domain.trust import canonical_content_sha256
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_content_hash_mode", mode)
+    value = {"keep": 1, "note": None, "nested": {}}
+    full = sha256_value(value)
+    row = _row(
+        "plain",
+        value=json.dumps(value),
+        content_sha256=full,
+        verified_by="human:alice",
+        verified_sha256=full,
+    )
+
+    async def rows(*args, **kwargs):
+        return [row]
+
+    monkeypatch.setattr(memory_repo, "get_many_by_keys", rows)
+    monkeypatch.setattr(memory_repo, "list_by_namespace", rows)
+    bulk = await query.handle_memory_bulk_get(
+        MemoryBulkGetInput(org="o", namespace="n", agent="a", memory_keys=["plain"])
+    )
+    listed = await query._handle_memory_list(MemoryListInput(org="o", namespace="n", agent="a"))
+    assert (
+        bulk.results["plain"].content_sha256
+        == listed.entries[0].content_sha256
+        == canonical_content_sha256(value)
+    )
+    assert bulk.results["plain"].verification == listed.entries[0].verification == "human"
+
+
+@pytest.mark.asyncio
 async def test_list_reads_usage_only_when_the_projection_serves_it(served) -> None:
     out = await query._handle_memory_list(
         MemoryListInput(org="o", namespace="n", agent="a", fields=["sensitivity"])

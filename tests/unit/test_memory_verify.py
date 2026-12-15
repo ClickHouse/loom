@@ -166,6 +166,39 @@ def test_actor_kind_comes_from_the_token_kind() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["projection", "complete"])
+async def test_verify_preserves_full_content_for_pinned_restatement(monkeypatch, mode):
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app.write import _guard_existing_row
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_content_hash_mode", mode)
+    value = {"keep": 1, "note": None, "nested": {}}
+    row = _row(value=value, pinned=True, content_sha256=_sha(value))
+    ch = _wire(monkeypatch, row)
+    set_current_auth(_token("alice"))
+    token = mv.current_content_sha256(row)
+    out = await mv.handle_memory_verify(
+        MemoryVerifyInput(org="o", memory_id=row.memory_id, if_match_sha256=token)
+    )
+    stored = ch.inserted[0][1][0]
+    assert out.content_sha256 == token
+    assert stored["content_sha256"] == stored["verified_sha256"] == _sha(value)
+    verified = row.model_copy(
+        update={
+            "content_sha256": stored["content_sha256"],
+            "verified_by": stored["verified_by"],
+            "verified_sha256": stored["verified_sha256"],
+        }
+    )
+    inp = MemorySetInput(
+        org="o", namespace="ns", agent=row.agent, memory_key=row.memory_key, value=value
+    )
+    assert _guard_existing_row(verified, inp, "") == (True, None)
+    assert inp.pinned
+
+
+@pytest.mark.asyncio
 async def test_verify_writes_one_full_version_row_bound_to_content(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

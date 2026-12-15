@@ -25,6 +25,7 @@ from server.core.errors import (
     PastTimeUnsupportedError,
     ValidationError,
 )
+from server.core.hashing import sha256_value
 from server.core.past_time import Instants
 from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
@@ -429,8 +430,8 @@ def _within_read_scope(input: MemoryGetInput) -> MemoryGetInput:
 
 
 class ReadableRow(NamedTuple):
-    """A row `readable_version` found: its version, its served content hash, the identity
-    tuple it is stored under, its status and whether it awaits review, never its value."""
+    """A readable head's approval token, complete-content hash and review state,
+    without exposing its value."""
 
     version: int
     content_sha256: str
@@ -439,6 +440,7 @@ class ReadableRow(NamedTuple):
     session_id: str
     status: str
     requires_review: bool
+    full_content_sha256: str
 
 
 async def readable_version(input: MemoryGetInput, *, exact: bool = False) -> ReadableRow | None:
@@ -471,6 +473,7 @@ async def readable_version(input: MemoryGetInput, *, exact: bool = False) -> Rea
         row.session_id,
         row.status,
         row.requires_review,
+        sha256_value(row.value),
     )
 
 
@@ -487,6 +490,7 @@ async def readable_by_id(org: str, namespace: str, memory_id: str) -> ReadableRo
         row.session_id,
         row.status,
         row.requires_review,
+        sha256_value(row.value),
     )
 
 
@@ -1849,7 +1853,9 @@ def _by_id_output(row: Any, *, sha: str, omit_value: bool, **extra: Any) -> Memo
         verified_at=getattr(row, "verified_at", None),
         # From the stored hash, also when the answer omits it.
         verification=_trust.verification_state(
-            getattr(row, "verified_by", ""), getattr(row, "verified_sha256", ""), sha
+            getattr(row, "verified_by", ""),
+            getattr(row, "verified_sha256", ""),
+            _trust.row_content_sha256(row),
         ),
         **extra,
     )

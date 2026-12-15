@@ -94,6 +94,14 @@ def test_a_restatement_keeps_the_pin() -> None:
     assert inp.pinned is True, "a restated pinned row is written pinned again"
 
 
+@pytest.mark.parametrize("new", [{"keep": 1, "note": None}, {"keep": 1, "nested": {}}])
+def test_projection_collision_cannot_replace_a_pinned_row(new: Any) -> None:
+    old = {"keep": 1}
+    with pytest.raises(HTTPException) as exc:
+        _mw._guard_existing_row(_row(value=old, content_sha256=sha256_value(old)), _set(new), "")
+    assert exc.value.detail["code"] == "PINNED_CONFLICT"
+
+
 def test_a_pinning_write_replaces_a_pinned_value() -> None:
     inp = _set("Release branches are cut on Fridays", pinned=True)
     assert _mw._guard_existing_row(_row(), inp, "") == (False, None)
@@ -190,3 +198,18 @@ async def test_memory_set_goes_above_a_head_written_ahead_of_this_clock(monkeypa
     out = await write_mod.handle_memory_set(_set("Release branches are cut on Fridays"))
     rows = [r for t, rs in ch.inserts if t == "loom.memory" for r in rs]
     assert out.version == rows[0]["version"] == ahead + 2
+
+
+@pytest.mark.asyncio
+async def test_write_response_keeps_approval_token_and_stores_full_content(monkeypatch):
+    from server.memory.domain.trust import canonical_content_sha256
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_content_hash_mode", "projection")
+    value = {"keep": 1, "note": None, "nested": {}}
+    ch = _wire(monkeypatch, None)
+    out = await write_mod.handle_memory_set(_set(value))
+    rows = [r for t, rs in ch.inserts if t == "loom.memory" for r in rs]
+    assert rows[0]["content_sha256"] == sha256_value(value)
+    assert out.content_sha256 == canonical_content_sha256(value)
+    assert out.content_sha256 != rows[0]["content_sha256"]

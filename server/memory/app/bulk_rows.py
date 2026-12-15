@@ -477,7 +477,9 @@ def _bulk_skip_gate(
     # Only the stored pin and lock refuse here; the batch's own are settled in `settle_steps`.
     if restated:
         # The stored hash again over a row its key does not serve is new served text.
-        return _refuse_checks_required(state, entry.memory_key, entry_sha)
+        return _refuse_checks_required(
+            state, entry.memory_key, canonical_content_sha256(entry.value)
+        )
     if _bulk_locked(state, entry.memory_key, "value"):
         _refuse_locked(state, entry.memory_key)
         return True
@@ -493,7 +495,7 @@ def _bulk_skip_gate(
             )
         )
         return True
-    return _refuse_checks_required(state, entry.memory_key, entry_sha)
+    return _refuse_checks_required(state, entry.memory_key, canonical_content_sha256(entry.value))
 
 
 def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
@@ -839,7 +841,7 @@ async def _bulk_build_rows(
             # caller sends again: it goes again with that one, after it.
             _refuse_entry(state, entry.memory_key, UNCHECKED)
             continue
-        entry_sha = canonical_content_sha256(entry.value)
+        entry_sha = _content_sha256(entry.value)
         dup = identity_dupes.get(
             (entry_sha, fact_scope.scope_key(entry.tags or (), input.session_id))
         ) or identity_dupes.get(

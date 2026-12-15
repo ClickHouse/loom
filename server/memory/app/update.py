@@ -19,6 +19,7 @@ from server.core import pg, pg_lease
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, PreconditionFailedError
+from server.core.hashing import sha256_value
 from server.core.naming import named
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
@@ -570,7 +571,7 @@ def _revision_entities(
 ) -> list[str] | None:
     """`revision_entities` for a revision of `existing` that sent the entities `sent`
     and leaves the row 'high' or not."""
-    changed = not same_content_as_stored(new_value, str(existing.content_sha256 or ""))
+    changed = not same_content_as_stored(new_value, sha256_value(existing.value))
     return revision_entities(sent, existing.entities, new_value if changed else None, high=high)
 
 
@@ -593,7 +594,7 @@ async def _revised_edges(
     only its declared entities' edges, so what any value's text gave the graph goes,
     after the response; so do the links of an unchanged value to the pairs the entities
     declared for it do not make."""
-    revalued = not same_content_as_stored(new_value, str(existing.content_sha256 or ""))
+    revalued = not same_content_as_stored(new_value, sha256_value(existing.value))
     graph_write_marks.note_revision(existing, memory_row, new_sha)
     if revalued or entities is not None:
         await project_revised_edges(
@@ -654,7 +655,7 @@ def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, lis
     # re-emitted whole (never an in-place ALTER).
     new_value = existing.value if input.value is None else input.value
     serialized_value = json.dumps(new_value)
-    new_sha = canonical_content_sha256(new_value)
+    new_sha = sha256_value(new_value)
     new_tags = _revised_tags(input, existing)
     new_concepts = (
         list(getattr(existing, "concepts", None) or [])
@@ -1414,7 +1415,7 @@ async def _write_revision(
     return MemoryUpdateByIdOutput(
         updated=True,
         new_version=new_version,
-        content_sha256=new_sha,
+        content_sha256=canonical_content_sha256(new_value),
         conflict_verdict=conflict_result.verdict if conflict_result is not None else "",
         conflict_peers=len(conflict_result.peers) if conflict_result is not None else 0,
         duplicate_of=duplicate_of_id,

@@ -16,6 +16,7 @@ from server.core import org_quota, pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
+from server.core.hashing import sha256_value
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
@@ -114,7 +115,7 @@ def _guard_existing_row(
     assert_own_row(existing, op="memory.set")  # a code-namespace member's own rows
     if existing is None:
         return False, None
-    existing_sha = getattr(existing, "content_sha256", "") or served_sha256(existing)
+    existing_sha = sha256_value(existing.value)
     restated = same_content_as_stored(input.value, existing_sha)
     if not restated:
         _lock.assert_unlocked(existing, "value", op="memory.set")
@@ -389,7 +390,7 @@ async def _set_prepare_value(w: _SetWrite) -> None:
     input, existing, expires_at, restated = w.input, w.existing, w.expires_at, w.restated
 
     serialized_value = json.dumps(input.value)
-    new_sha = canonical_content_sha256(input.value)
+    new_sha = sha256_value(input.value)
 
     # The set path honors the caller's key (no cross-key consolidation), so a new or changed
     # value starts at 1. A byte-identical restatement of the live value is the frequency
@@ -527,9 +528,7 @@ def _head_entities(w: _SetWrite) -> list[str]:
     tag the same text again. The parse-failure mark is not taken: it is about the model's
     replies, not the text, and an empty list lets the worker try again."""
     existing = w.existing
-    if existing is None or not same_content_as_stored(
-        w.input.value, str(existing.content_sha256 or "")
-    ):
+    if existing is None or not same_content_as_stored(w.input.value, sha256_value(existing.value)):
         return []
     return [e for e in existing.entities if e != PARSE_FAILED_SENTINEL]
 
@@ -653,7 +652,7 @@ def _set_build_memory_row(w: _SetWrite) -> None:
                 str(existing.content_sha256 or ""),
                 (
                     str(existing.content_sha256 or "")
-                    if same_content_as_stored(input.value, str(existing.content_sha256 or ""))
+                    if same_content_as_stored(input.value, sha256_value(existing.value))
                     else str(memory_row.get("content_sha256") or "")
                 ),
             ),

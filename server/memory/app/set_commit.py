@@ -48,7 +48,7 @@ from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.conflicts import conflict_date
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import is_definition
-from server.memory.domain.trust import row_content_hash
+from server.memory.domain.trust import canonical_content_sha256, row_content_hash
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import pg_batch, pg_publish
 from server.memory.store.inserts import insert_memory_versions
@@ -620,7 +620,7 @@ async def _set_plain_insert(w: _SetWrite, ch: Any) -> MemorySetOutput:
     from server.observability import degradations as _degradations
 
     input, retyped_from, version = w.input, w.retyped_from, w.version
-    memory_id, new_sha, memory_row = w.memory_id, w.new_sha, w.memory_row
+    memory_id, memory_row = w.memory_id, w.memory_row
     had_existing_row = w.had_existing_row
 
     if input.dry_run:
@@ -631,7 +631,7 @@ async def _set_plain_insert(w: _SetWrite, ch: Any) -> MemorySetOutput:
             version=0,
             pinned=input.pinned,
             memory_id=memory_id,
-            content_sha256=new_sha,
+            content_sha256=canonical_content_sha256(input.value),
             namespace=input.namespace,
             memory_key=input.memory_key,
             degraded=_degradations.current(),
@@ -654,7 +654,7 @@ async def _set_plain_insert(w: _SetWrite, ch: Any) -> MemorySetOutput:
         version=version,
         pinned=input.pinned,
         memory_id=memory_id,
-        content_sha256=new_sha,
+        content_sha256=canonical_content_sha256(input.value),
         namespace=input.namespace,
         memory_key=input.memory_key,
         degraded=_degradations.current(),
@@ -742,7 +742,7 @@ async def _set_conflict_verdict(
     from server.observability import degradations as _degradations
     from server.observability.otel import traced
 
-    input, retyped_from, memory_id, new_sha = w.input, w.retyped_from, w.memory_id, w.new_sha
+    input, retyped_from, memory_id = w.input, w.retyped_from, w.memory_id
     serialized_value, embedding = w.serialized_value, w.embedding
 
     # Semantic conflict check (same scope as the pending insert). Verdicts:
@@ -796,7 +796,7 @@ async def _set_conflict_verdict(
                 version=0,
                 pinned=input.pinned,
                 memory_id=memory_id,
-                content_sha256=new_sha,
+                content_sha256=canonical_content_sha256(input.value),
                 namespace=input.namespace,
                 memory_key=input.memory_key,
                 degraded=_degradations.current(),
@@ -1011,14 +1011,14 @@ def _set_dry_run_answer(
     """Phase 11 of memory.set: a dry run's answer for an insertable verdict (nothing written)."""
     from server.observability import degradations as _degradations
 
-    input, retyped_from, memory_id, new_sha = w.input, w.retyped_from, w.memory_id, w.new_sha
+    input, retyped_from, memory_id = w.input, w.retyped_from, w.memory_id
 
     return MemorySetOutput(
         retyped_from=retyped_from,
         version=0,
         pinned=input.pinned,
         memory_id=memory_id,
-        content_sha256=new_sha,
+        content_sha256=canonical_content_sha256(input.value),
         duplicate_of=peer_id_in_read_scope(conflict_result, duplicate_of_id),
         namespace=input.namespace,
         memory_key=input.memory_key,
@@ -1190,7 +1190,6 @@ async def _set_after_write(
     from server.observability import degradations as _degradations
 
     input, retyped_from, version, memory_id = w.input, w.retyped_from, w.version, w.memory_id
-    new_sha = w.new_sha
     embedder, had_existing_row = w.embedder, w.had_existing_row
 
     async def _projections() -> None:
@@ -1237,7 +1236,7 @@ async def _set_after_write(
         version=version,
         pinned=input.pinned,
         memory_id=memory_id,
-        content_sha256=new_sha,
+        content_sha256=canonical_content_sha256(input.value),
         duplicate_of=peer_id_in_read_scope(conflict_result, duplicate_of_id),
         namespace=input.namespace,
         memory_key=input.memory_key,

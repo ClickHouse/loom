@@ -557,19 +557,23 @@ def test_canonical_content_sha256_follows_the_storage_authority(monkeypatch):
     assert canonical_content_sha256(value) != served_content_sha256({"a": 1})
 
 
-def test_same_content_as_stored_binds_a_row_from_either_build():
-    # Rows written before the projection switch hold the full-value token; rows
-    # written since hold the canonical — either stored token means the same content,
-    # and an absent stored column never restates.
+def test_same_content_as_stored_binds_complete_content_only():
     value = {"a": 1, "b": None}
     full = sha256_value(value)
     canonical = canonical_content_sha256(value)
     assert full != canonical
     assert same_content_as_stored(value, full)
-    assert same_content_as_stored(value, canonical)
+    assert not same_content_as_stored(value, canonical)
     assert not same_content_as_stored(value, "")
     assert not same_content_as_stored(value, sha256_value({"a": 2}))
     assert not same_content_as_stored({"a": 1}, full)
     # an array row keeps the write-time full token in its stored column
     assert same_content_as_stored([1.0], sha256_value([1.0]))
     assert not same_content_as_stored([1.0], sha256_value([1]))
+
+
+@pytest.mark.parametrize("value", [{"keep": 1, "note": None}, {"keep": 1, "nested": {}}])
+def test_projection_collision_is_not_a_restatement(value):
+    old = {"keep": 1}
+    assert content_sha256_of(value) == content_sha256_of(old)
+    assert not same_content_as_stored(value, sha256_value(old))

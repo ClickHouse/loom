@@ -84,7 +84,6 @@ from server.memory.domain.redaction_lineage import REDACTED_VALUE, records_of_ve
 from server.memory.domain.sensitivity import listed_text, value_reads_high
 from server.memory.domain.suite_gate import served_hash
 from server.memory.domain.temporal_sql import served_status_sql
-from server.memory.domain.trust import same_content_as_stored
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store.history import HistoryTarget, HistoryVersion
 from server.memory.store.rows import MemoryRow
@@ -1113,20 +1112,6 @@ async def _scrub_profile_derivatives(
         await memory_repo.run_scrubs(scrubs, apply=True)
 
 
-def _scrub_copy_matches(c: Any, stored_sha: str) -> bool:
-    """Whether a shared copy's text parses to the content the target's stored
-    `content_sha256` binds: the full token rows written before the projection switch
-    hold, or the canonical token this build records. Raw text falls back to the
-    `_content_sha256_of_stored` comparison alone."""
-    if not stored_sha:
-        return False
-    try:
-        parsed = json.loads(c.value)
-    except (json.JSONDecodeError, ValueError, TypeError):
-        return False
-    return same_content_as_stored(parsed, stored_sha)
-
-
 async def _scrub_shared_copies(
     org: str, target: HistoryTarget, head_now: MemoryRow | None
 ) -> set[str]:
@@ -1142,9 +1127,7 @@ async def _scrub_shared_copies(
     shared = [
         c
         for c in await memory_repo.shared_copies(org, target.namespace, source)
-        if c.value == REDACTED_VALUE
-        or _content_sha256_of_stored(c.value) == target.content_sha256
-        or _scrub_copy_matches(c, str(target.content_sha256 or ""))
+        if c.value == REDACTED_VALUE or _content_sha256_of_stored(c.value) == target.content_sha256
     ]
     if not shared:
         return set()

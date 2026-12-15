@@ -100,7 +100,6 @@ from server.memory.domain.conflicts import (
 )
 from server.memory.domain.memory_types import is_definition, is_embedded
 from server.memory.domain.temporal_sql import LIVE_STATUSES
-from server.memory.domain.trust import canonical_content_sha256
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import conflicts as conflicts_store
 from server.memory.store import identity_key, pg_memory, pg_publish, review_gate
@@ -183,9 +182,7 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
     await org_quota.refuse(input.org, org_quota.MEMORIES, len(new_keys))
     state.deleted_heads = {key[5]: r for key, r in held.items() if r.tombstoned_at is not None}
     state.existing_ids = {k: str(r.memory_id) for k, r in rows.items() if r.memory_id}
-    state.existing_sha = {
-        k: hash_text(r.content_sha256) for k, r in rows.items() if r.content_sha256
-    }
+    state.existing_sha = {k: _content_sha256(r.value) for k, r in rows.items()}
     state.existing_pinned = {k: bool(r.pinned) for k, r in rows.items()}
     state.existing_created = {k: r.created_at for k, r in rows.items() if r.created_at}
     state.existing_carried = {
@@ -253,19 +250,7 @@ async def _bulk_identity_dupes(
     _dedup_scope = str(_settings_dedup.memory_bulk_dedup_scope)
     if _dedup_scope == "identity" and input.entries:
         try:
-            # The keeper's stored content_sha256 is the full token on rows written before
-            # the projection switch and the canonical token on rows written since; the
-            # bloom-filter probe must carry both.
-            _shas = sorted(
-                {
-                    sha
-                    for entry in input.entries
-                    for sha in (
-                        _content_sha256(entry.value),
-                        canonical_content_sha256(entry.value),
-                    )
-                }
-            )
+            _shas = sorted({_content_sha256(entry.value) for entry in input.entries})
             params: dict[str, Any] = {
                 "org": input.org,
                 "ns": input.namespace,
@@ -1728,18 +1713,7 @@ async def _bulk_review(
         # covers the namespace-wide scope alone (`review_policy.applies`), is not read.
         state.review = state.capture = True
         state.replaced = dict(input._replaces)
-        # A rejected proposal stores the full token before the projection switch and the
-        # canonical token since; read the review history by both.
-        shas = sorted(
-            {
-                sha
-                for entry in input.entries
-                for sha in (
-                    _content_sha256(entry.value),
-                    canonical_content_sha256(entry.value),
-                )
-            }
-        )
+        shas = sorted({_content_sha256(entry.value) for entry in input.entries})
         state.rejected_shas = await capture_review.rejected_before(ch, input, shas)
         state.fact_keys = await memory_repo.keys_holding_facts(
             input.org, input.namespace, [entry.memory_key for entry in input.entries], ch=ch

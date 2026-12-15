@@ -129,6 +129,19 @@ async def test_a_held_entry_is_left_out_before_rows_are_built(
     assert not any(held_text in text for batch in embedder.batches for text in batch)
 
 
+async def test_suite_hold_uses_approval_token_for_complete_content(monkeypatch, suites):
+    from server.memory.domain.trust import canonical_content_sha256
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_content_hash_mode", "projection")
+    value = {"keep": 1, "note": None, "nested": {}}
+    out, ch, embedder = await _bulk(monkeypatch, [_entry("deploy_window", value)])
+    assert out.written[0].conflict_verdict == "checks_required"
+    assert out.skipped_checks_required[0].content_sha256 == canonical_content_sha256(value)
+    assert ch.rows_for("loom.memory") == []
+    assert embedder.batches == []
+
+
 async def test_a_dry_run_lists_the_same_held_entry(
     monkeypatch: pytest.MonkeyPatch, suites: _Suites
 ) -> None:

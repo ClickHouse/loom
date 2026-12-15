@@ -226,6 +226,7 @@ class _StubCHWithLiveKey(_StubCH):
                     memory_key=self.live_key,
                     memory_id=self.live_id,
                     content_sha256=sha256_value(VALUE),
+                    value=VALUE,
                 )
             ]
         return await super().query_all(sql, params)
@@ -553,7 +554,10 @@ class _StubCHWithAheadHead(_StubCHWithLiveKey):
     ) -> list[dict[str, Any]]:
         rows = await super().query_all(sql, params)
         if "IN {keys:Array(Tuple(" in sql:
-            return [r | {"version": self.version, "content_sha256": "c" * 64} for r in rows]
+            return [
+                r | {"version": self.version, "content_sha256": "c" * 64, "value": "other bytes"}
+                for r in rows
+            ]
         return rows
 
 

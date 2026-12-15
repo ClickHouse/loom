@@ -34,6 +34,29 @@ def _bulk_input(entries: list[_BulkSetEntry]) -> MemoryBulkSetInput:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["projection", "complete"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"keep": 1, "note": None, "nested": {}},
+        {"keep": 1.0},
+        {"keep": 1, "a.b": 2},
+    ],
+)
+async def test_bulk_writes_complete_content_hash(monkeypatch, mode, value):
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_content_hash_mode", mode)
+    ch = StubCH()
+    wire_stubs(monkeypatch, ch, BatchEmbedder(), [])
+    out = await mem_extract.handle_memory_bulk_set(
+        _bulk_input([_BulkSetEntry(memory_key="k", value=value)])
+    )
+    assert len(out.written) == 1
+    assert ch.rows_for("loom.memory")[0]["content_sha256"] == sha256_value(value)
+
+
+@pytest.mark.asyncio
 async def test_bulk_set_embeds_key_text_in_the_same_batch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -117,6 +140,7 @@ async def test_bulk_set_byte_identical_pinned_reingest_is_unchanged_not_conflict
                 "memory_key": "user_favorite_color",
                 "memory_id": "11111111-1111-1111-1111-111111111111",
                 "content_sha256": sha256_value(value),
+                "value": value,
                 "pinned": 1,
                 "created_at": _ORIGINAL_CREATED_AT,
             }

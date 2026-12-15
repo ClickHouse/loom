@@ -210,7 +210,7 @@ def _target(
         if row["target_kind"] == "document":
             return reports_app._Target(*state, doc_id=DOC_ID)
         identity = (row["agent"], row["user_id"], row["session_id"])
-        head = ReadableRow(*state, *identity, status, requires_review)
+        head = ReadableRow(*state, *identity, status, requires_review, state[1])
         return reports_app._Target(*state, identity, row=head)
 
     monkeypatch.setattr(reports_app, "_target_now", now)
@@ -2248,7 +2248,15 @@ def readers(monkeypatch: pytest.MonkeyPatch) -> _Readers:
 def _head(version: int, agent: str = "docs-bot", user_id: str = "-", **kw: Any) -> ReadableRow:
     """A memory head as `readable_version` answers it: served, awaiting no review."""
     row = {"status": "active", "requires_review": False, **kw}
-    return ReadableRow(version, served_content_sha256(CORRECTED), agent, user_id, "-", **row)
+    return ReadableRow(
+        version,
+        served_content_sha256(CORRECTED),
+        agent,
+        user_id,
+        "-",
+        full_content_sha256=served_content_sha256(CORRECTED),
+        **row,
+    )
 
 
 def _missing(monkeypatch: pytest.MonkeyPatch, problem: str = "No refund policy.") -> str:

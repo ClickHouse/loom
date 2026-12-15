@@ -812,7 +812,9 @@ async def _attest_or_revoke(input: StewardshipReviewInput, target: _Target) -> i
             # A refusal leaves no audit row, so it carries no hash of a `high` row.
             current_sha256="" if row.sensitivity == "high" else sha,
         )
-    attested = trust.verification_state(row.verified_by, row.verified_sha256, sha)
+    attested = trust.verification_state(
+        row.verified_by, row.verified_sha256, trust.row_content_sha256(row)
+    )
     confirm = input.result == "confirmed"
     if not confirm and attested not in ("human", "process"):
         return int(row.version)

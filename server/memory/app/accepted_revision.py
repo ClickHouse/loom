@@ -34,8 +34,8 @@ async def refusal(org: str, namespace: str, head: ReadableRow, memory_key: str) 
     source = promotion_source(org, namespace, head.agent, head.user_id, head.session_id, memory_key)
     if source not in copy["promoted_from"]:
         return ""
-    # By text: both hashes are the one `memory.get` serves for a decoded value.
-    if not same_content_as_stored(json.loads(copy["value"]), str(head.content_sha256 or "")):
+    # Approval tokens can omit fields; only the complete value proves agreement.
+    if not same_content_as_stored(json.loads(copy["value"]), head.full_content_sha256):
         return "awaits_promotion"
     return ""
 
