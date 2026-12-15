@@ -33,7 +33,7 @@ from server.core import unconfirmed
 from server.core.ch import shared_context
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError
-from server.core.single_flight import single_flight
+from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.memory.store import embeddings, pg_memory, visibility
 from server.memory.store.rows import IdentityKey, KeyInNamespace, identity_key, key_in_namespace
@@ -56,6 +56,10 @@ _recent: TtlCache[tuple[*IdentityKey, int], list[float]] = TtlCache(
 # Stored vectors are lower precision than these: a row this close to the reach is
 # measured on ClickHouse's copy, as a fresh check would measure it.
 _LOCAL_MARGIN = 0.02
+# The confirm running for each (org, sorted namespaces or None) a search waits on.
+_confirms: SingleFlight[tuple[str, tuple[str, ...] | None], list[unconfirmed.Stored]] = (
+    SingleFlight()
+)
 
 
 class BatchEntry(NamedTuple):
@@ -166,32 +170,38 @@ async def wait_confirmed(
     barrier captured in these namespaces (all the org's when None; `unconfirmed.captured`):
     a self-managed replica may not show yet what another acknowledged. The wait confirms
     them itself, deleting what every replica shows (`visibility.settle`), as
-    `wait_searchable` publishes what it waits for; searches of one scope share one
-    confirm at a time. ProjectionBehindError at `deadline` (monotonic), naming an
-    unanswered replica when the last confirm this wait saw end failed: a listed replica
-    that is down holds every search of a namespace with markers until it answers or
-    leaves the cluster."""
-    scope = ("confirm", org, None if namespaces is None else tuple(sorted(namespaces)))
+    `wait_searchable` publishes what it waits for; searches of one scope share one confirm
+    at a time, run outside the starter's best-effort block and scan slots
+    (`shared_context`). ProjectionBehindError at `deadline` (monotonic), naming an
+    unanswered replica, with one warning, when the last confirm this wait saw end failed: a
+    listed replica that is down holds every search of a namespace with markers until it
+    answers or leaves the cluster."""
+    scope = (org, None if namespaces is None else tuple(sorted(namespaces)))
     pause = 0.005
-    failed = False
+    failed: Exception | None = None
     while stored := await unconfirmed.captured(
         org, namespaces, marked, behind, visibility.SETTLE_ROWS
     ):
+        settle = functools.partial(visibility.settle, stored, listing)
         try:
             async with asyncio.timeout(max(0.0, deadline - time.monotonic())) as budget:
-                left = await single_flight(
-                    scope, functools.partial(_confirm, stored, listing), context=shared_context()
-                )
-            failed = False
-        except Exception:  # noqa: BLE001 — a confirm that failed or was cut keeps the markers
+                left = await _confirms.run(scope, settle, context=shared_context())
+            failed = None
+        except Exception as e:  # noqa: BLE001 — a failed or cut confirm keeps the markers
             left = stored
-            # A deadline cut is lag: the confirm runs on, and warns itself if it fails.
+            # A deadline cut is lag: the confirm runs on for the searches that share it.
             if not budget.expired():
-                failed = True
+                failed = e
         if not left:
             continue
         if time.monotonic() >= deadline:
-            if failed:
+            if failed is not None:
+                log.warning(
+                    "pg_admission: the confirm of %d unconfirmed markers on the replicas "
+                    "LOOM_CH_CLUSTER lists failed: %s",
+                    len(stored),
+                    error_summary(failed),
+                )
                 raise ProjectionBehindError(
                     "earlier writes could not be confirmed: "
                     "a replica the cluster lists did not answer in time"
@@ -199,24 +209,6 @@ async def wait_confirmed(
             raise ProjectionBehindError("earlier writes are not on every replica yet")
         await asyncio.sleep(pause)
         pause = min(pause * 2, 0.05)
-
-
-async def _confirm(
-    stored: list[unconfirmed.Stored], listing: unconfirmed.Listing
-) -> list[unconfirmed.Stored]:
-    """`visibility.settle`, run once for every search that shares it (`shared_context`
-    keeps it outside the starter's best-effort block and scan slots). A failure is
-    warned here, once per confirm, with the error's code."""
-    try:
-        return await visibility.settle(stored, listing)
-    except Exception as e:
-        log.warning(
-            "pg_admission: the confirm of %d unconfirmed markers on the replicas "
-            "LOOM_CH_CLUSTER lists failed: %s",
-            len(stored),
-            error_summary(e),
-        )
-        raise
 
 
 async def wait_key_published(

@@ -4,35 +4,43 @@ share that task's answer instead of sending the same read again."""
 from __future__ import annotations
 
 import asyncio
+import functools
 from collections.abc import Callable, Coroutine, Hashable
 from contextvars import Context
-from typing import Any, cast
-
-# The task running for each key; an entry leaves when its task ends.
-_running: dict[Hashable, asyncio.Future[Any]] = {}
+from typing import Any
 
 
-async def single_flight[T](
-    key: Hashable,
-    make: Callable[[], Coroutine[Any, Any, T]],
-    *,
-    context: Context | None = None,
-) -> T:
-    """The answer of `make()`, run as a task in `context` (a copy of the caller's by
-    default), or of the task already running for `key`. Nothing is kept past the task.
+class SingleFlight[K: Hashable, T]:
+    """One caller's tasks by key, each answering a `T`. A caller keeps its own instance,
+    so its keys and answers are its own."""
 
-    Every caller, the first included, waits through `shield`: a caller that stops waiting
-    (a request whose deadline passed) does not cancel the task the others share."""
-    running = _running.get(key)
-    if running is None or running.done() or running.get_loop() is not asyncio.get_running_loop():
-        running = asyncio.get_running_loop().create_task(make(), context=context)
-        _running[key] = running
-        running.add_done_callback(lambda task: _finished(key, task))
-    return cast(T, await asyncio.shield(running))
+    def __init__(self) -> None:
+        # The task running for each key; an entry leaves when its task ends.
+        self._running: dict[K, asyncio.Future[T]] = {}
 
+    async def run(
+        self,
+        key: K,
+        make: Callable[[], Coroutine[Any, Any, T]],
+        *,
+        context: Context | None = None,
+    ) -> T:
+        """The answer of `make()`, run as a task in `context` (a copy of the caller's by
+        default), or of the task already running for `key`. Nothing is kept past the task.
 
-def _finished(key: Hashable, task: asyncio.Future[Any]) -> None:
-    if _running.get(key) is task:
-        del _running[key]
-    if not task.cancelled():
-        task.exception()  # retrieved: a task every caller left must not log "never retrieved"
+        Every caller, the first included, waits through `shield`: a caller that stops waiting
+        (a request whose deadline passed) does not cancel the task the others share."""
+        loop = asyncio.get_running_loop()
+        running = self._running.get(key)
+        if running is None or running.done() or running.get_loop() is not loop:
+            running = loop.create_task(make(), context=context)
+            self._running[key] = running
+            running.add_done_callback(functools.partial(self._finished, key))
+        return await asyncio.shield(running)
+
+    def _finished(self, key: K, task: asyncio.Future[T]) -> None:
+        if self._running.get(key) is task:
+            del self._running[key]
+        if not task.cancelled():
+            # Retrieved: a task every caller left must not log "never retrieved".
+            task.exception()

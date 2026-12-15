@@ -129,7 +129,6 @@ UNBOUNDED: dict[str, str] = {
     "server/core/settings_overrides.py::_assigned": _CODE_KEYED,
     "server/core/settings_overrides.py::_started_with": _CODE_KEYED,
     "server/core/settings_overrides.py::_warned": _CODE_KEYED,
-    "server/core/single_flight.py::_running": _IN_FLIGHT,
     "server/core/tenant_slots.py::_VECTOR_SCANS": _PER_ORG,
     "server/core/tenant_slots.py::_inflight_overrides": _CODE_KEYED,
     "server/core/tenant_slots.py::_unusable": _CODE_KEYED,

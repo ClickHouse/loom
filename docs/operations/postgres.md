@@ -524,10 +524,10 @@ their sends with unconfirmed markers, their sweeps delete none, and
 that holds markers waits `LOOM_PG_PROJECTION_WAIT_MS`, then answers 503 `PROJECTION_BEHIND`
 with `a replica the cluster lists did not answer in time`, or with
 `not on every replica yet` when a replica hangs and the wait ends before the confirm fails.
-Each confirm that fails logs a warning with its ClickHouse error code; the lanes log
-`unconfirmed markers not swept`. A rolling restart of the ClickHouse servers does the same
-while each one is down. On SharedMergeTree a search with markers reads sequentially instead,
-and waits on no replica.
+A search that answers 503 after a failed confirm logs one warning with its ClickHouse error
+code; the lanes log `unconfirmed markers not swept`. A rolling restart of the ClickHouse
+servers does the same while each one is down. On SharedMergeTree a search with markers reads
+sequentially instead, and waits on no replica.
 
 To serve searches while a replica is out:
 
