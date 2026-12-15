@@ -64,10 +64,12 @@ _SHUNT = "hooks/loom-code-shunt.mjs"
 _WRAPPER = "cursor/loom-session-hook.sh"
 _OPENCODE_PLUGIN = "opencode/plugin.mjs"
 # A path into an installed bundle; the group is the bundle version.
+_IN_BUNDLE = r"/\.loom/code-hook/([0-9A-Za-z.+-]+)/"
 _OURS = re.compile(
-    r"/\.loom/code-hook/([0-9A-Za-z.+-]+)/"
-    r"(?:hooks/loom-code-shunt\.mjs|cursor/loom-session-hook\.sh|opencode/plugin\.mjs)"
+    _IN_BUNDLE + r"(?:hooks/loom-code-shunt\.mjs|cursor/loom-session-hook\.sh|opencode/plugin\.mjs)"
 )
+# Cursor's capture wrapper in an installed bundle: of Loom's entries, transcript capture's.
+_CAPTURE = re.compile(_IN_BUNDLE + re.escape(_WRAPPER))
 _VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+-]*")
 # Each client's pre-tool and session-end events, as its hook configuration names them.
 _EVENTS = {
@@ -338,43 +340,53 @@ def _opencode_plugin(bundle: Path) -> str:
 
 def _wrappers(text: str) -> list[Path]:
     """The Cursor capture wrappers `text` names."""
-    return sorted(
-        {
-            bundles_dir() / m.group(1) / _WRAPPER
-            for m in _OURS.finditer(text)
-            if m.group(0).endswith(_WRAPPER)
-        }
-    )
+    return sorted({bundles_dir() / m.group(1) / _WRAPPER for m in _CAPTURE.finditer(text)})
 
 
-def _ours(value: object) -> bool:
-    return _OURS.search(json.dumps(value)) is not None
+def _drop_wrappers(before: str, *, dry_run: bool) -> None:
+    """Remove each capture wrapper `before` (hooks.json's text) names: capture is off."""
+    for wrapper in _wrappers(before):
+        if dry_run:
+            print(f"would remove transcript capture {tilde(wrapper)}")
+        else:
+            wrapper.unlink(missing_ok=True)
+            print(f"✓ cursor: removed transcript capture {tilde(wrapper)}")
 
 
-def _without_ours(entries: list[Any]) -> tuple[list[Any], int | None]:
-    """The entries without Loom's, and where the first of Loom's stood (None when there was
-    none). In a Gemini CLI matcher group only Loom's hooks go; the group goes when that
-    leaves it empty."""
+def _ours(value: object, pattern: re.Pattern[str]) -> bool:
+    return pattern.search(json.dumps(value)) is not None
+
+
+def _without_ours(entries: list[Any], pattern: re.Pattern[str]) -> tuple[list[Any], int | None]:
+    """The entries without Loom's (those `pattern` finds), and where the first of Loom's
+    stood (None when there was none). In a Gemini CLI matcher group only Loom's hooks go;
+    the group goes when that leaves it empty."""
     kept: list[Any] = []
     at: int | None = None
     for entry in entries:
         inner = entry.get("hooks") if isinstance(entry, dict) else None
-        if isinstance(inner, list) and any(_ours(h) for h in inner):
+        if isinstance(inner, list) and any(_ours(h, pattern) for h in inner):
             at = len(kept) if at is None else at
-            rest = [h for h in inner if not _ours(h)]
+            rest = [h for h in inner if not _ours(h, pattern)]
             if rest:
                 kept.append({**entry, "hooks": rest})
-        elif _ours(entry):
+        elif _ours(entry, pattern):
             at = len(kept) if at is None else at
         else:
             kept.append(entry)
     return kept, at
 
 
-def _swap(doc: dict[str, Any], ours: dict[str, list[dict[str, Any]]], path: Path) -> bool:
-    """Put `ours` in place of Loom's entries under doc["hooks"]: an event's entries go where
-    its first entry of Loom's stood, else last. An event, and `hooks` itself, that held only
-    Loom's entries and gets none goes. Whether doc held an entry of Loom's."""
+def _swap(
+    doc: dict[str, Any],
+    ours: dict[str, list[dict[str, Any]]],
+    path: Path,
+    pattern: re.Pattern[str],
+) -> bool:
+    """Put `ours` in place of Loom's entries (those `pattern` finds) under doc["hooks"]: an
+    event's entries go where its first entry of Loom's stood, else last. An event, and
+    `hooks` itself, that held only Loom's entries and gets none goes. Whether doc held an
+    entry of Loom's."""
     hooks = doc.get("hooks", {})
     if not isinstance(hooks, dict):
         raise HookInstallError(f'{tilde(path)}: "hooks" is not an object; the file was not changed')
@@ -387,7 +399,7 @@ def _swap(doc: dict[str, Any], ours: dict[str, list[dict[str, Any]]], path: Path
                     f'{tilde(path)}: "hooks.{event}" is not a list; the file was not changed'
                 )
             continue
-        kept, at = _without_ours(entries)
+        kept, at = _without_ours(entries, pattern)
         found = found or at is not None
         cut = len(kept) if at is None else at
         merged = kept[:cut] + ours.get(event, []) + kept[cut:]
@@ -456,14 +468,20 @@ def _dump(doc: dict[str, Any]) -> str:
     return json.dumps(doc, indent=2) + "\n"
 
 
-def _render(client: str, path: Path, ours: dict[str, list[dict[str, Any]]]) -> tuple[str, str]:
-    """(the hook configuration's text now, its text with `ours` in place of Loom's entries);
-    "" for no file. Copilot CLI's file is Loom's whole: it holds `ours` or goes. A file that
-    names no path of Loom's and gets none is not parsed."""
+def _render(
+    client: str,
+    path: Path,
+    ours: dict[str, list[dict[str, Any]]],
+    pattern: re.Pattern[str] = _OURS,
+) -> tuple[str, str]:
+    """(the hook configuration's text now, its text with `ours` in place of Loom's entries,
+    those `pattern` finds: every one, or Cursor's capture alone with `_CAPTURE`); "" for no
+    file. Copilot CLI's file is Loom's whole: it holds `ours` or goes. A file that names no
+    path `pattern` finds and gets none is not parsed."""
     before = _read(path)
     if client == "copilot":
         return before, _dump({"version": 1, "hooks": ours}) if ours else ""
-    if not ours and not _OURS.search(before):
+    if not ours and not pattern.search(before):
         return before, before
     hint = (
         'Add this under "hooks" yourself:\n' + json.dumps(ours, indent=2)
@@ -471,7 +489,7 @@ def _render(client: str, path: Path, ours: dict[str, list[dict[str, Any]]]) -> t
         else "Delete the entries that name ~/.loom/code-hook yourself."
     )
     doc = _load(path, before, hint)
-    if not _swap(doc, ours, path) and not ours:
+    if not _swap(doc, ours, path, pattern) and not ours:
         return before, before
     if client == "cursor" and ours and "version" not in doc:
         doc = {"version": 1, **doc}
@@ -601,10 +619,15 @@ class _Install:
         fresh = False
         verified = HOOK_CLIENTS[client].allow_verified
         if verified:
-            node = "" if client == "opencode" else self.node()
-            bundle, fresh = self.bundle(label=client)
-            if client == "cursor" and not self.dry_run:
-                _cursor_self_test(node, bundle)
+            try:
+                node = "" if client == "opencode" else self.node()
+                bundle, fresh = self.bundle(label=client)
+                if client == "cursor" and not self.dry_run:
+                    _cursor_self_test(node, bundle)
+            except (HookInstallError, OSError):
+                if client == "cursor":
+                    self._capture_without_hook(path)
+                raise
             ours = {} if client == "opencode" else _entries(client, node, bundle)
         capture = self._cursor_capture(path) if client == "cursor" else None
         if capture:
@@ -634,12 +657,7 @@ class _Install:
             # Capture turned off: its wrapper goes. A wrapper moved to a new bundle
             # version goes with the old version's directory (prune_bundles).
             if not _wrappers(after):
-                for wrapper in _wrappers(before):
-                    if self.dry_run:
-                        print(f"would remove transcript capture {tilde(wrapper)}")
-                    else:
-                        wrapper.unlink(missing_ok=True)
-                        print(f"✓ {client}: removed transcript capture {tilde(wrapper)}")
+                _drop_wrappers(before, dry_run=self.dry_run)
         for line in said:
             print(line)
         if not verified:
@@ -647,6 +665,25 @@ class _Install:
         elif not self.dry_run:
             assert bundle is not None  # every verified client's bundle is installed above
             _report(client, path, node, bundle, before=before, changed=fresh or after != before)
+
+    def _capture_without_hook(self, path: Path) -> None:
+        """Cursor's transcript capture when the code hook step failed. Capture installs with
+        the hook, so a yes says it was not installed; a no still takes a stored capture out:
+        its entries in hooks.json, the file's other entries as they are, and its wrapper. A
+        hooks.json that cannot be changed is named and left as it is."""
+        answer = self.record_sessions.flag
+        if answer is None or answer == cursor_capture_installed():
+            return
+        if answer:
+            print("cursor: transcript capture was not installed: it installs with the code hook")
+            return
+        try:
+            before, after = _render("cursor", path, {}, _CAPTURE)
+            _put(path, after, dry_run=self.dry_run)
+        except HookInstallError as e:
+            print(f"cursor: transcript capture was not taken out: {e}", file=sys.stderr)
+            return
+        _drop_wrappers(before, dry_run=self.dry_run)
 
     def _cursor_capture(self, path: Path) -> tuple[Path, str, list[str]] | None:
         """Cursor's transcript capture when the person keeps it after the record-sessions

@@ -22,6 +22,10 @@ from server.code.domain.clients import ALLOW_UNVERIFIED, HOOK_CLIENTS
 
 REAL_NODE = shutil.which("node")
 VERSION = hooks.bundle_version()
+CURSOR_SHELL = (
+    Path(__file__).resolve().parents[2]
+    / "integrations/claude-code-plugin/tests/fixtures/hook-payloads/cursor/shell.json"
+)
 
 # Answers `--version`, the self-test's read of the bundle's Cursor allow literal, and the
 # self-test's hook run, from the environment; the hook run's stdin goes to $FAKE_HOOK_STDIN.
@@ -235,7 +239,10 @@ def test_cursor_entries_merge_into_hooks_json_after_the_self_test(
     assert _install("--client", "cursor", "--no-record-sessions") == 0
     # The self-test ran the installed hook on the recorded Shell payload, with no email.
     sent = json.loads(stdin.read_text())
-    assert sent["cursor_version"] == HOOK_CLIENTS["cursor"].checked_versions[-1]
+    recorded = json.loads(CURSOR_SHELL.read_text())
+    assert set(sent) == set(recorded)
+    assert sent["cursor_version"] == recorded["cursor_version"]
+    assert sent["cursor_version"] in HOOK_CLIENTS["cursor"].checked_versions
     assert (sent["tool_name"], sent["tool_input"]["command"]) == ("Shell", "true")
     assert sent["user_email"] is None
     mcp = json.loads((home / ".cursor" / "mcp.json").read_text())
@@ -676,7 +683,10 @@ def test_the_cursor_question_carries_the_observed_read(
     asked: list[str] = []
     monkeypatch.setattr("builtins.input", lambda prompt: asked.append(prompt) or "n")
     assert hooks.chosen_clients(["cursor"], named=False, hook=None, dry_run=False) == []
-    assert "checked with Cursor (Grok Build) 3.34.14; Read is observed, never refused" in asked[0]
+    assert (
+        "checked with Cursor (Grok Build) 3.34.14, 3.34.23; Read is observed, never refused"
+        in asked[0]
+    )
 
 
 @pytest.mark.parametrize("terminal", [True, False], ids=["terminal", "no-terminal"])
@@ -781,7 +791,8 @@ def test_record_sessions_for_a_cursor_without_its_hook_says_how_to_install_captu
     home: Path, argv: list[str], capsys: pytest.CaptureFixture[str]
 ) -> None:
     line = (
-        "cursor: transcript capture installs with loom install --client cursor --record-sessions\n"
+        "cursor: transcript capture installs with Cursor's code hook: "
+        "loom install --client cursor --record-sessions\n"
     )
     (home / ".cursor").mkdir()
     assert _install(*argv, "--record-sessions") == 0
@@ -987,7 +998,7 @@ def test_a_cursor_hook_that_fails_installs_no_transcript_capture(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Capture's entry goes into hooks.json in the code hook's own write, so a hook that
-    is not installed leaves the file as it was and writes no wrapper."""
+    is not installed leaves the file as it was, writes no wrapper, and says so."""
     if failure == "no_node":
         monkeypatch.setattr(hooks.shutil, "which", lambda name: None)
     else:
@@ -998,12 +1009,50 @@ def test_a_cursor_hook_that_fails_installs_no_transcript_capture(
     text = '{"version": 1, "hooks": {"stop": [{"command": "x"}]}}\n'
     path.write_text(text)
     assert _install("--client", "cursor", "--record-sessions") == 1
-    err = capsys.readouterr().err
+    out, err = capsys.readouterr()
+    assert "cursor: transcript capture was not installed: it installs with the code hook\n" in out
     assert "ERROR (cursor): " in err
     assert "installed: none; failed: cursor" in err
     assert path.read_text() == text
     assert not (_bundle(home) / "cursor" / "loom-session-hook.sh").exists()
     assert (home / ".cursor" / "mcp.json").is_file()
+
+
+@pytest.mark.parametrize("hook", [False, True], ids=["capture-only", "with-hook"])
+def test_no_record_sessions_takes_cursor_capture_out_when_the_hook_fails(
+    home: Path, hook: bool, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Turning capture off needs no Node: its entry and wrapper go, every other entry of
+    hooks.json stays as it was, Loom's code hook included, and the failure exits 1."""
+    path = home / ".cursor" / "hooks.json"
+    path.parent.mkdir()
+    wrapper = _bundle(home) / "cursor" / "loom-session-hook.sh"
+    capture = {"command": f"'{wrapper}'", "timeout": 150}
+    mine = {"command": "./hooks/audit.sh"}
+    if hook:
+        assert _install("--client", "cursor", "--record-sessions") == 0
+        doc = json.loads(path.read_text())
+    else:
+        # Capture alone: a hooks.json whose code hook was never installed.
+        wrapper.parent.mkdir(parents=True)
+        wrapper.write_text("#!/usr/bin/env bash\n")
+        doc = {"version": 1, "hooks": {"sessionEnd": [capture]}}
+    doc["hooks"]["sessionEnd"].append(mine)
+    doc["hooks"]["stop"] = [mine]
+    path.write_text(json.dumps(doc, indent=2) + "\n")
+    capsys.readouterr()
+    monkeypatch.setattr(hooks.shutil, "which", lambda name: None)
+    assert _install("--client", "cursor", "--no-record-sessions") == 1
+    out, err = capsys.readouterr()
+    assert (
+        f"✓ cursor: removed transcript capture ~/.loom/code-hook/{VERSION}/cursor/"
+        "loom-session-hook.sh\n" in out
+    )
+    assert "ERROR (cursor): the code hook needs Node 18 or newer on PATH (found: none)" in err
+    assert "installed: none; failed: cursor" in err
+    doc["hooks"]["sessionEnd"].remove(capture)
+    assert json.loads(path.read_text()) == doc
+    assert not wrapper.exists()
 
 
 @pytest.mark.skipif(REAL_NODE is None, reason="needs node on PATH")

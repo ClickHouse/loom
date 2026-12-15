@@ -23,10 +23,12 @@ The Cursor plugin carries the MCP entry and the `loom`, `loom-memory`, `loom-cod
 `loom-status` skills, and has no hooks. `loom install --client cursor` writes the MCP
 entry, the code hook's entries in `~/.cursor/hooks.json` and, if you choose it,
 transcript capture. The code hook is experimental, needs macOS or Linux and Node 18 or
-newer, and was checked with Grok Build 3.34.14: in a recorded session, Cursor ran
-`Shell`, `Grep` and `Read` calls whose `preToolUse` hook printed the hook's allow
-output. Cursor puts your email address in every hook payload (`user_email`); the hook
-neither records nor sends it. The tools it refuses or only observes are in the
+newer, and is checked with Grok Build 3.34.14 and 3.34.23. Its output for a call it lets
+run names no permission, so your run mode still decides whether a command asks. In
+recorded sessions, Cursor ran `Shell`, `Grep` and `Read` calls with that output (3.34.14),
+and in the Allowlist run mode still asked before a shell command that is not on the
+allowlist (3.34.23). Cursor puts your email address in every hook payload (`user_email`);
+the hook neither records nor sends it. The tools it refuses or only observes are in the
 [client table](../code-index/agent-use.md#clients-with-a-code-hook). Capture of tool
 calls, runs and working memory is in the [Claude Code](claude-code.md) and
 [Codex](codex.md) plugins.
@@ -177,11 +179,12 @@ before it runs the hook, and adds the wrapper to `~/.cursor/hooks.json` as a `se
 entry. Capture is installed with the
 [code hook](../../guides/code-hook-in-other-clients.md#cursor-grok-build), in one write of
 `~/.cursor/hooks.json`, so it needs what the hook needs: macOS or Linux, Node 18 or newer
-on `PATH` and a passing self-test. When the code hook fails, the command changes nothing
-in `~/.cursor/hooks.json`, capture included, and exits 1; the steps by hand below need
-no Node and no self-test. A first install with a token that names several namespaces adds no capture; a
-rerun with such a token keeps the installed capture as it is. Step 5 below is still yours.
-`loom install --client cursor --no-record-sessions` takes the entry and the wrapper out.
+on `PATH` and a passing self-test. When the code hook fails, the command adds no capture,
+says so when you asked for capture, and exits 1; the steps by hand below need no Node and
+no self-test. A first install with a token that names several namespaces adds no capture;
+a rerun with such a token keeps the installed capture as it is. Step 5 below is still
+yours. `loom install --client cursor --no-record-sessions` takes the entry and the wrapper
+out, and leaves the rest of `~/.cursor/hooks.json` as it is, even when the code hook fails.
 `loom install --remove --client cursor` takes them out too, and also removes the MCP entry
 `loom install` wrote.
 

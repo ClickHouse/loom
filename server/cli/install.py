@@ -767,7 +767,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
         and record_sessions != install_hooks.cursor_capture_installed()
     ):
         print(
-            "cursor: transcript capture installs with "
+            "cursor: transcript capture installs with Cursor's code hook: "
             "loom install --client cursor --record-sessions"
             if record_sessions
             else "cursor: transcript capture stays on; "
