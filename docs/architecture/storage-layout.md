@@ -144,19 +144,18 @@ GROUP BY table
 A **cell** is one whole Loom deployment ([cells](cells.md)): its replicas and workers,
 one Postgres unit, one ClickHouse service and one document store (a bucket prefix, or
 `document_blobs` in its ClickHouse where no bucket is configured). Cells need the
-Postgres authority, so a ClickHouse-only deployment runs none; in a Postgres-mode
-deployment every table on this page lives in a cell, and a cell shares no store, key,
-lease or worker with another. Its signing keys, revoked tokens, service accounts,
-machine identities, SSO, SCIM and OAuth state, grants, namespace registry, collections,
-blacklist (the global `org = '*'` patterns included), process registry, configuration
-and secrets are its own, and their waves move them to its own Postgres beside its memory
-(each table's Target column). Only the router's directory is shared, in the router's own
-Postgres; [cells](cells.md) places it, with each cell's copy of its own row
-(`loom.cell_self`). An org lives in one cell and never leaves it, so this page has no
-org move, and no fact is split between two Postgres databases: a check over Postgres
-tables reads one database, and a grant or blacklist change commits in the database whose
-memory commits it fences. (The memory, knowledge and code planes of the rest of the docs
-are surfaces of every cell.)
+Postgres authority, so a ClickHouse-only deployment is never one; a cell holds every
+table on this page and shares no store, key, lease or worker with another. Its signing
+keys, revoked tokens, service accounts, machine identities, SSO, SCIM and OAuth state,
+grants, namespace registry, collections, blacklist (the global `org = '*'` patterns
+included), process registry, configuration and secrets are its own, and their waves move
+them to its own Postgres beside its memory (each table's Target column). Only the
+router's directory is shared, in the router's own Postgres; [cells](cells.md) places it,
+with each cell's copy of its own row (`loom.cell_self`). An org lives in one cell and
+never leaves it, so this page has no org move, and no fact is split between two Postgres
+databases: a check over Postgres tables reads one database, and a grant or blacklist
+change commits in the database whose memory commits it fences. (The memory, knowledge
+and code planes of the rest of the docs are surfaces of every cell.)
 
 Once they move, security reads (tokens, grants, the blacklist, the registry) go through
 caches invalidated by [cache generations](#cache-generations) that fail closed. Sign-in,
@@ -1485,7 +1484,7 @@ that cross the stores](#statements-that-cross-the-stores)):
 | Wave | Tables                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Why                                                                             |
 | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | 1    | the tables whose Wave column says 1, and with them the mover with `leases`, `table_moves`, `move_acks`, the process registry (with `_provider_participants`) and `jobs`; tokens, keys, identities, grants, namespaces, collections, configuration and secrets, the blacklist, the org model switch and retention default, with cache generations and the `namespaces`, `org_retention` and `sql_access` mirrors; extraction and namespace policies; the keys of `_migration_lock` whose callers move in it | security reads that today depend on `FINAL` or a fail-closed cache              |
-| 2    | the tables whose Wave column says 2, and with them `cursors`, `write_marks`; the queues, outboxes and webhook registrations, knowledge uploads and ingestion cancels, KeeperMap leases and claims, the keys of `_migration_lock` whose callers move in it and those of every caller whose tables stay in ClickHouse, `carry_acks`; tasks and runs; in place, the `knowledge_ingestions` rebuild and `task_events.event_id`                                                                                 | correctness that today rests on read-back claims and keys outside a transaction |
+| 2    | the tables whose Wave column says 2, and with them `cursors`, `write_marks`; the queues, outboxes and webhook registrations, knowledge uploads and ingestion cancels, KeeperMap leases and claims, the keys of `_migration_lock` whose callers move in it and those of every caller whose tables stay in ClickHouse, `carry_acks`; tasks and runs; in place, the `knowledge_ingestions` rebuild, `task_events.event_id` and, in Postgres mode, the code-link worker's read of `memory_revisions`           | correctness that today rests on read-back claims and keys outside a transaction |
 | 3    | the tables whose Wave column says 3, and with them `operator_edges`, `context_offloads`, `conflict_allowlist`, `revision_relations`, the graph validity rows, and user-written state beyond memory heads: `shared`, working memory, records, briefs, guides, learnings, visits, conversation states, registrations; the keys of `_migration_lock` whose callers move in it; in place, version rows for the conversation tables' mutations, and the rebuilds a redaction owes the derived tables            | read-your-writes for state users write and read by key                          |
 | 4    | the tables whose Wave column says 4, the merges inside ClickHouse: `term_df`, `doc_lengths`, row links; in place, the `code_term_df` feed and the row-link backfill, the `org` rebuild of `usage_acted_credits` with the pair digest on `memory_usage_events`, then the vector levers                                                                                                                                                                                                                      | bytes and parts, proven ranking-neutral                                         |
 
