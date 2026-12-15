@@ -38,6 +38,7 @@ from server.knowledge.api.models_anchors import (
     LinkWarningOut,
     MarkOut,
     MarkRef,
+    OpenDraftOut,
     PartOut,
     ReplacedByOut,
     ReplacesOut,
@@ -1443,6 +1444,9 @@ class _KnowledgeListEntry(ProjectedRow):
     # degradation notes).
     steward: str | None = None
     responsible: str | None = None
+    # To a writer of the namespace: the document's open drafts waiting for a person,
+    # oldest first, each with the sections publishing it clears; null to another reader.
+    open_drafts: list[OpenDraftOut] | None = None
     # Hidden text
     # Whether the latest extraction checked the text for passages the original hid; null
     # for text no extraction checks (written to Loom, mirrored Markdown).

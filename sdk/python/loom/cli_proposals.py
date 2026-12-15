@@ -140,6 +140,8 @@ registered, when the server did not apply the rule `review-policy` sent, and whe
 server refuses the call. Exit 2 when a key has no hash, the batch file cannot be read as
 such lines, a field is set by a flag and by a token, a count is combined with `--ready`,
 `--cursor` or `--all`, or a token names no field of the operation.
+
+Agents' drafts of documents are reviewed with `loom docs drafts`.
 """
 
 from __future__ import annotations

@@ -77,6 +77,7 @@ NOTHING_ELSE = {
     "drafts_pending": 0,
     "stale_sections": 0,
     "stale_sections_oldest_days": 0,
+    "document_drafts_pending": 0,
     "schema_checks_failing": 0,
 }
 _COLUMNS = [
@@ -1110,6 +1111,73 @@ async def test_next_weeks_task_shows_the_proposal_the_report_and_the_draft(
     for word in (proposal_key, proposal_text, problem, term, draft_id, "Revenue kept"):
         assert _tasks(ch_client, org, "position(brief, {word:String}) > 0", word=word) == set()
         assert _tasks(ch_client, org, "position(title, {word:String}) > 0", word=word) == set()
+
+
+def _open_document_draft(
+    ch_client: Any, org: str, namespace: str, uri: str, base: int, made: datetime
+) -> str:
+    """An agent's open draft of `uri` on revision `base`, made at `made`, and its id."""
+    from server.memory.store.rows import next_version
+
+    draft_id = str(uuid.uuid4())
+    ch_client.command(
+        "INSERT INTO loom.document_drafts (org, namespace, source_uri, draft_id, actor, "
+        "content, content_sha256, change_note, base_revision, state, created_at, updated_at, "
+        "version) VALUES ({org:String}, {ns:String}, {uri:String}, {id:UUID}, "
+        "'process:docs-bot', 'Raise the limit to 50.', '', 'raises the limit', "
+        "{base:UInt64}, 'open', {made:DateTime64(3)}, {made:DateTime64(3)}, {v:UInt64})",
+        parameters={
+            "org": org,
+            "ns": namespace,
+            "uri": uri,
+            "id": draft_id,
+            "base": base,
+            "made": made,
+            "v": next_version(),
+        },
+    )
+    return draft_id
+
+
+async def test_an_open_document_draft_posts_with_its_age_and_an_outdated_one_does_not(
+    api: _Api, ch_client: Any, own_passes: Pass
+) -> None:
+    """AC 50: fails when an agent's document draft that waits for a person is missing
+    from the week's task or its age, when its address, note or id reaches the task, or
+    when a draft a later revision outdated is still counted."""
+    org, ns = api.org, "waiting-document-draft"
+    inbox = await _reminded(api, ns)
+    now = naive_utc_now()
+    uri = "runbooks/limits.md"
+    await api.post(
+        "knowledge.upsert", namespace=ns, source_uri=uri, title="Limits", content="Limit: 5.\n"
+    )
+    draft_id = _open_document_draft(ch_client, org, ns, uri, 1, now - timedelta(days=8, hours=1))
+    done = await own_passes(now)
+    assert (done["namespaces"], done["posted"], done["failed"]) == (1, 1, 0), done
+    brief = await _brief_of(api, ns, inbox, reminder_rules.week_key(now))
+    assert brief["waiting"] == {
+        **NOTHING_ELSE,
+        "document_drafts_pending": 1,
+        "document_drafts_oldest_days": 8,
+    }
+    assert brief["objective"] == f"Waiting in {ns}: 1 document draft to review (oldest 8 days)."
+    for word in (uri, draft_id, "raises the limit", "Raise the limit"):
+        assert _tasks(ch_client, org, "position(brief, {word:String}) > 0", word=word) == set()
+        assert _tasks(ch_client, org, "position(title, {word:String}) > 0", word=word) == set()
+
+    # A person publishes revision 2 over the draft's base: it reads outdated and nothing
+    # waits the next week.
+    await api.post(
+        "knowledge.upsert",
+        namespace=ns,
+        source_uri=uri,
+        title="Limits",
+        content="Limit: 6.\n",
+        expected_revision=1,
+    )
+    done = await own_passes(now + timedelta(days=7))
+    assert (done["posted"], done["failed"]) == (0, 0), done
 
 
 _NAMESPACE_COLUMNS = ["org", "namespace", "owner_email", "reminder_inbox"]

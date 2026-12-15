@@ -145,6 +145,7 @@ _PROPERTY_ROLES = frozenset({"key", "shorthand", "pattern", "commonjs"})
 # The site of a TypeScript or JavaScript occurrence `_proven_other` leaves unproven.
 _UNPROVEN: dict[TargetScope, str] = {"module": "unbound_import", "member": "dynamic_dispatch"}
 _TARGET_SCOPE: dict[str, TargetScope] = {"module": "module", "class": "member", "object": "member"}
+_ANY_NAMESPACE = ""  # every named namespace body merges with every other (`_merged_body`)
 _LINE = attrgetter("line")
 
 EDIT, SITE, MENTION, OTHER = "edit", "site", "mention", "other"
@@ -327,9 +328,9 @@ class _File:
     rivals: frozenset[int]
     # a module target: what facts do not read may bind any name here (`binds_unseen`)
     binds_unseen: bool
-    # (enum, name) of each searched name an enum's body here binds, and ("", name) of
-    # each one a named namespace's body binds (`_merged_names`)
-    merged: frozenset[tuple[str | None, str]]
+    # (enum, name) of each searched name an enum's body here binds, and
+    # (_ANY_NAMESPACE, name) of each one a named namespace's body binds (`_merged_names`)
+    merged: frozenset[tuple[str, str]]
 
     def module_var(self, name: str) -> Variable | None:
         found = self.by_scope.get((0, name), ())
@@ -696,17 +697,17 @@ def _bind_file(f: _File, state: str, sites: Sites) -> None:
 
 def _merged_body(s: Scope) -> str | None:
     """Which merged bodies `s` is one of: a TypeScript enum's body (a named class scope)
-    by the enum's name, and every named namespace's body (`namespace N {}`) as one ("");
-    None for any other scope. TypeScript merges the bodies of one namespace however its
-    path is spelled (`namespace A.B`, `namespace A { namespace B }`) and reads an outer
-    namespace's members inside an inner one, which no owner matches; an enum's name has
-    one spelling."""
+    by the enum's name, and every named namespace's body (`namespace N {}`) as one
+    (`_ANY_NAMESPACE`); None for any other scope. TypeScript merges the bodies of one
+    namespace however its path is spelled (`namespace A.B`, `namespace A { namespace B }`)
+    and reads an outer namespace's members inside an inner one, which no owner matches; an
+    enum's name has one spelling."""
     if not s.owner:
         return None
-    return s.owner if s.kind == "class" else "" if s.kind == "block" else None
+    return s.owner if s.kind == "class" else _ANY_NAMESPACE if s.kind == "block" else None
 
 
-def _merged_names(ff: FileFacts) -> frozenset[tuple[str | None, str]]:
+def _merged_names(ff: FileFacts) -> frozenset[tuple[str, str]]:
     """(`_merged_body`, name) of each searched name bound directly in a TypeScript
     enum's body (its members) or a named namespace's body. TypeScript merges the bodies
     of the declarations of one enum or namespace, so a read in one body may find what
@@ -714,7 +715,8 @@ def _merged_names(ff: FileFacts) -> frozenset[tuple[str | None, str]]:
     return frozenset(
         (body, v.name)
         for v in ff.variables
-        if (body := _merged_body(ff.scopes[v.scope])) == "" or (body and "enum_member" in v.kinds)
+        if (body := _merged_body(ff.scopes[v.scope])) is not None
+        and (body == _ANY_NAMESPACE or "enum_member" in v.kinds)
     )
 
 

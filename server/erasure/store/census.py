@@ -610,6 +610,16 @@ _CENSUS: tuple[Substrate, ...] = (
         "run_ledger.delete",
         session_step="run_ledger.delete",
     ),
+    # The commits and pull requests a run produced: in the user scope those of the runs
+    # filed under the user id or whose person the user is, recorded up to the second the
+    # erasure was recorded in.
+    Substrate(
+        "loom.code_run_links",
+        RUN_ROW_CALLER_UP_TO,
+        "run_ledger.delete",
+        "run_ledger.delete",
+        session_step="run_ledger.delete",
+    ),
     Substrate("loom.operator_edges", None, "curation.tombstone", None),
     Substrate("loom.conflict_allowlist", None, "curation.tombstone", None),
     Substrate("loom.memory_categories", None, "curation.tombstone", None),

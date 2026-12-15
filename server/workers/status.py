@@ -137,6 +137,9 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
     "oauth_signin_state_sweep": frozenset(
         {"expired_seen", "batches_deleted", "batches_voided", "reads", "stopped_short"}
     ),
+    "code_pr_history": frozenset(
+        {"links_resolved", "links_pending", "trailer_markers", "trailers_ambiguous"}
+    ),
 }
 
 

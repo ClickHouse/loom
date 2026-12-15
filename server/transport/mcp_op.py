@@ -271,6 +271,8 @@ def catalog(
     return {"ops": rows, "matched": len(hits), "truncated": len(hits) > len(rows)}
 
 
+_NO_WORKAROUND = "Don't look for another route, token or credential to do it yourself"
+
 # What an agent does instead of an op hidden from MCP. A model that reaches
 # for one ("write two facts in one call", a locked key) would otherwise read
 # "no op reachable" plus look-alikes and guess: a help call, a grep of the
@@ -300,6 +302,10 @@ _INSTEAD: dict[str, str] = {
     "memory.unlock": (
         "only the user can unlock a memory: leave the key as it is and tell them it is "
         "locked. Don't look for another route, token or credential to unlock it yourself"
+    ),
+    "knowledge.draft_decide": (
+        "this needs the user: a person publishes or rejects document drafts in the "
+        f"Library. {_NO_WORKAROUND}"
     ),
     "memory.copy_rule.set": _COPY_RULE_PERSON,
     "memory.copy_rule.delete": _COPY_RULE_PERSON,
@@ -356,7 +362,6 @@ _INSTEAD: dict[str, str] = {
 }
 
 
-_NO_WORKAROUND = "Don't look for another route, token or credential to do it yourself"
 _NEEDS_THE_USER = f"this needs the user: ask them to do it in the dashboard. {_NO_WORKAROUND}"
 # For an op without the `dashboard` reach kind (server/operations/reach.py).
 _NEEDS_AN_OPERATOR = f"this needs the user or an operator, outside this chat. {_NO_WORKAROUND}"

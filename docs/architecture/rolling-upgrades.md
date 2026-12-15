@@ -5761,7 +5761,38 @@ full stop covers it.
      writes edges. A rollback leaves the table, which N-1 ignores
      ([decision lineage](decision-lineage.md)).
 
-297. **An argument nests at most 100 arrays and objects, each dot of an object key
+297. **Draft review** (no migration): nothing is gated and nothing stored changes. N's
+     `knowledge.list` rows and `namespace.worklist` `stale_section` entries carry
+     `open_drafts`, its `knowledge.get` `draft` carries `review` for a writer who names
+     it, its `stewardship.list` document items carry `open_drafts`, and its
+     `knowledge.inspect` revisions `change_note` and `published_by`; N-1 serves none of
+     them, and the dashboard and `loom docs` read an absent field as not served. N-1's
+     `namespace.worklist` names `count_only` in `ignored_args` and answers the whole
+     worklist, with `document_draft` in `unknown_kinds`, so the Review queue's badge
+     counts no document draft from it. A reminder N-1 posts has no
+     `document_drafts_pending` and `document_drafts_oldest_days` keys and is not posted
+     for a waiting draft alone; the week's create key is the same, so the fleet posts one
+     reminder a week either way. A rollback leaves nothing behind.
+
+298. **Commit and PR links are written and resolved by N only** (`loom.code_run_links`,
+     migration `246_code_run_links.sql`): N-1 stores the other fields of a
+     `run.progress` or `run.complete` and names `commits` and `pr_number` in
+     `ignored_args`, so the commits a client reports to N-1 are lost unless it sends them
+     again once N answers, which stores each sha once. N-1's `run.get` answers no
+     `code`, which a client reads as none. The release carries a migration, so an N
+     replica takes the worker lease (rule 6) and only N's `code_pr_history` pass records
+     trailers and resolves pending commits. A pull request N-1 synced before the
+     hand-over has no trailer marker, and its body is not read again; the run's commits
+     still resolve by branch, by head or as a direct push. A commit stays pending for
+     its 30 days, so one recorded while N-1 led is resolved by N's next pass. N-1's
+     erasure has no step for `loom.code_run_links`, and `loom erasure-re-verify` runs no
+     step of a completed saga again, so file an erasure N-1 ran again once every process
+     runs N: that deletes the links in its scope. A rollback leaves the rows, which N-1
+     neither reads nor writes, and an erasure N-1 completes after the rollback leaves the
+     links in its scope too: once N serves again, file again every erasure N-1 ran since
+     the rollback. The mixed-version gate does not check this rule.
+
+299. **An argument nests at most 100 arrays and objects, each dot of an object key
      counted as one** (no migration; no stored form, wire field or statement changes): N
      refuses a call with a deeper argument before validation with 422 `VALIDATION_FAILED`
      naming the argument, refuses with the same code a write whose handler builds a

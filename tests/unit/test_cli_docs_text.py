@@ -13,8 +13,8 @@ from loom.cli_docs import CLI_TEXT
 from tests.unit.docs_cli import ScriptedServer, Wire, docs, wiring
 
 # The catalogue: the keys of the commands that read, list, search, confirm and check
-# documents (pages built from other documents included), find the documents covering code
-# and turn repository documents on, with what they share.
+# documents (pages built from other documents included), find the documents covering code,
+# turn repository documents on and review drafts, with what they share.
 KEYS = {
     "cli.refused",
     "cli.refused_field",
@@ -182,6 +182,51 @@ KEYS = {
     "cli.check.text_warning",
     "cli.check.text_link",
     "cli.check.text_note",
+    # The review of agents' document drafts and the rules that hold them.
+    "cli.confirm_why.agent_drafts",
+    "cli.stale_draft",
+    "cli.diff_needs_uri",
+    "cli.review.draft_row",
+    "cli.review.none",
+    "cli.review.decided_header",
+    "cli.review.decided_row",
+    "cli.review.usage",
+    "cli.review.row_missing",
+    "cli.review.no_draft",
+    "cli.review.id_ambiguous",
+    "cli.review.not_open",
+    "cli.review.change_note",
+    "cli.review.authors",
+    "cli.review.base",
+    "cli.review.state",
+    "cli.review.clears",
+    "cli.review.after_draft",
+    "cli.review.mark",
+    "cli.review.outdates",
+    "cli.review.synced",
+    "cli.review.stat",
+    "cli.review.publish_prompt",
+    "cli.review.reject_prompt",
+    "cli.review.published",
+    "cli.review.rejected",
+    "cli.review.protect_usage",
+    "cli.review.namespace_unknown",
+    "cli.review.prefix_what",
+    "cli.review.protect_prompt",
+    "cli.review.unprotect_prompt",
+    "cli.review.protected",
+    "cli.review.unprotected",
+    "cli.review.prefix_unchanged",
+    "cli.review.prefix_absent",
+    "cli.review.children_without",
+    "cli.review.policy",
+    "cli.review.policy_unchanged",
+    "cli.review.policy_change",
+    "cli.review.policy_what.agent_drafts",
+    "cli.review.policy_what.off",
+    "cli.review.policy_apply",
+    "cli.review.policy_prompt",
+    "cli.review.policy_done",
 }
 
 
@@ -217,6 +262,9 @@ REFUSED = (403, {"detail": {"code": "FORBIDDEN", "message": "needs reader on tea
             "knowledge_get",
         ),
         (["enable", "--repo", "widgets"], "code_repos"),
+        (["drafts", "--namespace", "team"], "knowledge_list"),
+        (["diff", "00000000-0000-4000-8000-000000000001", "--uri", "a.md"], "knowledge_get"),
+        (["review-policy", "--namespace", "team"], "namespace_get"),
     ],
 )
 def test_every_command_answers_a_refusal_through_fail(

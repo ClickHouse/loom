@@ -209,6 +209,11 @@ privilege. Each op declares the minimum it needs.
 **Run** — one agent execution, bracketed by `run.begin` and `run.complete`, recording what
 it recalled and wrote and, while it is active, its live state. See [runs](features/runs.md).
 
+**Run link** — a row of `loom.code_run_links` that ties a commit a run made to the pull
+request it landed in, or to the trunk for a direct push. A commit stays pending until
+the run names its pull request or the PR history resolves it. See
+[commits and pull requests](features/runs.md#commits-and-pull-requests).
+
 **Run state** — what a run's client reports while it works, one row a run in
 `loom.run_state`: its repository, branch and head, whether a turn is open, a prompt
 waiting on the person, what it is doing and when it last did anything. The state label
