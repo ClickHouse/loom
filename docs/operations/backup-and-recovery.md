@@ -609,9 +609,9 @@ replayed commit:
    replayed, `SELECT pg_last_xact_replay_timestamp()`, which the promotion leaves as it was:
    that is the restore point. If it reads NULL, use the time of the last backup: an earlier
    point only runs more again.
-3. Run `loom reconcile --restored postgres --point <that time>`, which prints what it would
-   run again, then the same with `--apply`. `loom reconcile` refuses while a worker reported
-   a pass within two workers-lease terms.
+3. Run `loom reconcile --restored postgres --point <that time>`, which names each erasure it
+   would run again with its scope, then the same with `--apply`. `loom reconcile` refuses
+   while a worker reported a pass within two workers-lease terms.
 4. Start the deployment.
 
 The promoted node keeps what the deployment committed on it between the promotion and the
@@ -622,8 +622,10 @@ restore Postgres to the restore point from a backup instead ([restoring one
 store](#restoring-one-store)) and run the reconcile on that copy: what was written after the
 point is lost, as after any restore. A source worker approval keeps no write time, so the
 reconcile sees one given on the promoted node only through the worker's enrolment that
-followed it. An approval no worker has enrolled under yet is deleted by the erasure run
-again: approve the worker again after the reconcile.
+followed it, and an erasure run again can delete every approval of its namespaces. Before
+`--apply`, list on the promoted node the `loom.mcp_worker_approvals` rows (`org`,
+`namespace`, `worker_id`) of the namespaces of each `namespace` or `namespace_list` erasure
+the dry run names; after the reconcile, approve again those that should stay.
 
 ClickHouse may hold rows of answered commits that Postgres lost. The reconcile removes none
 of them, and an erasure still reaches them, since its ClickHouse deletes select by user or

@@ -428,9 +428,10 @@ async def _copy_refusals_back(
 async def _listed(
     store: Restored, point: datetime, after: datetime, steps: list[StepTime]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-    """The erasures to run again, those still open and the redactions to run again,
-    printed with the sources to ingest again."""
+    """The erasures to run again, each named with its scope, those still open and the
+    redactions to run again, printed with the sources to ingest again."""
     from server.erasure.app import replay as erasure_replay
+    from server.erasure.domain.scopes import shown_scope
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
     from server.memory.app import restore_reconcile
 
@@ -445,6 +446,9 @@ async def _listed(
         step.rows = len(erasures) + len(still_open) + len(redactions) + len(lost)
     print(f"restored: {store}, point {point.isoformat()}, counting from {after.isoformat()}")
     print(f"  erasures completed since, to run again: {len(erasures)}")
+    for e in erasures:
+        scope = shown_scope(e["scope_type"], e["scope_value"])
+        print(f"    erasure {e['id']}: org {e['org']}, {e['scope_type']} {scope}")
     print(
         f"  erasures still open: {len(still_open)}, left to the recovery worker unless "
         "the restored ledger shows them ended"

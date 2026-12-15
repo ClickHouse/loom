@@ -4928,12 +4928,12 @@ full stop covers it.
      (`server/knowledge/app/suites_boot.py`). N-1 writes and reads ClickHouse alone, so
      neither build would serve the other's writes: N is the first release after 1.4,
      whose upgrade is a full stop, so no N-1 process serves beside it, and the copy ends
-     before the first process of N serves. N's erasure takes the namespace's lock
-     exclusive and deletes the ClickHouse rows and the Postgres rows, so neither a write
-     nor the copy brings back a row it erased. Under the ClickHouse authority N writes
-     and reads ClickHouse alone, as N-1 does, and the three ClickHouse tables stay for
-     it. A rollback is the full stop's restore: the suites written under N are in
-     Postgres alone. `tests/unit/test_suite_stores.py` and
+     before the first process of N serves. N's erasure deletes the ClickHouse rows, then the
+     Postgres rows under the namespace's lock taken exclusive (`pg_suites.delete`), so
+     neither a write nor the copy brings back a row it erased. Under the ClickHouse
+     authority N writes and reads ClickHouse alone, as N-1 does, and the three ClickHouse
+     tables stay for it. A rollback is the full stop's restore: the suites written under N
+     are in Postgres alone. `tests/unit/test_suite_stores.py` and
      `tests/unit/test_suites_boot.py` check the reads, writes, copy and erasure, and
      `tests/integration/test_suites_postgres.py` checks them on a live ClickHouse and
      Postgres; the mixed-version gate does not check this rule.
