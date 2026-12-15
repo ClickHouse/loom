@@ -167,11 +167,11 @@ full stop covers it.
    ClickHouse-only, a `loom.leases` row under the Postgres authority. Workers stay
    idempotent under one overlapping in-flight statement: only the leader-only Postgres
    writes check the election's token (`LEADER_WRITES`), and no ClickHouse write does. An
-   older build leaves the lease to a newer one only when their schema versions
-   differ (each build's last migration number): a code-only release never hands over, and
-   the old leader keeps the workers until it stops. Either way the order replicas are
-   replaced in does not matter. Under the Postgres authority every workers pod also runs the
-   code workers that read an entry's mirror over the entries it owns
+   older build leaves the lease to a newer one only when their schema versions differ (each
+   build's last migration number): a code-only release never hands over, and the old leader
+   keeps the workers until it stops. Either way the order replicas are replaced in does not
+   matter. Under the Postgres authority every workers pod also runs the code workers that
+   read an entry's mirror over the entries it owns
    ([entry shards](../operations/code-index-operations.md#entry-shards)), and those never
    hand over: a pod of the older build runs its entries beside the newer schema until it is
    replaced. That is safe for the same reason an older leader may keep its workers: each run
