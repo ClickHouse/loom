@@ -241,11 +241,7 @@ def require_platform_admin(refused: str) -> None:
     from server.core.errors import AuthInsufficientError
 
     auth = current_auth()
-    if (
-        settings.auth_actually_required()
-        and auth is not None
-        and auth.has_role(Role.PLATFORM_ADMIN)
-    ):
+    if settings.auth_actually_required() and is_platform_admin(auth):
         return
     raise AuthInsufficientError(unwielded_note(refused, wielding_admits(auth), auth))
 
