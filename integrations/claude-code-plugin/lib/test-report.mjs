@@ -24,6 +24,7 @@ import {
   promptContextOn,
   resolveToken,
 } from "./loom-client.mjs";
+import { appendEnvLine } from "./session-env.mjs";
 import { configuresPytest, pytestAddopts } from "./test-gate.mjs";
 import { readSessionState, removeFile, sessionStatePath, writePrivateFile, writeSessionState } from "./tmp-state.mjs";
 
@@ -121,16 +122,8 @@ export function startReport(payload, { env = process.env, platform = process.pla
     const file = reportPath(sessionId);
     if (!wantsReport({ root: gitToplevel(cwd) || cwd, env, platform, file })) return false;
     writePrivateFile(file, "");
-    let held = "";
-    try {
-      held = fs.readFileSync(env.CLAUDE_ENV_FILE, "utf8");
-    } catch {
-      /* the client has not created it: the line is its first */
-    }
     // The session's own line: the file may hold the line of a session that ended.
-    if (!held.includes(envLine(file))) {
-      fs.appendFileSync(env.CLAUDE_ENV_FILE, `${held && !held.endsWith("\n") ? "\n" : ""}${envLine(file)}\n`);
-    }
+    if (!appendEnvLine(env.CLAUDE_ENV_FILE, envLine(file))) return false;
     const st = fs.statSync(file);
     return writeSessionState("test-report", sessionId, { mtimeMs: st.mtimeMs, size: st.size });
   } catch {

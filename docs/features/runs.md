@@ -2352,6 +2352,20 @@ loom git-hook status           # whether the block is installed and LOOM_RUN_ID 
 loom git-hook uninstall
 ```
 
+In a Claude Code session the plugin sets the variable: at session start it adds
+`export LOOM_RUN_ID='cc-<session id>'` to the file Claude Code names in
+`CLAUDE_ENV_FILE`, whose text Claude Code runs before each shell command of the session.
+With the block installed, every commit the session makes names its run. The first start
+exports the id the plugin derives, before any `run.begin`; when the server answered
+another id, the session's next start, at a resume or after a compaction, exports that
+one. The plugin sets none on Windows, with `LOOM_RUN_LEDGER=off`, or for a session that
+starts off the record. A session that goes off the record later keeps the id in its
+shell. Codex and the other clients name no such file, so their commits carry no trailer
+unless the shell that runs `git commit` sets the variable. The commits a plugin reports
+still resolve by the other rules of [commits and pull requests](#commits-and-pull-requests):
+the pull request the run named, the branch, the pull request's head, or a push to the
+trunk.
+
 - The run id is the only thing the block writes to git. A value longer than 128
   characters, or holding a character other than a letter, a digit or `.`, `_`, `:`, `-`,
   adds nothing, so a value cannot add a second trailer.
