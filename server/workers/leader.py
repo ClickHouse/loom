@@ -206,8 +206,12 @@ class SupervisorLease:
         if self._lock is None:
             self._lock = _election(self.name, self.loop)
         lock = self._lock
-        # A round whose renewal ended the term takes none: its workers stop first.
-        ended = bool(lock.renew_if_due()) if lock.held else False
+        if lock.held and lock.renew_if_due():
+            # The term ended: return before anything else can raise, so the workers stop
+            # before a later round takes a new one.
+            self.held, self.error = False, ""
+            self.reason = f"{self.name}: its row is gone; a later round takes a new term"
+            return
         aside = stand_aside_reason()
         if not aside and (newer := newer_build(self.name)):
             aside = f"left to a newer build (schema {newer})"
@@ -218,7 +222,7 @@ class SupervisorLease:
             self.held, self.error = False, ""
             self.reason = f"{self.name}: {aside}"
             return
-        if not lock.held and not ended:
+        if not lock.held:
             lock.acquire()
         self.held = bool(lock.held)
         self.error = "" if self.held else lock.error
