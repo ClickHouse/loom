@@ -934,6 +934,24 @@ async fn client_raises_when_coverage_missing() {
         other => panic!("{other}"),
     }
 
+    // The same answer with a value nested 200 deep is read for its coverage block.
+    let deep = format!(
+        "{{\"found\": true, \"value\": {}{}, \"ignored_args\": [\"known_as_of\"]}}",
+        "[".repeat(200),
+        "]".repeat(200)
+    );
+    let server = Server::new(vec![response(200, deep, "")]);
+    let failure = server
+        .client()
+        .call::<Value>("memory.get", &asked, CallOptions::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(failure.error, Error::PastTimeNotAnswered { .. }),
+        "{}",
+        failure.error
+    );
+
     let answer =
         json!({"found": false, "verdict": "no_recorded_assertion", "coverage": {"complete": true}});
     let server = Server::new(vec![response(200, &answer, "")]);

@@ -426,6 +426,55 @@ async fn a_number_of_any_size_is_not_a_refusal() {
     assert_eq!((store.marks(), store.reads()), (0, 0));
 }
 
+/// A `memory.get` answer whose arrays and objects nest `levels` deep: the answer's
+/// object, then arrays in `value`.
+fn nested(levels: usize) -> String {
+    let arrays = levels - 1;
+    let body = format!(
+        "{{\"found\": true, \"value\": {}{}}}",
+        "[".repeat(arrays),
+        "]".repeat(arrays)
+    );
+    response(200, body, "")
+}
+
+#[tokio::test]
+async fn an_answer_nested_to_the_bound_is_returned_and_a_deeper_one_withheld() {
+    let server = Server::new(vec![nested(512), nested(513), nested(512), nested(513)]);
+    let store = TestStore::clean();
+    let client = protected_client(&server, &store, true);
+    let memory = client.get("key").await.unwrap();
+    assert!(memory.found && memory.value.is_array());
+    assert_eq!((store.marks(), store.reads()), (0, 0));
+    let error = client.get("key").await.unwrap_err();
+    assert!(
+        matches!(error, Error::SessionProtectionUnavailable),
+        "{error}"
+    );
+    assert_eq!(store.marks(), 1);
+
+    // Without a store the client decodes to the same depth.
+    let client = server.client();
+    assert!(client.get("key").await.unwrap().value.is_array());
+    let error = client.get("key").await.unwrap_err();
+    assert!(
+        matches!(error, Error::Protocol { status: 200, .. }),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn an_unpaired_surrogate_escape_is_read_as_the_replacement_character() {
+    let answer = || response(200, r#"{"found": true, "value": "x \ud800 y"}"#, "");
+    let server = Server::new(vec![answer(), answer()]);
+    let store = TestStore::clean();
+    for client in [protected_client(&server, &store, true), server.client()] {
+        let memory = client.get("key").await.unwrap();
+        assert_eq!(memory.value, json!("x \u{fffd} y"));
+    }
+    assert_eq!((store.marks(), store.reads()), (0, 0));
+}
+
 #[tokio::test]
 async fn an_automatic_session_content_call_is_refused_while_protected() {
     let server = Server::new(vec![written(), found(), routes::unused_response()]);
@@ -649,6 +698,16 @@ async fn route_bodies_are_observed() {
         .unwrap();
     assert_eq!(value, marked);
     assert!(store.is_protected());
+
+    // It is decoded to the depth the check reads.
+    let deep = format!("{{\"value\": {}{}}}", "[".repeat(511), "]".repeat(511));
+    let (_server, store, client) = over(response(200, deep, ""));
+    let value: Value = client
+        .request_json(RouteRequest::get("/v1/whoami"))
+        .await
+        .unwrap();
+    assert!(value["value"].is_array());
+    assert_eq!((store.marks(), store.reads()), (0, 0));
 
     let (_server, store, client) = over(response(200, &marked, json_type));
     let answer = client

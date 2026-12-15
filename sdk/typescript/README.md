@@ -112,9 +112,12 @@ explicit calls remain available and still observe their responses.
 Bound JSON responses are observed before status handling, retry, hints or typed
 return. A mirrored response waits for every contributing record's durable mark
 and readback before returning content. Invalid envelopes or an unconfirmed store
-produce `SessionProtectionUnavailable` and protect all known handles. A local
-monotonic latch suppresses concurrent automatic calls while persistence is pending;
-it never substitutes for durable acknowledgement before content returns.
+produce `SessionProtectionUnavailable` and protect all known handles. A body or
+frame that is not UTF-8, a body that starts with a byte order mark and one whose
+arrays and objects nest more than 512 deep are invalid; a number of any length is
+read. A local monotonic latch suppresses concurrent automatic calls while
+persistence is pending; it never substitutes for durable acknowledgement before
+content returns.
 
 Bound event streams observe complete SSE frames before exposing their original
 bytes. Readers, body methods and clones share that guarded body; a marked frame

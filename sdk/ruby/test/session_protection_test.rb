@@ -627,4 +627,38 @@ class SessionProtectionTest < LoomTest
       assert_withheld(raised { walk_text(text) })
     end
   end
+
+  # An answer as it is written, with the string each holds once decoded. The last is an
+  # escaped backslash followed by text, which is no escape.
+  SURROGATE_ESCAPES = {
+    '["\ud83d\ude00"]' => "\u{1F600}",
+    '["\ud800"]' => "\ufffd",
+    '["\udc00"]' => "\ufffd",
+    '["\uD800"]' => "\ufffd",
+    '["\ud800x\udc00"]' => "\ufffdx\ufffd",
+    '["\ud800\u0041"]' => "\ufffdA",
+    '["\ud800 abcdef"]' => "\ufffd abcdef",
+    '["\ud83d\ud83d\ude00"]' => "\ufffd\u{1F600}",
+    '["\\\\ud800"]' => '\ud800'
+  }.freeze
+
+  def test_half_of_a_surrogate_pair_is_decoded_as_the_replacement_character
+    SURROGATE_ESCAPES.each do |text, held|
+      # A body arrives tagged binary; a text block's object is tagged UTF-8.
+      [text, text.b].each do |tagged|
+        assert_equal [held], Loom::SessionProtection.decode_answer(tagged), "#{text} tagged #{tagged.encoding}"
+      end
+    end
+  end
+
+  def test_an_answer_with_half_of_a_surrogate_pair_is_returned_with_or_without_a_store
+    [Store.new, nil].each do |store|
+      @server.respond(200, '{"found": true, "value": "x \ud800 y"}', { "Content-Type" => "application/json" })
+
+      out = client(session_protection: store).memory.get(memory_key: "k")
+
+      assert_equal "x \ufffd y", out["value"]
+      assert_equal [0, 0], [store.reads, store.marks] if store
+    end
+  end
 end

@@ -127,11 +127,12 @@ With a store, the client reads every answer before it returns it:
   withheld, with `Loom::SessionProtectionUnavailable`, when the store does not then read
   `:protected`.
 - An answer the client cannot check is withheld the same way, marks the store and is not
-  resent: a body that is not one JSON object, an empty body with a status other than 204
-  or 304, a mark that is not a Boolean, an answer cut off after its head, one nested
-  deeper than 100 levels, and one past the limits of the check (10,000 nodes, 4 MiB of
-  text blocks). The store stays marked afterwards, so a session-content call the
-  application sends on its own stays refused for that conversation.
+  resent: a body that is not one JSON object, a body that is not UTF-8 or starts with a
+  byte order mark, an empty body with a status other than 204 or 304, a mark that is not
+  a Boolean, an answer cut off after its head, one whose arrays and objects nest more
+  than 512 deep, and one past the limits of the check (10,000 nodes, 4 MiB of text
+  blocks). The store stays marked afterwards, so a session-content call the application
+  sends on its own stays refused for that conversation.
 - A call the application sends on its own, from a callback, a background job or a hook,
   passes `request_options: { automatic_capture: true }` (or `automatic_capture: true` to
   `client.call`). For an operation of `Loom::Generated::SESSION_CONTENT_OPS`, or one this
@@ -140,6 +141,9 @@ With a store, the client reads every answer before it returns it:
   with no store; nothing is sent. Calls without the option go on.
 
 The two classes are not `Loom::Error` and carry no text of an answer.
+
+With or without a store, the client reads an answer whose arrays and objects nest up to
+512 deep, and reads an escape for half of a surrogate pair as U+FFFD.
 
 ## Calls
 

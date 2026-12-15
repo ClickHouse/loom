@@ -319,12 +319,13 @@ built with both:
 - marks the store before it returns an answer the server flagged, and before it
   yields the `AssistantEvent::Mirrored` of an assistant stream;
 - withholds an answer or a stream event it cannot check, marks the store and
-  does not retry: a body that is not one JSON object, a body that did not arrive
-  whole and a flagged answer whose mark the store did not confirm. On the
-  assistant's route these are also an answer that is not an event stream, a
-  stream whose body fails while it is read (a read timeout, a transport failure,
-  the body limit, a byte that is not UTF-8), a body that ends inside an event
-  and an event with empty data;
+  does not retry: a body that is not one JSON object, a body that is not UTF-8
+  or starts with a byte order mark, one whose arrays and objects nest more than
+  512 deep, a body that did not arrive whole and a flagged answer whose mark the
+  store did not confirm. On the assistant's route these are also an answer that
+  is not an event stream, a stream whose body fails while it is read (a read
+  timeout, a transport failure, the body limit, a byte that is not UTF-8), a
+  body that ends inside an event and an event with empty data;
 - marks the store for an answer that ends before it was checked to its end: a
   call or a stream the caller drops once the answer began, a stream past its
   total deadline, and a stream the client stops reading at an event it checked
@@ -335,6 +336,11 @@ built with both:
 - marks nothing for a stream that ends between events: at `[DONE]`, at the
   server's error event, or where the body ends before `[DONE]`, which returns
   `AssistantStreamError::Incomplete`.
+
+With or without a store, the client reads an answer whose arrays and objects
+nest up to 512 deep. Decoding one that deep takes up to 1.3 MiB of the calling
+thread's stack in an unoptimised build; a thread Rust spawns and a Tokio worker
+have 2 MiB by default.
 
 `client.with_automatic_capture()` returns a client for what the application
 sends on its own: a hook, a callback, a background flush. Once the store reads

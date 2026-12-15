@@ -114,9 +114,11 @@ JSON responses are observed before typed conversion, error handling or retry. Bo
 SSE responses retain every opening producer and observe each complete frame before
 releasing its original bytes, including through raw buffered requests. Pending frames
 are limited to 4 MiB; malformed or interrupted observations protect the family and
-withhold unconfirmed bytes. Bound assistant streams request identity encoding and
-refuse compressed responses before output. Unbound streams keep their existing
-behavior.
+withhold unconfirmed bytes. A body or frame that is not UTF-8, a body that starts with
+a byte order mark and one whose arrays and objects nest more than 512 deep are
+malformed; a number of any length is read. Bound assistant streams request identity
+encoding and refuse compressed responses before output. Unbound streams keep their
+existing behavior.
 
 A marked response durably protects every known family before returning. A failed durable mark
 withholds the response. `with family.automatic():` classifies an application's callback;

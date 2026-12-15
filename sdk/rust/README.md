@@ -274,12 +274,13 @@ With a store, the client:
   `mirrored: true`, and before it yields the `AssistantEvent::Mirrored` of an
   assistant stream;
 - withholds an answer or a stream event it cannot check, marks the store and does
-  not retry: a body that is not one JSON object, a body that did not arrive whole
-  and a flagged answer whose mark the store did not confirm. On the assistant's
-  route these are also an answer that is not an event stream, a stream whose body
-  fails while it is read (a read timeout, a transport failure, the body limit, a
-  byte that is not UTF-8), a body that ends inside an event and an event with
-  empty data;
+  not retry: a body that is not one JSON object, a body that is not UTF-8 or
+  starts with a byte order mark, one whose arrays and objects nest more than 512
+  deep, a body that did not arrive whole and a flagged answer whose mark the store
+  did not confirm. On the assistant's route these are also an answer that is not
+  an event stream, a stream whose body fails while it is read (a read timeout, a
+  transport failure, the body limit, a byte that is not UTF-8), a body that ends
+  inside an event and an event with empty data;
 - marks the store for an answer that ends before it was checked to its end: a
   call or a stream the caller drops once the answer began, a stream past its
   total deadline, and a stream the client stops reading at an event it checked
