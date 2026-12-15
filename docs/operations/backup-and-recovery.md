@@ -441,9 +441,11 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
    wins when set) with step 2's new host and its three `--set` overrides, so no pod starts,
    and keep that image in step 4. Run the reconcile in a Job made from the web pod's own
    spec, so it has the release's environment, Secret and Postgres CA, its own component
-   label (the NetworkPolicy selects it, the Service does not), and no probes. For a cell,
-   first run `loom router migrate` where the router runs, with its configuration, and
-   `loom migrate` in the same kind of Job. Then run `loom cell limit --cell <cell> --closed`
+   label (the NetworkPolicy selects it, the Service does not), and no probes. First run
+   `loom migrate` in the same kind of Job, since the chart migrates only as a pod boots: a
+   store restored to a point before a migration lacks it, and the reconcile reads the
+   tables the image's migrations create. For a cell, also run `loom router migrate` where
+   the router runs, with its configuration, then `loom cell limit --cell <cell> --closed`
    if the cell is open, and `loom cell restore`, each in the same kind of Job with the
    router operator credential (`LOOM_ROUTER_OPERATOR_TOKEN`) added from a Secret, while
    every process stays stopped:

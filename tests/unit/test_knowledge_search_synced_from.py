@@ -264,7 +264,7 @@ async def test_copies_of_two_sources_of_one_name_each_read_their_own_state(
             if n in held and (source_id == SOURCE_ID or not postgres)
         }
 
-    monkeypatch.setattr(synced_from.pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(synced_from.store.pg, "enabled", lambda: postgres)
     store.read_states = read_states  # type: ignore[method-assign]
     chunks = [_chunk("team", _address("page-1")), _chunk("team", old["source_uri"])]
     out = await _search(monkeypatch, store, chunks)

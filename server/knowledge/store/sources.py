@@ -949,6 +949,35 @@ async def read_states(
     }
 
 
+async def read_states_by_id(
+    org: str,
+    namespace: str,
+    sources: Collection[tuple[str, str]],
+    *,
+    entries: Mapping[str, Mapping[str, Collection[str]]] | None = None,
+) -> dict[tuple[str, str], dict[str, str]]:
+    """{(name, source id): {state_value, detail}} of the `sources` pairs that have a sync
+    state, as `read_states` reads them, where a name may come with more than one id. In
+    Postgres mode a state is read for the id it was written for, so each further id of a
+    name takes one more read; ClickHouse-only keeps one state a name, which one read
+    serves to each of its ids."""
+    if not pg.enabled():
+        states = await read_states(org, namespace, dict(sources), entries=entries)
+        return {(name, sid): states[name] for name, sid in sources if name in states}
+    rounds: list[dict[str, str]] = []
+    for name, source_id in sorted(sources):
+        free = next((r for r in rounds if name not in r), None)
+        if free is None:
+            free = {}
+            rounds.append(free)
+        free[name] = source_id
+    found: dict[tuple[str, str], dict[str, str]] = {}
+    for asked in rounds:
+        states = await read_states(org, namespace, asked, entries=entries)
+        found |= {(name, sid): states[name] for name, sid in asked.items() if name in states}
+    return found
+
+
 async def read_states_of(
     org: str,
     sources: Mapping[tuple[str, str], str],
@@ -1184,12 +1213,16 @@ async def sources_with_gap_above(
     ]
 
 
+# The statuses of a last turn that did not fail, in both modes: `provider_removed` ends
+# only a meet recording source's turn, which the sync does not count as failed.
+_PASSED_STATUSES = ("", "ok", "provider_removed")
+
+
 # The org's sources shown to every reader of their namespace (`domain.served`) whose last
 # turn failed, newest failure first, each row with how many there are. The state of a
 # removed source stays, so the registry's active row is joined in; a mirror's own state
-# rows and a mirrored or worker source's are left out. `provider_removed` ends only a meet
-# recording source's turn, which the sync does not count as failed. `_served_sources_sql`
-# repeats these filters for the Postgres read: a filter changed here changes there too.
+# rows and a mirrored or worker source's are left out. `_served_sources_sql` repeats these
+# filters for the Postgres read: a filter changed here changes there too.
 def _failing_sources_sql(scope: str) -> str:
     return f"""
 SELECT
@@ -1201,7 +1234,7 @@ FROM {STATE_TABLE} FINAL
 WHERE org = {{org:String}}
   AND startsWith(state_key, {{prefix:String}})
   AND {not_reserved_sql()}{scope}
-  AND JSONExtractString(detail, 'status') NOT IN ('', 'ok', 'provider_removed')
+  AND JSONExtractString(detail, 'status') NOT IN {{passed:Array(String)}}
   AND (namespace, state_key) IN (
       SELECT namespace, concat({{prefix:String}}, name)
       FROM {TABLE} FINAL
@@ -1216,10 +1249,6 @@ WHERE org = {{org:String}}
 ORDER BY JSONExtractString(detail, 'last_synced_at') DESC, namespace, source_name
 LIMIT {{limit:UInt64}}
 """
-
-
-# The statuses `_failing_sources_sql` counts as not failed, for the Postgres read.
-_PASSED_STATUSES = ("", "ok", "provider_removed")
 
 
 # The registry rows of the sources `_failing_sources_sql` counts, for the Postgres read of
@@ -1262,6 +1291,7 @@ async def failing_sources(
             "org": org,
             "prefix": STATE_KEY_PREFIX,
             "start": len(STATE_KEY_PREFIX) + 1,
+            "passed": list(_PASSED_STATUSES),
             "limit": sample,
         },
     )
@@ -1870,6 +1900,7 @@ __all__ = [
     "pending_delete_sources",
     "read_states",
     "read_states_across",
+    "read_states_by_id",
     "read_states_of",
     "source_documents",
     "source_revisions",

@@ -880,7 +880,7 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    the upgrade procedure until it lists no holder, then the new build's `loom migrate`: it
    also copies the document sources' sync states into Postgres, which a boot would do under
    the startup probe's budget, and no sync state is read before that copy ends
-   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 303, gives the
+   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 322, gives the
    query that sizes it). A router runs `loom router migrate` and
    starts on the new build before the cells ([the org registry](#the-org-registry)). Then,
    before any process of a cell with `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the

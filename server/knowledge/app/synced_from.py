@@ -22,7 +22,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import pg
 from server.core.datetimes import utc_now
 from server.knowledge.api.models_knowledge import _SearchHit, _SyncedFrom
 from server.knowledge.app.search import ChunkHit
@@ -100,23 +99,14 @@ async def _states(
     found: dict[tuple[str, str, str], dict[str, Any]] = {}
     for namespace, wanted in names.items():
         entries = {name: {WORKER_COPIES: held} for name, held in digests.get(namespace, {}).items()}
-        left = sorted(wanted)
         try:
-            while left:
-                asked = dict(left)
-                states = await store.read_states(org, namespace, asked, entries=entries)
-                # In Postgres mode a state is read for the id it was written for, so copies
-                # of a removed source still waiting for retirement and of the source added
-                # again under its name are read apart. ClickHouse-only keeps one state a
-                # name, whichever source wrote it: one read serves every id.
-                served = set(asked.items()) if pg.enabled() else set(left)
-                for name, source_id in served:
-                    if name in states:
-                        found[namespace, name, source_id] = json_object(states[name]["detail"])
-                left = [pair for pair in left if pair not in served]
+            states = await store.read_states_by_id(org, namespace, wanted, entries=entries)
         except Exception as e:  # noqa: BLE001 — the hit is the answer; its age is left empty
             degradations.partial("knowledge", "synced_at_unread", e)
             log.warning("sync state unread: %s", type(e).__name__)
+            continue
+        for (name, source_id), state in states.items():
+            found[namespace, name, source_id] = json_object(state["detail"])
     return found
 
 
@@ -128,7 +118,7 @@ async def _named[H: Hit](
     live document of `documents` at the copy's address that the sync wrote and whose
     metadata names the host's document id. The states are read once per namespace that
     stores such a copy (in Postgres mode once more for each further source id a name
-    there has), and not at all when there is none."""
+    there has, `store.read_states_by_id`), and not at all when there is none."""
     named = [
         (c, meta)
         for h in hits

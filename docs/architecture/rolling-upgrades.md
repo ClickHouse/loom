@@ -6238,8 +6238,8 @@ full stop covers it.
      reads as any row whose op the registry does not have. A rollback leaves nothing
      behind. The mixed-version gate does not check this rule.
 
-321. **Document source sync state in Postgres** (`loom.cursors` and
-     `loom.cursor_entries`, Postgres migration `051_cursors.sql`): in Postgres mode N
+322. **Document source sync state in Postgres** (`loom.cursors` and
+     `loom.cursor_entries`, Postgres migration `052_cursors.sql`): in Postgres mode N
      reads and writes each document source's sync state in Postgres alone, a head of
      `loom.cursors` with its maps keyed by document in `loom.cursor_entries`, and no
      `knowledge_source:<name>` row of `loom.code_index_state`. Before a process of N

@@ -376,82 +376,140 @@ def test_typed_columns_come_from_the_detail() -> None:
     assert (row.status, row.verified_gap_s) == ("ok", 5)
 
 
-# Every writer of a sync state, by module and function: one that writes a detail it built
-# fresh, or one that read the state with its maps (`maps=True`) under the same lease.
+# Every writer of a sync state, by module (its path under server/knowledge) and function:
+# one that writes a detail it built fresh, or one that read the state with its maps
+# (`maps=True`) under the same lease.
 _FRESH = {
-    ("assigned_sources", "handle_knowledge_source_worker_assign"),
-    ("connected_sources", "_add"),
-    ("crawl_sources", "_commit"),
-    ("mcp_worker_setup_register", "_write"),
-    ("sources", "handle_knowledge_source_add"),
-    ("sources", "retire_owner_inactive"),
+    ("app.assigned_sources", "handle_knowledge_source_worker_assign"),
+    ("app.connected_sources", "_add"),
+    ("app.crawl_sources", "_commit"),
+    ("app.mcp_worker_setup_register", "_write"),
+    ("app.sources", "handle_knowledge_source_add"),
+    ("app.sources", "retire_owner_inactive"),
 }
 # Writers that write the state their caller read: each of their callers must read it.
-_HANDED = {("source_sync", "_write_mirrored_state"), ("sources", "_update_state")}
+_HANDED = {("app.source_sync", "_write_mirrored_state"), ("app.sources", "_update_state")}
 _READ_MODIFY_WRITE = {
-    ("source_sync", "_write_state"),
-    ("source_sync", "_write_mined"),
-    ("sources", "request_full_turn"),
-    ("source_worker_turns", "handle_knowledge_source_worker_commit"),
-    ("source_worker_turns", "_record"),
+    ("app.source_sync", "_write_state"),
+    ("app.source_sync", "_write_mined"),
+    ("app.sources", "request_full_turn"),
+    ("app.source_worker_turns", "handle_knowledge_source_worker_commit"),
+    ("app.source_worker_turns", "_record"),
     *_HANDED,
 }
 # The functions that read a state with its maps for their callers.
 _MAPS_HELPERS = {
-    ("source_sync", "_turn_start"),
-    ("source_sync", "_prompt_start"),
-    ("source_sync", "mirror_state"),
-    ("sources", "_read_state"),
-    ("source_worker_turns", "current"),
+    ("app.source_sync", "_turn_start"),
+    ("app.source_sync", "_prompt_start"),
+    ("app.source_sync", "mirror_state"),
+    ("app.sources", "_read_state"),
+    ("app.source_worker_turns", "current"),
 }
-_STATE_READS = {"read_states", "read_states_of", "read_states_across"}
+# Reads that write nothing but mine by the maps: without them every pass in Postgres mode
+# mines each document again and drops the waits.
+_MAPS_READERS = {
+    ("app.source_sync", "_extract_pending"),
+    ("app.source_sync", "_extract_source"),
+}
+# The state reads; `source_sync._states` passes its caller's `maps` on.
+_STATE_READS = {
+    ("store.sources", "read_states"),
+    ("store.sources", "read_states_of"),
+    ("store.sources", "read_states_across"),
+    ("app.source_sync", "_states"),
+}
+Target = tuple[str, str]
+_PACKAGE = "server.knowledge."
 
 
-def _called(call: ast.Call) -> str:
-    if isinstance(call.func, ast.Attribute):
-        return call.func.attr
-    return call.func.id if isinstance(call.func, ast.Name) else ""
+def _imports(tree: ast.AST) -> tuple[dict[str, str], dict[str, Target]]:
+    """The server/knowledge modules `tree` imports, by local name, and the functions it
+    imports from them."""
+    modules: dict[str, str] = {}
+    functions: dict[str, Target] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith(_PACKAGE):
+            package = node.module.removeprefix(_PACKAGE)
+            for alias in node.names:
+                local = alias.asname or alias.name
+                if "." in package:
+                    functions[local] = (package, alias.name)
+                else:
+                    modules[local] = f"{package}.{alias.name}"
+    return modules, functions
 
 
-def _calls() -> dict[tuple[str, str], list[ast.Call]]:
-    """Every call in each function of server/knowledge, by (module, function)."""
-    found: dict[tuple[str, str], list[ast.Call]] = {}
+def _calls() -> dict[Target, list[tuple[Target, ast.Call]]]:
+    """Every call in each function of server/knowledge with the function it calls, by
+    (module, function). A bare name calls its own module's function, or the one it
+    imports; `alias.name` calls the function of the module imported as `alias`, and any
+    other attribute call names no module. A function's own imports win over its file's."""
+    found: dict[Target, list[tuple[Target, ast.Call]]] = {}
     for path in Path("server/knowledge").rglob("*.py"):
+        module = ".".join(path.relative_to("server/knowledge").with_suffix("").parts)
         tree = ast.parse(path.read_text())
+        in_file = _imports(tree)
         for fn in ast.walk(tree):
-            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                calls = [node for node in ast.walk(fn) if isinstance(node, ast.Call)]
-                found.setdefault((path.stem, fn.name), []).extend(calls)
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            own = _imports(fn)
+            modules, functions = in_file[0] | own[0], in_file[1] | own[1]
+            calls = found.setdefault((module, fn.name), [])
+            for node in ast.walk(fn):
+                if not isinstance(node, ast.Call):
+                    continue
+                f = node.func
+                if isinstance(f, ast.Name):
+                    calls.append((functions.get(f.id, (module, f.id)), node))
+                elif isinstance(f, ast.Attribute):
+                    base = f.value.id if isinstance(f.value, ast.Name) else ""
+                    calls.append(((modules.get(base, ""), f.attr), node))
     return found
 
 
-def _reads_maps(calls: list[ast.Call]) -> bool:
-    """Every state read among `calls` passes `maps=True`, and one of them reads the state:
-    such a read, or a call to a helper of `_MAPS_HELPERS`."""
-    reads = [c for c in calls if _called(c) in _STATE_READS]
-    for call in reads:
-        maps = [k.value for k in call.keywords if k.arg == "maps"]
-        if not (maps and isinstance(maps[0], ast.Constant) and maps[0].value is True):
-            return False
-    helpers = {name for _, name in _MAPS_HELPERS}
-    return bool(reads) or any(_called(c) in helpers for c in calls)
+# The census finds what it checks by name alone, so no alias hides a writer, a caller of a
+# handed writer or a read without maps; it credits a read by module and name, so no
+# function of another module that shares a helper's name passes for one.
+def _calls_named(calls: list[tuple[Target, ast.Call]], names: set[str]) -> bool:
+    return any(name in names for (_, name), _ in calls)
+
+
+def _reads_maps(calls: list[tuple[Target, ast.Call]]) -> bool:
+    """Every call named as a state read among `calls` passes `maps=True`, and one of them
+    reads the state: such a read, or a call to a helper of `_MAPS_HELPERS`."""
+    read_names = {name for _, name in _STATE_READS}
+    for (_, name), call in calls:
+        if name in read_names:
+            maps = [k.value for k in call.keywords if k.arg == "maps"]
+            if not (maps and isinstance(maps[0], ast.Constant) and maps[0].value is True):
+                return False
+    return any(target in _STATE_READS | _MAPS_HELPERS for target, _ in calls)
 
 
 def test_every_write_of_a_sync_state_is_classed() -> None:
-    writers = {where for where, calls in _calls().items() if "write_state" in map(_called, calls)}
+    calls = _calls()
+    writers = {where for where, found in calls.items() if _calls_named(found, {"write_state"})}
     assert writers == _FRESH | _READ_MODIFY_WRITE, (
         "class the new writer: a fresh detail, or a read with maps=True under the lease"
     )
 
 
 def test_every_read_a_write_starts_from_reads_the_maps() -> None:
-    """Each read-modify-write, each caller of a writer handed its state, and each helper
-    they read through reads the state with its maps."""
+    """Each read-modify-write, each caller of a writer handed its state, each helper they
+    read through and each read that mines by the maps reads the state with its maps."""
     calls = _calls()
     handed = {name for _, name in _HANDED}
-    callers = {where for where, found in calls.items() if handed & set(map(_called, found))}
-    for where in (_READ_MODIFY_WRITE - _HANDED) | callers | _MAPS_HELPERS:
+    callers = {where for where, found in calls.items() if _calls_named(found, handed)}
+    for where in (_READ_MODIFY_WRITE - _HANDED) | callers | _MAPS_HELPERS | _MAPS_READERS:
         assert _reads_maps(calls[where]), where
+
+
+def test_the_census_matches_a_helper_by_its_module() -> None:
+    """`require_current` calls `crawl_authority.current`, which shares a helper's name and
+    reads no state."""
+    calls = _calls()["app.source_sync", "require_current"]
+    assert ("app.crawl_authority", "current") in {target for target, _ in calls}
+    assert not _reads_maps(calls)
 
 
 def test_postgres_mode_writes_no_clickhouse_sync_row() -> None:
