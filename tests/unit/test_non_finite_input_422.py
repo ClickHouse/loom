@@ -1,8 +1,7 @@
 """A body a route's or an op's model refuses is a 422 that lists the errors a refusal
 lists (`listed_errors`), never a 500 from the response encoder: a number JSON cannot
 carry back (`1e400` parses to inf), a constraint that is not finite, a validator's
-exception and a string UTF-8 cannot encode all answer 422, and no error holds a value
-of the body."""
+exception and a string UTF-8 cannot encode all answer 422, and no error has `input`."""
 
 from __future__ import annotations
 
