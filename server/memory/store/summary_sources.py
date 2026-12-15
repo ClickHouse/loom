@@ -319,17 +319,13 @@ async def _send_delivered(
             sorted({str(r.get("user_id") or "-") for r in admitted}),
         )
     deadline = pg_lease.lease_deadline(settings.pg_request_lease_seconds, started)
-    # One block, so the digest's unconfirmed markers, on a replicated ClickHouse, and the
-    # rows' delete commit together. It sits idle while the insert runs, which may outlast
-    # the pool's idle limit.
-    async with pg.transaction() as conn:
-        idle_ms = pg.idle_across_ch_ms(writes=1)
-        await conn.execute(f"SET LOCAL idle_in_transaction_session_timeout = {idle_ms}")
-        if time.monotonic() >= deadline:
-            raise BackendUnavailableError(
-                "the digest's checks outlasted its delivery lease; nothing was sent"
-            )
-        with rmt_carry.under_lease(deadline):
-            await ch.insert("loom.session_summaries", admitted, settings=_INSERT_SETTINGS)
-        await conn.execute(_CLOSE_DELIVERY, org, namespace, token)
+    if time.monotonic() >= deadline:
+        raise BackendUnavailableError(
+            "the digest's checks outlasted its delivery lease; nothing was sent"
+        )
+    # On a replicated ClickHouse the insert commits its unconfirmed markers before it
+    # returns, as any direct write does (`write_stamps.mark_direct`).
+    with rmt_carry.under_lease(deadline):
+        await ch.insert("loom.session_summaries", admitted, settings=_INSERT_SETTINGS)
+    await pg.execute(_CLOSE_DELIVERY, org, namespace, token)
     return len(admitted)

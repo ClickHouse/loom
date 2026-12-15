@@ -861,12 +861,12 @@ A verified session digest (`server/memory/store/summary_sources.py`) is no revis
 memory delivery owes it. Its writer's transaction takes the refusal locks, rereads the
 digest's sources, checks the refusals and the open erasures, and commits a row of
 `loom.summary_deliveries` for each user of the send, whose lease is
-`pg_request_lease_seconds`. The insert follows under that lease, in a block whose commit
-deletes the rows and, on a replicated ClickHouse, inserts the digest's unconfirmed markers.
-It takes no fence. A send that fails leaves its rows, and the namespace's next digest
-deletes them once their lease and the insert bound have passed. An erasure's
-`pg_memory.delete` waits out the leases of its scope's rows before
-`memory.refusals.delivered` reads the digests ([erasure](#erasure)).
+`pg_request_lease_seconds`. The insert follows under that lease, with no transaction open:
+on a replicated ClickHouse it commits the digest's unconfirmed markers before it returns, as
+a direct write does, and the rows are deleted after. It takes no fence. A send that fails
+leaves its rows, and the namespace's next digest deletes them once their lease and the
+insert bound have passed. An erasure's `pg_memory.delete` waits out the leases of its
+scope's rows before `memory.refusals.delivered` reads the digests ([erasure](#erasure)).
 
 The server logs one warning for each memory write or deletion that these fences refused,
 `lease_writes: admission refused: kind=<kind> fence=<id> waited_s=<s> side=publish` for a
@@ -1452,11 +1452,12 @@ confirm is sent and no marker is written.
   erased or redacted, or one never written).
 - **Erasure** deletes the markers of the revisions it deletes, in the statement that deletes
   them (`pg_followers.UNMARKED_CTE`, which the decision purge's delete of revisions shares),
-  and a namespace's erasure every marker of the namespace on its last page. In a
-  user's scope a direct write's marker names no revision and stands for an insert other
-  users' rows may share, so it is left to the sweep. The census
-  (`pg:loom.memory_unconfirmed`, step `pg_memory.delete`) counts a revision's markers, and
-  in a namespace scope every marker.
+  and a namespace's erasure every marker of the namespace once it has waited out the
+  publishers of what it removed: a digest's send that a page waited out commits its marker
+  after its insert lands, holding no lock the page takes. In a user's scope a direct write's
+  marker names no revision and stands for an insert other users' rows may share, so it is
+  left to the sweep. The census (`pg:loom.memory_unconfirmed`, step `pg_memory.delete`)
+  counts a revision's markers, and in a namespace scope every marker.
 - **Boot** reads the engine of `loom.memory` (`system.tables`): under the Postgres authority
   a Replicated or Shared engine needs `LOOM_CH_CLUSTER` to name a cluster of one shard
   listing its replicas (`system.clusters`), at least as many hosts as a Replicated

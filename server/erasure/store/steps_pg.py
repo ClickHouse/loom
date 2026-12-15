@@ -124,6 +124,10 @@ _BUMP_SCOPES = (
     "ON CONFLICT (org, scope) DO UPDATE SET generation = g.generation + 1"
 )
 
+_DELETE_MARKERS = (
+    "DELETE FROM loom.memory_unconfirmed WHERE org = $1 AND namespace = ANY($2::text[])"
+)
+
 
 async def _erase(org: str, namespaces: list[str] | None, user_id: str | None) -> int:
     """The scope's rows out of Postgres, then the wait for their publishers."""
@@ -132,6 +136,12 @@ async def _erase(org: str, namespaces: list[str] | None, user_id: str | None) ->
     # passed after its lease and any fence (`pg_memory.sweep_settled`): its lease is
     # among these.
     await pg.wait_out(leases)
+    if namespaces is not None:
+        # Every row of the namespaces is gone, so every marker goes: a direct write's too,
+        # which names no revision. After the wait, as a digest send the pages waited out
+        # commits its marker once its insert has landed, holding no lock a page takes.
+        async with pg.dedicated(session_class="long") as conn:
+            await conn.execute(_DELETE_MARKERS, org, namespaces)
     return removed
 
 
@@ -327,15 +337,6 @@ async def _erase_page(
         # the backups and WAL archived before then expire (storage-authority.md).
         await conn.execute(DELETE_CONTENT_KEYS_SQL, *args[:3])
         if last:
-            if user_id is None:
-                # Every row of the namespaces goes, so every marker does: a direct write's
-                # too, which names no revision and witnesses its key and identity.
-                await conn.execute(
-                    "DELETE FROM loom.memory_unconfirmed WHERE org = $1 "
-                    "AND namespace = ANY($2::text[])",
-                    org,
-                    names,
-                )
             await _mark_step(conn, org)
         # Last, so the counter row is the last lock taken and held only to the commit.
         await usage_counts.apply(conn, org, org_quota.MEMORIES, -int(heads["live"]), key=org)

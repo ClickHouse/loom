@@ -6593,22 +6593,25 @@ full stop covers it.
      `loom.summary_deliveries` for each user of the send, and the insert follows under their
      lease with no `memory_refusal/` stripe. `pg_memory.delete` waits out the leases of its
      scope's rows, and `memory.refusals.delivered` (rule 153) is the one capture of
-     `loom.session_summaries`, which `memory.refusals` no longer reads. A replay after a
-     ClickHouse restore runs `memory.refusals` but not `memory.refusals.delivered`, so it no
-     longer captures digests; the refusals the first run recorded from them are in Postgres,
-     which that restore leaves alone (rule 153). A 1.4 process fences its digests, and its
-     refusal step reads `loom.session_summaries` before any wait, so its saga would miss a
-     digest N sends after that read. N is the first release after 1.4, whose upgrade is a
-     full stop, so no N-1 process serves beside it. Shared promotion and retirement keep
-     their fence until `shared` has a Postgres head, and `memory.refusals` keeps its drain
-     for them and the other fenced senders. Under the ClickHouse authority a digest keeps
-     its fence and the first capture reads `loom.session_summaries`. A rollback is the full
-     stop's restore: N-1 never reads the new table. `tests/unit/test_summary_deliveries.py`
-     checks the digest's send, the erasure page's read under its locks and the
-     ClickHouse-only fence, `tests/unit/test_memory_refusals.py` the captures, and
-     `tests/integration/test_pg_authority.py` a digest send held inside its insert while the
-     refusal step runs and the next send's cleanup of a failed send's row; the mixed-version
-     gate does not check this rule.
+     `loom.session_summaries`, which `memory.refusals` no longer reads. A namespace's
+     `pg_memory.delete` deletes the namespace's unconfirmed markers after that wait, not on
+     its last page: on a replicated ClickHouse a digest's marker commits once its insert has
+     landed, holding no lock the page takes. A replay after a ClickHouse restore runs
+     `memory.refusals` but not `memory.refusals.delivered`, so it no longer captures
+     digests; the refusals the first run recorded from them are in Postgres, which that
+     restore leaves alone (rule 153). A 1.4 process fences its digests, and its refusal step
+     reads `loom.session_summaries` before any wait, so its saga would miss a digest N sends
+     after that read. N is the first release after 1.4, whose upgrade is a full stop, so no
+     N-1 process serves beside it. Shared promotion and retirement keep their fence until
+     `shared` has a Postgres head, and `memory.refusals` keeps its drain for them and the
+     other fenced senders. Under the ClickHouse authority a digest keeps its fence and the
+     first capture reads `loom.session_summaries`. A rollback is the full stop's restore:
+     N-1 never reads the new table. `tests/unit/test_summary_deliveries.py` checks the
+     digest's send, the erasure page's read under its locks, the marker delete after the
+     wait and the ClickHouse-only fence, `tests/unit/test_memory_refusals.py` the captures,
+     and `tests/integration/test_pg_authority.py` a digest send held inside its insert while
+     the refusal step runs and the next send's cleanup of a failed send's row; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -504,11 +504,11 @@ async def test_a_promotion_marks_after_both_inserts_on_its_sources_connection(
 
 
 @pytest.mark.usefixtures("admitted", "replicated")
-async def test_a_session_summary_marks_on_its_sends_connection(
+async def test_a_session_summary_marks_in_a_transaction_of_its_own(
     monkeypatch: pytest.MonkeyPatch, conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]]
 ) -> None:
-    """The digest's checks commit its delivery row; its send then runs in a block of its
-    own, whose commit inserts the digest's markers and deletes that row."""
+    """The digest's checks commit its delivery row; its insert then commits the digest's
+    markers in a transaction of their own, and that row is deleted after."""
     from server.memory.store import summary_sources
 
     class _Policy:
@@ -528,9 +528,10 @@ async def test_a_session_summary_marks_on_its_sends_connection(
     monkeypatch.setattr(pg_memory, "policy_part", lambda *_a: None)
     row = {**KEYED["loom.session_summaries"], "summary_text": "s", "key_facts": []}
     assert await summary_sources.insert_verified_summaries(ch, [row]) == 1
-    assert _kinds(log) == ["BEGIN", "lock", "COMMIT", "BEGIN", "insert", "mark", "COMMIT"]
+    assert _kinds(log) == ["BEGIN", "lock", "COMMIT", "insert", "BEGIN", "mark", "COMMIT"]
     sends = [sql for kind, sql in log if kind == "sql" and "summary_deliveries" in sql]
     assert sends == [summary_sources._OPEN_DELIVERY, summary_sources._CLOSE_DELIVERY]
+    assert log[-1] == ("sql", summary_sources._CLOSE_DELIVERY)
 
 
 # Delivery clears (`pg_memory._complete_in`)

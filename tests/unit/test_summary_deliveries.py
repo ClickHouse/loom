@@ -1,8 +1,8 @@
 """Under Postgres a verified session digest is sent through a delivery row that the
 transaction checking it commits, not under a refusal fence
 (`summary_sources.insert_verified_summaries`), and an erasure's Postgres step waits out the
-leases of its scope's rows (`steps_pg._erase_page`). With ClickHouse alone the digest keeps
-its fence."""
+leases of its scope's rows (`steps_pg._erase_page`), then deletes a namespace's unconfirmed
+markers. With ClickHouse alone the digest keeps its fence."""
 
 from __future__ import annotations
 
@@ -57,10 +57,7 @@ class _Conn:
 
     async def execute(self, sql: str, *args: Any) -> str:
         kind = {summary_sources._OPEN_DELIVERY: "open", summary_sources._CLOSE_DELIVERY: "close"}
-        if sql.startswith("SET LOCAL idle_in_transaction_session_timeout"):
-            self.log.append(("idle", int(sql.rsplit(" ", 1)[1])))
-        else:
-            self.log.append((kind.get(sql, "sql"), args))
+        self.log.append((kind.get(sql, "sql"), args))
         return "OK"
 
 
@@ -154,24 +151,12 @@ async def test_a_digest_commits_its_delivery_with_its_checks_and_then_sends_unfe
 ) -> None:
     """The transaction that locks the scope and checks the refusals and the open erasures
     commits a delivery row for each user of the digests; the insert follows under their
-    lease, in a block allowed to sit idle as long as the insert may run, and the rows are
-    deleted once the insert has landed. No refusal fence is taken."""
+    lease, with no transaction open, and the rows are deleted once the insert has landed.
+    No refusal fence is taken."""
     rows = [{**ROW, "user_id": "v"}, ROW, {**ROW, "session_id": "t"}]
     assert await summary_sources.insert_verified_summaries(_CH(log), rows) == 3
     assert fences == []
-    assert _kinds(log) == [
-        "BEGIN",
-        "lock",
-        "check",
-        "open",
-        "COMMIT",
-        "BEGIN",
-        "idle",
-        "insert",
-        "close",
-        "COMMIT",
-    ]
-    assert _args(log, "idle") == pg.idle_across_ch_ms(writes=1)
+    assert _kinds(log) == ["BEGIN", "lock", "check", "open", "COMMIT", "insert", "close"]
     assert _args(log, "insert") == ("loom.session_summaries", True)
     org, namespace, token, lease_s, bound_s, users = _args(log, "open")
     assert (org, namespace, lease_s, users) == (
@@ -212,17 +197,7 @@ async def test_a_failed_send_leaves_its_delivery_rows(
     with pytest.raises(BackendUnavailableError):
         await summary_sources.insert_verified_summaries(_CH(log, unanswered), [ROW])
     assert fences == []
-    assert _kinds(log) == [
-        "BEGIN",
-        "lock",
-        "check",
-        "open",
-        "COMMIT",
-        "BEGIN",
-        "idle",
-        "insert",
-        "ROLLBACK",
-    ]
+    assert _kinds(log) == ["BEGIN", "lock", "check", "open", "COMMIT", "insert"]
 
 
 @pytest.mark.usefixtures("postgres", "admitted")
@@ -335,3 +310,44 @@ async def test_an_erasure_page_waits_out_the_digest_sends_of_its_scope(
     kinds = _kinds(log)
     held = "namespace-lock" if user_id is None else "erasure-lock"
     assert kinds.index("sends") > kinds.index(held)
+
+
+@pytest.mark.parametrize("user_id", [None, "u"])
+async def test_a_namespace_erasure_deletes_a_marker_committed_after_its_last_page(
+    monkeypatch: pytest.MonkeyPatch, user_id: str | None
+) -> None:
+    """A digest send the last page found commits its unconfirmed marker once its insert has
+    landed, holding no lock the page takes, so it may commit during the wait. A namespace's
+    erasure deletes the namespace's markers after the wait; a user's leaves a direct write's
+    marker to the sweep."""
+    markers: list[str] = []
+    steps: list[str] = []
+
+    async def pages(*_a: Any) -> tuple[int, list[float]]:
+        steps.append("pages")
+        return 1, [12.5]
+
+    async def wait_out(leases: list[float]) -> None:
+        assert leases == [12.5]
+        steps.append("wait")
+        markers.append("n")  # the digest's insert lands and commits its marker
+
+    class _Conn:
+        async def execute(self, sql: str, *args: Any) -> None:
+            assert (sql, args) == (steps_pg._DELETE_MARKERS, ("o", ["n"]))
+            steps.append("delete")
+            markers.clear()
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**_k: Any) -> AsyncIterator[_Conn]:
+        yield _Conn()
+
+    monkeypatch.setattr(steps_pg, "_erase_once", pages)
+    monkeypatch.setattr(pg, "wait_out", wait_out)
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    if user_id is None:
+        assert await steps_pg.delete_pg_memory_by_namespace("o", "n") == 1
+        assert steps == ["pages", "wait", "delete"] and markers == []
+    else:
+        assert await steps_pg.delete_pg_memory_by_user("o", user_id) == 1
+        assert steps == ["pages", "wait"] and markers == ["n"]
