@@ -857,8 +857,9 @@ class KnowledgeClient:
         Answers `restored`, or why not in `reason`: `not_found`, `live` (nothing
         to restore), `revision_mismatch`, `not_restorable` (no delete retired it,
         or an erasure reached it), `expired` (the delete is past the 89-day
-        window). `original` says whether the stored original downloads again.
-        `if_revision` restores only that deleted revision."""
+        window), `purged` (deleted for good for privacy; `purge_cause` says why and
+        `purged_at` when). `original` says whether the stored original downloads
+        again. `if_revision` restores only that deleted revision."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         if if_revision is not None:

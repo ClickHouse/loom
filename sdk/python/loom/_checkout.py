@@ -1,6 +1,6 @@
-"""Facts of the git checkout a `loom docs`, `loom rename-plan` or `loom why` command runs
-in, read with `git` itself, and the comparison of a marked repository section with the
-checkout's copy.
+"""Facts of the git checkout a `loom docs`, `loom rename-plan`, `loom why` or
+`loom catch-up` command runs in, read with `git` itself, and the comparison of a marked
+repository section with the checkout's copy.
 
 Each read answers None or '' where git is missing, slow, or the directory is not a
 checkout: a command then acts as it would outside one."""
@@ -206,6 +206,21 @@ def differs(checkout: Checkout, rel: str, commit: str) -> bool:
         return False
     done = run_git(["diff", "--quiet", commit, "--", rel], checkout.root, NEAR_TIMEOUT_S)
     return done is not None and done[0] == 1
+
+
+def reads_checkout(checkout: Checkout, repo: str, namespace: str | None) -> bool:
+    """Whether a command's paths and commit come from `checkout`: `repo` names the
+    checkout's origin (its host/owner/name, or its owner/name when it names no host), or
+    neither `repo` nor `namespace` is given. A code namespace, named by either, or another
+    repository is read as outside a checkout: the server resolves its repository."""
+    if not repo:
+        return not namespace
+    if not checkout.remote:
+        return False
+    full = canonical_remote(repo)
+    if full:
+        return full == checkout.remote
+    return owner_name(repo) == owner_name(checkout.remote)
 
 
 def owner_name(url: str) -> str:

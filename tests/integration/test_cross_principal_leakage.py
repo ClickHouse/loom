@@ -6016,6 +6016,60 @@ def _set_default_scope(base: str, operator: str, body: dict[str, Any]) -> None:
     assert r.status_code == 200, r.text
 
 
+def test_code_catch_up_into_namespace_a_reads_nothing(
+    control_plane_url: str, anchored_repo: _AnchoredRepo, mint_test_token, ch_client
+) -> None:
+    """A member who cannot read the repository's code namespace, and a principal of
+    another org, are answered `code.catch_up` exactly as for a repository Loom does not
+    know, by name and by code namespace, and keep no position there even when the call
+    asks. Naming the repository's org from another org is refused without its names."""
+    r, base = anchored_repo, control_plane_url
+    tag = uuid.uuid4().hex[:6]
+    reader = mint_test_token(
+        org=r.org, namespaces=[r.code_ns], roles=["viewer"], subject=f"reader-{tag}"
+    )
+    member = mint_test_token(
+        org=r.org, namespaces=[f"docs-{tag}"], roles=["writer"], subject=f"member-{tag}"
+    )
+    other_org = f"{r.org}-other"
+    stranger = mint_test_token(
+        org=other_org, namespaces=["*"], roles=["admin", "writer"], subject=f"mallory-{tag}"
+    )
+    ask = {"org": r.org, "prefix": "/", "since": "2026-01-01", "remember": True}
+
+    def caught_up(token: str, **named: str) -> dict[str, Any]:
+        out = _post(base, token, "code.catch_up", {**ask, **named})
+        assert out.status_code == 200, out.text[:300]
+        # the window's ends follow the clock: two calls may fall in two seconds
+        clocked = ("trace_run_id", "since_at", "until_at")
+        return {k: v for k, v in out.json().items() if k not in clocked}
+
+    # Positive control: the reader is told the repository and its code namespace.
+    known = caught_up(reader, repo=r.name)
+    assert known["coverage"]["indexed"] is True
+    assert (known["repo"], known["namespace"]) == (r.name, r.code_ns)
+
+    unknown = caught_up(member, repo=f"acme/nothing-{tag}")
+    assert unknown["coverage"]["indexed"] is False and unknown["repo"] == ""
+    for named in ({"repo": r.name}, {"repo": r.code_ns}, {"namespace": r.code_ns}):
+        hidden = caught_up(member, **named)
+        assert hidden == unknown, named
+        assert r.name not in json.dumps(hidden) and r.code_ns not in json.dumps(hidden)
+        # another org's principal, in its own org, over a folder of the repository
+        foreign = caught_up(stranger, org=other_org, prefix="canary/", **named)
+        assert foreign == unknown, named
+        assert r.name not in json.dumps(foreign) and r.code_ns not in json.dumps(foreign)
+    refused = _post(base, stranger, "code.catch_up", {**ask, "repo": r.name})
+    assert refused.status_code == 403, refused.text[:300]
+    assert r.code_ns not in refused.text
+    kept = ch_client.query(
+        "SELECT count() FROM loom.read_receipts WHERE kind = 'code_catch_up'"
+        " AND org IN {orgs:Array(String)} AND actor IN {actors:Array(String)}",
+        parameters={"orgs": [r.org, other_org], "actors": [f"member-{tag}", f"mallory-{tag}"]},
+    ).result_rows[0][0]
+    assert kept == 0
+
+
 # The lookups each assertion repeats, so that more than one web process answers. They
 # say nothing of a process that answered none: `file_row` waits the override bound out.
 _FILE_LOOKUPS = 6

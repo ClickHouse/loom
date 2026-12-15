@@ -40,6 +40,21 @@ branch) and the blame's ledger leg for the shared file from that merge to now
 (`pr_history_in_window`, the whole ledger, as `code.why` reads it for any line), each
 reported from `system.query_log` as for `run_state`.
 
+`--table code_catch_up` measures one `code.catch_up` at the scale its reads meet, against
+the server at `--base-url`. It writes the ledger as `--table code_pr_history` does, a
+stored review brief of every trunk pull request, and the links of 5,000 runs of other
+teams on the repository (in namespaces the reader cannot read), then registers the
+repository on the trunk and waits for the server to read it. Through the handlers it
+begins `--runs` runs over three team namespaces, each recording five decisions and three
+checks and completing on one pull request of the page the measured call lists, and it
+fills each team namespace to `--decisions` decision records. A first call over `src/`
+since the 30 days' start lists `--catch-up-limit` pull requests and keeps the reader's
+position there; the measured call then reads from that position and lists the next
+`--catch-up-limit`. For both it prints the answer's shape, the wall time and, from
+`system.query_log`, every statement of the request (rows, bytes, duration, result rows),
+with how many decision statements ran a namespace; then `EXPLAIN indexes = 1` of the
+ledger read over the folder and over one file.
+
 `--progress-rate N` sends `run.progress` to a server N times a second for `--seconds`,
 open loop (report i starts at start + i / N whatever the earlier ones did), spread over
 `--namespaces` namespaces with `--runs-per-namespace` runs begun in each first. Every
@@ -129,6 +144,9 @@ ClickHouse.
     PYTHONPATH=$PWD .venv/bin/python bench/run_coordination_seed.py --table tasks \
         --tasks 100000 --open-questions 10000 --namespaces 50 --history-days 365 \
         --questions-per-day 20 --point-reads 200 --fleet-reads 4
+    PYTHONPATH=$PWD .venv/bin/python bench/run_coordination_seed.py --table code_catch_up \
+        --prs 100000 --namespaces 5 --days 1095 --runs 40 --decisions=10000 \
+        --base-url http://localhost:7790
     PYTHONPATH=$PWD .venv/bin/python bench/run_coordination_seed.py --progress-rate 500 \
         --seconds 60 --namespaces 10 --senders 4 --base-url http://localhost:7790
     PYTHONPATH=$PWD .venv/bin/python bench/run_coordination_seed.py --table board \
@@ -146,7 +164,7 @@ import os
 import random
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timedelta
 from typing import Any
@@ -184,6 +202,29 @@ _SPREAD = 104_729
 _LEDGER_SHARED = "src/billing/rounding.py"
 _LEDGER_SHARE = 50
 _LEDGER_POOL = 2_000
+# The folder a measured catch-up reads (every seeded file is under it), its reader, the
+# team namespaces its linked runs are in, and what each of those runs records.
+_CATCH_UP_SCOPE = "src/"
+_CATCH_UP_READER = "reader@acme.test"
+_CATCH_UP_TEAMS = ("team-0", "team-1", "team-2")
+_CATCH_UP_CHECKS = ("pytest", "ruff", "mypy")
+_RUN_DECISIONS = 5
+# The links of other teams' runs on the repository: runs, namespaces, commits a run.
+_OTHER_LINKS = (5_000, 10, 50)
+# What the statements of a catch-up are called, by a fragment of their text.
+_STATEMENTS = (
+    ("AS scope_files", "prs_merged_after"),
+    ("AS symbols_note", "review_brief_heads"),
+    ("AS watermark", "cursor_watermark"),
+    ("INSERT INTO loom.read_receipts", "insert_cursor"),
+    ("AS merge_sha", "ledger_horizon_row"),
+    ("FROM loom.code_run_links", "run_links.for_prs"),
+    ("FROM loom.agent_runs", "run_heads"),
+    ("FROM loom.run_checks", "check summaries"),
+    ("JSONExtractString(record_json, 'run_id') AS rid", "decision_keys_for_runs"),
+    ("FROM loom.memory_records", "active_decision_records"),
+    ("FROM loom.code_repos", "registry"),
+)
 # The query tags of the overlap reads, with and without their live filter.
 _OVERLAP_TAG = "bench.run_intents_overlap"
 _UNFILTERED_TAG = "bench.run_intents_unfiltered"
@@ -535,6 +576,317 @@ async def _seed_code_pr_history(args: argparse.Namespace) -> dict[str, Any]:
         **{k: int(v) for k, v in (table or {}).items()},
         "reads": out,
     }
+
+
+def brief_rows(org: str, ledger: Sequence[dict[str, Any]], namespace: str) -> list[dict[str, Any]]:
+    """A stored review brief of each pull request of `ledger` merged in `namespace`, as the
+    brief builder stores one: a symbols section whose note is the headline and whose rows
+    name one changed definition a file, some of them called."""
+    from server.code.app.index import review_brief as rb
+    from server.code.app.index.review_brief_build import brief_row
+
+    out = []
+    for r in ledger:
+        if r["namespace"] != namespace:
+            continue
+        files = list(r["files"])
+        symbols = [
+            {
+                "qualified_name": f"{f.removesuffix('.py').replace('/', '.')}::change_{k}",
+                "path": f,
+                "fan_in": (int(r["pr_number"]) + k) % 7,
+            }
+            for k, f in enumerate(files)
+        ]
+        note = f"{len(symbols)} functions changed in {len(files)} files"
+        payload = {
+            "v": rb.PAYLOAD_VERSION,
+            "pr_number": int(r["pr_number"]),
+            "merge_sha": r["merge_commit_sha"],
+            "built_at": r["merged_at"].isoformat() + "Z",
+            "indexed_commit": r["merge_commit_sha"],
+            "sections": {
+                "symbols": rb.section(rb.SERVED, verdict="touched", rows=symbols, note=note)
+            },
+        }
+        out.append(brief_row(org, namespace, payload))
+    return out
+
+
+def decision_record_rows(
+    org: str, namespace: str, n: int, template: dict[str, Any], *, now: datetime
+) -> list[dict[str, Any]]:
+    """`n` active decision records of `namespace`, each a copy of `template` (a record the
+    decision handler wrote: `schema_id` and `record_json`) under a key of its own, recorded
+    by one of `n // 5` other runs over the last 90 days."""
+    record = json.loads(template["record_json"])
+    rows = []
+    for i in range(n):
+        at = now - timedelta(seconds=(i * _SPREAD) % (90 * 86_400))
+        body = {
+            **record,
+            "run_id": f"other-run-{i % max(n // 5, 1)}",
+            "scenario": f"Seeded question {i}",
+            "outcome": f"Seeded answer {i}",
+        }
+        rows.append(
+            {
+                "record_id": str(uuid.uuid4()),
+                "org": org,
+                "namespace": namespace,
+                "schema_id": str(template["schema_id"]),
+                "schema_name": str(template["schema_name"]),
+                "memory_key": f"decision/seeded-{i}",
+                "memory_id": None,
+                "identity_agent": "agent",
+                "user_id": "-",
+                "session_id": "-",
+                "record_json": json.dumps(body),
+                "status": "active",
+                "valid_at": at,
+                "valid_to": None,
+                "version": time.time_ns() + i,
+                "created_at": at,
+                "updated_at": at,
+                "tombstoned_at": None,
+            }
+        )
+    return rows
+
+
+async def _linked_runs(org: str, remote: str, prs: Sequence[int]) -> list[tuple[str, str]]:
+    """One run a pull request of `prs`, round-robin over the team namespaces, begun,
+    deciding and completing on its pull request through the handlers, as a coding plugin
+    reports one; their (namespace, run_id)."""
+    from server.memory.api.models_decision import DecisionRecordInput
+    from server.memory.app.decision import handle_decision_record
+    from server.tasks.api.models_run import CheckIn, RunBeginInput, RunCompleteInput
+    from server.tasks.app.run import handle_run_begin, handle_run_complete
+
+    runs = []
+    for k, pr in enumerate(prs):
+        namespace, run_id = _CATCH_UP_TEAMS[k % len(_CATCH_UP_TEAMS)], f"run-catch-up-{k:03d}"
+        await handle_run_begin(
+            RunBeginInput(
+                org=org,
+                namespace=namespace,
+                agent="claude-code",
+                user_id=f"dev-{k % 7}",
+                run_id=run_id,
+                goal=f"Change {pr}",
+                repo=remote,
+                branch=f"feat/{pr}",
+            )
+        )
+        for d in range(_RUN_DECISIONS):
+            await handle_decision_record(
+                DecisionRecordInput(
+                    org=org,
+                    namespace=namespace,
+                    agent="claude-code",
+                    run_id=run_id,
+                    category="design",
+                    scenario=f"Question {d} of change {pr}",
+                    reasoning="Seeded.",
+                    outcome=f"Answer {d}",
+                )
+            )
+        await handle_run_complete(
+            RunCompleteInput(
+                org=org,
+                namespace=namespace,
+                run_id=run_id,
+                status="completed",
+                pr_number=pr,
+                checks=[
+                    CheckIn(name=name, command=name, result="fail" if j == 2 else "pass")
+                    for j, name in enumerate(_CATCH_UP_CHECKS)
+                ],
+            )
+        )
+        runs.append((namespace, run_id))
+    return runs
+
+
+async def _catch_up_call(client: httpx.AsyncClient, body: dict[str, Any]) -> dict[str, Any]:
+    """One `code.catch_up` under a request id of its own: the answer's shape, the wall
+    time, and every statement of the request from the query log."""
+    request_id = uuid.uuid4().hex
+    started = time.perf_counter()
+    r = await client.post("/v1/code.catch_up", json=body, headers={"X-Request-Id": request_id})
+    wall_ms = round((time.perf_counter() - started) * 1000, 1)
+    r.raise_for_status()
+    out = r.json()
+    prs = [p for g in out["groups"] for p in g["prs"]]
+    ch = get_client()
+    await ch.execute("SYSTEM FLUSH LOGS query_log")
+    logged = await ch.query_all(
+        """
+        SELECT query, read_rows, read_bytes, query_duration_ms AS ms, result_rows
+        FROM system.query_log
+        WHERE type = 'QueryFinish' AND is_initial_query
+          AND event_time > now() - INTERVAL 10 MINUTE
+          AND splitByChar(' ', log_comment)[2] = {rid:String}
+        ORDER BY event_time_microseconds
+        """,
+        {"rid": request_id},
+    )
+    statements = [
+        {
+            "statement": next((name for part, name in _STATEMENTS if part in q["query"]), "")
+            or " ".join(str(q["query"]).split())[:80],
+            **{k: int(q[k]) for k in ("read_rows", "read_bytes", "ms", "result_rows")},
+        }
+        for q in logged
+    ]
+    return {
+        "request_id": request_id,
+        "wall_ms": wall_ms,
+        "since_resolved": out["since_resolved"],
+        "prs": len(prs),
+        "runs": sum(len(p["runs"]) for p in prs),
+        "decisions": sum(len(p["decisions"]) for p in prs),
+        "briefs": sum(1 for p in prs if p["brief_stored"]),
+        "truncated": out["truncated"],
+        "remembered": out["remembered"],
+        "causes": out["causes"],
+        "statements": statements,
+        "decision_statements": sum(
+            1 for st in statements if st["statement"] == "decision_keys_for_runs"
+        ),
+        "totals": {k: sum(st[k] for st in statements) for k in ("read_rows", "read_bytes", "ms")},
+    }
+
+
+async def _seed_code_catch_up(args: argparse.Namespace) -> dict[str, Any]:
+    from server.auth import keyring
+    from server.auth.jwt import mint_token
+    from server.code.app.index import repo_registry
+    from server.wiring import wire
+
+    wire()  # the seams a serving process fills, which the run and decision handlers read
+    ch, repo = get_client(), CodeRepo(get_client())
+    now = naive_utc_now_ms().replace(microsecond=0)
+    name, trunk = f"{args.org}/repo", "ns-0"
+    remote = repo_registry.remote_for(name)
+    ledger = ledger_rows(args.org, args.prs, args.namespaces, now=now, days=args.days)
+    others = link_rows(args.org, *_OTHER_LINKS, now=now)
+    for row in others:
+        row["namespace"] = f"other-{row['namespace']}"
+    if repo_tag(remote).removeprefix("repo:") != others[0]["repo_id"]:
+        raise SystemExit(f"{remote} is not the repository the seeded links name")
+    started = time.perf_counter()
+    for table, rows in (
+        ("code_pr_history", ledger),
+        ("code_review_briefs", brief_rows(args.org, ledger, trunk)),
+        ("code_run_links", others),
+    ):
+        for at in range(0, len(rows), _BATCH):
+            await ch.insert(f"loom.{table}", rows[at : at + _BATCH], settings={"async_insert": 0})
+    await repo_registry.insert_entry(
+        org=args.org,
+        namespace=trunk,
+        repo=name,
+        branch="main",
+        classification="standard",
+        join_policy="approval",
+        github_token="",
+        path_prefixes=[],
+        exclude=[],
+        created_by="bench",
+    )
+    # The page the measured call lists: the trunk's pull requests after the first page of
+    # the 30 days, as the ledger read orders them.
+    since = now - timedelta(days=30)
+    window = sorted(
+        (r["merged_at"], int(r["pr_number"]))
+        for r in ledger
+        if r["namespace"] == trunk and r["merged_at"] > since
+    )
+    page = [pr for _, pr in window[args.catch_up_limit : 2 * args.catch_up_limit]]
+    linked = await _linked_runs(args.org, remote, page[: args.runs])
+    template = await ch.query_one(
+        "SELECT toString(schema_id) AS schema_id, schema_name, record_json"
+        " FROM loom.memory_records WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND JSONExtractString(record_json, 'run_id') != '' LIMIT 1",
+        {"org": args.org, "ns": _CATCH_UP_TEAMS[0]},
+    )
+    if template is None:
+        raise SystemExit("the decision handler wrote no record to copy")
+    for namespace in _CATCH_UP_TEAMS:
+        written = sum(1 for ns, _ in linked if ns == namespace) * _RUN_DECISIONS
+        rows = decision_record_rows(
+            args.org, namespace, max(args.decisions - written, 0), template, now=now
+        )
+        for at in range(0, len(rows), _BATCH):
+            await ch.insert(
+                "loom.memory_records", rows[at : at + _BATCH], settings={"async_insert": 0}
+            )
+    for table in ("code_pr_history", "code_review_briefs", "code_run_links", "memory_records"):
+        await _merges_idle(table)
+    seeded = round(time.perf_counter() - started, 2)
+    if not args.token:
+        await keyring.refresh(ch=ch)  # the keys the server verifies a minted token with
+    token = args.token or mint_token(
+        subject=_CATCH_UP_READER,
+        org=args.org,
+        namespaces=[trunk, *_CATCH_UP_TEAMS],
+        roles=["viewer"],
+        is_service_account=False,
+    )
+    body = {"org": args.org, "repo": name, "prefix": _CATCH_UP_SCOPE, "limit": args.catch_up_limit}
+    async with _client(args.base_url, token) as client:
+        # the server reads the registry again within LOOM_CODE_REPOS_REFRESH_SECONDS
+        deadline = time.monotonic() + 120
+        while True:
+            r = await client.post("/v1/code.catch_up", json={**body, "remember": False})
+            r.raise_for_status()
+            coverage = r.json()["coverage"]
+            if coverage["pr_history"] == "off":
+                raise SystemExit("the server serves no PR history: LOOM_CODE_PR_HISTORY_ENABLED")
+            if coverage["indexed"]:
+                break
+            if time.monotonic() > deadline:
+                raise SystemExit("the server did not read the registered repository in 120 s")
+            await asyncio.sleep(2)
+        first = await _catch_up_call(
+            client, {**body, "since": since.isoformat() + "Z", "remember": True}
+        )
+        measured = await _catch_up_call(client, body)
+    return {
+        "org": args.org,
+        "table": "code_catch_up",
+        "ledger_rows": len(ledger),
+        "other_link_rows": len(others),
+        "linked_runs": len(linked),
+        "decisions_per_team_namespace": args.decisions,
+        "seconds": seeded,
+        "first_page_remembered": first,
+        "measured": measured,
+        "explain_prefix": await _explain_ledger(
+            repo, args.org, trunk, [], [_CATCH_UP_SCOPE], since
+        ),
+        "explain_file": await _explain_ledger(repo, args.org, trunk, [_LEDGER_SHARED], [], since),
+    }
+
+
+async def _explain_ledger(
+    repo: CodeRepo, org: str, ns: str, paths: list[str], dirs: list[str], since: datetime
+) -> list[str]:
+    """`EXPLAIN indexes = 1` of the catch-up's ledger read of `paths` or `dirs`."""
+    recorded = _Recorded(get_client())
+    await CodeRepo(recorded).prs_merged_after(
+        org,
+        ns,
+        paths=paths,
+        dirs=dirs,
+        since_at=since,
+        since_pr=0,
+        until_at=None,
+        branch="main",
+        limit=101,
+    )
+    return await _explain(recorded.sql, recorded.params)
 
 
 async def _seed_run_checks(args: argparse.Namespace) -> dict[str, Any]:
@@ -1777,6 +2129,8 @@ async def _main(args: argparse.Namespace) -> dict[str, Any]:
             return await _seed_code_run_links(args)
         if args.table == "code_pr_history":
             return await _seed_code_pr_history(args)
+        if args.table == "code_catch_up":
+            return await _seed_code_catch_up(args)
         if args.table == "tasks":
             return await _seed_tasks(args)
         if args.table == "board":
@@ -1797,6 +2151,7 @@ def main(argv: list[str] | None = None) -> None:
             "run_intents",
             "code_run_links",
             "code_pr_history",
+            "code_catch_up",
             "tasks",
             "board",
         ],
@@ -1830,7 +2185,22 @@ def main(argv: list[str] | None = None) -> None:
         "--pending", type=int, default=0, help="commits left pending (--table code_run_links)"
     )
     p.add_argument(
-        "--prs", type=int, default=100_000, help="merged pull requests (--table code_pr_history)"
+        "--prs",
+        type=int,
+        default=100_000,
+        help="merged pull requests (--table code_pr_history, code_catch_up)",
+    )
+    p.add_argument(
+        "--decisions",
+        type=int,
+        default=10_000,
+        help="decision records of each team namespace (--table code_catch_up)",
+    )
+    p.add_argument(
+        "--catch-up-limit",
+        type=int,
+        default=100,
+        help="pull requests a catch-up lists (--table code_catch_up)",
     )
     p.add_argument("--live", type=int, default=50, help="live runs (--table run_intents)")
     p.add_argument("--paths", type=int, default=200, help="path rows a live run holds")

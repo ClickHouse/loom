@@ -1280,6 +1280,7 @@ on [history-and-prs.md](history-and-prs.md).
 | `code.symbol_history`    | merged PRs that changed one symbol, between two releases                                                                                          |
 | `code.blame_range`       | merged PRs behind a line range                                                                                                                    |
 | `code.why`               | why lines exist: the merged PRs that last changed them, the runs you can read behind each, and the decisions linked to the file                   |
+| `code.catch_up`          | what merged in a folder, file or symbol since your last catch-up there, by module, with the runs you can read behind each PR                      |
 | `code.review_brief`      | what reviewers checked on a merged PR                                                                                                             |
 | `code.conventions`       | the repository's recurring review checks, over one PR                                                                                             |
 | `code.pr_check`          | before opening a PR: does a PR like this already exist (merged, open or closed)?                                                                  |

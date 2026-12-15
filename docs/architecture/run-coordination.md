@@ -17,11 +17,12 @@ lists the runs of one pull request from them. This page describes the tables, th
 version rule every live-state write follows, how a call names its run, how the state is
 computed, how checks are summed up and cover requirements, how one read lists the runs
 of several namespaces, how commits are linked to pull requests and a pull request's runs
-are found, how `code.why` reads a line back to the runs behind it, how a decision records
-the way its answer came and whom it was for, how intents meet, who sees a run, the
-erasure of the rows and how two builds serve the tables side by side. What a caller
-sends and reads is in [live state](../features/runs.md#live-state),
-[checks](../features/runs.md#checks), [active runs](../features/runs.md#active-runs),
+are found, how `code.why` reads a line back to the runs behind it, how `code.catch_up`
+lists what merged in an area with those runs, how a decision records the way its answer
+came and whom it was for, how intents meet, who sees a run, the erasure of the rows and
+how two builds serve the tables side by side. What a caller sends and reads is in
+[live state](../features/runs.md#live-state), [checks](../features/runs.md#checks),
+[active runs](../features/runs.md#active-runs),
 [intents and overlaps](../features/runs.md#intents-and-overlaps),
 [who sees a run](../features/runs.md#who-sees-a-run) and
 [commits and pull requests](../features/runs.md#commits-and-pull-requests).
@@ -733,11 +734,12 @@ repository. A token narrowed below the namespace is refused at admission
 2. `ledger_horizon` reads the PR ledger's oldest live merge
    (`PrHistoryMixin.ledger_horizon_row`), of the namespace and, for a release-branch
    namespace, of the trunk the caller reads, and takes the merge's first parent from the
-   mirror as the blame window's start. It runs beside step 1. The answer is kept ten
-   minutes per org and set of ledgers read, each a `(namespace, branch)` (`TtlCache`
-   `code.why_horizon`), so a caller who cannot read the trunk never gets a horizon a
-   trunk reader left; a ledger with no merge and a parent the mirror cannot name are not
-   kept.
+   mirror as the blame window's start (the merge itself while the mirror cannot name the
+   parent). It runs beside step 1. The oldest merge is kept ten minutes per org and set
+   of ledgers read, each a `(namespace, branch)` (`TtlCache` `code.why_horizon`), so a
+   caller who cannot read the trunk never gets a horizon a trunk reader left. Its first
+   parent is asked of the mirror until the mirror names it, then kept with it; a ledger
+   with no merge is not kept.
 3. `handle_code_blame_range` runs in process with `stage: "last_touched"`, no reviews and
    `lines_only`, which reads no tracker facts and no release points and writes no trace
    row of its own. A blame that failed or answered `unknown` ends the answer: no pull
@@ -752,6 +754,42 @@ A linked run in a namespace the caller cannot read is left out before it is coun
 the answer equals the answer for a pull request with no link; `hidden` reaches only the
 metric `loom.code_why.verdict` (`record_code_why_verdict`, label `hidden_linked`). The
 call's one trace row names the pull requests, never a run.
+
+## Catch up on an area
+
+`code.catch_up` (`handle_code_catch_up` in `server/code/app/catch_up.py`) lists the
+merged pull requests that changed an area after a person's position, with the runs behind
+each. It is gated in the handler as `code.why` is: `readable_repository` answers None for
+an unknown repository, an unread registry and a code namespace the caller cannot read,
+and the answer then names nothing, reads no position and keeps none. A token narrowed
+below the namespace is refused at admission.
+
+1. Three reads run at once: the start, the end and the files of the scope. The start is
+   the caller's position (`catch_up_watermark` in `server/memory/app/read_receipts.py`),
+   a date, a `next_since` token, or a commit's time on the mirror; a symbol's files come
+   from `_resolve_symbols`, at most 20.
+2. `prs_merged_after` (`server/code/store/index/pr_history.py`) reads the ledger after
+   the pair `(merged_at, pr_number)`, inside the indexed head and the namespace's branch,
+   one row more than `limit`, and returns each pull request's files inside the scope
+   only (`arrayFilter`), never its whole list. The pair, not the time, decides the start,
+   so a page that ends between two pull requests merged in one second loses neither
+   (`server/code/domain/catch_up.py`).
+3. The optional reads run at once, each bounded by what is left of the op's budget and
+   each allowed to fail alone: `review_brief_heads` (`server/code/store/index/reviews.py`)
+   reads the newest stored merged brief of each pull request and builds none;
+   `run_links.linked_runs` reads the linked runs with their checks and the newest
+   decisions of the first 40; `decisions_for_paths` reads the trunk's decisions of the 20
+   files the most listed pull requests changed; `ledger_start` reads the history's first
+   day: the oldest merge's day, from the read `ledger_horizon` keeps, without the mirror.
+4. With `remember`, `note_catch_up` writes the newest listed pull request as the
+   caller's position: one receipt row, waited on, its `actor` the token's subject and its
+   run `-` ([catch-up cursors](read-receipts.md#catch-up-cursors)).
+
+The runs are listed by goal, their checks and decisions summed up at the pull request,
+at most 5 a pull request and 200 in all; `LinkedViews.left_out` counts, by pull request,
+the readable runs those bounds leave out (`runs_left_out`). A linked run in a namespace
+the caller cannot read is left out before it is counted. The call's one trace row names
+the pull requests, never a run.
 
 ## Answer provenance
 
@@ -1189,6 +1227,7 @@ by answerer would need a user predicate over decision records that no step has y
 - [`code.why` is served by N only](rolling-upgrades.md#the-rules)
 - [Questions are served by N only](rolling-upgrades.md#the-rules)
 - [Presence is served by N only](rolling-upgrades.md#the-rules)
+- [Catch-up is served by N only](rolling-upgrades.md#the-rules)
 
 ## Invariants
 
@@ -1297,9 +1336,13 @@ by answerer would need a user predicate over decision records that no step has y
 - `server/tasks/app/linked_runs.py` — `views_for_links`, the one builder of a
   `LinkedRun`.
 - `server/code/app/review_brief.py` — `_run_rows`, the rationale's `run_rows`.
-- `server/code/app/why.py` — `handle_code_why`, `ledger_horizon`, `_place`;
-  `server/code/app/repo_scope.py` — `readable_repository`;
+- `server/code/app/why.py` — `handle_code_why`, `ledger_horizon`, `ledger_start`,
+  `_place`; `server/code/app/repo_scope.py` — `readable_repository`;
   `server/code/store/index/pr_history.py` — `ledger_horizon_row`.
+- `server/code/app/catch_up.py` — `handle_code_catch_up`;
+  `server/code/domain/catch_up.py` — `encode_cursor`, `parse_since`, `module_of`;
+  `server/code/store/index/pr_history.py` — `prs_merged_after`;
+  `server/code/store/index/reviews.py` — `review_brief_heads`.
 - `server/tasks/app/run_progress.py` — `record_links`, `record_close_links`.
 - `server/memory/domain/decision_provenance.py` — `ANSWERED_VIA`, `PERSON_ANSWERED`,
   `DecisionProvenance`.

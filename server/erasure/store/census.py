@@ -954,6 +954,11 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "that table's purge goes: a purge deletes the chunks it names, and a row left "
         "behind names no chunk."
     ),
+    "loom.document_removals": (
+        "Addresses, address hashes, causes, item times and hold numbers of removed "
+        "documents; no title or text. The record a privacy removal leaves so the purge and "
+        "knowledge.restore know why the document went."
+    ),
     # -- telemetry derived from the ledger -----------------------------------
     "loom_telemetry.sli_minute": (
         "Request counts and latency quantiles per minute, operation and org, rolled up "

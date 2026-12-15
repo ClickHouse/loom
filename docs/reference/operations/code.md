@@ -470,6 +470,44 @@ Find callers before editing shared code; code.diagram kind=calls draws them as a
 | `cross_repo` | `CrossRepoBlock \| None` | With `repo_group`: callers in the group's other members through HTTP routes, IDL and published packages. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
+## `code.catch_up`
+
+What merged in an area since you last caught up there: the merged pull requests, oldest first and grouped by module, each with its stored review brief's headline, the changed definitions others call…
+
+`POST /v1/code.catch_up` · MCP `loom_code_catch_up` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | `''` | The namespace the op reads or writes. |
+| `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
+| `repo` | `str` | `''` | owner/name, host/owner/name, a remote URL or a code namespace; '' reads `namespace` |
+| `path` | `str` | `''` | a file, from the repository's root |
+| `prefix` | `str` | `''` | a folder; '/' is the whole repository |
+| `symbol` | `str` | `''` | a symbol; the files that define it are read |
+| `since` | `str` | `'last'` | last \| YYYY-MM-DD[THH:MM[:SS]][Z] \| a next_since token \| a 7-40 hex commit |
+| `until` | `str` | `''` | '' = the indexed head; a date, a date and time, or a commit |
+| `remember` | `bool` | `False` | true only when the person asks to mark the area as read |
+| `limit` | `int` | `100` | At most this many pull requests (1-200), the oldest first; more sets `truncated`. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `since_resolved` | `Literal['receipt', 'date', 'commit', 'default']` | Where the list started: `receipt` (your position here), `date` (a date, a time or a `next_since` token), `commit`, or `default` (the last 30 days: no position of yours here within the 190 days receipts are kept, or receipts off). |
+| `since_at` | `str` | The start of the window, ISO 8601 UTC; a pull request merged in that second after the position's pull request is listed. |
+| `until_at` | `str` | The end of the window, ISO 8601 UTC; now when it is the indexed head. |
+| `coverage` | `CatchUpCoverage` |  |
+| `groups` | `list[CatchUpGroup]` | The pull requests by module, the modules by name. |
+| `truncated` | `bool` | More pull requests merged in the window than `limit`: the oldest are listed. |
+| `next_since` | `str` | With `truncated`, the `since` that lists the rest. |
+| `remembered` | `bool` | Whether the newest pull request listed is now your position here. |
+| `remember_cause` | `Literal['', 'not_requested', 'receipts_off', 'replicas_behind', 'nothing_returned', 'already_past', 'write_failed']` | Why it is not: `not_requested` (no `remember`), `receipts_off`, `replicas_behind` (a replica one release behind cannot erase it yet; run again later), `nothing_returned` (no pull request listed), `already_past` (your position here is past… |
+| `causes` | `list[str]` | The parts that could not be read: briefs_unread \| runs_unread \| checks_unread \| run_decisions_unread \| run_decisions_cut \| decisions_unread \| decision_paths_cut \| symbol_files_cut |
+| `repo` | `str` | The repository's owner/name; '' when it is not indexed. |
+| `namespace` | `str` | The code namespace read; '' when the repository is not indexed. |
+| `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
+
 ## `code.changed_paths`
 
 Paths that differ between a commit the checkout holds and the indexed commit.

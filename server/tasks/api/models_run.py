@@ -1410,10 +1410,11 @@ class RunRelianceItem(BaseModel):
     # The namespace that holds the item: the run's, or one the call named. Empty only
     # in an answer of a build that does not send it: the item is then the run's.
     namespace: str = ""
-    # `memory`, `document` or `skill`. A plain string: a reader of a stored value takes
-    # one it does not know.
+    # `memory`, `document`, `skill`, or `code_catch_up` (a catch-up position the request
+    # kept). A plain string: a reader of a stored value takes one it does not know.
     kind: str
-    # The memory key, the document's source URI, or the skill's name.
+    # The memory key, the document's source URI, the skill's name, or the catch-up scope
+    # (`prefix:src/`).
     key: str
     # One of the four states; `items` says what each means.
     state: RelianceState
