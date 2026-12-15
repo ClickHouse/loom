@@ -1676,7 +1676,8 @@ async def test_a_pass_keeps_a_generated_file_indexed_for_its_declarations(
         assert detail["dropped"] == 0 and detail["gone"] == 0
 
 
-def test_a_heal_attests_only_to_the_tombstones_it_flushed():
+@pytest.mark.parametrize("unwritten", [False, True])
+def test_a_heal_attests_only_to_the_tombstones_it_flushed(unwritten):
     repo = _Repo([])
 
     async def show_file(_git_dir, _sha, path, max_bytes=0):
@@ -1687,6 +1688,8 @@ def test_a_heal_attests_only_to_the_tombstones_it_flushed():
             "code_files",
             [{"org": org, "namespace": ns, "path": path, "version": 7, "tombstoned_at": True}],
         )
+        if unwritten:
+            reads.unwritten["code_symbols"] = 1
         return _Moved()
 
     out = asyncio.run(
@@ -1702,4 +1705,6 @@ def test_a_heal_attests_only_to_the_tombstones_it_flushed():
         )
     )
     assert out.no_source_paths == ["unread.py"]
-    assert repo.repair_done == {RetiredRow("a.py", "code_files", "", "", "", 7)}
+    assert out.errors == int(unwritten)
+    expected = set() if unwritten else {RetiredRow("a.py", "code_files", "", "", "", 7)}
+    assert repo.repair_done == expected

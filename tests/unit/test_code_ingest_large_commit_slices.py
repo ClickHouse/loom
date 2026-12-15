@@ -311,6 +311,16 @@ def test_a_failed_cursor_read_leaves_the_stored_cursor_alone(monkeypatch) -> Non
     assert repo.state["git_head"] == "s" and repo.state["commit_slice"] == ""
 
 
+def test_a_resume_reads_the_saved_cursor_with_sequential_consistency() -> None:
+    from server.core.ch import sequential_reads_active
+
+    async def get_state(_org, _ns, _key):
+        return "base..head:12" if sequential_reads_active() else ""
+
+    repo = SimpleNamespace(get_state=get_state)
+    assert asyncio.run(ingest_stream._slice_done(repo, "o", "n", "base..head")) == 12
+
+
 def test_an_unreadable_cursor_does_not_let_the_commit_land_unmarked(monkeypatch) -> None:
     """The hole: with no stored cursor the read's failure let the step write the
     commit's rows with no publication marker at all, so a reader saw a `git_head` that

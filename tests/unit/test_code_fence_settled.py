@@ -145,6 +145,16 @@ class _Store:
     async def all_state_many(self, pairs):
         return {(org, ns): {"git_head": {"value": self.head}} for org, ns in pairs}
 
+    async def file_manifest(self, org, ns, *, prefix="", paths=None, limit=0, deleted=False):
+        if deleted:
+            return {}
+        matches = [
+            (path, (row["blob"], ""))
+            for path, row in sorted(self.files.items())
+            if path.startswith(prefix) and (paths is None or path in paths)
+        ]
+        return dict(matches[:limit] if limit else matches)
+
     async def rows_after_head(
         self, org: str, ns: str, head: str, prefix: str, embedding_model: str
     ) -> bool:

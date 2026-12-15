@@ -60,6 +60,7 @@ from server.code.domain.index.branch_diff import (
 )
 from server.code.domain.index.state import IndexState
 from server.code.store.index import CodeRepo
+from server.core.ch import sequential_reads
 from server.settings import settings
 
 COMPARES = (
@@ -74,7 +75,7 @@ _TIER = "treesitter"
 
 async def handle_code_branch_diff(input: CodeBranchDiffInput) -> CodeBranchDiffOutput:
     from server.code.app.search_fanout import authorize
-    from server.core.errors import PreconditionFailedError, ValidationError
+    from server.core.errors import ValidationError
 
     require_code_intel()
     org, ns = resolve_code_identity(input.org, input.namespace)
@@ -82,6 +83,15 @@ async def handle_code_branch_diff(input: CodeBranchDiffInput) -> CodeBranchDiffO
     if not against or against == ns:
         raise ValidationError("code.branch.diff: `against` must name another namespace")
     await authorize(org, [ns, against], op="code.branch.diff")
+    with sequential_reads():
+        return await _compare(input, org, ns, against)
+
+
+async def _compare(
+    input: CodeBranchDiffInput, org: str, ns: str, against: str
+) -> CodeBranchDiffOutput:
+    from server.core.errors import PreconditionFailedError
+
     repo = CodeRepo()
     (head_commit, base_commit), publishing = await _published_heads(repo, org, [ns, against])
     missing = [n for n, c in ((ns, head_commit), (against, base_commit)) if not c]
@@ -156,6 +166,9 @@ async def handle_code_branch_diff(input: CodeBranchDiffInput) -> CodeBranchDiffO
             },
         )
     )
+    head_as_of, base_as_of = await asyncio.gather(
+        _as_of(repo, org, ns, head_commit), _as_of(repo, org, against, base_commit)
+    )
     limit = input.limit
     out = CodeBranchDiffOutput(
         compares=COMPARES,
@@ -176,8 +189,8 @@ async def handle_code_branch_diff(input: CodeBranchDiffInput) -> CodeBranchDiffO
         truncated=_truncated(files, len(changes), limit, overlaps, skipped),
         overlaps=overlaps[:limit],
         overlaps_skipped=skipped[:limit],
-        as_of=await _as_of(repo, org, ns, head_commit),
-        against_as_of=await _as_of(repo, org, against, base_commit),
+        as_of=head_as_of,
+        against_as_of=base_as_of,
     )
     set_code_span_attributes(
         route="branch_diff",
@@ -341,13 +354,21 @@ async def _commits_outside(org: str, ns: str, head: str, commits: tuple[str, ...
     git_dir = await mirrors.present_dir(repo_for_namespace(org, ns))
     if not git_dir:
         return set()
+    loop = asyncio.get_running_loop()
+    timeout_s = settings.code_branch_diff_divergence_timeout_s
+    deadline = loop.time() + timeout_s
     try:
-        return await gitrepo.commits_outside(
-            git_dir, head, commits, timeout_s=settings.code_branch_diff_divergence_timeout_s
-        )
+        outside = await gitrepo.commits_outside(git_dir, head, commits, timeout_s=timeout_s)
     except gitrepo.GitError as e:
         logger.debug("code.branch.diff: ancestry of %s at %s: %s", ns, head[:12], e)
         return set()
+    left = deadline - loop.time()
+    if outside and left > 0:
+        try:
+            outside -= await gitrepo.commits_with_same_tree(git_dir, head, outside, timeout_s=left)
+        except gitrepo.GitError as e:
+            logger.debug("code.branch.diff: tree IDs of %s at %s: %s", ns, head[:12], e)
+    return outside
 
 
 async def _definition_reads(
@@ -467,15 +488,17 @@ async def _tree_holds(
     deleted = await repo.file_manifest(
         org, ns, prefix=prefix, paths=paths, limit=cap + 1, deleted=True
     )
-    if len(deleted) > cap:
-        return False
+    overflow = len(deleted) > cap
+    wanted = list(manifest)[:1] if overflow else sorted({*manifest, *deleted})
     try:
-        tree = await _head_tree(org, ns, head, sorted({*manifest, *deleted}))
+        tree = await _head_tree(org, ns, head, wanted)
     except gitrepo.GitError as e:
         logger.debug("code.branch.diff: tree of %s at %s: %s", ns, head[:12], e)
         return False
     if tree is None:
         return True
+    if overflow:
+        return False
     # a tombstone at a path the tree still holds is a delete the head does not name yet,
     # unless the branch's rules refuse the path at that head: the index retired it because
     # of them, and the head keeps the file
@@ -519,7 +542,11 @@ async def _as_of(repo: CodeRepo, org: str, ns: str, commit: str) -> dict[str, An
     """The namespace's provenance block when it names `commit`, the head the answer
     pinned, and {} otherwise: `index_as_of` serves from a 30 s cache, which can still
     name the commit before that head."""
-    block = await index_as_of(repo, org, ns)
+    try:
+        async with asyncio.timeout(settings.code_branch_diff_divergence_timeout_s):
+            block = await index_as_of(repo, org, ns)
+    except TimeoutError:
+        return {}
     return block if block.get("commit") == commit else {}
 
 

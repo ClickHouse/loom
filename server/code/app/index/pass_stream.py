@@ -38,8 +38,11 @@ async def _slice_done(repo: Any, org: str, ns: str, slice_key: str) -> int | Non
     when the cursor names another commit (a force-push moved the base); None
     when the cursor could not be read, which is not the same as no cursor: the
     caller starts no work on None, so no row lands behind no marker."""
+    from server.core.ch import own_write_reads
+
     try:
-        raw = await repo.get_state(org, ns, SLICE_KEY)
+        with own_write_reads():
+            raw = await repo.get_state(org, ns, SLICE_KEY)
     except Exception:  # noqa: BLE001 — an unreadable cursor is unknown, not zero
         return None
     key, _, n = str(raw or "").rpartition(":")

@@ -848,7 +848,59 @@ async def test_a_truncated_tombstone_manifest_does_not_certify_stability(world, 
     fake, _ = world
     monkeypatch.setattr(settings, "code_branch_diff_max_manifest_files", 5)
     fake.deleted[FEATURE] = {f"gone-{i}.py": blob(str(i)) for i in range(6)}
+
+    async def tree(org, ns, head, paths):
+        return {}
+
+    monkeypatch.setattr(branch_diff, "_head_tree", tree)
     assert not (await branch_diff.handle_code_branch_diff(call())).heads_stable
+
+
+@pytest.mark.asyncio
+async def test_the_tombstone_limit_does_not_apply_without_a_mirror(world, monkeypatch):
+    fake, _ = world
+    monkeypatch.setattr(settings, "code_branch_diff_max_manifest_files", 5)
+    fake.deleted[FEATURE] = {f"gone-{i}.py": blob(str(i)) for i in range(6)}
+
+    async def tree(org, ns, head, paths):
+        return None
+
+    monkeypatch.setattr(branch_diff, "_head_tree", tree)
+    assert (await branch_diff.handle_code_branch_diff(call())).heads_stable
+
+
+@pytest.mark.asyncio
+async def test_the_diff_reads_its_manifests_with_the_heads_consistency(world, monkeypatch):
+    from server.core.ch import sequential_reads_active
+
+    fake, _ = world
+    original = fake.file_manifest
+
+    async def manifest(org, ns, **kwargs):
+        rows = await original(org, ns, **kwargs)
+        if ns == FEATURE and not kwargs.get("deleted") and sequential_reads_active():
+            rows["published.py"] = blob("published")
+        return rows
+
+    monkeypatch.setattr(fake, "file_manifest", manifest)
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert "published.py" in out.files_added
+    assert out.heads_stable
+
+
+@pytest.mark.asyncio
+async def test_slow_provenance_reads_leave_the_diff_available(world, monkeypatch):
+    import asyncio
+
+    async def slow(*_args):
+        await asyncio.sleep(1)
+        return {"commit": H[FEATURE]}
+
+    monkeypatch.setattr(settings, "code_branch_diff_divergence_timeout_s", 0.01)
+    monkeypatch.setattr(branch_diff, "index_as_of", slow)
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.heads_stable
+    assert out.as_of == out.against_as_of == {}
 
 
 @pytest.mark.asyncio
@@ -1887,8 +1939,12 @@ def test_a_lookup_that_exceeds_the_pathspec_budget_is_scoped(monkeypatch, wide) 
 
     calls: list[tuple[str, ...]] = []
 
-    async def spy(git_dir: str, *args: str, timeout_s: float | None = None) -> str:
+    async def spy(
+        git_dir: str, *args: str, timeout_s: float | None = None, stdout_file=None
+    ) -> str:
         calls.append(args)
+        assert stdout_file is not None
+        stdout_file.write(f"100644 blob {'a' * 40}\t{asked[0]}\0".encode())
         return ""
 
     monkeypatch.setattr(gitrepo, "_git", spy)
@@ -1899,7 +1955,7 @@ def test_a_lookup_that_exceeds_the_pathspec_budget_is_scoped(monkeypatch, wide) 
     else:
         asked = [f"d/f{i}.py" for i in range(gitrepo.TREE_PATHSPEC_MAX + 1)]
         scope = "d"
-    assert asyncio.run(gitrepo.tree_blobs_at("/x", "b" * 40, asked)) == {}
+    assert asyncio.run(gitrepo.tree_blobs_at("/x", "b" * 40, asked)) == {asked[0]: "a" * 40}
     [args] = calls
     assert "-r" in args and args[-2:] == ("--", f":(literal){scope}")
 
@@ -2028,6 +2084,13 @@ def test_ancestry_git_cannot_read_is_unknown_and_one_call_decides_the_rest(
     assert [c[0] for c in calls].count("rev-list") == 1
     assert set(revisions[0].decode().splitlines()) == {*commits, side}
     assert not any(c[0] == "merge-base" for c in calls)
+    git("checkout", "-q", "main")
+    git("commit", "--amend", "-qm", "different message")
+    amended = git("rev-parse", "HEAD").strip()
+    assert amended != commits[-1]
+    assert asyncio.run(
+        gitrepo.commits_with_same_tree(git_dir, amended, {commits[-1], side}, timeout_s=2)
+    ) == {commits[-1]}
 
 
 def test_the_index_must_hold_the_head_tree() -> None:

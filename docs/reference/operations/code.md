@@ -323,7 +323,7 @@ The files, then the definitions, that `namespace` has and `against` lacks or hol
 | `files_added_total` | `int` |  |
 | `files_removed_total` | `int` |  |
 | `files_changed_total` | `int` |  |
-| `definitions` | `list[BranchDiffDefinition]` | The definitions (tree-sitter tier) on the added, removed and changed paths that one side has and the other lacks or holds with another signature, span length or text, by path then name, cut at `limit`. |
+| `definitions` | `list[BranchDiffDefinition]` | The definitions (tree-sitter tier) on the added, removed and changed paths that one side has and the other lacks or holds with another signature, span length or text, by path, start line, then name and kind, cut at `limit`. |
 | `definitions_total` | `int` |  |
 | `definitions_moved` | `int` | Definitions whose only difference is their start line. |
 | `definitions_complete` | `bool` | False when more paths differ than the definition read covers; the definitions listed are those of the first paths in order. |

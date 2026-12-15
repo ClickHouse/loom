@@ -118,7 +118,7 @@ class CodeBranchDiffOutput(BaseModel):
     files_changed_total: int = 0
     # The definitions (tree-sitter tier) on the added, removed and changed paths that one
     # side has and the other lacks or holds with another signature, span length or text,
-    # by path then name, cut at `limit`.
+    # by path, start line, then name and kind, cut at `limit`.
     definitions: list[BranchDiffDefinition] = Field(default_factory=list)
     definitions_total: int = 0
     # Definitions whose only difference is their start line.
