@@ -301,13 +301,11 @@ def _extends_candidates(config: Path, spec: str, *, ranged: bool = True) -> list
 def _unexported(package: Path, subpath: str, manifest: dict[str, Any], ranged: bool) -> list[Path]:
     """The configs TypeScript tries for an `extends` entry of a package whose `exports`
     is missing, null, false or empty, in its order: the files the package's `typesVersions`
-    maps the subpath to (`_versioned`), then the path (`_as_file`), then in the directory
-    the path names, the files `typesVersions` maps to the path the `tsconfig` field of its
-    own `package.json` names (`""` when it names the directory), or to `tsconfig`, then
-    the files TypeScript tries for that path (`_package_config`), then the directory's
-    tsconfig.json. A subpath reads a `package.json` of its own, instead of the package's
-    and with no subpath mapped, only when the package's manifest holds no `exports` field
-    at all. A `typesVersions` key that matches ends the list."""
+    maps the subpath to (`_versioned`), then the path (`_as_file`), then the directory the
+    path names, with the `tsconfig` field of its own `package.json` (`_in_directory`). A
+    subpath reads a `package.json` of its own, instead of the package's and with no
+    subpath mapped, only when the package's manifest holds no `exports` field at all. A
+    `typesVersions` key that matches ends the list."""
     base = package / subpath if subpath else package
     own = not subpath or ("exports" not in manifest and (base / "package.json").is_file())
     candidates: list[Path] = []
@@ -317,15 +315,28 @@ def _unexported(package: Path, subpath: str, manifest: dict[str, Any], ranged: b
             return mapped
         candidates += mapped
     candidates += _as_file(base)
-    field = _package_config(base) if own else None
-    index = field[0] if field else base / "tsconfig"
-    if index.is_relative_to(base):
-        module = "" if index == base else index.relative_to(base).as_posix()
-        mapped, final = _versioned(base, module, _manifest(base) if own else manifest, ranged)
+    return candidates + _in_directory(base, _manifest(base) if own else manifest, ranged, own)
+
+
+def _in_directory(
+    directory: Path, manifest: dict[str, Any], ranged: bool, field: bool
+) -> list[Path]:
+    """The configs TypeScript tries in `directory` as a directory, in its order: the files
+    the `typesVersions` of `manifest` maps to the path the `tsconfig` field of the
+    directory's `package.json` names (with `field`; `""` when it names the directory),
+    else to `tsconfig`, when that path lies in the directory (`_versioned`), then the
+    files TypeScript tries for that path (`_package_config`), then the directory's
+    tsconfig.json. A `typesVersions` key that matches ends the list."""
+    config = _package_config(directory) if field else None
+    index, files = config or (directory / "tsconfig", [])
+    found: list[Path] = []
+    if index.is_relative_to(directory):
+        module = "" if index == directory else index.relative_to(directory).as_posix()
+        mapped, final = _versioned(directory, module, manifest, ranged)
         if final:
-            return candidates + mapped
-        candidates += mapped
-    return [*candidates, *(field[1] if field else []), base / "tsconfig.json"]
+            return mapped
+        found += mapped
+    return [*found, *files, directory / "tsconfig.json"]
 
 
 def _versioned(
@@ -414,20 +425,20 @@ def _substituted(
 ) -> list[Path]:
     """The files TypeScript tries for one `typesVersions` target in `directory`, `pattern`
     as the map writes it and `target` with its star filled in: the target itself when the
-    pattern ends in a file extension (`_EXTENSIONS`), then the target as a file
-    (`_as_file`),
-    and in the directory it names, without reading a `package.json` there, the files the
-    `typesVersions` of `root` maps `tsconfig` to (a target of a subpath's map,
-    `_versioned`), then its tsconfig.json."""
+    pattern ends in a file extension (`_EXTENSIONS`), then the rest by the map's loader.
+    A directory's map reads a target as a `tsconfig` field: as a file (`_as_file`) unless
+    it ends in `/`, then its tsconfig.json. A subpath's map, whose manifest is `root`,
+    reads one ending in `/` as the file `.json` in it, another as a file, then the
+    directory it names with the map of `root` (`_in_directory`), and the `tsconfig` field
+    of `root` only in the package's own directory, which a target ending in `/` never
+    names, as TypeScript keeps the separator."""
     path = Path(os.path.normpath(directory / target))
     files = [path] if Path(pattern).suffix in _EXTENSIONS else []
-    files += _as_file(path)
-    if root is not None:
-        mapped, final = _versioned(path, "tsconfig", root, ranged)
-        if final:
-            return files + mapped
-        files += mapped
-    return [*files, path / "tsconfig.json"]
+    folder = target.endswith("/")
+    if root is None:
+        return [*files, *([] if folder else _as_file(path)), path / "tsconfig.json"]
+    files += [path / ".json"] if folder else _as_file(path)
+    return files + _in_directory(path, root, ranged, path == directory and not folder)
 
 
 def _package_name(spec: str) -> tuple[str, str]:

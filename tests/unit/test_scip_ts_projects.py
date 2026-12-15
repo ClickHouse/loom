@@ -908,11 +908,44 @@ def _versioned_package(tmp_path: Path, spec: str, manifest: dict[str, Any]) -> N
             "tsconfig.json",
             "empty.json",
         ),
+        # a target naming the package's directory reads the package's `tsconfig` field
+        (
+            "@org/config/sub",
+            {"tsconfig": "./own.json", "typesVersions": {"*": {"sub": ["."]}}},
+            "own.json",
+            "tsconfig.json",
+        ),
+        (
+            "@org/config/sub",
+            {
+                "tsconfig": "./own.json",
+                "typesVersions": {"*": {"sub": ["."], "own.json": ["a.json"]}},
+            },
+            "a.json",
+            "own.json",
+        ),
+        # one ending in `/` names a directory TypeScript does not take for the package's
+        (
+            "@org/config/sub",
+            {"tsconfig": "./own.json", "typesVersions": {"*": {"sub": ["./"]}}},
+            "tsconfig.json",
+            "own.json",
+        ),
+        ("@org/config/sub", {"typesVersions": {"*": {"sub": ["d/"]}}}, "d/.json", "d.json"),
+        ("@org/config/sub", {"typesVersions": {"*": {"sub": ["d/"]}}}, "d/tsconfig.json", "d.json"),
+        (
+            "@org/config",
+            {"typesVersions": {"*": {"tsconfig": ["d/"]}}},
+            "d/tsconfig.json",
+            "d.json",
+        ),
     ],
     ids=["subpath", "longest-pattern", "added-json", "beside-a-js-target", "no-key"]
     + ["package-tsconfig", "package-field", "directory-tsconfig", "target-directory"]
     + ["pattern-without-an-ending", "false-exports", "empty-star"]
-    + ["directory-field", "directory-field-empty-key"],
+    + ["directory-field", "directory-field-empty-key", "target-package-field"]
+    + ["target-package-field-mapped", "target-package-slash", "target-folder-dot-json"]
+    + ["target-folder", "directory-map-folder"],
 )
 def test_a_package_extends_counts_the_config_its_types_versions_maps_it_to(
     tmp_path: Path, spec: str, manifest: dict[str, Any], read: str, unread: str
