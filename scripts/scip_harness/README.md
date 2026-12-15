@@ -357,8 +357,11 @@ spelling, one branch for both:
   holding a line end other than LF and CRLF that Python's `splitlines` or a
   producer honours (a lone CR, which scalameta before 4.9 does not count; FF
   and SU, which Scala 3 counts; VT, U+001C to U+001E, U+0085, U+2028,
-  U+2029), whose line numbers can differ from the producer's. Every doubt
-  loses the edge rather than guessing one; targets the pass index defines nowhere (the JDK, a
+  U+2029), whose line numbers can differ from the producer's, nor in one
+  holding a character above U+FFFF or a U+FFFD (a byte the source's encoding
+  decodes and UTF-8 does not), after which the producer's UTF-16 columns and
+  the line's characters count apart. Every doubt loses the edge rather than
+  guessing one; targets the pass index defines nowhere (the JDK, a
   dependency) emit no edge. Two common layouts lose every such edge: Allman
   braces put a method's `{` on its own line at the method's indent, and
   scalafmt's default dangling `)` puts a multi-line signature's `): T = {` at

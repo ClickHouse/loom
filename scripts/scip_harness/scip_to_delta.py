@@ -976,12 +976,18 @@ class _OverloadsIncomplete(Exception):
     document may declare the type's only constructor, so the call's edge is unknown."""
 
 
-# The line ends `str.splitlines` and every JVM producer agree on are LF and CRLF. Below
+# What can place a JVM producer's (line, column) elsewhere in the text read here. Lines:
+# the line ends `str.splitlines` and every JVM producer agree on are LF and CRLF. Below
 # any other character one of them ends a line at, the split list can number lines apart
 # from the producer: javac and scalameta from 4.9 (semanticdb-scalac's line index) end
 # one at a lone CR and earlier scalameta does not, Scala 3 also ends one at FF and SU,
 # and `splitlines` at a lone CR, VT, FF, U+001C to U+001E, U+0085, U+2028 and U+2029.
-_NON_LF_BREAK_RE = re.compile("\r(?!\n)|[\x0b\x0c\x1a\x1c\x1d\x1e\x85\u2028\u2029]")
+# Columns: both producers count UTF-16 units and a line here is sliced by code point,
+# so after a character above U+FFFF (two units) or a U+FFFD (an undecodable byte, which
+# the compiler decoded in the source's declared encoding) the two count apart.
+_UNALIGNED_RE = re.compile(
+    "\r(?!\n)|[\x0b\x0c\x1a\x1c\x1d\x1e\x85\u2028\u2029\ufffd\U00010000-\U0010ffff]"
+)
 
 
 class _SourceLines:
@@ -989,14 +995,14 @@ class _SourceLines:
     text before the type token on its line, and the source bounds every JVM fallback
     call edge (`_jvm_in_body`). `None` for a file the root does not hold, and for every
     file without a readable root: the converter then emits no factory constructor
-    edge, and a JVM document no fallback call edge. `non_lf_breaks`: the paths read
-    whose text holds a `_NON_LF_BREAK_RE` break (read with `newline=""`, so a lone CR
-    stays visible)."""
+    edge, and a JVM document no fallback call edge. `unaligned`: the paths read whose
+    text holds an `_UNALIGNED_RE` character, a line end or a column a JVM producer may
+    count apart (read with `newline=""`, so a lone CR stays visible)."""
 
     def __init__(self, root: Path | None) -> None:
         self.root = root
         self._cache: dict[str, list[str] | None] = {}
-        self.non_lf_breaks: set[str] = set()
+        self.unaligned: set[str] = set()
 
     @property
     def available(self) -> bool:
@@ -1015,8 +1021,8 @@ class _SourceLines:
             except OSError:
                 self._cache[rel] = None
             else:
-                if _NON_LF_BREAK_RE.search(text):
-                    self.non_lf_breaks.add(rel)
+                if _UNALIGNED_RE.search(text):
+                    self.unaligned.add(rel)
                 self._cache[rel] = text.splitlines()
         return self._cache[rel]
 
@@ -1705,9 +1711,9 @@ def _convert_document(doc, run: _Run) -> dict | None:
     # innermost-first when spans exist: sort widest-first per start so a
     # later (narrower) containing span overwrites a wider one
     fn_spans.sort(key=lambda t: (t[0], -t[1]))
-    # the source the JVM fallback bounds bodies by: none where the split list's line
-    # numbers may not be the producer's
-    body_lines = None if rel in run.src.non_lf_breaks else lines
+    # the source the JVM fallback bounds bodies by: none where the split list's lines or
+    # columns may not be the producer's
+    body_lines = None if rel in run.src.unaligned else lines
     body_ends: dict[int, int] = {}
 
     def _jvm_fallback(d_line: int, d_col: int, line: int, col: int) -> bool:
@@ -1719,8 +1725,9 @@ def _convert_document(doc, run: _Run) -> dict | None:
         positions whatever order the producer wrote them in, means it is not inside.
         A callable defined where another definition is (a constructor at its
         class's name) has no body of its own in the source. Otherwise the source
-        bounds the body (`_jvm_in_body`); a document holding a line end the producer
-        and `splitlines` may count apart has no source to bound it by."""
+        bounds the body (`_jvm_in_body`); a document holding a line end or a column the
+        producer and this read may count apart (`_UNALIGNED_RE`) has no source to bound
+        it by."""
         if fn_spans:
             return False
         lo = bisect.bisect_left(all_defs, (d_line, d_col))

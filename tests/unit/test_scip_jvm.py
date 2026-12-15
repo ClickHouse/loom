@@ -790,6 +790,47 @@ def test_a_scala_document_holding_a_line_end_producers_disagree_on_binds_no_call
     assert _edges(rel, occs, _source(tmp_path, rel, src)) == []
 
 
+def _at_utf16(text: str, token: str, nth: int = 0) -> list[int]:
+    """`_at` in UTF-16 code units, the columns SemanticDB and scip-java write."""
+    line, col, end = _at(text, token, nth)
+    head = text.splitlines()[line]
+    return [line, *(len(head[:i].encode("utf-16-le")) // 2 for i in (col, end))]
+
+
+# Scala documents whose code points before a definition count apart from the producer's
+# UTF-16 columns, each with the encoding its bytes are in on disk
+_SCALA_COLUMNS = {
+    # a character above U+FFFF is two UTF-16 units and one code point
+    "outside-bmp": ('object Main { val s = "🚀🚀🚀🚀🚀🚀"; def a = 1; run()\n', "utf-8"),
+    # scalac `-encoding GBK` reads each 中 as one char; Python reads its two bytes as
+    # two U+FFFD
+    "undecodable": ('object Main { val s = "中中中"; def a = 1; run()\n', "gbk"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_SCALA_COLUMNS))
+def test_a_scala_document_whose_columns_count_apart_from_its_code_points_binds_no_call_edge(
+    tmp_path: Path, case: str
+):
+    """Both JVM producers count columns in UTF-16 code units, and the body check slices
+    the line by code point. Six emoji before `a` move its window right by six, past the
+    `;` that ends `a`'s body; six U+FFFD for three GBK characters move it left by three,
+    short of that `;`. Either way `run()` in the object body would bind to `a`. Such a
+    document binds no fallback edge."""
+    rel = "src/main/scala/example/Main.scala"
+    head, encoding = _SCALA_COLUMNS[case]
+    src = head + "  def run(): Unit = ()\n}\n"
+    (tmp_path / rel).parent.mkdir(parents=True)
+    (tmp_path / rel).write_bytes(src.encode(encoding))
+    line, col, _ = _at_utf16(src, "a =")
+    occs = [
+        _occ(_SCALA + "example/Main#a().", line, col, col + 1, 1),
+        _occ(_SCALA + "example/Main#run().", *_at_utf16(src, "run"), 0),
+        _occ(_SCALA + "example/Main#run().", *_at_utf16(src, "run", 1), 1),
+    ]
+    assert _edges(rel, occs, str(tmp_path)) == []
+
+
 class _ReadCount(list):
     """A document's lines that count how many lines its readers take."""
 
