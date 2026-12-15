@@ -27,7 +27,7 @@ import { isLoomTool } from "../claude-code-plugin/lib/mentor-hint.mjs";
 import { RECALLED_TAG } from "../claude-code-plugin/lib/prompt-recall.mjs";
 import { resolveIndexedRepo } from "../claude-code-plugin/lib/repo-scope.mjs";
 import { promptSwitchAnswer, runLedgerEnabled } from "../claude-code-plugin/lib/run-hook.mjs";
-import { noRecallNow, offView, T_HOLD } from "../claude-code-plugin/lib/session-switches.mjs";
+import { noRecallNow, offView } from "../claude-code-plugin/lib/session-switches.mjs";
 import { readSessionState, writeSessionState } from "../claude-code-plugin/lib/tmp-state.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -46,8 +46,6 @@ const PROMPT_CHARS = 2000;
 // A read's lookup goes through the plugin's pre-edit block (README), whose run part
 // would record the file as one the task's run changes: off for a read.
 const READ_ENV = Object.freeze({ LOOM_RUN_LEDGER: "off" });
-// A switch's answer reaches the agent at its next tool call, part way into its reply.
-const SWITCH_LEAD = "Tell the user this line, word for word: ";
 
 /** Run one plugin hook script with `payload` on stdin and `env` over the adapter's
  *  environment; its stdout, "" on any failure. */
@@ -79,7 +77,7 @@ function runPluginHook(script, event, payload, env = {}) {
 export function denialOf(stdout) {
   try {
     const out = JSON.parse(String(stdout || ""))?.hookSpecificOutput;
-    return out?.permissionDecision === "deny" ? String(out.permissionDecisionReason || T_HOLD) : "";
+    return out?.permissionDecision === "deny" ? String(out.permissionDecisionReason || "") : "";
   } catch {
     return "";
   }
@@ -201,15 +199,17 @@ async function refreshRepoCache(cwd) {
 
 /** What a hook answers with nothing to add, cancel or mark. */
 const NOTHING = Object.freeze({ context: "", cancel: "", done: null });
+/** The task state's switch answer (UserPromptSubmit) with nothing pending. */
+const NO_ANSWER = Object.freeze({ note: "", person: "", hold: false });
 
-/** What main does once it has written an answer that delivered `delivered`'s note and
- *  hold, and the primer when `primed`: marks the task primed, and drops the note and hold
- *  unless a prompt has replaced them since. */
+/** What main does once it has written an answer that delivered `delivered`'s switch
+ *  answer, and the primer when `primed`: marks the task primed, and drops the answer
+ *  unless a prompt has replaced it since. */
 function settle(sessionId, tmp, delivered, primed) {
   return () => {
     const state = readSessionState("cline", sessionId, { tmp });
     const next = { ...state, ...(primed && { primed: true }) };
-    for (const key of ["note", "hold"]) if (state[key] === delivered[key]) next[key] = "";
+    if (Object.keys(NO_ANSWER).every((key) => state[key] === delivered[key])) Object.assign(next, NO_ANSWER);
     writeSessionState("cline", sessionId, next, { tmp });
   };
 }
@@ -229,11 +229,11 @@ export async function handle(
     const payload = { ...base, prompt, hook_event_name: event };
     // A `loom:` switch first, as Claude Code's loom-record applies it, so loom-run reads
     // the session as the switch left it. Cline shows the model nothing this hook answers:
-    // the switch's answer waits for the next tool call (`note`), and a prompt that must
-    // not run stops there with the person's line (`hold`).
-    const sw = planeEnabled("ledger") ? promptSwitchAnswer(payload, CLIENT, { lead: SWITCH_LEAD }) : null;
+    // the switch's answer waits for the next tool call (`note`, and the person's line in
+    // it, `person`), and a prompt that must not run stops there (`hold`).
+    const sw = planeEnabled("ledger") ? promptSwitchAnswer(payload, CLIENT) : null;
     const state = readSessionState("cline", base.session_id, { tmp });
-    const next = { ...state, note: sw?.context ?? "", hold: sw?.block ? sw.person : "" };
+    const next = { ...state, note: sw?.context ?? "", person: sw?.person ?? "", hold: Boolean(sw?.block) };
     // Kept only where the recall reads it, and only a prompt it would recall for, so a
     // prompt that is only a switch leaves the next one to be the task's. Asked here, of
     // the whole prompt: the kept text is redacted and cut, so the recall's own test would
@@ -250,14 +250,21 @@ export async function handle(
   if (event !== "PreToolUse") return NOTHING;
   const state = readSessionState("cline", base.session_id, { tmp });
   // A prompt that must not run stops at its first tool call, where Claude Code blocks it.
-  if (state.hold) return { ...NOTHING, cancel: state.hold, done: settle(base.session_id, tmp, state, false) };
+  if (state.hold) return { ...NOTHING, cancel: state.person, done: settle(base.session_id, tmp, state, false) };
   // While the task is off the record the plugin's tool hold denies the agent's own Loom
-  // tool call, which would carry the task's text to Loom; Cline can only cancel it.
+  // tool call, which would carry the task's text to Loom; Cline can only cancel it. On
+  // the record no hold is started: it would answer nothing.
   const mcp = mcpToolName(cline);
-  if (isLoomTool(mcp)) {
+  if (isLoomTool(mcp) && planeEnabled("ledger") && offView(base).off) {
     const call = { ...base, tool_name: mcp, tool_input: toolInput(cline), hook_event_name: "PreToolUse" };
     const held = denialOf(await run("loom-tool-hold.mjs", "PreToolUse", call));
-    if (held) return { ...NOTHING, cancel: held };
+    // Cline ends the turn here and shows the line to the person alone, never to the
+    // model: the switch's answer goes in front of it, and the agent is told the task is
+    // off by the next prompt's note.
+    if (held) {
+      const done = state.note ? settle(base.session_id, tmp, state, false) : null;
+      return { ...NOTHING, cancel: [state.person, held].filter(Boolean).join("\n"), done };
+    }
   }
   const parts = [state.note];
   const started = now();

@@ -12,7 +12,7 @@ import { compose, durableStateDir } from "../../claude-code-plugin/lib/attention
 import { repoIdentity } from "../../claude-code-plugin/lib/loom-client.mjs";
 import { OFF_GOAL } from "../../claude-code-plugin/lib/off-record-gate.mjs";
 import { recalledDataBlock } from "../../claude-code-plugin/lib/prompt-recall.mjs";
-import { recordingPrimerLine } from "../../claude-code-plugin/lib/recording.mjs";
+import { recordingPrimerLine, writeRecording } from "../../claude-code-plugin/lib/recording.mjs";
 import { writeRunFlags } from "../../claude-code-plugin/lib/run-flags.mjs";
 import { presenceNotice } from "../../claude-code-plugin/lib/run-presence.mjs";
 import { T_HOLD } from "../../claude-code-plugin/lib/session-switches.mjs";
@@ -43,6 +43,9 @@ async function handlePrimed(...args) {
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = { taskId: "conv_1", workspaceInfo: { rootPath: "/w" } };
+// chmod cannot make a directory unwritable on Windows or for root
+const WINDOWS = process.platform === "win32";
+const AS_ROOT = typeof process.getuid === "function" && process.getuid() === 0;
 
 const noRepo = async () => {};
 
@@ -305,8 +308,9 @@ test("a no-recall for the next prompt holds for a prompt longer than the kept te
   );
 });
 
-test("an MCP tool call reaches the plugin's tool hold under its plugin name, and a denied one is cancelled", async () => {
+test("off the record, an MCP tool call reaches the plugin's tool hold under its plugin name, and a denied one is cancelled", async () => {
   const tmp = tmpDir();
+  const task = { ...ROOT, taskId: "conv_hold" };
   const deny = JSON.stringify({
     hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: T_HOLD },
   });
@@ -326,26 +330,41 @@ test("an MCP tool call reaches the plugin's tool hold under its plugin name, and
   assert.equal(denialOf(JSON.stringify({ hookSpecificOutput: { permissionDecision: "allow" } })), "");
   assert.equal(denialOf("null"), "");
   assert.equal(denialOf(""), "");
-  // the task is primed: only the hold runs
-  await handlePrimed("PreToolUse", { ...ROOT, preToolUse: { toolName: "submit" } }, { tmp, run: fakeRun({}).run });
   const { run, calls } = fakeRun({ "loom-tool-hold.mjs": deny });
-  const held = await handleRaw("PreToolUse", { ...ROOT, ...save }, { tmp, run });
-  assert.deepEqual([held.cancel, held.context, held.done], [T_HOLD, "", null]);
+  // On the record no hold starts: the task is primed, and the call goes on.
+  await handlePrimed("PreToolUse", { ...task, preToolUse: { toolName: "submit" } }, { tmp, run });
+  calls.length = 0;
+  assert.deepEqual(await handleRaw("PreToolUse", { ...task, ...save }, { tmp, run }), {
+    context: "",
+    cancel: "",
+    done: null,
+  });
+  assert.deepEqual(calls, []);
+  // Off the record: the held call carries the switch's answer to the person, ahead of
+  // the hold's line, and drops it once written.
+  await handle("UserPromptSubmit", { ...task, userPromptSubmit: { prompt: "loom: off-record fix it" } }, { tmp, run });
+  calls.length = 0;
+  const held = await handleRaw("PreToolUse", { ...task, ...save }, { tmp, run });
+  const [person, hold] = held.cancel.split("\n");
+  assert.match(person, /^Loom: off the record from this prompt on\. .*`loom: on-record` resumes\.$/);
+  assert.deepEqual([hold, held.context], [T_HOLD, ""]);
   assert.deepEqual(calls[0].payload, {
-    session_id: "conv_1",
+    session_id: "conv_hold",
     cwd: "/w",
     tool_name: "mcp__loom__loom_memory_set",
     tool_input: { content: "x" },
     hook_event_name: "PreToolUse",
   });
-  // a classic call is held as well
+  held.done();
+  // a classic call is held as well, now with the hold's line alone
   calls.length = 0;
-  assert.equal((await handleRaw("PreToolUse", { ...ROOT, ...classicSave }, { tmp, run })).cancel, T_HOLD);
+  const classic = await handleRaw("PreToolUse", { ...task, ...classicSave }, { tmp, run });
+  assert.deepEqual([classic.cancel, classic.done], [T_HOLD, null]);
   assert.equal(calls[0].payload.tool_name, "mcp__loom__loom_memory_set");
   // Cline's own tools and another server's never reach it.
   calls.length = 0;
   for (const toolName of ["read_files", "github__create_issue", "bloomy__x"]) {
-    assert.equal((await handleRaw("PreToolUse", { ...ROOT, preToolUse: { toolName } }, { tmp, run })).cancel, "");
+    assert.equal((await handleRaw("PreToolUse", { ...task, preToolUse: { toolName } }, { tmp, run })).cancel, "");
   }
   assert.deepEqual(calls, []);
 });
@@ -884,17 +903,33 @@ test("a read of a file before its first edit leaves that edit's run.intent and w
   assert.ok(edit.contextModification.startsWith(OVERLAP_LINE), edit.contextModification);
 });
 
-test("off the record, the agent's Loom tool call is cancelled with the hold's line, and the next tool call tells the agent", async (t) => {
+test("off the record, the agent's Loom tool call is cancelled with the switch's answer and the hold's line, and the next prompt's tool call tells the agent", async (t) => {
   const box = sandbox();
   const loom = await fakeLoom(t);
+  // The namespace records conversations, but Cline's hooks record no turn: the switch's
+  // answer names the run alone.
+  writeRecording(loom.url, "acme", "dev", true, { own: true, ownKnown: true, tmp: box.tmp });
   const save = {
     preToolUse: { toolName: "loom__loom_memory_set" },
     tool_call: { name: "loom__loom_memory_set", input: { content: "the cache key" } },
   };
-  await cline("UserPromptSubmit", box, loom.url, prompt("loom: off-record fix the cache"));
-  assert.deepEqual(await cline("PreToolUse", box, loom.url, save), { cancel: true, errorMessage: T_HOLD });
+  await cline("UserPromptSubmit", box, loom.url, prompt("fix the cache"));
+  await cline("UserPromptSubmit", box, loom.url, prompt("loom: off-record and the queue"));
+  // The first tool call is a Loom one: Cline cancels it, which ends the turn, and shows
+  // its line to the person alone.
+  const held = await cline("PreToolUse", box, loom.url, save);
+  assert.equal(held.cancel, true);
+  const [person, hold] = held.errorMessage.split("\n");
+  assert.match(person, /^Loom: off the record from this prompt on\. .*a held call ends the agent's turn\./);
+  assert.ok(person.includes(` What Loom kept before this prompt: ${loom.url}/runs?run=cc-task-1.`), person);
+  assert.doesNotMatch(person, /Earlier turns|conversations\?|memory capture/);
+  assert.equal(hold, T_HOLD);
+  // The person's next prompt: its first tool call that goes on tells the agent, and the
+  // answer the person already read is not given again.
+  await cline("UserPromptSubmit", box, loom.url, prompt("go on"));
   const next = await cline("PreToolUse", box, loom.url, { preToolUse: { toolName: "submit" } });
-  assert.match(next.contextModification, /^Loom: off the record from this prompt on; no Loom tool calls/);
+  assert.match(next.contextModification, /^Loom: off the record\. Do not call Loom tools/);
+  assert.doesNotMatch(next.contextModification, /from this prompt on/);
   // back on the record: the call goes on, with the switch's answer
   await cline("UserPromptSubmit", box, loom.url, prompt("loom: on-record save the cache key"));
   const saved = await cline("PreToolUse", box, loom.url, save);
@@ -913,7 +948,9 @@ test("a prompt that is only a switch stops the task's next tool call with the pe
   assert.equal((await cline("PreToolUse", box, loom.url, { preToolUse: { toolName: "submit" } })).cancel, false);
 });
 
-test("an off-record kept nowhere sends only its run's mark, though Cline cannot stop the prompt", async (t) => {
+test("an off-record kept nowhere sends only its run's mark, though Cline cannot stop the prompt", {
+  skip: WINDOWS || AS_ROOT,
+}, async (t) => {
   const box = sandbox();
   const loom = await fakeLoom(t);
   // neither ~/.loom/state nor the temp directory can be written

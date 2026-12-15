@@ -1905,7 +1905,9 @@ they had already run; none had the flag on its first <program> run.` The
   line, then "Reply with this line, word for word, and nothing else" (a
   prompt that is only a switch), "Do not carry out the user's prompt"
   before that (an `off-record` that could be kept nowhere) or "Start your
-  reply with this line" (one with more text), then the person's line.
+  reply with this line" (one with more text; under Cline, whose agent reads
+  it at its next tool call, "Tell the user this line"), then the person's
+  line.
   While a session is off, every other prompt tells the agent not to call
   the Loom tools: Codex runs the tool hold only once it is trusted, and
   the generic wiring has none.
@@ -1914,7 +1916,9 @@ they had already run; none had the flag on its first <program> run.` The
   read, with "Off the record: not sent to Loom. …". Under Codex the status
   check warns when a Loom tool ran (a PostToolUse hook marks it) and the
   hold has not run since. Cline's PreToolUse hook runs it for a Loom MCP
-  tool and cancels a denied call, which ends the agent's turn.
+  tool while the task is off and cancels a denied call, which ends the
+  agent's turn; Cline shows the hold's line, after the switch's answer
+  when no earlier tool call carried it, to the person alone.
 - **loom-run.** The run ledger. The first prompt opens a run (goal = the
   prompt, run_id = cc-<session_id>, cx- for Codex; when run.begin answers
   another id, it is kept in the session's run state and every hook uses it;

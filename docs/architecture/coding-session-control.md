@@ -214,11 +214,14 @@ and only the waited scripts that send nothing (`local`). A PreToolUse hook on th
 MCP tools (`hooks/loom-tool-hold.mjs`, wired by both plugins for a server with `loom` as a
 word of its name: Codex runs it for an MCP tool and honours its deny) denies the agent's
 own calls, and
-`bin/loom-brief.mjs` refuses with exit code 3. Cline's PreToolUse hook runs it too and
-cancels a denied call, which ends the agent's turn. Codex runs that hook only once the
-person trusts it and the generic wiring has none, so under both, and under Cline, whose
-hold stops the agent's work, every prompt of an off session also tells the agent not to
-call the tools.
+`bin/loom-brief.mjs` refuses with exit code 3. Cline's PreToolUse hook runs it too, only
+while the session is off, and cancels a denied call, which ends the agent's turn. Cline
+shows a cancelled call's line to the person and never to the model, so that line starts
+with the person's line of the prompt's switch when no earlier tool call carried it, and
+the agent is told the session is off by the first tool call that goes on after a later
+prompt. Codex runs that hook only once the person trusts it and the generic wiring has
+none, so under both, and under Cline, whose hold stops the agent's work, every prompt of
+an off session also tells the agent not to call the tools.
 
 ### What is never sent later
 
