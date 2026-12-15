@@ -1273,9 +1273,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # (the merge times of a run's pull requests, from its repository's code namespace:
         # `run_links: merges_unread`)
         ("server/code/app/run_links.py", "_merge_times", never),
-        # (the trunk ledger a release-branch namespace's `code.why` horizon reads beside its
-        # own: `identity: why_trunk_unverified`)
-        ("server/code/app/why.py", "ledger_horizon", never),
+        # (the trunk ledger a release-branch namespace's PR history start, for `code.why`
+        # and `code.catch_up`, reads beside its own: `identity: why_trunk_unverified`)
+        ("server/code/app/why.py", "_oldest_merge", never),
         # (an inbox owner's settled questions an ask searches, and a run's questions in other
         # namespaces and the decisions of their answers: `identity: question_precedents_unverified`
         # and `identity: question_reads_unverified`)
