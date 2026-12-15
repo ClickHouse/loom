@@ -22,6 +22,7 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   addKnowledgeSource,
   checkKnowledgeSource,
+  inspectKnowledgeSource,
   removeKnowledgeSource,
   rotateKnowledgeSource,
   syncKnowledgeSourceNow,
@@ -29,6 +30,7 @@ import {
   type KnowledgeSourceParsedLink,
 } from "../api/knowledgeSources";
 import { docsText } from "../lib/docsText";
+import { retireEffects } from "../lib/deletedDocuments";
 import { ApiError, writeWarning } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
 import { notApplied } from "../lib/notApplied";
@@ -1003,6 +1005,17 @@ export function RetireSourceDialog({
   const [error, setError] = useState<string | null>(null);
   const always = access === "mirrored" || worker !== null;
   const retireDocuments = always || deleteDocuments;
+  // What retiring its documents does to the decisions mined from them, read as it opens; a
+  // failed read says nothing of them.
+  const [decisions, setDecisions] = useState("");
+  useAbortableEffect(
+    async (signal, live) => {
+      if (!open) return;
+      const got = await inspectKnowledgeSource({ org, namespace }, name, { signal }).catch(() => null);
+      if (live()) setDecisions(retireEffects(got?.decisions));
+    },
+    [open, org, namespace, name],
+  );
   const description =
     worker === "assigned"
       ? "Loom stops syncing this source and removes the copies it wrote. Every reader of the namespace reads them until then."
@@ -1065,6 +1078,7 @@ export function RetireSourceDialog({
           onCheckedChange={(v) => setDeleteDocuments(v === true)}
         />
       )}
+      {retireDocuments && decisions && <p className="text-sm text-text-muted">{decisions}</p>}
       <TextField
         label={
           <>

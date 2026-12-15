@@ -197,6 +197,7 @@ UNBOUNDED: dict[str, str] = {
     "server/observability/metrics_gauges.py::_repair_walk_started": _CODE_KEYED,
     "server/observability/metrics_gauges.py::_code_tier_sweeps": "code-keyed: one per compiler tier and scope",
     "server/observability/metrics_gauges.py::_code_mirror_bytes": "code-keyed: one per other workers pod, replaced whole each host round",
+    "server/observability/metrics_gauges.py::_lineage_lags": "code-keyed: one per decision cascade gauge",
     "server/observability/provider_health.py::_state": _CODE_KEYED,
     "server/observability/usage_meter.py::_totals": "per-org: a total per (org, day, meter), dropped after its day once flushed",
     "server/settings/_loaded.py::LOADING": _CODE_KEYED,

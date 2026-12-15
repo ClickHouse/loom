@@ -218,6 +218,12 @@ test("the lookup names a remote on github.com with its host and any other by own
     checkoutRemotes(dir, { LOOM_CODE_REPO: "ClickHouse/ClickHouse" }).at(-1).stated,
     "clickhouse/clickhouse",
   );
+  // A user name that holds `@`: the host is the one after the last `@` of the authority.
+  const loginWithAt = checkout([["origin", "https://ci@corp.example:made-up@github.com/someone/a10.git"]]);
+  assert.deepEqual(
+    checkoutRemotes(loginWithAt, NO_OVERRIDE).map((r) => r.stated),
+    ["github.com/someone/a10"],
+  );
 });
 
 test("origin matches first; unresolved and not-indexed stay distinct", () => {
@@ -580,6 +586,70 @@ test("a checkout whose origin ends in a slash is matched to its index entry", as
   // An address of slashes alone is no candidate.
   const none = await lookup("file:///", [CH]);
   assert.deepEqual([none.remotes, none.sent, none.entry.indexed], [[], undefined, false]);
+});
+
+/** The parts of a URL's user info that `value`, as JSON, holds. */
+function userInfoIn(value) {
+  const text = JSON.stringify(value);
+  return ["ci:", "ci@", "made-up", "git@"].filter((mark) => text.includes(mark));
+}
+
+test("a checkout whose origin holds user info before a path of one part is matched to its index entry by host and name", async () => {
+  // The server lists a repository of one part on a host other than github.com as host/name.
+  const listed = {
+    repo: "git.example/api",
+    org: "o",
+    namespace: "code-api",
+    branch: "main",
+    repo_key: "git.example/api",
+  };
+  const candidate = { slug: "git.example/api", stated: "git.example/api", via: "origin" };
+  const ask = async (dir, rows) => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-user-info-"));
+    const { calls, post } = server(rows);
+    const { entry, remotes } = await lookupIndexedRepo(dir, { env: NO_OVERRIDE, token: "t", post, tmp });
+    const cached = entry.indexed ? fs.readFileSync(cachePathFor(dir, tmp, { token: "t" }), "utf8") : "";
+    return { entry, remotes, calls, cached };
+  };
+  for (const [url, name, at] of [
+    ["https://ci:made-up@git.example/api.git", "git.example/api", "git.example/api"],
+    ["https://made-up@git.example/api.git", "git.example/api", "git.example/api"],
+    ["https://ci@corp.example:made-up@git.example/api.git", "git.example/api", "git.example/api"],
+    // a remote-helper address names no host
+    ["helper::https://ci:made-up@git.example/api", "git.example/api", ""],
+    // the display name keeps the remote's own spelling
+    ["HTTPS://ci:made-up@Git.Example/Api.git", "Git.Example/Api", "git.example/api"],
+    ["ssh://git@git.example/api.git", "git.example/api", "git.example/api"],
+  ]) {
+    const dir = checkout([["origin", url]]);
+    const hit = await ask(dir, [listed]);
+    assert.deepEqual(hit.remotes, [{ ...candidate, name, at }], url);
+    assert.deepEqual(hit.calls[0], ["code.repos", { consumer: "claude-code-shunt", repos: ["git.example/api"] }], url);
+    assert.deepEqual(
+      [hit.entry.indexed, hit.entry.namespace, hit.entry.matchedVia, hit.entry.checkoutSlug, hit.entry.own],
+      [true, "code-api", "origin", "git.example/api", at !== ""],
+      url,
+    );
+    // Where the server lists no entry, the session's first lines name the repository the same way.
+    const miss = await ask(dir, []);
+    const line = notIndexedLine(miss.remotes, miss.entry);
+    assert.equal(line, `# Loom code index: ${name} is not in this Loom's code index.\n\n`, url);
+    assert.deepEqual(
+      userInfoIn([hit.calls, hit.remotes, hit.entry, hit.cached, miss.calls, miss.entry, line]),
+      [],
+      url,
+    );
+  }
+});
+
+test("the configured repository is read without the user info of its URL", () => {
+  assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: "https://ci:made-up@git.example/api.git" }), [
+    { slug: "git.example/api", stated: "git.example/api", via: "configured", name: "git.example/api" },
+  ]);
+  // A value with no owner and name is the candidate as it is read, lower-cased.
+  assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: "https://ci:made-up@Api" }), [
+    { slug: "https://api", stated: "https://api", via: "configured", name: "https://Api" },
+  ]);
 });
 
 test("where an index of the remote's own host and its namesake without a host are both listed, the own one is picked", () => {

@@ -27,6 +27,7 @@ import {
   type Coverage,
   listKnowledge,
   deleteKnowledge,
+  inspectRemovalEffects,
   restoreKnowledge,
   type RestoreRefusal,
   bulkDeleteKnowledge,
@@ -67,6 +68,14 @@ import { committedAnyway, errorLine, refusedSearchControl, toastCommitted } from
 import { isPublicationPending } from "../lib/errors";
 import { EXCLUDE_FROM_SOURCE, excludeConfirm, sourceOfTags } from "../lib/knowledgeSources";
 import { sendExclusion } from "../lib/sourceExclusion";
+import {
+  bulkDeleteMessage,
+  bulkDeleteTitle,
+  deleteMessage,
+  type Effects,
+  purgedText,
+  restoreToast,
+} from "../lib/deletedDocuments";
 import { confirmAction } from "../components/ConfirmDialog";
 import { WriteConflictDialog } from "../components/WriteConflictNotice";
 import { CREATE_ONLY, type WriteConflict, changedSinceListed, conflictOf, overRevision } from "../lib/guardedWrite";
@@ -99,7 +108,7 @@ import {
   namespaceLabel,
   repeatedTitles,
 } from "../lib/collections";
-import { fmtInt, formatBytesShort, utcDate } from "../lib/format";
+import { fmtInt, formatBytesShort } from "../lib/format";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { ALL_DOCUMENTS, linkedAll, placeQuery } from "../lib/libraryPlace";
 import { isRefusal, listAcross, MAX_PLACES_READ, type PlaceFailure } from "../lib/libraryAcross";
@@ -191,6 +200,7 @@ const StewardshipDialog = lazy(() =>
 );
 // Loaded when the Checks button opens the namespace's document check.
 const LibraryChecks = lazy(() => import("./LibraryChecks").then((m) => ({ default: m.LibraryChecks })));
+const RecentlyDeleted = lazy(() => import("./library/RecentlyDeleted").then((m) => ({ default: m.RecentlyDeleted })));
 // Loaded when an address names a draft to review (`?draft=`).
 const DraftReview = lazy(() => import("./library/DraftReview").then((m) => ({ default: m.DraftReview })));
 // Loaded when a document's preview opens: the section reads only once it is unfolded.
@@ -313,15 +323,17 @@ const RESTORE_REFUSED: Record<Exclude<RestoreRefusal, "purged">, string> = {
 };
 
 /** The toast of a restore that left `label` deleted. */
-function restoreRefusedText(label: string, r: { reason: RestoreRefusal; purged_at?: string | null }): string {
-  if (r.reason === "purged") {
-    const day = utcDate(r.purged_at);
-    return day
-      ? `${label} was deleted for good on ${day}, so it can't be restored.`
-      : `${label} was deleted for good, so it can't be restored.`;
-  }
+function restoreRefusedText(
+  label: string,
+  r: { reason: RestoreRefusal; purge_cause?: string; purged_at?: string | null },
+): string {
+  if (r.reason === "purged") return purgedText(label, r.purge_cause, r.purged_at);
   return `${label} was not restored: ${RESTORE_REFUSED[r.reason]}`;
 }
+
+// How long a delete's confirm waits for what the delete would do to the decisions mined
+// from the documents: after it, the confirm says what a delete does without them.
+const EFFECTS_WAIT_MS = 3000;
 
 export function Documents() {
   const picked = useIdentity();
@@ -529,6 +541,11 @@ export function Documents() {
   const searchRef = useRef<HTMLInputElement | null>(null);
   const focusSearchOnRead = useRef(false);
   const [sortBy, setSortBy] = useState<SortBy>("recency");
+  // The place whose Recently deleted view is open: another place, or All documents (which
+  // reads several namespaces, where `deleted_only` reads one), shows the live list.
+  const [deletedFor, setDeletedFor] = useState<string | null>(null);
+  const placeKey = `${identity.org}/${identity.namespace}`;
+  const deletedView = !all && deletedFor === placeKey;
   // The Possibly stale, Mine to act on and property filters and Hide replaced, which the
   // server reads over every page.
   const [living, setLiving] = useState<LivingFilter>(NO_FILTER);
@@ -644,6 +661,16 @@ export function Documents() {
         aria-controls={datesOpen ? DATES_PANEL_ID : undefined}
         onClick={() => setDatesOpen((v) => !v)}
       />
+    </span>
+  );
+  // The switch to the place's deleted documents, beside the sort.
+  const deletedButton = (className: string) => (
+    <span className={className}>
+      <Unavailable reason={all ? "Open one namespace or collection to see its deleted documents." : null}>
+        <Button type="secondary" htmlType="button" onClick={() => setDeletedFor(placeKey)}>
+          Recently deleted
+        </Button>
+      </Unavailable>
     </span>
   );
   const [passageHitsShown, setPassageHitsShown] = useState(false);
@@ -1156,11 +1183,12 @@ export function Documents() {
       (live) => ({ live }),
       (error: unknown) => ({ error }),
     );
+    // What the delete would do to the decisions mined from it; a delete never waits on it.
+    const effects = await inspectRemovalEffects(place, [source_uri], AbortSignal.timeout(EFFECTS_WAIT_MS));
     if (
       !(await confirmAction({
         title: "Delete this document?",
-        message:
-          "Its chunks leave search at once. Undo on the notice that follows brings it back; its uploaded file may not come back.",
+        message: deleteMessage(effects, sourceOfTags(r.tags), EXCLUDE_FROM_SOURCE),
         confirmLabel: "Delete",
         danger: true,
       }))
@@ -1238,8 +1266,9 @@ export function Documents() {
     try {
       const r = await restoreKnowledge(place, source_uri);
       if (r.restored) {
+        const said = restoreToast(label, r);
         toast(
-          r.original === "gone" ? `Restored ${label}; its uploaded original was already removed` : `Restored ${label}`,
+          r.original === "gone" ? `${said.replace(/\.$/, "")}; its uploaded original was already removed` : said,
           "ok",
         );
         reloadAfterWrite();
@@ -1677,19 +1706,34 @@ export function Documents() {
 
   const onBulkDelete = async () => {
     if (selected.size === 0 || bulkBusy) return;
+    // One call per place the selected rows are in.
+    const groups = selectedByPlace();
+    // What the delete would do to the decisions mined from them, per place; a failed read
+    // leaves the decisions out of the confirm.
+    setBulkBusy(true);
+    let effects: Effects | null = { unfrozen: 0, frozen: 0 };
+    const wait = AbortSignal.timeout(EFFECTS_WAIT_MS);
+    for (const [ns, inPlace] of groups) {
+      if (effects === null) break;
+      const got: Effects | null = await inspectRemovalEffects(
+        { org: identity.org, namespace: ns },
+        inPlace.map((r) => r.source_uri),
+        wait,
+      );
+      effects = got ? { unfrozen: effects.unfrozen + got.unfrozen, frozen: effects.frozen + got.frozen } : null;
+    }
+    setBulkBusy(false);
+    const fromSources = [...groups.values()].flat().filter((r) => sourceOfTags(r.tags)).length;
     if (
       !(await confirmAction({
-        title: `Delete ${selected.size} document${selected.size === 1 ? "" : "s"}?`,
-        message:
-          "Their chunks leave search at once. A bulk delete has no Undo here: each document can be restored through the API, though its uploaded file may not come back.",
+        title: bulkDeleteTitle(selected.size),
+        message: bulkDeleteMessage(effects, fromSources, EXCLUDE_FROM_SOURCE),
         confirmLabel: "Delete",
         danger: true,
       }))
     )
       return;
     setBulkBusy(true);
-    // One call per place the selected rows are in.
-    const groups = selectedByPlace();
     let deleted = 0;
     let answered = false;
     // The keys sent in calls that went through: only those leave the selection.
@@ -2338,6 +2382,26 @@ export function Documents() {
     return libraryPage(page);
   }
 
+  if (deletedView) {
+    return libraryPage(
+      <PageContainer>
+        <PageHeader
+          title="Library"
+          tab={placeTitle(shown, repeated, ownShelf && !resolving ? picked.namespace : null)}
+        />
+        <Suspense fallback={<Loading label="Loading the deleted documents" />}>
+          <RecentlyDeleted
+            place={{ org: identity.org, namespace: identity.namespace }}
+            placeName={placeLabel(identity.namespace)}
+            writeReason={writeReason}
+            onBack={() => setDeletedFor(null)}
+            onRestore={onRestore}
+          />
+        </Suspense>
+      </PageContainer>,
+    );
+  }
+
   return libraryPage(
     <PageContainer>
       <PageHeader
@@ -2571,12 +2635,14 @@ export function Documents() {
         )}
         {canFindPassages && passagesToggle("hidden shrink-0 sm:inline-flex")}
         {sortSelect("hidden w-40 shrink-0 sm:block")}
+        {deletedButton("hidden shrink-0 sm:inline-flex")}
       </ListToolbar>
       {/* A phone's toolbar has room for the search only; the passage toggle, the sort and
           the Dates button sit under it. */}
       <div className="-mt-1 mb-3 flex items-center justify-end gap-2 sm:hidden">
         {canFindPassages && passagesToggle("mr-auto")}
         {sortSelect("w-32 shrink sm:w-40")}
+        {deletedButton("inline-flex shrink-0")}
         {datesButton("inline-flex shrink-0")}
         {protectedButton("inline-flex shrink-0")}
         {draftButton("inline-flex shrink-0")}

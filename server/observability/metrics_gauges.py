@@ -42,6 +42,13 @@ _purge_lag: list[tuple[float, float]] = []
 # A process reports the lag for this long after its pass read it: one whose worker moved
 # to another process stops reporting a stale age.
 _PURGE_LAG_FRESH_S = 3600.0  # not a setting: past a pass interval and its deadline
+# The decision cascade's lags and when its pass read them (Unix seconds), set at each pass
+# of `decision_cascade` (`server/memory/app/decision_cascade.py`), keyed by gauge name:
+# the oldest gone document a mined decision still answers for, and the longest wait of a
+# decision removed for privacy for its purge.
+_lineage_lags: dict[str, tuple[float, float]] = {}
+CASCADE_LAG = "loom.decision.cascade.lag_s"
+DECISION_PURGE_LAG = "loom.decision.purge.lag_s"
 # (compiler tier, scope) -> the summed last runs of the entries this process runs it on
 # (`compiler_tier.run_tier`): scope `all`, and `active` for the entries run in 7 days.
 _code_tier_sweeps: dict[tuple[str, str], float] = {}
@@ -931,6 +938,25 @@ def _register_worker_gauges(meter: Any) -> None:
     )
 
     meter.create_observable_gauge(
+        name=CASCADE_LAG,
+        callbacks=[_lineage_lag(CASCADE_LAG)],
+        description="Seconds the decision cascade is behind: the oldest document that left "
+        "every read while a decision mined from it is still served unjudged, a namespace "
+        "left with work since, or a namespace a pass did not reach since its last visit. "
+        "As the decision_cascade pass last read it, aged since; 0 with none.",
+        unit="s",
+    )
+
+    meter.create_observable_gauge(
+        name=DECISION_PURGE_LAG,
+        callbacks=[_lineage_lag(DECISION_PURGE_LAG)],
+        description="Seconds the oldest mined decision removed for privacy has waited for its "
+        "purge since it left every read, as the decision_cascade pass last read it, aged "
+        "since. 0 with none.",
+        unit="s",
+    )
+
+    meter.create_observable_gauge(
         name="loom.repair.walk_age_seconds",
         callbacks=[_repair_walk_ages],
         description="Seconds since the current walk of a repair scan over loom.memory "
@@ -1469,6 +1495,33 @@ def _purge_lag_age(_options: Any) -> Any:
         for lag, at in items
         if now - at <= _PURGE_LAG_FRESH_S
     ]
+
+
+def set_lineage_lag(gauge: str, lag_s: float) -> None:
+    """Publish one of the decision cascade's lags (`CASCADE_LAG`, `DECISION_PURGE_LAG`).
+    Never raises."""
+    try:
+        with _worker_failure_lock:
+            _lineage_lags[gauge] = (max(0.0, float(lag_s)), time.time())
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def _lineage_lag(gauge: str) -> Any:
+    def observe(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        with _worker_failure_lock:
+            got = _lineage_lags.get(gauge)
+        if got is None:
+            return []
+        lag, at = got
+        now = time.time()
+        if now - at > _PURGE_LAG_FRESH_S:
+            return []
+        return [Observation(lag + max(0.0, now - at) if lag > 0 else 0.0)]
+
+    return observe
 
 
 def _repair_walk_ages(_options: Any) -> Any:

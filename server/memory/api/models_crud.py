@@ -1062,6 +1062,10 @@ class _MemoryListEntry(ProjectedRow, PastTimeItem, DecisionTrustOptional):
         return _project_fields(data, self._projection)
 
     memory_key: str
+    # The row's id, as memory.get answers it: what knowledge.list `deleted_only` names in
+    # `decisions_restorable_ids`. "" where the list does not read it (a list at another
+    # time that serves no value).
+    memory_id: str = ""
     memory_type: MemoryType
     confidence: float
     version: int

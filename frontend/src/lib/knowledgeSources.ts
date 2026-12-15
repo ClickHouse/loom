@@ -9,6 +9,7 @@ import { listTimeTitle } from "./format";
 import { parseChTime } from "./chTime";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
+import type { CascadeCounts } from "../api/assistant";
 
 /** A file whose write a required regression suite holds, as a source's status lists it. */
 export interface HeldDocument {
@@ -268,6 +269,13 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  excluded; [] for a source with no list and for a list the server cannot read.
    *  Absent from an older server. */
   exclusions?: KnowledgeSourceExclusion[];
+  /** Decisions mined from its documents that the cascade retired, deleted for good or kept
+   *  after their document was removed. Absent from an older server. */
+  cascade?: CascadeCounts;
+  /** Decisions mined from its live documents: those a removal would retire and those a
+   *  person stands behind (approximate: an edit by a person is not read). Absent from an
+   *  older server. */
+  decisions?: { unfrozen: number; frozen: number };
 }
 
 export interface KnowledgeSourceList {
