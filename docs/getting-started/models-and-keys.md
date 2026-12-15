@@ -830,8 +830,11 @@ multiple servers, follow [the replica procedure](../operations/replicas.md#confi
    If you changed only the LLM or an API key, skip publication and re-embedding.
    If an unexpected setting differs, especially `LOOM_JWT_SECRET`, restore it and
    recreate the container. For `coded_width_mismatch`, restore the original embedding
-   settings and recreate the container, then change width in **Settings → Models & keys**.
+   settings and recreate the container. Choose a model that supports the stored width.
    [Coded columns](../operations/maintenance.md#re-embed-and-re-extract) take a single width.
+   **Settings → Models & keys** can rebuild them at another width only when local
+   MergeTree tables already hold vectors. An empty installation skips the rebuild,
+   and shared or replicated tables with vectors refuse it.
 
 3. **Publish an intentional embedding change** from inside the recreated server.
    Skip this step if there is no drift. Publish only if the differences match your

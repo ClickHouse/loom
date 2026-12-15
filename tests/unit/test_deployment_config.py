@@ -160,6 +160,8 @@ def test_drift_recovery_distinguishes_one_server_from_replicas() -> None:
 
     mismatch = HealthState(config_drift=change, width_mismatches={"embedding": (384, 3072)})
     [problem] = [p for p in collect_problems(settings, mismatch) if p.code == "config_drift"]
+    assert "stored width" in problem.fix
+    assert "local MergeTree" in problem.fix
     assert "Models & keys" in problem.fix
     assert "publish --yes" not in problem.fix
 

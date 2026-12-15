@@ -755,7 +755,8 @@ def _drift_problems(state: HealthState) -> list[Problem]:
     if state.width_mismatches:
         single = (
             "On one server, restore the published environment and recreate the container. "
-            "Change vector width in Settings → Models & keys so Loom rebuilds the tables. "
+            "Choose a model that supports the stored width. Settings → Models & keys can "
+            "rebuild at a different width only with existing vectors on local MergeTree tables. "
         )
     else:
         single = (
