@@ -188,8 +188,9 @@ to apply it. No answer of these ops is kept in the replay cache.
 Under the Postgres authority a transfer is kept as a Postgres job, which a run claims by its
 token instead of a named lease (`server/core/leases.py`): a delete is refused while a run
 holds it, and an erasure that finds one waits out its run's lease before it drops the
-bundle. A transfer queued before the upgrade to this version stays in the ClickHouse ledger
-and is served as before.
+bundle. A transfer queued before the upgrade to this version, or before a move from the
+ClickHouse authority, is moved from the ClickHouse ledger into a job when the server boots,
+keeping its id.
 
 An erasure of any scope in an org deletes, in the same way, every transfer whose bundle,
 map or plan names the org, and the stored bundle of each such import that began to
