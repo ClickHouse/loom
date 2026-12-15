@@ -1031,7 +1031,9 @@ class BackendUnavailableError(LoomServerError):
     of its names could not be read with sequential consistency in its slice, and nothing
     was decided. Once the decision's audit row is written, a failure of the identity key,
     the graph mark or the decision's rows answers it with `outcome_unknown: true`: resend
-    the same call, which writes the same decision.
+    the same call, which writes the same decision. `entity.history` answers it with
+    `reason: "identity_unavailable"` to a continuation by `entity` whose identity could
+    not be read: resend the same cursor.
 
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.

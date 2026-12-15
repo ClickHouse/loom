@@ -77,6 +77,6 @@ A name's cluster, the decisions people made and the automatic joins: by name (`e
 | `automatic_joins_capped` | `bool` | True when the joins listed cover only the namespace's first 100,000 map rows by name. |
 | `upgrade_separated` | `list[UpgradeSeparated] \| None` | The joins the upgrade separated; null when not listed. |
 | `upgrade_separated_counts` | `dict[str, int] \| None` | `upgrade_separated` entries per gate reason under every filter but `gate_reason`. |
-| `next_cursor` | `str \| None` | Continues each list that has more; send it with the same filters. |
+| `next_cursor` | `str \| None` | Continues each list that has more, sent with the same filters; null when none has, and with `entity` when identity could not be read, where a continuation answers 503 `identity_unavailable` and the same cursor resumes later. |
 
 <!-- prettier-ignore-end -->

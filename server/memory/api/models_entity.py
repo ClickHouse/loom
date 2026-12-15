@@ -310,6 +310,7 @@ class EntityHistoryOutput(BaseModel):
     upgrade_separated: list[UpgradeSeparated] | None = None
     # `upgrade_separated` entries per gate reason under every filter but `gate_reason`.
     upgrade_separated_counts: dict[str, int] | None = None
-    # Continues each list that has more; send it with the same filters. Null when none
-    # has.
+    # Continues each list that has more, sent with the same filters; null when none has,
+    # and with `entity` when identity could not be read, where a continuation answers 503
+    # `identity_unavailable` and the same cursor resumes later.
     next_cursor: str | None = None

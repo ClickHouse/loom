@@ -2,7 +2,8 @@
 steps in order, each fatal, and a retry after its rows landed; a capped gather; the
 preview counts the slice cuts or that fail, null and named in `preview_incomplete`; the
 values a revoked `not_entity` stops serving as current; and the history of a name whose
-identity cannot be read, as written, on a first page and on a continuation."""
+identity cannot be read: as written with no cursor on a first page, 503 on a
+continuation."""
 
 from __future__ import annotations
 
@@ -140,6 +141,17 @@ def held(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
     async def types(*_: Any) -> dict[str, str]:
         return await read("types", {})
 
+    async def hidden_among(*_: Any, op: str, strict: bool = False, **__: Any) -> frozenset[str]:
+        """Hides nothing; a failed read raises under `strict`, else hides nothing and
+        notes it, as `identity_app.hidden_among` does."""
+        try:
+            return await read("hidden", frozenset())
+        except RuntimeError as e:
+            if strict:
+                raise identity_app.IdentityUnavailable("RuntimeError") from e
+            degradations.partial(op, "identity_unavailable", e)
+            return frozenset()
+
     monkeypatch.setattr(entity_decide, "get_client", object)
     monkeypatch.setattr(entity_history, "get_client", object)
     monkeypatch.setattr(identity_app, "resolve_stored", held.resolve_stored)
@@ -156,7 +168,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
     monkeypatch.setattr(
         namespace_ontology, "load_relation_cardinality", lambda *a: read("cardinality", {})
     )
-    monkeypatch.setattr(identity_app, "hidden_among", lambda *a, **k: read("hidden", set()))
+    monkeypatch.setattr(identity_app, "hidden_among", hidden_among)
     monkeypatch.setattr(entity_decide, "read_cluster_types", types)
     return held
 
@@ -226,6 +238,27 @@ def test_a_type_read_that_fails_is_named_incomplete_not_read_as_types_that_agree
     assert "type_conflict" not in answer.warnings
     assert [str(n).split(" (")[0] for n in noted] == ["entity.decide: type_conflict_unread"]
     assert "preview count type_conflict unread (RuntimeError)" in caplog.text
+
+
+def test_an_unread_far_side_names_the_count_incomplete(
+    monkeypatch: pytest.MonkeyPatch, held: _Store
+) -> None:
+    """`globex`, a value of `billing-svc`, is a name the gather did not reach, so its
+    hidden state is read apart, strictly. Fails when that read fails and the count
+    answers as if it hid nothing."""
+
+    async def subject_facts(*_: Any, **__: Any) -> list[Any]:
+        return [("billing-svc", "work_at", "globex", datetime(2026, 2, 1, tzinfo=UTC))]
+
+    monkeypatch.setattr(store, "subject_facts", subject_facts)
+    held.failing = "hidden"
+    with degradations.scoped() as noted:
+        answer = _decide()
+    assert answer.preview_incomplete == ["facts_no_longer_current"]
+    assert answer.facts_no_longer_current_total is None
+    assert [str(n).split(" (")[0] for n in noted] == [
+        "entity.decide: facts_no_longer_current_unread"
+    ]
 
 
 # Decision ids are UUIDs: a cursor position carries one.
@@ -340,26 +373,49 @@ def test_a_prefix_match_lists_no_members_when_identity_cannot_be_read(
     assert [(m.name, m.members, m.members_total) for m in out.matches] == [("todo", None, None)]
 
 
-def test_a_continuation_whose_identity_cannot_be_read_resumes_where_the_cluster_stopped(
+def _readable(monkeypatch: pytest.MonkeyPatch, held: _Store, **fields: Any) -> EntityHistoryOutput:
+    """`_history` with the identity read from `held`."""
+    with monkeypatch.context() as healthy:
+        healthy.setattr(identity_app, "resolve_stored", held.resolve_stored)
+        return _history(**fields)
+
+
+def test_a_continuation_whose_identity_cannot_be_read_answers_503_and_resumes_on_retry(
     monkeypatch: pytest.MonkeyPatch, held: _Store, unread_identity: None
 ) -> None:
     """A first page of the cluster of `billing-svc` (joined to `payments-ledger`) shows
-    its newest decision. The next call cannot read the identity: it answers the name's
-    own decisions and the cursor it was sent, so the call after that lists the decision
-    naming only `payments-ledger`. Fails when the name as written moves a position of
-    the cluster's listing, or drops it and answers no cursor."""
+    its newest decision. Each continuation that cannot read the identity answers 503
+    and lists nothing; the same cursor, once the identity reads, lists the decision
+    naming only `payments-ledger`. Fails when a continuation answers 200 with the name
+    as written."""
     held.decide(_OLD, "same", "billing-svc", "payments-ledger", 1)
     held.decide(_MID, "different", "payments-ledger", "ledger-v2", 2)
     held.decide(_NEW, "different", "billing-svc", "billing-old", 3)
-    with monkeypatch.context() as healthy:
-        healthy.setattr(identity_app, "resolve_stored", held.resolve_stored)
-        first = _history(entity="billing-svc", limit=1)
-        assert [d.decision_id for d in first.decisions] == [_NEW]
-        assert first.next_cursor is not None
-    degraded = _history(entity="billing-svc", limit=1, cursor=first.next_cursor)
-    assert [d.decision_id for d in degraded.decisions] == [_OLD]
-    assert degraded.next_cursor == first.next_cursor
-    with monkeypatch.context() as healthy:
-        healthy.setattr(identity_app, "resolve_stored", held.resolve_stored)
-        resumed = _history(entity="billing-svc", limit=1, cursor=degraded.next_cursor)
+    first = _readable(monkeypatch, held, entity="billing-svc", limit=1)
+    assert [d.decision_id for d in first.decisions] == [_NEW]
+    for _ in range(2):
+        with pytest.raises(BackendUnavailableError) as refused:
+            _history(entity="billing-svc", limit=1, cursor=first.next_cursor)
+        assert refused.value.extra["reason"] == "identity_unavailable"
+        assert refused.value.extra["retry_after_s"] == 1
+    resumed = _readable(monkeypatch, held, entity="billing-svc", limit=1, cursor=first.next_cursor)
     assert [d.decision_id for d in resumed.decisions] == [_MID]
+
+
+def test_a_page_whose_identity_cannot_be_read_answers_no_cursor(
+    monkeypatch: pytest.MonkeyPatch, held: _Store, unread_identity: None
+) -> None:
+    """`payments-ledger`, joined to `billing-svc`, has a decision newer than every one
+    of `billing-svc`. A page that cannot read the identity lists `billing-svc`'s newest
+    and no cursor, so the next call lists the newer one. Fails when that page answers a
+    cursor at `billing-svc`'s decision, which the cluster's list resumes after."""
+    held.decide(_OLD, "same", "billing-svc", "payments-ledger", 1)
+    held.decide(_MID, "different", "billing-svc", "billing-old", 2)
+    held.decide(_NEW, "different", "payments-ledger", "ledger-v2", 3)
+    degraded = _history(entity="billing-svc", limit=1)
+    assert [d.decision_id for d in degraded.decisions] == [_MID]
+    assert degraded.next_cursor is None
+    readable = _readable(
+        monkeypatch, held, entity="billing-svc", limit=1, cursor=degraded.next_cursor
+    )
+    assert [d.decision_id for d in readable.decisions] == [_NEW]

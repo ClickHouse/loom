@@ -24,7 +24,7 @@ from typing import Any, Final
 from server.core.ch import get_client, sequential_reads
 from server.core.cursor_envelope import filters_digest
 from server.core.datetimes import as_aware_utc
-from server.core.errors import ValidationError
+from server.core.errors import BackendUnavailableError, ValidationError
 from server.memory.api.models_entity import (
     AutomaticJoin,
     EntityHistoryInput,
@@ -223,12 +223,18 @@ async def _by_entity(
     after: Mapping[str, Position],
 ) -> dict[str, Position]:
     """The name's cluster and the lists of it: its decisions newest first, the joins the
-    gather read, the upgrade's entries naming its names. When the identity cannot be
-    read, the name as written: no cluster and no joins, and the decisions and entries
-    naming the name itself (`degraded` names `identity_unavailable`); a continuation
-    then answers its cursor's positions unmoved, so the next call resumes the cluster's
-    lists where they stopped."""
+    gather read, the upgrade's entries naming its names. A cursor's positions page these
+    lists only. When the identity cannot be read, a first page lists the name as
+    written: no cluster and no joins, the decisions and entries naming the name itself
+    (`degraded` names `identity_unavailable`) and no cursor; a continuation answers 503
+    `identity_unavailable` before listing anything, so the same cursor resumes later."""
     identity = await identity_app.resolve_stored(input.org, input.namespace, [entity], op=OP, ch=ch)
+    if identity.degraded and after:
+        raise BackendUnavailableError(
+            "identity could not be read; send the same cursor again",
+            operation=OP,
+            reason="identity_unavailable",
+        )
     facts = identity.facts
     names: Sequence[str] = (entity,)
     sequential = identity.sequential
@@ -284,10 +290,8 @@ async def _by_entity(
             positions["automatic_joins"] = ("", last.confidence, last.mention)
     if "upgrade_separated" in lists:
         positions.update(_entity_separated(out, input, facts, set(names), separated, after))
-    if identity.degraded and after:
-        # The name as written is not the listing the cursor's positions belong to.
-        return dict(after)
-    return positions
+    # The name as written is not the cluster's listing: no cursor continues it.
+    return {} if identity.degraded else positions
 
 
 def _entity_view(
