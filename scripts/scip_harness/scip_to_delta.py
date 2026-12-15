@@ -1230,10 +1230,9 @@ class _Skips:
 
 # The line the converter writes to stderr for each skipped document; the server logs it.
 SKIPPED_WARNING = "scip_to_delta: warning: skipped document"
-NO_SOURCE_WARNING = (
-    "scip_to_delta: warning: no readable source root (--source-root, else the index's "
-    "project_root), so this JVM delta carries no call edges"
-)
+# Printed once a conversion, with the count and the root: a JVM document whose source the
+# root does not hold carries no call edge (`_jvm_fallback`).
+NO_SOURCE_WARNING = "scip_to_delta: warning: JVM documents without call edges"
 
 
 def _stream_documents(
@@ -1443,6 +1442,7 @@ class _Run:
         self.exclude_generated = exclude_generated
         self.factory_edges = 0
         self.skipped_generated = 0
+        self.jvm_without_source = 0
 
 
 def _prepare(
@@ -1465,8 +1465,6 @@ def _prepare(
     scheme, manager = _index_head(data, scip_pb2, skips)
     is_ts = scheme == TS_SCHEME
     is_jvm = scheme in JVM_SCHEMES and manager == JVM_MANAGER
-    if is_jvm and not src.available:
-        print(NO_SOURCE_WARNING, file=sys.stderr)
     # JVM definitions resolve through a map built index-wide: the qualified
     # name is scoped by the defining document, so a cross-file reference
     # lands on the row its target defines
@@ -1594,6 +1592,8 @@ def _convert_document(doc, run: _Run) -> dict | None:
     if run.exclude_generated and _is_generated(rel, lines):
         run.skipped_generated += 1  # the stub's source is in the index
         return None
+    if lines is None and run.is_jvm:
+        run.jvm_without_source += 1
     docs_by_symbol = {
         si.symbol: "\n".join(si.documentation)[:2000] for si in doc.symbols if si.documentation
     }
@@ -1897,6 +1897,15 @@ class DeltaStream:
             yield entry
 
     def tail(self) -> dict:
+        if self._run.jvm_without_source:
+            # a root that exists but is not the one the document paths are relative to
+            # (the repository checkout for a module's index) reads no file either
+            root = self._run.src.root if self._run.src.available else "no readable root"
+            print(
+                f"{NO_SOURCE_WARNING}: {self._run.jvm_without_source} with no source "
+                f"under {root} (--source-root, else the index's project_root)",
+                file=sys.stderr,
+            )
         # the window's files only, the server marks them; repository-relative
         skipped = sorted(
             f"{self._prefix}/{p}" if self._prefix else p
@@ -1947,14 +1956,14 @@ def convert(
 ) -> dict:
     """The whole delta as one dict (the command line streams it instead).
     `changed`: the relative paths to emit (None = every document).
-    `source_root`: the checkout to read source lines from, for the factory
-    constructor test and the bound of every JVM fallback call edge. None = the
-    index's own project_root; "" = none (the delta then carries no factory
-    constructor edges and does not claim the feature, and a JVM delta carries no
-    call edges, which a warning says). `full`: this delta covers the whole
-    namespace (the harness's --full run lists every tracked file as
-    changed, so `changed is None` alone cannot tell). `path_prefix`: the
-    module's directory, prefixed onto every emitted path."""
+    `source_root`: the directory the index's document paths are relative to, read
+    for the factory constructor test and the bound of every JVM fallback call edge.
+    None = the index's own project_root; "" = none (the delta then carries no factory
+    constructor edges and does not claim the feature). A JVM document whose source
+    the root does not hold carries no call edges, which one warning counts. `full`:
+    this delta covers the whole namespace (the harness's --full run lists every
+    tracked file as changed, so `changed is None` alone cannot tell).
+    `path_prefix`: the module's directory, prefixed onto every emitted path."""
     stream = DeltaStream(
         index_path,
         changed,
@@ -2169,9 +2178,12 @@ def main() -> int:
     ap.add_argument(
         "--source-root",
         default=None,
-        help="checkout at --commit to read source lines from, for C++ factory "
-        "constructor calls and to bound every JVM call edge; default: the index's "
-        "project_root; '' reads none, and a JVM delta then carries no call edges",
+        help="directory at --commit that the index's document paths are relative to, "
+        "read for C++ factory constructor calls and to bound every JVM call edge: for one "
+        "module's scip-java index converted with --path-prefix, the module directory; for "
+        "an index semanticdb_to_scip.py --prefix merged, the repository checkout. Default: "
+        "the index's project_root; '' reads none. A JVM document whose source it does not "
+        "hold carries no call edges, and one warning counts them",
     )
     args = ap.parse_args()
     if args.source_root and not Path(args.source_root).is_dir():

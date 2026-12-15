@@ -672,29 +672,52 @@ def test_without_the_source_a_jvm_reference_binds_no_call_edge(tmp_path: Path):
     assert edge["from_qualified_name"].endswith("::Main.helper")
 
 
-def test_a_jvm_index_converted_without_a_readable_source_root_warns(
+def test_a_jvm_conversion_counts_its_documents_without_source_in_one_warning(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ):
-    """Without the source a JVM delta carries no fallback call edge, so a conversion
-    with no readable source root (`--source-root ''`, an index that names no
-    project_root, or one whose project_root the converting host does not hold) says so
-    on stderr, once a conversion. With the source it says nothing."""
-    rel = "src/main/java/example/Main.java"
-    src = _INSIDE_A_BODY
-    occs = [
-        _occ(_JAVA + "example/Main#helper().", *_at(src, "helper"), 1),
-        _occ(_JAVA + "example/Main#run().", *_at(src, "run"), 0),
-        _occ(_JAVA + "example/Main#run().", *_at(src, "run", 1), 1),
-    ]
-    data = _index(_document(rel, occs))
-    elsewhere = pb.Index()
-    elsewhere.metadata.project_root = (tmp_path / "elsewhere").as_uri()
-    elsewhere.documents.append(_document(rel, occs))
-    for index, root in ((data, ""), (data, None), (elsewhere.SerializeToString(), None)):
-        c._prepare(index, pb, root, exclude_generated=False, path_prefix="", skips=c._Skips())
-    assert capsys.readouterr().err.count(c.NO_SOURCE_WARNING) == 3
-    assert _edges(rel, occs, _source(tmp_path, rel, src))
-    assert c.NO_SOURCE_WARNING not in capsys.readouterr().err
+    """A JVM document whose source the root does not hold carries no fallback call
+    edge, so a conversion that read any says so once on stderr, with their count and
+    the root. The root may exist and hold none of them: one module's index converted
+    with `--path-prefix core` against the repository checkout reads
+    `<checkout>/src/...`, not `<checkout>/core/src/...`. No readable root (`''`, an
+    index whose project_root the host does not hold) warns the same way. The module
+    directory, named or as the index's project_root, holds them: edges, no warning."""
+    rels = {name: f"src/main/java/example/{name}.java" for name in ("Main", "Other")}
+    checkout = tmp_path / "checkout"
+    module = checkout / "core"
+    documents = []
+    for name, rel in rels.items():
+        src = _INSIDE_A_BODY.replace("Main", name)
+        _source(module, rel, src)
+        occs = [
+            _occ(_JAVA + f"example/{name}#helper().", *_at(src, "helper"), 1),
+            _occ(_JAVA + f"example/{name}#run().", *_at(src, "run"), 0),
+            _occ(_JAVA + f"example/{name}#run().", *_at(src, "run", 1), 1),
+        ]
+        documents.append(_document(rel, occs))
+
+    def converted(project_root: Path, root: str | None) -> tuple[int, list[str]]:
+        index = pb.Index()
+        index.metadata.project_root = project_root.as_uri()
+        index.documents.extend(documents)
+        path = tmp_path / "index.scip"
+        path.write_bytes(index.SerializeToString())
+        delta = c.convert(str(path), None, [], "c" * 40, "", source_root=root, path_prefix="core")
+        err = capsys.readouterr().err.splitlines()
+        return sum(len(f["edges"]) for f in delta["files"]), [
+            line for line in err if c.NO_SOURCE_WARNING in line
+        ]
+
+    elsewhere = tmp_path / "elsewhere"
+    for project_root, root, where in (
+        (module, str(checkout), str(checkout)),
+        (module, "", "no readable root"),
+        (elsewhere, None, "no readable root"),
+    ):
+        edges, (warning,) = converted(project_root, root)
+        assert edges == 0 and f": 2 with no source under {where} (" in warning
+    assert converted(elsewhere, str(module)) == (2, [])
+    assert converted(module, None) == (2, [])
 
 
 @pytest.mark.parametrize("brk", ["\f", "\v", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"])

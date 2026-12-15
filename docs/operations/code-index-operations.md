@@ -607,9 +607,12 @@ second the fast tier reached the commit: `code.repos` gives it as the entry's `i
 the `git_head` row's time (`YYYY-MM-DD HH:MM:SS`, UTC), which dates only the commit
 `git_head` names. The converter refuses to upload without it, and `code_scip_apply` fails
 such a batch before it writes a row or moves `scip_commit_jvm`. The converter also reads
-the source to bound every call edge: run it where the index's `project_root` is, or pass
-`--source-root` naming a checkout of the commit. Without a readable source root it warns,
-and the upload carries no call edges.
+the source to bound every call edge, under `--source-root`, else the index's
+`project_root`: the directory at the commit that the index's document paths are relative
+to. For one module's scip-java index converted with `--path-prefix`, that is the module
+directory; for an index `semanticdb_to_scip.py --prefix` merged, the repository checkout.
+A document whose source the root does not hold carries no call edges, and the converter
+prints one warning with their count and the root it read.
 
 An entry that names no `scip_producer` gets every tier whose build file its tree carries:
 `go.mod` (at any depth) for Go; `tsconfig.json`, `jsconfig.json` or `package.json` at the

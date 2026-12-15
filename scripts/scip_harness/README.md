@@ -407,9 +407,13 @@ the watermark. An uploader with only a token, such as a CI job that runs
 entry's `indexed_at` is the `git_head` row's time (`YYYY-MM-DD HH:MM:SS`,
 UTC), converted to Unix seconds. That time dates only the commit `git_head`
 names, so the upload's `--commit` is that commit. The converter reads the
-source of every document to bound its call edges: run it where the index's
-`project_root` is, or pass `--source-root` naming a checkout of `--commit`.
-Without a readable source root it warns and the delta carries no call edges.
+source of every document to bound its call edges, under `--source-root`, else
+the index's `project_root`: the directory at `--commit` that the index's
+document paths are relative to. For one module's scip-java index converted
+with `--path-prefix`, that is the module directory; for an index
+`semanticdb_to_scip.py --prefix` merged, the repository checkout. A document
+whose source the root does not hold carries no call edges, and the converter
+prints one warning with their count and the root it read.
 The path lists are NUL-separated, as every harness's are (`git_paths`).
 
 A module's producer failure (scip-java nonzero, a merge failure) fails the
