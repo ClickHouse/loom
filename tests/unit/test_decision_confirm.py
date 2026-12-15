@@ -221,6 +221,16 @@ async def test_a_seen_decision_the_caller_cannot_read_is_refused_without_a_mark(
         await _confirm(None, _seen(0, D))
 
 
+async def test_a_mark_id_whose_every_open_part_is_unreadable_answers_403(world: _World) -> None:
+    """Fails when a `mark_id` confirm of a mark whose decisions the caller reads none of
+    answers not_open, or reads the document's edges before refusing."""
+    world.unreadable = {D, E}
+    with pytest.raises(AuthInsufficientError) as e:
+        await _confirm(_mark(_part(D), _part(E)), _by_mark(0))
+    assert e.value.extra["reason"] == "cannot_read_change"
+    assert world.edge_reads == 0
+
+
 async def test_reader_of_d_not_e_closes_d_and_e_stays_open(world: _World) -> None:
     world.unreadable = {E}
     out = await _confirm(_mark(_part(D), _part(E)), _by_mark(0))

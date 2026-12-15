@@ -60,13 +60,16 @@ Term = Callable[[dict[str, Any]], str]
 
 
 def refuse_unpaired(input: KnowledgeListInput) -> None:
-    """422 for a field that lists stale sections sent without `stale: true`."""
+    """422, before any read, for a field that lists stale sections sent without
+    `stale: true`, and for a `rests_on` in no decision form."""
     if input.repo and not input.stale:
         reason = "repo_needs_stale"
     elif input.cause and not input.stale:
         reason = "cause_needs_stale"
     elif input.order == STALE_SINCE and not input.stale:
         reason = "stale_since_needs_stale"
+    elif input.rests_on and decision_links.parse_ref(input.rests_on, "") is None:
+        reason = "rests_on_invalid"
     else:
         return
     raise ValidationError(mark_notes.REFUSALS[reason], reason=reason)
@@ -210,14 +213,12 @@ async def select(
 
 
 def rests_on_ref(input: KnowledgeListInput, namespaces: Sequence[str]) -> DecisionRef:
-    """The `rests_on` filter's decision: a bare key in the list's one namespace; 422
-    `rests_on_invalid` for another form, `rests_on_needs_namespace` for a bare key in a
-    list over several namespaces."""
+    """The `rests_on` filter's decision, whose form `refuse_unpaired` checked: a bare key
+    in the list's one namespace; 422 `rests_on_needs_namespace` for a bare key in a list
+    over several namespaces."""
     home = namespaces[0] if len(namespaces) == 1 else ""
     ref = decision_links.parse_ref(input.rests_on, home)
-    if ref is None:
-        reason = "rests_on_invalid"
-        raise ValidationError(mark_notes.REFUSALS[reason], reason=reason)
+    assert ref is not None  # refuse_unpaired refused every other form
     if not ref.namespace:
         reason = "rests_on_needs_namespace"
         raise ValidationError(mark_notes.REFUSALS[reason].format(key=ref.key), reason=reason)

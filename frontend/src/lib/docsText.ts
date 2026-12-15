@@ -415,6 +415,7 @@ export const DOCS_TEXT = {
   "ui.review.whole_document": "The whole document",
   "ui.review.mark.code": "{section}: its code changed",
   "ui.review.mark.source": "{section}: a source changed",
+  "ui.review.mark.decision": "{section}: a decision it rests on changed",
   "ui.review.outdates_one": "Publishing outdates 1 other open draft ({authors})",
   "ui.review.outdates": "Publishing outdates {n} other open drafts ({authors})",
   "ui.review.replace_outdates_one": "Replacing the content outdates the open draft by {authors}",

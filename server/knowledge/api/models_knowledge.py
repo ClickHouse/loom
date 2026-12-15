@@ -1494,7 +1494,8 @@ class KnowledgeListInput(BaseModel):
     # changed). 422 cause_needs_stale without stale.
     cause: Literal["code", "source", "decision"] | None = None
     # Only documents that rest on this decision: decision:<16 hex> (the list's namespace),
-    # <namespace>/decision:<16 hex> or memory:<namespace>/decision:<16 hex>.
+    # <namespace>/decision:<16 hex> or memory:<namespace>/decision:<16 hex>. Not with
+    # `delimiter`.
     rests_on: str = Field(default="", max_length=300)
     # Only documents you are responsible for, as stewardship.list's `mine` means it.
     # Default off.

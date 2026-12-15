@@ -95,16 +95,13 @@ def _named(
     """index -> the open parts each entry closes ([]: not open): a `seen_decision` the part
     keyed by its address, a `mark_id` every open part of the mark the caller reads, each
     part only for the first entry that names it."""
-    open_parts = marks.open_parts(mark) if mark is not None else []
-    left = {p["key"]: p for p in open_parts}
+    left = {p["key"]: p for p in marks.open_parts(mark)} if mark is not None else {}
     out: dict[int, list[Part]] = {}
     for e in entries:
         if e.seen is not None:
             part = left.pop(join_address(e.seen.namespace, e.seen.key), None)
             out[e.index] = [part] if part is not None else []
         elif mark is not None and mark.mark_id == e.mark_id:
-            if not any(split_address(p["key"]) in readable for p in open_parts):
-                raise _cannot_read()
             mine = [k for k in left if split_address(k) in readable]
             out[e.index] = [left.pop(k) for k in mine]
         else:
@@ -178,7 +175,7 @@ async def plan(
     asked = mark if mark is not None and any(e.mark_id == mark.mark_id for e in entries) else None
     parts = [split_address(p["key"]) for p in marks.open_parts(asked)] if asked is not None else []
     readable = await _readable(doc.org, [*seen, *parts])
-    if any(r not in readable for r in seen):
+    if any(r not in readable for r in seen) or (asked is not None and readable.isdisjoint(parts)):
         raise _cannot_read()
     named = _named(entries, mark, readable)
     closing = {p["key"] for ps in named.values() for p in ps}

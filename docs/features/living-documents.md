@@ -162,7 +162,9 @@ does not know `stale`, `repo` or `mine`, as a server a release behind answers.
 `repo`, `cause` and `order: "stale_since"` without `stale: true` answer 422 with
 `reason: "repo_needs_stale"`, `"cause_needs_stale"` or `"stale_since_needs_stale"`. A
 `rests_on` that names no decision answers 422 `rests_on_invalid`, and a bare key in a list
-of several namespaces `rests_on_needs_namespace`. The `next_cursor` of a
+of several namespaces `rests_on_needs_namespace`. None of these fields combines with
+`delimiter` or `deleted_only`: sent with either, they answer 422 `filter_combination`.
+The `next_cursor` of a
 page holds for the same order and namespaces, or with `repo` for the same repository
 while the namespaces holding its open marks change; a cursor of another order answers 422
 `CURSOR_ORDER_CHANGED`. A `stale_since` page can hold fewer rows than `limit` while a

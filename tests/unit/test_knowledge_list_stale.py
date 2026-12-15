@@ -464,6 +464,21 @@ async def test_rests_on_refusals(
     assert "list" not in world.asked
 
 
+async def test_a_malformed_rests_on_is_refused_before_any_read(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a malformed `rests_on` reads the repository or the namespaces first, so
+    beside an unknown `repo` it answers an empty list in place of 422."""
+    resolve = AsyncMock(side_effect=AssertionError("read before the request was refused"))
+    monkeypatch.setattr(document_reads, "readable_repo", resolve)
+    monkeypatch.setattr(document_reads, "readable_namespaces", resolve)
+    for scope in ({"stale": True, "repo": "acme/nothing"}, {}):
+        with pytest.raises(ValidationError) as refused:
+            await document_reads.handle_knowledge_list(_input(rests_on="decision:ABC", **scope))
+        assert refused.value.extra == {"reason": "rests_on_invalid"}
+    resolve.assert_not_awaited()
+
+
 def test_repo_term_keeps_a_repository_documents_decision_mark() -> None:
     """Fails when a repository's stale list leaves out its documents' decision marks,
     whose parts name no repository."""
