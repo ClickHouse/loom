@@ -1179,18 +1179,24 @@ def test_a_commit_that_deletes_a_directory_link_an_extends_passes_changes_a_conf
     assert select_projects_for_delta(projects, changed, extended) == projects
 
 
-def test_an_extends_name_that_is_a_link_loop_counts_and_the_next_one_is_read(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("link", "names"),
+    [("base", {"base", "base.json"}), ("x" * 300, {"base", "x" * 300, "base.json"})],
+    ids=["loop", "name-too-long"],
+)
+def test_an_extends_name_typescript_cannot_stat_counts_and_the_next_one_is_read(
+    tmp_path: Path, link: str, names: set[str]
 ) -> None:
-    """TypeScript 5.9.3 passes over `base`, a link to itself, and reads `base.json`: both
-    names count, and a window that edits only `base.json` is a config change."""
+    """TypeScript 5.9.3 passes over `base`, a link to itself or to a name too long for the
+    filesystem, and reads `base.json`: the names on the way count, and a window that edits
+    only `base.json` is a config change."""
     _write(tmp_path, "tsconfig.json", json.dumps({"extends": "./base"}))
     _write(tmp_path, "base.json", "{}")
-    (tmp_path / "base").symlink_to("base")
+    (tmp_path / "base").symlink_to(link)
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", "-A")
     assert _MOD._extended_config(tmp_path / "tsconfig.json", "./base") == tmp_path / "base.json"
-    assert _MOD.extended_configs(tmp_path) == {"base", "base.json"}
+    assert _MOD.extended_configs(tmp_path) == names
     listed = tmp_path / "changed.txt"
     listed.write_bytes(b"base.json\0")
     out = subprocess.run(

@@ -961,23 +961,36 @@ def test_a_change_to_a_config_a_member_extends_converts_every_member(
     assert convert_args[convert_args.index("--base") + 1] == base
 
 
-def test_a_change_to_the_config_read_past_a_link_loop_converts_every_member(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("layout", "link"),
+    [("umbrella", "base"), ("root", "base"), ("root", "x" * 300)],
+    ids=["umbrella-loop", "root-loop", "root-name-too-long"],
+)
+def test_a_change_to_the_config_read_past_a_link_it_cannot_stat_converts_the_index(
+    tmp_path: Path, layout: str, link: str
 ) -> None:
-    """A member extends `../../config/base`, a link to itself, which TypeScript passes over
-    to read `config/base.json`. A window that edits only that file converts every member."""
-    repo = _repo(tmp_path)
-    (repo / "packages/app/tsconfig.json").write_text(
-        json.dumps({"extends": "../../config/base", "include": ["src"]})
+    """A tsconfig extends `config/base`, a link to itself or to a name too long for the
+    filesystem, which TypeScript passes over to read `config/base.json`. A window that
+    edits only that file converts every member, or the root project's whole index."""
+    repo = _repo(tmp_path) if layout == "umbrella" else _root_repo(tmp_path)
+    tsconfig, spec = (
+        ("packages/app/tsconfig.json", "../../config/base")
+        if layout == "umbrella"
+        else ("tsconfig.json", "./config/base")
     )
+    (repo / tsconfig).write_text(json.dumps({"extends": spec, "include": ["src"]}))
     (repo / "config").mkdir()
-    (repo / "config/base").symlink_to("base")
+    (repo / "config/base").symlink_to(link)
     (repo / "config/base.json").write_text('{"compilerOptions": {"moduleResolution": "node"}}')
     base = _commit(repo, "base config")
     (repo / "config/base.json").write_text('{"compilerOptions": {"moduleResolution": "bundler"}}')
     head = _commit(repo, "resolve as a bundler")
     log = _run(tmp_path, repo, base, head)
-    assert _targets(_runs(log)) == ["packages/app", "packages/lib"]
+    runs = _runs(log)
+    if layout == "umbrella":
+        assert _targets(runs) == ["packages/app", "packages/lib"]
+    else:
+        assert len(runs) == 1 and _project_args(runs[0]) == []
     assert (tmp_path / "delta.json").is_file()
     assert "--changed-files" not in _convert_args(log)
 

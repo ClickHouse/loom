@@ -308,7 +308,7 @@ def _unexported(package: Path, subpath: str, manifest: dict[str, Any], ranged: b
     subpath mapped, only when the package's manifest holds no `exports` field at all. A
     `typesVersions` key that matches ends the list."""
     base = package / subpath if subpath else package
-    own = not subpath or ("exports" not in manifest and (base / "package.json").is_file())
+    own = not subpath or ("exports" not in manifest and os.path.isfile(base / "package.json"))
     candidates: list[Path] = []
     if not own:
         mapped, final = _versioned(package, subpath, manifest, ranged, root=manifest)
@@ -543,7 +543,10 @@ def _extended_config(config: Path, spec: str) -> Path | None:
 
     def first(ranged: bool) -> Path | None:
         candidates = _extends_candidates(config, spec, ranged=ranged)
-        return next((path for path in candidates if path.is_file()), None)
+        # `os.path`, not `Path.is_file`: TypeScript passes over a name whose stat fails
+        # for any reason (a link loop, a name too long), where `Path.is_file` raises on
+        # most of them.
+        return next((path for path in candidates if os.path.isfile(path)), None)
 
     found = first(True)
     return found if found == first(False) else None
@@ -825,7 +828,7 @@ def extended_configs(checkout: Path) -> set[str]:
                 found |= _reported_names(path, checkout, root)
             for manifest in _manifests_read(config, spec):
                 found |= _reported_names(manifest, checkout, root)
-            todo += [path for path in candidates if path.is_file()]
+            todo += [path for path in candidates if os.path.isfile(path)]
     return found
 
 
@@ -840,7 +843,7 @@ def _manifests_read(config: Path, spec: str) -> list[Path]:
     found = []
     for parent in (config.parent, *config.parent.parents):
         for directory in dict.fromkeys([name, spec]):
-            if (manifest := parent / "node_modules" / directory / "package.json").is_file():
+            if os.path.isfile(manifest := parent / "node_modules" / directory / "package.json"):
                 found.append(manifest)
     return found
 
@@ -867,16 +870,16 @@ def _reported_names(path: Path, checkout: Path, root: Path) -> set[str]:
         for link in [*reversed(current.parents), current]:
             if not link.is_relative_to(root) or link == root:
                 continue
-            if not link.is_symlink() and not link.exists():
+            if not os.path.islink(link) and not os.path.exists(link):
                 names.add(link.relative_to(root).as_posix())  # deleted, or never there
                 break
-            if link.is_symlink():
+            if os.path.islink(link):
                 names.add(link.relative_to(root).as_posix())
                 target = Path(os.path.normpath(link.parent / os.readlink(link)))
                 todo.append(target / current.relative_to(link))
                 break
     # Not `Path.resolve`: before Python 3.13 it raises on a link loop, a name TypeScript
-    # tries and passes over for the next.
+    # passes over for the next (`_extended_config`).
     if (resolved := Path(os.path.realpath(path))).is_relative_to(root):
         names.add(resolved.relative_to(root).as_posix())
     return names
