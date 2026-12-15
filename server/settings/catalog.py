@@ -7477,6 +7477,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.dedup_resolve": 400,
     # + the source's claim, as knowledge.add's.
     "knowledge.delete": 165,
+    # A reject: the document's claim, the draft, the head and the document's drafts read
+    # under it, the audit row (synchronous) and one insert, as knowledge.upsert's.
+    "knowledge.draft_decide": 165,
     # At most 50 documents, four at a time, in server/knowledge/app/move.py: the clock once
     # a call, then per document about 30 statements (the erasure ledger for both namespaces
     # twice, its claim in both namespaces, not waited for, its rows by (org, namespace,
@@ -8237,6 +8240,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "knowledge.source.worker.commit": {"revoked": 12000},
     # "anchored": as knowledge.add's.
     "knowledge.upsert": {"anchored": 195},
+    # "publish": the draft text embedded and written through knowledge.upsert's path, with
+    # its anchors and marks; skill.decide's figure. Not measured.
+    "knowledge.draft_decide": {"publish": 600},
     # "rewrite": a curator draft's rewrite, which holds one `memory.set` of the reviewer's
     # text: that op's 250 ms on the review's 150 ms. Not measured.
     "learnings.review": {"rewrite": 400},

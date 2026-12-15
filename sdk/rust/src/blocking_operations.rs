@@ -8532,6 +8532,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeCoveringOutput>, crate::CallFailure> {
         self.call("knowledge.covering", &request, options)
     }
+    /// Call `knowledge.draft_decide`.
+    pub fn knowledge_draft_decide(
+        &self,
+        request: crate::KnowledgeDraftDecideInput,
+    ) -> Result<crate::KnowledgeDraftDecideOutput, crate::Error> {
+        self.knowledge_draft_decide_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.draft_decide` with per-request options and metadata.
+    pub fn knowledge_draft_decide_with_options(
+        &self,
+        request: crate::KnowledgeDraftDecideInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeDraftDecideOutput>, crate::CallFailure> {
+        self.call("knowledge.draft_decide", &request, options)
+    }
     /// Call `memory.user_corrections.list`.
     pub fn memory_user_corrections_list(
         &self,

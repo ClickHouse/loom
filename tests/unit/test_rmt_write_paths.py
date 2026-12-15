@@ -142,6 +142,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "document_anchors": ("builder", "test_repository_column_sets_match_schema.py"),
     "document_links": ("builder", "test_repository_column_sets_match_schema.py"),
     "document_link_targets": ("view", "document_link_targets_mv"),
+    "document_drafts": ("builder", "test_repository_column_sets_match_schema.py"),
     "document_marks": ("builder", "test_repository_column_sets_match_schema.py"),
     "document_open_marks": ("builder", "test_repository_column_sets_match_schema.py"),
     "document_parses": ("builder", "test_repository_column_sets_match_schema.py"),
@@ -154,6 +155,10 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "entity_decisions": ("builder", "test_entity_decisions_erasure.py"),
     "entity_edge_memories": ("gap", "memory"),
     "entity_edge_rows": ("builder", "test_triple_row_links.py"),
+    "entity_name_keys": (
+        "insert_once",
+        "every column is in the sort key: a re-insert is the same row",
+    ),
     "entity_summaries": ("gap", "memory"),
     "entity_triple_memories": ("gap", "memory"),
     "entity_triple_rows": ("builder", "test_triple_row_links.py"),

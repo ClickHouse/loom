@@ -465,6 +465,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "memory_schema.approve",
             "memory_schema.propose",
             "memory_schema.register",
+            "knowledge.draft_decide",
             "skill.decide",
             "skill.delete",
             "skill.fork",

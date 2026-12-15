@@ -4083,6 +4083,21 @@ fn knowledge_add() {
         "knowledge.add:note"
     );
     assert_eq!(
+        encoded["draft_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.add:draft_id"
+    );
+    assert_eq!(
+        encoded["content_sha256"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.add:content_sha256"
+    );
+    assert_eq!(
+        encoded["last_decision"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.add:last_decision"
+    );
+    assert_eq!(
         encoded["namespace"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.add:namespace"
@@ -4171,6 +4186,21 @@ fn knowledge_upsert() {
         encoded["note"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.upsert:note"
+    );
+    assert_eq!(
+        encoded["draft_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.upsert:draft_id"
+    );
+    assert_eq!(
+        encoded["content_sha256"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.upsert:content_sha256"
+    );
+    assert_eq!(
+        encoded["last_decision"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.upsert:last_decision"
     );
     assert_eq!(
         encoded["duplicate_of_uri"],
@@ -4510,6 +4540,11 @@ fn knowledge_list() {
         "knowledge.list:next_cursor"
     );
     assert_eq!(
+        encoded["drafts"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.list:drafts"
+    );
+    assert_eq!(
         encoded["checked"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.list:checked"
@@ -4666,6 +4701,31 @@ fn knowledge_get() {
         encoded["protected_prefix"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:protected_prefix"
+    );
+    assert_eq!(
+        encoded["change_note"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:change_note"
+    );
+    assert_eq!(
+        encoded["published_by"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:published_by"
+    );
+    assert_eq!(
+        encoded["your_draft"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:your_draft"
+    );
+    assert_eq!(
+        encoded["draft"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:draft"
+    );
+    assert_eq!(
+        encoded["drafts"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:drafts"
     );
     assert_eq!(
         encoded["as_recorded"],
@@ -18235,6 +18295,25 @@ fn knowledge_covering() {
     let value: clickhouse_loom::KnowledgeCoveringOutput = serde_json::from_str("{\"repo\":\"sample\",\"code_namespace\":\"sample\",\"rows\":[],\"total\":1,\"checked\":{\"repo\":\"sample\",\"state\":\"checked\"}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+}
+#[test]
+fn knowledge_draft_decide() {
+    let value: clickhouse_loom::KnowledgeDraftDecideInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"source_uri\":\"sample\",\"draft_id\":\"sample\",\"decision\":\"publish\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeDraftDecideOutput = serde_json::from_str("{\"outcome\":\"published\",\"revision\":1,\"draft\":{\"draft_id\":\"sample\",\"namespace\":\"sample\",\"source_uri\":\"sample\",\"title\":\"sample\",\"author\":\"sample\",\"author_kind\":\"person\",\"session_id\":\"sample\",\"base_revision\":1,\"content_sha256\":\"sample\",\"state\":\"open\",\"created_at\":\"sample\",\"updated_at\":\"sample\"}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["marks_cleared"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.draft_decide:marks_cleared"
+    );
+    assert_eq!(
+        encoded["outdated_drafts"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.draft_decide:outdated_drafts"
+    );
 }
 #[test]
 fn memory_user_corrections_list() {

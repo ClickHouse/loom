@@ -246,7 +246,7 @@ def _bulk_input(**entry_kwargs) -> MemoryBulkSetInput:
 
 async def _written(table_fn, inp) -> dict[str, list[dict[str, Any]]]:
     ch = _StubCH()
-    await table_fn(inp, [_BulkSetResult(memory_key="fix_login", version=0)], ch=ch, entity_map={})
+    await table_fn(inp, [_BulkSetResult(memory_key="fix_login", version=0)], ch=ch)
     return {t: rows for t, rows, _ in ch.inserts}
 
 
@@ -345,7 +345,7 @@ def _edge_nodes(**facets: list[str]) -> list[str]:
     from server.memory.app.projections import edge_nodes
 
     empty = {"entities": [], "files": [], "concepts": [], "topics": []}
-    return edge_nodes(SimpleNamespace(**{**empty, **facets}), {})
+    return edge_nodes(SimpleNamespace(**{**empty, **facets}))
 
 
 def test_edge_nodes_are_the_entities_and_the_facet_nodes() -> None:

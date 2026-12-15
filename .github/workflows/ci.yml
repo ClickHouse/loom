@@ -1023,8 +1023,10 @@ jobs:
         name: Apply migrations
         id: migrate
         run: python -m server.cli migrate
+      # every part but isolation: the TypeScript rename fixture's tests run under Node's
+      # type stripping (22.18 or later) in whichever part holds them
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: matrix.part == '1'
+        if: matrix.part != 'isolation'
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
@@ -1619,6 +1621,7 @@ jobs:
           tests/integration/test_living_documents_reads.py::test_marks_are_served_under_the_postgres_authority
           tests/integration/test_living_documents_built_from_pg.py
           tests/integration/test_document_suite_requirement.py
+          tests/integration/test_document_drafts.py::test_a_publish_and_a_user_erasure_under_the_postgres_authority
           tests/integration/test_restored_memory_ids.py
           tests/integration/test_instance_consolidation.py
           tests/integration/test_memory_import.py

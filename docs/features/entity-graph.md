@@ -22,6 +22,7 @@ Entity communities are off by default (`LOOM_ENTITY_COMMUNITIES_ENABLED`).
 | `loom.entity_type_rows`                                                  | The accepted type an extraction gave an entity in one row ([entity types](#entity-types)).                                              |
 | `loom.entity_degree`                                                     | Each entity's total co-occurrence degree (`SummingMergeTree`); the hub rules read it.                                                   |
 | `loom.entity_canonical_map`                                              | Mention text → canonical entity.                                                                                                        |
+| `loom.entity_name_keys`                                                  | The blocking keys of each name the map holds, by which a new name's candidates are read.                                                |
 | `loom.entity_communities`                                                | Community id per entity, per level.                                                                                                     |
 | `loom.entity_vectors`, `loom.entity_summaries`                           | Embeddings read by the entity legs of search.                                                                                           |
 | `loom.derived_facts`                                                     | Numeric facts with unit and date, for computed answers in search.                                                                       |
@@ -62,13 +63,19 @@ edges of the entities its writer declared, never its text.
    or markup right after the colon (`Error: the build failed`, ``error:`Timeouts` ``) makes it prose. Pronouns,
    interjections, light verbs and two-character tokens are dropped, and so is text longer than 256 characters as written
    or once normalised (NFKC turns `ﬁ` into `fi`), on write and in an `entity_filter`; a point write refuses such a fact
-   subject or object instead. Within a namespace, a new mention spelled almost like a known entity (`Billing_Service`,
-   `billing service`) joins it when one candidate clearly wins (`loom.entity_canonical_map`). An identifier (a path,
+   subject or object instead. Rows store each name as written, in this canonical form. Within a namespace, a name the
+   alias map (`loom.entity_canonical_map`) has never seen is mapped once: it joins a stored name spelled almost like it
+   (`Billing_Service`, `billing service`) when one candidate clearly wins, or maps to itself. Its candidates are the
+   stored names that share a blocking key with it (`loom.entity_name_keys`): the same compact form or identifier, the
+   same file under a longer root or cut short, the same first or last five characters at a length within two of its
+   own. Spellings one write brings that are all new and differ only in case, `-`, `_` or spaces map to one of them.
+   The namespace's size and the order its names arrived in change no decision. A name with a map row keeps it, so
+   a write never re-points another name, and a new name a person decision names maps to itself. An identifier (a path,
    URL, version, commit or error name) joins only another spelling of itself (`a/server/x.py`, `server/x.py:469` and
    `server/x.py`; never `x.py` and `x.pyi`), and names whose numbers differ stay apart (`shard-12` and `shard-13`,
    `windows 10` and `windows 1.0`, `ghcr.io/acme/api:16` and `ghcr.io/acme/api:15`). A `.js` name without a slash
-   (`node.js`) and a date (`2024/01/05`) are names, not identifiers. A stored mapping that breaks that rule is split the
-   next time a write names the mention; the rows already written keep the entity they were stored with.
+   (`node.js`) and a date (`2024/01/05`) are names, not identifiers. A stored mapping that breaks that rule joins
+   nothing for a read.
 2. **Edges.** Every pair of a memory's entities becomes one observation row, at most 100 pairs per memory.
 3. **Triples.** An extracted fact's relations become triples, at most 8 per memory. Verbs are normalised to
    `lower_snake`. `namespace.register_ontology` (admin) registers preferred entity types, verbs and attributes with a

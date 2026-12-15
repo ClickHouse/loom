@@ -1400,6 +1400,9 @@ type DocumentRulesOut = wire.DocumentRulesOut
 // DocumentTotals is a model used by Loom operations.
 type DocumentTotals = wire.DocumentTotals
 
+// DraftOut is a model used by Loom operations.
+type DraftOut = wire.DraftOut
+
 // ErasureExportInput is the request to erasure.export.
 type ErasureExportInput = wire.ErasureExportInput
 
@@ -1973,6 +1976,12 @@ type KnowledgeDeleteOutput = wire.KnowledgeDeleteOutput
 // KnowledgeDocCluster is a model used by Loom operations.
 type KnowledgeDocCluster = wire.KnowledgeDocCluster
 
+// KnowledgeDraftDecideInput is the request to knowledge.draft_decide.
+type KnowledgeDraftDecideInput = wire.KnowledgeDraftDecideInput
+
+// KnowledgeDraftDecideOutput is the response from knowledge.draft_decide.
+type KnowledgeDraftDecideOutput = wire.KnowledgeDraftDecideOutput
+
 // KnowledgeEntryRefusal is a model used by Loom operations.
 type KnowledgeEntryRefusal = wire.KnowledgeEntryRefusal
 
@@ -2509,6 +2518,9 @@ type KnowledgeVectorSearchStatusInput = wire.KnowledgeVectorSearchStatusInput
 
 // KnowledgeVectorSearchStatusOutput is the response from knowledge.vector_search_status.
 type KnowledgeVectorSearchStatusOutput = wire.KnowledgeVectorSearchStatusOutput
+
+// LastDecisionOut is a model used by Loom operations.
+type LastDecisionOut = wire.LastDecisionOut
 
 // LearningEntry is a model used by Loom operations.
 type LearningEntry = wire.LearningEntry
@@ -7843,6 +7855,17 @@ func (s KnowledgeService) Delete(ctx context.Context, sourceURI string, opts ...
 	return callOperation[KnowledgeDeleteOutput](s.client, ctx, "knowledge.delete", in)
 }
 
+// DraftDecide calls knowledge.draft_decide.
+func (s KnowledgeService) DraftDecide(ctx context.Context, in KnowledgeDraftDecideInput) (*KnowledgeDraftDecideOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeDraftDecideOutput](s.client, ctx, "knowledge.draft_decide", in)
+}
+
 // Formats calls knowledge.formats.
 // Use WithInput to supply additional request fields.
 func (s KnowledgeService) Formats(ctx context.Context, opts ...Option[KnowledgeFormatsInput]) (*KnowledgeFormatsOutput, error) {
@@ -12461,6 +12484,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.dedup_list":                   {idempotent: true, readOnly: false},
 	"knowledge.dedup_resolve":                {idempotent: true, readOnly: false},
 	"knowledge.delete":                       {idempotent: true, readOnly: false},
+	"knowledge.draft_decide":                 {idempotent: true, readOnly: false},
 	"knowledge.formats":                      {idempotent: true, readOnly: true},
 	"knowledge.gaps.draft":                   {idempotent: true, readOnly: false},
 	"knowledge.gaps.list":                    {idempotent: true, readOnly: false},

@@ -208,15 +208,28 @@ A page's rows are its `rows`, else its `results`. Reading stops when a page has 
 
 The typed memory calls of the first version of the gem remain:
 
-| Call                                                     | Answers                                                            |
-| -------------------------------------------------------- | ------------------------------------------------------------------ |
-| `set(key, value, memory_type: nil, tags: nil)`           | `memory_id`, `version`, `content_sha256`, `status`, `noop`         |
-| `get(key)`                                               | `found`, `memory_id`, `value`, `memory_type`, `version`, `tags`    |
-| `search(query, top_k: nil, memory_type: nil, tags: nil)` | `results`: hits with `memory_key`, `content_excerpt`, `similarity` |
-| `delete(key)`                                            | `found`, `tombstoned`, `version`                                   |
+| Call                                                     | Answers                                                                                               |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `set(key, value, memory_type: nil, tags: nil)`           | `memory_id`, `version`, `content_sha256`, `status`, `noop`                                            |
+| `get(key)`                                               | `found`, `memory_id`, `value`, `memory_type`, `version`, `tags`                                       |
+| `search(query, top_k: nil, memory_type: nil, tags: nil)` | `results`: hits with `memory_key`, `content_excerpt`, `similarity`; `degraded`: one note per fallback |
+| `delete(key)`                                            | `found`, `tombstoned`, `version`                                                                      |
 
 `value` is plain text or any Hash, Array or scalar. A missing key is not an error: `get`
 answers with `found` false.
+
+The shorthands take only the keywords shown. Every other field goes through the group
+method, the past-time fields (`known_as_of`, `as_of`, `as_of_basis`, `stated_dates_only`,
+`version`) and the review fields (`reviewed_only`, `include_proposed`, `proposed`,
+`citations`) among them. The group method returns the answer as a Hash:
+
+```ruby
+out = client.memory.search(query: "deploy window", known_as_of: "2030-01-01T09:00:00Z", reviewed_only: true)
+out["results"]
+out["degraded"]
+```
+
+`client.call("memory.search", { ... })` sends the same fields by name.
 
 ## Retries
 

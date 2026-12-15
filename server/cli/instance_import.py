@@ -1283,10 +1283,10 @@ async def _write_memories(run: _Run, d: NsDecision, kept: list[Any]) -> None:
             # The alias map is the source's resolution, which the bundle leaves behind:
             # built again from the names the rows carry, as their writes built it.
             await resolve_entities_for_write(
-                run.ch,
-                org=d.target_org,
-                namespace=d.target,
-                entity_texts=[e for r in rows for e in r.get("entities") or ()],
+                d.target_org,
+                d.target,
+                [e for r in rows for e in r.get("entities") or ()],
+                ch=run.ch,
             )
         run.count(d, "memories", len(rows))
 

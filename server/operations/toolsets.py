@@ -39,6 +39,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "knowledge.corrections.apply",
         # A person undoes their own import from the CLI; an agent never removes imported history.
         "conversation.undo_import",
+        # A decision on a document draft is a person's, made outside the chat.
+        "knowledge.draft_decide",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",

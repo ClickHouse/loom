@@ -95,6 +95,10 @@ class DocumentRow(BaseModel):
     protected_by: str = ""
     protected_at: datetime | None = None
     protected_channel: str = ""
+    # What the revision's write changes and why, as sent; and the person who published it
+    # from an agent's draft ('' for a direct write). Neither passes to the next revision.
+    change_note: str = ""
+    published_by: str = ""
 
 
 def _hydrate(row: dict[str, Any]) -> DocumentRow:
@@ -140,6 +144,8 @@ def _hydrate(row: dict[str, Any]) -> DocumentRow:
         protected_by=row.get("protected_by") or "",
         protected_at=row.get("protected_at"),
         protected_channel=row.get("protected_channel") or "",
+        change_note=row.get("change_note") or "",
+        published_by=row.get("published_by") or "",
     )
 
 
@@ -454,7 +460,8 @@ async def _read(
                revision, toString(format) AS format, artifact_sha256, parser, coverage,
                ingestion_id, access_json, auto_anchors_off, hidden_checked, hidden_json,
                hidden_visible, hidden_visible_by, hidden_visible_at, hidden_reviewed,
-               check_off, protected_by, protected_at, protected_channel"""
+               check_off, protected_by, protected_at, protected_channel, change_note,
+               published_by"""
     )
     return await ch.query_all(
         f"""
@@ -1486,6 +1493,8 @@ DOCUMENT_COLUMNS: tuple[str, ...] = (
     "protected_by",
     "protected_at",
     "protected_channel",
+    "change_note",
+    "published_by",
 )
 
 _REQUIRED_DOCUMENT_COLUMNS = ("org", "namespace", "source_uri", "content", "version")
@@ -1505,6 +1514,9 @@ STICKY_COLUMNS: tuple[str, ...] = (
     "protected_at",
     "protected_channel",
 )
+# Columns of one revision's text write: a rewrite of the same text (a metadata edit, a
+# delete, a move) keeps them, a write of new text that sets none stores ''.
+PER_REVISION_COLUMNS: tuple[str, ...] = ("change_note", "published_by")
 
 # A version row carries any column of the live table this build does not write
 # (server/core/rmt_carry.py): a later build's columns survive this build's
@@ -1556,6 +1568,8 @@ class DocumentInsertRow(TypedDict):
     protected_by: str
     protected_at: datetime | None
     protected_channel: str
+    change_note: str
+    published_by: str
 
 
 def row_of(row: DocumentInsertRow) -> DocumentRow:
@@ -1607,11 +1621,11 @@ def build_document_row(
 
     loom.documents is ReplacingMergeTree(version): a version row that omits a
     column resets it for every FINAL reader. The row starts from the schema
-    defaults, then takes the columns of `existing` in `_CARRIED` (carry-forward),
-    then `fields`. A row built without `existing` is a text write over `prior`, the
-    row it replaces (None for a new address), whose sticky columns it keeps. A row
-    built from `existing` with other text and no spans of its own stores none
-    (`hidden_json`, `hidden_checked`): they describe `existing`'s text.
+    defaults, then takes the columns of `existing` in `_CARRIED` (carry-forward; new text
+    leaves the PER_REVISION_COLUMNS unset), then `fields`. A row built without `existing`
+    is a text write over `prior`, the row it replaces (None for a new address), whose
+    sticky columns it keeps. A row built from `existing` with other text and no spans of
+    its own stores none (`hidden_json`, `hidden_checked`): they describe `existing`'s text.
     `content_sha256` is not settable: it is recomputed from the row's final title +
     content, the hash knowledge.add / upsert dedup on. A tombstone takes no permission
     list: one passed `access_json` is refused.
@@ -1655,9 +1669,13 @@ def build_document_row(
         "protected_by": "",
         "protected_at": None,
         "protected_channel": "",
+        "change_note": "",
+        "published_by": "",
     }
     if existing is not None:
         row.update({c: getattr(existing, c) for c in _CARRIED})
+        if fields.get("content", existing.content) != existing.content:
+            row.update({c: "" for c in PER_REVISION_COLUMNS})
     elif isinstance(prior, _Unset):
         raise TypeError("a text write names the row it replaces; prior=None for a new address")
     else:

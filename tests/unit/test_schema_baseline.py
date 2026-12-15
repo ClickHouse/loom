@@ -290,7 +290,10 @@ def test_the_journal_files() -> None:
         "237_slack_source_gate.sql",
         "238_document_protection.sql",
         "239_run_checks.sql",
-        "240_session_erasure_receipts.sql",
+        "240_entity_name_keys.sql",
+        "241_document_review_policy.sql",
+        "242_document_drafts.sql",
+        "243_session_erasure_receipts.sql",
     ]
 
 

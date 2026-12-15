@@ -205,6 +205,7 @@ UNBOUNDED: dict[str, str] = {
 HAND_WRITTEN_LRU: dict[str, str] = {
     "server/core/ratelimit.py::buckets": "limiter: per-key state of a rate limiter",
     "server/router/limits.py::self._calls": "limiter: per-key state of a rate limiter",
+    "server/clients/slack.py::times": "limiter: per-token pacing of Slack's rate limits",
     "server/router/app.py::self._placed": "per-org: one placement per org the router routes",
     "server/core/org_quota.py::_hints": "per-org: the orgs seen at a limit; a dropped one is refused at its commit instead",
     "server/code/app/anchor_reads.py::self": "a parsed-file map built per follow pass",

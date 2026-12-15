@@ -21,7 +21,7 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 AGENT, PERSON = "process:ci-bot", "human:dana"
 AT = datetime(2026, 1, 2, 3, 4, 5)
 RULES = dr.ReviewRules(
-    (
+    protected_prefixes=(
         dr.ProtectedPrefix("policies/", "human:ada", AT),
         dr.ProtectedPrefix("policies/hr/", "human:bo", AT),
     )
@@ -72,7 +72,7 @@ def test_a_protected_document_names_its_protector_and_the_prefix_covering_it() -
 
 
 def test_the_empty_prefix_covers_every_address() -> None:
-    rules = dr.ReviewRules((dr.ProtectedPrefix("", "human:ada", AT),))
+    rules = dr.ReviewRules(protected_prefixes=(dr.ProtectedPrefix("", "human:ada", AT),))
     assert dr.covering_prefix("anything", rules.protected_prefixes) == rules.protected_prefixes[0]
     assert dr.covering_prefix("x", RULES.protected_prefixes) is None
     verdict = dr.decide("knowledge.upsert", actor=AGENT, owner_kind="loom", uri="x", rules=rules)
@@ -160,5 +160,5 @@ def test_a_kept_prefix_keeps_its_setter_and_an_added_one_is_stamped() -> None:
     assert (cleared.stored, cleared.removed) == ((), ("a/",))
     assert not review_rules.prefixes_change(stored, ("a/",), actor=PERSON, at=now).changed
     assert review_rules.review_rules_of(stored) == dr.ReviewRules(
-        (dr.ProtectedPrefix("a/", "human:ada", AT),)
+        protected_prefixes=(dr.ProtectedPrefix("a/", "human:ada", AT),)
     )

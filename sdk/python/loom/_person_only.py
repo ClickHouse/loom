@@ -16,10 +16,14 @@ from urllib.parse import urlsplit
 
 from loom.cli_docs import confirm_on_terminal, on_terminal, warn
 
+# An op only a person calls, with what it does.
+PERSON_ONLY_OPS: Mapping[str, str] = {
+    "knowledge.draft_decide": "it publishes or rejects an agent's document draft",
+}
 # The fields only a person sends, by op.
 PERSON_ONLY_FIELDS: Mapping[str, tuple[str, ...]] = {
     "knowledge.update_metadata": ("protected", "hidden_visible"),
-    "namespace.register": ("protected_prefixes",),
+    "namespace.register": ("protected_prefixes", "document_review"),
 }
 LIMIT_TEXT = (
     "Loom tells a person from an agent by token kind only: sign-in, loom login and "
@@ -27,26 +31,34 @@ LIMIT_TEXT = (
     "agent that can run commands as you (a shell holding your loom login session) acts as "
     "you, and review does not stop it. Give agents their own tokens."
 )
-SINGLE_USER_TEXT = "On this single-user server, protection holds against MCP calls only."
+SINGLE_USER_TEXT = (
+    "On this single-user server, protection and Agent drafts hold against MCP calls only."
+)
 PROMPT = "{cmd}: {reason}. Send it as you? [y/N] "
 # The ops that record the client a person decided from.
-CHANNEL_OPS = frozenset({"knowledge.update_metadata"})
+CHANNEL_OPS = frozenset({"knowledge.update_metadata", "knowledge.draft_decide"})
 
 
 def person_only_reason(op: str, body: Mapping[str, Any]) -> str:
     """What the call does that only a person does; '' when nothing."""
+    if op in PERSON_ONLY_OPS:
+        return PERSON_ONLY_OPS[op]
     sent = [f for f in PERSON_ONLY_FIELDS.get(op, ()) if body.get(f) is not None]
     return f"it sets {', '.join(sent)}" if sent else ""
 
 
 async def agent_would_be_refused(agent: Any, org: str, namespace: str, source_uri: str) -> bool:
     """Whether the server refuses an agent's change of the document: a person protected
-    it, or a protected prefix covers it. Asked before a confirm, which a person's
-    session would otherwise send past the protection."""
+    it, a protected prefix covers it, or Agent drafts holds in its namespace. Asked
+    before a confirm, which a person's session would otherwise send past the review."""
     body = {"org": org, "namespace": namespace, "source_uri": source_uri}
     # one line of text: only the answer's `protected` is read
     got = await agent.call("knowledge.get", {**body, "lines": {"start": 1, "end": 1}})
-    return bool(got.get("protected"))
+    if got.get("protected"):
+        return True
+    space = await agent.call("namespace.get", {"org": org, "namespace": namespace})
+    rules = space.get("document_rules") or {}
+    return str(rules.get("document_review") or "off") != "off"
 
 
 async def refusal_reason(agent: Any, op: str, body: Mapping[str, Any]) -> str:
@@ -57,7 +69,7 @@ async def refusal_reason(agent: Any, op: str, body: Mapping[str, Any]) -> str:
         org = str(body.get("org") or agent.org)
         namespace = str(body.get("namespace") or agent.namespace)
         if await agent_would_be_refused(agent, org, namespace, str(body["source_uri"])):
-            return "it confirms a protected document"
+            return "it confirms a document an agent may not change"
     return ""
 
 

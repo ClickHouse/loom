@@ -78,11 +78,13 @@ _USER_DOCUMENT_TABLES = ("loom.chunks", "loom.documents")
 
 def _predicate(table: str, scope_type: str) -> str | None:
     """The rows of `table` a scope (namespace|user_id) counts; None when it counts none.
-    A table the census leaves out is counted by its namespace column."""
+    A table the census leaves out is counted by its namespace column. A user's documents
+    are the ones they wrote: the census also counts others' documents that name them,
+    which an erasure rewrites and never stamped."""
     pred = census.scope_predicate(table, scope_type)
     if scope_type == "namespace":
         return ns_list_predicate(pred or NS_EQ)
-    return pred
+    return UID if pred is not None and table in _USER_DOCUMENT_TABLES else pred
 
 
 async def count_stamped(

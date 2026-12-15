@@ -3,7 +3,11 @@ record (`loom.document_parses`), its anchors (`loom.document_anchors`), its stal
 section marks (`loom.document_open_marks`, `loom.document_marks`,
 `loom.document_mark_events`) and the documents it was built from (`loom.document_links`
 and its reverse index, `loom.document_link_targets`). Each holds document text (section
-paths, declarations, addresses) and the identity of the writer.
+paths, declarations, addresses) and the identity of the writer. And agents' held edits
+(`loom.document_drafts`): a draft the user wrote, decided or authorized goes whole, every
+version at once. A document someone else wrote keeps its rows, with ERASED in place of
+the user where it names them as the person who published its revision from a draft,
+protected it or chose the hidden passages its readers are served.
 
 An edge declared outside the scope that names a document inside it is scrubbed first: a
 new version names nothing (no address, key, owner or hash), so the page keeps its edge
@@ -39,9 +43,22 @@ from server.core.ch import sequential_reads
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.erasure.domain.scopes import ERASED
 from server.erasure.store.census import _count_deadline
-from server.erasure.store.mutations import delete_scoped, ns_list_predicate, run_lightweight_delete
-from server.erasure.store.predicates import NS_EQ, NS_IN, label_actors
+from server.erasure.store.mutations import (
+    count_then_mutate,
+    delete_scoped,
+    ns_list_predicate,
+    run_lightweight_delete,
+)
+from server.erasure.store.predicates import (
+    DRAFT_PERSON,
+    NS_EQ,
+    NS_IN,
+    PERSON_COLUMNS,
+    label_actors,
+    names_user,
+)
 from server.erasure.store.steps_principals import NEW_VERSION, rewrite_live_rows
 from server.knowledge.domain.anchor_check import CURSOR_NS, LINKS_CURSOR
 
@@ -56,6 +73,10 @@ LINKS, LINK_TARGETS = "loom.document_links", "loom.document_link_targets"
 LINK_TABLES = (LINKS, LINK_TARGETS)
 # a namespace's anchor rules: configuration with its setters' names, no document text
 RULES = "loom.document_rules"
+# agents' held edits of documents, keyed by draft; every version holds the whole text
+DRAFTS = "loom.document_drafts"
+# the documents, whose `PERSON_COLUMNS` a user erasure blanks
+DOCUMENTS = "loom.documents"
 # each keyed table's ORDER BY after `org`; the events are rows of their own, not versions
 SORT_KEYS: dict[str, tuple[str, ...]] = {
     PARSES: ("namespace", "source_uri"),
@@ -284,9 +305,9 @@ async def scrub_rules(
     ch: _CHClient | None = None,
 ) -> int:
     """Rewrite the document rules rows that name the user, as the last setter's identity,
-    as the setter of a switch or as the setter of a protected prefix, with those names
-    blank (the prefix stays protected); with `before`, only rows written before that
-    time. The rows rewritten. A setter is stored case-folded
+    as the setter of a switch, of Agent drafts or of a protected prefix, with those names
+    blank (the prefix stays protected, the policy as set); with `before`, only rows
+    written before that time. The rows rewritten. A setter is stored case-folded
     (`server.knowledge.app.document_rules.review_setter`), as `label_actors` spells the
     user's principals."""
     params: dict[str, Any] = {
@@ -296,16 +317,20 @@ async def scrub_rules(
     }
     user = _USER_IN
     set_by = "auto_anchors_set_by IN {actors:Array(String)}"
+    review_by = "review_set_by IN {actors:Array(String)}"
     updated_by = "updated_by IN {actors:Array(String)}"
     prefix_by = "arrayExists(p -> has({actors:Array(String)}, p.set_by), protected_prefixes)"
+    names = f"{user} OR {set_by} OR {review_by} OR {updated_by} OR {prefix_by}"
     cut = _written_before(before, params)
     return await rewrite_live_rows(
         RULES,
-        f"org = {{org:String}} AND ({user} OR {set_by} OR {updated_by} OR {prefix_by}){cut}",
+        f"org = {{org:String}} AND ({names}){cut}",
         f"if({user}, '-', agent) AS agent, if({user}, '-', user_id) AS user_id,"
         f" if({user}, '-', session_id) AS session_id,"
         f" if({set_by}, '', auto_anchors_set_by) AS auto_anchors_set_by,"
         f" if({set_by}, '', auto_anchors_channel) AS auto_anchors_channel,"
+        f" if({review_by}, '', review_set_by) AS review_set_by,"
+        f" if({review_by}, '', review_channel) AS review_channel,"
         f" if({updated_by}, '', updated_by) AS updated_by,"
         " arrayMap(p -> (p.prefix, if(has({actors:Array(String)}, p.set_by), '', p.set_by),"
         f" p.set_at), protected_prefixes) AS protected_prefixes, {NEW_VERSION} AS version",
@@ -342,6 +367,138 @@ async def scrub_repository_setters(
         params,
         ch or _default_client(),
     )
+
+
+async def delete_drafts_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    before: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> int:
+    """Delete every draft of the namespace (or namespaces), or with `before` only the
+    versions written before that time. The rows deleted."""
+    params: dict[str, Any] = {"ns": namespace}
+    where = NS_EQ
+    if before is not None:
+        params["cut"], where = before, f"{NS_EQ} AND {_BEFORE}"
+    return await delete_scoped(DRAFTS, org=org, scope_where=where, params=params, ch=ch)
+
+
+async def delete_drafts_by_user(
+    org: str,
+    spellings: Sequence[str],
+    *,
+    before: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> int:
+    """Delete every version of each draft the user wrote, decided or authorized
+    (`DRAFT_PERSON`; `spellings` lower-cased), as many drafts a statement as one
+    parameter binds, so FINAL serves no older version; with `before`, only the versions
+    written before that time of the drafts one of those names the user. The rows
+    deleted."""
+    ch = ch or _default_client()
+    cut = f" AND {_BEFORE}" if before is not None else ""
+    params: dict[str, Any] = {"org": org, "spellings": list(spellings)}
+    keyed: dict[str, Any] = {"org": org}
+    if before is not None:
+        params["cut"] = keyed["cut"] = before
+    with sequential_reads():
+        found = await query_all_sliced(
+            ch,
+            f"SELECT DISTINCT draft_id FROM {DRAFTS}"
+            f" WHERE org = {{org:String}} AND {DRAFT_PERSON}{cut}",
+            params,
+            "spellings",
+        )
+    ids = sorted({str(r["draft_id"]) for r in found})
+    n = 0
+    for part in chunks(ids):
+        where = f"org = {{org:String}} AND draft_id IN {{ids:Array(UUID)}}{cut}"
+        n += await _delete_rows(ch, DRAFTS, where, keyed | {"ids": part})
+    return n
+
+
+async def count_drafts_before(
+    org: str,
+    scope_type: str,
+    scope: str | Sequence[str],
+    *,
+    spellings: Sequence[str],
+    verified_at: datetime,
+    ch: _CHClient | None = None,
+) -> int:
+    """The draft versions in a completed erasure's scope written before its census
+    (`verified_at`): a namespace's, or those naming the user under any of `spellings`."""
+    if scope_type == "namespace":
+        where = ns_list_predicate(NS_EQ) if not isinstance(scope, str) else NS_EQ
+        params: dict[str, Any] = {"ns": scope if isinstance(scope, str) else list(scope)}
+    else:
+        where, params = DRAFT_PERSON, {"spellings": list(spellings)}
+    params |= {"org": org, "cut": verified_at}
+    with _count_deadline(scope_type), sequential_reads():
+        row = await (ch or _default_client()).query_one(
+            f"SELECT count() AS n FROM {DRAFTS}"
+            f" WHERE org = {{org:String}} AND {where} AND {_BEFORE}",
+            params,
+        )
+    return int((row or {}).get("n") or 0)
+
+
+def _people(before: datetime | None) -> dict[str, str]:
+    """The predicate of a document version naming the user in each of `PERSON_COLUMNS`;
+    with a cut (`{cut}`), one set before it. Every later version carries them, a
+    revision's publisher with the time of its text write (`ingested_at`)."""
+    if before is None:
+        return {column: names_user(column) for column in PERSON_COLUMNS}
+    return {
+        column: f"({names_user(column)} AND {set_at} < {{cut:DateTime64(3)}})"
+        for column, set_at in PERSON_COLUMNS.items()
+    }
+
+
+async def scrub_document_people(
+    org: str,
+    spellings: Sequence[str],
+    *,
+    before: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> int:
+    """Stand ERASED in for the user on every version of each document, of any writer,
+    that names them (`spellings`, lower-cased) in one of `PERSON_COLUMNS`; with `before`,
+    only for a name set before that time (`_people`). The document stays protected, its
+    revision still reads as published from a draft and its reviewed passages stay
+    served. The rows rewritten."""
+    params: dict[str, Any] = {"org": org, "spellings": list(spellings)}
+    if before is not None:
+        params["cut"] = before
+    named = _people(before)
+    where = f"org = {{org:String}} AND ({' OR '.join(named.values())})"
+    erased = ", ".join(f"{c} = if({p}, '{ERASED}', {c})" for c, p in named.items())
+    return await count_then_mutate(
+        DOCUMENTS,
+        count_where=where,
+        mutation=f"UPDATE {erased}",
+        mutation_where=where,
+        params=params,
+        final=False,  # every version, so FINAL serves no older one that names the user
+        ch=ch,
+    )
+
+
+async def count_document_people_before(
+    org: str, spellings: Sequence[str], *, verified_at: datetime, ch: _CHClient | None = None
+) -> int:
+    """The document versions that name the user in one of `PERSON_COLUMNS` set before a
+    completed user erasure's census (`verified_at`)."""
+    params = {"org": org, "spellings": list(spellings), "cut": verified_at}
+    with _count_deadline("user"), sequential_reads():
+        row = await (ch or _default_client()).query_one(
+            f"SELECT count() AS n FROM {DOCUMENTS}"
+            f" WHERE org = {{org:String}} AND ({' OR '.join(_people(verified_at).values())})",
+            params,
+        )
+    return int((row or {}).get("n") or 0)
 
 
 def _document(table: str, key: tuple[str, ...]) -> tuple[str, str]:

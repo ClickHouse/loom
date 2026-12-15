@@ -55,6 +55,21 @@ func main() {
 }
 ```
 
+`Set`, `Get`, `Search` and `Delete` on the client take the common inputs:
+`SetOptions{MemoryType, Tags}` and `SearchOptions{TopK, MemoryType, Tags}`.
+`Search` returns the hits and `Degraded`, one note for each fallback the answer
+was served from. Every other input is on the
+[grouped method](#grouped-operations), the past-time inputs (`known_as_of`,
+`as_of`, `as_of_basis`, `stated_dates_only`, `version`) and the review inputs
+(`reviewed_only`, `include_proposed`, `proposed`, `citations`) among them:
+
+```go
+out, err := c.Memory.Search(ctx, "deploy window", loom.WithInput(loom.MemorySearchInput{
+	KnownAsOf:    loom.Some("2030-01-01T09:00:00Z"),
+	ReviewedOnly: loom.Ptr(true),
+}))
+```
+
 ## List code repositories
 
 Run the [repository inventory example](examples/listrepos/main.go) from this

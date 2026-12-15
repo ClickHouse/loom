@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, decideSkill, listGrants, type MyNamespaceEntry, type SkillState } from "../../api";
@@ -144,5 +144,65 @@ describe("Archive a skill", () => {
       "no revision of this skill was ever served, so there is nothing to archive",
     );
     expect(onArchived).not.toHaveBeenCalled();
+  });
+
+  const noteField = () => screen.getByRole("textbox", { name: "Note (optional)" }) as HTMLTextAreaElement;
+
+  // Fails if the reason an administrator typed is not sent with the decision, is sent
+  // untrimmed, or if the field says nothing of what the note is for.
+  it("sends the note with the archive", async () => {
+    const user = userEvent.setup();
+    const { onArchived } = control();
+    await user.click(screen.getByRole("button", { name: "Archive…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Archive deploy-notes?" });
+    expect(noteField()).toHaveAccessibleDescription("Why the skill is archived.");
+    // After who stops being served, before the outcome.
+    const readers = await within(dialog).findByRole("list", { name: "Who can read this namespace" });
+    expect(readers.compareDocumentPosition(noteField()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.change(noteField(), { target: { value: "  Replaced by the runbook.  " } });
+    expect(await axeViolations(dialog)).toEqual([]);
+    await user.click(within(dialog).getByRole("button", { name: "Archive" }));
+    await waitFor(() => expect(onArchived).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(decideSkill).mock.calls).toEqual([
+      [{ org: "dev", namespace: "ns" }, "deploy-notes", { decision: "archive", note: "Replaced by the runbook." }],
+    ]);
+  });
+
+  // Fails if a note the server would refuse for its length can be sent with an archive,
+  // or if the button does not say why it is off.
+  it("keeps Archive off while the note is too long", async () => {
+    const user = userEvent.setup();
+    control();
+    await user.click(screen.getByRole("button", { name: "Archive…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Archive deploy-notes?" });
+    const archive = within(dialog).getByRole("button", { name: "Archive" });
+    fireEvent.change(noteField(), { target: { value: "a".repeat(501) } });
+    expect(archive).toHaveAttribute("aria-disabled", "true");
+    expect(archive).toHaveAccessibleDescription("The note is over 500 characters.");
+    await user.click(archive);
+    expect(vi.mocked(decideSkill)).not.toHaveBeenCalled();
+    fireEvent.change(noteField(), { target: { value: "a".repeat(500) } });
+    expect(archive).not.toHaveAttribute("aria-disabled");
+  });
+
+  // Fails if a refusal of the note closes the dialog, hides the server's reason, or drops
+  // the note the person would correct.
+  it("keeps the dialog and the note when the server refuses the archive", async () => {
+    vi.mocked(decideSkill).mockRejectedValueOnce(
+      new ApiError({ status: 422, code: "VALIDATION_ERROR", message: "note holds a hidden character" }),
+    );
+    const user = userEvent.setup();
+    const { onArchived } = control();
+    await user.click(screen.getByRole("button", { name: "Archive…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Archive deploy-notes?" });
+    fireEvent.change(noteField(), { target: { value: "Replaced by the runbook." } });
+    await user.click(within(dialog).getByRole("button", { name: "Archive" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("note holds a hidden character");
+    expect(noteField().value).toBe("Replaced by the runbook.");
+    expect(onArchived).not.toHaveBeenCalled();
+
+    await user.click(within(dialog).getByRole("button", { name: "Archive" }));
+    await waitFor(() => expect(onArchived).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(decideSkill).mock.calls[1][2]).toEqual({ decision: "archive", note: "Replaced by the runbook." });
   });
 });

@@ -35,8 +35,10 @@ module ClickHouse
     # One ranked memory of a search.
     SearchHit = Struct.new(:memory_key, :memory_type, :content_excerpt, :similarity, :version, keyword_init: true)
 
-    # What memory.search answers: the ranked +results+, best first.
-    SearchResult = Struct.new(:results, keyword_init: true)
+    # What memory.search answers: the ranked +results+, best first, and +degraded+, one
+    # "provider: effect (kind)" note per fallback the answer was served from, empty when
+    # there was none.
+    SearchResult = Struct.new(:results, :degraded, keyword_init: true)
 
     # What memory.delete answers. +found+ is false when no live row of the key exists
     # in the namespace; +tombstoned+ is true when a tombstone was written over one.
@@ -201,7 +203,7 @@ module ClickHouse
           SearchHit.new(memory_key: h["memory_key"], memory_type: h["memory_type"],
                         content_excerpt: h["content_excerpt"], similarity: h["similarity"], version: h["version"])
         end
-        SearchResult.new(results: hits)
+        SearchResult.new(results: hits, degraded: Array(out["degraded"]))
       end
 
       # Tombstones the live row of +key+, tried under the client's agent first, then the

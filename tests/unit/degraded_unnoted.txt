@@ -146,10 +146,13 @@ server/knowledge/app/connected_restore.py::offline_refusal::1                   
 server/knowledge/app/conversations.py::_embed_turn::1                                  write  # conversation.append: the turn is stored; its embedding row records the failure
 server/knowledge/app/corrections_apply.py::_resolve::1                                 write  # the resolve of a report after its fix is published; the answer's own line for the report says resolve_failed
 server/knowledge/app/datasets.py::_forget_quietly::1                                   write  # a snapshot the approval no longer serves; an erasure deletes it
+server/knowledge/app/document_effects.py::_outdate_drafts::1                           write  # a published write's drafts effect: the write stands, and a draft it missed reads outdated anyway
 server/knowledge/app/document_effects.py::_wave::1                                     write  # a published write's anchoring: the write stands, the failure is counted deferred and the next parse repairs it
 server/knowledge/app/document_effects.py::_with_sources::1                             write  # naming a stored write's sources: its marks name them source:unavailable and the write stands
 server/knowledge/app/document_effects.py::_write_effects::1                            write  # other documents' marks after a stored write (pages built from it, marks its replaces edges close): the write stands and the links leg repairs them
 server/knowledge/app/document_effects.py::guarded::1                                   write  # a move's or restore's carried code state: the write stands, the failure is counted deferred and its effects anchor afresh
+server/knowledge/app/drafts.py::_dry_run::1                                            write  # the draft is stored without its publish dry run; its publish closes no part and anchors at the tip
+server/knowledge/app/drafts.py::_token_creator::1                                      telemetry  # the decision's audit row names no token creator when the service-account registry is unread
 server/knowledge/app/extractors.py::capabilities_refresh_loop::1                       logged_only_nonanswer  # the hidden-text snapshot's refresh loop: a failed refresh is logged, and health and ops.capabilities keep the last snapshot
 server/knowledge/app/extractors.py::refresh_hidden_text_routes.read::timeout::1        answer  # a service not read in time is kept with hidden_text None, the value ops.capabilities answers for a route whose capabilities were not read
 server/knowledge/app/gaps.py::_insert::1                                               telemetry  # the background gap-miss insert; the search answered before it ran
@@ -280,7 +283,6 @@ server/memory/app/bulk_set.py::_bulk_mark_same_key::1                           
 server/memory/app/bulk_set.py::_bulk_namespace_row::1                                  cache_fallback
 server/memory/app/bulk_set.py::_bulk_post_insert_links::1                              write
 server/memory/app/bulk_set.py::_bulk_record_write_metrics::1                           telemetry
-server/memory/app/bulk_set.py::_bulk_resolve_entities::1                               write
 server/memory/app/bulk_set.py::_bulk_run_projections._projection._run::1               write
 server/memory/app/bulk_set.py::_bulk_settle_verdicts::1                                write
 server/memory/app/bulk_set.py::_bulk_settle_verdicts::2                                write
@@ -372,8 +374,8 @@ server/memory/app/embedder_calibration.py::get_namespace_calibration_stored_key:
 server/memory/app/embedder_calibration.py::publish_calibration::1                      write
 server/memory/app/embedder_calibration.py::refresh_shared::1                           logged_only_nonanswer
 server/memory/app/entity_communities.py::_compute_namespace::1                         logged_only_nonanswer
+server/memory/app/entity_resolution.py::_in_window::1                                  write
 server/memory/app/entity_resolution.py::resolve_entities_for_write::1                  write
-server/memory/app/entity_resolution.py::resolve_entities_for_write::2                  write
 server/memory/app/event_coverage_gaps.py::refresh::1                                   logged_only_nonanswer  # the registry refresh timer's coverage-gap snapshot keeps its last reading
 server/memory/app/evidence_turns.py::_reach::1                                         noted_by_caller  # returns the error: evidence_rows notes memory.evidence: turn_links_unread through _unlinked if a row names a thread
 server/memory/app/expiry.py::_after_expiry::1                                          write
@@ -461,7 +463,6 @@ server/memory/app/profile_search.py::queue_profile_reembed::1                   
 server/memory/app/profile_search.py::reembed_after_write::1                            write
 server/memory/app/profile_search.py::schedule_reembed_after_write::1                   write
 server/memory/app/projection_errors.py::record_input_projection_failure::1             write
-server/memory/app/projections.py::resolve_projection_entity_map::1                     write
 server/memory/app/promote.py::handle_memory_promote::1                                 write
 server/memory/app/proposals.py::_surface_conflicts::1                                  write
 server/memory/app/proposals.py::policy_for::1                                          settings

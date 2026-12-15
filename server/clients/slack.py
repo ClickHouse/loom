@@ -390,9 +390,8 @@ def _key(token: str, method: str) -> tuple[str, str]:
 
 
 def _trim(times: dict[tuple[str, str], float], now: float) -> None:
-    """Keep a map at `_MAX_KEYS` entries: the passed times go first, then the oldest."""
-    if len(times) < _MAX_KEYS:
-        return
+    """Bring a full map below `_MAX_KEYS` entries: the passed times go first, then the
+    oldest."""
     for key in [k for k, at in times.items() if at <= now]:
         del times[key]
     while len(times) >= _MAX_KEYS:
@@ -407,14 +406,16 @@ def _held_back(key: tuple[str, str], method: str) -> None:
 
 def _hold(key: tuple[str, str], retry_after_s: int) -> None:
     now = _clock()
-    _trim(_NOT_BEFORE, now)
+    if len(_NOT_BEFORE) >= _MAX_KEYS:
+        _trim(_NOT_BEFORE, now)
     _NOT_BEFORE[key] = now + retry_after_s
 
 
 async def _pace(key: tuple[str, str]) -> None:
     """Wait until this method's pace has passed since its last request on this token."""
     now = _clock()
-    _trim(_NEXT_AT, now)
+    if len(_NEXT_AT) >= _MAX_KEYS:
+        _trim(_NEXT_AT, now)
     start = max(now, _NEXT_AT.get(key, 0.0))
     _NEXT_AT[key] = start + _PACE_S[key[1]]
     if start > now:

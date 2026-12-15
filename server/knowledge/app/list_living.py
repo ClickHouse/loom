@@ -107,6 +107,8 @@ class Selection:
     unknown: tuple[CheckView, ...] = ()
     nothing: bool = False  # no row to read
     mine_note: str = ""
+    # knowledge.list's draft filters (`drafts.ListSelection.term`); None without them
+    drafts: Term | None = None
 
     @property
     def active(self) -> bool:
@@ -114,13 +116,14 @@ class Selection:
 
     def exclude(self, org: str, namespaces: Sequence[str], withheld: Term) -> Term:
         """The `exclude` of the list read: the withheld copies, and the documents with an
-        open mark and those the caller is responsible for, when asked."""
+        open mark, those the caller is responsible for and those the draft filters keep,
+        when asked."""
         opened = (
             document_marks.open_documents_term(org, namespaces, self.repo_id)
             if self.stale
             else None
         )
-        return both(withheld, opened, self._mine_term())
+        return both(withheld, opened, self._mine_term(), self.drafts)
 
     def documents_term(
         self, input: KnowledgeListInput, namespaces: Sequence[str], withheld: Withheld
@@ -139,6 +142,7 @@ class Selection:
             or withheld.pairs
             or withheld.unread
             or self.mine is not None
+            or self.drafts is not None
         ):
             return None
         return documents_repo.documents_term(
@@ -150,7 +154,7 @@ class Selection:
             dated=date_range(input.since, input.until),
             property_equals=input.property_equals,
             exclude_replaced=input.exclude_replaced,
-            exclude=both(withheld.sql, self._mine_term()),
+            exclude=both(withheld.sql, self._mine_term(), self.drafts),
             hidden=hidden,
         )
 

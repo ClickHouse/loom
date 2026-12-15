@@ -5644,8 +5644,51 @@ full stop covers it.
      and which stay until an erasure deletes them. The mixed-version gate does not check
      this rule.
 
-290. **A session erasure's audit rows around its ledger rows** (migration
-     `240_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
+290. **Names stored as written and the blocking index** (migration
+     `240_entity_name_keys.sql`): nothing is gated. N stores every name as written in
+     `memory.entities`, edges, triples, types, vectors and derived facts; N-1 stores a
+     bulk write's names, and the names its projections write, as the map resolves them.
+     Both builds resolve names through the identity on read, so a name N-1 stored
+     resolved and its spelling N stored as written read as one cluster. N files each name
+     it maps under its blocking keys in `loom.entity_name_keys`, before its map row, and
+     reads a new name's candidates there; N-1 neither writes nor reads the table, so a
+     name only N-1 mapped is no candidate, and N maps a new spelling of it to itself. N-1
+     still re-points map rows when a name it sees again outweighs its canonical; N never
+     rewrites a map row. N replays a triples failure N-1 recorded with the names it
+     resolved (`triples_entity_map`) with the names as written; N-1 replays one N
+     recorded, which carries no map, by resolving the names again, as for a failure
+     recorded before the map rode the payload. An erasure N-1 runs knows no
+     `entity_name_keys.delete` step: a namespace erasure leaves the namespace's keys, and
+     a user erasure leaves the keys of the names it removes. A completed saga is not run
+     again by `loom erasure-re-verify`, so file those erasures again once every process
+     runs N: that reaches a namespace's keys, not the keys of the names whose rows N-1
+     already removed. A rollback leaves the table, which N-1 ignores, and the names N
+     stored as written, which N-1 reads through the identity as N does.
+
+291. **Agent drafts and the change note** (`loom.document_rules.document_review`,
+     `review_set_by`, `review_set_at` and `review_channel`;
+     `loom.documents.change_note` and `published_by`; `loom.document_drafts`; migrations
+     `241_document_review_policy.sql` and `242_document_drafts.sql`): turning Agent
+     drafts on is gated. N's `namespace.register` `document_review: "agent_drafts"`
+     answers 503 `rollout_incomplete` until every live replica runs migration 241
+     (`machines.fleet_at`), since N-1 publishes an agent's write; turning it off is not
+     gated. N-1 names `document_review`, `change_note`, `expected_draft_sha256`, the
+     `knowledge.get` `draft` and `draft_id` and the `knowledge.list` `has_open_draft`
+     and `my_drafts` in `ignored_args` and drops a bulk entry's; `APPLIED_FIELDS` names
+     them, so the SDKs raise `NotAppliedError`. `knowledge.draft_decide` is unknown to
+     N-1 (404). N-1 writes no drafts effect: the drafts a revision it publishes
+     overtakes read `outdated` everywhere, since every reader derives a draft's state
+     from the live head, and the next claimed act on the document stores it. A text
+     write by N-1 carries the previous revision's `change_note` and `published_by`
+     through `rmt_carry` until N's next text write. N's write answers carry `draft_id`,
+     `content_sha256` and `last_decision`, its `knowledge.get` `your_draft`, `draft`,
+     `drafts`, `change_note` and `published_by`, its `knowledge.list` `drafts`; N-1
+     serves none of them. A rollback leaves the drafts stored and serves none of them,
+     and N-1 publishes agents' writes again, so list the namespaces with Agent drafts on
+     before rolling back ([upgrades](../operations/upgrades.md)).
+
+292. **A session erasure's audit rows around its ledger rows** (migration
+     `243_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
      steps of each run again, failing that run, and its
@@ -5661,7 +5704,7 @@ full stop covers it.
      both after those rows and passes a failed write, so a session erasure N-1 ran may have
      neither once the ledger's 6 days have passed, and the export neither carries nor names
      it. N-1 here is a build from migration `205_session_erasure.sql`, which brought the
-     session scope, to 239: a deployment upgraded from 1.4 by the full stop ran none
+     session scope, to 242: a deployment upgraded from 1.4 by the full stop ran none
      before N. The export's file holds session erasures from the last beat of such a
      process in `loom.instances`, or of an older one after migration 205 was applied (a
      rollback past it), plus a live window and the shutdown drain (`receipts_from`), and

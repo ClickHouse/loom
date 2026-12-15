@@ -37,7 +37,8 @@ class FeedProviderError(RuntimeError):
 
 
 class FeedTokenRefused(FeedProviderError):
-    """The API answered 401: the token expired or was revoked."""
+    """The provider refused the credential itself: a 401 from GitHub (the token expired
+    or was revoked), or an API key Linear refuses."""
 
 
 @dataclass(frozen=True)

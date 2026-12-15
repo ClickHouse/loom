@@ -35,17 +35,22 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 | `expected_revision` | `int \| None` | `None` | Store only over this live revision, the `revision` knowledge.get answered: 0 stores only when no document is live at `source_uri`, another number only when the live revision is that number. |
 | `derived_from` | `list[DerivedFromIn] \| None` | `None` | Built from: up to 50 source documents and the revision of each this text was made from; the page is marked when one changes or is deleted. |
 | `replaces` | `list[str] \| None` | `None` | Documents this one replaces (supersession, renames): up to 10 addresses in this namespace, or knowledge:<namespace>/<source_uri> in another you can write. |
+| `change_note` | `str` | `''` | What this write changes and why, up to 500 characters; kept on the revision (or the draft) and shown to reviewers. |
+| `expected_draft_sha256` | `str \| None` | `None` | Under Agent drafts: the content_sha256 of your open draft of this document, which this write then replaces. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `outcome` | `Literal['published', 'unchanged', 'conflict', 'deleted', 'updated'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (the live document already held what was sent; nothing was stored), `conflict` (the document changed since the read the call names, such as its `expected_revision`… |
+| `outcome` | `Literal['published', 'unchanged', 'conflict', 'deleted', 'updated', 'draft'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (the live document already held what was sent; nothing was stored), `conflict` (the document changed since the read the call names, such as its `expected_revision`, or… |
 | `revision` | `int \| None` | The live revision after the call; 0 when no document is live. |
 | `written` | `bool \| None` | True when the call stored something (outcome `published`, `deleted` or `updated`), as skill.save's. |
 | `conflict` | `bool` | True when the outcome is `conflict`: nothing was stored and `current` names the live revision, as skill.save's. |
 | `current` | `DocumentCurrent \| None` | With `conflict`: the live revision, its content hash, who wrote it and when; null otherwise. |
 | `marks_cleared` | `list[MarkRef]` | The stale marks this call settled: each section's mark and the anchors it closed (a text change, a removed section or anchor, a delete). |
 | `marks_open` | `list[MarkRef]` | The document's marks still open after the call, with their open anchors, as the call last read them; empty when it read none, as when it stored nothing or its anchoring was deferred. |
-| `note` | `str` | One sentence for the agent: when the call stored nothing because of a conflict, why and what to do; when it stored the text with anchors it could not track, how many and the first; '' otherwise. |
+| `note` | `str` | One sentence for the agent: when the call stored nothing because of a conflict, why and what to do; when it stored the text with anchors it could not track, how many and the first; when it was held as a draft, what to tell the user; ''… |
+| `draft_id` | `str` | With `draft`: the draft that holds this write; with a conflict over your open draft, that draft. '' otherwise. |
+| `content_sha256` | `str` | That draft's content_sha256: send it as expected_draft_sha256 on your next write of this document. |
+| `last_decision` | `LastDecisionOut \| None` | Under Agent drafts: what became of your last draft of this document within 30 days (published, rejected with the person's note, or outdated); null for none. |
 | `doc_id` | `str` | Id of the document version this call wrote (a fresh UUID per write); with `unchanged` or `conflict`, the live document's ('' when none is live). |
 | `chunks_created` | `int` | How many chunks the content was split into and embedded. |
 | `embedding_model` | `str` | Embedding model that produced the chunk vectors. |
@@ -388,6 +393,31 @@ Soft-delete a document by source_uri: writes its tombstone.
 | `deleted` | `bool` | True when a live document was tombstoned, or leftover chunks of a deleted or never committed source were retired. |
 | `chunks_tombstoned` | `int` | The chunks the delete retired; 0 when it had none, or when a deleted source was written again while the delete ran. |
 
+## `knowledge.draft_decide`
+
+Publish or reject a document draft: an agent's edit held under Agent drafts.
+
+`POST /v1/knowledge.draft_decide` · not served over MCP · role `writer` · idempotent
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `source_uri` | `str` | required | The document the draft changes. |
+| `draft_id` | `str` | required | The draft to decide: `draft_id` from knowledge.get or knowledge.list. |
+| `decision` | `Literal['publish', 'reject']` | required |  |
+| `approved_sha256` | `str` | `''` | publish: the content_sha256 of the draft text you read (knowledge.get with `draft_id`); a draft whose title or text changed since answers 409. |
+| `note` | `str` | `''` | Why, up to 500 characters; required to reject. |
+| `client_channel` | `Literal['dashboard', 'cli', 'cli_unattended', 'http']` | `'http'` |  |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `outcome` | `Literal['published', 'rejected']` |  |
+| `revision` | `int` | The document's live revision after the call; 0 when none is live. |
+| `draft` | `DraftOut` | The decided draft, without its text. |
+| `marks_cleared` | `list[MarkRef]` | The stale marks publishing the draft settled, with the anchors it closed. |
+| `outdated_drafts` | `list[str]` | The other drafts of the document this publish outdated. |
+
 ## `knowledge.formats`
 
 The document formats this deployment reads, as `knowledge.ingest` sends them to its extractors, and the upload's limits.
@@ -457,6 +487,8 @@ Fetch a single document by source_uri.
 | `revision` | `int \| None` | `None` | The document at this published revision (1, 2, ...), by the passages of the newest ingestion that records it, with a `history_coverage` block. |
 | `lines` | `LineRange \| None` | `None` | Only these lines of the text (from 1, at most 2,000), split at each line feed, with the text's `line_count`. |
 | `include_hidden` | `bool` | `False` | Hidden text Also return the passages the original hid, each listed in hidden_passages. |
+| `draft` | `Literal['mine'] \| None` | `None` | `mine`: also serve your open draft of this document with its text. |
+| `draft_id` | `str \| None` | `None` | A writer reads this draft of the document with its text. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -489,6 +521,11 @@ Fetch a single document by source_uri.
 | `protected_by` | `str \| None` | Who protected the document and when (UTC); '' and null when only a prefix covers it. |
 | `protected_at` | `datetime \| None` |  |
 | `protected_prefix` | `str \| None` | The protected prefix of its namespace that covers it; null when none does. |
+| `change_note` | `str \| None` | What the live revision's write changes and why, as its writer sent it. |
+| `published_by` | `str \| None` | The person who published the live revision from an agent's draft ('' for a direct write). |
+| `your_draft` | `DraftOut \| None` | Your draft of the document: your newest open one from any session, whose content_sha256 your next write sends as expected_draft_sha256, else the last one decided within 30 days; without its text. |
+| `draft` | `DraftOut \| None` | With its text: the draft `draft_id` names (a writer of the namespace or its author), or with `draft: "mine"` the open one `your_draft` names; null for a draft you may not read. |
+| `drafts` | `list[DraftOut] \| None` | For a writer of the namespace: every draft of the document from the last 30 days, open first, then the newest, without their text; null for a viewer. |
 | `as_recorded` | `Literal['', 'exact', 'identified']` | With `known_as_of` or `revision`: `exact` when the answer is the document's current row, unchanged since the time asked; `identified` when it is an earlier ingestion's passages, with today's title, description, tags and metadata; else ''. |
 | `passages` | `list[DocumentPassage] \| None` | On an `identified` answer: the passages in document order. |
 | `doc_version` | `int \| None` | With `known_as_of` or `revision`: the stamp of the newest ingestion answered. |
@@ -679,6 +716,8 @@ Paginated listing of the documents of one namespace or several, for curation too
 | `cursor` | `str \| None` | `None` | The `next_cursor` of the page before, sent with the same `order`, namespaces (or `repo`) and, with `delimiter`, `uri_prefix`; one made under another order, or one of a list by time sent with `delimiter`, is refused (CURSOR_ORDER_CHANGED). |
 | `delimiter` | `Literal['/'] \| None` | `None` | "/" lists one folder: the documents directly under `uri_prefix` (one prefix; none lists the top) and, in `prefixes`, each next path segment with its document count, in path order and cursor pages. |
 | `fields` | `list[str] \| None` | `None` | The output fields the caller reads (a whitelist resolved against the row model, as memory.list's is); unset, every field. |
+| `has_open_draft` | `bool` | `False` | Only documents with an open draft (writers of their namespace only); `drafts` then lists every author's drafts of the last 30 days. |
+| `my_drafts` | `bool` | `False` | Only documents you hold a draft of from the last 30 days; `drafts` then lists your drafts (open, outdated, published or rejected) with their notes. |
 | `stale` | `bool` | `False` | Only documents with an open mark: a section whose described code changed, moved or went, or a source it was built from changed. |
 | `repo` | `str` | `''` | With `stale`: the stale sections of this repository (its id, owner/name or a code namespace), in its trunk code namespace and every namespace you can read, in place of `namespace` and `namespaces`; an unknown repository lists nothing. ''… |
 | `mine` | `bool` | `False` | Only documents you are responsible for, as stewardship.list's `mine` means it. |
@@ -690,6 +729,7 @@ Paginated listing of the documents of one namespace or several, for curation too
 | `rows` | `list[_KnowledgeListEntry]` | Documents in the request's `order`: newest first by `ingested_at`, or with `order: "recent"` by the date `since` compares; with `order: "stale_since"`, the oldest open mark first, and documents whose marks all sort last after the others. |
 | `prefixes` | `list[DirectoryPrefix]` | With `delimiter`: each next path segment under `uri_prefix`, in path order; empty otherwise. |
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this is the last page. |
+| `drafts` | `list[DraftOut]` | With `has_open_draft` or `my_drafts`: the drafts of the listed namespaces and `uri_prefix`, open first, then the newest, at most 200; empty otherwise. |
 | `checked` | `list[CheckStateOut]` | The check state of each repository the rows' marks and anchors name and, with `stale`, of each one the namespaces' documents describe that you can read, or of `repo`: answered with no rows too, so an empty list never reads as nothing stale. |
 | `mine_note` | `str` | With `mine`, when nothing listed is yours to act on: why; '' otherwise. |
 
@@ -2194,17 +2234,22 @@ Same fields as knowledge.add.
 | `expected_revision` | `int \| None` | `None` | Store only over this live revision, the `revision` knowledge.get answered: 0 stores only when no document is live at `source_uri`, another number only when the live revision is that number. |
 | `derived_from` | `list[DerivedFromIn] \| None` | `None` | Built from: up to 50 source documents and the revision of each this text was made from; the page is marked when one changes or is deleted. |
 | `replaces` | `list[str] \| None` | `None` | Documents this one replaces (supersession, renames): up to 10 addresses in this namespace, or knowledge:<namespace>/<source_uri> in another you can write. |
+| `change_note` | `str` | `''` | What this write changes and why, up to 500 characters; kept on the revision (or the draft) and shown to reviewers. |
+| `expected_draft_sha256` | `str \| None` | `None` | Under Agent drafts: the content_sha256 of your open draft of this document, which this write then replaces. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `outcome` | `Literal['published', 'unchanged', 'conflict', 'deleted', 'updated'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (the live document already held what was sent; nothing was stored), `conflict` (the document changed since the read the call names, such as its `expected_revision`… |
+| `outcome` | `Literal['published', 'unchanged', 'conflict', 'deleted', 'updated', 'draft'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (the live document already held what was sent; nothing was stored), `conflict` (the document changed since the read the call names, such as its `expected_revision`, or… |
 | `revision` | `int \| None` | The live revision after the call; 0 when no document is live. |
 | `written` | `bool \| None` | True when the call stored something (outcome `published`, `deleted` or `updated`), as skill.save's. |
 | `conflict` | `bool` | True when the outcome is `conflict`: nothing was stored and `current` names the live revision, as skill.save's. |
 | `current` | `DocumentCurrent \| None` | With `conflict`: the live revision, its content hash, who wrote it and when; null otherwise. |
 | `marks_cleared` | `list[MarkRef]` | The stale marks this call settled: each section's mark and the anchors it closed (a text change, a removed section or anchor, a delete). |
 | `marks_open` | `list[MarkRef]` | The document's marks still open after the call, with their open anchors, as the call last read them; empty when it read none, as when it stored nothing or its anchoring was deferred. |
-| `note` | `str` | One sentence for the agent: when the call stored nothing because of a conflict, why and what to do; when it stored the text with anchors it could not track, how many and the first; '' otherwise. |
+| `note` | `str` | One sentence for the agent: when the call stored nothing because of a conflict, why and what to do; when it stored the text with anchors it could not track, how many and the first; when it was held as a draft, what to tell the user; ''… |
+| `draft_id` | `str` | With `draft`: the draft that holds this write; with a conflict over your open draft, that draft. '' otherwise. |
+| `content_sha256` | `str` | That draft's content_sha256: send it as expected_draft_sha256 on your next write of this document. |
+| `last_decision` | `LastDecisionOut \| None` | Under Agent drafts: what became of your last draft of this document within 30 days (published, rejected with the person's note, or outdated); null for none. |
 | `doc_id` | `str` | Id of the document version this call wrote (a fresh UUID per write); with `unchanged` or `conflict`, the live document's ('' when none is live). |
 | `chunks_created` | `int` | How many chunks the new content was split into and embedded. |
 | `chunks_superseded` | `int` | How many live chunks of the prior version were superseded; 0 on a first write. |

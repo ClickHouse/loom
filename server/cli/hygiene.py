@@ -584,9 +584,11 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
     after it finished. Four things are counted (and with `resume`, deleted): the row links
     an older build's erasure did not know, whose memory has no live row and no row written
     since the census, the read receipts that landed after the census, and the rows of the
-    history of shared copies and the parse records, anchors and marks of documents
-    written before the census, which an older build's erasure did not know either. 1 while any
-    are left or a user saga's directory cannot be read, else 0."""
+    history of shared copies and the parse records, anchors, marks and drafts of documents
+    written before the census, and for a user the documents that name them as their
+    publisher, protector or hidden-passage reviewer since before it (`PERSON_COLUMNS`),
+    which an older build's erasure did not know either. 1 while any are left or a user
+    saga's directory cannot be read, else 0."""
     from server.erasure.app.saga_steps import erased_scope
     from server.erasure.store import mutations as erasure_mutations
 
@@ -618,7 +620,11 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
             living = await _living_documents_left(
                 ch, row, scope_type, scope, spellings, cut, resume=resume
             )
-    return 1 if links or receipts or history or living else 0
+            drafts = await _document_drafts_left(
+                ch, row, scope_type, scope, spellings, cut, resume=resume
+            )
+            people = await _document_people_left(ch, row, scope_type, spellings, cut, resume=resume)
+    return 1 if links or receipts or history or living or drafts or people else 0
 
 
 async def _living_documents_left(
@@ -708,6 +714,97 @@ async def _re_verify_purge(ch: Any, row: Mapping[str, Any], *, resume: bool) -> 
         found = await stamped.count_stamped(org, scope_type, scope, before=cut, ch=ch)
     print(f"    deleted {deleted}; left {sum(found.values())}")
     return 1 if any(found.values()) else 0
+
+
+async def _document_drafts_left(
+    ch: Any,
+    row: Mapping[str, Any],
+    scope_type: str,
+    scope: str | Sequence[str],
+    spellings: Sequence[str],
+    cut: datetime,
+    *,
+    resume: bool,
+) -> int:
+    """The document draft versions in the saga's scope written before its census, which an
+    erasure run by a build with no step for them leaves: counted, and with `resume`
+    deleted up to the census, so a draft changed since keeps its newer versions. For a
+    user, each draft one of whose earlier versions names them loses every version before
+    the census. How many are left."""
+    from server.erasure.store import mutations as erasure_mutations
+    from server.erasure.store import steps_living_documents
+
+    org = str(row["org"])
+
+    async def count() -> int:
+        return await steps_living_documents.count_drafts_before(
+            org, scope_type, scope, spellings=spellings, verified_at=cut, ch=ch
+        )
+
+    found = await count()
+    if not found or not resume:
+        print(f"    document drafts before the census: {found}")
+        return found
+    with (
+        erasure_mutations.saga_scope(str(row["id"])),
+        erasure_mutations.step_scope("document_drafts.delete"),
+    ):
+        if scope_type == "namespace":
+            deleted = await steps_living_documents.delete_drafts_by_namespace(
+                org, scope, before=cut, ch=ch
+            )
+        else:
+            deleted = await steps_living_documents.delete_drafts_by_user(
+                org, spellings, before=cut, ch=ch
+            )
+    left = await count()
+    print(f"    document drafts before the census: deleted {deleted}; left {left}")
+    return left
+
+
+async def _document_people_left(
+    ch: Any,
+    row: Mapping[str, Any],
+    scope_type: str,
+    spellings: Sequence[str],
+    cut: datetime,
+    *,
+    resume: bool,
+) -> int:
+    """For a user saga, the document versions of any writer that name the user, before
+    its census, as the person who published them from a draft, protected them or chose
+    their hidden passages (`PERSON_COLUMNS`), which an erasure run by a build with no
+    rewrite for them leaves: counted, and with `resume` rewritten under the saga's
+    documents step, in the Postgres authority's heads and owed rows first, as the step
+    does: a head still naming the user would carry the name into the next version written
+    from it. How many are left; 0 for a namespace, whose documents are erased whole."""
+    from server.erasure.store import mutations as erasure_mutations
+    from server.erasure.store import steps_living_documents, steps_pg
+
+    if scope_type == "namespace":
+        return 0
+    org = str(row["org"])
+
+    async def count() -> int:
+        return await steps_living_documents.count_document_people_before(
+            org, spellings, verified_at=cut, ch=ch
+        )
+
+    found = await count()
+    if not found or not resume:
+        print(f"    documents naming the user before the census: {found}")
+        return found
+    with (
+        erasure_mutations.saga_scope(str(row["id"])),
+        erasure_mutations.step_scope("documents.tombstone"),
+    ):
+        await steps_pg.scrub_pg_document_people(org, spellings, before=cut)
+        rewritten = await steps_living_documents.scrub_document_people(
+            org, spellings, before=cut, ch=ch
+        )
+    left = await count()
+    print(f"    documents naming the user before the census: rewrote {rewritten}; left {left}")
+    return left
 
 
 async def _shared_versions_left(

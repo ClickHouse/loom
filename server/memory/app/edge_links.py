@@ -4,6 +4,7 @@ entities a write declared again."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
@@ -14,7 +15,7 @@ from server.core import pg
 from server.core.ch import get_client
 from server.core.repo_base import query_all_sliced
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
-from server.memory.app import graph_holders, projections, set_entities
+from server.memory.app import entity_resolution, graph_holders, projections, set_entities
 from server.memory.app.edge_repair import end_overtaken_edges
 from server.memory.app.projection_errors import (
     EDGES_LINKED_PAIRS,
@@ -103,7 +104,11 @@ async def project_memory_set_entities(
     ):
         return 0
     with traced("entities.write_edges", entities=len(ents)):
-        await projections.write_entity_edges(bulk_like, [result], ch=ch, wait_visible=wait_visible)
+        # The edges store the names as written; the map only keeps reads current.
+        await asyncio.gather(
+            projections.write_entity_edges(bulk_like, [result], ch=ch, wait_visible=wait_visible),
+            entity_resolution.resolve_entities_for_write(input.org, input.namespace, ents, ch=ch),
+        )
     # Revised or retired while the edges were written: its close may have run before
     # they landed, so end the ones no live row names.
     version = (memory_id, memory_key, content_sha256)
@@ -600,8 +605,11 @@ async def project_revised_edges(
                 memory_id=version[0],
                 content_sha256=version[2],
             )
-        await projections.write_entity_edges(
-            write, results, ch=ch, wait_visible=True, linked=set(linked)
+        await asyncio.gather(
+            projections.write_entity_edges(
+                write, results, ch=ch, wait_visible=True, linked=set(linked)
+            ),
+            entity_resolution.resolve_entities_for_write(write.org, write.namespace, ents, ch=ch),
         )
     except Exception as e:  # noqa: BLE001 — a projection; the write stands
         if high:

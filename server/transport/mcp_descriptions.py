@@ -355,8 +355,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`source_uri` and the `revision` knowledge.synthesize's `cited_chunks` gave, "
         "and Loom marks the page when one changes. To clear the mark, rebuild naming each "
         "source's new revision. Omitted keeps the stored list; `[]` clears it. "
+        "Send `change_note`: what your write changes and why, for the people who review it. "
         "A document a person protected answers 423 `document_protected`: leave it and tell "
-        "the user what you would change."
+        "the user what you would change. Under Agent drafts the answer is `outcome: draft`: "
+        "your edit waits for a person, and a next edit sends `expected_draft_sha256`."
     ),
     "knowledge.restore": (
         "WHAT: Undo a knowledge.delete or knowledge.bulk_delete: the deleted revision "

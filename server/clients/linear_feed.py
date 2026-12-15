@@ -12,7 +12,13 @@ from datetime import datetime
 from typing import Any
 
 from server.clients import linear
-from server.clients.github_feed import PAGE_MAX_BYTES, SCAN_MAX_BYTES, Batch, FeedProviderError
+from server.clients.github_feed import (
+    PAGE_MAX_BYTES,
+    SCAN_MAX_BYTES,
+    Batch,
+    FeedProviderError,
+    FeedTokenRefused,
+)
 
 _TEAM = """
 query FeedTeam($key: String!) {
@@ -68,7 +74,11 @@ async def _query(api_key: str, query: str, variables: dict[str, Any]) -> dict[st
             )
     except linear.LinearError as exc:
         # The class name is a fixed label; the error's text can quote the response.
-        raise FeedProviderError(f"Linear feed {type(exc).__name__}") from None
+        # Only the Linear client's refused-key class is the refused credential.
+        refused = isinstance(exc, linear.CredentialRefused)
+        raise (FeedTokenRefused if refused else FeedProviderError)(
+            f"Linear feed {type(exc).__name__}"
+        ) from None
     except TimeoutError:
         raise FeedProviderError("Linear feed TimeoutError") from None
 

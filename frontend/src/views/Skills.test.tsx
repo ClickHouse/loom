@@ -1234,6 +1234,82 @@ describe("Skills", () => {
     expect(vi.mocked(skillUsage).mock.calls[0][1]).not.toHaveProperty("bySubject");
   });
 
+  // Fails if the page's read names no window, if a press in the Fetches tab does not read
+  // the window pressed, if the counts of the window before stay under the new option, if
+  // the pressed option loses the focus, or if the header's labels leave while the read is
+  // in flight: the codes do not depend on the window.
+  it("reads a skill's usage again over the window pressed and keeps the stale labels meanwhile", async () => {
+    const thirty = "Not fetched from Loom in the last 30 days.";
+    const seven = "Not fetched from Loom in the last 7 days.";
+    vi.mocked(getSkill).mockImplementation(async (_id, _skill, opts = {}) => (opts.revision === 3 ? DRAFT : SERVED));
+    let answer: (usage: ReturnType<typeof stale>) => void = () => {};
+    vi.mocked(skillUsage)
+      .mockResolvedValueOnce(stale(["unknown_operation"], thirty))
+      .mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    grants([grant("ns", "writer")]);
+    at("/skills?skill=ns/deploy-notes");
+    const user = userEvent.setup();
+    render(<Skills />);
+    await screen.findByRole("heading", { level: 1, name: "deploy-notes" });
+    expect(await screen.findByText("Names an unknown operation")).toBeVisible();
+    expect(vi.mocked(skillUsage).mock.calls[0][1]).toMatchObject({ name: "deploy-notes", days: 30 });
+
+    await user.click(screen.getByRole("tab", { name: "Fetches" }));
+    expect(await screen.findByText(thirty)).toBeVisible();
+    const windows = screen.getByRole("group", { name: "Time window" });
+    expect(within(windows).getByRole("button", { name: "30 days" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(within(windows).getByRole("button", { name: "7 days" }));
+    await waitFor(() => expect(vi.mocked(skillUsage)).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(skillUsage).mock.calls[1][1]).toMatchObject({ name: "deploy-notes", days: 7 });
+    // The read is in flight: the labels stay, and no count of the 30 days is left.
+    expect(screen.getByText("Names an unknown operation")).toBeVisible();
+    expect(screen.queryByText(thirty)).toBeNull();
+    expect(screen.queryByText("Counts cover the last 30 days and are lower bounds.")).toBeNull();
+    const pressed = within(screen.getByRole("group", { name: "Time window" })).getByRole("button", { name: "7 days" });
+    expect(pressed).toHaveAttribute("aria-pressed", "true");
+    expect(pressed).toHaveFocus();
+
+    answer({ ...stale(["unknown_operation"], seven), window_days: 7, statement: "Counts cover the last 7 days." });
+    expect(await screen.findByText(seven)).toBeVisible();
+    expect(screen.getByText("Counts cover the last 7 days.")).toBeVisible();
+    expect(screen.queryByText(thirty)).toBeNull();
+    expect(screen.getByText("Names an unknown operation")).toBeVisible();
+    expect(pressed).toHaveFocus();
+  });
+
+  // Fails if a failed read of another window takes the header's labels away (the Decision
+  // section's evidence warning would turn off under a press in another tab), or if the
+  // tab draws the failure as no fetches.
+  it("keeps the stale labels when the read of another window fails", async () => {
+    const thirty = "Not fetched from Loom in the last 30 days.";
+    vi.mocked(getSkill).mockImplementation(async (_id, _skill, opts = {}) => (opts.revision === 3 ? DRAFT : SERVED));
+    vi.mocked(skillUsage)
+      .mockResolvedValueOnce(stale(["unknown_operation"], thirty))
+      .mockRejectedValueOnce(new ApiError({ status: 500, message: "boom" }));
+    grants([grant("ns", "writer")]);
+    at("/skills?skill=ns/deploy-notes");
+    const user = userEvent.setup();
+    render(<Skills />);
+    await screen.findByRole("heading", { level: 1, name: "deploy-notes" });
+    expect(await screen.findByText("Names an unknown operation")).toBeVisible();
+    await user.click(screen.getByRole("tab", { name: "Fetches" }));
+    await screen.findByText(thirty);
+    await user.click(
+      within(screen.getByRole("group", { name: "Time window" })).getByRole("button", { name: "7 days" }),
+    );
+
+    const retry = await screen.findByRole("button", { name: /retry/i });
+    const windows = screen.getByRole("group", { name: "Time window" });
+    expect(windows.compareDocumentPosition(retry) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByText(thirty)).toBeNull();
+    expect(screen.getByText("Names an unknown operation")).toBeVisible();
+    expect(
+      screen.getByText(
+        "Names an unknown operation: The published revision names an operation this server does not serve.",
+      ),
+    ).toBeVisible();
+  });
+
   /** The link under the Fetches tab, as the page it opens and its query; null for none. */
   async function runsLink(address: string) {
     vi.mocked(getLatestSkill).mockResolvedValue(MISSING);

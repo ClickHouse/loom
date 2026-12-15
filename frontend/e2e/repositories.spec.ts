@@ -422,7 +422,7 @@ test.describe("what fills a tracker", () => {
     await expect(details.getByText("GitHub", { exact: true })).toBeVisible();
     await expect(details.getByText("Last feed error")).toBeVisible();
     await expect(
-      details.getByText("The provider refused the feed's credential. Give the feed a valid token or application key."),
+      details.getByText("The provider refused the feed's credential. Give the feed a valid token or key."),
     ).toBeVisible();
     await expect(details.getByRole("time")).toBeVisible();
     await expect(details.getByText("Last filled")).toHaveCount(0);
