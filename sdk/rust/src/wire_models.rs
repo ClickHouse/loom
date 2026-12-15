@@ -4546,6 +4546,85 @@ pub enum DraftOutState {
     Rejected,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeGetOutputMarkRefCause {
+    #[serde(rename = "code")]
+    Code,
+    #[serde(rename = "source")]
+    Source,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeGetOutputMarkRef {
+    pub mark_id: String,
+    pub section: String,
+    pub cause: KnowledgeGetOutputMarkRefCause,
+    #[serde(default)]
+    pub parts: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OpenDraftOutAuthorKind {
+    #[serde(rename = "person")]
+    Person,
+    #[serde(rename = "agent")]
+    Agent,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OpenDraftOut {
+    pub draft_id: String,
+    pub author: String,
+    pub author_kind: OpenDraftOutAuthorKind,
+    pub age_s: Integer,
+    #[serde(default)]
+    pub clears_marks: Option<Vec<String>>,
+    #[serde(default = "default_open_draft_out_change_note")]
+    pub change_note: String,
+    #[serde(default = "default_open_draft_out_base_revision")]
+    pub base_revision: Integer,
+    #[serde(default = "default_open_draft_out_bytes_delta")]
+    pub bytes_delta: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DraftReviewOutPublishedAuthorKind {
+    #[serde(rename = "person")]
+    Person,
+    #[serde(rename = "agent")]
+    Agent,
+    #[serde(rename = "worker")]
+    Worker,
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DraftReviewOut {
+    #[serde(default)]
+    pub clears_marks: Option<Vec<KnowledgeGetOutputMarkRef>>,
+    #[serde(default)]
+    pub after_draft_marks: Option<Vec<KnowledgeGetOutputMarkRef>>,
+    #[serde(default)]
+    pub outdates: Option<Vec<OpenDraftOut>>,
+    #[serde(default = "default_draft_review_out_synced_from")]
+    pub synced_from: String,
+    #[serde(default = "default_draft_review_out_live_revision")]
+    pub live_revision: Integer,
+    #[serde(default = "default_draft_review_out_published_author")]
+    pub published_author: String,
+    #[serde(default = "default_draft_review_out_published_author_kind")]
+    pub published_author_kind: DraftReviewOutPublishedAuthorKind,
+    #[serde(default = "default_draft_review_out_published_at")]
+    pub published_at: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct DraftOut {
@@ -4577,6 +4656,8 @@ pub struct DraftOut {
     pub updated_at: String,
     #[serde(default = "default_draft_out_content")]
     pub content: Option<String>,
+    #[serde(default = "default_draft_out_review")]
+    pub review: Option<DraftReviewOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36940,6 +37021,10 @@ pub struct DocumentRevision {
     #[serde(default = "default_document_revision_retired_at")]
     pub retired_at: Option<String>,
     pub passages: Integer,
+    #[serde(default = "default_document_revision_change_note")]
+    pub change_note: String,
+    #[serde(default = "default_document_revision_published_by")]
+    pub published_by: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38318,6 +38403,32 @@ impl KnowledgeLegalHoldUpdateInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeListOutputOpenDraftOutAuthorKind {
+    #[serde(rename = "person")]
+    Person,
+    #[serde(rename = "agent")]
+    Agent,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeListOutputOpenDraftOut {
+    pub draft_id: String,
+    pub author: String,
+    pub author_kind: KnowledgeListOutputOpenDraftOutAuthorKind,
+    pub age_s: Integer,
+    #[serde(default = "default_knowledge_list_output_open_draft_out_clears_marks")]
+    pub clears_marks: Vec<String>,
+    #[serde(default = "default_knowledge_list_output_open_draft_out_change_note")]
+    pub change_note: String,
+    #[serde(default = "default_knowledge_list_output_open_draft_out_base_revision")]
+    pub base_revision: Integer,
+    #[serde(default = "default_knowledge_list_output_open_draft_out_bytes_delta")]
+    pub bytes_delta: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeListEntry {
@@ -38477,6 +38588,12 @@ pub struct KnowledgeListEntry {
         deserialize_with = "present_nullable"
     )]
     pub responsible: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub open_drafts: Option<Option<Vec<KnowledgeListOutputOpenDraftOut>>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -74466,6 +74583,32 @@ pub struct WorklistItem {
     pub runs_sampled: Option<bool>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceWorklistOutputOpenDraftOutAuthorKind {
+    #[serde(rename = "person")]
+    Person,
+    #[serde(rename = "agent")]
+    Agent,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceWorklistOutputOpenDraftOut {
+    pub draft_id: String,
+    pub author: String,
+    pub author_kind: NamespaceWorklistOutputOpenDraftOutAuthorKind,
+    pub age_s: Integer,
+    #[serde(default = "default_namespace_worklist_output_open_draft_out_clears_marks")]
+    pub clears_marks: Vec<String>,
+    #[serde(default = "default_namespace_worklist_output_open_draft_out_change_note")]
+    pub change_note: String,
+    #[serde(default = "default_namespace_worklist_output_open_draft_out_base_revision")]
+    pub base_revision: Integer,
+    #[serde(default = "default_namespace_worklist_output_open_draft_out_bytes_delta")]
+    pub bytes_delta: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct WorklistEntry {
@@ -74496,6 +74639,8 @@ pub struct WorklistEntry {
     pub upstream_changed_rows: Option<Integer>,
     #[serde(default = "default_worklist_entry_upstream_dependents_flagged")]
     pub upstream_dependents_flagged: Option<Integer>,
+    #[serde(default = "default_worklist_entry_open_drafts")]
+    pub open_drafts: Option<Vec<NamespaceWorklistOutputOpenDraftOut>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -74586,6 +74731,12 @@ pub struct NamespaceWorklistInput {
         deserialize_with = "present_nullable"
     )]
     pub upstream_key: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub count_only: Option<bool>,
 }
 impl Default for NamespaceWorklistInput {
     fn default() -> Self {
@@ -74601,6 +74752,7 @@ impl NamespaceWorklistInput {
             limit: None,
             kinds: None,
             upstream_key: None,
+            count_only: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -74633,6 +74785,10 @@ impl NamespaceWorklistInput {
     }
     pub fn upstream_key_null(mut self) -> Self {
         self.upstream_key = Some(None);
+        self
+    }
+    pub fn count_only(mut self, count_only: bool) -> Self {
+        self.count_only = Some(count_only);
         self
     }
     pub async fn send(
@@ -86089,6 +86245,12 @@ pub struct StewardshipItem {
         deserialize_with = "present_nullable"
     )]
     pub open_marks: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub open_drafts: Option<Option<Integer>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -92149,6 +92311,33 @@ fn default_draft_out_bytes() -> Integer {
 fn default_draft_out_content() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_open_draft_out_change_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_open_draft_out_base_revision() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_open_draft_out_bytes_delta() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_draft_review_out_synced_from() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_draft_review_out_live_revision() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_draft_review_out_published_author() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_draft_review_out_published_author_kind() -> DraftReviewOutPublishedAuthorKind {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_draft_review_out_published_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_draft_out_review() -> Option<DraftReviewOut> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_get_output_your_draft() -> Option<DraftOut> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -97751,6 +97940,12 @@ fn default_inspect_document_jobs() -> Option<SourceJobs> {
 fn default_document_revision_retired_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_document_revision_change_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_document_revision_published_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_inspect_document_revisions() -> Option<Vec<DocumentRevision>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -98131,6 +98326,18 @@ fn default_would_run_let_go_kept() -> Vec<StillHeld> {
 }
 fn default_would_run_preview_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_list_output_open_draft_out_clears_marks() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_list_output_open_draft_out_change_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_list_output_open_draft_out_base_revision() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_list_output_open_draft_out_bytes_delta() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_knowledge_list_output_prefixes() -> Vec<DirectoryPrefix> {
     serde_json::from_str("[]").expect("schema default")
@@ -103444,6 +103651,21 @@ fn default_worklist_entry_upstream_changed_rows() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_worklist_entry_upstream_dependents_flagged() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_worklist_output_open_draft_out_clears_marks() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_worklist_output_open_draft_out_change_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_worklist_output_open_draft_out_base_revision() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_namespace_worklist_output_open_draft_out_bytes_delta() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_worklist_entry_open_drafts() -> Option<Vec<NamespaceWorklistOutputOpenDraftOut>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_worklist_output_entries() -> Vec<WorklistEntry> {

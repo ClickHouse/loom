@@ -238,7 +238,12 @@ async def test_a_stored_draft_reads_back_every_field(ns: str) -> None:
     with acting(PERSON, ns):
         served = (await _get(ns, draft_id=held.draft_id)).draft
     assert served is not None
-    assert served.model_dump() == {
+    dumped = served.model_dump()
+    # A writer naming the draft also reads what publishing it does.
+    review = dumped.pop("review")
+    assert (review["clears_marks"], review["after_draft_marks"], review["outdates"]) == ([], [], [])
+    assert (review["synced_from"], review["live_revision"]) == ("", 1)
+    assert dumped == {
         "draft_id": row.draft_id,
         "namespace": ns,
         "source_uri": URI,
@@ -351,6 +356,23 @@ async def test_a_person_publishes_the_draft_as_its_authors_revision(ns: str) -> 
     with acting(AGENT, ns, http=False):
         out = await _write(ns, URI, live.content + "\nThen smoke test.\n", revision=2)
     assert out.last_decision is not None and out.last_decision.state == "published"
+
+
+async def test_the_newest_published_revisions_keep_their_notes(
+    ns: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the change notes of a document's published drafts past the read's bound
+    are any of its revisions rather than its newest."""
+    from server.knowledge.store import document_drafts
+
+    for revision, note in ((1, "adds the wait"), (2, "adds the page")):
+        with acting(AGENT, ns, http=False):
+            held = await _write(ns, URI, f"{TEXT}\n{note}\n", revision=revision, note=note)
+        with acting(PERSON, ns):
+            await _decide(ns, held.draft_id, "publish", approved_sha256=held.content_sha256)
+    monkeypatch.setattr(document_drafts, "_ROWS_MAX", 1)
+    notes = await document_drafts.published_notes(ORG, ns, [URI])
+    assert notes == {(URI, 3): ("adds the page", f"human:{PERSON}")}
 
 
 async def test_a_rejected_draft_is_a_conflict_to_build_on(ns: str) -> None:
@@ -547,6 +569,59 @@ async def test_the_list_selects_by_drafts(ns: str) -> None:
     assert [r.source_uri for r in open_list.rows] == [URI]
     assert [d.draft_id for d in open_list.drafts] == [held.draft_id]
     assert (mine.rows, mine.drafts) == ([], [])
+
+
+async def test_a_writer_sees_the_open_drafts_on_the_row_the_worklist_and_the_review(
+    ns: str,
+) -> None:
+    """FR-17 and the review: a writer's list row carries each open draft with its author,
+    note, base and size change; the worklist's `document_draft` kind lists them by id and
+    no text; a draft's review names who published the live revision and the other open
+    draft publishing outdates; once one is published, nothing waits."""
+    from server.identity.api.models_worklist import NamespaceWorklistInput
+    from server.identity.app.namespace_worklist import handle_namespace_worklist
+    from server.knowledge.api.models_knowledge import KnowledgeListInput
+    from server.knowledge.app.document_reads import handle_knowledge_list
+
+    held = await _agent_draft(ns, TEXT + "\nWait for green.\n", note="adds the wait")
+    other = await _agent_draft(ns, TEXT + "\nPage.\n", agent=OTHER)
+    asked = NamespaceWorklistInput(org=ORG, namespace=ns, kinds=["document_draft"])
+    with acting(PERSON, ns):
+        listed = await handle_knowledge_list(KnowledgeListInput(org=ORG, namespace=ns))
+        waiting = await handle_namespace_worklist(asked)
+        review = (await _get(ns, draft_id=held.draft_id)).draft.review
+    (row,) = listed.rows
+    assert [(d.draft_id, d.author, d.change_note, d.base_revision) for d in row.open_drafts] == [
+        (held.draft_id, f"process:{AGENT}", "adds the wait", 1),
+        (other.draft_id, f"process:{OTHER}", "", 1),
+    ]
+    assert row.open_drafts[0].bytes_delta == len("\nWait for green.\n")
+    (kind,) = [k for k in waiting.kinds if k.kind == "document_draft"]
+    assert (kind.kind, kind.total, kind.settle_op) == (
+        "document_draft",
+        2,
+        "knowledge.draft_decide",
+    )
+    assert [(e.ref, e.target_key, e.revision, e.state) for e in waiting.entries] == [
+        (held.draft_id, URI, 1, "open"),
+        (other.draft_id, URI, 1, "open"),
+    ]
+    assert "adds the wait" not in waiting.model_dump_json()
+    assert (review.live_revision, review.published_author, review.published_author_kind) == (
+        1,
+        f"human:{PERSON}",
+        "person",
+    )
+    assert [d.draft_id for d in review.outdates] == [other.draft_id]
+    assert (review.clears_marks, review.after_draft_marks) == ([], [])
+
+    with acting(PERSON, ns):
+        await _decide(ns, held.draft_id, "publish", approved_sha256=held.content_sha256)
+        after = await handle_namespace_worklist(asked)
+        relisted = await handle_knowledge_list(KnowledgeListInput(org=ORG, namespace=ns))
+    assert [k.total for k in after.kinds if k.kind == "document_draft"] == [0]
+    assert after.entries == []
+    assert relisted.rows[0].open_drafts == []
 
 
 async def test_a_publish_that_landed_without_its_draft_row_is_repaired(

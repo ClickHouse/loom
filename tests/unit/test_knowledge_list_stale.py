@@ -33,6 +33,7 @@ from server.knowledge.app.marks_read import DocumentMarks, PageMarks
 from server.knowledge.app.source_list_proofs import ListProofs
 from server.knowledge.domain import mark_notes
 from server.knowledge.domain.document_review import ProtectedPrefix, ReviewRules
+from server.knowledge.domain.drafts import OpenRow
 from server.knowledge.store import document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.document_marks import StaleKey
@@ -94,6 +95,9 @@ class World:
         self.items: list[StewardshipItem] = []
         self.spellings = frozenset({"ann"})
         self.asked: dict[str, list[Any]] = {}
+        # The agents' drafts waiting on the documents, and the namespaces the caller writes.
+        self.drafts: list[OpenRow] = []
+        self.writes: set[str] = {NS, "team", "other"}
         patch = monkeypatch.setattr
         patch(document_reads, "readable_namespaces", self._named)
         patch(copy_freshness, "withheld", self._withheld)
@@ -106,6 +110,8 @@ class World:
         patch(stewardship, "attention", self._attention)
         patch(stewardship, "listed_attention", self._attention)
         patch(stewardship, "caller_spellings", self._spellings)
+        patch(list_living.drafts, "open_rows_for", self._open_rows)
+        patch(list_living.authz, "row_reach", self._reach)
 
     def _ask(self, name: str, value: Any) -> None:
         self.asked.setdefault(name, []).append(value)
@@ -157,6 +163,17 @@ class World:
 
     async def _spellings(self, org: str) -> frozenset[str]:
         return self.spellings
+
+    async def _open_rows(self, org: str, docs: Any, *, writer_namespaces: Any) -> list[OpenRow]:
+        self._ask("open_drafts", (sorted(docs), sorted(writer_namespaces)))
+        return [
+            d
+            for d in self.drafts
+            if (d.namespace, d.source_uri) in docs and d.namespace in writer_namespaces
+        ]
+
+    async def _reach(self, org: str, namespace: str, role: Any) -> bool:
+        return namespace in self.writes
 
 
 @pytest.fixture

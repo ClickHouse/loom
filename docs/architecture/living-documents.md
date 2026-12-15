@@ -1011,10 +1011,27 @@ account (`names_user`). The census counts a document version that still names th
 and `loom erasure-re-verify` rewrites the ones a completed erasure left before its
 census, in the Postgres authority's heads and owed rows first, as the step does.
 
+**What a person reviews.** Every lister reads the effective-open drafts in one
+statement (`document_drafts.open_rows`: no text, oldest first, at most 1,000 a read) for
+the documents of the namespaces the caller writes, and names the open marks each draft
+clears from its stored dry run (`drafts.clears_of`): a mark every open part of which the
+dry run closes. A mark the dry run neither cleared nor kept open was opened, or given a
+part, after the draft was written (`drafts.after_draft`): the review names it apart,
+since publishing leaves it open. `knowledge.list` rows, `stale_section` worklist entries
+and `stewardship.list` items read the same rows, and a mark note tells a writer to leave
+a section an open draft clears. `knowledge.get` with `draft_id` adds `review` for a
+writer: the marks the draft clears and those after it, the other open drafts publishing
+outdates and who published the live revision. The worklist's `document_draft` kind and
+the reminder's `document_drafts_pending` count the same set (`document_drafts.open_counts`).
+Over MCP, `knowledge.draft_decide` answers that a person decides drafts in the Library;
+a person also decides one with `loom docs publish | reject`
+([feature](../features/living-documents.md#reviewing-drafts)).
+
 **During a rolling upgrade.** N-1 knows no policy, no drafts and no change note: it
 publishes an agent's write and writes no drafts effect. Turning Agent drafts on is
 refused until every live replica runs migration 241 (`require_review_ready`), and the
-drafts an N-1 write overtook read outdated ([rule 291](rolling-upgrades.md)).
+drafts an N-1 write overtook read outdated ([rule 291](rolling-upgrades.md)); N-1 serves
+none of the review reads ([rule 297](rolling-upgrades.md)).
 
 ## Review: where rules live
 
@@ -2224,6 +2241,15 @@ mirrored copy is never a target, so the mirror leg is unchanged.
   `loom docs stale | confirm`, `StaleListingRow`; `sdk/python/loom/_checkout.py`:
   `origin_repo`, `trunk_ref`, `checkout_verdict`, `CheckoutCopies`;
   `sdk/python/loom/cli_docs_covering.py`: `loom docs covering`.
+- `server/knowledge/app/drafts.py`: `open_rows_for`, `open_drafts_for`, `reviewed`,
+  `waiting_counts`; `server/knowledge/domain/drafts.py`: `clears_of`, `after_draft`,
+  `open_draft`; `server/knowledge/store/document_drafts.py`: `open_rows`, `open_counts`;
+  `server/knowledge/app/worklist.py`: `document_drafts_waiting`, `with_open_drafts`.
+- `sdk/python/loom/cli_docs_review.py`: `loom docs drafts`, `diff`, `publish`, `reject`,
+  `protect`, `unprotect`, `review-policy`; `sdk/python/loom/_invisible.py`: `escape`.
+- `frontend/src/views/library/DraftReview.tsx`, `DraftList.tsx`;
+  `frontend/src/views/admin/DocumentDrafts.tsx`; `frontend/src/lib/lineDiff.ts`;
+  `frontend/src/lib/invisibleChars.ts`.
 - `integrations/claude-code-plugin/lib/doc-sections.mjs`: `hashedSections`, `sectionFinder`,
   `textSha256`; `integrations/claude-code-plugin/lib/doc-context.mjs`: `checkoutVerdict`,
   `compareCheckout`, `withCheckout`.

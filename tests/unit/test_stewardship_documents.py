@@ -14,6 +14,7 @@ import pytest
 from server.core import pg
 from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
 from server.knowledge.app import document_reads
+from server.knowledge.domain.drafts import OpenRow
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import pg_documents
 from server.memory.api.models_stewardship import (
@@ -45,6 +46,9 @@ class _Library:
     def __init__(self) -> None:
         self.rows: dict[str, documents_repo.DocumentInsertRow] = {}
         self.read: list[list[str]] = []
+        # The agents' drafts waiting on the documents, and the reads of them.
+        self.drafts: list[OpenRow] = []
+        self.drafts_asked: list[list[tuple[str, str]]] = []
 
     def write(
         self, uri: str = URI, *, title: str = TITLE, content: str = TEXT, **fields: Any
@@ -63,6 +67,12 @@ class _Library:
         )
         self.rows[uri] = row
         return row["content_sha256"]
+
+    async def open_rows_for(
+        self, org: str, docs: list[tuple[str, str]], *, writer_namespaces: set[str]
+    ) -> list[OpenRow]:
+        self.drafts_asked.append(docs)
+        return [d for d in self.drafts if (d.namespace, d.source_uri) in docs]
 
     def blank_hash(self, uri: str = URI) -> None:
         """The row as a build that stored no hash left it."""
@@ -86,6 +96,7 @@ class _Library:
 def library(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Library:
     held = _Library()
     monkeypatch.setattr(document_reads, "document_heads", held.heads)
+    monkeypatch.setattr(app.drafts, "open_rows_for", held.open_rows_for)
     held.write()
     return held
 

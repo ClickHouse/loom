@@ -23,7 +23,8 @@ BASE_URL = "http://example.invalid"
 class ScriptedServer:
     """Answers each op with the next of its scripted replies (`knowledge_update_metadata=`
     for `knowledge.update_metadata`), an op with none left with the 404 of a missing
-    route, and keeps the bodies sent."""
+    route, but namespace.get as the server answers a namespace with no registration, and
+    keeps the bodies sent."""
 
     def __init__(self, **replies: list[Reply]) -> None:
         ops = {op.replace(".", "_"): op for op in OPS}
@@ -32,12 +33,15 @@ class ScriptedServer:
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         op = request.url.path.removeprefix("/v1/")
-        self.bodies.setdefault(op, []).append(json.loads(request.content))
+        body = json.loads(request.content)
+        self.bodies.setdefault(op, []).append(body)
         if not self.replies.get(op):
+            if op == "namespace.get":
+                return httpx.Response(200, json={"found": False, "namespace": body["namespace"]})
             return httpx.Response(404, json={"detail": "Not Found"})
         reply = self.replies[op].pop(0)
-        status, body = reply if isinstance(reply, tuple) else (200, reply)
-        return httpx.Response(status, json=body)
+        status, answer = reply if isinstance(reply, tuple) else (200, reply)
+        return httpx.Response(status, json=answer)
 
     def sent(self, op: str) -> list[dict[str, Any]]:
         return self.bodies.get(op, [])
@@ -63,7 +67,7 @@ def token(*namespaces: str, roles: tuple[str, ...] = ("writer",)) -> str:
 
 def wiring(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Wire:
     """The session the commands run under, outside any checkout, with the saved stale
-    listing under `tmp_path`; the function that points the transport at a server."""
+    and drafts listings under `tmp_path`; the function that points the transport at a server."""
     for name in ("LOOM_PROFILE", "LOOM_MENTOR_BRIEF", "LOOM_AUTO_RUN"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("LOOM_BASE_URL", BASE_URL)
@@ -71,6 +75,7 @@ def wiring(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Wire:
     monkeypatch.setattr("loom.credentials.CREDENTIALS_FILE", tmp_path / "credentials")
     monkeypatch.setattr("loom.transport.TOKEN_FILE", tmp_path / "token")
     monkeypatch.setattr("loom.cli_docs_marks.STALE_LISTING_FILE", tmp_path / "docs-stale.json")
+    monkeypatch.setattr("loom.cli_docs_review.DRAFTS_LISTING_FILE", tmp_path / "docs-drafts.json")
     outside = tmp_path / "outside"
     outside.mkdir()
     monkeypatch.chdir(outside)

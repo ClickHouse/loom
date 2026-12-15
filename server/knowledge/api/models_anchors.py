@@ -163,6 +163,9 @@ class DraftOut(BaseModel):
     updated_at: datetime
     # The draft's text: only with knowledge.get `draft_id`, or `draft: "mine"`.
     content: str | None = None
+    # What publishing it does, for a person reviewing it: only with knowledge.get
+    # `draft_id`, to writers of the namespace.
+    review: DraftReviewOut | None = None
 
 
 class LastDecisionOut(BaseModel):
@@ -461,6 +464,46 @@ class MarkRef(BaseModel):
     # The anchors this write settled (marks_cleared) or that stay open (marks_open), as
     # declared.
     parts: list[str] = Field(default_factory=list)
+
+
+class OpenDraftOut(BaseModel):
+    """An open draft of a document, waiting for a person to publish or reject it."""
+
+    draft_id: str
+    # Who wrote the draft: `process:...` an agent, `human:...` a person.
+    author: str
+    author_kind: Literal["person", "agent"]
+    # Seconds since the draft was written.
+    age_s: int
+    # The section addresses of the open marks publishing it clears ("" for the document
+    # level): leave those sections to the draft.
+    clears_marks: list[str] = Field(default_factory=list)
+    change_note: str = ""
+    # The revision the draft builds on.
+    base_revision: int = 0
+    # The draft's size in bytes minus the live revision's.
+    bytes_delta: int = 0
+
+
+class DraftReviewOut(BaseModel):
+    """What publishing a draft does, as a person reviewing it reads it."""
+
+    # The open marks publishing clears: every open anchor of each is one the draft's dry
+    # run closes.
+    clears_marks: list[MarkRef] = Field(default_factory=list)
+    # The open marks the draft does not address, opened or given an anchor after it was
+    # written: publishing leaves them open.
+    after_draft_marks: list[MarkRef] = Field(default_factory=list)
+    # The other open drafts of the document publishing this one outdates.
+    outdates: list[OpenDraftOut] = Field(default_factory=list)
+    # The source the document syncs from, whose next sync replaces a published edit; ""
+    # when none.
+    synced_from: str = ""
+    # The live revision the draft would replace, and who published it when (UTC).
+    live_revision: int = 0
+    published_author: str = ""
+    published_author_kind: Literal["person", "agent", "worker", ""] = ""
+    published_at: datetime | None = None
 
 
 class ConfirmResultOut(BaseModel):

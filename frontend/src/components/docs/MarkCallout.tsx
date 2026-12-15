@@ -3,6 +3,7 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
 import type { CodeRepoSummary } from "../../api/code";
+import type { OpenDraft } from "../../api/documentDrafts";
 import type { CheckStateOut, MarkOut, OpenDocument, PartOut, TextOwner } from "../../api/knowledge";
 import { displayLink } from "../../lib/displayLink";
 import { sharedCodeRepos } from "../../lib/sharedReads";
@@ -101,6 +102,10 @@ export interface MarkCalloutProps {
   onReplace?: () => void;
   /** View source: opens a built-from mark's changed source in the Library. */
   onOpenSource?: OpenDocument;
+  /** The document's open drafts (a writer's `open_drafts`) and how to open one's review:
+   *  the callout of a section a draft clears offers Review the draft first. */
+  openDrafts?: readonly OpenDraft[];
+  onReviewDraft?: (draftId: string) => void;
   onConfirmed: () => void;
   onReload: () => void;
 }
@@ -112,8 +117,8 @@ export interface MarkCalloutProps {
  * missing or unresolved. A built-from mark, at the document level, prints the server's note
  * on its sources and names none itself; View source opens its first changed source the
  * caller reads. A caller who cannot read the change gets the server's note on who can check
- * it in their place. Its region is named by the section, so the jump list's focus lands on
- * a named place.
+ * it in their place. When an open draft clears the section, Review the draft comes first.
+ * Its region is named by the section, so the jump list's focus lands on a named place.
  */
 export function MarkCallout({
   mark,
@@ -125,6 +130,8 @@ export function MarkCallout({
   onUpload,
   onReplace,
   onOpenSource,
+  openDrafts,
+  onReviewDraft,
   onConfirmed,
   onReload,
 }: MarkCalloutProps) {
@@ -139,6 +146,8 @@ export function MarkCallout({
   // A deleted source is no longer in the Library to open.
   const viewed = parts.find((p) => p.source?.readable && p.source.source_uri && p.state !== "deleted")?.source;
   const mode: ConfirmMode = missingOnly ? "ignore" : "confirm";
+  // `clears_marks` names each section by its address, "" for the document level.
+  const clearing = onReviewDraft ? openDrafts?.find((d) => d.clears_marks.includes(mark.section)) : undefined;
   return (
     <section
       id={id}
@@ -168,6 +177,11 @@ export function MarkCallout({
       )}
       {commits && <p className="m-0 text-text-muted tabular">{commits}</p>}
       <div className="flex flex-wrap items-center gap-2">
+        {clearing && onReviewDraft && (
+          <Button type="primary" htmlType="button" onClick={() => onReviewDraft(clearing.draft_id)}>
+            {docsText("ui.callout.review_draft")}
+          </Button>
+        )}
         {changeHref && (
           <ExternalLink href={changeHref} size="sm">
             {docsText("ui.callout.view_change")}

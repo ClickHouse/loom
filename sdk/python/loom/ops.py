@@ -16444,6 +16444,33 @@ class DraftOut(TypedDict, total=False):
     created_at: Required[str]  # date-time as ISO-8601 text
     updated_at: Required[str]  # date-time as ISO-8601 text
     content: NotRequired[Optional[str]]
+    review: NotRequired[Optional["DraftReviewOut"]]
+
+
+class DraftReviewOut(TypedDict, total=False):
+    "What publishing a draft does, as a person reviewing it reads it."
+
+    clears_marks: NotRequired[list["MarkRef"]]
+    after_draft_marks: NotRequired[list["MarkRef"]]
+    outdates: NotRequired[list["OpenDraftOut"]]
+    synced_from: NotRequired[str]
+    live_revision: NotRequired[int]
+    published_author: NotRequired[str]
+    published_author_kind: NotRequired[Literal["person", "agent", "worker", ""]]
+    published_at: NotRequired[Optional[str]]
+
+
+class OpenDraftOut(TypedDict, total=False):
+    "An open draft of a document, waiting for a person to publish or reject it."
+
+    draft_id: Required[str]
+    author: Required[str]
+    author_kind: Required[Literal["person", "agent"]]
+    age_s: Required[int]
+    clears_marks: NotRequired[list[str]]
+    change_note: NotRequired[str]
+    base_revision: NotRequired[int]
+    bytes_delta: NotRequired[int]
 
 
 class KnowledgeFormatsInput(TypedDict, total=False):
@@ -17040,6 +17067,8 @@ class DocumentRevision(TypedDict, total=False):
     recorded_at: Required[str]  # date-time as ISO-8601 text
     retired_at: NotRequired[Optional[str]]
     passages: Required[int]
+    change_note: NotRequired[str]
+    published_by: NotRequired[str]
 
 
 class DerivedIntoOut(TypedDict, total=False):
@@ -17649,6 +17678,7 @@ class KnowledgeListEntry(TypedDict, total=False):
     tracks_code_in: NotRequired[list[str]]
     steward: NotRequired[Optional[str]]
     responsible: NotRequired[Optional[str]]
+    open_drafts: NotRequired[Optional[list["OpenDraftOut"]]]
     hidden_checked: NotRequired[Optional[bool]]
     holds_hidden_text: NotRequired[bool]
     hidden_new_since_review: NotRequired[bool]
@@ -28187,6 +28217,7 @@ class NamespaceWorklistInput(TypedDict, total=False):
     limit: NotRequired[int]
     kinds: NotRequired[Optional[list[str]]]
     upstream_key: NotRequired[Optional[str]]
+    count_only: NotRequired[bool]
 
 
 class NamespaceWorklistBody(TypedDict, total=False):
@@ -28198,6 +28229,7 @@ class NamespaceWorklistBody(TypedDict, total=False):
     limit: NotRequired[int]
     kinds: NotRequired[Optional[list[str]]]
     upstream_key: NotRequired[Optional[str]]
+    count_only: NotRequired[bool]
 
 
 class NamespaceWorklistOutput(TypedDict, total=False):
@@ -28282,6 +28314,7 @@ class WorklistEntry(TypedDict, total=False):
     upstream: NotRequired[Optional["UpstreamChange"]]
     upstream_changed_rows: NotRequired[Optional[int]]
     upstream_dependents_flagged: NotRequired[Optional[int]]
+    open_drafts: NotRequired[Optional[list["OpenDraftOut"]]]
 
 
 class WorklistNotListed(TypedDict, total=False):
@@ -31535,6 +31568,7 @@ class StewardshipItem(TypedDict, total=False):
     last_review: NotRequired[Optional["StewardshipReview"]]
     rewritten_since_review: NotRequired[bool]
     open_marks: NotRequired[Optional[int]]
+    open_drafts: NotRequired[Optional[int]]
 
 
 class StewardshipReview(TypedDict, total=False):

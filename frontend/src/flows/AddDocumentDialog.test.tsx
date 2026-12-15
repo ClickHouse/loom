@@ -803,6 +803,34 @@ describe("AddDocumentDialog", () => {
     expect(vi.mocked(toast).mock.calls.at(-1)).toEqual(["Replaced kb://spec: revision 4", "ok"]);
   });
 
+  it("in replace mode says which open drafts the new revision outdates, and opens one's review", async () => {
+    const onReviewDraft = vi.fn();
+    const draft = (id: string, author: string) => ({
+      draft_id: id,
+      author: `process:${author}`,
+      author_kind: "agent" as const,
+      age_s: 60,
+      clears_marks: [],
+    });
+    render(
+      <AddDocumentDialog
+        open
+        onOpenChange={vi.fn()}
+        identity={identity}
+        onAdded={vi.fn()}
+        replaceMode={{ sourceUri: "kb://spec", listedAt: LISTED_AT, openDrafts: [draft("d-1", "ci-bot")] }}
+        onReviewDraft={onReviewDraft}
+      />,
+    );
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("Replacing the content outdates the open draft by ci-bot (agent)");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Review the draft" }));
+    expect(onReviewDraft).toHaveBeenCalledWith("d-1");
+    cleanup();
+    mount(vi.fn(), vi.fn(), { sourceUri: "kb://spec" });
+    expect(screen.getByRole("dialog")).not.toHaveTextContent("outdates");
+  });
+
   it("in replace mode says the new revision shows when it stops following", async () => {
     vi.mocked(knowledgeIngestStatus).mockRejectedValue(new TypeError("Failed to fetch"));
     const { dialog, onOpenChange } = mount(vi.fn(), vi.fn(), { sourceUri: "kb://spec", title: "Spec" });

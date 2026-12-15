@@ -124,6 +124,7 @@ _LIST_WHEN_SET: Mapping[str, object] = {
     "protected_by": None,
     "protected_at": None,
     "protected_prefix": None,
+    "open_drafts": [],
 }
 # The orders of a list: a cursor reads back only in the one it was made in.
 _ORDERS = ("ingested", "recent", list_living.STALE_SINCE)
@@ -985,6 +986,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
                 lines=input.lines,
                 include_hidden=input.include_hidden,
             )
+        reads = None if mirrored else await _draft_reads(drafts_task)  # a copy holds none
         if row is not None and row.superseded_at is None:
             stored = (row.namespace, row.source_uri)  # a mirrored copy's marks are its own
             here = row.namespace == input.namespace
@@ -992,14 +994,14 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
                 _page_marks(input.org, stored, marks_task if stored == key else None),
                 _review_rules(input.org, row.namespace, rules_task if here else None),
             )
-            _living(output, row, page, rules)
+            _living(output, row, page, rules, reads)
         else:  # a deleted address names its replacer, as after a rename; it has no marks
             _drop(marks_task)
             _drop(rules_task)
             replacers = await links_read.replacers(input.org, [key])
             output.replaced_by = links_read.replaced_by_out(replacers.get(key))
         if not mirrored:  # a mirrored copy holds no drafts
-            await _drafts(output, row, drafts_task)
+            await _drafts(input.org, output, row, reads)
         if row is not None and row.namespace == input.namespace:  # a mirrored copy is held by none
             await legal_holds.fill_document_rows(input.org, [output], namespace=row.namespace)
         return output
@@ -1009,18 +1011,31 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         _drop(drafts_task)
 
 
+async def _draft_reads(started: asyncio.Task[drafts.GetReads]) -> drafts.GetReads | None:
+    """The drafts reads `started` beside the row's; None, after a degradation note, when
+    they failed."""
+    try:
+        return await started
+    except Exception as e:  # noqa: BLE001 — a failed drafts read leaves the drafts out, never fails the get
+        degradations.partial("knowledge.get", "drafts_unread", error_summary(e))
+        return None
+
+
 async def _drafts(
-    output: KnowledgeGetOutput, row: DocumentRow | None, started: asyncio.Task[drafts.GetReads]
+    org: str, output: KnowledgeGetOutput, row: DocumentRow | None, reads: drafts.GetReads | None
 ) -> None:
     """Set the live revision's change note and publisher, and the drafts of the
     namespace's document at the address the caller is served, against its live head, from
-    the reads `started` beside the row's; the drafts stay null when those reads failed,
-    after a degradation note."""
+    `reads`; the drafts stay null when those reads failed, after a degradation note."""
     if row is not None and row.superseded_at is None:
         output.change_note = row.change_note
         output.published_by = row.published_by
+    if reads is None:
+        return
+    owner = output.text_owner
+    synced_from = owner.source_name if owner is not None and owner.kind == "source" else ""
     try:
-        served = (await started).served(drafts.live_of(row))
+        served = await reads.served(org, row, synced_from=synced_from)
     except Exception as e:  # noqa: BLE001 — a failed drafts read leaves the drafts out, never fails the get
         degradations.partial("knowledge.get", "drafts_unread", error_summary(e))
         return
@@ -1066,12 +1081,17 @@ async def _page_marks(
 
 
 def _living(
-    output: KnowledgeGetOutput, row: DocumentRow, page: PageMarks | None, rules: ReviewRules
+    output: KnowledgeGetOutput,
+    row: DocumentRow,
+    page: PageMarks | None,
+    rules: ReviewRules,
+    reads: drafts.GetReads | None,
 ) -> None:
     """Set where the document's text is changed, its protection under `rules`, the line on
     how the caller changes it and, when its marks were read, its open marks with each
-    section's heading line and, when its links were read too, the documents it was built
-    from, the documents it replaces and the one that replaces it."""
+    section's heading line, each telling a writer to leave a section an open draft of the
+    document changes (from `reads`), and, when its links were read too, the documents it
+    was built from, the documents it replaces and the one that replaces it."""
     owner = text_owner(
         source_uri=row.source_uri,
         tags=row.tags,
@@ -1094,10 +1114,17 @@ def _living(
     output.write_note = mark_notes.get_line(owner, mode, revision=row.revision)
     if page is None:
         return
-    doc = marks_read.served(page)[(row.namespace, row.source_uri)]
+    key = (row.namespace, row.source_uri)
+    doc = marks_read.served(page)[key]
     index = doc.trusted(row.content_sha256, row.version)
+    raw = page.docs[key].marks if key in page.docs else ()
+    cleared = (
+        reads.cleared(drafts.live_of(row), [r.mark for r in raw]) if reads else frozenset[str]()
+    )
     lines = marks_read.section_lines(row.content, index, hidden=output._hidden_cuts)
-    output.stale_sections = marks_read.mark_outs(doc, owner=owner, mode=mode, lines=lines)
+    output.stale_sections = marks_read.mark_outs(
+        doc, owner=owner, mode=mode, draft_clears=lambda m: m.mark_id in cleared, lines=lines
+    )
     if doc.sources is not None:  # the links were read
         output.derived_from = links_read.derived_from_out(doc.sources)
         output.replaced_by = links_read.replaced_by_out(doc.replaced_by)

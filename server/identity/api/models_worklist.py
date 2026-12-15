@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
+from server.knowledge.api.models_anchors import OpenDraftOut
 from server.memory.api.models_upstream import UpstreamChange
 
 
@@ -26,12 +27,16 @@ class NamespaceWorklistInput(BaseModel):
     # At most this many items or entries of each listed kind.
     limit: int = Field(default=10, ge=1, le=100)
     # The kinds whose items or entries are listed, by name: every kind when omitted, none
-    # for an empty list. Every kind is counted either way. A name the server does not
-    # know is skipped and returned in `unknown_kinds`.
+    # for an empty list. Without `count_only`, every kind is counted either way. A name
+    # the server does not know is skipped and returned in `unknown_kinds`.
     kinds: list[Annotated[str, Field(max_length=64)]] | None = Field(default=None, max_length=20)
     # With `kinds` set to `["upstream_changed"]` only, lists the entries of the rows resting
     # on this upstream key, each with the whole count of the key's notes.
     upstream_key: str | None = None
+    # Count the kinds `kinds` names (every kind when omitted) and list none, as a badge
+    # asks: the answer leaves out every other kind, and reads no item, entry or served
+    # read (`served_total` 0). Default off.
+    count_only: bool = False
 
 
 class WorklistKind(BaseModel):
@@ -167,6 +172,10 @@ class WorklistEntry(BaseModel):
     # Under `upstream_changed`, how many entries the upstream key's change raises for the
     # caller, listed or not, a floor when the kind is `capped`.
     upstream_dependents_flagged: int | None = None
+    # On a `stale_section` entry, to a writer of the namespace: the document's open
+    # drafts, each with the sections publishing it clears (leave those to the draft).
+    # None to another reader, on other kinds, and when the drafts could not be read.
+    open_drafts: list[OpenDraftOut] | None = None
 
     @model_serializer(mode="wrap")
     def _omit_upstream_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
