@@ -1266,6 +1266,8 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
     assert unmarked == {
         # Namespaces Loom adds to the answer on its own.
         ("server/code/app/answers_cache.py", "reuse_allowed", never),
+        # (the trunk ledger a release-branch namespace's `code.why` horizon reads beside its own)
+        ("server/code/app/why.py", "ledger_horizon", never),
         # ...whose grant, when it cannot be read, is named in `degraded` instead
         # (`identity: <gate>_unverified`, no namespace).
         ("server/code/app/search_fanout.py", "readable_subset", never),
@@ -1322,6 +1324,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A document or source is served either way; this picks whether its legal hold
         # fields are shown.
         ("server/knowledge/app/legal_holds.py", "admin_held_sets", never),
+        # A meeting or chat document is served either way; this picks whether its
+        # participants' emails are shown.
+        ("server/knowledge/app/discussion_hits.py", "document_discussion", never),
         # Each namespace a legal hold listing names: an unverified verdict marks.
         ("server/knowledge/app/legal_holds.py", "_named_scope", cond),
         # (the ADMIN check refused the link; this picks 403 or NOT_A_TRACKER_NAMESPACE)
