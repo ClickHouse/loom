@@ -588,7 +588,8 @@ checkout's working tree (its tracked files, local edits and build output) is nei
 written nor cleaned. The pass does write to the checkout's repository: an upload fetches
 the indexed commit into it, and a pass that builds registers its worktree there (removed
 when the pass ends, left behind if the pass is killed), so a checkout this user cannot
-write fails. The worktree holds no submodule content, so a build that reads a submodule
+write fails. Those git commands run no hook, whatever the checkout's `core.hooksPath`
+names: a hook would run outside the sandbox with the pass's credentials. The worktree holds no submodule content, so a build that reads a submodule
 fails. Inside the sandbox Maven reaches public repositories through the job's relay alone
 (Maven Central, unless a pom names another) and never reads the operator's
 `~/.m2/settings.xml`, so a build that resolves through a private mirror or a repository

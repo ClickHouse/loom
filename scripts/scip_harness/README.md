@@ -294,7 +294,10 @@ checkout's working tree is neither written nor cleaned: its tracked files, local
 edits and build output stay as they are. Its repository is written: an upload
 fetches the indexed commit into it, and the worktree is registered there (under
 `.git/worktrees/`, left behind if the pass is killed), so a checkout this user
-cannot write fails. A window that needs no build (no JVM change, or deletions
+cannot write fails. Those git commands run with hooks off
+(`core.hooksPath=/dev/null`): a relative `core.hooksPath`, as husky sets it,
+names a tracked file, and a hook would run outside the sandbox with the
+harness's whole environment. A window that needs no build (no JVM change, or deletions
 only) is read from the two commits and adds no worktree. A `DELTA_OUT` run needs `<head>` in the checkout. The worktree
 holds no submodule content, whatever the checkout has initialized: a build that
 reads a submodule fails, and nothing uploads.

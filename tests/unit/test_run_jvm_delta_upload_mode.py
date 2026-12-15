@@ -1186,6 +1186,47 @@ def test_an_upload_s_builds_see_no_variable_outside_the_allowlist(repos) -> None
     assert names - _BUILD_ENV_NAMES - _SHELL_NAMES == set()
 
 
+def test_no_hook_of_the_checkout_runs_in_a_pass(tmp_path: Path) -> None:
+    """The checkout's core.hooksPath names a tracked directory, as husky sets it, so
+    its hooks are files of the indexed repository. A hook would run outside the
+    build sandbox with the harness's whole environment, the ClickHouse password
+    included: neither the upload's fetch nor the worktree an upload or an
+    offline pass adds runs one."""
+    marker = tmp_path / "hook-ran"
+    work = tmp_path / "work"
+    (work / ".hooks").mkdir(parents=True)
+    _git(work, "init", "-q", "-b", "main")
+    for hook in ("post-checkout", "reference-transaction"):
+        (work / ".hooks" / hook).write_text(f'#!/usr/bin/env bash\nenv >>"{marker}.{hook}"\n')
+        (work / ".hooks" / hook).chmod(0o755)
+    _git(work, "add", ".hooks")
+    c1 = _commit(work, "class A {}\n", "a.java")
+    bare = tmp_path / "repo.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(work), str(bare)], check=True)
+    checkout = tmp_path / "checkout"
+    subprocess.run(["git", "clone", "-q", str(bare), str(checkout)], check=True)
+    _git(checkout, "config", "core.hooksPath", ".hooks")
+    c2 = _commit(work, "class A { int b; }\n", "a.java")
+    _git(work, "push", "-q", str(bare), "main")
+    bins = _bins(tmp_path)
+    upload = _harness(
+        bins,
+        str(checkout),
+        "http://loom",
+        "org",
+        "code-x",
+        unset=("DELTA_OUT", "DELTA_OUT_DIR"),
+        LOOM_API_KEY="k",
+        LOOM_CH_PASSWORD="ch-secret",
+        FAKE_IDENT=_ident(c1, c2, bare),
+    )
+    assert upload.returncode == 0, upload.stderr
+    assert "scip-java index" in (tmp_path / "calls").read_text()  # the pass built c2
+    assert sorted(tmp_path.glob("hook-ran*")) == []
+    _offline(tmp_path, checkout, c1, c2, LOOM_CH_PASSWORD="ch-secret")
+    assert sorted(tmp_path.glob("hook-ran*")) == []
+
+
 def test_a_deleted_parent_pom_does_not_retire_a_surviving_child_module(tmp_path: Path) -> None:
     """The parent pom is deleted, but the child module still has its own pom
     and its Java source is live: the child's source is rebuilt, not retired.

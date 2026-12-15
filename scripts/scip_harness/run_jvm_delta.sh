@@ -39,8 +39,12 @@ set -euo pipefail
 
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-# as the workers do: no repack inside a fetch of the checkout
-NO_GC=(-c gc.auto=0 -c maintenance.auto=false)
+# Every git command that writes in the checkout's repository: no repack inside
+# a fetch, as the workers do, and no hook. A relative core.hooksPath (husky's
+# .husky) names a tracked file of the indexed repository, and lefthook or
+# pre-commit hooks run commands from its tracked config: a hook runs outside
+# the build sandbox with this script's whole environment.
+CHECKOUT_GIT=(-c gc.auto=0 -c maintenance.auto=false -c core.hooksPath=/dev/null)
 
 CHECKOUT=$(absolute_dir "${1:?checkout path}")
 # An offline delta carries no indexed_at: its watermark, if it ever applies,
@@ -153,8 +157,8 @@ PYEOF
       SOURCE=$BARE
     fi
     # a remote that refuses a bare-SHA want still serves it through its branches
-    env -u LOOM_API_KEY git -C "$CHECKOUT" "${NO_GC[@]}" fetch --quiet --recurse-submodules=no "$SOURCE" "$HEAD_SHA" \
-      || env -u LOOM_API_KEY git -C "$CHECKOUT" "${NO_GC[@]}" fetch --quiet --recurse-submodules=no "$SOURCE"
+    env -u LOOM_API_KEY git -C "$CHECKOUT" "${CHECKOUT_GIT[@]}" fetch --quiet --recurse-submodules=no "$SOURCE" "$HEAD_SHA" \
+      || env -u LOOM_API_KEY git -C "$CHECKOUT" "${CHECKOUT_GIT[@]}" fetch --quiet --recurse-submodules=no "$SOURCE"
   fi
 fi
 command -v "$SCIP_JAVA" >/dev/null || {
@@ -274,8 +278,8 @@ fi
 # published at this commit. The checkout keeps its tracked files, its local
 # edits and its build output: the harness deletes nothing in it.
 TREE="$WORK/tree"
-env -u LOOM_API_KEY git -C "$CHECKOUT" "${NO_GC[@]}" worktree add --quiet --detach "$TREE" "$HEAD_SHA"
-on_exit "git -C $(printf '%q' "$CHECKOUT") worktree remove --force $(printf '%q' "$TREE") >/dev/null 2>&1"
+env -u LOOM_API_KEY git -C "$CHECKOUT" "${CHECKOUT_GIT[@]}" worktree add --quiet --detach "$TREE" "$HEAD_SHA"
+on_exit "git -C $(printf '%q' "$CHECKOUT") $(printf '%q ' "${CHECKOUT_GIT[@]}")worktree remove --force $(printf '%q' "$TREE") >/dev/null 2>&1"
 # The worktree's metadata lives in the checkout's repository: a build reads it
 # (a plugin that records the commit) and never writes it.
 GIT_COMMON=$(cd "$CHECKOUT" && cd "$(git rev-parse --git-common-dir)" && pwd)
