@@ -3,12 +3,13 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { Popover } from "@clickhouse/click-ui/Popover";
 import { Title } from "@clickhouse/click-ui/Title";
-import { listTasks, type InboxCount, type TaskListRow } from "../api/tasks";
+import { listTasks, type InboxCount, type QuestionCountRow, type TaskListRow } from "../api/tasks";
 import { relativeTime } from "../lib/format";
 import { useAbortableEffect } from "../lib/hooks";
-import { openQuestion, QUESTION_KIND } from "../lib/questions";
+import { openQuestion, questionCounts, QUESTION_KIND, type QuestionCounts } from "../lib/questions";
 import { useStore } from "../lib/state";
-import { attentionByInbox, bellParts, type QuestionCounts } from "../lib/taskBell";
+import { bellParts } from "../lib/taskBell";
+import { attentionByInbox } from "../lib/taskBellList";
 
 // The question section reads at most this many inboxes, and this many questions of each.
 const QUESTION_INBOXES = 5;
@@ -98,17 +99,19 @@ function QuestionsForYou({ questions, onOpen }: { questions: QuestionCounts; onO
  *  Loaded the first time the bell opens. */
 export function TaskInboxList({
   counts,
-  questions,
+  questions: questionRows,
   namespace: ns,
   close,
 }: {
   counts: readonly InboxCount[];
-  questions: QuestionCounts;
+  /** `task.counts`' open questions of every namespace the person reads. */
+  questions: readonly QuestionCountRow[];
   namespace: string;
   close: () => void;
 }) {
   const headingId = useId();
   const parts = bellParts(counts);
+  const questions = questionCounts(questionRows);
   const inboxes = attentionByInbox(counts);
   // An item that navigates keeps Radix from handing the focus back to the trigger as the
   // popover closes: that lands after the arrival has focused the page it opened.

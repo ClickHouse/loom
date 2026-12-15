@@ -343,6 +343,39 @@ describe("TaskInboxBell", () => {
     expect((window.history.state as Record<string, unknown>).loomInspect).toEqual({ key: "a/b", agent: "*" });
   });
 
+  it("a count read that a newer one overtook never replaces it", async () => {
+    // The minute's read is still out when a task change reads again, and it answers last.
+    const triage = (n: number) => [
+      { inbox: "pool", status: "triage", blocked_on: "", n, oldest: "2026-09-20T01:00:00" },
+    ];
+    const answer = (counts: ReturnType<typeof triage>) => ({
+      counts,
+      questions: [],
+      questionNamespacesRead: [],
+      ignoredArgs: [],
+    });
+    let resolveFirst: (v: ReturnType<typeof answer>) => void = () => {};
+    vi.mocked(taskCounts)
+      .mockImplementationOnce(
+        () =>
+          new Promise((r) => {
+            resolveFirst = r;
+          }),
+      )
+      .mockImplementationOnce(async () => answer(triage(1)));
+    seed(viewer, [row("viewer")]);
+    render(<TaskInboxBell />);
+    await waitFor(() => expect(taskCounts).toHaveBeenCalledTimes(1));
+    act(() => useStore.setState((st) => ({ taskCountsSeq: st.taskCountsSeq + 1 })));
+    await waitFor(() => expect(taskCounts).toHaveBeenCalledTimes(2));
+    await screen.findByText("1");
+    await act(async () => resolveFirst(answer(triage(5))));
+    await settle();
+    expect(screen.getByText("1")).toBeInTheDocument();
+    expect(screen.queryByText("5")).not.toBeInTheDocument();
+    expect(sessionStorage.getItem("loom_badge_v1:taskbell:dev/team|team")).toContain('"n":1');
+  });
+
   it("a count read for the namespace it moved off never badges the new one", async () => {
     // team has 5 in triage, other has none; team's task.counts resolves after the switch.
     const triage = [{ inbox: "pool", status: "triage", blocked_on: "", n: 5, oldest: "2026-09-20T01:00:00" }];

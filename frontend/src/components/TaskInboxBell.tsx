@@ -4,7 +4,7 @@ import { IconButton } from "./IconButton";
 import { CountBadge } from "./CountBadge";
 import { useFleetTaskCounts } from "../lib/fleetTaskCounts";
 import { useStore } from "../lib/state";
-import { bellLabel, bellParts, questionCounts } from "../lib/taskBell";
+import { bellLabel, bellParts, questionsForMe } from "../lib/taskBell";
 import { PopoverTrigger } from "./ui/Menu";
 const TaskInboxList = lazy(() => import("./TaskInboxList").then((m) => ({ default: m.TaskInboxList })));
 
@@ -19,7 +19,7 @@ const TaskInboxList = lazy(() => import("./TaskInboxList").then((m) => ({ defaul
  */
 export function TaskInboxBell() {
   const identity = useStore((s) => s.identity);
-  const { ready, selected, questions: rows } = useFleetTaskCounts();
+  const { ready, selected, questions } = useFleetTaskCounts();
   const [open, setOpen] = useState(false);
   // The list's chunk loads on the first open.
   const [opened, setOpened] = useState(false);
@@ -27,9 +27,9 @@ export function TaskInboxBell() {
   if (!identity || !ready) return null;
 
   const parts = bellParts(selected);
-  const questions = questionCounts(rows);
-  const total = parts.triage + parts.blocked + questions.forMe;
-  const label = bellLabel(parts, questions.forMe);
+  const forMe = questionsForMe(questions);
+  const total = parts.triage + parts.blocked + forMe;
+  const label = bellLabel(parts, forMe);
   return (
     <Popover
       open={open}

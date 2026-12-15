@@ -2,12 +2,13 @@
 // what an answer to it does, and the way to it from the bell, the run detail and the board.
 // Apart from lib/tasks.ts, so the Runs chunk links a question without the board's vocabulary.
 import type { QuestionStatus } from "../api";
-import type { TaskListRow, TaskRow } from "../api/tasks";
+import type { QuestionCountRow, TaskListRow, TaskRow } from "../api/tasks";
 import { parseChTime } from "./chTime";
 import { actorName } from "./grantSubject";
 import { isRecord } from "./guards";
 import { questionFor } from "./runWords";
 import { savePick, useStore } from "./state";
+import { questionsForMe } from "./taskBell";
 
 /** A question's task kind (`server/tasks/domain/questions.py`). */
 export const QUESTION_KIND = "question";
@@ -144,4 +145,52 @@ export function openQuestionInbox(namespace: string, inbox: string): void {
 export function mergeQuestionReads(open: readonly TaskListRow[], closed: readonly TaskListRow[]): TaskListRow[] {
   const closedIds = new Set(closed.map((r) => r.task_id));
   return [...open.filter((r) => !closedIds.has(r.task_id)), ...closed];
+}
+
+export interface QuestionInboxCount {
+  namespace: string;
+  inbox: string;
+  forMe: number;
+  all: number;
+  oldestForMe: string | null;
+}
+
+export interface QuestionCounts {
+  forMe: number;
+  all: number;
+  oldestForMe: string | null;
+  /** Inboxes with a question for the caller first, then the oldest question first. */
+  inboxes: QuestionInboxCount[];
+}
+
+const older = (a: string | null, b: string | null) => (a && (!b || a < b) ? a : b);
+/** The older time first, none last. */
+const byAge = (a: string | null, b: string | null) => (a === b ? 0 : a === null ? 1 : b === null ? -1 : a < b ? -1 : 1);
+
+/** The open questions of `task.counts`' `questions` rows, per namespace and inbox: the page's
+ *  tile and the bell's list. `for_me` splits an inbox into two rows, which are summed. */
+export function questionCounts(rows: readonly QuestionCountRow[]): QuestionCounts {
+  const by = new Map<string, QuestionInboxCount>();
+  for (const r of rows) {
+    const key = `${r.namespace}\u0000${r.inbox}`;
+    let q = by.get(key);
+    if (!q) {
+      q = { namespace: r.namespace, inbox: r.inbox, forMe: 0, all: 0, oldestForMe: null };
+      by.set(key, q);
+    }
+    q.all += r.n;
+    if (r.for_me) {
+      q.forMe += r.n;
+      q.oldestForMe = older(r.oldest, q.oldestForMe);
+    }
+  }
+  const inboxes = [...by.values()].sort(
+    (a, b) => Number(b.forMe > 0) - Number(a.forMe > 0) || byAge(a.oldestForMe, b.oldestForMe),
+  );
+  return {
+    forMe: questionsForMe(rows),
+    all: inboxes.reduce((n, q) => n + q.all, 0),
+    oldestForMe: inboxes.reduce<string | null>((o, q) => older(q.oldestForMe, o), null),
+    inboxes,
+  };
 }

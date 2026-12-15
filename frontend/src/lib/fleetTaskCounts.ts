@@ -43,9 +43,9 @@ function answerOf(out: TaskCounts): Answer {
 /** One `task.counts` for the selected namespace and the open questions of the whole fleet
  *  (`fleetView`), after paint, then every minute while the tab is visible and again after
  *  a task changes on the Tasks page. A failed read keeps the last good answer; an answer
- *  for a fleet the page has left is dropped. `selectedAlone`: with an empty fleet (no
- *  namespace that holds runs), the selected namespace's counts are still read, with no
- *  questions: the Tasks page's rail counts its inboxes on any namespace. */
+ *  a newer read overtook, or for a fleet the page has left, is dropped. `selectedAlone`:
+ *  with an empty fleet (no namespace that holds runs), the selected namespace's counts are
+ *  still read, with no questions: the Tasks page's rail counts its inboxes on any namespace. */
 export function useFleetTaskCounts(opts: { selectedAlone?: boolean } = {}): FleetTaskCounts {
   const identity = useStore((s) => s.identity);
   const myNamespaces = useStore((s) => s.myNamespaces);
@@ -72,10 +72,16 @@ export function useFleetTaskCounts(opts: { selectedAlone?: boolean } = {}): Flee
     setHeld(last ? { key, answer: last } : null);
   }
 
+  // The newest read sent per fleet: only its answer stands, so a read still out when a task
+  // change asked again never puts back the counts from before the change.
+  const newest = useRef(new Map<string, number>());
   const refresh = useCallback(() => {
     if (!key) return;
+    const mine = (newest.current.get(key) ?? 0) + 1;
+    newest.current.set(key, mine);
     sharedTaskCounts({ org, namespace }, names ? names.split(",") : [])
       .then((out) => {
+        if (newest.current.get(key) !== mine) return;
         const answer = answerOf(out);
         writeSession(`taskbell:${key}`, answer);
         if (keyNow.current === key) setHeld({ key, answer });

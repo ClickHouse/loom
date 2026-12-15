@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { InboxCount, QuestionCountRow } from "../api/tasks";
-import { attentionByInbox, bellLabel, bellParts, questionCounts } from "./taskBell";
+import { bellLabel, bellParts, questionsForMe } from "./taskBell";
+import { attentionByInbox } from "./taskBellList";
 
 const counts: InboxCount[] = [
   { inbox: "a", status: "triage", blocked_on: "", n: 2, oldest: "2026-09-20T01:00:00" },
@@ -35,36 +36,17 @@ describe("the bell's task parts", () => {
   });
 });
 
-describe("questionCounts", () => {
-  const row = (over: Partial<QuestionCountRow>): QuestionCountRow => ({
-    namespace: "team",
-    inbox: "questions-team",
-    for_me: true,
-    n: 1,
-    oldest: "2026-09-20T00:00:00",
-    ...over,
-  });
-
-  it("sums each inbox's two for_me rows, for you and in all", () => {
-    const q = questionCounts([
-      row({ n: 2, oldest: "2026-09-20T05:00:00" }),
-      row({ for_me: false, n: 3, oldest: "2026-09-19T00:00:00" }),
-      row({ namespace: "factory", inbox: "questions-factory", n: 1, oldest: "2026-09-18T00:00:00" }),
-      row({ namespace: "other", inbox: "questions-other", for_me: false, n: 4, oldest: "2026-09-10T00:00:00" }),
-    ]);
-    expect(q.forMe).toBe(3);
-    expect(q.all).toBe(10);
-    // The oldest for you, never the oldest of another person's.
-    expect(q.oldestForMe).toBe("2026-09-18T00:00:00");
-    expect(q.inboxes).toEqual([
-      { namespace: "factory", inbox: "questions-factory", forMe: 1, all: 1, oldestForMe: "2026-09-18T00:00:00" },
-      { namespace: "team", inbox: "questions-team", forMe: 2, all: 5, oldestForMe: "2026-09-20T05:00:00" },
-      { namespace: "other", inbox: "questions-other", forMe: 0, all: 4, oldestForMe: null },
-    ]);
-  });
-
-  it("counts nothing from no rows", () => {
-    expect(questionCounts([])).toEqual({ forMe: 0, all: 0, oldestForMe: null, inboxes: [] });
+describe("questionsForMe", () => {
+  it("sums the rows for the caller, never another person's", () => {
+    const row = (namespace: string, forMe: boolean, n: number): QuestionCountRow => ({
+      namespace,
+      inbox: `questions-${namespace}`,
+      for_me: forMe,
+      n,
+      oldest: "2026-09-20T00:00:00",
+    });
+    expect(questionsForMe([row("team", true, 2), row("team", false, 3), row("factory", true, 1)])).toBe(3);
+    expect(questionsForMe([])).toBe(0);
   });
 });
 

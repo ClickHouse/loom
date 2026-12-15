@@ -1,7 +1,15 @@
 import { afterEach, describe, expect, it } from "vitest";
-import type { TaskListRow } from "../api/tasks";
+import type { QuestionCountRow, TaskListRow } from "../api/tasks";
 import { repositoryText } from "../test/opNames";
-import { mergeQuestionReads, notReusedNote, openQuestion, questionBrief, questionState, reuseNote } from "./questions";
+import {
+  mergeQuestionReads,
+  notReusedNote,
+  openQuestion,
+  questionBrief,
+  questionCounts,
+  questionState,
+  reuseNote,
+} from "./questions";
 import { questionFor } from "./runWords";
 import { useStore } from "./state";
 
@@ -113,5 +121,38 @@ describe("openQuestion", () => {
     expect(s.arriveFocus).toBe("task-panel:q-1");
     const q = new URLSearchParams(window.location.search);
     expect([q.get("namespace"), q.get("inbox"), q.get("task")]).toEqual(["factory", "questions-factory", "q-1"]);
+  });
+});
+
+describe("questionCounts", () => {
+  const row = (over: Partial<QuestionCountRow>): QuestionCountRow => ({
+    namespace: "team",
+    inbox: "questions-team",
+    for_me: true,
+    n: 1,
+    oldest: "2026-09-20T00:00:00",
+    ...over,
+  });
+
+  it("sums each inbox's two for_me rows, for you and in all", () => {
+    const q = questionCounts([
+      row({ n: 2, oldest: "2026-09-20T05:00:00" }),
+      row({ for_me: false, n: 3, oldest: "2026-09-19T00:00:00" }),
+      row({ namespace: "factory", inbox: "questions-factory", n: 1, oldest: "2026-09-18T00:00:00" }),
+      row({ namespace: "other", inbox: "questions-other", for_me: false, n: 4, oldest: "2026-09-10T00:00:00" }),
+    ]);
+    expect(q.forMe).toBe(3);
+    expect(q.all).toBe(10);
+    // The oldest for you, never the oldest of another person's.
+    expect(q.oldestForMe).toBe("2026-09-18T00:00:00");
+    expect(q.inboxes).toEqual([
+      { namespace: "factory", inbox: "questions-factory", forMe: 1, all: 1, oldestForMe: "2026-09-18T00:00:00" },
+      { namespace: "team", inbox: "questions-team", forMe: 2, all: 5, oldestForMe: "2026-09-20T05:00:00" },
+      { namespace: "other", inbox: "questions-other", forMe: 0, all: 4, oldestForMe: null },
+    ]);
+  });
+
+  it("counts nothing from no rows", () => {
+    expect(questionCounts([])).toEqual({ forMe: 0, all: 0, oldestForMe: null, inboxes: [] });
   });
 });
