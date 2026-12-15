@@ -1306,7 +1306,7 @@ def test_a_package_lookup_that_reaches_the_root_tries_what_typescript_tries_ther
     _git(tmp_path, "add", "-A")
     config = tmp_path / "apps/web/tsconfig.json"
     root = Path("/")
-    candidates = _MOD._extends_candidates(config, spec)
+    candidates, _ = _MOD._extends_candidates(config, spec)
     assert [path for path in candidates if path.parent == root] == [Path(p) for p in tried]
     got = _MOD._extended_config(config, spec)
     assert got == (None if read is None else tmp_path / "node_modules/@org/config" / read)
@@ -1329,7 +1329,7 @@ def test_a_relative_extends_that_reaches_the_root_names_no_config(tmp_path: Path
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", "-A")
     config = tmp_path / "tsconfig.json"
-    assert _MOD._extends_candidates(config, _PAST_THE_ROOT) == [Path("/"), Path("/.json")]
+    assert _MOD._extends_candidates(config, _PAST_THE_ROOT) == ([Path("/"), Path("/.json")], 2)
     assert _MOD._extended_config(config, _PAST_THE_ROOT) is None
     assert _MOD.extended_configs(tmp_path) == set()
     listed = tmp_path / "changed.txt"
@@ -1493,6 +1493,44 @@ def test_a_config_found_through_a_link_extends_from_where_the_link_points(
     assert select_projects_for_delta(projects, ["packages/shared/base.json"], extended) == projects
 
 
+@pytest.mark.parametrize("where", ["checkout", "node_modules"])
+def test_a_config_its_own_package_exports_extends_from_where_it_is_found(
+    tmp_path: Path, where: str
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) reads a config that the `exports` of the
+    package its config lies in maps an entry to where it finds it, and resolves that
+    config's own `extends` and `include` from there, not from where its link points: only
+    a config it finds under node_modules is read at its real path. That holds for a
+    package inside node_modules too, whose own export is also the path a lookup under
+    node_modules reaches. A window that edits only the aliases config TypeScript reads
+    rebuilds every member, and one that edits the one beside the link's target rebuilds
+    none."""
+    package = "app" if where == "checkout" else "node_modules/@org/cfg"
+    exports = {"./app.json": "./app.json", "./base": "./base.json"}
+    _write(
+        tmp_path, f"{package}/package.json", json.dumps({"name": "@org/cfg", "exports": exports})
+    )
+    _write(tmp_path, f"{package}/app.json", json.dumps({"extends": "@org/cfg/base"}))
+    project = f"{package}/app.json" if where == "checkout" else "tsconfig.json"
+    if where == "node_modules":
+        _write(tmp_path, project, json.dumps({"extends": "@org/cfg/app.json"}))
+    link = tmp_path / package / "base.json"
+    link.symlink_to(os.path.relpath(tmp_path / "shared/base.json", link.parent))
+    base = {"extends": "./aliases.json", "include": ["src"]}
+    _write(tmp_path, "shared/base.json", json.dumps(base))
+    read, unread = f"{package}/aliases.json", "shared/aliases.json"
+    for name in (read, unread):
+        _write(tmp_path, name, json.dumps({"compilerOptions": {"paths": {}}}))
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    extended = frozenset(_MOD.extended_configs(tmp_path, [project]))
+    projects = ["apps/web", "apps/admin"]
+    for name, rebuilt in ((read, projects), (unread, [])):
+        assert select_projects_for_delta(projects, [name], extended) == rebuilt, name
+    config = tmp_path / package / "app.json"
+    assert _MOD._files_stay_in(config, config.parent)
+
+
 @pytest.mark.parametrize(
     ("spec", "manifest", "read"),
     [
@@ -1577,7 +1615,7 @@ def test_an_extends_entry_with_a_colon_names_no_package(tmp_path: Path) -> None:
     _write(tmp_path, "node_modules/cfg:base.json", "{}")
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", "-A")
-    assert _MOD._extends_candidates(tmp_path / "tsconfig.json", "cfg:base") == []
+    assert _MOD._extends_candidates(tmp_path / "tsconfig.json", "cfg:base") == ([], 0)
     assert "node_modules/cfg:base.json" not in _MOD.extended_configs(tmp_path)
 
 

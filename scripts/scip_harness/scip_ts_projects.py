@@ -294,9 +294,10 @@ def _walk_references(checkout: Path, root: str, seen: set[str]) -> Iterator[tupl
         yield root, bool(references)
 
 
-def _extends_candidates(config: Path, spec: str, *, ranged: bool = True) -> list[Path]:
-    """The files an `extends` entry can name, in the order TypeScript tries them; it reads
-    the first that exists. A backslash in the entry is a `/`.
+def _extends_candidates(config: Path, spec: str, *, ranged: bool = True) -> tuple[list[Path], int]:
+    """The files an `extends` entry can name, in the order TypeScript tries them, and how
+    many of them, from the first, it reads where it finds them; it reads the first that
+    exists. A backslash in the entry is a `/`.
 
     1. A path (`_names_a_file`): the path, then with `.json` added unless it has that
        ending.
@@ -306,24 +307,28 @@ def _extends_candidates(config: Path, spec: str, *, ranged: bool = True) -> list
        the entry holds a `:`, which TypeScript takes for a URL, in each node_modules up
        the tree, the files the package's `exports` map its subpath to when it has them
        (`_exported`; without `ranged`, none under a `types@` key), else the path, with
-       the package's `tsconfig` field and `typesVersions` (`_unexported`).
+       the package's `tsconfig` field and `typesVersions` (`_unexported`). TypeScript
+       reads one it finds under node_modules at its real path (`_read_at`).
 
     The `imports` map TypeScript reads first for an entry that starts with `#` is not
     followed."""
     spec = spec.replace("\\", "/")
     if _names_a_file(spec):
         path = Path(os.path.normpath(os.path.join(config.parent, spec)))
-        return [path] if spec.endswith(".json") else [path, Path(f"{path}.json")]
+        files = [path] if spec.endswith(".json") else [path, Path(f"{path}.json")]
+        return files, len(files)
     if spec in (".", ".."):
         directory = Path(os.path.normpath(config.parent / spec))
-        return _in_directory(directory, _manifest(directory), ranged, True)
+        files = _in_directory(directory, _manifest(directory), ranged, True)
+        return files, len(files)
     candidates = []
     if own := _own_package(config, spec):
         exports = _manifest(own[0]).get("exports")
         if exports not in (None, False, ""):
             candidates += _exported(*own, exports, ranged)
+    in_place = len(candidates)
     if ":" in spec:
-        return candidates
+        return candidates, in_place
     name, subpath = _package_name(spec)
     for parent in (config.parent, *config.parent.parents):
         package = parent / "node_modules" / name
@@ -333,7 +338,7 @@ def _extends_candidates(config: Path, spec: str, *, ranged: bool = True) -> list
             candidates += _exported(package, subpath, exports, ranged)
             continue
         candidates += _unexported(package, subpath, manifest, ranged, folder=spec.endswith("/"))
-    return candidates
+    return candidates, in_place
 
 
 def _names_a_file(spec: str) -> bool:
@@ -618,7 +623,7 @@ def _extended_config(config: Path, spec: str) -> Path | None:
     entry to, or the path itself, which such a range that maps nothing reads."""
 
     def first(ranged: bool) -> Path | None:
-        candidates = _extends_candidates(config, spec, ranged=ranged)
+        candidates, _ = _extends_candidates(config, spec, ranged=ranged)
         # Not `Path.is_file`, which raises on a stat error such as ENAMETOOLONG: TypeScript
         # reads any as no file.
         return next((path for path in candidates if os.path.isfile(path)), None)
@@ -650,19 +655,27 @@ def _files_stay_in(config: Path, directory: Path, seen: set[Path] | None = None)
             return False
     extends = data.get("extends") or []
     for spec in [extends] if isinstance(extends, str) else extends:
-        base = _extended_config(config, spec) if isinstance(spec, str) else None
-        if base is None or not _files_stay_in(_followed(spec, base), directory, seen):
+        base = _read_extended(config, spec) if isinstance(spec, str) else None
+        if base is None or not _files_stay_in(base, directory, seen):
             return False
     return True
 
 
-def _followed(spec: str, path: Path) -> Path:
+def _read_extended(config: Path, spec: str) -> Path | None:
+    """Where TypeScript reads the config an `extends` entry names (`_extended_config`,
+    `_read_at`); None when it is unknown."""
+    if (base := _extended_config(config, spec)) is None:
+        return None
+    candidates, in_place = _extends_candidates(config, spec)
+    return _read_at(base, linked=candidates.index(base) >= in_place)
+
+
+def _read_at(path: Path, *, linked: bool) -> Path:
     """Where TypeScript reads the config it found at `path` for an `extends` entry, and
-    resolves that config's own entries from: its real path when the entry is a package
-    name, as TypeScript resolves a module through its links, else `path`."""
-    spec = spec.replace("\\", "/")
-    by_name = not _names_a_file(spec) and spec not in (".", "..")
-    return Path(os.path.realpath(path)) if by_name else path
+    resolves that config's own entries from: its real path when it found it under
+    node_modules (`linked`), as it resolves an external library through its links, else
+    `path`, one its own package's `exports` map the entry to included."""
+    return Path(os.path.realpath(path)) if linked else path
 
 
 def scope_specificity(project: str) -> int:
@@ -884,7 +897,7 @@ def extended_configs(checkout: Path, projects: Iterable[str] = ()) -> set[str]:
     entry can name count up to the one TypeScript reads, the first that exists
     (`_extends_candidates`, `_extended_config`), whether the checkout holds them or not: a
     window that adds one before it, or changes or deletes it, changes the config. The one
-    it reads is followed in turn, where TypeScript reads it (`_followed`). When none
+    it reads is followed in turn, where TypeScript reads it (`_read_at`). When none
     exists, or the one read is unknown, each counts and each that exists is followed. A
     config outside the checkout, or one that cannot be read, adds nothing."""
     root = checkout.resolve()
@@ -922,14 +935,18 @@ def extended_configs(checkout: Path, projects: Iterable[str] = ()) -> set[str]:
         for spec in specs if isinstance(specs, list) else []:
             if not isinstance(spec, str):
                 continue
-            candidates = _extends_candidates(config, spec)
+            candidates, in_place = _extends_candidates(config, spec)
             if (base := _extended_config(config, spec)) is not None:
                 candidates = candidates[: candidates.index(base) + 1]
             for path in candidates:
                 found |= _reported_names(path, checkout, root)
             for manifest in _manifests_read(config, spec):
                 found |= _reported_names(manifest, checkout, root)
-            todo += [_followed(spec, path) for path in candidates if os.path.isfile(path)]
+            todo += [
+                _read_at(path, linked=i >= in_place)
+                for i, path in enumerate(candidates)
+                if os.path.isfile(path)
+            ]
     return found
 
 
