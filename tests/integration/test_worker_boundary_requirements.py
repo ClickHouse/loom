@@ -210,7 +210,8 @@ class _Registered:
         from server.knowledge.store import sources
 
         await source_sync.run_sync(org=self.org, namespace=TEAM, only=HANDBOOK)
-        state = (await sources.read_states(self.org, TEAM, [HANDBOOK])).get(HANDBOOK) or {}
+        held = {HANDBOOK: self.src.source_id}
+        state = (await sources.read_states(self.org, TEAM, held)).get(HANDBOOK) or {}
         return str(json.loads(state.get("detail") or "{}").get("status") or "")
 
     async def first_copy(self) -> None:
@@ -230,7 +231,8 @@ class _Registered:
         from server.knowledge.store import sources
 
         sid = self.src.source_id
-        state = (await sources.read_states(self.org, await self.home(), [sid])).get(sid) or {}
+        mirror = await self.home()
+        state = (await sources.read_states(self.org, mirror, {sid: sid}, maps=True)).get(sid) or {}
         return dict(json.loads(state.get("detail") or "{}"))
 
     async def confirmed(self) -> dict[str, str]:
@@ -264,7 +266,9 @@ class _Registered:
         listed = datetime.fromisoformat(detail[source_sync_worker._LISTED]) - by
         detail[source_sync_worker._LISTED] = listed.isoformat()
         mirror, sid = await self.home(), self.src.source_id
-        await sources.write_state(self.org, mirror, sid, state_value="", detail=detail)
+        await sources.write_state(
+            self.org, mirror, sid, source_id=sid, state_value="", detail=detail
+        )
         await mirrors.record_listing(self.org, mirror, sid, HANDBOOK, listed)
 
     async def admitted(self, subject: str) -> tuple[bool, set[str]]:

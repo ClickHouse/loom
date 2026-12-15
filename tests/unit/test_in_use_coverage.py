@@ -132,6 +132,18 @@ EXEMPT: dict[str, str] = {
 }
 
 PG_EXEMPT: dict[str, str] = {
+    "loom.cursors": (
+        "a document source's sync state (stamps, statuses, counters, upstream ids) and the "
+        "boot copy's record under org ''; each row names the registry source id it was "
+        "written for and every read passes the id of the source it holds, so a later owner "
+        "of the name reads none of an earlier source's state, restored or not, and the "
+        "namespace erasure deletes them"
+    ),
+    "loom.cursor_entries": (
+        "the map entries of a loom.cursors row, read only through that row once its source "
+        "id matches, replaced by the next write of the current source, and deleted with it "
+        "by the namespace erasure"
+    ),
     "loom.memory_refusals": "hash-only refusal policy intentionally survives namespace reuse; no content or outside target",
     "loom.memory_deliveries": "which targets a revision still owes; beside its revision",
     "loom.memory_unconfirmed": "rows not yet seen on every replica; keys and versions",

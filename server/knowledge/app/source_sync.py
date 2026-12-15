@@ -728,14 +728,13 @@ async def _usable(found: list[KnowledgeSource]) -> list[KnowledgeSource]:
     return [s for s in syncable if (s.org, s.namespace) not in inactive]
 
 
-async def _states(found: list[KnowledgeSource]) -> dict[str, dict[str, str]]:
-    """Each source's stored sync state, by cursor."""
-    out: dict[str, dict[str, str]] = {}
-    for org, ns in sorted({(s.org, s.namespace) for s in found}):
-        names = [s.name for s in found if (s.org, s.namespace) == (org, ns)]
-        for name, state in (await store.read_states(org, ns, names)).items():
-            out[source_key(org, ns, name)] = state
-    return out
+async def _states(found: list[KnowledgeSource], *, maps: bool = False) -> dict[str, dict[str, str]]:
+    """Each source's stored sync state, by cursor; with `maps`, its maps keyed by
+    document too (`store.read_states`)."""
+    states = await store.read_states_across(
+        {(s.org, s.namespace, s.name): s.source_id for s in found}, maps=maps
+    )
+    return {source_key(*key): state for key, state in states.items()}
 
 
 def _requested(states: dict[str, dict[str, str]], src: KnowledgeSource) -> str:
@@ -788,7 +787,9 @@ async def _turn_start(
             fresh = await _registered(src)
             if fresh is None:
                 raise SourceGone(_cursor_of(src))
-            states = await store.read_states(src.org, src.namespace, [src.name])
+            states = await store.read_states(
+                src.org, src.namespace, {src.name: fresh.source_id}, maps=True
+            )
             marked = served(fresh) and await request_markers.read(src.org, src.namespace, src.name)
             if marked and not await source_ops.erasure_open(src.org, src.namespace):
                 await request_markers.write(src.org, src.namespace, src.name, pending=False)
@@ -814,7 +815,9 @@ async def _prompt_start(src: KnowledgeSource) -> tuple[KnowledgeSource, dict[str
     fresh = await store.get_source(org, ns, name)
     state: dict[str, str] = {}
     if fresh is not None and served(fresh) and not await store.inactive_namespaces([(org, ns)]):
-        state = (await store.read_states(org, ns, [name])).get(name) or {}
+        state = (await store.read_states(org, ns, {name: fresh.source_id}, maps=True)).get(
+            name
+        ) or {}
     detail = json_object(state.get("detail", ""))
     asked = bool(detail.get("requested_at")) and str(detail.get("status") or "ok") == "ok"
     hold_s = float(settings.knowledge_source_sync_interval_seconds)
@@ -2186,7 +2189,9 @@ async def _write_state(src: KnowledgeSource, read: dict[str, str], turn: TurnRes
         with sequential_reads():
             if await _registered(src) is None:
                 return
-            states = await store.read_states(src.org, src.namespace, [src.name])
+            states = await store.read_states(
+                src.org, src.namespace, {src.name: src.source_id}, maps=True
+            )
             mirror_row = await mirror_state(src, turn.mirror) if turn.mirror else {}
             # A marker written since the turn's start cleared it: asked for again.
             again = bool(asked and turn.complete and served(src)) and await request_markers.read(
@@ -2218,7 +2223,14 @@ async def _write_state(src: KnowledgeSource, read: dict[str, str], turn: TurnRes
                 detail.pop("full", None)
                 if asked:
                     _settle_request(detail, turn, now, again=again)
-        await store.write_state(src.org, src.namespace, src.name, state_value=stamp, detail=detail)
+        await store.write_state(
+            src.org,
+            src.namespace,
+            src.name,
+            source_id=src.source_id,
+            state_value=stamp,
+            detail=detail,
+        )
 
 
 def _settle_request(detail: dict[str, Any], turn: TurnResult, now: str, *, again: bool) -> None:
@@ -2276,8 +2288,9 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
 async def mirror_state(src: KnowledgeSource, mirror: str) -> dict[str, str]:
     """A mirrored source's own sync state: under its mirror and id, so a source added
     again under the name starts afresh and the namespace's erasure takes it with the
-    mirror."""
-    return (await store.read_states(src.org, mirror, [src.source_id])).get(src.source_id) or {}
+    mirror. With its maps: a turn starts from it and writes it back."""
+    states = await store.read_states(src.org, mirror, {src.source_id: src.source_id}, maps=True)
+    return states.get(src.source_id) or {}
 
 
 async def _write_mirrored_state(
@@ -2309,9 +2322,21 @@ async def _write_mirrored_state(
         _record_turn(detail, turn, now)
         if turn.complete and turn.full:
             detail["full_listed_at"] = now
-        await store.write_state(src.org, turn.mirror, src.source_id, state_value="", detail=detail)
+        await store.write_state(
+            src.org,
+            turn.mirror,
+            src.source_id,
+            source_id=src.source_id,
+            state_value="",
+            detail=detail,
+        )
     await store.write_state(
-        src.org, src.namespace, src.name, state_value=current.get("state_value", ""), detail=shown
+        src.org,
+        src.namespace,
+        src.name,
+        source_id=src.source_id,
+        state_value=current.get("state_value", ""),
+        detail=shown,
     )
 
 
@@ -2506,7 +2531,7 @@ async def _extract_pending(order: list[KnowledgeSource], run: Pass, result: Pass
     order = [s for s in order if mines(s)]
     with sequential_reads():
         # What this pass's turns just wrote.
-        states = await _states(order)
+        states = await _states(order, maps=True)
         queues = []
         for src in order:
             detail = json_object(states.get(_cursor_of(src), {}).get("detail", ""))
@@ -2615,7 +2640,9 @@ async def _extract_source(
     try:
         async with _source_turn(src) as lease:
             with sequential_reads():
-                states = await store.read_states(src.org, src.namespace, [src.name])
+                states = await store.read_states(
+                    src.org, src.namespace, {src.name: src.source_id}, maps=True
+                )
             detail = json_object((states.get(src.name) or {}).get("detail", ""))
             mined.waits = _extract_waits(detail)
             todo = _unmined(docs, detail)
@@ -2823,7 +2850,9 @@ async def _write_mined(
         with sequential_reads():
             if await source_ops.current_native_source(src) is None:
                 return
-            states = await store.read_states(src.org, src.namespace, [src.name])
+            states = await store.read_states(
+                src.org, src.namespace, {src.name: src.source_id}, maps=True
+            )
         current = states.get(src.name) or {}
         detail = json_object(current.get("detail", ""))
         before = dict(detail)
@@ -2854,6 +2883,7 @@ async def _write_mined(
             src.org,
             src.namespace,
             src.name,
+            source_id=src.source_id,
             state_value=current.get("state_value", ""),
             detail=detail,
         )

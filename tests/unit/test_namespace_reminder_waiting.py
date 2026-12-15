@@ -184,7 +184,7 @@ class Counted:
         return found[:limit]
 
     async def read_states_of(
-        self, org: str, sources: list[tuple[str, str]], *, ch: Any = None
+        self, org: str, sources: dict[tuple[str, str], str], *, ch: Any = None
     ) -> dict[tuple[str, str], dict[str, str]]:
         assert org == ORG
         verified = {(ns, name): ago for ns, held in self.sources.items() for name, ago in held}

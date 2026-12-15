@@ -76,8 +76,8 @@ class _World(_PublicationWorld):
         assert (org, namespaces, kw) == ("team", ["shared-space"], {"live_only": True})
         return {_MIRROR: "shared-space"}
 
-    async def read_states(self, org: str, namespace: str, names: list[str]):
-        assert (org, namespace, names) == ("team", _MIRROR, ["source-id"])
+    async def read_states(self, org: str, namespace: str, names: dict[str, str], **_: Any):
+        assert (org, namespace, names) == ("team", _MIRROR, {"source-id": "source-id"})
         return {}
 
     async def source_revisions(

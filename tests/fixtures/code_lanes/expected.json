@@ -39,7 +39,13 @@
   "helm/mychart/templates/deployment.yaml | calls | function": 4,
   "helm/mychart/templates/service.yaml | calls | function": 4,
   "hosts/Jenkinsfile | includes | file": 1,
+  "java/src/main/java/com/acme/repo/AccountCrud.java | includes | file": 1,
+  "java/src/main/java/com/acme/repo/AuditedRepository.java | includes | file": 1,
+  "java/src/main/java/com/acme/repo/AuditedRepository.java | inherits | class": 1,
+  "java/src/main/java/com/acme/repo/AuditedRepository.java | inherits | interface": 1,
   "java/src/main/java/com/acme/repo/CachedRepository.java | calls | function": 1,
+  "java/src/main/java/com/acme/repo/CachedRepository.java | inherits | interface": 1,
+  "java/src/main/java/com/acme/repo/UserCrud.java | includes | file": 1,
   "java/src/main/java/com/acme/repo/UserRepository.java | calls | column": 4,
   "java/src/main/java/com/acme/repo/UserRepository.java | calls | model": 1,
   "java/src/main/java/com/acme/repo/UserRepository.java | calls | table": 1,
@@ -600,12 +606,51 @@
     "target": 4
    }
   },
+  "java/src/main/java/com/acme/audit/AuditTagged.java": {
+   "facets": {},
+   "includes": [],
+   "lang": "java",
+   "symbols": {
+    "function": 1,
+    "interface": 1
+   }
+  },
+  "java/src/main/java/com/acme/legacy/CrudRepository.java": {
+   "facets": {},
+   "includes": [],
+   "lang": "java",
+   "symbols": {
+    "function": 1,
+    "interface": 1
+   }
+  },
   "java/src/main/java/com/acme/model/User.java": {
    "facets": {},
    "includes": [],
    "lang": "java",
    "symbols": {
     "record": 1
+   }
+  },
+  "java/src/main/java/com/acme/repo/AccountCrud.java": {
+   "facets": {},
+   "includes": [
+    "java/src/main/java/com/acme/model/User.java"
+   ],
+   "lang": "java",
+   "symbols": {
+    "interface": 1
+   }
+  },
+  "java/src/main/java/com/acme/repo/AuditedRepository.java": {
+   "facets": {},
+   "includes": [
+    "java/src/main/java/com/acme/audit/AuditTagged.java"
+   ],
+   "lang": "java",
+   "symbols": {
+    "class": 1,
+    "function": 2
    }
   },
   "java/src/main/java/com/acme/repo/CachedRepository.java": {
@@ -623,6 +668,16 @@
    "lang": "java",
    "symbols": {
     "function": 2,
+    "interface": 1
+   }
+  },
+  "java/src/main/java/com/acme/repo/UserCrud.java": {
+   "facets": {},
+   "includes": [
+    "java/src/main/java/com/acme/model/User.java"
+   ],
+   "lang": "java",
+   "symbols": {
     "interface": 1
    }
   },
