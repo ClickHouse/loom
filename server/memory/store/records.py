@@ -140,11 +140,14 @@ WHERE org = {org:String}
 LIMIT 1000"""
 
 
-# The keys of the active decision records each run of `{rids}` recorded, its newest
-# `{per}` a run. A record names its run only inside its JSON, so the read parses every
-# active decision record of the namespace: once per namespace, for any number of runs.
+# The keys of the active decision records each run of `{rids}` recorded, its `{per}`
+# newest a run by when each was made (`DecisionRecord.made_at`: the stated time, else the
+# write time), the order the run's decisions are served in. A record names its run only
+# inside its JSON, so the read parses every active decision record of the namespace: once
+# per namespace, for any number of runs.
 _DECISION_KEYS_FOR_RUNS = f"""
-SELECT JSONExtractString(record_json, 'run_id') AS rid, memory_key, max(created_at) AS made
+SELECT JSONExtractString(record_json, 'run_id') AS rid, memory_key,
+  max(ifNull(valid_at, created_at)) AS made
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE}
   AND JSONExtractString(record_json, 'run_id') IN {{rids:Array(String)}}
@@ -382,8 +385,8 @@ async def decision_keys_for_runs(
     ch: _CHClient | None = None,
 ) -> list[tuple[str, str]]:
     """`(run_id, memory_key)` of the active decision records each of `run_ids` recorded in
-    the namespace, newest first, at most `per_run` a run. The ids are bound a slice at a
-    time; each slice parses every active decision record of the namespace."""
+    the namespace, newest made first, at most `per_run` a run. The ids are bound a slice at
+    a time; each slice parses every active decision record of the namespace."""
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,

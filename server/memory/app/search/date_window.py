@@ -94,8 +94,6 @@ async def enforce_date_window(
     `keys_inside` read for the whole list, each row keyed by its own namespace;
     `work["date_window_dropped"]` counts what was dropped. A read that fails drops every
     row and names `date_window_rows_dropped` in `degraded`."""
-    if not asked(input):
-        return hits
     keys: dict[int, IdentityKey] = {
         i: (input.org, *doc_key(hit, input.namespace))
         for i, hit in enumerate(hits)

@@ -255,10 +255,11 @@ def _row(key: str, rec: dict[str, Any], similarity: float = 0.0, *, namespace: s
 async def decisions_for_runs(
     org: str, namespace: str, run_ids: Sequence[str], *, per_run: int = 50
 ) -> dict[str, list[DecisionRow]]:
-    """The decisions recorded under each of `run_ids` in the namespace, newest first, at
-    most `per_run` a run; a run with none has no entry. A record names its run only in its
-    JSON, so the read parses every decision record of the namespace: call this once per
-    namespace with all of its runs, never once per run."""
+    """The decisions recorded under each of `run_ids` in the namespace, the `per_run` made
+    last a run, newest made first (`made_at`, as the key read caps them); a run with none
+    has no entry. A record names its run only in its JSON, so the read parses every
+    decision record of the namespace: call this once per namespace with all of its runs,
+    never once per run."""
     if not run_ids:
         return {}
     ch = get_client()

@@ -719,17 +719,17 @@ def test_listing_budget_chars_over_four():
     # the dashboard place an admin marks it in (45 tokens, 46 on the next listing): an
     # agent asked to forget a name must not refuse every write that contains it when an
     # admin can mark it not an entity.
-    # `loom_search`'s `since` and `until` (72 tokens), on every listing here and the atomic
-    # one: "what did we decide last week" selects decisions by when they were said, and
-    # each names the offset a bare date lacks, which the field refuses. The coding
-    # listing, at its end-state ceiling, leaves them out.
-    assert _tok({"tools": _listing("core", True)}) <= 8_271
+    # `loom_search`'s `since` and `until` (71 tokens, 72 on the next listing and the atomic
+    # one), on every listing here: "what did we decide last week" selects decisions by
+    # when they were said, and each names the offset a bare date lacks, which the field
+    # refuses. The coding listing, at its end-state ceiling, leaves them out.
+    assert _tok({"tools": _listing("core", True)}) <= 8_262
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
     # `loom_op` and `loom_code_read` carry `anthropic/maxResultSizeChars` (about 12
     # tokens each where listed): a capped reply with its note must reach the model inline.
-    assert _tok({"tools": _listing("core", False)}) <= 4_801
+    assert _tok({"tools": _listing("core", False)}) <= 4_795
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it and the op its names come from
     # (82 tokens).
@@ -747,7 +747,7 @@ def test_listing_budget_chars_over_four():
     # hidden.
     # memory.set's `pinned` field description (26 tokens): how a client keeps a standing
     # fact.
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_249
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_250
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.

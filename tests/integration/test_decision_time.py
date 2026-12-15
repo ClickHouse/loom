@@ -7,7 +7,8 @@ is kept and dropped by the same window on `search.query`'s knowledge section.
 A defect these fail on: a `made_at` read from the record's write time, a window compared
 with the row's `created_at` when it has a `valid_at`, a bound one leg of `search.query`
 does not take, an `until` compared with the time a row's search copy was written rather
-than the row's own first write.
+than the row's own first write, a run's decisions capped by their write time but served
+by when they were made.
 
 Documents and mining run in-process; the reads a client makes go to the server. Runs
 under both authorities (the `integration-postgres` job names the file). Skips without
@@ -25,7 +26,7 @@ import httpx
 import pytest
 
 from tests.integration import _lineage as lineage
-from tests.integration._eventually import wait_until
+from tests.integration._eventually import eventually, wait_until
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -171,3 +172,41 @@ async def test_an_undated_row_revised_after_until_is_dated_by_its_first_write(
     # The window still judges the row's own date: one that ends before its first write
     # drops it.
     assert not served(_window(None, datetime(2026, 1, 1, tzinfo=UTC)), "Mondays")
+
+
+async def test_a_runs_decisions_are_capped_by_when_they_were_made(org: str) -> None:
+    """Fails when `decisions_for_runs` keeps a run's newest decisions by their write time
+    and serves them by when they were made: of two decisions, the one recorded first but
+    said last is the run's newest, and a cap of one keeps it. In process: no server."""
+    from server.memory.api.models_decision import DecisionRecordInput
+    from server.memory.app.decision import decisions_for_runs, handle_decision_record
+
+    ns, run_id = "runs", "run-said-order"
+    said = SAID_AT.replace(tzinfo=None)
+    for scenario, at in (("said last", said), ("said first", said - timedelta(days=7))):
+        await handle_decision_record(
+            DecisionRecordInput(
+                org=org,
+                namespace=ns,
+                agent="a",
+                run_id=run_id,
+                category="deploy",
+                scenario=scenario,
+                reasoning="The window is quiet.",
+                outcome=f"Ship on Tuesday, {scenario}",
+                valid_at=at,
+            )
+        )
+        # A write time is to the second: the second record is written strictly later.
+        await asyncio.sleep(1.1)
+
+    async def served(per_run: int) -> list[str]:
+        found = await decisions_for_runs(org, ns, [run_id], per_run=per_run)
+        return [d.scenario for d in found.get(run_id, [])]
+
+    async def both_read() -> bool:
+        return len(await served(2)) == 2
+
+    await eventually(both_read, max_wait=30, description="both decisions to be read")
+    assert await served(2) == ["said last", "said first"]
+    assert await served(1) == ["said last"], "the cap kept the decision written last"
