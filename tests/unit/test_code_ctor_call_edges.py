@@ -344,13 +344,21 @@ class _PB:
             raise AssertionError("streaming is patched in this test")
 
 
-def _convert(tmp_path: Path, *, changed=None, source: bool = True, full: bool = False) -> dict:
+def _convert(
+    tmp_path: Path,
+    *,
+    changed=None,
+    source: bool = True,
+    full: bool = False,
+    use_cpp: str = _USE_CPP,
+    docs=None,
+) -> dict:
     root = tmp_path / "checkout"
     root.mkdir(exist_ok=True)
-    (root / "use.cpp").write_text(_USE_CPP)
+    (root / "use.cpp").write_text(use_cpp)
     (root / "widget.h").write_text("// header\n" * 20)
     (tmp_path / "index.scip").write_bytes(b"")
-    docs = _docs()
+    docs = docs or _docs()
     with (
         patch.object(scip_to_delta, "_ensure_scip_pb2", return_value=_PB),
         patch.object(scip_to_delta, "_indexed_documents", lambda *a: enumerate(docs)),
@@ -421,6 +429,36 @@ def test_converter_emits_factory_constructions_per_overload(tmp_path: Path) -> N
         e for f in delta["files"] for e in f["edges"] if e["from_qualified_name"] == "DB::useDirect"
     ]
     assert plain and all("confidence" not in e for e in plain)
+
+
+def test_a_factory_call_binds_to_the_function_it_is_in_on_a_shared_line(tmp_path: Path) -> None:
+    # Two functions on one line, the factory call in the first: the edge comes from the
+    # function before the call's column, not from the last definition on the line.
+    src = (
+        "namespace DB {\n"
+        "int z_first() { auto w = std::make_shared<Widget>(8); return 0; }"
+        " int a_second() { return 0; }\n"
+        "}\n"
+    )
+    line = src.splitlines()[1]
+
+    def at(token: str) -> list[int]:
+        col = line.index(token)
+        return [1, col, col + len(token)]
+
+    header, _use = _docs()
+    use = NS(
+        relative_path="use.cpp",
+        symbols=[],
+        occurrences=[
+            _occ(at("z_first"), "cxx . . $ DB/z_first(b126dc7c1de90089).", 1),
+            _occ(at("make_shared"), _MS),
+            _occ(at("Widget"), _W),
+            _occ(at("a_second"), "cxx . . $ DB/a_second(b126dc7c1de90089).", 1),
+        ],
+    )
+    delta = _convert(tmp_path, use_cpp=src, docs=[header, use])
+    assert {g[0] for g in _ctor_edges(delta, "use.cpp")} == {"DB::z_first"}
 
 
 def test_converter_without_source_or_partial_makes_no_claim(tmp_path: Path) -> None:

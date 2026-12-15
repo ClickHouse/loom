@@ -1018,9 +1018,9 @@ def _factory_type_ref_span(
     lines: list[str] | None,
     rng,
     factory_ends: list[tuple[int, int]],
-) -> int | None:
-    """The 0-based line of the constructing factory whose template argument
-    list the type token at `rng` opens, when the two are on DIFFERENT lines:
+) -> tuple[int, int] | None:
+    """The (0-based line, end col) of the constructing factory whose template
+    argument list the type token at `rng` opens, when the two are on DIFFERENT lines:
     the source between the factory occurrence's end and the
     token is `<`, cv-qualifiers and qualifier segments only. None otherwise,
     and always None without source. `factory_ends` are the (line, end_col)
@@ -1040,7 +1040,7 @@ def _factory_type_ref_span(
         return None
     f_ln, f_col = best
     between = "\n".join([lines[f_ln][f_col:], *lines[f_ln + 1 : ln], lines[ln][:col]])
-    return f_ln if _CTOR_FACTORY_SPAN_RE.search(between) is not None else None
+    return best if _CTOR_FACTORY_SPAN_RE.search(between) is not None else None
 
 
 def _top_level_records(data: bytes):
@@ -1557,7 +1557,9 @@ def _convert_document(doc, run: _Run) -> dict | None:
     type_refs: list[tuple[int, int, str]] = []  # TypeScript only
     # TypeScript only: (edge kind, line, column, symbol)
     held_refs: list[tuple[str, int, int, str]] = []
-    factory_refs: list[tuple[int, str]] = []  # (line, class qname) under a factory
+    # (line, column, class qname) under a factory; the column picks the function the
+    # call is in when several start on its line
+    factory_refs: list[tuple[int, int, str]] = []
     seen_defs: set[str] = set()
     factory_ends = _factory_ends(doc, lines, bool(ctors) or not run.ctors_complete)
     for occ in doc.occurrences:
@@ -1575,13 +1577,13 @@ def _convert_document(doc, run: _Run) -> dict | None:
             if _factory_type_ref(lines, occ.range):
                 # `std::make_shared<T>(...)`: the type token is the only trace
                 # of the construction in this TU — a call to T's constructor
-                factory_refs.append((line, qname))
+                factory_refs.append((line, _col_of(occ.range), qname))
             else:
                 # the type on the line after `make_shared<`: the edge sits on
                 # the factory's line, where the call begins
-                f_ln = _factory_type_ref_span(lines, occ.range, factory_ends)
-                if f_ln is not None:
-                    factory_refs.append((f_ln + 1, qname))
+                factory = _factory_type_ref_span(lines, occ.range, factory_ends)
+                if factory is not None:
+                    factory_refs.append((factory[0] + 1, factory[1], qname))
         if occ.symbol_roles & 0x1:  # SymbolRole.Definition
             all_def_lines.append(line)
             if occ.symbol in seen_defs:
@@ -1688,8 +1690,8 @@ def _convert_document(doc, run: _Run) -> dict | None:
     # no arity), so a class with several constructors gets one edge per
     # overload at 0.8 — the parser tier's grade for a member resolved through
     # its class — and a single-constructor class keeps 1.0.
-    for line, cls in factory_refs:
-        encl = _enclosing(line, 2**31)
+    for line, col, cls in factory_refs:
+        encl = _enclosing(line, col)
         if encl is None:
             continue
         sigs = ctors.get(cls, [])
