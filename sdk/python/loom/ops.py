@@ -7617,6 +7617,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "section_budget_bytes": "",
     },
     "knowledge.list": {
+        "cause": "",
         "deleted_only": "",
         "delimiter": "",
         "exclude_replaced": "",
@@ -7628,6 +7629,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "property_equals": "",
         "protected": "",
         "repo": "",
+        "rests_on": "",
         "stale": "",
     },
     "knowledge.ingest": {"recheck_hidden": ""},
@@ -16041,7 +16043,7 @@ class MarkRef(TypedDict, total=False):
 
     mark_id: Required[str]
     section: Required[str]
-    cause: Required[Literal["code", "source"]]
+    cause: Required[Literal["code", "source", "decision"]]
     parts: NotRequired[list[str]]
 
 
@@ -16792,7 +16794,7 @@ class MarkOut(TypedDict, total=False):
     "One stale episode of one section for one cause."
 
     mark_id: Required[str]
-    cause: Required[Literal["code", "source"]]
+    cause: Required[Literal["code", "source", "decision"]]
     section: Required[str]
     section_path: NotRequired[list[str]]
     state: Required[
@@ -16822,7 +16824,7 @@ class PartOut(TypedDict, total=False):
     "One anchor of a code mark, or one source of a built-from mark. `key` is opaque: it"
 
     key: Required[str]
-    kind: Required[Literal["symbol", "file", "glob", "derived_from"]]
+    kind: Required[Literal["symbol", "file", "glob", "derived_from", "decision"]]
     channel: NotRequired[Literal["frontmatter", "inline", "automatic", ""]]
     declared: NotRequired[str]
     declared_in: NotRequired[str]
@@ -16873,6 +16875,9 @@ class CloseOut(TypedDict, total=False):
                 "rebuilt",
                 "moved",
                 "scope_changed",
+                "decision_dropped",
+                "decision_returned",
+                "decision_gone",
             ],
             Literal["interrupted"],
         ]
@@ -18419,6 +18424,8 @@ class KnowledgeListInput(TypedDict, total=False):
     protected: NotRequired[bool]
     stale: NotRequired[bool]
     repo: NotRequired[str]
+    cause: NotRequired[Optional[Literal["code", "source", "decision"]]]
+    rests_on: NotRequired[str]
     mine: NotRequired[bool]
     holds_hidden_text: NotRequired[bool]
     hidden_not_checked: NotRequired[bool]
@@ -18450,6 +18457,8 @@ class KnowledgeListBody(TypedDict, total=False):
     protected: NotRequired[bool]
     stale: NotRequired[bool]
     repo: NotRequired[str]
+    cause: NotRequired[Optional[Literal["code", "source", "decision"]]]
+    rests_on: NotRequired[str]
     mine: NotRequired[bool]
     holds_hidden_text: NotRequired[bool]
     hidden_not_checked: NotRequired[bool]
@@ -21409,12 +21418,13 @@ class KnowledgeUpdateMetadataInput(TypedDict, total=False):
 
 
 class ConfirmIn(TypedDict, total=False):
-    "One section to confirm still holds after its code changed, or one source of a page"
+    "One section to confirm still holds after its code changed, one source of a page"
 
     section: Required[str]
     seen_commit: NotRequired[str]
     seen_source: NotRequired[Optional["SeenSource"]]
     mark_id: NotRequired[str]
+    seen_decision: NotRequired[Optional["SeenDecision"]]
 
 
 class SeenSource(TypedDict, total=False):
@@ -21424,6 +21434,14 @@ class SeenSource(TypedDict, total=False):
     source_uri: Required[str]
     revision: Required[int]
     deleted: NotRequired[bool]
+
+
+class SeenDecision(TypedDict, total=False):
+    "The version of a changed decision you read before confirming a document that"
+
+    namespace: Required[str]
+    key: Required[str]
+    version: Required[int]
 
 
 class KnowledgeUpdateMetadataBody(TypedDict, total=False):
