@@ -62,8 +62,8 @@ client = Loom::Client.new(namespace: "user-42") # an argument wins over the conf
 
 An argument to `Client.new` wins over `Loom.configure`, which wins over the environment.
 `Client.new` raises `ArgumentError` for a `base_url` that is no http(s) URL with a host,
-and for one with an `@` in its path, which is written `%40`; the message does not repeat
-the value.
+and for one with an `@` after its host, which is written `%40`; the message does not
+repeat the value.
 
 ### Tokens
 

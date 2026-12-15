@@ -356,8 +356,10 @@ class ClientTest < LoomTest
     end
   end
 
-  def test_a_base_url_with_an_at_sign_left_in_its_path_builds_no_client_and_is_not_repeated
-    ["https://ci:8443/made-up@loom.example", "https://loom.example/@team"].each do |given|
+  # The @ left once the user information is cut stands in the path, the query or the fragment.
+  def test_a_base_url_with_an_at_sign_left_after_its_host_builds_no_client_and_is_not_repeated
+    ["https://ci:8443/made-up@loom.example", "https://loom.example/@team",
+     "http://127.0.0.1:7777/base?to=a@b", "http://127.0.0.1:7777/base#a@b"].each do |given|
       error = assert_raises(ArgumentError, given) { Loom::Client.new(base_url: given) }
 
       assert_equal "Client: base_url must be an http(s) URL with a host; an @ in its path is written %40",
