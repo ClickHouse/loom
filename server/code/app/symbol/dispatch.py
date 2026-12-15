@@ -9,6 +9,8 @@ from typing import Any
 
 from server.code.app.candidates import overrides_of
 from server.code.app.symbol.resolve import walk_ids
+from server.code.domain.anchor import unnumbered
+from server.code.domain.extract.name_scope import SCRIPT, qualified_name_class
 from server.code.store.index import CodeRepo
 from server.core.ch import shared_work
 from server.core.errors import caller_text
@@ -51,9 +53,27 @@ async def _widen_dispatch(
 
 def _class_scoped(seeds: list[dict[str, Any]]) -> bool:
     return any(
-        "::" in str(r.get("qualified_name") or "") and r.get("kind") in (None, "method", "function")
+        _in_class_scope(str(r.get("qualified_name") or ""))
+        and r.get("kind") in (None, "method", "function")
         for r in seeds
     )
+
+
+def _in_class_scope(qualified_name: str) -> bool:
+    """A name scoped by something that can hold an override. A function of a script
+    module (`pkg.mod::helper`, `source.core.ky::ky`) is scoped by the module alone, a
+    dotted scope no class carries, so it has no base to override. A member that names
+    its class (Java `src.main.Widget::Widget.run`, Ruby `lib.widget::Widget#run`) is
+    class-scoped whatever the row's kind, and so is a name with a second `::`. The
+    ordinal the TypeScript tier appends to a colliding name (`ky#2`) is not part of
+    the member, so a repeated top-level function reads as the bare name."""
+    scope, sep, member = qualified_name.rpartition("::")
+    if not sep:
+        return False
+    member = unnumbered(member)
+    if "." in member or "#" in member or "::" in scope:
+        return True
+    return qualified_name_class(qualified_name) != SCRIPT
 
 
 async def _dispatch_missing(

@@ -26,7 +26,13 @@ from server.memory.app import webhooks
 from server.memory.domain.lineage import ERASURE_CAUSE, EXTRACTOR_AGENT, MemoryKey
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import decision_purge as store
-from server.memory.store import decision_sources, memory_rows_by_identity_keys, pg_memory, refusals
+from server.memory.store import (
+    decision_reviews,
+    decision_sources,
+    memory_rows_by_identity_keys,
+    pg_memory,
+    refusals,
+)
 from server.memory.store.lifecycle import downgrade_consolidated_dependents
 from server.memory.store.rows import IdentityKey
 
@@ -188,6 +194,11 @@ async def _delete(
             await store.delete_graph(pair, org, namespace, owned)
         await store.delete_links(org, namespace, unshared)
         await store.delete_after_graph(org, namespace, part, part_ids)
+        # A purged decision's review records go with it (they hold who confirmed it and
+        # their reason and note), under every id the key ever held.
+        await decision_reviews.delete_by_memory_ids(
+            org, namespace, sorted(set().union(*part_ids.values()))
+        )
         # The history names every id until its mutation finishes: sent once no entity
         # table holds a row of them, and none of its own runs.
         entity_rows = [

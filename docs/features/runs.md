@@ -183,10 +183,10 @@ stored empty, and a `dropped` item so emptied is left out.
 **Reading.** `run.get` answers `summary` (null when the run has none), `requirements` in
 the order given, each with `covered`: true when a check naming it passed and no later
 check of the same name failed or errored ([checks](#checks)), and `decisions`: the
-decisions recorded with the run's `run_id`, newest first, at most 50. A decision record names its run only in its fields, so finding a
-run's decisions reads every active decision record of the namespace; a value that does
-not parse reads as none, and a decision read that fails leaves `decisions` empty and
-lists `run_get: decisions_failed` in `degraded`.
+decisions recorded with the run's `run_id`, newest first, at most 50. A run's decisions
+are found through the run-id field of their records, without reading the text of the
+namespace's other decision records; a decision read that fails leaves `decisions` empty
+and lists `run_get: decisions_failed` in `degraded`.
 
 **Erasure.** The summary and requirements live on the run's row and leave with it. A
 `user_id` erasure deletes the runs filed under that user id; a run filed under no user,
@@ -331,7 +331,9 @@ reports a state; it never stops, reassigns or messages a run.
   only where the namespace records conversations; the checks its shell calls ran
   ([checks](#checks)); and the commits and pull request they made
   ([commits and pull requests](#commits-and-pull-requests)). A session off the record
-  reports only its turn and wait.
+  reports only its turn and wait. The person's answer to a question the agent asked in
+  the session is also recorded as the run's decision
+  ([client coverage of questions](tasks-and-decisions.md#client-coverage)).
 - The Codex plugin does the same for its `cx-<session_id>` run, but reports no wait on a
   question asked in the session: Codex has no event for it. An interrupted turn needs
   Codex 0.150 or later. Codex tells its hooks no exit status, so its checks come from

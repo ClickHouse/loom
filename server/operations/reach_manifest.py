@@ -1763,6 +1763,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "usage.month": ("sdk_method",),
     "webhook.deliveries": (
         "sdk_method",
         "dashboard",

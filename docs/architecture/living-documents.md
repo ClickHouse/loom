@@ -86,8 +86,10 @@ becomes a warning, never a refusal. An anchor's key hashes its section key, chan
 text, so the same declaration in the same section is the same anchor across revisions.
 A `<!-- loom:… -->` line other than `loom:covers` draws `bad_syntax`, except the markers
 Loom writes into an instruction file (the learned section's start, a setup block's ends,
-a memory's marker): the repository documents mirror reads `AGENTS.md` and `CLAUDE.md`,
-and the writer cannot drop those markers without breaking the instruction sync.
+a memory's marker) and into a pull request description (its Loom decisions block's start
+and end markers, `<!-- loom:decisions-start … -->` and `<!-- loom:decisions-end`). The
+repository documents mirror reads `AGENTS.md` and `CLAUDE.md`, and the writer cannot drop
+the instruction markers without breaking the instruction sync.
 
 The repository scope is the first level that applies: the trunk the document's
 namespace is, then its `repo:` tags, then its `loom-repo:` value, then its namespace's

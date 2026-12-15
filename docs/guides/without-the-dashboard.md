@@ -140,6 +140,7 @@ are on `agent.account` and `agent.deployment`.
 | Library: hidden text              | `loom docs recheck-hidden --namespace <ns>` counts the documents not checked, and with `--apply` queues the rechecks; `loom docs cat <address> --include-hidden` ([hidden text](../features/knowledge.md#hidden-text))                           | `agent.client.knowledge.ingest(...)` with `recheck_hidden`                                                                                               |
 | Library: collections              | `collection.list`, `collection.create`, `collection.move`, `collection.delete`, `collection.budget_set` ([collections](../concepts/identities-and-namespaces.md#collections))                                                                    | `agent.client.collection.create(...)`, `.move(...)`, `.delete(...)`, `.budget_set(...)`                                                                  |
 | Library: index state              | `loom knowledge vector-search status --namespace <ns>`, `loom knowledge vector-search set <method>` (a dry run until `--apply`), `loom call knowledge.inspect namespace=<ns>`                                                                    | `agent.client.knowledge.vector_search_status(...)`, `.vector_search_set(...)`, `.inspect(...)`                                                           |
+| A decision's confirmation         | `loom review show <memory_id> --namespace <ns>`, `--history` for its review records; `memory.get_by_id include_reviews:=true` ([check a decision](#check-a-decisions-confirmation))                                                              | `agent.client.memory.get_by_id(memory_id=memory_id, include_reviews=True)`                                                                               |
 | Load a corpus again               | `knowledge.bulk_add --data @batch.json replace:=true` ([reloading a corpus](../features/knowledge.md#reloading-a-corpus))                                                                                                                        | `agent.knowledge.bulk_add(entries, replace=True)`                                                                                                        |
 | Namespaces: create, settings      | `loom namespace list`, `loom namespace show <ns>`, `loom namespace set <ns> name=value` (a dry run until `--apply`); `namespace.register`, `namespace.get`, `namespace.list_mine`                                                                | `agent.namespaces.*`                                                                                                                                     |
 | Guardrails: extraction rules      | `loom guardrails rules show --namespace <ns>`; `extraction_policy.get` ([who reads them](../features/memory/extraction.md#operator-extraction-policy))                                                                                           | `agent.client.extraction_policy.get(...)`                                                                                                                |
@@ -814,6 +815,33 @@ operation's answer, and so do the two calls the command makes:
 loom call namespace.worklist namespace=<ns> kinds:='[]'                      # the totals by kind
 loom call namespace.worklist namespace=<ns> kinds:='["conflict"]' limit:=20  # one kind's rows
 ```
+
+## Check a decision's confirmation
+
+`loom review show` prints a decision mined from a meeting, a chat or a document with the
+quote it was mined from, the words to check against the recording, who confirmed it and
+its full `content_sha256`, from `memory.get_by_id`. `--save FILE` writes the decision's
+`memory_id`, `namespace` and `content_sha256`, the hash a later review names.
+
+```console
+$ loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json
+Decided Drop the Redis session cache.
+From a meeting transcript · confirmed by ana@acme.com (participant)
+Quote, Ben · 12:34 into the recording · 2026-11-03 14:12 UTC:
+  so let's drop the Redis session cache and keep the in-process one at 18 MB
+Check the number 18 at 12:34 into the recording
+content_sha256 c97ace4c8fef2cee8fa0f3c9f52aab18dbd4f42438afe362ffb8f75ce4c04b84
+Saved d.json.
+```
+
+`--history` adds the decision's review records, oldest first: who confirmed, corrected,
+marked it wrong or withdrew, and when; for a correction, the changed fields and the text
+before and after it, or `(text no longer kept)`. A reject's reason and a reviewer's note
+print for writers of the namespace only. When the server could not read the review
+records, the confirmation reads `reviews could not be read` and the history `The review
+history could not be read.`, never `unconfirmed` or an empty list. `--json` prints the
+server's answer
+([review records](../features/memory/history-and-provenance.md#a-decisions-review-records)).
 
 ## Remind a team of reviews that are due
 

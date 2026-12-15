@@ -28,6 +28,7 @@ from server.memory.app.decision_trust import (
     unread_row_origins,
 )
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, Quote
+from server.memory.store import decision_reviews
 from server.observability import degradations
 
 ORG, NS, OTHER = "acme", "team", "board"
@@ -82,6 +83,18 @@ def _row(
         "memory_type": memory_type,
         "source_resource_id": cite,
     }
+
+
+# The head columns a decision's confirmation is folded from, as a head read answers them.
+_HEAD_COLUMNS: dict[str, Any] = {
+    "content_sha256": "c" * 64,
+    "actor": "agent:writer",
+    "status": "active",
+    "pinned": False,
+    "verified_by": "",
+    "verified_sha256": "",
+    "verified_at": None,
+}
 
 
 def _edge(
@@ -163,6 +176,9 @@ def reads(monkeypatch):
         scope_calls=[],
         heads={},
         head_calls=0,
+        records={},
+        record_calls=[],
+        head_rows={},
     )
 
     async def edges_of_decisions(org, keys):
@@ -188,7 +204,19 @@ def reads(monkeypatch):
     monkeypatch.setattr(decision_trust.decision_sources, "edges_of_decisions", edges_of_decisions)
     monkeypatch.setattr(decision_trust.discussion_reads, "item_facts", item_facts)
     monkeypatch.setattr(decision_trust, "row_reach", row_reach)
+
+    async def records_of(org, pairs, **kw):
+        state.record_calls.append(sorted(pairs))
+        return decision_reviews.RecordsRead(
+            {m: list(state.records[m]) for _ns, m in pairs if m in state.records}, frozenset()
+        )
+
+    async def guidance_heads(keys):
+        return {k: state.head_rows[k] for k in keys if k in state.head_rows}
+
     monkeypatch.setattr(discussion_reads.document_state, "head_facts", head_facts)
+    monkeypatch.setattr(decision_trust.decision_reviews, "records_of", records_of)
+    monkeypatch.setattr(decision_trust, "guidance_heads", guidance_heads)
     return state
 
 
@@ -447,6 +475,7 @@ async def test_related_and_timeline_decisions_carry_their_origin(reads, monkeypa
             (ORG, *_key(r)): {
                 "memory_id": r["memory_id"],
                 "source_resource_id": r["source_resource_id"],
+                **_HEAD_COLUMNS,
             }
             for r in (mined, recorded)
         }
@@ -468,7 +497,9 @@ async def test_related_and_timeline_decisions_carry_their_origin(reads, monkeypa
     ]
     await apply_head_trust(ORG, list(zip(related, no_ids, strict=True)))
     assert [h.origin for h in related] == ["meeting", "recorded"]
-    assert asked == [(ORG, *_key(mined))]  # a recorded decision needs nothing of its head
+    # A recorded decision's head is read too, for its confirmation: one read of both.
+    assert asked == [(ORG, *_key(mined)), (ORG, *_key(recorded))]
+    assert [h.confirmation.state for h in related] == ["unconfirmed", "unconfirmed"]
     timeline = [
         _MemoryTimelineEntry(
             memory_key=r["memory_key"],

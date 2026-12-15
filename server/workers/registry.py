@@ -467,6 +467,16 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_headroom=420.0,
         runs_under="postgres",
     ),
+    # Always on under the Postgres authority: each org's share of the cell's ClickHouse
+    # work an hour, and of each store's bytes a day, written to the usage meter.
+    _Worker(
+        "usage_cost_rollup",
+        "server.insights.workers.usage_cost_rollup",
+        None,
+        600,
+        max_pass_attr="MAX_PASS_S",
+        runs_under="postgres",
+    ),
     # Always on: the exports and imports a platform admin queued over the API, one a pass.
     _Worker(
         "instance_transfers",
@@ -1173,6 +1183,7 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "org_backfill": "registers the cell's orgs in the router's directory",
     "org_delete": "erases the orgs a platform admin deleted: a deletion",
     "org_usage_recount": "corrects each org's usage counters from its live rows; no org's rows",
+    "usage_cost_rollup": "meters each org's share of the stores' work from their own records",
 }
 
 _CODE_TIER = _picks("server.code.app.index.compiler_tier.run_tier")
@@ -1222,8 +1233,12 @@ ORG_PICKS: dict[str, OrgPicks] = {
         (
             "server.memory.store.decision_sources.edge_namespaces",
             "server.memory.store.decision_sources.extractor_namespaces",
+            "server.memory.store.decision_reviews.reviewed_orgs",
         ),
-        "server.memory.app.decision_cascade.sweep_namespace",
+        (
+            "server.memory.app.decision_cascade.sweep_namespace",
+            "server.memory.app.decision_review.review_records_leg",
+        ),
     ),
     "copy_rule_runs": _picks(
         "server.memory.store.copy_rules.due", "server.memory.workers.copy_rule_runs._pass"

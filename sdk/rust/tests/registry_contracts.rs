@@ -2313,6 +2313,11 @@ fn memory_get_by_id() {
         "memory.get_by_id:origin"
     );
     assert_eq!(
+        encoded["confirmation"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:confirmation"
+    );
+    assert_eq!(
         encoded["check_flags"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:check_flags"
@@ -2541,6 +2546,11 @@ fn memory_get_by_id() {
         encoded["source_gone"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "memory.get_by_id:source_gone"
+    );
+    assert_eq!(
+        encoded["reviews"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:reviews"
     );
 }
 #[test]
@@ -3422,6 +3432,11 @@ fn memory_evidence() {
         encoded["origin"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.evidence:origin"
+    );
+    assert_eq!(
+        encoded["confirmation"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.evidence:confirmation"
     );
     assert_eq!(
         encoded["check_flags"],
@@ -8444,6 +8459,31 @@ fn cost_agent_summary() {
     let value: clickhouse_loom::CostAgentSummaryOutput = serde_json::from_str("{\"rows\":[],\"total_turns\":1,\"total_sessions\":1,\"total_cost_usd\":1.0,\"unpriced_turns\":1}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+}
+#[test]
+fn usage_month() {
+    let value: clickhouse_loom::UsageMonthInput =
+        serde_json::from_str("{\"month\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::UsageMonthOutput = serde_json::from_str("{\"month\":\"sample\",\"cell\":\"sample\",\"store_shares\":false,\"unattributed_cpu_fraction\":1.0,\"partial_hours\":[],\"unproven\":[],\"orgs\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["note"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "usage.month:note"
+    );
+    assert_eq!(
+        encoded["law"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "usage.month:law"
+    );
+    assert_eq!(
+        encoded["fallback_lines"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "usage.month:fallback_lines"
+    );
 }
 #[test]
 fn insights_query() {
