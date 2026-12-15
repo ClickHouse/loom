@@ -1112,8 +1112,9 @@ file, as `memory.for_file` lists them.
 `pr_history_from` is the day of the PR history's oldest merge: the blame starts at its
 parent, so a line last changed before it names no pull request. On a release-branch
 namespace the history begins at the older of that branch's oldest backport and the trunk's
-oldest merge, the trunk's only when you can read the trunk. Loom keeps the start for ten
-minutes.
+oldest merge, the trunk's only when you can read the trunk. When your grant on the trunk
+cannot be read, the history begins at the branch's oldest backport and `degraded` names
+`identity: why_trunk_unverified`. Loom keeps the start for ten minutes.
 
 With `at_commit`, the lines are first placed at the indexed head, as `code.edit_context`
 places names: `mapped` holds `from_commit`, `to_commit`, the file's `path` at the head and

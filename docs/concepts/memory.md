@@ -1157,7 +1157,9 @@ drawer's Upstream changes section do the same
 
 Limits: a note is not kept once the upstream's history is gone, so an upstream erased by an
 erasure or dropped by the retention TTL reads as never written. Edges join keys of one
-namespace. A bulk revision clears a row's notes without listing them.
+namespace. A bulk revision clears a row's notes without listing them. An edge's write
+time and a verification's time are stored to the second, so an upstream change in the
+same second as either counts as one the resting memory saw.
 
 ## Time
 
