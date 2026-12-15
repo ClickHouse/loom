@@ -23,6 +23,7 @@ from server.tasks.api.models_run import (
     RunIntentOutput,
     RunProgressInput,
 )
+from tests.unit.test_run_intent_transports import _health
 
 _PLUGIN = Path(__file__).resolve().parents[2] / "integrations/claude-code-plugin"
 
@@ -33,7 +34,6 @@ _MODELS: dict[str, type[BaseModel]] = {
     "run.intent": RunIntentInput,
     "session.brief_save": SessionBriefSaveInput,
 }
-_HEALTH = Path(__file__).resolve().parents[2] / "server/health.py"
 
 
 @cache
@@ -122,7 +122,7 @@ def test_a_brief_save_names_the_session_run() -> None:
     assert (brief.run_id, brief.session_id) == (begin["run_id"], begin["session_id"])
 
 
-def test_the_plugin_reads_run_intent_answers_and_health_keys_the_server_gives() -> None:
+def test_the_plugin_reads_run_intent_answers_the_server_gives() -> None:
     # The answer the plugin renders, and each overlap it words, are the server's shapes.
     RunIntentOutput.model_validate(_wire()["responses"]["run.intent"])
     rows = json.loads((_PLUGIN / "tests/fixtures/overlaps.json").read_text())["rows"]
@@ -140,11 +140,17 @@ def test_the_plugin_reads_run_intent_answers_and_health_keys_the_server_gives() 
                 "hidden",
             }
     assert len(kinds) == len(rows) == 8
-    # The keys the plugin keeps from GET /v1/health are ones the server answers.
-    health = _HEALTH.read_text()
-    for key in _wire()["responses"]["health"]:
-        if key != "status":
-            assert f'"{key}":' in health, key
+
+
+def test_the_health_keys_the_plugin_keeps_are_in_the_servers_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The keys the plugin keeps from `GET /v1/health` (lib/run-flags.mjs) are in the
+    answer the route serves, with the type the plugin reads."""
+    answer = _health(monkeypatch).get("/v1/health").json()
+    for key, value in _wire()["responses"]["health"].items():
+        assert key in answer, key
+        assert type(answer[key]) is type(value), key
 
 
 def test_a_run_intent_body_names_the_repository_as_the_begin_does() -> None:

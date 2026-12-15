@@ -740,8 +740,10 @@ name `run_intent_hook` (a release without run intents) gets no `run.intent` from
 plugins at all. After an edit in an indexed checkout the plugin also sends the edit's
 diff outline, which records the symbols it touches, and tells the agent of the
 `same_symbol` and `radius` overlaps it answers, which a call that names only the file
-cannot find. A `git mv` or `git rm` records each file it moved or removed, a
-directory's files included.
+cannot find. A session that went off the record once sends no diff outline for the rest
+of its life, since the file's diff can hold a change made while it was off: the step
+after the edit records the file's path alone. A `git mv` or `git rm` records each file
+it moved or removed, a directory's files included.
 
 Each overlap reaches the agent once per run, at most three a call, as one line:
 
@@ -759,8 +761,9 @@ A run of the session's own namespace that declared a `summary` adds it, quoted, 
 double quotes made single, and cut to 200 characters, as `Its declared intent: "…"`; a
 run of another namespace never does.
 The warning is advice: the agent keeps going unless its change touches the other run's
-work, and then tells its person first. `LOOM_RUN_LEDGER=off` stops the calls and the
-lines; a session off the record sends none.
+work, and then tells its person first. A `same_symbol` line comes after the edit that
+changed the symbol, so it asks the agent to tell its person. `LOOM_RUN_LEDGER=off` stops
+the calls and the lines; a session off the record sends none.
 
 ## Who sees a run
 

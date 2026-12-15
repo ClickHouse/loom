@@ -61,7 +61,7 @@
         "their_paths": ["src/billing/invoice.py"],
         "summary": "Rename Invoice.total to grand_total across billing"
       },
-      "text": "Loom: alice's claude-code run on branch feat/invoice-rename (active 4 min ago) is changing `billing.invoice.Invoice.total`. Keep going if your change is separate from theirs. If you change the same function or type, tell your person first and name that run."
+      "text": "Loom: alice's claude-code run on branch feat/invoice-rename (active 4 min ago) is also changing `billing.invoice.Invoice.total`, which your changes to this file touch. Tell your person and name that run."
     },
     {
       "name": "same_symbol.hidden",
@@ -73,7 +73,7 @@
         "path": "src/billing/invoice.py",
         "symbol": "billing.invoice.Invoice.total"
       },
-      "text": "Loom: Another active run on this repository is changing `billing.invoice.Invoice.total` (details hidden). Keep going if your change is separate from theirs. If you change the same function or type, tell your person first that another run is changing `total`. Maintainers of acme/billing can see which run."
+      "text": "Loom: Another active run on this repository is also changing `billing.invoice.Invoice.total`, which your changes to this file touch (details hidden). Tell your person that another run is changing `total`. Maintainers of acme/billing can see which run."
     },
     {
       "name": "radius.calls",

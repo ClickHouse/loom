@@ -1087,6 +1087,17 @@ Against a server whose health answer does not name the key they send no `run.int
 all, since a server without the op would answer every call with a 404. The op answers
 either way.
 
+In `code` mode that call is the edit hook's only work, and it adds the round trip and
+about 40 ms: reading the payload, four git reads (the checkout's root and remote, which
+the hook and its request's headers share through `hookCheckout` in `lib/loom-client.mjs`,
+and the branch for those headers), the request's setup and the state write. With 100 ms
+of simulated latency,
+`integrations/claude-code-plugin/tests/bench/hook-wall-time.mjs --scenario first-edit`
+measures 146 to 154 ms added at p95 over three rounds of 275 first edits: the round trip
+is two thirds of it, and a farther server adds its extra latency, up to the 800 ms cap. In
+`both` mode the call runs beside the memory lookup, which shares those git reads, and adds
+no measurable time.
+
 ## Who sees a run
 
 Presence shows the person, agent, client, namespace, repository, branch, files and

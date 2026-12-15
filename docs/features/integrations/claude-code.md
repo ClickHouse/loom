@@ -133,7 +133,8 @@ end of this section are the exceptions. The plugin sends:
   outline of that file's uncommitted diff (paths, hunk ranges and function names), from
   which the server records the symbols the edit touches. Readers of the run's namespace
   see the paths and symbols, and so do the people who see the run's presence. A session
-  off the record sends none (`LOOM_RUN_LEDGER=off` stops all of it);
+  off the record sends none, and one that went off the record sends no diff outline for
+  the rest of its life, only the paths (`LOOM_RUN_LEDGER=off` stops all of it);
 - the checks the session's shell calls ran, to `run.progress` as each call ends and again
   to `run.complete` at the session's end: each check's name, such as `pytest` or
   `go test` and never a command's arguments, its result, the runner's summary line

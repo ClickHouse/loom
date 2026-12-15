@@ -15,9 +15,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { hostEnv } from "./host-env.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
-import { FIRST_EDIT_CAP_MS } from "../lib/run-intent.mjs";
+import { durablePath, writeDurable } from "../lib/durable-state.mjs";
 import { writeRunFlags } from "../lib/run-flags.mjs";
 import { writeRunBegun } from "../lib/run-hook.mjs";
+import { newRecord } from "../lib/session-lineage.mjs";
 import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -116,10 +117,9 @@ function env(box, url, extra = {}) {
   });
 }
 
-/** Run `script` for `event` with `payload`: {code, stdout, stderr, ms}. */
+/** Run `script` for `event` with `payload`: {code, stdout, stderr}. */
 function run(script, event, hookEnv, payload) {
   return new Promise((resolve) => {
-    const started = Date.now();
     const child = spawn(process.execPath, [path.join(HOOKS, `${script}.mjs`), event], {
       env: hookEnv,
       cwd: os.tmpdir(),
@@ -128,7 +128,7 @@ function run(script, event, hookEnv, payload) {
     let stderr = "";
     child.stdout.on("data", (c) => (stdout += c));
     child.stderr.on("data", (c) => (stderr += c));
-    child.on("close", (code) => resolve({ code, stdout, stderr, ms: Date.now() - started }));
+    child.on("close", (code) => resolve({ code, stdout, stderr }));
     child.stdin.end(JSON.stringify({ session_id: SID, cwd: payload.cwd, hook_event_name: event, ...payload }));
   });
 }
@@ -181,23 +181,16 @@ test("with the file lookup off the first edit still sends run.intent, and asks n
   assert.deepEqual([...new Set(loom.calls.map((c) => c.op))], ["run.intent"]);
 });
 
-test("a server that never answers costs the edit at most the cap, and prints nothing; a 404 prints nothing", async (t) => {
+// The cap itself is held in process (tests/run-intent.test.mjs): two spawned
+// processes' wall times differ by more than any margin on a loaded machine.
+test("a server that never answers or answers 404 gets one call before the edit, and the hook prints nothing", async (t) => {
   const box = sandbox(t);
-  // Another file's first edit against a server that answers at once: the
-  // hook's start, its git reads and the request, the cost the cap adds to.
-  const quick = await fakeLoom(t, { "run.intent": intentReply() });
-  writeRunFlags(quick.url, { run_intent_hook: true }, { tmp: box.tmp });
-  const quickEnv = env(box, quick.url, { LOOM_MODE: "code" });
-  const baseline = await run("loom-file-context", "PreToolUse", quickEnv, editOf(box, "src/billing/notes.py"));
-  assert.equal(baseline.stdout, "");
-  assert.equal(quick.intents().length, 1);
   const silent = await fakeLoom(t, { "run.intent": () => null });
   writeRunFlags(silent.url, { run_intent_hook: true }, { tmp: box.tmp });
   const slow = await run("loom-file-context", "PreToolUse", env(box, silent.url, { LOOM_MODE: "code" }), editOf(box));
   assert.equal(slow.code, 0, slow.stderr);
   assert.equal(slow.stdout, "");
   assert.equal(silent.intents().length, 1);
-  assert.ok(slow.ms - baseline.ms < FIRST_EDIT_CAP_MS + 150, `took ${slow.ms} ms (start alone ${baseline.ms} ms)`);
   const gone = await fakeLoom(t, { "run.intent": () => ({ status: 404, body: { error: "unknown op" } }) });
   writeRunFlags(gone.url, { run_intent_hook: true }, { tmp: box.tmp });
   const missing = await run("loom-file-context", "PreToolUse", env(box, gone.url, { LOOM_MODE: "code" }), editOf(box));
@@ -308,7 +301,10 @@ test("after an edit the radius hook tells each run that changes, calls or is cal
   // ones, which only the diff can answer, here.
   assert.equal(text.split("\n").filter((l) => l.startsWith("Loom: alice's")).length, 2, text);
   assert.doesNotMatch(text, /is editing `src\/billing\/report\.py`/);
-  assert.match(text, /is changing `billing\.invoice\.Invoice\.total`\. Keep going if your change is separate/);
+  assert.match(
+    text,
+    /is also changing `billing\.invoice\.Invoice\.total`, which your changes to this file touch\. Tell your person and name that run\./,
+  );
   assert.match(text, /which this file calls\. Keep going unless your edit changes `total`'s signature/);
   const [body] = loom.intents();
   assert.deepEqual(body.paths, ["src/billing/report.py"]);
@@ -316,4 +312,49 @@ test("after an edit the radius hook tells each run that changes, calls or is cal
   const again = await run("loom-blast-radius", "PostToolUse", hookEnv, editOf(box));
   assert.doesNotMatch(again.stdout, /alice/);
   assert.equal(loom.intents().length, 2);
+});
+
+test("once the session went off the record, an edit sends no diff to run.intent: the report step records the path alone", async (t) => {
+  const box = sandbox(t);
+  seedCache(fs.realpathSync(box.cwd), box.tmp, {
+    ts: Date.now(),
+    indexed: true,
+    org: "acme",
+    namespace: "code-billing",
+    repo: "acme/billing",
+    prefixes: [],
+  });
+  const loom = await fakeLoom(t, {
+    "run.intent": intentReply([overlap("same_symbol")]),
+    "code.impact": () => ({ status: 200, body: { hops: [], total: 0 } }),
+  });
+  writeRunFlags(loom.url, { run_intent_hook: true }, { tmp: box.tmp });
+  const hookEnv = env(box, loom.url, { LOOM_MODE: "code", LOOM_TEST_GATE: "off" });
+  const record = (state) =>
+    writeDurable(durablePath("sessions", SID, { env: { HOME: box.home } }), {
+      ...newRecord({ session_id: SID }, 1, "claude-code"),
+      ...state,
+    });
+  const report = path.join(box.cwd, "src", "billing", "report.py");
+  // Off: the edit's hunk stays uncommitted in the file.
+  const offAt = Date.now() - 5000;
+  record({ off: true, ever_off: true, spans: [[offAt, null]] });
+  fs.appendFileSync(report, "\n\ndef secret_fn(invoice):\n    return 2\n");
+  const whileOff = await run("loom-blast-radius", "PostToolUse", hookEnv, editOf(box));
+  assert.equal(whileOff.code, 0, whileOff.stderr);
+  assert.equal(whileOff.stdout, "");
+  // Back on, then another edit of the same file.
+  record({ off: false, ever_off: true, spans: [[offAt, Date.now() - 1000]] });
+  fs.appendFileSync(report, "\n\ndef total_line(invoice):\n    return 1\n");
+  const back = await run("loom-blast-radius", "PostToolUse", hookEnv, editOf(box));
+  assert.equal(back.code, 0, back.stderr);
+  assert.doesNotMatch(back.stdout, /alice/);
+  assert.deepEqual(loom.intents(), [], "no diff outline goes to run.intent");
+  const after = await run("loom-record", "PostToolUse", hookEnv, { ...editOf(box), tool_response: { success: true } });
+  assert.equal(after.code, 0, after.stderr);
+  assert.ok(await until(() => loom.intents().length === 1), `ops: ${loom.calls.map((c) => c.op)}`);
+  const [body] = loom.intents();
+  assert.deepEqual(body.paths, ["src/billing/report.py"]);
+  assert.ok(!("diff" in body));
+  assert.doesNotMatch(JSON.stringify(loom.calls.filter((c) => c.op !== "code.impact")), /secret_fn/);
 });

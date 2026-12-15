@@ -26,15 +26,14 @@ import path from "node:path";
 import { hookClient } from "./hook-client.mjs";
 import {
   FILE_TOOLS,
+  checkoutAt,
   extractFiles,
   git,
-  gitToplevel,
   pathUnder,
   planeEnabled,
   postBoundedResult,
   postFireAndForget,
   redactHead,
-  resolveScope,
   resolveServerUrl,
   resolveToken,
 } from "./loom-client.mjs";
@@ -197,7 +196,8 @@ export function signalOf(event, payload, { env = process.env, statusByEvent = fa
   return check || code || intent ? { check, code, intent } : null;
 }
 
-/** Whether a tool call is due a run.progress: one file read, no git and no
+/** Whether a tool call is due a run.progress: it reads the marker and, for
+ *  an edit or a move, the run flags and the intent state, with no git and no
  *  request, since it runs on every tool call's host path. Never before a
  *  prompt reported; at once to clear a wait (also off the record) or, on a
  *  host that reports turns, after a Stop or interrupt ended the turn; else
@@ -336,13 +336,6 @@ export async function sendProgress(body, { token, serverUrl, wait = false, timeo
   else postFireAndForget("run.progress", body, opts);
 }
 
-/** The checkout at `cwd`: its root and the scope resolved from it, with one
- *  lookup of the toplevel. */
-export function lookupCheckout(cwd) {
-  const root = gitToplevel(cwd);
-  return { root, scope: resolveScope(cwd, { top: root }) };
-}
-
 /** After a tool call: the run's report, when one is due. A Claude Code copy
  *  sends the snapshot its launcher stamped (none: the launcher decided no
  *  report was due); a Codex hook decides and stamps here, reading the run's
@@ -356,17 +349,12 @@ export function lookupCheckout(cwd) {
  *  pull request and logs none, and once it went off it sends no range of
  *  commits, which could hold one made while it was off, and reads back only a
  *  commit made after it was last back on (onRecordSince). `checkout`: the
- *  checkout's lookupCheckout, asked only for a report that is sent, which the
- *  caller reuses. */
+ *  session's checkoutAt, whose root and scope are looked up only for a report
+ *  that is sent, which the caller reuses. */
 export async function afterToolProgress(
   event,
   payload,
-  {
-    env = process.env,
-    now = Date.now(),
-    view = offView(payload, { env }),
-    checkout = () => lookupCheckout(payload.cwd),
-  } = {},
+  { env = process.env, now = Date.now(), view = offView(payload, { env }), checkout = checkoutAt(payload.cwd) } = {},
 ) {
   const sid = payload.session_id;
   if (!sid) return;
@@ -383,7 +371,8 @@ export async function afterToolProgress(
   const token = resolveToken();
   if (!token) return;
   const serverUrl = resolveServerUrl();
-  const { root, scope } = checkout();
+  const root = checkout.root();
+  const scope = checkout.scope();
   const fields = {};
   let intent = null;
   if (!off) {

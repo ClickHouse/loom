@@ -101,9 +101,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
-  checkoutAt,
-  checkoutDir,
   gitToplevel,
+  hookCheckout,
   pathUnder,
   planeEnabled,
   postBounded,
@@ -496,7 +495,7 @@ async function afterRead(payload, token, wait) {
 }
 
 /** The lookups of an edit's files this hook took (`lookups`: {path, abs}
- *  each) in `checkout` (checkoutAt), asked side by side with the hooks'
+ *  each) in `checkout` (hookCheckout), asked side by side with the hooks'
  *  bound: {answered, teamNamespace, own}, `answered` being {abs, rel, answer,
  *  rendered} for each file the server answered, `rendered` its memory part
  *  without what the agent context holds, and `own` whether the request named
@@ -570,7 +569,7 @@ function editTargets(toolName, toolInput, cwd) {
  *  records this agent context was handed within the TTL, unless the context
  *  was shown the file within it; then the edit lines of every target, shown or
  *  not. An edit of seen files none of which may print an edit line
- *  (editMayPrint) costs no git call. `checkout`: the session's (checkoutAt). */
+ *  (editMayPrint) costs no git call. `checkout`: the session's (hookCheckout). */
 async function memoryBeforeEdit(payload, token, checkout) {
   const cwd = payload.cwd || process.cwd();
   const targets = editTargets(payload.tool_name, payload.tool_input, cwd);
@@ -615,10 +614,11 @@ async function memoryBeforeEdit(payload, token, checkout) {
 /** Before an edit: the warning of other active runs on the files the edit
  *  changes (`intent`, firstEditIntent) and the files' memory and documents
  *  (`recall`, memoryBeforeEdit), asked side by side, as one context with the
- *  warning first. The two share one lookup of the checkout's root and scope,
- *  made by the first that needs it. */
+ *  warning first. The two and their requests' line share one lookup of the
+ *  checkout's root and scope (hookCheckout), made by the first that needs
+ *  it. */
 async function beforeEdit(payload, token, { intent, recall }) {
-  const checkout = checkoutAt(checkoutDir(payload));
+  const checkout = hookCheckout(payload);
   const [warning, files] = await Promise.all([
     intent ? firstEditIntent(payload, { token, checkout }) : "",
     recall ? memoryBeforeEdit(payload, token, checkout) : undefined,

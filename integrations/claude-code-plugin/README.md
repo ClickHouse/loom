@@ -179,7 +179,8 @@ space on the server that your token writes to. The hooks and scripts send:
   edit touches.
   Readers of the run's namespace see them, and so do the people who see the
   run's presence, the repository's maintainers by default (`LOOM_RUN_LEDGER=off`
-  stops it; none off the record);
+  stops it; none off the record, and no diff outline once the session went off
+  the record);
 - the checks the session's shell calls ran, when each ran and again at the
   session's end: the check's name (`pytest`, `go test`), its result, the
   runner's summary line and the command, redacted and cut to 300 characters

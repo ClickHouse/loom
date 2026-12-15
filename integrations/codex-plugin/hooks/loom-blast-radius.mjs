@@ -23,7 +23,10 @@
 // such overlap is told once per run, after the line (lib/run-intent.mjs).
 // The runs on the same file were told before the edit. That part is the run
 // ledger's: it runs with LOOM_BLAST_RADIUS=off too, while the server
-// advertises run intents, and waits at most 800 ms.
+// advertises run intents, and waits at most 800 ms. Once the session went
+// off the record it sends nothing: the file's diff against HEAD can hold a
+// change made while it was off, which run.intent would store. The run's
+// report step records the file's path alone then.
 //
 // Fail-open everywhere: no token, not an indexed repo, untracked file, empty
 // diff, server slow → nothing is printed. Each request is bounded (3 s) and
@@ -92,8 +95,11 @@ async function main() {
   }
 
   const payload = await readStdinJson();
-  // Off the record: no lookup (Codex starts this hook itself).
-  if (!TOOLS.has(String(payload.tool_name || "")) || offView(payload).off) {
+  // Off the record: no lookup (Codex starts this hook itself). Once the
+  // session went off, no diff goes to run.intent (see the header).
+  const view = offView(payload);
+  const diffIntent = intent && !view.everOff;
+  if (!TOOLS.has(String(payload.tool_name || "")) || view.off || (!ENABLED && !ADVISE && !diffIntent)) {
     scheduleExit(0);
     return;
   }
@@ -127,7 +133,7 @@ async function main() {
   // sent in its place; with no `+++` path in it (a mode-only change, a binary file,
   // a header dropped for a line end) the server has nothing to read.
   const diff =
-    ENABLED || intent
+    ENABLED || diffIntent
       ? git(["diff", ...DIFF_ARGS, "--unified=0", "HEAD", "--", rel], root, { timeoutMs: 2000, raw: true })
       : "";
   const outline = diffHeaders(diff, 200_000);
@@ -138,7 +144,7 @@ async function main() {
       ? postBounded("code.impact", impactBody(repo, outline, { depth: DEPTH, perHop: PER_HOP }), { token, serverUrl })
       : null,
     files.length ? adviceLines(payload, files, { root, repo, token }) : [],
-    intent && changed ? radiusWarning(payload, { file, rel, outline, root, token, serverUrl }) : "",
+    diffIntent && changed ? radiusWarning(payload, { file, rel, outline, root, token, serverUrl }) : "",
   ]);
 
   let blast = "";

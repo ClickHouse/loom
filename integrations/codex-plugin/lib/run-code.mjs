@@ -379,7 +379,7 @@ function inRunRepository(dir, payload, { root, scope, timeoutMs }) {
  * branch, over a commit's in the same call, until the next report that
  * carries the checkout's (a Stop, a commit). A commit or push in a checkout
  * of another repository adds nothing. `root`, `scope`: the session's checkout
- * (lookupCheckout).
+ * (checkoutAt).
  */
 export function codeFields(
   event,

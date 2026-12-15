@@ -1102,25 +1102,43 @@ const _hookScript = new AsyncLocalStorage();
 // Set in asHookScript: the requests serve no hook call.
 const _noCall = new AsyncLocalStorage();
 const hookCall = () => (_noCall.getStore() ? NO_CALL : _hookCall);
-// The line of work of each payload, read on the first request that needs it:
-// a hook that sends nothing runs no git.
+// Each payload's checkout and line of work, by its session and directory: the
+// checkout (checkoutAt) is looked up when the hook or a request first needs
+// it, and the line on the first request, so a hook that sends nothing runs no
+// git, and a hook's requests reuse the root and scope the hook looked up.
 const _hookLines = new Map();
 const _lineHeaders = new WeakMap();
 // A host's process judges calls of many sessions and directories for as long
 // as it runs: past this many lines the memo starts again.
 export const HOOK_LINES_MAX = 256;
 
+/** The memo entry of `payload`'s session and directory: {checkout, line}. */
+function hookEntry(payload) {
+  const key = `${String(payload.session_id ?? "")}\0${dirOf(payload.cwd)}`;
+  let entry = _hookLines.get(key);
+  if (!entry) {
+    if (_hookLines.size >= HOOK_LINES_MAX) _hookLines.clear();
+    entry = { checkout: checkoutAt(dirOf(payload.cwd)), line: null };
+    _hookLines.set(key, entry);
+  }
+  return entry;
+}
+
+/** The checkout of `payload`'s directory (checkoutAt), shared by the hook's
+ *  parts and its requests' line, once per session and directory in a
+ *  process. */
+export function hookCheckout(payload) {
+  return hookEntry(payload).checkout;
+}
+
 /** The line of work of `payload`'s session and checkout (lib/line-of-work.mjs),
  *  computed once per session and directory in a process: `PreToolUse` runs on
  *  every tool call. A null line without a payload. */
 export function hookLine(payload = hookCall().payload) {
   if (!payload) return null;
-  const key = `${String(payload.session_id ?? "")}\0${dirOf(payload.cwd)}`;
-  if (!_hookLines.has(key)) {
-    if (_hookLines.size >= HOOK_LINES_MAX) _hookLines.clear();
-    _hookLines.set(key, lineOf(payload, { git, resolveScope, lineageOf }));
-  }
-  return _hookLines.get(key);
+  const entry = hookEntry(payload);
+  entry.line ??= lineOf(payload, { git, resolveScope: () => entry.checkout.scope(), lineageOf });
+  return entry.line;
 }
 
 /** The line headers a hook's requests carry: repository, branch and lineage,

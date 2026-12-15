@@ -12,6 +12,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   FIRST_EDIT_CAP_MS,
+  INTENT_PATHS,
   MAX_WARNINGS,
   agoText,
   editedFiles,
@@ -276,6 +277,12 @@ test("every warning reads as the fixture gives it, and a hidden one names nothin
       assert.ok(!text.includes(word), `${r.name} names ${word}`);
     }
   }
+  // A same-symbol overlap comes after the edit that changed the symbol: it
+  // asks the agent to tell its person, with nothing left to decide first.
+  for (const name of ["same_symbol", "same_symbol.hidden"]) {
+    assert.match(row(name).text, /which your changes to this file touch.*Tell your person /, name);
+    assert.doesNotMatch(row(name).text, /Keep going|first/, name);
+  }
   // A declared intent only from a run of the session's own namespace.
   assert.match(row("same_path").text, /Its declared intent: "Rename Invoice\.total to grand_total across billing"\.$/);
   assert.ok(row("same_symbol").overlap.summary && !/declared intent/.test(row("same_symbol").text));
@@ -472,15 +479,36 @@ test("firstEditIntent asks nothing while the server does not serve it, its switc
   assert.equal(loom.bodies.length, 0);
 });
 
+test("firstEditIntent waits at most the cap for a server that never answers", async (t) => {
+  const dir = checkout(t);
+  const tmp = tmpDir(t);
+  const silent = await intentServer(t, () => null);
+  // The checkout looked up before the clock starts: the cap bounds the request.
+  const scope = { org: "acme", namespace: "dev", agent: "claude-code", repo: repoIdentity(WIRE.repo.remote) };
+  const lookedUp = { root: () => dir, scope: () => scope };
+  await withTmpdir(tmp, async () => {
+    prepared(tmp, silent.url, { run_intent_hook: true });
+    const started = performance.now();
+    const warning = await firstEditIntent(edit(dir, "src/billing.py"), {
+      token: "t",
+      serverUrl: silent.url,
+      checkout: lookedUp,
+      tmp,
+    });
+    const ms = performance.now() - started;
+    assert.equal(warning, "");
+    assert.equal(silent.bodies.length, 1);
+    assert.ok(ms >= FIRST_EDIT_CAP_MS - 5 && ms < FIRST_EDIT_CAP_MS + 100, `took ${Math.round(ms)} ms`);
+  });
+});
+
 test("firstEditIntent stops after two timeouts with no answer between them, and after three 404s in a session", async (t) => {
   const dir = checkout(t);
   const tmp = tmpDir(t);
   const silent = await intentServer(t, () => null);
   await withTmpdir(tmp, async () => {
     prepared(tmp, silent.url, { run_intent_hook: true });
-    const started = Date.now();
     assert.equal(await firstEditIntent(edit(dir, "src/billing.py"), { token: "t", serverUrl: silent.url, tmp }), "");
-    assert.ok(Date.now() - started < FIRST_EDIT_CAP_MS + 400, "bounded by the cap");
     assert.equal(readIntentState("s1", { tmp }).slow, 1);
     // A file left unrecorded is the report step's.
     assert.deepEqual(readIntentState("s1", { tmp }).sent, {});
@@ -524,6 +552,38 @@ test("pendingIntent sends the files no call recorded, once, by their checkout pa
     const bare = { ...scope, repo: null };
     assert.equal(pendingIntent(payload, ["/w/src/d.py"], { root: "/w", scope: bare, tmp }), null);
     assert.ok(Object.hasOwn(readIntentState("s1", { tmp }).sent, "/w/src/d.py"));
+  });
+});
+
+test("pendingIntent sends a moved directory of more than INTENT_PATHS files in part, and leaves the rest unhandled", (t) => {
+  const dir = checkout(t);
+  const git = (...a) =>
+    execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...a], { cwd: dir, stdio: "ignore" });
+  fs.mkdirSync(path.join(dir, "src", "old"));
+  for (let i = 0; i < 150; i += 1) fs.writeFileSync(path.join(dir, "src", "old", `m${i}.py`), "x = 1\n");
+  git("add", ".");
+  git("commit", "-qm", "d");
+  git("mv", "src/old", "src/new");
+  const shell = { session_id: "s1", tool_name: "Bash", tool_input: { command: "git mv src/old src/new" }, cwd: dir };
+  const files = movedPaths("PostToolUse", shell, dir);
+  assert.equal(files.length, 300);
+  const tmp = tmpDir(t);
+  const scope = { org: "acme", namespace: "dev", agent: "claude-code", repo: repoIdentity(WIRE.repo.remote) };
+  const url = "http://loom.test";
+  writeRunFlags(url, { run_intent_hook: false }, { tmp });
+  withTmpdir(tmp, () => {
+    const body = pendingIntent(shell, files, { root: dir, scope, tmp });
+    assert.equal(body.paths.length, INTENT_PATHS);
+    const sent = readIntentState("s1", { tmp }).sent;
+    const unsent = files.filter((abs) => !Object.hasOwn(sent, abs));
+    assert.equal(Object.keys(sent).length, INTENT_PATHS);
+    assert.equal(unsent.length, files.length - INTENT_PATHS);
+    // A file left over is due at its first edit, and that call sends it.
+    const editOf = { session_id: "s1", cwd: dir, tool_name: "Edit", tool_input: { file_path: unsent[0] } };
+    assert.equal(intentDue(editOf, { serverUrl: url, tmp }), true);
+    const rest = pendingIntent(shell, unsent, { root: dir, scope, tmp });
+    assert.deepEqual(rest.paths.sort(), unsent.map((abs) => path.relative(dir, abs).split(path.sep).join("/")).sort());
+    assert.equal(intentDue(editOf, { serverUrl: url, tmp }), false);
   });
 });
 

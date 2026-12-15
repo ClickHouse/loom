@@ -7,14 +7,16 @@
 // an edit in an indexed checkout loom-blast-radius sends the edit's diff
 // outline, from which the server also records the symbols it touches and
 // their callers, and answers the runs that change the same symbols, which a
-// path alone cannot find (`radiusWarning`). After a tool call the run's
-// report step sends the files no earlier call recorded, and those a `git mv`
-// or `git rm` moved (`pendingIntent`): with the switch off, or after a
-// first-edit call that timed out, that is how the run records them. Such an
-// edit in an indexed checkout is sent twice, by loom-blast-radius and by the
-// report step, which both read the state before either writes it: the server
-// merges a repeated report into its row, so the cost is one request. A
-// checkout with no remote names no repository, so nothing is sent for it.
+// path alone cannot find (`radiusWarning`); never in a session that went off
+// the record, since the file's diff can hold a change made while it was off.
+// After a tool call the run's report step sends the files no earlier call
+// recorded, and those a `git mv` or `git rm` moved (`pendingIntent`): with
+// the switch off, or after a first-edit call that timed out, that is how the
+// run records them. Such an edit in an indexed checkout is sent twice, by
+// loom-blast-radius and by the report step, which both read the state before
+// either writes it: the server merges a repeated report into its row, so the
+// cost is one request. A checkout with no remote names no repository, so
+// nothing is sent for it.
 //
 // Each overlap an answer names reaches the agent once per run, as one
 // sentence (`renderOverlaps`): naming the other run where the server shows
@@ -93,7 +95,7 @@ export function inCheckout(files, root) {
     const rel = root ? pathUnder(root, abs) : null;
     if (rel && rel.length <= PATH_CHARS) out.push({ abs, rel });
   }
-  return out.slice(0, INTENT_PATHS);
+  return out;
 }
 
 /** A run.intent body for the session's run: the checkout's repository as
@@ -184,8 +186,9 @@ export function unwarned(overlaps, state, now = Date.now()) {
  *  or in one with no repository, counts as handled with no call; the others
  *  count once an answer recorded them, so an answer that recorded nothing
  *  leaves them to the report step. `checkout`: the checkout at `cwd`
- *  (checkoutAt), shared with the hook's other part, whose root and scope are
- *  read only past the checks above. */
+ *  (checkoutAt; the hook passes its hookCheckout, which its other part and
+ *  the request's line share), whose root and scope are read only past the
+ *  checks above. */
 export async function firstEditIntent(
   payload,
   {
@@ -290,10 +293,11 @@ export function intentDue(payload, { moved = false, serverUrl, now = Date.now(),
 }
 
 /** The run.intent a report step sends for `files` (absolute: an edit's, or
- *  what a shell call moved), or null: those no earlier call recorded that lie
- *  in the checkout at `root`, when it has a repository (`scope.repo`). Every
- *  one of `files` counts as handled from here, since nothing reads the
- *  answer. */
+ *  what a shell call moved), or null: the first INTENT_PATHS of those no
+ *  earlier call recorded that lie in the checkout at `root`, when it has a
+ *  repository (`scope.repo`). Those sent, and those no call can send, count
+ *  as handled from here, since nothing reads the answer; the rest wait for a
+ *  later call that names them, such as their first edit. */
 export function pendingIntent(payload, files, { root, scope, now = Date.now(), tmp = os.tmpdir() }) {
   const sid = payload.session_id;
   let body = null;
@@ -302,10 +306,16 @@ export function pendingIntent(payload, files, { root, scope, now = Date.now(), t
     (st) => {
       const fresh = st.fails < FAILS_STOP ? files.filter((abs) => !Object.hasOwn(st.sent, abs)) : [];
       if (!fresh.length) return false;
-      mark(st.sent, fresh, now);
       const kept = scope?.repo ? inCheckout(fresh, root) : [];
+      const later = new Set(kept.slice(INTENT_PATHS).map((f) => f.abs));
+      mark(
+        st.sent,
+        fresh.filter((abs) => !later.has(abs)),
+        now,
+      );
       if (kept.length) {
-        body = intentBody(scope, sid, { paths: kept.map((f) => f.rel), subagent: subagentOf(payload.agent_id) });
+        const paths = kept.slice(0, INTENT_PATHS).map((f) => f.rel);
+        body = intentBody(scope, sid, { paths, subagent: subagentOf(payload.agent_id) });
       }
     },
     { tmp },
@@ -366,7 +376,10 @@ function whoOf(o, now) {
  *  see the run; a shown one names the run, and quotes its declared intent
  *  only when the run is in the session's namespace (`scope`), whose readers
  *  the agent's relay of the warning reaches. The intent is another agent's
- *  text: its double quotes become single ones, so it cannot end the quote. */
+ *  text: its double quotes become single ones, so it cannot end the quote.
+ *  A `same_symbol` overlap comes only after an edit, since only a diff names
+ *  the symbols this run changes: the change is made, so it asks the agent to
+ *  tell its person rather than to decide whether to go on. */
 function overlapLine(o, { now, scope }) {
   const hidden = o.hidden === true;
   const who = hidden ? HIDDEN_RUN : whoOf(o, now);
@@ -376,14 +389,15 @@ function overlapLine(o, { now, scope }) {
   const symbol = plain(o.symbol);
   const short = shortName(symbol);
   let text;
-  if (o.kind === "same_path" || o.kind === "same_symbol") {
-    const [doing, theirs] =
-      o.kind === "same_symbol"
-        ? [`is changing \`${symbol}\``, `is changing \`${short}\``]
-        : [`is editing \`${plain(o.path)}\``, "is editing this file"];
+  if (o.kind === "same_path") {
     text =
-      `Loom: ${who} ${doing}${details}. Keep going if your change is separate from theirs. ` +
-      `If you change the same function or type, ${tell(theirs)}`;
+      `Loom: ${who} is editing \`${plain(o.path)}\`${details}. Keep going if your change is separate from theirs. ` +
+      `If you change the same function or type, ${tell("is editing this file")}`;
+  } else if (o.kind === "same_symbol") {
+    const told = hidden ? `that another run is changing \`${short}\`` : "and name that run";
+    text =
+      `Loom: ${who} is also changing \`${symbol}\`, which your changes to this file touch${details}. ` +
+      `Tell your person ${told}.`;
   } else if (o.kind === "radius" && o.direction === "calls") {
     text =
       `Loom: ${who} is changing \`${symbol}\`, which this file calls${details}. ` +
