@@ -376,6 +376,17 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
               AND namespace = {{ns:String}}
               {agent_clause}
               {user_clause}
+              -- FINAL collapses only the keys with a profile version, which this pass
+              -- finds through the memory_type skip index; under FINAL a memory_type
+              -- filter reads every row of the namespace. A key whose newest version is
+              -- a profile section has one, so the rows are the same.
+              AND (agent, user_id, session_id, memory_key) IN (
+                  SELECT agent, user_id, session_id, memory_key
+                  FROM loom.memory
+                  WHERE org = {{org:String}}
+                    AND namespace = {{ns:String}}
+                    AND memory_type = 'profile'
+              )
               AND memory_type = 'profile'
               AND tombstoned_at IS NULL
               -- a head scrubbed by memory.redact reads as no section, not as its marker

@@ -327,6 +327,13 @@ async def test_profile_render_serves_only_live_sections(monkeypatch) -> None:
     [sql] = [q for q in seen if "memory_type = 'profile'" in q]
     assert "(expires_at IS NULL OR expires_at > now())" in sql
     assert "status IN ('active', 'conflicted')" in sql
+    # FINAL collapses only the keys that hold a profile row, found by a pass without
+    # FINAL: a filter on memory_type under FINAL reads the whole namespace.
+    outer, _, keys = sql.partition("(agent, user_id, session_id, memory_key) IN (")
+    assert "FROM loom.memory FINAL" in outer
+    subquery = keys.split(")", 1)[0]
+    assert "FROM loom.memory" in subquery and "FINAL" not in subquery
+    assert "memory_type = 'profile'" in subquery
 
 
 def test_profile_set_refuses_the_delete_version_marker() -> None:
