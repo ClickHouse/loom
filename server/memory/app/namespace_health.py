@@ -13,7 +13,7 @@ as one compact block that `context.pack` places after the profile section
 when the namespace is unhealthy. A healthy namespace renders nothing.
 
 The audit's own SQL runs; nothing is duplicated here. A failed refresh keeps
-the answer it was to replace, still up to twice that answer's age; a failure
+the answer it was to replace until that answer is twice the TTL old; a failure
 with no answer to keep returns None and is remembered briefly, so a pack never
 pays for it twice in a row. Nothing raises.
 """
@@ -83,8 +83,9 @@ class NamespaceHealth:
 
 
 class _Entry(NamedTuple):
-    """One namespace's cached answer. Past `due` it still serves, for as long again, until
-    its replacement lands; an older one is gone and the pack waits for the audit."""
+    """One namespace's cached answer. Past `due` it still serves until its replacement lands,
+    for as long again or, for a kept answer, until it is twice the TTL old; then it is gone
+    and the pack waits for the audit."""
 
     health: NamespaceHealth | None
     failure: str  # why `health` is None, or ""
@@ -186,13 +187,14 @@ async def _audit(
         log.warning("namespace_health %s/%s failed: %s", org, namespace, exc)
         health, failure = None, caller_text(exc)
     life = ttl if health is not None else min(ttl, settings.memory_namespace_health_failure_ttl_s)
-    computed, keep_s = started, 2.0 * life
     if health is None and stale is not None and stale.health is not None:
         left = stale.computed + 2 * ttl - started
         if left > 0:  # a kept answer still ends at twice the TTL from its own audit
-            health, failure, computed, keep_s = stale.health, "", stale.computed, min(keep_s, left)
-    entry = _Entry(health, failure, started + life, computed)
-    _cache.put(key, entry, ttl_s=keep_s, fresh_s=life, started=started)
+            entry = _Entry(stale.health, "", started + life, stale.computed)
+            _cache.put(key, entry, ttl_s=min(2 * life, left), fresh_s=life, started=started)
+            return entry
+    entry = _Entry(health, failure, started + life, started)
+    _cache.put(key, entry, ttl_s=2 * life, fresh_s=life, started=started)
     return entry
 
 

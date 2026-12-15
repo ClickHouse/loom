@@ -3752,9 +3752,9 @@ class MemorySettings(BaseModel):
     delete_version_check_batch_size: int = Field(default=200, ge=1)
 
     # ---- namespace health, knowledge graph, communities ----
-    # Seconds after which a namespace's health summary is re-audited in the background (a
-    # failed lookup's after at most `memory_namespace_health_failure_ttl_s`); the cached
-    # summary serves the pack meanwhile, up to twice that age. 0 disables the summary and
+    # Seconds after which a namespace's health summary is re-audited in the background (after
+    # a failed lookup, at most `memory_namespace_health_failure_ttl_s`); the cached summary
+    # serves the pack meanwhile, up to twice that age. 0 disables the summary and
     # its pack section.
     namespace_health_ttl_seconds: int = 3600
     # Vector rows past which a namespace's writes note `namespace_over_scan_ceiling` on

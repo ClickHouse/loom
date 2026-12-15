@@ -206,7 +206,8 @@ def test_a_failed_refresh_keeps_the_health_it_was_to_replace(
     keeps it, without a note, and tries again after the failure's TTL; the kept answer still
     ends at twice its life, and the pack then waits for the audit and hears of the failure."""
     ch = _wire(monkeypatch, _SICK)
-    retry = settings.memory_namespace_health_failure_ttl_s
+    retry = 300
+    monkeypatch.setattr(settings, "memory_namespace_health_failure_ttl_s", retry)
 
     async def refreshes_done() -> None:
         await asyncio.gather(*nh._computing._running.values())
@@ -226,11 +227,12 @@ def test_a_failed_refresh_keeps_the_health_it_was_to_replace(
         assert await nh.namespace_health("o", "ns") is first
         await refreshes_done()
         assert len(ch.sqls) > n  # retried after the failure's TTL
-        while clock.t < computed_at + 2 * 3600:
+        while clock.t < computed_at + 2 * 3600 + retry:
             clock.advance(retry - 1)
-            await nh.namespace_health("o", "ns")
+            got = await nh.namespace_health("o", "ns")
+            assert got is (first if clock.t < computed_at + 2 * 3600 else None), clock.t
             await refreshes_done()
-        assert await nh.namespace_health("o", "ns") is None
+        assert "context.pack: namespace_health_dropped" in str(degradations.current())
 
     asyncio.run(packs())
 
