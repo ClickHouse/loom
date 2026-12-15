@@ -20,10 +20,9 @@ from typing import Any, Literal
 from urllib.parse import urlencode
 
 from server.code.domain.anchor import bare_name
-from server.code.domain.anchor_globs import GLOB_CHARS_MAX
 from server.code.domain.index import repo_documents
 from server.code.domain.index.remote import host_owner_name
-from server.knowledge.domain.anchor_grammar import Declared, parse_entry
+from server.knowledge.domain.anchor_grammar import AnchorWarning, Declared, parse_entry
 
 Section = Literal["entry_points", "public", "called_by", "calls_into", "tests"]
 PurposeFrom = Literal["docstring", "readme", "model", "none"]
@@ -208,9 +207,8 @@ class IndexEntry:
 def normalize_path(raw: str) -> str:
     """The scope path as code_files stores paths: '.', '/' and '' are the root (''); a
     leading './' or '/' and a trailing '/' are dropped and '//' collapsed. ValueError
-    for a '.' or '..' segment elsewhere, a control character, more than PATH_CHARS_MAX
-    characters, or a directory `paths` glob past the anchor grammar's GLOB_CHARS_MAX
-    (a file's is never longer)."""
+    for a '.' or '..' segment elsewhere, a control character or more than
+    PATH_CHARS_MAX characters."""
     p = raw.strip()
     if len(p) > PATH_CHARS_MAX:
         raise ValueError(f"path is longer than {PATH_CHARS_MAX:,} characters.")
@@ -221,13 +219,17 @@ def normalize_path(raw: str) -> str:
         parts = parts[1:]
     if "." in parts or ".." in parts:
         raise ValueError("path holds a '.' or '..' segment; name it from the repository root.")
-    path = "/".join(parts)
-    if len(_glob(Scope(path, is_dir=True))) > GLOB_CHARS_MAX:
-        raise ValueError(
-            f"path is too long: a document's paths glob holds at most {GLOB_CHARS_MAX} "
-            "characters, each '[', '*', '?' and '{' counting three."
-        )
-    return path
+    return "/".join(parts)
+
+
+def paths_entry_fault(scope: Scope) -> str:
+    """Why the anchor grammar refuses the scope's `paths` entry, as its `bad_syntax`
+    detail (`glob_too_long` for a glob past GLOB_CHARS_MAX, each escaped '[', '*', '?'
+    and '{' counting three); '' when it reads it. A document whose entry it refuses
+    anchors nothing, so it is not drafted: this checks a resolved path and each module
+    of a tree, which `normalize_path` never sees."""
+    parsed = parse_entry(_glob(scope))
+    return parsed.detail if isinstance(parsed, AnchorWarning) else ""
 
 
 def scope_of(path: str, file_at_path: bool) -> Scope:
@@ -709,11 +711,17 @@ def _glob(scope: Scope) -> str:
     matches the scope's literal path: a glob metacharacter is written as the
     one-character class `search_scope.glob_to_re2` matches literally (`app/[slug]`
     covers that directory, not `app/s`), a character the grammar reads as syntax as `?`
-    (`bindings/c#` covers `bindings/c#` and any sibling differing in that character)."""
+    (`bindings/c#` covers `bindings/c#` and any sibling differing in that character).
+    A file whose path needs neither is its plain path."""
     literal = _GLOB_LITERAL.sub(_glob_char, scope.path)
-    if not scope.is_dir:
+    if scope.is_dir:
+        return f"{literal}/**" if literal else "**"
+    if "/" in literal or literal == scope.path:
         return literal
-    return f"{literal}/**" if literal else "**"
+    # A glob without a '/' matches its base name at any depth, and the grammar drops a
+    # leading '/', so a root file's glob ends in an empty-or-'/' alternation: its '/'
+    # anchors the glob at the root, and no indexed path ends in '/'.
+    return literal + "{,/}"
 
 
 def _glob_char(m: re.Match[str]) -> str:

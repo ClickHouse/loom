@@ -66,21 +66,24 @@ def _frontmatter(content: str) -> dict[str, Any]:
 
 @pytest.mark.parametrize(
     ("raw", "want"),
-    [("./a/b/", "a/b"), ("/", ""), (".", ""), ("", ""), ("a//b", "a/b"), (" src ", "src")],
+    [
+        ("./a/b/", "a/b"),
+        ("/", ""),
+        (".", ""),
+        ("", ""),
+        ("a//b", "a/b"),
+        (" src ", "src"),
+        ("a" * 1024, "a" * 1024),
+    ],
 )
 def test_normalize_path(raw: str, want: str) -> None:
     assert dd.normalize_path(raw) == want
 
 
-@pytest.mark.parametrize(
-    "raw", ["a/../b", "a/./b", "a\x00", "a\x7fb", "a" * 1025, "a" * 198, "[" * 66]
-)
+@pytest.mark.parametrize("raw", ["a/../b", "a/./b", "a\x00", "a\x7fb", "a" * 1025])
 def test_normalize_path_refuses_segments_controls_and_length(raw: str) -> None:
-    """A path whose directory `paths` glob would pass the grammar's 200 characters is
-    refused, its escapes counted: 198 characters, or 66 brackets written `[[]`."""
     with pytest.raises(ValueError):
         dd.normalize_path(raw)
-    assert dd.normalize_path("a" * 197) == "a" * 197
 
 
 @pytest.mark.parametrize(
@@ -96,23 +99,51 @@ def test_normalize_path_refuses_segments_controls_and_length(raw: str) -> None:
         ("'q'", False),
         ("a /", False),
         ("app/[slug]/*?{x}", True),
+        ("[x].py", False),
         ("a" * 197, True),
     ],
 )
 def test_the_paths_glob_is_read_as_written_and_covers_its_literal_path(
     raw: str, is_dir: bool
 ) -> None:
-    """The `paths` entry, as the frontmatter reader strips it, is a declaration the anchor
-    grammar reads, matching the scope's file or a file under its directory."""
+    """The `paths` entry, as the frontmatter reader strips it, is a glob the anchor
+    grammar reads that matches the scope's file or a file under its directory, and not
+    the same path under another directory, a root file's included."""
     scope = dd.Scope(dd.normalize_path(raw), is_dir)
     (key, entries), *_ = read_frontmatter(dd.render(_doc(scope=scope))[1]).anchors
     declared = parse_entry(entries[0])
     assert key == "paths" and isinstance(declared, Declared)
     path = f"{scope.path}/x.py" if is_dir else scope.path
-    if declared.glob is None:
-        assert (declared.kind, declared.path) == ("file", path)
-    else:
-        assert matches(declared.glob, path)
+    assert declared.glob is not None and matches(declared.glob, path)
+    assert not matches(declared.glob, f"sub/{path}")
+
+
+@pytest.mark.parametrize("path", ["a/b.py", "a" * 1024])
+def test_a_file_path_without_glob_syntax_is_a_file_entry(path: str) -> None:
+    scope = dd.Scope(path, is_dir=False)
+    (_, entries), *_ = read_frontmatter(dd.render(_doc(scope=scope))[1]).anchors
+    declared = parse_entry(entries[0])
+    assert isinstance(declared, Declared) and (declared.kind, declared.path) == ("file", path)
+
+
+@pytest.mark.parametrize(
+    ("path", "is_dir", "fault"),
+    [
+        ("a" * 197, True, ""),
+        ("a" * 198, True, "glob_too_long"),
+        ("[" * 65, True, ""),
+        ("[" * 66, True, "glob_too_long"),
+        ("a" * 1024, False, ""),
+        ("#" + "a" * 195, False, ""),
+        ("#" + "a" * 196, False, "glob_too_long"),
+    ],
+)
+def test_paths_entry_fault_names_an_entry_the_grammar_refuses(
+    path: str, is_dir: bool, fault: str
+) -> None:
+    """A directory's glob adds `/**` and a root file's `{,/}`; each escaped bracket
+    counts three. A plain file path is bounded only by the entry's 1,024 characters."""
+    assert dd.paths_entry_fault(dd.Scope(path, is_dir)) == fault
 
 
 def test_a_scope_covers_its_files_only() -> None:
