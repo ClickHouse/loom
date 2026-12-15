@@ -830,7 +830,8 @@ follow the role, and the server refuses a token that gate does not admit. The he
 menu (below 768 px the **New** group at the top of the phone's **More** sheet, so the top
 bar stays one row) follows the role the dashboard knows, and the server decides the rest;
 with no namespace selected it is unavailable, with the reason, and on a code or tracker
-namespace it is not shown, since neither takes a memory or a document from the dashboard.
+namespace it is not shown: neither takes a memory from the dashboard, a repository's
+documents are added from its card in Repositories, and a tracker namespace holds none.
 On a repository's namespace, a member's edit or delete of a row it wrote stays available
 whatever its role, and the server checks that the row is the member's. Only what is for
 the org or the platform rather than a namespace is left out: the platform pages, Health's
@@ -924,9 +925,10 @@ panels, and the [draft review](#draft-review). For a reader and a maintainer ali
 leaves out **Add document** and the top bar's **New**, file drop and upload,
 **Sources**, **New collection**, row selection and every row write (**Replace
 content**, **Edit details**, **Move to…**, **Add to collection…**, **Stewardship…**,
-**Place legal hold…**, **Delete**), and in the preview **Edit content**, **Re-upload**,
-the replaced documents, **Leave out of checks**, **Schema check** and **Report a
-problem…**. All documents keeps to memory namespaces and collections.
+**Place legal hold…**, **Delete**), **Restore** and **Let back in…** in **Recently
+deleted**, and in the preview **Edit content**, **Re-upload**, the replaced documents,
+**Leave out of checks**, **Schema check** and **Report a problem…**. All documents keeps
+to memory namespaces and collections.
 **Publish**, **Reject** and the review's note, and **Still accurate** on a callout and
 the Possibly stale list's group confirms (also in the repository card's documents), need
 the maintainer: a reader reads "Needs maintainer on acme/shop. A maintainer of it can

@@ -544,7 +544,7 @@ export function Documents() {
   // The header's New › Document adds to the header's namespace: it steps aside while a
   // collection is shown (the header never holds one), so a document meant for it is added
   // from this page (All documents adds to it only when it holds documents).
-  const elsewhere = resolving || noPlace || !!shown || (all && !ownShelf) || !!repository;
+  const elsewhere = resolving || noPlace || !!shown || (all && !ownShelf);
   useEffect(() => {
     useStore.getState().setLibraryElsewhere(elsewhere);
   }, [elsewhere]);
@@ -2425,14 +2425,15 @@ export function Documents() {
     return libraryPage(
       <PageContainer>
         <PageHeader
-          title="Library"
-          tab={placeTitle(shown, repeated, ownShelf && !resolving ? picked.namespace : null)}
+          title={repository ? `Documents in ${repository}` : "Library"}
+          tab={repository || placeTitle(shown, repeated, ownShelf && !resolving ? picked.namespace : null)}
         />
         <Suspense fallback={<Loading label="Loading the deleted documents" />}>
           <RecentlyDeleted
             place={{ org: identity.org, namespace: identity.namespace }}
-            placeName={placeLabel(identity.namespace)}
+            placeName={repository || placeLabel(identity.namespace)}
             writeReason={writeReason}
+            restores={!repository}
             onBack={() => setDeletedFor(null)}
             onRestore={onRestore}
           />

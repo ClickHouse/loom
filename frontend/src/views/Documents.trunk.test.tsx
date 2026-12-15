@@ -64,6 +64,19 @@ const HELD = {
   review: null,
 };
 
+// The trunk's deleted documents: one a person deleted, one its source's exclusion list names.
+const GONE = [
+  { ...ROW, source_uri: "docs/old.md", title: "Old", deleted_at: "2026-12-03T14:12:00Z", deleted_reason: "person" },
+  {
+    ...ROW,
+    source_uri: "docs/calls.md",
+    title: "Calls",
+    deleted_at: "2026-12-03T14:12:00Z",
+    deleted_reason: "excluded",
+    deleted_source: "board-calls",
+  },
+];
+
 let rows: (typeof ROW)[] = [];
 
 function stubNetwork() {
@@ -74,7 +87,7 @@ function stubNetwork() {
       const path = url.replace(/^https?:\/\/[^/]+/, "").split("?")[0];
       const sent = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
       let body: unknown = { rows: [], entries: [], sources: [], total: 0, next_cursor: null, status: "ok" };
-      if (path === "/v1/knowledge.list") body = { rows, next_cursor: null };
+      if (path === "/v1/knowledge.list") body = { rows: sent.deleted_only ? GONE : rows, next_cursor: null };
       else if (path === "/v1/knowledge.get")
         body = {
           found: true,
@@ -236,6 +249,22 @@ describe("The Library on a trunk", () => {
         "Delete",
       ])
         expect(items).not.toContain(write);
+    });
+
+    // Fails if a trunk's Recently deleted offers Restore or Let back in, writes its review
+    // leaves out.
+    it(`on a trunk Recently deleted lists the deleted documents with no Restore or Let back in (${role})`, async () => {
+      seed(role);
+      render(<Documents />);
+      await screen.findByRole("button", { name: "Preview Setup" }, { timeout: 5000 });
+      // The toolbar draws the button twice: one for a phone, one beside the sort.
+      await userEvent.click(screen.getAllByRole("button", { name: "Recently deleted" })[0]);
+      const list = await screen.findByRole("list", { name: "Deleted documents" });
+      expect(within(list).getByText("Old")).toBeInTheDocument();
+      expect(within(list).getByText("Calls")).toBeInTheDocument();
+      expect(within(list).queryByRole("button")).toBeNull();
+      expect(screen.getByRole("heading", { level: 1, name: "Documents in acme/shop" })).toBeInTheDocument();
+      expect(screen.getByText(/^Deleted documents of acme\/shop, newest first/)).toBeInTheDocument();
     });
 
     it(`an empty trunk shows the trunk copy for reader and maintainer (${role})`, async () => {

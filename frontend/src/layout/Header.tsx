@@ -67,9 +67,10 @@ export function Header() {
   useEffect(() => {
     if (libraryElsewhere) useNewDialogs.setState({ document: false });
   }, [libraryElsewhere]);
-  // Both dialogs add to the picked namespace, and only a memory namespace takes them: a code
-  // or tracker namespace is written by its index and its agents, and a repository's trunk
-  // shows its review alone. New is not drawn on one; a Back to one, or to no pick, closes them.
+  // Both dialogs add to the picked namespace, and only a memory namespace takes them: no code
+  // or tracker namespace takes a memory from the dashboard, a repository adds its documents
+  // from its card, and a tracker namespace holds none. New is not drawn on one; a Back to
+  // one, or to no pick, closes them.
   const myNamespaces = useStore((s) => s.myNamespaces);
   const namespace = identity?.namespace;
   const takesNew = isMemoryNamespace(namespace ?? "", myNamespaces);
