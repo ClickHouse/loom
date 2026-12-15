@@ -118,8 +118,8 @@ from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.app import drafts
 from server.knowledge.app.restore import RESTORE_WINDOW
 from server.knowledge.domain.anchor_check import CURSOR_NS
-from server.knowledge.store import document_drafts as drafts_store
 from server.knowledge.store import discussion_turns, document_purge, documents
+from server.knowledge.store import document_drafts as drafts_store
 from server.knowledge.store import retired_purge as store
 from server.knowledge.store.retired_purge import START, Key, Version
 from server.settings import settings

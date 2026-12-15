@@ -799,6 +799,19 @@
             ]
           }
         },
+        "entity": {
+          "class": "EntityOps",
+          "methods": {
+            "decide": [
+              "body",
+              "options"
+            ],
+            "history": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "erasure": {
           "class": "ErasureOps",
           "methods": {

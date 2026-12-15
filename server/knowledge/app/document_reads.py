@@ -994,12 +994,8 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
                 lines=input.lines,
                 include_hidden=input.include_hidden,
             )
+        start = _turns_start(input, row)
         reads = None if mirrored else await _draft_reads(drafts_task)  # a copy holds none
-        # A stale cursor is refused before any read the gather below would start.
-        start = discussion_hits.turns_start(row, input.turns_cursor) if row is not None else 0
-        # Noted here: the gathered map read below runs in a task, with its own context.
-        if row is not None and not input.include_turns and discussion_hits.kind_of(row):
-            note_budget_shape(discussion_hits.DISCUSSION_SHAPE)
         # The turn map is read beside the marks or the replacers, not after them.
         if row is not None and row.superseded_at is None:
             stored = (row.namespace, row.source_uri)  # a mirrored copy's marks are its own
@@ -1077,6 +1073,19 @@ async def _discussion(
             raise
         degradations.partial("knowledge.get", "discussion_unread", error_summary(e))
         return None
+
+
+def _turns_start(input: KnowledgeGetInput, row: DocumentRow | None) -> int:
+    """The first turn of the page `input` asks of `row` (0 without a row), a stale cursor
+    refused before any read the get's gather starts. A meeting or chat read without turns
+    notes the `discussion` shape here: the gathered map read runs in a task, with its own
+    context."""
+    if row is None:
+        return 0
+    start = discussion_hits.turns_start(row, input.turns_cursor)
+    if not input.include_turns and discussion_hits.kind_of(row):
+        note_budget_shape(discussion_hits.DISCUSSION_SHAPE)
+    return start
 
 
 def _check_turns(input: KnowledgeGetInput, *, past: bool) -> None:
