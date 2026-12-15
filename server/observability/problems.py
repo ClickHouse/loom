@@ -256,9 +256,10 @@ def _embedder_problems(settings: Any, state: HealthState) -> list[Problem]:
                 "error",
                 f"A Quantized codec fixes its column's width when the table is created, so "
                 f"these writes fail: {columns}.",
-                "Use a model that supports the stored width. Set LOOM_EMBEDDING_DIM for "
-                "the main model or the label's dim in LOOM_CODE_VECTOR_TABLES for a routed "
-                "code table. Recreate the container and check the widths again.",
+                "Use a model that supports the stored width. For a saved setup, choose that "
+                "width in Settings → Models & keys. For an environment setup, set "
+                "LOOM_EMBEDDING_DIM for the main model or the label's dim in "
+                "LOOM_CODE_VECTOR_TABLES for a routed code table, then recreate the container.",
                 source="runtime",
             )
         )
@@ -752,8 +753,15 @@ def _drift_problems(settings: Any, state: HealthState) -> list[Problem]:
     deployment's: it is not ready, so the load balancer sends it nothing."""
     if not state.config_drift:
         return []
+    # A dashboard save sets both models. Publishing the environment cannot change either.
+    if settings.llm_provider_source() == "dashboard":
+        single = (
+            "On one server, restore the published environment and recreate the container. "
+            "The saved setup overrides the environment. Change the embedding model in "
+            "Settings → Models & keys. "
+        )
     # Use the write path's width when several labels share a code table.
-    if any(
+    elif any(
         not code_tables.vector_dim_for_table(
             column.rsplit(".", 1)[0], raw=settings.code_vector_tables
         )

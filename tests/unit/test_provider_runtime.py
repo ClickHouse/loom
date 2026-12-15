@@ -153,6 +153,26 @@ def test_openai_only_setup_clears_mixed_provider_job_defaults() -> None:
     assert saved_key_presence() == {"openai": True}
 
 
+def test_drift_recovery_names_the_saved_embedder_while_it_overrides_the_environment() -> None:
+    state = HealthState(config_drift=("LOOM_EMBEDDING_MODEL differs",))
+    runtime.apply_configuration(setup_input())
+    saved = {p.code: p for p in collect_problems(runtime.settings, state)}
+    assert "restore the published environment" in saved["config_drift"].fix
+    assert "Models & keys" in saved["config_drift"].fix
+    assert "publish --yes" not in saved["config_drift"].fix
+    assert "loom reembed" not in saved["config_drift"].fix
+
+    mismatch = HealthState(width_mismatches={"loom.memory_embeddings.embedding": (384, 3072)})
+    [width] = [
+        p for p in collect_problems(runtime.settings, mismatch) if p.code == "coded_width_mismatch"
+    ]
+    assert "Models & keys" in width.fix
+
+    runtime.apply_environment_configuration()
+    restored = {p.code: p for p in collect_problems(runtime.settings, state)}
+    assert "loom deployment publish --yes" in restored["config_drift"].fix
+
+
 def test_environment_reset_restores_models_and_removes_saved_credentials(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "environment-test-key")
     before = runtime.environment_settings()
