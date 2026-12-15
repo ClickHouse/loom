@@ -491,7 +491,7 @@ Fetch a single document by source_uri.
 | `include_turns` | `bool` | `False` | Also return every turn of a meeting or chat document, 200 a page, in `discussion.turns`, each with its char range in the whole document's text; false returns the discussion fields without turns. |
 | `turns_cursor` | `str \| None` | `None` | The `discussion.next_turns_cursor` of the page before, to read the next 200 turns; needs include_turns. |
 | `draft` | `Literal['mine'] \| None` | `None` | `mine`: also serve your open draft of this document with its text. |
-| `draft_id` | `str \| None` | `None` | A writer reads this draft of the document with its text. |
+| `draft_id` | `str \| None` | `None` | Read this draft of the document with its text: a writer of the namespace, its author, or, for a draft with `drafted_from: "code"` on a repository's trunk, any reader of the trunk. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -527,7 +527,7 @@ Fetch a single document by source_uri.
 | `change_note` | `str \| None` | What the live revision's write changes and why, as its writer sent it. |
 | `published_by` | `str \| None` | The person who published the live revision from an agent's draft ('' for a direct write). |
 | `your_draft` | `DraftOut \| None` | Your draft of the document: your newest open one from any session, whose content_sha256 your next write sends as expected_draft_sha256, else the last one decided within 30 days; without its text. |
-| `draft` | `DraftOut \| None` | With its text: the draft `draft_id` names (a writer of the namespace or its author), or with `draft: "mine"` the open one `your_draft` names; null for a draft you may not read. |
+| `draft` | `DraftOut \| None` | With its text: the draft `draft_id` names (a writer of the namespace, its author, or, for a draft with `drafted_from: "code"` on a repository's trunk, any reader of the trunk, who is served no `review`), or with `draft: "mine"` the open… |
 | `drafts` | `list[DraftOut] \| None` | For a writer of the namespace: every draft of the document from the last 30 days, open first, then the newest, without their text; null for a viewer. |
 | `as_recorded` | `Literal['', 'exact', 'identified']` | With `known_as_of` or `revision`: `exact` when the answer is the document's current row, unchanged since the time asked; `identified` when it is an earlier ingestion's passages, with today's title, description, tags and metadata; else ''. |
 | `passages` | `list[DocumentPassage] \| None` | On an `identified` answer: the passages in document order. |
@@ -709,8 +709,10 @@ One legal hold, released ones too, and with `documents` a page of the documents 
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `hold_id` | `str` | required | The hold, "H-7". |
 | `documents` | `bool` | `False` | List the documents the hold covers. |
+| `waiting_only` | `bool` | `False` | Only documents whose deletion waits on a legal hold; implies documents. |
+| `if_removed` | `list[HoldTargetInput]` | *(computed)* | List the documents these targets of the hold cover and no other target of it covers, what removing them lets go, in place of the hold's documents; implies documents. |
 | `limit` | `int` | `100` | Documents per page, 1-500. |
-| `cursor` | `str \| None` | `None` | The previous page's next_cursor. |
+| `cursor` | `str \| None` | `None` | The previous page's next_cursor, sent with the same filters. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1433,9 +1435,10 @@ One document source: its items, sync state, documents and who reads its copies.
 | `channels` | `list[KnowledgeSourceChannel]` | Slack only, to a caller shown the items: each channel with its name, status and when reading started; [] otherwise. |
 | `backfill_days` | `int \| None` | Slack only, to a caller shown the items: how many days before each channel was added its threads are also read; None otherwise. |
 | `notice` | `str` | Slack only, to a caller shown the items: the notice to post in each channel, as it reads for the source now; '' otherwise, and when it could not be built. |
-| `on_hold` | `bool \| None` | Legal holds, answered to a namespace admin only: whether a hold names the source (its documents can't be deleted or moved), the holds that name it ("H-7"), and how many of its documents any hold preserves (by the source or by address). |
+| `on_hold` | `bool \| None` | Legal holds, answered to a namespace admin only: whether a hold names the source (its documents can't be deleted or moved), the holds that name it ("H-7"), how many of its documents any hold preserves (by the source or by address), and per… |
 | `hold_ids` | `list[str] \| None` |  |
 | `documents_on_hold` | `int \| None` |  |
+| `deferred_deletions` | `dict[str, int] \| None` |  |
 
 ## `knowledge.source.list`
 
@@ -1594,6 +1597,7 @@ Retire a registered document source: its registry row goes inactive and its cred
 | --- | --- | --- |
 | `name` | `str` | The source retired. |
 | `documents_pending` | `int` | Live documents still to be retired: a namespace source's with `delete_documents` (zero without it), and an assigned source's copies the call did not retire itself; always zero for a mirrored source because its counts are withheld. |
+| `documents_on_hold` | `int` | With `delete_documents`: the source's live documents a legal hold preserves. |
 | `copies` | `str` | What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. |
 
 ## `knowledge.source.rotate`

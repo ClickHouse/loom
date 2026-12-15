@@ -112,6 +112,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # The documents part, whose fields are absent when empty: `ignored_args` alone tells.
     "memory.for_file": {"include_documents": ""},
+    # A server a release behind answers every hit, whatever its date, and names the date
+    # window in `ignored_args`.
+    "memory.search": {"since": "", "until": ""},
     # A server a release behind stores the edge as a plain re-link: the call's fields and
     # the caller as its author, at to_key.
     "memory.link": {"reaffirm": "", "successor_key": ""},
@@ -123,7 +126,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # were the pull request's, and lists no presence of other namespaces' runs; it names
     # `pr_number` and `my_repos` in `ignored_args`.
     "run.active": {"my_repos": "", "pr_number": ""},
-    "search.query": {"include_turns": ""},
+    # A window, as for memory.search; `include_turns` as for knowledge.search.
+    "search.query": {"include_turns": "", "since": "", "until": ""},
     # A server a release behind lists every question, another person's too, and counts no
     # fleet's questions; `ignored_args` alone tells.
     "task.counts": {"question_namespaces": ""},

@@ -94,6 +94,8 @@ M_RELY = "AS credited_keys"
 M_MISS = "AS keys_asked"
 M_SUBJECTS = "SELECT DISTINCT subject"
 M_GRANTS = "FROM loom.namespace_grants FINAL"
+# The `code.*` calls of the agent's subjects in its readable code namespaces.
+M_CODE_CALLS = "startsWith(operation, 'code.')"
 
 
 def _usage(**ops: int) -> list[dict[str, Any]]:
@@ -131,6 +133,7 @@ def _store(usage: list[dict[str, Any]], sessions: int, **facts: Any) -> dict[str
         "hot_key_chars": 0,
         "subjects": [],
         "granted": [],
+        "code_calls": [],
         "credited_keys": 0,
         "credited_chunk_keys": 0,
         "credited_unresolvable": 0,
@@ -139,6 +142,8 @@ def _store(usage: list[dict[str, Any]], sessions: int, **facts: Any) -> dict[str
     }
     f.update(facts)
     return {
+        # First: the code-call read ends as the usage read does.
+        M_CODE_CALLS: f["code_calls"],
         M_USAGE: usage,
         M_SESS: [{"sessions": sessions}],
         M_FIRST: [{"sessions": sessions, "pack_first": f["pack_first"]}],
@@ -2389,6 +2394,56 @@ def test_code_index_counts_distinct_repos_the_agents_principal_may_read(
     assert p is not None and p.facts["repos"] == 4
     hint = p.hint("code_index_unused")
     assert hint is not None and "4 indexed repos ('acme/ch', 'acme/go', 'acme/py', +1)" in hint.text
+
+
+def test_the_models_code_calls_in_a_readable_code_namespace_count_as_use(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A model's own `code.*` call over MCP names no agent, so the ledger holds it under
+    (code namespace, '-'): the agent's rows never see it. It counts by the token subject,
+    in the code namespaces the agent may read. A plugin hook's calls, over HTTP, do not."""
+    from server.code.domain.index import repos as _repos
+
+    entries = _tiers(("code-a", "acme/a", "standard"), ("code-b", "acme/b", "standard"))
+    monkeypatch.setattr(_repos, "configured_repos", lambda: entries)
+    calls = [{"operation": "code.symbol", "n": 4}, {"operation": "code.search", "n": 2}]
+
+    def run_with(**facts: Any) -> tuple[mentor_rules.MentorProfile, _CH]:
+        m.reset_cache()
+        ch = _wire(
+            monkeypatch,
+            _store(_usage(memory__set=40, memory__search=30), 5, subjects=["sa:bot-1"], **facts),
+        )
+        monkeypatch.setattr(_repos, "configured_repos", lambda: entries)
+        p = _profile()
+        assert p is not None
+        return p, ch
+
+    p, ch = run_with(granted=["code-a", "code-b"], code_calls=calls)
+    assert "code_index_unused" not in _codes(p)
+    assert p.usage["code.symbol"] == 4 and p.usage["code.search"] == 2
+    assert p.usage["memory.set"] == 40
+    sql = next(s for s in ch.sqls if M_CODE_CALLS in s)
+    params = ch.params[ch.sqls.index(sql)]
+    assert "namespace IN {code_ns:Array(String)}" in sql
+    assert "subject IN {subjects:Array(String)}" in sql
+    assert "LIMIT 400" in sql and "ts >= now() - INTERVAL" in sql
+    # A hook's calls come over HTTP: only the model's own, over MCP, are counted.
+    assert "AND transport = 'mcp'" in sql
+    # The agent's own rows are `op_counts`'s: the one agent test is the exclusion.
+    assert sql.count("agent = {agent:String}") == 1 and "AND NOT (namespace = {ns:String}" in sql
+    assert sorted(params["code_ns"]) == ["code-a", "code-b"]
+    assert params["subjects"] == ["sa:bot-1"] and params["org"] == "o"
+    # Only the namespaces the agent may read are asked for.
+    p, ch = run_with(granted=["code-a"], code_calls=calls)
+    params = next(q for s, q in zip(ch.sqls, ch.params, strict=True) if M_CODE_CALLS in s)
+    assert params["code_ns"] == ["code-a"]
+    # Rows under another subject are never returned: the read is keyed on the agent's own.
+    p, _ = run_with(granted=["code-a"], code_calls=[])
+    assert "code_index_unused" in _codes(p) and p.usage == {"memory.set": 40, "memory.search": 30}
+    # No readable code namespace: no read at all.
+    p, ch = run_with(granted=[], code_calls=calls)
+    assert not any(M_CODE_CALLS in s for s in ch.sqls) and "code.search" not in p.usage
 
 
 def test_a_tag_naming_a_file_is_not_a_tracker_tag() -> None:

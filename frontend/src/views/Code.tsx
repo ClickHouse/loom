@@ -4,13 +4,15 @@
  * Not memory: a code namespace is one repo@branch, read-only, machine-built,
  * pinned to a commit, with a health pipeline behind it. So it gets a section
  * of its own instead of a slot in the namespace picker. Repos list, with the
- * org's repository groups and trackers below it → one repo with five tabs,
+ * org's repository groups and trackers below it → one repo with six tabs,
  * the open one in the address (`?tab=`): Health (watermarks, lag, workers, CI
  * breadcrumb), Explore (search/symbol/callers — the same ops agents call), PR
- * packs (precomputed per-PR context), Access (who can read it, how tokens get
- * the claim), Agent use (how coding agents used the index, a lazy chunk). A
- * coding-agent session's timeline opens at `?session=`, from the Agent use tab
- * or a run, in the same chunk.
+ * packs (precomputed per-PR context), Catch up (the PRs merged into an area
+ * since a point, oldest first), Access (who can read it, how tokens get
+ * the claim), Agent use (how coding agents used the index, a lazy chunk). Any
+ * PR opens in the review brief drawer at `?pr=`. A coding-agent session's
+ * timeline opens at `?session=`, from the Agent use tab or a run, in the same
+ * chunk.
  */
 import {
   lazy,
@@ -138,6 +140,10 @@ import { RepositoryCard, BranchChip, FRESH_STATE, type CodeActions, type RecordA
 import { useTrackerSources, useRecordActions, TRACKER_SOURCES_ABSENT } from "./TrackerSources";
 import { TrackersPanel } from "./TrackersPanel";
 import { RepoGroupsPanel } from "./code/RepoGroupsPanel";
+import { CatchUpTab } from "./code/CatchUp";
+import { ReviewBriefDrawer } from "./code/ReviewBriefDrawer";
+import { OpenPrDialog } from "../flows/OpenPrDialog";
+import { prNumberOf } from "../lib/codeWords";
 import { CallsDiagram, ChangeDiagram } from "./code/MermaidSource";
 import { DocsCovering } from "../components/docs/DocsCovering";
 import { SectionHeading } from "../components/ui/SectionHeading";
@@ -260,7 +266,9 @@ export function CodeView() {
   // The open tab belongs to the repository: another branch keeps it, the list drops it.
   const select = (ns: string | null, keepTab = false) => {
     setViewParam("repo", ns);
-    if (!keepTab) setViewParam("tab", null);
+    // An open review brief is one branch's; the Catch up area goes with its tab.
+    setViewParam("pr", null);
+    if (!keepTab) for (const key of ["tab", "scope", "since"]) setViewParam(key, null);
     redraw();
   };
 
@@ -1850,7 +1858,7 @@ function AddBranchDialog({
 // Repo detail
 // ---------------------------------------------------------------------------
 
-const CODE_TABS = ["health", "explore", "packs", "access", "agent-use"] as const;
+const CODE_TABS = ["health", "explore", "packs", "catch-up", "access", "agent-use"] as const;
 type CodeTab = (typeof CODE_TABS)[number];
 
 function RepoDetail({
@@ -1880,13 +1888,36 @@ function RepoDetail({
     setTab(t);
     setViewParam("tab", t === "health" ? null : t);
   };
+  // The PR whose review brief is open rides the address (`?pr=`): Catch up, a PR packs row and
+  // Go to PR all set it, so one drawer answers every way in, and a reload reopens it.
+  const prParam = useUrlParam("pr");
+  const pr = prNumberOf(prParam ?? "");
+  const [prTitle, setPrTitle] = useState<{ pr: number; title: string } | null>(null);
+  const [goToPr, setGoToPr] = useState(false);
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
+  const openPr = (n: number, title = "") => {
+    setPrTitle(title ? { pr: n, title } : null);
+    setViewParam("pr", String(n));
+    redraw();
+  };
+  const closePr = () => {
+    setViewParam("pr", null);
+    redraw();
+  };
   return (
     <PageContainer>
       <Button type="empty" htmlType="button" iconLeft="chevron-left" onClick={onBack} className="mb-3">
         Repositories
       </Button>
       <div className="mb-5">
-        <PageHeader title={repo.repo}>
+        <PageHeader
+          title={repo.repo}
+          actions={
+            <Button type="secondary" htmlType="button" iconLeft="git-merge" onClick={() => setGoToPr(true)}>
+              Go to PR
+            </Button>
+          }
+        >
           <Mono className="text-sm px-2 py-0.5 rounded bg-surface-2 text-text-muted">{repo.branch}</Mono>
           <TipTarget tip={f.detail}>
             <Badge text={f.label} state={FRESH_STATE[f.tone]} size="sm" />
@@ -1912,6 +1943,24 @@ function RepoDetail({
           </div>
         )}
       </div>
+      {goToPr && (
+        <OpenPrDialog
+          onClose={() => setGoToPr(false)}
+          onShow={(n) => {
+            setGoToPr(false);
+            openPr(n);
+          }}
+        />
+      )}
+      <ReviewBriefDrawer
+        open={pr > 0}
+        onOpenChange={(v) => {
+          if (!v) closePr();
+        }}
+        target={{ namespace: repo.namespace }}
+        prNumber={pr}
+        title={prTitle?.pr === pr ? prTitle.title : undefined}
+      />
       <JoinDialog
         target={joinTarget}
         onOpenChange={(v) => {
@@ -1934,6 +1983,9 @@ function RepoDetail({
           <TabTrigger value="packs" icon="cards">
             PR packs
           </TabTrigger>
+          <TabTrigger value="catch-up" icon="history">
+            Catch up
+          </TabTrigger>
           <TabTrigger value="access" icon="secure">
             Access
           </TabTrigger>
@@ -1952,7 +2004,10 @@ function RepoDetail({
           <ExploreTab key={repo.namespace} id={id} />
         </Tabs.Content>
         <Tabs.Content value="packs">
-          <PacksTab key={repo.namespace} id={id} repo={repo.repo} />
+          <PacksTab key={repo.namespace} id={id} repo={repo.repo} onOpenPr={openPr} />
+        </Tabs.Content>
+        <Tabs.Content value="catch-up">
+          <CatchUpTab key={repo.namespace} id={id} onOpenPr={openPr} />
         </Tabs.Content>
         <Tabs.Content value="access">
           <AccessTab
@@ -2027,6 +2082,7 @@ function StageCard({
   lag,
   freshness,
   updatedAt,
+  updatedLabel = "advanced",
   workers,
   note,
   tone,
@@ -2037,6 +2093,7 @@ function StageCard({
   lag: number;
   freshness?: { text: string; tone: Fresh["tone"] };
   updatedAt?: string;
+  updatedLabel?: string;
   workers: Array<[string, CodeIndexStatus["workers"][string] | undefined]>;
   note?: string;
   tone?: Fresh["tone"];
@@ -2052,7 +2109,7 @@ function StageCard({
       </div>
       <div className="mt-2 text-xs text-text-muted">
         watermark <Mono className="text-text">{watermarkText(watermark) || "—"}</Mono>
-        {updatedAt && <> · advanced {listTime(updatedAt)}</>}
+        {updatedAt && ` · ${updatedLabel} ${listTime(updatedAt)}`}
       </div>
       {note && <div className={`mt-1 text-xs ${tone === "warn" ? "text-warn" : "text-text-muted"}`}>{note}</div>}
       {workers.length > 0 && (
@@ -2084,18 +2141,28 @@ function StageCard({
   );
 }
 
-/** The source languages the repository holds only as text, and for a language the server now
- *  parses whose files are still text from before its parser, the command that re-reads them. */
-function TextOnlyLanguages({ langs }: { langs: CodeTextLanguage[] }) {
+/** The source languages no parser reads: those held only as text, those a compiler tier's
+ *  upload gives symbols and callers, and for a language the server now parses whose files are
+ *  still text from before its parser, the command that re-reads them. */
+function UnparsedLanguages({ langs }: { langs: CodeTextLanguage[] }) {
   const line = (t: CodeTextLanguage) =>
     `${t.name} · ${t.extensions.join(" ")} · ${fmtInt(t.files)} ${t.files === 1 ? "file" : "files"}`;
-  const textOnly = langs.filter((t) => !t.next_step);
+  // A compiler tier's upload (Scala, through the JVM tier) gives symbols and callers to files
+  // no parser reads.
+  const compiled = langs.filter((t) => !t.next_step && t.tier === "compiler");
+  const textOnly = langs.filter((t) => !t.next_step && t.tier !== "compiler");
   return (
     <div className="space-y-1 text-xs">
       {textOnly.length > 0 && (
         <div>
           <span className="text-text-muted">Searched only as text, with no symbols or callers: </span>
           {textOnly.map(line).join(", ")}
+        </div>
+      )}
+      {compiled.length > 0 && (
+        <div>
+          <span className="text-text-muted">No parser; symbols and callers from a compiler tier: </span>
+          {compiled.map(line).join(", ")}
         </div>
       )}
       {langs
@@ -2332,6 +2399,7 @@ export function HealthTab({ id, repo }: { id: CodeId; repo: CodeRepoSummary }) {
               watermark={c.watermark}
               lag={c.lag}
               updatedAt={c.updatedAt}
+              updatedLabel={c.updatedLabel}
               workers={c.workers.map((name) => [name, W[name]] as [string, CodeWorkerStatus | undefined])}
               note={c.note}
             />
@@ -2465,7 +2533,7 @@ export function HealthTab({ id, repo }: { id: CodeId; repo: CodeRepoSummary }) {
                   };
                 })}
             />
-            {!!cov.text_languages?.length && <TextOnlyLanguages langs={cov.text_languages} />}
+            {!!cov.text_languages?.length && <UnparsedLanguages langs={cov.text_languages} />}
             <div className="text-xs text-text-muted">
               Compiler: callers and callees come from compiler (scip) symbols, which agents can trust as exact. Fast:
               syntax (tree-sitter) symbols answer search and definitions, and the call graph is heuristic. Text search
@@ -3051,7 +3119,15 @@ export function ExploreTab({ id }: { id: CodeId }) {
 // PR packs
 // ---------------------------------------------------------------------------
 
-export function PacksTab({ id, repo }: { id: CodeId; repo: string }) {
+export function PacksTab({
+  id,
+  repo,
+  onOpenPr,
+}: {
+  id: CodeId;
+  repo: string;
+  onOpenPr?: (pr: number, title: string) => void;
+}) {
   const [pageSize, setPageSize] = usePageSize("packs");
   const [rows, setRows] = useState<CodeContextPackRow[] | null>(null);
   const [total, setTotal] = useState(0);
@@ -3214,6 +3290,13 @@ export function PacksTab({ id, repo }: { id: CodeId; repo: string }) {
                       <span className="text-xs text-text-muted tabular shrink-0">{fmtInt(r.pack_tokens)} tokens</span>
                       <ListTime time={r.created_at} quiet className="text-xs text-text-muted shrink-0" />
                     </button>
+                    {onOpenPr && (
+                      <span className="list-row-control shrink-0 text-xs">
+                        <Link component="button" type="button" size="sm" onClick={() => onOpenPr(r.pr_number, r.title)}>
+                          Open review brief
+                        </Link>
+                      </span>
+                    )}
                     <span className="list-row-control shrink-0">
                       <ExternalLink
                         href={`https://github.com/${repo}/pull/${r.pr_number}`}

@@ -595,6 +595,16 @@ _CENSUS: tuple[Substrate, ...] = (
         "stewardship.delete",
         "stewardship.scrub",
     ),
+    # A decision's review records: who confirmed, corrected or marked it wrong, with their
+    # reason and note, no decision text. A namespace erasure deletes the namespace's rows;
+    # a user's replaces the user as the reviewer and clears their reason and note, and the
+    # row stays.
+    Substrate(
+        "loom.decision_reviews",
+        user_pred=LABEL_ACTOR,
+        ns_step="decision_reviews.delete",
+        user_step="decision_reviews.scrub",
+    ),
     # A namespace's schema checks: the tables and columns its maintainers declared,
     # content hashes and principals, no memory or document text. A namespace erasure
     # deletes the namespace's rows; a user's replaces the user as the principal that
@@ -1125,9 +1135,11 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.memory_exposure_breadth_hourly": "hourly exposure breadth per actor/agent; no keys.",
     "loom.agent_cost_rollup_daily": "cost aggregates per (org, namespace, agent, day, operation).",
     "loom.usage_meter": (
-        "the billing record: each process's running request counts and model spend per "
-        "(org, day, meter); counts keyed by org name, no namespace, user or content; "
-        "expires after 400 days."
+        "the billing record: each process's running request counts, model spend and "
+        "published revisions per (org, day, meter), and under the Postgres authority the "
+        "cost rollup's ClickHouse work and bytes held per org, with '-' for work of no "
+        "org; numbers keyed by org name, no namespace, user or content; expires after "
+        "400 days."
     ),
     "loom.namespace_finding_counts": (
         "counts of findings per (org, namespace, day): rule codes and kind names the "

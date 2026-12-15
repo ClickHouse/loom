@@ -177,7 +177,7 @@ from server.code.store.index import CodeRepo
 from server.core.ch import get_client, own_write_reads, query_tag
 from server.core.ch_names import database
 from server.core.datetimes import naive_utc_now_ms
-from server.tasks.domain.questions import QUESTION_KIND, default_inbox
+from server.tasks.domain.questions import QUESTION_INBOX_CREATOR, QUESTION_KIND, default_inbox
 from server.tasks.store import questions as question_store
 from server.tasks.store import repo as task_repo
 from server.tasks.store import run_checks
@@ -1895,7 +1895,7 @@ def _inbox_rows(org: str, namespaces: int, now: datetime) -> list[dict[str, Any]
                     "triage_escalate_after_seconds": 14_400,
                     "webhook_url": "",
                     "webhook_secret_ref": "",
-                    "created_by": "process:question_inbox",
+                    "created_by": QUESTION_INBOX_CREATOR,
                     "created_at": now,
                     "updated_at": now,
                     "version": time.time_ns(),

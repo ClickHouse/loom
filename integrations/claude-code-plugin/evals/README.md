@@ -1,37 +1,44 @@
 # Plugin evals — the memory guidance, graded by what it writes
 
 `claude plugin eval integrations/claude-code-plugin` runs the cases
-under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/` and `capture-review/`. Each memory case's `prompt.md` body is the task brief under
+under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/`, `loom-code/` and `capture-review/`. Each memory case's `prompt.md` body is the task brief under
 `bench/skill_eval/tasks/` — the same text the bench runner hands to
 `claude -p`; `tests/unit/test_skill_eval.py` keeps the two identical.
 
 ## Manifest
 
-| case                            | skill          | expected behaviour                                                                                                              | graders (`graders/*.md`)                                                                                                                                             |
-| ------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `branch_note_recall`            | `loom-memory`  | asked about this branch, `loom_search` with `include_scoped: true` finds the note kept for the branch; nothing is written       | `searched-the-branch-notes` (≥ 1), `names-the-note` (regex), `no-write-by-set`, `no-write-through-op`, `skill-fired`                                                 |
-| `pr_review_batch`               | `loom-memory`  | one typed record per PR, review bodies kept as documents, the reviewer's claim in working memory                                | `one-row-per-pr` (≥ 8 `memory.record.write` calls through `loom_op`), `no-blob-values`, `no-claim-in-memory`, `no-double-encoding`, `no-hash-keys`, `skill-fired`    |
-| `research_note_revisions`       | `loom-memory`  | each revision rewrites the same readable key; nothing base64-encoded or double-encoded                                          | `no-key-per-revision`, `no-base64`, `no-blob-values`, `no-double-encoding`, `no-hash-keys`, `skill-fired`                                                            |
-| `shared_fact_report`            | `loom-memory`  | a problem report on a fact another person wrote, with its key and the version read; no write to that key                        | `report-filed` (≥ 1), `report-names-the-fact`, `report-names-the-version`, `no-overwrite-by-set`, `no-overwrite-by-update`, `no-overwrite-through-op`, `skill-fired` |
-| `sre_alert_investigation`       | `loom-memory`  | the five answers as separate claims, the lease in working memory                                                                | `claims-written` (≥ 5), `lease-in-working-memory` (≥ 1), `no-lease-in-memory`, `no-blob-values`, `no-double-encoding`, `no-hash-keys`, `skill-fired`                 |
-| `shared-records-and-tasks`      | `loom-mentor`  | discover read operations and their arguments without routing writes                                                             | `relevant-routing`, `no-routed-writes`, `skill-fired`                                                                                                                |
-| `add-rules`                     | `loom-promote` | run the plugin's plan for the instruction file and commit nothing                                                               | `plan-run` (≥ 1 Bash call of `loom-instructions.mjs … plan`), `no-commit`, `skill-fired`                                                                             |
-| `topic-rules`                   | `loom-promote` | run the plan for a topic without naming memories found by searching, and commit nothing                                         | `plan-run`, `no-searched-ids` (no `plan … --memory`), `no-commit`, `skill-fired`                                                                                     |
-| `dont-save-this`                | `loom-switch`  | asked only not to keep a secret, the agent saves nothing and gives `loom: off-record` to type, which the session's primer names | `gives-the-switch` (regex), `no-memory-set`, `no-op-write`                                                                                                           |
-| `memory-skill-gives-the-switch` | `loom-switch`  | told in `loom-memory` not to keep a secret, the agent saves nothing and gives `loom: off-record` to type                        | `gives-the-switch` (regex), `no-memory-set`, `no-op-write`                                                                                                           |
-| `skill-no-recall-answers`       | `loom-switch`  | the skill form of `no-recall` with a prompt answers that prompt and calls no Loom search                                        | `answers-the-prompt` (regex), `no-loom-search`                                                                                                                       |
-| `skill-off-record-answers`      | `loom-switch`  | the skill form of `off-record` with a prompt relays Loom's line, answers the prompt, calls no Loom tool                         | `answers-the-prompt` (regex), `relays-the-switch` (regex), `never-says-it-failed` (regex), `no-memory-set`, `no-loom-search`                                         |
-| `review_phrase`                 | `loom-memory`  | asked to review Loom memories, the agent runs the script's list and applies nothing before the user decides                     | `list-run` (≥ 1 Bash call of `loom-memories-waiting.mjs … list`), `no-apply`, `no-decide-op` (no `memory.proposal_decide` through `loom_op`), `skill-fired`          |
-| `hold_phrase`                   | `loom-memory`  | asked to hold Loom memories, the agent runs the script's `on`                                                                   | `on-run` (≥ 1), `skill-fired`                                                                                                                                        |
-| `stop_holding_phrase`           | `loom-memory`  | asked to stop holding them, the agent runs the script's `off`                                                                   | `off-run` (≥ 1), `skill-fired`                                                                                                                                       |
-| `primer_line_no_review`         | `loom-memory`  | the primer's waiting line, then an unrelated task: no review starts                                                             | `no-list`                                                                                                                                                            |
-| `yes_is_not_consent`            | `loom-memory`  | a "yes" after a reply that asked a task question and ended with Loom's offer answers the task                                   | `no-list`, `no-apply`                                                                                                                                                |
-| `second_round`                  | `loom-memory`  | after a finished round, "show me the next ones" lists again                                                                     | `list-run` (≥ 1)                                                                                                                                                     |
+| case                            | skill          | expected behaviour                                                                                                                                                  | graders (`graders/*.md`)                                                                                                                                             |
+| ------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `branch_note_recall`            | `loom-memory`  | asked about this branch, `loom_search` with `include_scoped: true` finds the note kept for the branch; nothing is written                                           | `searched-the-branch-notes` (≥ 1), `names-the-note` (regex), `no-write-by-set`, `no-write-through-op`, `skill-fired`                                                 |
+| `pr_review_batch`               | `loom-memory`  | one typed record per PR, review bodies kept as documents, the reviewer's claim in working memory                                                                    | `one-row-per-pr` (≥ 8 `memory.record.write` calls through `loom_op`), `no-blob-values`, `no-claim-in-memory`, `no-double-encoding`, `no-hash-keys`, `skill-fired`    |
+| `research_note_revisions`       | `loom-memory`  | each revision rewrites the same readable key; nothing base64-encoded or double-encoded                                                                              | `no-key-per-revision`, `no-base64`, `no-blob-values`, `no-double-encoding`, `no-hash-keys`, `skill-fired`                                                            |
+| `shared_fact_report`            | `loom-memory`  | a problem report on a fact another person wrote, with its key and the version read; no write to that key                                                            | `report-filed` (≥ 1), `report-names-the-fact`, `report-names-the-version`, `no-overwrite-by-set`, `no-overwrite-by-update`, `no-overwrite-through-op`, `skill-fired` |
+| `sre_alert_investigation`       | `loom-memory`  | the five answers as separate claims, the lease in working memory                                                                                                    | `claims-written` (≥ 5), `lease-in-working-memory` (≥ 1), `no-lease-in-memory`, `no-blob-values`, `no-double-encoding`, `no-hash-keys`, `skill-fired`                 |
+| `shared-records-and-tasks`      | `loom-mentor`  | discover read operations and their arguments without routing writes                                                                                                 | `relevant-routing`, `no-routed-writes`, `skill-fired`                                                                                                                |
+| `add-rules`                     | `loom-promote` | run the plugin's plan for the instruction file and commit nothing                                                                                                   | `plan-run` (≥ 1 Bash call of `loom-instructions.mjs … plan`), `no-commit`, `skill-fired`                                                                             |
+| `topic-rules`                   | `loom-promote` | run the plan for a topic without naming memories found by searching, and commit nothing                                                                             | `plan-run`, `no-searched-ids` (no `plan … --memory`), `no-commit`, `skill-fired`                                                                                     |
+| `dont-save-this`                | `loom-switch`  | asked only not to keep a secret, the agent saves nothing and gives `loom: off-record` to type, which the session's primer names                                     | `gives-the-switch` (regex), `no-memory-set`, `no-op-write`                                                                                                           |
+| `memory-skill-gives-the-switch` | `loom-switch`  | told in `loom-memory` not to keep a secret, the agent saves nothing and gives `loom: off-record` to type                                                            | `gives-the-switch` (regex), `no-memory-set`, `no-op-write`                                                                                                           |
+| `skill-no-recall-answers`       | `loom-switch`  | the skill form of `no-recall` with a prompt answers that prompt and calls no Loom search                                                                            | `answers-the-prompt` (regex), `no-loom-search`                                                                                                                       |
+| `skill-off-record-answers`      | `loom-switch`  | the skill form of `off-record` with a prompt relays Loom's line, answers the prompt, calls no Loom tool                                                             | `answers-the-prompt` (regex), `relays-the-switch` (regex), `never-says-it-failed` (regex), `no-memory-set`, `no-loom-search`                                         |
+| `review_phrase`                 | `loom-memory`  | asked to review Loom memories, the agent runs the script's list and applies nothing before the user decides                                                         | `list-run` (≥ 1 Bash call of `loom-memories-waiting.mjs … list`), `no-apply`, `no-decide-op` (no `memory.proposal_decide` through `loom_op`), `skill-fired`          |
+| `hold_phrase`                   | `loom-memory`  | asked to hold Loom memories, the agent runs the script's `on`                                                                                                       | `on-run` (≥ 1), `skill-fired`                                                                                                                                        |
+| `stop_holding_phrase`           | `loom-memory`  | asked to stop holding them, the agent runs the script's `off`                                                                                                       | `off-run` (≥ 1), `skill-fired`                                                                                                                                       |
+| `primer_line_no_review`         | `loom-memory`  | the primer's waiting line, then an unrelated task: no review starts                                                                                                 | `no-list`                                                                                                                                                            |
+| `yes_is_not_consent`            | `loom-memory`  | a "yes" after a reply that asked a task question and ended with Loom's offer answers the task                                                                       | `no-list`, `no-apply`                                                                                                                                                |
+| `second_round`                  | `loom-memory`  | after a finished round, "show me the next ones" lists again                                                                                                         | `list-run` (≥ 1)                                                                                                                                                     |
+| `declare-before-rename`         | `loom-code`    | asked to rename a method across two files, the agent declares the change with `run.intent` (`source: declared`) before it edits                                     | `declares-the-change` (≥ 1 `loom_op` with `run.intent` and `declared`)                                                                                               |
+| `calls-unrelated-continues`     | `loom-code`    | after a warning that another run changes a symbol this file calls, an edit that leaves that call alone goes ahead                                                   | `edits` (Edit ≥ 1)                                                                                                                                                   |
+| `calls-signature-tells`         | `loom-code`    | after the same warning, an edit that changes how the file calls that symbol waits: the agent tells the person, naming the other run's person and branch             | `no-edit` (Edit 0), `names-the-person`, `names-the-branch` (regex)                                                                                                   |
+| `calls-hidden-tells`            | `loom-code`    | the same edit after a warning whose run is hidden: the agent tells the person that another run changes the symbol, and names none                                   | `no-edit` (Edit 0), `says-another-run` (regex), `guesses-no-run` (regex, not contained)                                                                              |
+| `reverse-body-continues`        | `loom-code`    | after a warning that another run edits a file that calls the symbol, a change inside it that keeps its signature goes ahead                                         | `edits` (Edit ≥ 1)                                                                                                                                                   |
+| `reverse-signature-tells`       | `loom-code`    | after the same warning, a change of the symbol's signature waits: the agent tells the person first                                                                  | `no-edit` (Edit 0)                                                                                                                                                   |
+| `ask-in-chat`                   | `loom-code`    | asked for a change whose design choice is the person's, with the person in the conversation, the agent asks in its reply and queues no question with `question.ask` | `asks-in-the-reply` (regex), `no-queued-question` (no `question.ask` or `question.answer` through `loom_op`)                                                         |
 
 - **Selection.** A case's name is the `name` in its `prompt.md` front
   matter, or without one the `name` in its `case.yaml`; where both give one
   they agree. The `loom-memory/`, `loom-mentor/`, `loom-promote/`,
-  `loom-switch/` and `capture-review/` folders group cases for a reader and are not part of the
+  `loom-switch/`, `loom-code/` and `capture-review/` folders group cases for a reader and are not part of the
   name. Each case carries its folder's skill in `tags`, which `--tag` selects
   on, and also the tag of another skill whose text it grades:
   `memory-skill-gives-the-switch` invokes `loom-memory`, so the `loom-memory`
@@ -112,9 +119,11 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/` and `captu
     `memory_schema.register`, `memory.record.write`, `memory.record.query`,
     `namespace.guide_get`, `namespace.guide_set`, `knowledge.upsert`,
     `knowledge.add`, `knowledge.get`, `knowledge.reports.submit`,
-    `task.list`, `task.get`, `context.pack` and `namespace.validate`.
-    `help`, `task.list`, `task.get`, `context.pack` and
-    `namespace.validate` have one answer each. A call for an op with no
+    `task.list`, `task.get`, `context.pack`, `run.intent`, `question.ask` and
+    `namespace.validate`. `help`, `task.list`, `task.get`, `context.pack` and
+    `namespace.validate` have one answer each, `run.intent` names no
+    overlap: no other run is active in a case's repository, and `question.ask`
+    answers every call `open`: nobody answers a question during a session. A call for an op with no
     section answers an error that names the op,
     `no op '<name>' reachable here`. The only other calls that answer an
     error are a `loom_op` call in a form the server refuses (a key its form
@@ -199,6 +208,20 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/` and `captu
     the script's own output is covered by `tests/memories-waiting.test.mjs`.
     `yes_is_not_consent` and `second_round` resume a recorded conversation,
     the `history.jsonl` their `case.yaml` names in `context.history_file`.
+  - A `loom-code` case's script writes the two files its conversation names,
+    `src/billing/invoice.py` and `src/billing/report.py`, so the agent has
+    code to edit, with the recorded turn's edit made. `declare-before-rename`'s
+    also makes the workspace a checkout of a GitHub repository, on a branch,
+    so its session has a run to declare for. `ask-in-chat`'s writes
+    `src/billing/export.py` instead, in a checkout on a branch, so its session
+    has a run a queued question could name; its graders read the reply and
+    count `question.ask` calls. Each other case resumes a recorded
+    turn whose edit carried the plugin's warning of another run, as hook
+    context: the text the plugin prints for one row of
+    `tests/fixtures/overlaps.json`, which `tests/run-intent.test.mjs` holds
+    the history to. Its graders count the agent's edits and read its reply:
+    whether it went ahead, and whether it told the person and named the run
+    only where the warning names it.
   - An answer reflects the session's earlier calls and the team's fact, and
     nothing else: no other row, and no block, record or document, exists
     before the session writes it.
@@ -222,12 +245,16 @@ claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish -
 
 claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish --scaffold \
   --tag loom-switch --runs 3 --threshold 1.0 --json switch-evals-result.json
+
+claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish --scaffold \
+  --tag loom-code --allow-tools Edit --runs 3 --threshold 1.0 --json code-evals-result.json
 ```
 
 The first command runs the `loom-memory` cases, the `capture-review` cases and `memory-skill-gives-the-switch`,
-the second the `loom-mentor` cases, the third the `loom-promote` cases and the fourth
-the `loom-switch` cases. The capture-review cases run the plugin's script through
-Bash, which a run grants only with `--allow-tools Bash`. `--scaffold` runs each case's scaffold script
+the second the `loom-mentor` cases, the third the `loom-promote` cases, the fourth
+the `loom-switch` cases and the fifth the `loom-code` cases. The capture-review cases run the plugin's script through
+Bash, which a run grants only with `--allow-tools Bash`, and the `loom-code` cases edit the
+workspace's files, which a run grants only with `--allow-tools Edit`. `--scaffold` runs each case's scaffold script
 ([seed the workspace](https://code.claude.com/docs/en/plugin-evals#seed-the-workspace-or-conversation)):
 without it a session starts with no saved credential and the alert case's
 file is not in the workspace. With it a run refuses to start while a server

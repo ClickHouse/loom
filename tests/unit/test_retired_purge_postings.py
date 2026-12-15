@@ -61,6 +61,7 @@ def _guide(tmp_path: Path, *, postings: bool = True) -> _Kept:
     ch = _db(tmp_path, **{"after" if postings else "before": chunks})
     ch.create(
         ddl("documents"),
+        ddl("discussion_turns"),
         _document("n", URI, source_class="imported"),
         _retire(URI, RETIRED),
     )

@@ -1,5 +1,6 @@
 """`loom docs`: Loom's documents from a terminal, with the stored session (`loom login`).
-`loom knowledge` runs on the server host; `loom docs` reaches any server you signed in to.
+`loom knowledge`, in the server package, manages their sources and schema checks;
+`loom docs` needs only the SDK and reaches any server you signed in to.
 
   loom docs ls docs/adr/
   loom docs cat docs/adr/0001.md --lines 10:40 -n
@@ -193,6 +194,11 @@ CLI_TEXT: Mapping[str, str] = {
         "[{n}] {uri}  {id} by {author}, {age}, a new document replacing {replaces}, {size}: "
         '"{note}"'
     ),
+    "cli.review.draft_row_code": (
+        '[{n}] {uri}  {id} Loom, from code at {author}\'s request, {age}, {base}, {size}: "{note}"'
+    ),
+    "cli.review.row_base_new": "a new document",
+    "cli.review.row_base": "base revision {base}",
     "cli.review.none": "no document draft waits for review",
     "cli.review.decided_header": "Outdated or decided in the last 30 days:",
     "cli.review.decided_row": "{id} {uri}: {state}{by}{note}",
@@ -212,6 +218,9 @@ CLI_TEXT: Mapping[str, str] = {
     ),
     "cli.review.change_note": "Change note: {note}",
     "cli.review.authors": "{draft} against {published}",
+    "cli.review.authors_code": (
+        "Drafted from code by Loom at {author}'s request against {published}"
+    ),
     "cli.review.base": "Builds on revision {base}; written {age} ago",
     "cli.review.base_new": "A new document; written {age} ago",
     "cli.review.state": "This draft is {state}: {note}",
@@ -459,7 +468,7 @@ def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "docs",
         help="read and search Loom's documents with the stored session "
-        "(`loom knowledge` runs on the server host)",
+        "(`loom knowledge`, in the server package, manages their sources and schema checks)",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

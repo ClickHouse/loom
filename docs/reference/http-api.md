@@ -28,6 +28,12 @@ auth on, call the API with `curl`, an SDK or MCP.
 | `POST /v1/ops.capabilities`                    | bearer (viewer) | The deployment's catalogue: `build_commit`, `schema_version`, `consumer_field` and, per op, `required_role`, `budget_p99_ms`, `shape_budgets_p99_ms`, `held_budget_ms`, `held_shape_budgets_ms`, `idempotent`, `audit`, `request_fields`, `response_fields`, `mcp_tier`, `toolsets`.                                                                                                                                                                                                 |
 | `GET /v1/whoami`                               | bearer          | The verified token: `subject`, `org`, `namespaces`, `roles` (as minted), `wielded_roles` (the flat roles the checks count: `roles` with a `platform_admin` the token does not [wield](../architecture/security.md#who-wields-platform_admin) counted as `writer`; a token with `ns_roles` acts by those), `is_service_account`, `delegated` (the token carries a `creator` and acts within that account's live grants), `kid`, `exp`, `iat`; `{"authenticated": false}` without one. |
 
+When the token [limits reads](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)
+to one user or session, `GET /v1/whoami` also returns `read_scope` (`own_user` or
+`own_session`) and `read_user_pinned`. If `read_user_pinned` is true, omit `user_id`
+on reads and the server supplies it. The response leaves out the pinned ID.
+For `own_session`, supply a `session_id` as well.
+
 ### Health and keys
 
 | Method and path                            | Auth | What it is                                                                                                                                                                                                                                                                                                                                                                                                                                |

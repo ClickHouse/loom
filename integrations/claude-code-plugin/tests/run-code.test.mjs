@@ -70,13 +70,18 @@ function checkout(t, { branch = "fix/parser", origin = ORIGIN } = {}) {
 const bash = (command, extra = {}) => ({ tool_name: "Bash", tool_input: { command }, ...extra });
 
 test("a git call's subcommand is read past git's own options, its directory from -C, its settings from -c", () => {
-  assert.deepEqual(gitCall("git commit -m 'x'"), { sub: "commit", dir: "", config: [] });
+  assert.deepEqual(gitCall("git commit -m 'x'"), { sub: "commit", dir: "", config: [], args: ["-m", "x"] });
   const call = gitCall("git -C ../api -c user.name=t -c 'user.email=t@x' --no-pager commit --amend");
-  assert.deepEqual(call, { sub: "commit", dir: "../api", config: ["user.name=t", "user.email=t@x"] });
+  assert.deepEqual(call, {
+    sub: "commit",
+    dir: "../api",
+    config: ["user.name=t", "user.email=t@x"],
+    args: ["--amend"],
+  });
   // A later relative -C is under the one before; an absolute one starts again.
   assert.equal(gitCall("git -C /work -C api push").dir, path.join("/work", "api"));
   assert.equal(gitCall("git -C /work -C /other push").dir, "/other");
-  assert.deepEqual(gitCall("GIT_TRACE=1 /usr/bin/git -p log"), { sub: "log", dir: "", config: [] });
+  assert.deepEqual(gitCall("GIT_TRACE=1 /usr/bin/git -p log"), { sub: "log", dir: "", config: [], args: [] });
   // The repository named apart from a directory, or no subcommand: not read.
   assert.equal(gitCall("git --git-dir=/x/.git commit -m y"), null);
   assert.equal(gitCall("git --work-tree /x commit"), null);

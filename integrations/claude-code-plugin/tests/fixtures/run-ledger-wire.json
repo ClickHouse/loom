@@ -248,6 +248,106 @@
         }
       ],
       "event_cursor": "2"
+    },
+    "run.intent.first_edit": {
+      "org": "acme",
+      "namespace": "dev",
+      "agent": "claude-code",
+      "session_id": "0b9d3c1e-wire",
+      "run_id": "cc-0b9d3c1e-wire",
+      "paths": ["src/parser.py"],
+      "source": "edited",
+      "repo": "github.com/acme/api"
+    },
+    "run.intent.diff": {
+      "org": "acme",
+      "namespace": "dev",
+      "agent": "claude-code",
+      "session_id": "0b9d3c1e-wire",
+      "run_id": "cc-0b9d3c1e-wire",
+      "paths": ["src/parser.py"],
+      "source": "edited",
+      "repo": "github.com/acme/api",
+      "diff": "diff --git a/src/parser.py b/src/parser.py\n--- a/src/parser.py\n+++ b/src/parser.py\n@@ -12,2 +12,3 @@ parse_line("
+    },
+    "decision.record.in_session": {
+      "org": "acme",
+      "namespace": "dev",
+      "agent": "claude-code",
+      "session_id": "-",
+      "run_id": "cc-0b9d3c1e-wire",
+      "category": "question",
+      "scenario": "Which parser should the fix target?",
+      "outcome": "YAML",
+      "alternatives": ["JSON: the JSON parser"],
+      "reasoning": "the YAML parser",
+      "stage": "decided",
+      "decision_maker": "",
+      "answered_via": "in_session",
+      "tags": ["repo:e1dcaa3496"]
+    }
+  },
+  "responses": {
+    "health": {
+      "status": "ok",
+      "run_intent_hook": true,
+      "run_presence_scope": "maintainers"
+    },
+    "run.intent": {
+      "recorded": 2,
+      "run_id": "cc-0b9d3c1e-wire",
+      "overlaps": [
+        {
+          "kind": "radius",
+          "direction": "calls",
+          "path": "src/parser.py",
+          "symbol": "api.tokens.tokenize",
+          "hidden": false,
+          "presence_only": false,
+          "run_id": "cc-41c2",
+          "namespace": "dev",
+          "agent": "claude-code",
+          "client": "claude-code",
+          "actor": "human:alice",
+          "branch": "feat/parser-rewrite",
+          "last_activity_at": "2026-06-01T11:58:00Z",
+          "their_paths": ["src/tokens.py"],
+          "own": false
+        }
+      ],
+      "changed_on_trunk": [],
+      "cause": "",
+      "truncated": false
+    },
+    "task.counts": {
+      "counts": [
+        {
+          "inbox": "dev-bot",
+          "status": "todo",
+          "blocked_on": "",
+          "for_me": true,
+          "n": 2,
+          "oldest": "2026-06-01T11:20:00Z"
+        },
+        {
+          "inbox": "questions-dev",
+          "status": "blocked",
+          "blocked_on": "human",
+          "for_me": true,
+          "n": 2,
+          "oldest": "2026-06-01T11:40:00Z"
+        },
+        {
+          "inbox": "questions-dev",
+          "status": "blocked",
+          "blocked_on": "human",
+          "for_me": false,
+          "n": 3,
+          "oldest": "2026-06-01T11:30:00Z"
+        }
+      ],
+      "questions": [],
+      "question_namespaces_read": []
     }
   }
 }

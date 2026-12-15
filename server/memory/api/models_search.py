@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any, Literal, Self
 
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     Field,
     SerializerFunctionWrapHandler,
@@ -479,6 +480,15 @@ class MemorySearchInput(BaseModel):
     # With a time field: drop a hit whose world start was not stated by its writer (the
     # coverage counts it). Refused without a time field.
     stated_dates_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Keep only memory rows dated at or after this time, ISO 8601 with an offset: a row's
+    # date is its valid_at (when the fact or decision happened; a meeting decision's said
+    # time), or its write time when it has none. Chunks, digests, summaries, computed rows
+    # and promoted shared rows are not served. Not combinable with `recent_first`,
+    # `anchor_first` or `scope` "shared". Unset = no lower bound.
+    since: AwareDatetime | None = None
+    # Keep only rows dated at or before this time, by the date `since` compares; one
+    # earlier than `since` is refused (DATE_RANGE_EMPTY). Unset = no upper bound.
+    until: AwareDatetime | None = None
     # Internal: 1 inside a pass memory.search re-entered itself (the iterative retry, a
     # read-your-writes re-read after the first pass); such a pass never re-enters again.
     _pass_depth: int = 0
@@ -685,6 +695,10 @@ class _MemorySearchHit(DecisionTrustOptional):
     # Under `reviewed_only`: the review check passed this row on its current head. Never on
     # the wire and not parked: each page checks its rows again.
     _reviewed: bool = False
+    # Under `since` or `until`: the date check found this row's date inside the window
+    # (`date_window.enforce_date_window`). Never on the wire and not parked: a page's tail
+    # holds only rows that passed.
+    _in_window: bool = False
 
     memory_key: str
     memory_type: MemoryType

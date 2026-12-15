@@ -583,12 +583,26 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     # A targeted repair proves nothing about the rest of the tree, and a twin label
     # nothing about the live label's coverage: the per-merge watermark keeps walking
     # every commit it has not seen, from where the live backfill left it.
-    if not repair and not suffix:
-        await repo.set_state(org, ns, "git_head", head, detail="backfill")
+    # A `--limit` sample leaves files out, so it never writes the first watermark, which
+    # would stop the worker's first build, and never settles the stage from its coverage.
+    sample = bool(args.limit)
+    first_watermark = not await repo.get_state(org, ns, "git_head")
+    if not repair and not suffix and not (sample and first_watermark):
         from server.code.app.index import history_bound
-        from server.code.app.index.bootstrap import record_backfill_stamps
+        from server.code.app.index.bootstrap import (
+            enter_embedding,
+            record_backfill_stamps,
+            settle_embedding_stage,
+        )
 
+        # A full run publishes the stage before the watermark: that is the evidence a
+        # `queued` entry's watermark is not a sample's, and a run that ends in between
+        # leaves `embedding`, which the worker finishes.
+        embedding = not sample and await enter_embedding(repo, org, ns)
+        await repo.set_state(org, ns, "git_head", head, detail="backfill")
         await record_backfill_stamps(repo, org, ns)
+        if embedding:
+            await settle_embedding_stage(repo, org, ns)
         # Where the commit sits in the merged-PR ledger, so a backfill of an older
         # commit is not ranked or linked by changes merged after it.
         await history_bound.publish(cfg, repo)

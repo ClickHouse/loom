@@ -322,7 +322,11 @@ record `mcp`.
 ## From a terminal: `loom docs stale` and `confirm`
 
 `loom docs stale` and `loom docs confirm` run with the session `loom login` stored, from
-any terminal. They print the server's notes as served.
+any terminal. They print the server's notes as served. A `loom docs` command that takes
+the repository from the checkout names it by the URL of the checkout's `origin` remote,
+and sends and prints that URL without the user info (`user@` or `user:password@`) of a
+URL with a scheme; an origin in the `user@host:path` form is sent and printed as git
+prints it.
 
 ```bash
 loom docs stale                         # the repository of this checkout's origin remote
@@ -1379,12 +1383,16 @@ then deleted with every version.
 
 `knowledge.get` serves `your_draft` (your newest open draft of the document from any
 session, else your last decided one), `draft` with its text (`draft_id` names one, which
-a writer of the namespace or its author reads; `draft: "mine"` reads that open one) and,
-to a writer of the namespace, `drafts`: every draft of the document from the last 30
-days, open first. A viewer gets `draft: null` and `drafts: null`, as for an unknown id.
-A draft serves `replaces`, the addresses its write named to replace; with
-`base_revision` 0 it is a new document's draft, which `knowledge.get` of its address
-serves with `found: false`.
+a writer of the namespace or its author reads, and, for a draft with
+`drafted_from: "code"` on a repository's trunk, a reader of the trunk, whose answer
+leaves out `draft.review` and `drafts`; `draft: "mine"` reads that open one) and, to a
+writer of the namespace, `drafts`: every draft of the document from the last 30 days,
+open first. A viewer gets `draft: null` and `drafts: null` otherwise, as for an unknown
+id. A draft serves `replaces`, the addresses its write named to replace; `creates`,
+whether publishing it creates its document (a new document's draft, which
+`knowledge.get` of its address serves with `found: false`); and `drafted_from`,
+`"code"` for a draft Loom's code drafter wrote (agent `loom-code-docs`), whose author is
+the person who asked for it.
 When the drafts cannot be read, the document is still served, the three fields are null
 and the answer's `degraded` names `drafts_unread`. A copy of an assigned source that
 `knowledge.get` answers as missing, because nobody verified its connection in time, serves
@@ -1399,13 +1407,16 @@ the drafts in `drafts`, and neither combines with `delimiter`.
 A draft waits where a person who can publish it looks:
 
 - **The Library.** A row with an open draft shows **Draft waiting**, and **Has draft**
-  lists only those rows. A document's preview lists its drafts of the last 30 days,
-  outdated and decided ones included, and **Review** opens one. The link in an agent's
-  answer (`/library?...&doc=<uri>&draft=<id>`) opens the same review, and a new
-  document's review on its own.
+  lists only those rows, above them each new document whose first draft waits (**New
+  document, draft waiting**), whose **Review** opens that draft. A document's preview
+  lists its drafts of the last 30 days, outdated and decided ones included, and
+  **Review** opens one. The link in an agent's answer
+  (`/library?...&doc=<uri>&draft=<id>`) opens the same review, and a new document's
+  review on its own.
 - **The Review queue.** The **Document drafts** tab lists the namespace's open drafts by
   document, each with its author, change note, age and size change, and links to its
-  review; a new document's drafts follow, with the documents publishing marks replaced.
+  review; a new document's drafts follow, marked **New document, draft waiting**, with
+  the documents publishing marks replaced.
   Its count joins the queue's badge for writers. **Document drafts in collections (n)**
   lists the collections, and the other namespaces you publish in, where drafts wait,
   whatever namespace is open.

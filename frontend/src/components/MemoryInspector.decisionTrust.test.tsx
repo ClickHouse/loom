@@ -1,4 +1,5 @@
 import { cleanup, render, screen } from "../test/rtl";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MemoryDetail, MyNamespaceEntry, WhoAmI } from "../api";
 import { useStore } from "../lib/state";
@@ -44,6 +45,21 @@ const DECISION: MemoryDetail = {
   source_gone: false,
 };
 
+const REVIEW = {
+  review_id: "r1",
+  action: "confirm",
+  via: "decision.review",
+  actor: "human:ana@acme.com",
+  at: "2026-11-03T15:10:00Z",
+  participant: true,
+  fields: [],
+  before: null,
+  after: null,
+  reason: "",
+  note: "",
+  withdraws: "",
+};
+
 vi.mock("./Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./Toast")>()),
   toast: vi.fn(),
@@ -56,6 +72,7 @@ vi.mock("../api", async (importOriginal) => {
   return {
     ...actual,
     getMemory: vi.fn(async () => DECISION),
+    getMemoryById: vi.fn(async () => ({ found: true, reviews: [REVIEW] })),
     memoryHistory: vi.fn(async () => ({ rows: [] })),
     memoryRelated: vi.fn(async () => ({ results: [] })),
     memoryLineage: vi.fn(async () => ({ steps: [] })),
@@ -65,7 +82,7 @@ vi.mock("../api", async (importOriginal) => {
     listMine: vi.fn(async () => []),
   };
 });
-import { getMemory } from "../api";
+import { getMemory, getMemoryById } from "../api";
 
 const member: MyNamespaceEntry = {
   namespace: "team",
@@ -120,6 +137,29 @@ describe("MemoryInspector decision trust", () => {
     vi.mocked(getMemory).mockResolvedValue({ ...DECISION, source_gone: true });
     await open();
     expect(screen.getByText(BANNER)).toBeInTheDocument();
+  });
+
+  it("labels the decision's confirmation and reads its review history when opened", async () => {
+    vi.mocked(getMemory).mockResolvedValue({
+      ...DECISION,
+      confirmation: {
+        state: "confirmed",
+        by: [{ actor: "human:ana@acme.com", at: "2026-11-03T15:10:00Z", participant: true }],
+        process_checked: false,
+        stale_review: false,
+        needs_evidence: false,
+        marked_wrong: null,
+      },
+    });
+    await open();
+    expect(screen.getByText("Confirmed by ana@acme.com (participant)")).toBeInTheDocument();
+    expect(getMemoryById).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Review history" }));
+    expect(getMemoryById).toHaveBeenCalledWith("dev", DECISION.memory_id, {
+      include_reviews: true,
+      omit_high_value: true,
+    });
+    expect(await screen.findByText(/ana@acme.com \(participant\) ·/)).toBeInTheDocument();
   });
 
   it("shows none of them from a server a release behind", async () => {

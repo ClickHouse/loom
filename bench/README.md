@@ -269,6 +269,8 @@ External harnesses with loom plugged in live in their own folders:
 - **`skill_eval.py`** — the memory guidance is graded by the namespace it
   produces: an agent runs a scripted investigation with the skill loaded and
   `namespace.audit` grades what it left behind (tasks in `skill_eval/tasks/`).
+  Its question tasks grade where a Codex agent asks a person, from the
+  session's calls and reply (`--codex-mode exec` or `app-server`).
 - **`procedure_replay.py`**, **`procedure_match_axes.py`**,
   **`procedure_explore_readout.py`** — the procedure plane: trace replay with
   the utility term, two-axis matching on real embeddings, and what showing a

@@ -422,7 +422,7 @@ which reads `loom.agent_events`:
    `FLEET_ROWS` (5,000) rows and one more that sets `truncated`. It filters no run id:
    the server's own runs, an MCP session's and a curator's, have no row
    ([live state](#live-state)).
-   Status, close time, task, client, actor and repository are mutable, so their
+   Status, close time, task, client, actor, repository and branch are mutable, so their
    predicates sit in `WHERE`, after `FINAL`: a run closed over an older active row is
    not read as active, and one begun again is, and the read covers the closed rows the
    table keeps for 30 days as well as the active ones. Over 100,000 rows of 20
@@ -883,7 +883,7 @@ closes the task. The handlers are in `server/tasks/app/questions.py`, the pure r
 
 - **The inbox.** A question asked without `to` waits in `default_inbox(run namespace)`,
   which the first ask registers with the run's namespace as its owner and
-  `process:question_inbox` as its creator. The inbox's owner namespace decides who
+  `system:question_inbox` as its creator. The inbox's owner namespace decides who
   answers: its writers. `inbox.register` refuses a new name starting with `questions-`
   other than the caller namespace's own default (`reserved_for_questions`), so no
   namespace takes another's before its first question. An ask names the inbox in its
@@ -1080,9 +1080,23 @@ from the run's row, says that a run begun more than 30 days ago lists none: any 
 it reported have expired.
 
 `settings.run_intent_hook_enabled` is advertised in `GET /v1/health` as
-`run_intent_hook`, for a coding plugin to read at session start and call `run.intent`
-before a file's first edit only while it is on. No plugin calls `run.intent`, and the op
-answers either way.
+`run_intent_hook`. The coding plugins keep it from the session start's health answer for a
+day per server (`lib/run-flags.mjs`) and call `run.intent` before a file's first edit only
+while it is on, waiting at most 800 ms; off, they record each file after the edit.
+Against a server whose health answer does not name the key they send no `run.intent` at
+all, since a server without the op would answer every call with a 404. The op answers
+either way.
+
+In `code` mode that call is the edit hook's only work, and it adds the round trip and
+about 40 ms: reading the payload, four git reads (the checkout's root and remote, which
+the hook and its request's headers share through `hookCheckout` in `lib/loom-client.mjs`,
+and the branch for those headers), the request's setup and the state write. With 100 ms
+of simulated latency,
+`integrations/claude-code-plugin/tests/bench/hook-wall-time.mjs --scenario first-edit`
+measures 146 to 154 ms added at p95 over three rounds of 275 first edits: the round trip
+is two thirds of it, and a farther server adds its extra latency, up to the 800 ms cap. In
+`both` mode the call runs beside the memory lookup, which shares those git reads, and adds
+no measurable time.
 
 ## Who sees a run
 
@@ -1409,8 +1423,11 @@ by answerer would need a user predicate over decision records that no step has y
 - `server/code/store/run_links.py` — `link_set`, `for_run`, `for_prs`, `direct_for_shas`,
   `markers_for_runs`, `markers_for_prs`, `pending`, `insert_links`.
 - `server/code/app/run_links.py` — `record`, `for_run`, `for_prs`, `direct_for_shas`,
-  `linked_runs`, `linked_runs_in` (the runs a code answer lists), `record_trailers`,
-  `mirror_trailers`, `resolve_pending`.
+  `linked_runs`, `linked_runs_in` (the runs a code answer lists), `prs_of_runs` (a run's
+  PRs in the order it linked them), `record_trailers`, `mirror_trailers`,
+  `resolve_pending`.
+- `server/tasks/app/branch_runs.py` — `runs_on_branch`, the caller's own recent runs on
+  one repository's branch.
 - `server/tasks/app/linked_runs.py` — `views_for_links`, the one builder of a
   `LinkedRun`, and `link_tiers`, its tiers by link, which `run.active` with `pr_number`
   also calls;

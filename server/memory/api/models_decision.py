@@ -155,6 +155,8 @@ class DecisionRow(DecisionTrustOut):
     run_id: str = ""
     realized_outcome: str = ""
     success: bool | None = None
+    # When the decision was made, ISO 8601: its valid_at (for a decision mined from a
+    # meeting or a chat, when its outcome was said), else when it was recorded.
     made_at: str = ""
     # "proposed" when the decision was recorded as put forward, not yet chosen or built, and
     # no outcome is recorded.
