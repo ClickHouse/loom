@@ -640,12 +640,12 @@ class SymbolsMixin(CodeRepoBase):
                     (SELECT maxIf(updated_at, state_key = 'scip_commit_py')
                      FROM loom.code_index_state FINAL
                      WHERE org = {org:String} AND namespace = {ns:String}) AS t_py,
-                    (SELECT maxIf(updated_at, state_key = 'scip_commit_jvm')
-                     FROM loom.code_index_state FINAL
-                     WHERE org = {org:String} AND namespace = {ns:String}) AS t_jvm,
-                    (SELECT anyIf(state_value, state_key = 'scip_commit_jvm')
-                     FROM loom.code_index_state FINAL
-                     WHERE org = {org:String} AND namespace = {ns:String}) AS c_jvm
+                    (SELECT max(updated_at) FROM loom.code_index_state FINAL
+                     WHERE org = {org:String} AND namespace = {ns:String}
+                       AND state_key = 'scip_commit_jvm') AS t_jvm,
+                    (SELECT any(state_value) FROM loom.code_index_state FINAL
+                     WHERE org = {org:String} AND namespace = {ns:String}
+                       AND state_key = 'scip_commit_jvm') AS c_jvm
                 SELECT path
                 FROM loom.code_files FINAL
                 WHERE org = {org:String} AND namespace = {ns:String}
