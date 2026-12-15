@@ -425,7 +425,6 @@
 20a5910a2601	SELECT org, namespace, max(version) AS v FROM loom.document_removals WHERE state = ? GROUP BY org, namespace ORDER BY org, namespace LIMIT {lim:UInt32}
 20c0aa89a2be	SELECT DISTINCT scope_value AS user_id FROM loom.erasure_requests FINAL WHERE org = {org:String} AND requested_at > now() - INTERVAL ? DAY AND (scope_type != ? OR requested_at > now() - INTERVAL ? DAY
 20d9ca900d43	SELECT org, namespace, agent, user_id, session_id, ? AS actor, memory_key, version, toString(value_json) AS value_json, value, (namespace, agent, user_id, session_id, memory_key, version) AS page_key
-213546236e82	SELECT path, line, name FROM loom.code_test_facets FINAL WHERE org = {org:String} AND namespace = {ns:String} AND facet_kind = ? AND tombstoned_at IS NULL AND NOT startsWith(name, ?) AND NOT startsWit
 214455f1a215	SELECT count() AS n FROM loom.agent_events WHERE org = {org:String} AND (user_id = {uid:String} OR subject = {p:String})
 2151bee126f9	SELECT count() AS n FROM loom.events WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 21557649d6a7	SELECT count() AS pending, if(count() = ?, ?, age(?, min(created_at), now())) AS oldest_days FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL AND s
@@ -2795,6 +2794,7 @@ c87677674058	SELECT DISTINCT namespace FROM loom.search_misses WHERE org = {org:
 c892414a0cf3	SELECT role, granted_by, status, pending_role, pending_since FROM loom.namespace_grants FINAL WHERE org = {org:String} AND namespace = {ns:String} AND subject = {sub:String} AND revoked_at IS NULL AND
 c892dd9ef444	ALTER TABLE loom.knowledge_suite_results DELETE WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sy
 c8b8547609c7	SELECT DISTINCT namespace, thread_id FROM loom.conversations WHERE org = {org:String} AND (namespace, thread_id) IN {pairs:Array(Tuple(String, String))}
+c8c6e1e085a3	SELECT path, line, name FROM loom.code_test_facets FINAL WHERE org = {org:String} AND namespace = {ns:String} AND facet_kind = ? AND tombstoned_at IS NULL AND NOT startsWith(name, ?) AND NOT startsWit
 c8f5a18f0f7e	SELECT count() AS n FROM loom.document_marks WHERE org = {org:String} AND user_id = {uid:String}
 c8fe3b31f7b2	SELECT entity, max(degree) AS degree FROM loom.entity_degree WHERE org = {org:String} AND namespace = {ns:String} GROUP BY entity ORDER BY degree DESC, entity LIMIT {lim:UInt32}
 c901eadb5f4f	SELECT status AS was FROM loom.memory_versions WHERE org = {org:String} AND namespace = {ns:String} AND agent = {a:String} AND user_id = {u:String} AND session_id = {s:String} AND memory_key = {k:Stri

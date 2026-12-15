@@ -115,8 +115,9 @@ def _chunk(path: str, start: int, lines: list[str], ns: str = "") -> dict[str, A
 
 
 class _Repo:
-    """The leg's reads over fixed rows, recording each call. `slow` delays and `fail`
-    raises in the named read."""
+    """The leg's reads over fixed rows, recording each call; `route_sites` leaves out the
+    `.java` sites, as its statement does. `slow` delays and `fail` raises in the named
+    read."""
 
     def __init__(
         self,
@@ -159,7 +160,7 @@ class _Repo:
 
     async def route_sites(self, org: str, ns: str) -> list[dict[str, Any]]:
         await self._read("route_sites", ns)
-        return list(self.sites)
+        return [s for s in self.sites if not s["path"].endswith(".java")]
 
     async def lines_naming(
         self, org: str, ns: str, model: str, sites: list[tuple[str, int]], name: str

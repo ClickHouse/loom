@@ -36,6 +36,7 @@ first `lane_tree.MAX_ROUTE_FACETS` routes. Pure over the parse.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any
 
 from server.code.domain.extract.java_annotations import (
@@ -141,36 +142,16 @@ _PREFIXES: dict[tuple[str, ...], tuple[tuple[str, ...], list[str | None]]] = {
 _CLASS_LIKE = frozenset({"class_declaration", "enum_declaration", "record_declaration"})
 
 
+@dataclass(frozen=True)
 class _Controller:
-    """A class whose methods one framework reads: its route-prefix annotation (None for a
-    Spring class without one), the class's scope, and its prefixes, read once."""
+    """A class whose methods one framework reads: the class's scope, its route prefixes as
+    written and tidied (none when one is not read), and the `method=` verbs of a Spring
+    class's `@RequestMapping`, which its methods' mappings union with."""
 
-    def __init__(
-        self, framework: tuple[str, ...], mapping: Annotation | None, scope: TypeScope
-    ) -> None:
-        self.framework = framework
-        self.mapping = mapping
-        self.scope = scope
-        self._prefixes: list[str] | None = None
-
-    def prefixes(self, source: bytes) -> list[str]:
-        """The class's prefixes as written, tidied; none when one is not read."""
-        if self._prefixes is None:
-            keys, default = _PREFIXES[self.framework]
-            found = (
-                _element_strings(self.mapping, keys, source, self.scope, header=True)
-                if self.mapping is not None
-                else []
-            ) or default
-            self._prefixes = [] if None in found else _tidy(found, self.framework)
-        return self._prefixes
-
-    def verbs(self, source: bytes) -> list[str]:
-        """The `method=` verbs of a Spring class's `@RequestMapping`, which its methods'
-        mappings union with."""
-        if self.mapping is None or "method" not in self.mapping.elements:
-            return []
-        return names(self.mapping.elements["method"], source)
+    framework: tuple[str, ...]
+    scope: TypeScope
+    prefixes: list[str]
+    verbs: list[str]
 
 
 class _JavaRoutes:
@@ -234,11 +215,34 @@ class _JavaRoutes:
                     or not (scope.inherits or simple - _SPRING_PLAIN_CLASS_ANNOTATIONS)
                 )
             ):
-                out.append(_Controller(SPRING_WEB, own, scope))
+                out.append(self._controller(SPRING_WEB, own, scope))
         for framework, name in ((JAX_RS, "Path"), (MICRONAUT, "Controller")):
             if framework in self.imported and (own := self._own(anns, name, framework)):
-                out.append(_Controller(framework, own, scope))
+                out.append(self._controller(framework, own, scope))
         return out
+
+    def _controller(
+        self, framework: tuple[str, ...], mapping: Annotation | None, scope: TypeScope
+    ) -> _Controller:
+        """The class as `framework` reads it under its route-prefix annotation `mapping`
+        (None for a Spring class without one)."""
+        keys, default = _PREFIXES[framework]
+        found = (
+            _element_strings(mapping, keys, self.source, scope, header=True)
+            if mapping is not None
+            else []
+        ) or default
+        verbs = (
+            names(mapping.elements["method"], self.source)
+            if mapping is not None and "method" in mapping.elements
+            else []
+        )
+        return _Controller(
+            framework=framework,
+            scope=scope,
+            prefixes=[] if None in found else _tidy(found, framework),
+            verbs=verbs,
+        )
 
     def _method(self, decl: Any, controller: _Controller) -> None:
         framework, source = controller.framework, self.source
@@ -251,7 +255,7 @@ class _JavaRoutes:
                     verbs = names(a.elements["method"], source) if "method" in a.elements else []
                 else:
                     continue
-                verbs = list(dict.fromkeys([*verbs, *controller.verbs(source)]))
+                verbs = list(dict.fromkeys([*verbs, *controller.verbs]))
                 if _HTTP_VERBS.issuperset(verbs):
                     paths = _element_strings(a, ("value", "path"), source, controller.scope) or [""]
                     self._add(verbs or ["ANY"], controller, paths, a.line)
@@ -277,10 +281,9 @@ class _JavaRoutes:
         self, verbs: list[str], controller: _Controller, paths: list[str | None], line: int
     ) -> None:
         """One route per verb × class prefix × method path, a path not read skipped."""
-        prefixes = controller.prefixes(self.source)
         kept = _tidy(paths, controller.framework)
         for verb in self.out.each(verbs):
-            for prefix in self.out.each(prefixes):
+            for prefix in self.out.each(controller.prefixes):
                 for path in self.out.each(kept):
                     self.out.add(verb, route_join(prefix, path), line, 1.0)
 

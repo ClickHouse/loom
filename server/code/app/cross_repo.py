@@ -452,12 +452,12 @@ async def _registered_routes(
     repo: CodeRepo, org: str, ns: str, targets: list[dict[str, Any]]
 ) -> list[str]:
     """The keys of the routes whose registration line passes a handler target as an
-    argument (`_passes`): the namespace's route sites outside every target's span and
-    outside `.java` files, and per name (at most `MAX_REGISTRATION_NAMES`, each long enough
-    for the n-gram index to narrow) one chunk read of the sites' lines that hold it. A Java
-    annotation route keys its handler through the handler's span, and a word on its line
-    (`method` in `@RequestMapping(value = "/u/{id}", method = RequestMethod.GET)`) names no
-    handler."""
+    argument (`_passes`): the namespace's route sites outside every target's span, and per
+    name (at most `MAX_REGISTRATION_NAMES`, each long enough for the n-gram index to
+    narrow) one chunk read of the sites' lines that hold it. `route_sites` reads no `.java`
+    site: a Java annotation route keys its handler through the handler's span, and a word on
+    its line, such as `method` in
+    `@RequestMapping(value = "/u/{id}", method = RequestMethod.GET)`, names no handler."""
     classes: dict[str, set[str]] = {}
     for t in targets:
         if t.get("kind") in _HANDLER_KINDS:
@@ -469,8 +469,7 @@ async def _registered_routes(
     sites = [
         s
         for s in await _cached(_ROUTE_SITES, (org, ns), lambda: _route_sites(repo, org, ns))
-        if not str(s["path"]).endswith(".java")
-        and not _inside(str(s["path"]), int(s["line"]), targets)
+        if not _inside(str(s["path"]), int(s["line"]), targets)
     ]
     if not sites:
         return []

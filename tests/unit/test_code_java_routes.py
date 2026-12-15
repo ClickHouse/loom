@@ -304,25 +304,20 @@ def test_route_line_is_inside_the_handler_span() -> None:
 
 
 def test_a_java_file_the_route_reader_decides_rides_symbols() -> None:
-    def ride(src: str) -> tuple[bool, list[Any]]:
-        pf = _pf(src)
+    def ride(pf: ParsedFile) -> tuple[bool, list[Any]]:
         _chunks, _prefixes, facets = _chunks_for(pf, pf.path, pf.source, 6000)
         assert not any(s.kind == "statement" for s in pf.symbols)  # it runs no SQL
         return _facets_ride_symbols(pf, pf.path, False, facets), facets
 
-    served, facets = ride(SPRING + '@RestController class A { @GetMapping("/x") void x() {} }\n')
-    assert served and [f.kind for f in facets] == ["http_route"]
-    assert ride(
-        SPRING + '@RestController abstract class A { @GetMapping("/x") void x() {} }\n'
-    ) == (
-        True,
-        [],
+    served, facets = ride(
+        _pf(SPRING + '@RestController class A { @GetMapping("/x") void x() {} }\n')
     )
-    _broken(BROKEN)
-    assert ride(BROKEN)[0]
+    assert served and [f.kind for f in facets] == ["http_route"]
+    abstract = SPRING + '@RestController abstract class A { @GetMapping("/x") void x() {} }\n'
+    assert ride(_pf(abstract)) == (True, [])
+    assert ride(_broken(BROKEN))[0]
     clean = _pf("package com.acme.web;\nclass A { void f() {} }\n")
-    assert ride("package com.acme.web;\nclass A { void f() {} }\n") == (False, [])
-    assert not may_have_routes(clean)
+    assert ride(clean) == (False, []) and not may_have_routes(clean)
 
 
 class _JavaIngestStore(_IngestStore):
@@ -340,21 +335,30 @@ _LIVE = [
 
 
 @pytest.mark.parametrize(
-    "edit",
+    ("edit", "moved_span"),
     [
-        # three import lines after `package`, one the parser does not read
-        lambda src: src.replace(
-            "package com.acme.web;\n",
-            "package com.acme.web;\nimport module java.base;\nimport java.util.Map;\nimport java.util.Set;\n",
+        # three import lines after `package`, one the parser does not read: `listUsers`
+        # moves onto the line of the `GET /api/users/{id}` row
+        (
+            lambda src: src.replace(
+                "package com.acme.web;\n",
+                "package com.acme.web;\nimport module java.base;\nimport java.util.Map;\nimport java.util.Set;\n",
+            ),
+            (14, 15),
         ),
-        # a clean tree the class rule gives up
-        lambda src: src.replace(
-            "public class UserController", "public abstract class UserController"
+        # a clean tree the class rule gives up, its lines unmoved
+        (
+            lambda src: src.replace(
+                "public class UserController", "public abstract class UserController"
+            ),
+            None,
         ),
     ],
     ids=["syntax-error", "abstract"],
 )
-async def test_a_controller_whose_routes_are_given_up_tombstones_them(edit: Any) -> None:
+async def test_a_controller_whose_routes_are_given_up_tombstones_them(
+    edit: Any, moved_span: tuple[int, int] | None
+) -> None:
     path = f"{WEB}/UserController.java"
     source = edit(_fixture("UserController.java"))
     pf = _pf(source, path)
@@ -370,8 +374,8 @@ async def test_a_controller_whose_routes_are_given_up_tombstones_them(edit: Any)
     span = {"path": path, "qualified_name": list_users.qualified_name, "kind": "function"}
     span |= {"start_line": list_users.start_line, "end_line": list_users.end_line}
     # the stale `GET /api/users/{id}` row would give the moved `listUsers` its key
-    if "import module" in source:
-        assert (span["start_line"], span["end_line"]) == (14, 15)
+    if moved_span is not None:
+        assert (span["start_line"], span["end_line"]) == moved_span
         assert "GET /api/users/{}" in contracts.target_keys_at([span], _LIVE, [])[0]
     assert contracts.target_keys_at([span], still_live, []) == ([], [], [])
 

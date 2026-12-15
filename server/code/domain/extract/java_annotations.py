@@ -166,15 +166,20 @@ def strings(
     not read. `scope` is the type whose declaration holds `node`. With `header`, `node` is in
     one of that type's own annotations, which Java reads outside the type's body: a simple
     name is looked up from the enclosing type outward, and `Type.NAME` from the type itself."""
-    names = scope.outer if header and scope is not None else scope
-    return _strings(node, source, names, scope, 0)
+    simple_scope = scope.outer if header and scope is not None else scope
+    return _strings(node, source, simple_scope, scope, 0)
 
 
 def _strings(
-    node: Any, source: bytes, names: TypeScope | None, types: TypeScope | None, depth: int
+    node: Any,
+    source: bytes,
+    simple_scope: TypeScope | None,
+    qualified_scope: TypeScope | None,
+    depth: int,
 ) -> list[str | None]:
-    """`strings` with a simple name looked up from `names` outward and `Type.NAME` from
-    `types` outward, `depth` nodes into the value."""
+    """`strings` with a simple name (`BASE`) looked up from `simple_scope` outward and a
+    qualified one (`UserController.BASE`) from `qualified_scope` outward, `depth` nodes into
+    the value."""
     if depth >= MAX_CONSTANT_DEPTH:
         return [None]
     kind = node.type
@@ -183,29 +188,37 @@ def _strings(
             return [None]  # a text block, whose indentation and line rules are not read
         return [java_string_value(node, source)[0][:MAX_ROUTE_PATH]]
     if kind == "element_value_array_initializer":
-        return [s for v in _values(node) for s in _strings(v, source, names, types, depth + 1)]
+        return [
+            s
+            for v in _values(node)
+            for s in _strings(v, source, simple_scope, qualified_scope, depth + 1)
+        ]
     if kind == "parenthesized_expression":
         inner = _values(node)
-        return _strings(inner[0], source, names, types, depth + 1) if inner else [None]
+        return (
+            _strings(inner[0], source, simple_scope, qualified_scope, depth + 1)
+            if inner
+            else [None]
+        )
     if kind == "binary_expression":
         left, op, right = (node.child_by_field_name(f) for f in ("left", "operator", "right"))
         if left is None or right is None or op is None or op.type != "+":
             return [None]
-        heads = _strings(left, source, names, types, depth + 1)
-        tails = _strings(right, source, names, types, depth + 1)
+        heads = _strings(left, source, simple_scope, qualified_scope, depth + 1)
+        tails = _strings(right, source, simple_scope, qualified_scope, depth + 1)
         return [
             None if a is None or b is None else (a + b)[:MAX_ROUTE_PATH]
             for a in heads
             for b in tails
         ]
     if kind == "identifier":
-        return _constant(node_text(node, source), source, names, depth)
+        return _constant(node_text(node, source), source, simple_scope, depth)
     if kind == "field_access":
         owner, field = node.child_by_field_name("object"), node.child_by_field_name("field")
         if owner is None or field is None or owner.type != "identifier":
             return [None]
         written = node_text(owner, source)
-        scope = types
+        scope = qualified_scope
         while scope is not None and scope.name != written:
             scope = scope.outer
         value = scope.constants.get(node_text(field, source)) if scope is not None else None
