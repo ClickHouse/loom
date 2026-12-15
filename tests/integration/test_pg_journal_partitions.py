@@ -4,8 +4,9 @@ ahead with the journal's keys and settings, a partition added beside an open wri
 refused while the journal's lock is held and added by the next pass, a table left out of
 the journal attached again, the partitions past the horizon dropped beside an open read
 with each namespace's floor raised, a delivery's row carried forward before its partition
-is dropped, a marked revision carried forward, the lost-version rule across a key's
-memories, a pending detach finished before an older partition's, and two passes at once."""
+is dropped, a marked revision carried forward, beside a redaction or a purge of it, the
+lost-version rule across a key's memories, a pending detach finished before an older
+partition's, and two passes at once."""
 
 from __future__ import annotations
 
@@ -312,6 +313,175 @@ async def test_a_redaction_behind_a_carry_forward_fences_the_delivery_it_moved(
     assert [r["value"] for r in rows] == [REDACTED_VALUE] * 2
 
 
+async def _marked_secret(conn: Any, at: datetime) -> uuid.UUID:
+    """A revision at `at` holding a secret, with an unconfirmed marker and no delivery left:
+    its memory's id."""
+    memory_id = uuid.uuid4()
+    await conn.execute(
+        "INSERT INTO loom.memory_journal (org, namespace, seq, committed_at, user_id, agent, "
+        "session_id, memory_key, memory_id, version, content_sha256, actor, source_class, "
+        "payload) VALUES ('o', 'n', 4, $1, 'u', 'a', '-', 'k', $2, 1, '', 't', 'asserted', "
+        """'{"row": {"value": "the secret", "memory_type": "semantic"}}')""",
+        at,
+        memory_id,
+    )
+    await conn.execute(
+        "INSERT INTO loom.memory_unconfirmed (org, namespace, tbl, witness, version, seq) "
+        """VALUES ('o', 'n', 'memory', '["a", "u", "-", "k"]', 1, 4)"""
+    )
+    return memory_id
+
+
+def _redact(memory_id: uuid.UUID) -> Any:
+    from server.memory.store import pg_memory
+
+    return pg_memory.redact(
+        ("o", "n", "a", "u", "-", "k"),
+        str(memory_id),
+        1,
+        when=datetime(2030, 1, 1),
+        reason_blob="",
+        head=None,
+        delivered=[],
+        profiles=[],
+    )
+
+
+async def _waits(conn: Any, task: Any, query: str = "%", at_least: int = 1) -> None:
+    """Until `at_least` sessions running a statement like `query` wait for a lock."""
+    while (
+        await conn.fetchval(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+            "AND wait_event_type = 'Lock' AND query LIKE $1",
+            query,
+        )
+        < at_least
+    ):
+        assert not task.done(), task.result()
+        await asyncio.sleep(0.01)
+
+
+async def test_a_marked_revision_is_carried_forward_as_a_redaction_under_way_left_it(
+    conn: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A redaction that has scrubbed a marked revision with no delivery left, and not yet
+    committed, holds its marker: the drop's carry-forward waits for it and copies the
+    scrubbed row, so no copy of the old text outlives the partition."""
+    import asyncpg
+
+    from server.memory.domain.redaction_lineage import REDACTED_VALUE
+
+    monkeypatch.setattr(pg_journal, "LOCK_TIMEOUT", "10s")
+    monkeypatch.setattr(settings, "pg_commit_lock_timeout_ms", 10_000)
+    assert (await pg_journal_partitions.run_pass())["added"] == 49
+    name, at = await _past(conn, 3)
+    memory_id = await _marked_secret(conn, at)
+    # A staged vector of the version, which the redaction deletes after it scrubs the
+    # journal: held here, it keeps the redaction open past its scrub.
+    await conn.execute(
+        "INSERT INTO loom.memory_vector_stage (org, namespace, agent, memory_id, version, "
+        "content_sha256, embedding_model, embedding, key_embedding) "
+        "VALUES ('o', 'n', 'a', $1, 1, '', 'm', '', '')",
+        memory_id,
+    )
+    stage = await asyncpg.connect(settings.pg_dsn)
+    try:
+        held = stage.transaction()
+        await held.start()
+        await stage.execute("SELECT 1 FROM loom.memory_vector_stage FOR UPDATE")
+        redacting = asyncio.create_task(_redact(memory_id))
+        await _waits(conn, redacting, "%memory_vector_stage%")
+        drop = asyncio.create_task(pg_journal_partitions.run_pass())
+        await _waits(conn, drop, at_least=2)
+        await held.rollback()
+        await redacting
+        assert (await drop)["dropped"] == 1
+    finally:
+        await stage.close()
+    assert await conn.fetchval("SELECT to_regclass($1)", f"loom.{name}") is None
+    rows = await conn.fetch(
+        "SELECT payload->'row'->>'value' AS value FROM loom.memory_journal WHERE seq = 4"
+    )
+    assert [r["value"] for r in rows] == [REDACTED_VALUE]
+
+
+async def test_a_redaction_behind_a_marked_revisions_carry_forward_scrubs_the_copy(
+    conn: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A redaction of a marked revision with no delivery left waits for the marker a
+    carry-forward holds, then scrubs the row and its copy."""
+    import asyncpg
+
+    from server.memory.domain.redaction_lineage import REDACTED_VALUE
+
+    monkeypatch.setattr(settings, "pg_commit_lock_timeout_ms", 10_000)
+    assert (await pg_journal_partitions.run_pass())["added"] == 49
+    name, at = await _past(conn, 3)
+    hour = (at - timedelta(minutes=30), at + timedelta(minutes=30))
+    memory_id = await _marked_secret(conn, at)
+    carry = await asyncpg.connect(settings.pg_dsn)
+    try:
+        moving = carry.transaction()
+        await moving.start()
+        await carry.execute(pg_journal._LOCK_POINTING, *hour)
+        await carry.execute(pg_journal._lock_marked(name))
+        await carry.execute(pg_journal._carry_forward(name), *hour)
+        redacting = asyncio.create_task(_redact(memory_id))
+        await _waits(conn, redacting, "%memory_unconfirmed%FOR UPDATE OF u%")
+        await moving.commit()
+        await redacting
+    finally:
+        await carry.close()
+    rows = await conn.fetch(
+        "SELECT payload->'row'->>'value' AS value FROM loom.memory_journal WHERE seq = 4"
+    )
+    assert [r["value"] for r in rows] == [REDACTED_VALUE] * 2
+
+
+async def test_a_purge_behind_a_marked_revisions_carry_forward_deletes_the_copy(
+    conn: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deletion of a memory (the decision purge, whose statements an erasure page
+    shares) waits for the marker a carry-forward of its marked revision holds, then deletes
+    the row and its copy with the marker."""
+    import asyncpg
+
+    from server.memory.store import pg_memory
+
+    monkeypatch.setattr(settings, "pg_commit_lock_timeout_ms", 10_000)
+    assert (await pg_journal_partitions.run_pass())["added"] == 49
+    name, at = await _past(conn, 3)
+    hour = (at - timedelta(minutes=30), at + timedelta(minutes=30))
+    memory_id = await _marked_secret(conn, at)
+    await conn.execute(
+        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, version, "
+        "content_sha256, actor, source_class, row, audit) VALUES ('o', 'n', 4, 'u', $1, 1, "
+        "'', 't', 'asserted', '{}', '{}')",
+        memory_id,
+    )
+    carry = await asyncpg.connect(settings.pg_dsn)
+    try:
+        moving = carry.transaction()
+        await moving.start()
+        await carry.execute(pg_journal._LOCK_POINTING, *hour)
+        await carry.execute(pg_journal._lock_marked(name))
+        await carry.execute(pg_journal._carry_forward(name), *hour)
+        purging = asyncio.create_task(
+            pg_memory.delete_pg_memory_keys(
+                "o",
+                [("n", str(memory_id))],
+                rows=[{"org": "o", "namespace": "n", "user_id": "u"}],
+            )
+        )
+        await _waits(conn, purging, "%memory_unconfirmed%FOR UPDATE OF u%")
+        await moving.commit()
+        await purging
+    finally:
+        await carry.close()
+    assert await conn.fetchval("SELECT count(*) FROM loom.memory_journal") == 0
+    assert await conn.fetchval("SELECT count(*) FROM loom.memory_unconfirmed") == 0
+
+
 async def test_a_version_the_journal_lacks_is_dropped_only_below_the_floors_revisions(
     conn: Any,
 ) -> None:
@@ -370,13 +540,15 @@ async def test_a_version_the_journal_lacks_is_dropped_only_below_the_floors_revi
     assert served[(str(memory_id), 3)].value == "from the journal"
 
 
-async def test_a_lost_version_of_a_key_written_over_a_deleted_memory_is_lost(
+async def test_a_lost_version_of_a_key_written_over_a_deleted_memory_leaves_its_history(
     conn: Any,
 ) -> None:
-    """A key's versions rise across its memories: memory A's revisions above the floor
-    prove that B's version 3, committed after them and missing from the journal, is a
-    commit a failover lost, though B has no revision in the journal, when the history page
-    or the rollback's read lists A's versions too."""
+    """A key's versions rise across its memories: memory A's revisions above the floor prove
+    that B's version 3, committed after them and missing from the journal, is a commit a
+    failover lost, though B has no revision in the journal, so the history page, which lists
+    A's versions too, leaves it out. A rollback reads one version a key, so each version it
+    reads is judged by its own memory's revisions alone, also beside one of A's: with none
+    of B's above the floor, it serves ClickHouse's row as one a drop took."""
     from server.memory.store import pg_memory
 
     assert (await pg_journal_partitions.run_pass())["added"] == 49
@@ -424,7 +596,8 @@ async def test_a_lost_version_of_a_key_written_over_a_deleted_memory_is_lost(
         pg_memory._hydrate({**row, "memory_id": str(m), "version": v}) for m, v in ((a, 1), (b, 3))
     ]
     served = await pg_memory.revisions_at("o", "n", read)
-    assert sorted(served) == [(str(a), 1)]
+    assert set(served) == {(str(a), 1), (str(b), 3)}
+    assert served[(str(b), 3)].value == "from ClickHouse"
 
 
 async def test_a_table_left_out_of_the_journal_is_attached_again(conn: Any) -> None:

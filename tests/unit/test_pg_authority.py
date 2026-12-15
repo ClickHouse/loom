@@ -1597,8 +1597,8 @@ async def test_a_version_past_the_journal_serves_clickhouses_row_as_redacted(
     async def _fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         redacted = {"redacted_at": datetime(2026, 2, 1, tzinfo=UTC), "redaction_reason": "a secret"}
         assert args[5:] == (["a"] * 4, ["u"] * 4, ["-"] * 4, ["k"] * 4)
-        # A drop is judged over every memory of the read, under each version's own key.
-        assert pg_memory._dropped_through("w", "w.memory_key", "$3::uuid[]") in sql
+        # A drop is judged over each version's own memory, under its own key.
+        assert pg_memory._dropped_through("w", "w.memory_key", "ARRAY[w.memory_id]") in sql
         return [
             {**journal(), "wanted_id": mid_a, "wanted_version": 1},
             {**absent, **redacted, "wanted_id": mid_b, "wanted_version": 2},

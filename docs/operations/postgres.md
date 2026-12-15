@@ -26,7 +26,7 @@ ClickHouse.
   in another failure domain, so an acknowledged write survives the loss of the primary.
 - `wal_level = logical` if the database will also feed a replication tool; Loom itself
   does not need it.
-- A lock table with room for 4 × P + 190 locks for each connection Loom holds at once, where
+- A lock table with room for 4 × P + 200 locks for each connection Loom holds at once, where
   P is the memory journal's partition count, about 100 with the default settings: a
   statement on the journal that does not prune its hourly partitions locks each one with its
   three indexes, and the content keys' 64 partitions with theirs, and its transaction holds

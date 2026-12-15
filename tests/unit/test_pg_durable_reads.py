@@ -115,6 +115,8 @@ _CALLERS = {
     "server/memory/app/curation.py": "scrubs delete; a row kept for a head a failover "
     "loses is residue the reconcile removes; the versions a history lists answer the "
     "caller and send nothing",
+    "server/memory/app/decision_purge.py": "a head the authority still holds keeps its key "
+    "unconfirmed; only the edges of keys with nothing left are written",
     "server/memory/app/edge_links.py": "reads durably which rows are still 'high' before "
     "ClickHouse deletes their links",
     "server/memory/app/finding_evidence.py": "which samples a report lists; sends nothing",

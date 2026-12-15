@@ -446,6 +446,7 @@ async def test_a_lock_not_taken_in_time_refuses_the_partition(
 
 
 _LOCK = pg_journal._LOCK_POINTING
+_LOCK_MARKED = pg_journal._lock_marked(_NAME)
 _CARRY = pg_journal._carry_forward(_NAME)
 _MARKED = pg_journal._marked(_NAME)
 _POINTED = (
@@ -466,6 +467,7 @@ async def test_a_past_partition_is_carried_forward_floored_detached_then_dropped
     assert conn.sql[conn.sql.index(_LOCK) - 1 :] == [
         "BEGIN",
         _LOCK,
+        _LOCK_MARKED,
         _CARRY,
         "COMMIT",
         _POINTED,
@@ -504,6 +506,13 @@ def test_the_carry_forward_copies_the_pointed_rows_into_the_current_hour() -> No
     assert _CARRY.endswith(
         "UPDATE loom.memory_deliveries d SET committed_at = now() FROM owed o "
         "WHERE (d.org, d.namespace, d.seq) = (o.org, o.namespace, o.seq)"
+    )
+    # Before the copy, the markers of the partition's revisions, shared: a redaction or an
+    # erasure locks them before it scrubs the journal.
+    assert _LOCK_MARKED == (
+        f"SELECT 1 FROM loom.memory_unconfirmed u WHERE EXISTS (SELECT 1 FROM loom.{_NAME} j "
+        "WHERE (j.org, j.namespace, j.seq) = (u.org, u.namespace, u.seq)) "
+        "ORDER BY u.org, u.namespace, u.id FOR SHARE OF u"
     )
     # A marked revision's newest row in the partition, unless a later hour holds a copy.
     assert _MARKED == (

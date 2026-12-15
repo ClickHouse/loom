@@ -471,15 +471,18 @@ than the 24 hours an idempotency answer is kept, so a committed request's retry 
 revisions (`pg_journal_partitions.keep`). The worker drops each partition whose hour ended
 that long ago, oldest first (`pg_journal.drop_past`):
 
-1. It locks the deliveries that point into the partition, in a commit's order, then in a
-   second statement copies each row they point at into the current hour and points them at
-   the copies. The copy is read after any wait for those locks, so a redaction that held one
-   has scrubbed the row it copies, and a redaction that waits behind the carry-forward finds
-   the delivery by its seq and scrubs the copy. The same statement copies the newest row of
-   each revision an unconfirmed marker names ([confirmed
-   publication](#confirmed-publication)) that no later hour holds: the journal keeps a
-   marker's revision while the marker lasts (`pg_journal._marked`). A partition a delivery
-   points at after that, or that alone holds a marked revision, is kept.
+1. It locks the deliveries that point into the partition, in a commit's order, then, shared,
+   the unconfirmed markers ([confirmed publication](#confirmed-publication)) that name a
+   revision in it. A third statement copies each row the deliveries point at into the
+   current hour and points them at the copies, and copies there the newest row of each
+   marked revision that no later hour holds: the journal keeps a marker's revision while the
+   marker lasts (`pg_journal._marked`). A redaction and an erasure lock the deliveries and
+   then the markers of the revisions they scrub before they touch the journal
+   (`pg_followers.lock_markers_sql`), so the copy is read after any wait for those locks:
+   what a redaction held is copied scrubbed and what an erasure held is gone, and one that
+   waits behind the carry-forward finds the copy, and a moved delivery by its seq, and
+   scrubs or deletes them. A partition a delivery points at after that, or that alone holds
+   a marked revision, is kept.
 2. It raises each namespace's floor (`loom.memory_journal_floor`) to the partition's
    highest seq, before the rows leave: every seq the journal lacks is at or below its
    namespace's floor.
@@ -512,11 +515,11 @@ key locks the 64 partitions of `loom.content_keys` and their indexes, two locks 
 transaction holds every lock it took until it ends: a redaction, which runs both kinds and
 also locks the heads and the vector stage, holds the most. With P journal partitions (the
 horizon's hours, the current hour and the 48 ahead: about 100 with the default settings),
-such a transaction holds up to 4 × P + 190 locks, about 590 by default. Postgres's lock
+such a transaction holds up to 4 × P + 200 locks, about 600 by default. Postgres's lock
 table holds about `max_locks_per_transaction` times `max_connections` locks across all
-sessions, 6,400 by default, so about a dozen such transactions at once fill it and the next
+sessions, 6,400 by default, so about ten such transactions at once fill it and the next
 statement refuses with `out of shared memory`. A deployment sizes it for one such
-transaction on each connection Loom holds: `max_locks_per_transaction` above 4 × P + 190,
+transaction on each connection Loom holds: `max_locks_per_transaction` above 4 × P + 200,
 1,024 for the default settings, or a `max_connections` large enough that the product covers
 it ([requirements](../operations/postgres.md#requirements)).
 

@@ -15,7 +15,10 @@ journal row written in its own transaction (a commit, `pg_memory.hold`, the carr
 here), and a delivery's unconfirmed marker names the revision of the row its delivery
 points at, so once a partition's hour is past the horizon nothing new points into it. The
 drop carries forward what still does, a marker's revision included, then checks that
-nothing does before it detaches."""
+nothing does before it detaches. A redaction and an erasure lock the deliveries and then
+the markers of the revisions they scrub before they touch the journal, and the drop locks
+those it copies in the same order, so a copy commits before a scrub reads the journal,
+which then finds it, or is read after the scrub commits."""
 
 from __future__ import annotations
 
@@ -197,9 +200,22 @@ async def prepare() -> None:
 # find none of once it has.
 _POINTING = "loom.memory_deliveries d WHERE d.committed_at >= $1 AND d.committed_at < $2"
 # The carry-forward's first statement: those deliveries locked in a commit's order (by seq).
-# A redaction holding one is waited out here, so the copy, read by the next statement on a
+# A redaction holding one is waited out here, so the copy, read by a later statement on a
 # snapshot taken after that wait, holds the scrubbed text.
 _LOCK_POINTING = f"SELECT 1 FROM {_POINTING} ORDER BY d.org, d.namespace, d.seq FOR UPDATE OF d"
+
+
+def _lock_marked(name: str) -> str:
+    """The carry-forward's second statement: the unconfirmed markers naming a revision in
+    partition `name`, shared. A marked revision may have no delivery left to lock, so a
+    redaction or an erasure locks these markers before it scrubs the journal
+    (`pg_memory.redact`, `pg_followers.lock_markers_sql`): the copy waits for one under way,
+    and one that starts later waits for the copy and scrubs it too."""
+    return (
+        f"SELECT 1 FROM {unconfirmed.TABLE} u WHERE EXISTS (SELECT 1 FROM loom.{name} j "
+        "WHERE (j.org, j.namespace, j.seq) = (u.org, u.namespace, u.seq)) "
+        "ORDER BY u.org, u.namespace, u.id FOR SHARE OF u"
+    )
 
 
 def _marked(name: str) -> str:
@@ -220,8 +236,8 @@ def _marked(name: str) -> str:
 def _carry_forward(name: str) -> str:
     """Copy the rows of partition `name` that a delivery points at into the current hour
     and point the deliveries at the copies, which `_LOCK_POINTING` locked; and copy there
-    the marked revisions the partition alone holds (`_marked`). The rows are read from the
-    partition's own table."""
+    the marked revisions the partition alone holds (`_marked`), whose markers
+    `_lock_marked` locked. The rows are read from the partition's own table."""
     copied = ", ".join(
         "now()" if col == "committed_at" else f"j.{col}" for col in JOURNAL_COLUMNS.split(", ")
     )
@@ -253,8 +269,8 @@ async def drop_past(names: Sequence[str]) -> tuple[int, str]:
     the partition a detach left pending: how many it dropped, and the one whose lock was
     not taken within LOCK_TIMEOUT ("" for none), which ends the step. A partition a delivery
     still points at once its rows were carried forward, or that alone holds a marked
-    revision, is kept, attached if it was not.
-    Nothing is done while another session holds the drops."""
+    revision, is kept, attached if it was not. Nothing is done while another session holds
+    the drops."""
     import asyncpg
 
     dropped = 0
@@ -289,6 +305,7 @@ async def _drop(conn: Any, name: str) -> bool:
     if state == "attached":
         async with conn.transaction():
             await conn.execute(_LOCK_POINTING, *hour)
+            await conn.execute(_lock_marked(name))
             await conn.execute(_carry_forward(name), *hour)
         if await conn.fetchval(pointed, *hour):
             log.warning("journal partition %s: a delivery or a marker still needs it; kept", name)

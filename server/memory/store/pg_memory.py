@@ -78,6 +78,7 @@ from server.memory.domain.pg_followers import (
     UNMARKED_CTE,
     delete_followers_sql,
     evidence_cte,
+    lock_markers_sql,
 )
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
@@ -3627,16 +3628,16 @@ async def status_before(
 async def revisions_at(
     org: str, namespace: str, read: Sequence[MemoryRow]
 ) -> dict[tuple[str, int], MemoryRow]:
-    """These versions of `namespace`, read from ClickHouse's history, as the authority
-    holds them, by `(memory_id, version)`: a redaction scrubs the journal and records
-    itself in `memory_redactions` before it scrubs ClickHouse's copies, and an erasure
-    removes the journal's rows and keeps the memory's id as deletion evidence. A version
-    the journal does not hold because a drop took it (`_dropped_through`, over the memories
-    of `read`) serves ClickHouse's row, scrubbed when a redaction of it is recorded, and
-    nothing while its memory's id is erased; one a failover lost is not served. A rollback
-    reads one version a key, so a version of a key written over a deleted memory is judged
-    by its own memory's revisions alone: a lost one with no earlier revision of its memory
-    above the floor is served as one a drop took."""
+    """These versions of `namespace`, read from ClickHouse's history, as the authority holds
+    them, by `(memory_id, version)`: a redaction scrubs the journal and records itself in
+    `memory_redactions` before it scrubs ClickHouse's copies, and an erasure removes the
+    journal's rows and keeps the memory's id as deletion evidence. A version the journal
+    does not hold because a drop took it (`_dropped_through`) serves ClickHouse's row,
+    scrubbed when a redaction of it is recorded, and nothing while its memory's id is
+    erased; one a failover lost is not served. A rollback reads one version a key, so each
+    version is judged by its own memory's revisions alone: a lost version of a key written
+    over a deleted memory, with no earlier revision of its memory above the floor, is served
+    as one a drop took."""
     if pg.unstorable([org, namespace]):
         return {}
     # A key Postgres cannot store has no revision it holds.
@@ -3647,7 +3648,7 @@ async def revisions_at(
     }
     if not by_version:
         return {}
-    dropped = _dropped_through("w", "w.memory_key", "$3::uuid[]")
+    dropped = _dropped_through("w", "w.memory_key", "ARRAY[w.memory_id]")
     rows = await pg.fetch(
         "SELECT w.memory_id::text AS wanted_id, w.version AS wanted_version, j.*, "
         "x.redacted_at AS redacted_at, x.reason AS redaction_reason, "
@@ -4541,6 +4542,16 @@ async def redact(
             "SELECT left_s FROM locked",
             *redacted_args,
         )
+        # Then the markers of its revisions, before the journal, as a drop's carry-forward
+        # takes them: a copy of a marked revision with no delivery left commits before the
+        # journal's scrub below, which then finds it, or waits for this one to commit and
+        # copies the scrubbed row (`pg_journal._lock_marked`).
+        await conn.execute(
+            f"SELECT 1 FROM {unconfirmed.TABLE} u WHERE u.org = $1 AND u.namespace = $2 "
+            f"AND u.seq IN (SELECT seq FROM loom.memory_journal WHERE {_REDACTED_EVER}) "
+            "ORDER BY u.id FOR UPDATE OF u",
+            *redacted_args,
+        )
         # A payload cleared after its delivery has nothing to scrub here: its columns
         # say it is redacted, and ClickHouse's scrub reaches its text. Each revision it
         # scrubs records the redaction for ClickHouse history reads, with its identity.
@@ -4931,6 +4942,7 @@ async def delete_pg_memory_keys(
             "ORDER BY d.org, d.namespace, d.seq FOR UPDATE OF d",
             *args,
         )
+        await conn.execute(lock_markers_sql(where_r), *args)
         follow = await conn.fetchval(delete_followers_sql(where_r), *args)
         await conn.execute(
             "DELETE FROM loom.memory_usage_counters WHERE (org, namespace, memory_id) IN ("

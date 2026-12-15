@@ -5,13 +5,14 @@ authority, every 10 seconds.
 
 A pass reads the journal's tables, adds the missing hours in order, each in its own
 transaction, then drops each partition whose hour ended `keep()` or more ago
-(`pg_journal.drop_past`): the rows a delivery still points at are carried forward into
-the current hour, a partition a delivery still points at after that is kept, and each
-namespace's floor is raised to the partition's highest seq before it is detached. The
-redaction rows past the horizon go with the drops. Every DDL waits at most 100 ms for a
-lock; a refused one ends its step, and the next pass, 10 seconds later, tries it again.
-Two passes at once are harmless: the second finds each partition the first made, and
-skips the drops while the first holds them.
+(`pg_journal.drop_past`): the rows a delivery still points at, and the revisions an
+unconfirmed marker names that the partition alone holds, are carried forward into the
+current hour; a partition a delivery still points at after that, or that still alone holds
+a marked revision, is kept; and each namespace's floor is raised to the partition's highest
+seq before it is detached. The redaction rows past the horizon go with the drops. Every
+DDL waits at most 100 ms for a lock; a refused one ends its step, and the next pass, 10
+seconds later, tries it again. Two passes at once are harmless: the second finds each
+partition the first made, and skips the drops while the first holds them.
 
 Each pass that reads the tables reports, for the gauges, how far ahead the partitions run
 and how long past the horizon the oldest one's hour ended, as its adds left them, also when

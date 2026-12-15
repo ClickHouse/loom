@@ -22,6 +22,20 @@ def delete_followers_sql(where_r: str) -> str:
     return f"WITH {deletes} SELECT {counts}"
 
 
+def lock_markers_sql(where_r: str) -> str:
+    """The statement locking the unconfirmed markers of the revisions whose journal rows
+    `where_r` (aliased `r.`) selects, after the deliveries' lock and before
+    `delete_followers_sql`. A drop copies a marked revision that has no delivery left under
+    a share lock on its markers (`pg_journal._lock_marked`), so the copy either commits
+    before the delete reads the journal, which then deletes it too, or waits for the delete
+    to commit and finds nothing to copy."""
+    return (
+        "SELECT 1 FROM loom.memory_unconfirmed u WHERE (u.org, u.namespace, u.seq) IN ("
+        f"SELECT r.org, r.namespace, r.seq FROM loom.memory_journal r WHERE {where_r}) "
+        "ORDER BY u.org, u.namespace, u.id FOR UPDATE OF u"
+    )
+
+
 # The content keys of the deleted memories ($2 namespaces, $3 ids) that no head or
 # revision holds any more: a pair's rows of another identity, which a user's page leaves,
 # keep theirs. `NOT EXISTS` is safe for both callers because each keeps every write of
