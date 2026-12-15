@@ -285,7 +285,7 @@ adding its row.
 | `conversation_titler` | Conversation-titler worker. | `LOOM_CONVERSATION_TITLER_ENABLED` | True | `LOOM_CONVERSATION_TITLER_INTERVAL_SECONDS` | 1800 |
 | `copy_rule_runs` | The copy rule schedule worker: every 15 minutes, one pass that runs each copy rule whose schedule is live and due (`copy_rule_unattended.run_unattended`, the run a service account asks for). | always on |  | fixed | 900 |
 | `curator` | The curator's scheduled pass and its stored requests for opinions: once a cadence, in each namespace whose mode is not `off`, count what `curator.status` reports, store the namespace's finding counts… | `LOOM_CURATOR_ENABLED` | False | fixed | 300 |
-| `decision_cascade` | Lineage backfill and review reconcile: gives each standing mined decision with no lineage edge of its own the edge its citation names, and repairs each decision whose attestation disagrees with its… | always on |  | fixed | 300 |
+| `decision_cascade` | Lineage backfill, decision cascade and review reconcile: gives each standing mined decision with no lineage edge of its own the edge its citation names, retires, deletes or keeps the decisions whose… | always on |  | fixed | 300 |
 | `delete_version_check` | Finish the checks memory.delete_version owes after its tombstone. | `LOOM_DELETE_VERSION_CHECK_ENABLED` | True | `LOOM_DELETE_VERSION_CHECK_INTERVAL_SECONDS` | 60 |
 | `document_blob_gc` | Document-original sweep: `loom.document_blobs` rows no live document names, and bucket objects no row names. | `LOOM_DOCUMENT_BLOB_GC_ENABLED` | True | `LOOM_DOCUMENT_BLOB_GC_INTERVAL_SECONDS` | 3600 |
 | `embedding_worker` | Embedding recovery worker. | `LOOM_EMBEDDING_WORKER_ENABLED` | True | `LOOM_EMBEDDING_WORKER_INTERVAL_SECONDS` | 5 |
