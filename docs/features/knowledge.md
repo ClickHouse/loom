@@ -429,9 +429,8 @@ a filter cannot widen a listing past what its fields say. An item of the same ty
 id as another counts once. `add` takes `items`, `links`, or `config` in the form that
 names ids per kind, which it turns into items: `gdrive` `folder_ids` (1 to 20) with
 `include`, `linear` `project_ids` (1 to 20), `notion` `page_ids` and `database_ids` (1 to
-20 in all). A `recording` source takes only `config`: `provider` (`meet` or `zoom`) and
-`ids` (1 to 20 meeting space ids for `meet`, numeric meeting ids for `zoom`); it has no
-items. `list` and `inspect` answer `items`, `include`, and `config` in that form while
+20 in all). A `recording` source takes only `config`: `provider` `zoom` and `ids` (1 to
+20 numeric meeting ids); it has no items. `list` and `inspect` answer `items`, `include`, and `config` in that form while
 the items fit in it (only non-recursive folders, at most 20 of anything), else `{}`.
 
 A link is read by its form alone, with no request to any store
@@ -1687,6 +1686,18 @@ retirement is a `knowledge.delete` with its audit row, actor
 `worker:knowledge-source-sync`. Once a removed source has no documents left, its delete
 request is cleared.
 
+A document under a [legal hold](memory/retention-and-erasure.md#legal-holds) is not
+retired: it stays live and readable, and its deletion waits on the hold, counted on the
+hold by cause (`gone from the source`, `source retired`). A held document already waiting
+is not looked up in the store again. A file the listing names again at the same address
+stops waiting. A removed source's delete request is cleared once only held documents are
+left, and `knowledge.source.remove` with `delete_documents` answers `documents_on_hold`,
+the live documents a hold keeps. Within 15 minutes of the release the
+`knowledge_source_governance` worker starts retiring, up to 1,000 a namespace every 30
+seconds, each waiting document that is still the sync's unchanged copy, restorable for 89
+days; one a person rewrote during the hold, or whose source was added again, stays
+([the release leg](../architecture/legal-holds.md#the-release-leg)).
+
 The stamp moves only when every listed file was handled. A turn cut short (a rate limit,
 a failure, the pass bound) is listed again on the next pass, and the files it wrote are
 skipped by revision. One pass fetches, writes, retires and mines at most
@@ -1928,7 +1939,19 @@ mined from a document through those edges, and the `decision_cascade` worker wri
 edge of a decision that has none, such as one an older build mined. A frozen decision
 that worker finds with its document gone gets a `kept` edge and reads "source gone":
 `use_guidance` answers `freshness.source: missing` for it, and `curator.status` and the
-worklist's `evidence_changed` kind list it `source_gone`.
+worklist's `evidence_changed` kind list it `source_gone`, and `memory.get` and
+`memory.get_by_id` answer `source_gone: true`.
+
+A decision mined from a meeting transcript or a Slack conversation cites the turn of each
+quote: its edge's quotes, up to six with the outcome's first, take the speaker, the time
+said, the offset into the recording file and the permalink from the document's turn map,
+never from the model. A document read without its hidden passages stores its quotes
+without a turn or character range, since the text read no longer lines up with the
+revision's. The decision is written with `valid_at` set to when its outcome quote was
+said, else to the conversation's time. Every read serves where a decision came
+from in `origin` (`meeting`, `chat`, `document` or `recorded`), and the single-row reads
+and the decision reads its outcome quote in `quote`
+([where a decision came from](tasks-and-decisions.md#where-a-decision-came-from)).
 
 The model calls bill the source's namespace (operation `worker.knowledge_source_sync`
 in `loom.agent_events`). Before each document the pass reads the namespace's spend: one
@@ -1994,7 +2017,7 @@ decks: 5 file(s) held by a required regression suite
   drive/refunds.md  51c0a7e2…  suite finance revision 3  missing
   drive/tax.md  a7d3091f…  suite finance revision 3  failed
   and 3 more
-record passing results for a hash with: loom call knowledge.suites.submit_results --data @results.json (source_uri, content_sha256); the next sync writes the file
+record passing results for a hash with: loom call knowledge.suites.submit_results --namespace <namespace> --data @results.json (source_uri, content_sha256); the next sync writes the file
 ```
 
 Each listed file has its address, its `content_sha256`, the suite and the state of its
@@ -2080,8 +2103,8 @@ of an outage again at its next pass on the interval.
 ### A recording source
 
 A `recording` source reads transcripts, never audio or video, and nothing in Loom
-transcribes. Neither store's listing says whether a recording has a transcript, so each
-recording not stored yet costs one check. A recording without a finished transcript is
+transcribes. The store's listing does not say whether a recording has a transcript, so
+each recording not stored yet costs one check. A recording without a finished transcript is
 counted `unconverted` under `no_transcript`, not as an error: until a day after the
 meeting it is checked again whenever a listing has it, at none of the pass bound, so
 its transcript is written once the store has one; after that it is given up on, like a
@@ -2091,35 +2114,41 @@ on under `transcript_off_host`, and the token is never sent there.
 
 | `provider` | `ids`               | Credential                                                                                                                                                                   | A recording                                                                                                                         |
 | ---------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `meet`     | meeting space ids   | An OAuth `authorized_user` JSON file (`client_id`, `client_secret`, `refresh_token`) of a user who can see the spaces, granted the `meetings.space.readonly` scope only.     | One ended conference record of a space; its transcripts' entries, once every transcript's file is generated (`FILE_GENERATED`).     |
 | `zoom`     | numeric meeting ids | A server-to-server app's JSON (`account_id`, `client_id`, `client_secret`), with the read-only meeting and recording scopes only (`meeting:read…`, `cloud_recording:read…`). | One ended instance of a meeting; the `TRANSCRIPT` file (WebVTT) of its cloud recording, downloaded from the store's own hosts only. |
 
 The transcript becomes one `# mm:ss–mm:ss: <first words>` section per five minutes of
-the meeting, timed from its start, so a chunk and its citation name the minute; inside a
-section each speaker turn is a paragraph `<speaker>: <text>`. The document's address is
-the store's API address of the recording, its title `Meeting <start time>` (`meet`) or
-`Meeting <meeting id> <start time>` (`zoom`), its
-`ingested_format` `transcript`, and its revision the meeting's end (`meet`) or the
-instance's start (`zoom`): a stored transcript is not fetched again. An incremental
-listing reaches a day behind the stamp, since a store finishes a transcript some time
-after the meeting; the periodic full listing finds a later one. A `zoom` full listing
-(and probe) reads the instances that started in the last 30 days, as `meet` keeps
-conference records for 30 days, so the old instances of a long recurring meeting cost
-no check; documents written from older instances stay. A space or meeting the
-account no longer sees, or may not read, ends the turn `failed` with its status
-(`space <id>: http_404` or `http_403`) and retires nothing, while the other ids'
-recordings are written. A probe of such an id fails: `add` and `rotate` answer
-`SOURCE_UNREACHABLE` naming it, and `check` answers `reachable: false` with that summary.
+the meeting, timed from the recording's start, so a chunk and its citation name the
+minute; inside a section each speaker turn is a paragraph `<speaker>: <text>`. Beside
+that unchanged text the write stores the transcript's turn map: each turn's speaker, its
+start and end in the recording, its UTC time when the recording's start is known, and
+its paragraph's char range ([discussion contract](../architecture/discussion-contract.md)).
+The document's address is the store's API address of the recording, its title
+`Meeting <meeting id> <start time>`, its `ingested_format` `transcript`, its source date
+the meeting's start, and its revision the instance's start: a stored transcript is not
+fetched again. An incremental listing reaches a day behind the stamp, since the store
+finishes a transcript some time after the meeting; the periodic full listing finds a
+later one. A full listing (and probe) reads the instances that started in the last 30
+days, so the old instances of a long recurring meeting cost no check; documents written
+from older instances stay. A meeting the account no longer sees, or may not read, ends
+the sync pass `failed` with its status (`meeting <id>: http_404` or `http_403`) and retires
+nothing, while the other ids' recordings are written. A probe of such an id fails: `add`
+and `rotate` answer `SOURCE_UNREACHABLE` naming it, and `check` answers
+`reachable: false` with that summary.
 
-A credential whose token answer holds any scope beyond reads (for `meet`, anything but
-`meetings.space.readonly`; for `zoom`, any scope that is not `<resource>:read…`), or
+`knowledge.get` answers a transcript's `discussion`: its precision, participants and
+recording files, and with `include_turns: true` a page of 200 turns and a
+`next_turns_cursor` to read the next. In the Python SDK it is
+`agent.knowledge.get(uri, include_turns=True)`; `loom docs cat --turns <address>`
+prints each turn's speaker, offset, UTC time and text; the Library's preview lists the
+turns above the extracted text.
+
+A credential whose token answer holds any scope that is not `<resource>:read…`, or
 names no scope, is refused: `add` and `rotate` answer `CREDENTIAL_REFUSED`, `check`
 answers `reachable: false` with that summary, and a turn ends `credential_invalid`, so a
 stored credential can never change the store.
 
-A recording its store no longer lists retires nothing: both stores delete recordings
-and transcripts on their own retention schedule (a conference record after 30 days), so
-absence is not the writer asking. A recording's document goes with
+A recording its store no longer lists retires nothing: the store deletes recordings
+and transcripts on its own retention schedule, so absence is not the writer asking. A recording's document goes with
 `remove(delete_documents=true)` or `knowledge.delete`; while the store still lists it, a
 full listing writes it again. So a recording source only grows, and at
 `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` it holds back every new recording until the
@@ -2238,6 +2267,7 @@ an exact-key leg, and fuses them by reciprocal rank:
 | `block_types`       | `[]`        | Only chunks of these block types (`sql_statement`, `toml_key`, `paragraph`, `mixed`, ...).                                                                                                                                                       |
 | `collapse_sections` | `true`      | One hit per (document, section); the survivor reports `siblings_folded`.                                                                                                                                                                         |
 | `narrow_spans`      | `false`     | Also return the two-sentence `span` nearest the query, with its offsets and similarity.                                                                                                                                                          |
+| `include_turns`     | `false`     | List every cited turn of a meeting or chat hit, up to 20, instead of the first and last ([who said a passage](#who-said-a-passage-of-a-meeting-or-chat)).                                                                                        |
 | `top_k`             | `5`         | 1–100.                                                                                                                                                                                                                                           |
 | `rerank`            | `""`        | Reranker for the fused head; `""` = the deployment default, `"none"` = off.                                                                                                                                                                      |
 | `brute_force`       | `false`     | Rank this request by brute force even where a namespace's vector index is on: slower, highest recall ([how the vector leg was ranked](#how-the-vector-leg-was-ranked)).                                                                          |
@@ -2257,6 +2287,42 @@ on the page, so a hybrid search reads stored text for the hits it can return and
 for the whole of the BM25 leg's list
 ([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)). The page
 and every field of its hits are the same either way.
+
+### Who said a passage of a meeting or chat
+
+A hit of a meeting transcript or a chat carries `discussion`; any other hit carries
+`null`. It names the document's kind, title and item time, the precision of its times,
+the recording link and the number of recording files, and the turns the chunk covers:
+the first and last, or every one up to 20 with `include_turns` (`turns_truncated` says
+when there were more). `turn_count` counts them, `speakers` lists each speaker among them
+in the order they first speak, and `offset_text` says where the first starts ("12:34
+into the recording", "0:05 into recording 2 of 2"). Each turn's `char_start` and
+`char_end` count code points of the hit's `content`. With `narrow_spans` a hit lists the
+turns of its sentence window. A chunk that records no place in its document (one without
+a section) names no turn.
+
+The link a hit carries depends on its document: a meeting hit with no link of its own
+takes its recording's, which opens at the recording's start (`offset_text` says where to
+go); a chat hit's first cited turn has its message's `permalink`; a Meet export keeps its
+Drive file's link. The item time is the meeting's start (a Meet export's last change in
+Drive) or the time of the chat's last message, and it is the date the date filters and
+`order: "recent"` read.
+
+`knowledge.synthesize`'s `cited_chunks` and `knowledge.citations.check`'s `found`
+answers carry the same field (with `include_turns` on both); their ranges count the
+document's text. `context.pack` lists it per line in `discussion`, and agent text prints
+it in each line's bracket after `date=`:
+
+```text
+- [knowledge:team/https://api.zoom.us/v2/meetings/abc/recordings#00:00–05:12 source=knowledge date=2026-11-03 speaker=Ben,Ana at=14:12Z offset=12:34 link=https://zoom.us/rec/share/xyz] Ben: Drop the Redis session cache…
+```
+
+`speaker=` names the cited speakers, three at most; `at=` the UTC time the first cited
+turn starts; `offset=` where it starts in the recording (`2/0:05` for a turn in the
+second file of a meeting stopped and started); `link=` the recording, the chat message
+or the document. Each is left out when unknown, and the line's legend explains only the
+labels its lines carry. The Library's passage search shows the same speakers and times
+under each hit, with the recording's link beside the row.
 
 ### How the vector leg was ranked
 
@@ -2951,6 +3017,72 @@ searches it costs one read of the text of every chunk of the namespace and one w
 of its postings. `loom lexical-stats-rebuild` is another command: it recomputes the
 document frequencies the ranking uses and writes no postings.
 
+### Matching the namespace's glossary
+
+Experimental and off by default. A team writes its documents with terms spelled out
+("annual recurring revenue") and asks with its own aliases ("ARR"), so a lexical search
+for the alias misses the passage that spells out the term. With `glossary: true`, a
+query that names a [governed definition](../concepts/identities-and-namespaces.md#governed-definitions-in-search)
+by its term or an alias also returns the passages that hold one of the definition's
+other names.
+
+```bash
+loom call knowledge.search query="how is ARR computed" glossary:=true \
+  'glossary_namespaces:=["finance","sales"]'
+```
+
+`glossary_namespaces` lists the namespaces whose definitions are compared, at most 8
+(`@me` is the caller's personal collection); empty compares the addressed namespace's
+alone. Each must be one the caller may read: one it may not refuses the call with 403,
+as [`namespaces`](#searching) does, before anything is searched. The query is matched
+against each namespace's definitions as `memory.search` matches them for its term leg,
+under the term leg's limits for each, while the ordinary search runs. Every name the
+query holds must have the same value in each namespace that defines it; the definition
+expanded is the first named in the first namespace that names one.
+
+One more lexical pass then searches the definition's other names under the request's
+filters and namespaces, but not `match: "all"`: the passages it looks for lack the name
+the query used. It skips a name a definition promoted later took from a copy, and a
+name too short for the lexical index. It ranks by the names' words and reuses the
+query's vector, so it adds no embedder call. Of its hits, those whose text holds a
+whole name and that the ordinary hits do not hold (with `collapse_sections`, no hit of
+the same section) are added after the ordinary hits, at most a quarter of `top_k` and at
+least one. The answer stays within `top_k`: an added passage fills an empty slot, or
+takes the place of the lowest-ranked hit that neither the lexical nor the exact-key leg
+matched. A hit that matched the query's words or keys is never displaced, so a page
+full of such hits gets nothing added. Each added hit carries the name it holds in
+`glossary_name`, a field an ordinary hit does not carry, and keeps the pass's lexical
+`score`. An added hit carries no `span`. A query is recorded as a
+[knowledge gap](#knowledge-gaps) only when the ordinary hits miss it and the glossary
+adds nothing.
+
+The answer's `glossary` block says what was done. Each entry of its `definitions` is a
+receipt: the `namespace` the definition is shared in, its `memory_key`, the `version` of
+its shared copy, the `promotion_event` that wrote it and the `content_sha256` of the
+value read. `status` is one of:
+
+| Status      | Meaning                                                                                                                                                                             | Added                                 |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| `expanded`  | The compared namespaces agree on every name the query holds; `definitions` holds each namespace's copy of the definition expanded. The passages found are added, which may be none. | Up to a quarter of `top_k`, within it |
+| `no_match`  | The query names no governed definition.                                                                                                                                             | No                                    |
+| `ambiguous` | A name the query holds has different values in two compared namespaces; `definitions` holds each alternative.                                                                       | No                                    |
+| `capped`    | A compared namespace holds more than `memory_shared_definitions_max` definitions; one left unread may name it differently.                                                          | No                                    |
+| `timed_out` | Matching in a compared namespace ran out of its work bound, or was not done `memory_term_leg_wait_ms` after the ordinary search.                                                    | No                                    |
+| `failed`    | Reading a compared namespace's definitions, or the pass over the other names, failed.                                                                                               | No                                    |
+
+The answer under `capped`, `timed_out` or `failed` is the ordinary one; the search does
+not fail. Nothing is stored: each search reads the definitions and the caller's grants
+as they are then, so a definition promoted again, demoted or no longer governed, or a
+revoked grant, changes the next search. The field is not in the MCP tool listing, and a
+build that does not know it names it in `ignored_args`.
+
+Two requests are refused with 422, each message naming what to send:
+
+| Code                     | The request                  | Send instead                            |
+| ------------------------ | ---------------------------- | --------------------------------------- |
+| `GLOSSARY_NEEDS_LEXICAL` | `search_mode` is `semantic`. | `search_mode: "hybrid"` or `"lexical"`. |
+| `GLOSSARY_ORDER_RECENT`  | `order` is `recent`.         | `order: "relevance"`, or no `glossary`. |
+
 ## Reading a document
 
 Search finds a passage; three other reads cover the rest of the work with a long text:
@@ -3282,9 +3414,11 @@ Entries are separated by blanks, and an entry with a blank is quoted:
 
 A marker inside fenced code is text. Marker lines are not part of the text search
 reads. A `<!-- loom:… -->` line other than `loom:covers` draws a `bad_syntax` warning,
-except the markers Loom writes into an instruction file: `<!-- loom:learned -->`, a
+except the markers Loom writes: into an instruction file, `<!-- loom:learned -->`, a
 setup block's `<!-- loom:start … -->` and `<!-- loom:end -->`, and a memory's
-`<!-- loom:<id>.<hash> -->`. A frontmatter is never read as a heading: the section of a
+`<!-- loom:<id>.<hash> -->`; into a pull request description, the start and end markers
+of its Loom decisions block (`<!-- loom:decisions-start … -->`,
+`<!-- loom:decisions-end`). A frontmatter is never read as a heading: the section of a
 document's first heading starts after it.
 
 | Frontmatter key                                           | Value             | Effect                                                                                |
@@ -4207,6 +4341,11 @@ searches near rewritten documents then fall back to the scan.
 
 - The live version of a document is never deleted, and neither is any version of a
   document whose row has another class, or of an address that holds no document row.
+- A meeting's turn maps go with its revisions: before the chunks, the worker deletes the
+  turn map of each revision an imported document no longer serves, every one below its
+  live revision and, 90 days after a delete, the deleted revision's too. The live
+  revision keeps its map, and so does a deleted document that `knowledge.restore` can
+  still bring back.
 - `knowledge.restore` brings a deleted document back for 89 days with the version its
   delete retired, so a deleted document keeps every version for 90. A pass leaves the
   versions of a document written in the ten minutes before it began, so a restore that
@@ -4221,13 +4360,16 @@ searches near rewritten documents then fall back to the scan.
   no gap once ClickHouse has merged their rows.
 - The worker runs hourly and in bounded passes
   ([Deletes and mutations](../architecture/clickhouse.md#deletes-and-mutations)): a
-  pass sends at most 16 delete statements to the chunks and to the retirement rows,
-  and twice as many to the postings, each for one namespace. After
-  a pass that stopped at that bound or at its time budget, the next one starts
+  pass sends at most 16 lists of deletes, each for one namespace. A list of versions
+  sends one delete statement to the chunks and one to the retirement rows, and up to
+  two to the postings; a list of turn maps sends one to the turn maps and counts
+  against the same 16. Before each batch's deletes a pass ends while a mutation of the
+  chunks, the retirement rows or the turn maps is unfinished. After a pass that stopped
+  at that bound or at its time budget, the next one starts
   `LOOM_KNOWLEDGE_RETIRED_PURGE_BEHIND_INTERVAL_SECONDS` (300) later, so a backlog
-  leaves at up to 192 statements an hour to the chunks, 192 to the retirement rows and
-  384 to the postings. Its pass record on
-  `/v1/admin/workers.status` counts the versions it read, purged and kept.
+  leaves at up to 192 lists an hour. Its pass record on
+  `/v1/admin/workers.status` counts the versions it read, purged and kept, and the turn
+  maps it deleted (`turn_maps_purged`).
 
 ### Reloading a corpus
 
@@ -4289,6 +4431,15 @@ removed it, so the restored document has none) or `none`. Otherwise `reason` say
 | `revision_mismatch` | The deleted document is not at `if_revision`.                                                                      |
 | `not_restorable`    | A delete did not retire it (it has no chunks), an erasure reached its original, or one still covers it.            |
 | `expired`           | The delete is more than 89 days old.                                                                               |
+| `purged`            | The document was removed for privacy and its versions and copies deleted for good; `purge_cause` says why.         |
+
+With `purged`, `purge_cause` names what removed the document (`retention`,
+`store_deleted`, `rule`, `channel_change`, `optout` or `erasure`), `purged_at` when it
+was purged (when it was removed, while the purge is still to run), and `doc_id` the
+removed document. Restore answers it whether or not the purge has run yet,
+and before `not_found` when no row is left. A removal a legal hold deferred answers
+nothing: the document restores as any deleted one
+([decision lineage](../architecture/decision-lineage.md#purge)).
 
 Restore asks for the signature a delete leaves (chunks of the document's revision,
 listed as retired at the row's own `superseded_at`) and reads the erasure ledger
@@ -4408,8 +4559,8 @@ needs writer on both; one it cannot write answers `found: false` and moves nothi
 answer never says whether a collection it cannot reach exists. Each document is written in
 the new place with its chunks and their vectors (nothing is embedded again), its original
 file and its extraction artifact (stored again there: an original belongs to its namespace's
-sweep and erasure), its tables, its title, description, tags, author and date, as the next
-revision of its source there. It then takes the sharing of the place it went to. Where it
+sweep and erasure), its tables, a meeting's or chat's turn map, its title, description,
+tags, author and date, as the next revision of its source there. It then takes the sharing of the place it went to. Where it
 was, it is deleted as `knowledge.delete` leaves it, so `knowledge.restore` there brings it
 back (beside the moved copy).
 
@@ -4509,7 +4660,8 @@ request open:
 The `knowledge_ingest` worker then sends the original's bytes to the extractor service
 its format is routed to, which returns the extraction artifact the server checks as
 untrusted input ([document extraction](../architecture/document-extraction.md)); the
-server parses nothing itself. It stores the artifact, cuts structural chunks, embeds
+server parses nothing itself but a transcript upload, which it converts ([transcript
+uploads](#transcript-uploads)). It stores the artifact, cuts structural chunks, embeds
 them (an input this namespace already embedded under the same model keeps its stored
 vector) and publishes the next **revision** of the source: chunks first, then the
 document row, then the earlier version's chunks retired. A document row carries its
@@ -4547,6 +4699,7 @@ last change, an upload's for 7 days after it expires. A failed job names why in
 | `invalid_option`        | an unknown encoding or SQL dialect                                                                                                      |
 | `incomplete_extraction` | coverage is incomplete and `allow_partial` was off                                                                                      |
 | `no_text`               | the file holds no text to index                                                                                                         |
+| `transcript_invalid`    | a transcript upload breaks its format; `error_message` names the field first (`turns[3].end: ...`)                                      |
 | `too_large`             | the original is over the extractor's `max_bytes`, or it cut more chunks than `LOOM_KNOWLEDGE_INGEST_MAX_CHUNKS`                         |
 | `revision_conflict`     | the live revision is not `expected_revision`, or a later write of the source landed after this ingest began to publish                  |
 | `checks_required`       | a [required regression suite](regression-suites.md#a-document) holds the text; `error_message` names the hash to record results for     |
@@ -4566,14 +4719,15 @@ after `LOOM_KNOWLEDGE_INGEST_MAX_PASS_SECONDS` (15 minutes); a job cut off there
 process that stopped, runs again from its start and counts the attempt. A job that fails,
 or is cancelled, publishes nothing, so the earlier revision keeps serving.
 `knowledge.ingest_cancel` stops a pending job at once and a running one before it
-publishes; a job past its publish check finishes. The reference extractor reads Markdown,
-HTML, plain text, SQL, TOML, CSV, PDF (as laid out, its tables typed like a sheet's, and a
-scanned page read with OCR; an extractor without OCR leaves it partial, so the job needs
-`allow_partial`), DOCX, PPTX (a whiteboard photo read with OCR), XLSX (a table of
-each sheet, and its rows as passages) and Parquet (a table, a decimal's digits kept; its
-dataset holds them as [Datasets](#datasets) says); any unit of a tabular file the
-extractor could not read, or a capability it lost, such as a table cut at its budget, a
-workbook saved without its formulas' values or a Parquet column of bytes, makes the job
+publishes; a job past its publish check finishes, and so does a published transcript's
+job that waits to write its turns (`turn_map_retrying`). The reference extractor reads
+Markdown, HTML, plain text, SQL, TOML, CSV, PDF (as laid out, its tables typed like a
+sheet's, and a scanned page read with OCR; an extractor without OCR leaves it partial, so
+the job needs `allow_partial`), DOCX, PPTX (a whiteboard photo read with OCR), XLSX (a
+table of each sheet, and its rows as passages) and Parquet (a table, a decimal's digits
+kept; its dataset holds them as [Datasets](#datasets) says); any unit of a tabular file
+the extractor could not read, or a capability it lost, such as a table cut at its budget,
+a workbook saved without its formulas' values or a Parquet column of bytes, makes the job
 partial, and it needs `allow_partial`: see
 [tables](../architecture/document-extraction.md#formats-in-the-reference-extractor);
 another format fails `format_unavailable` until an extractor that declares it is
@@ -4585,8 +4739,8 @@ extractor a file of it can go to declares it, and false when none does (an inges
 most 5 s for each service's capabilities (cached a minute), and one it could not read is
 not asked again for up to a minute, until a capabilities read of it succeeds; an ingest
 sent meanwhile waits for the service and retries. `knowledge.update_metadata` with
-`reindex=true` refuses an ingested document (its chunks come from the artifact): ingest it
-again to re-index it. A chunk's context (the title, description and section breadcrumb
+`reindex=true` refuses an ingested document (its chunks come from the artifact): ingest
+it again to re-index it. A chunk's context (the title, description and section breadcrumb
 both search legs read) is filled as for `knowledge.add`.
 
 The Python and TypeScript SDKs run the two steps (TypeScript: `loom.knowledge.upload`,
@@ -4603,6 +4757,32 @@ job ends (a `TimeoutError` after `timeout_s`, 600 by default, with the job still
 status = await agent.knowledge.ingest_file("specs/q3.pdf", tags=["rfc"], allow_partial=True)
 print(status["state"], status["revision"], status["coverage"])
 ```
+
+### Transcript uploads
+
+A meeting transcript a speech-to-text vendor produced is uploaded as a `.vtt` file or a
+`.transcript.json` file (Loom's JSON form, which keeps each word's confidence), through
+the same two steps; the dashboard's **Add document** reads both names. The server
+converts them itself, so no extractor is asked and `knowledge.formats` lists
+`transcript` as available. The text is laid out as a [recording
+source's](#a-recording-source) transcript, one section per five minutes and a paragraph
+per speaker turn, and the job writes the transcript's turn map beside it, so a search hit,
+`knowledge.get` and `context.pack` name who spoke and when as they do for a synced
+meeting. A `.vtt` upload reads exactly as the same file synced from the meeting store.
+
+Words the vendor scored below `LOOM_KNOWLEDGE_TRANSCRIPT_LOW_CONFIDENCE` (0.6) are
+reported beside the text, never changed in it: a hit's `discussion.low_confidence_spans`
+gives each one's char range and offset in the recording, agent text prints them on a line
+after the passage (`Low-confidence words, check the recording: Rusk at 12:40 into the
+recording`), `loom docs cat --turns` prints them under each turn, and the Library marks
+them in the text. The marks are made when the transcript is stored: a new threshold
+applies to transcripts ingested after it. A file that breaks the format fails
+`transcript_invalid`, naming the field. A turn map that could not be written with the
+document is written by the job's next attempt (`turn_map_retrying` while it waits, the
+document already served); past `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` the job ends `ready`
+and the document cites its 5-minute sections. The format, the `.vtt` rules and recipes
+for converting a vendor's output are in [transcript
+uploads](../guides/transcript-uploads.md).
 
 ### Many files from the dashboard
 
@@ -4868,9 +5048,9 @@ a lifecycle rule expires their noncurrent versions ([backup and recovery](../ope
 
 For a one-off push of a local file, an `s3://` object or an `https://` page,
 `dev/loom_ingest.py` uploads the bytes as they are and ingests them
-([ingesting files](#ingesting-files)), so the server's extractor parses them and the CLI
-parses nothing. A folder registered as a [document source](#document-sources) is pulled
-by the server instead.
+([ingesting files](#ingesting-files)), so the server's extractor parses them (the server
+converts a [transcript upload](#transcript-uploads)) and the CLI parses nothing. A folder
+registered as a [document source](#document-sources) is pulled by the server instead.
 
 ```bash
 make ingest FILE=docs/runbook.md TAGS=ops,runbooks      # wraps dev/loom_ingest.py
@@ -4889,7 +5069,8 @@ python dev/loom_ingest.py https://example.com/page.html --dry-run
 
 It reads the token from `--token`, `LOOM_API_KEY`, `~/.loom/config.json` or `~/.loom/token`, the
 server from `--base-url` or `LOOM_BASE_URL`, and defaults `--namespace` to the token's first
-namespace, `--title` to the file name less its extension and `--source-uri` to `file://<absolute path>`.
+namespace, `--title` to the file name less its extension (for a `.transcript.json` file, to the
+file's own `title`, else its name) and `--source-uri` to `file://<absolute path>`.
 Each ingest publishes the source's next revision. The CLI waits for each job (`--timeout`,
 600 seconds) and prints its revision, chunks, format and warnings, or its `error_code`
 when it failed; `--no-wait` prints the job's id instead. `--format` names a format the file

@@ -12,7 +12,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 
 use crate::client::{pacing_delay, request_id, send};
-use crate::session_protection::Unchecked;
+use crate::session_protection::{decode_answer, Unchecked};
 use crate::{ApiError, CallFailure, CallMetadata, CallOptions, CallResult, Client, Error};
 
 /// The route that serves a stored document's own bytes.
@@ -498,7 +498,7 @@ impl Client {
         } else {
             &data.bytes[..]
         };
-        match serde_json::from_slice(source) {
+        match decode_answer(source) {
             Ok(data) => Ok(CallResult { data, metadata }),
             Err(source) => {
                 log::error!(target: "clickhouse_loom", "{route} invalid_response status={} attempts={} rid={}", data.status, metadata.attempts, metadata.request_id);

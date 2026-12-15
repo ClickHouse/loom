@@ -7,17 +7,34 @@
 // recorded.
 //
 //   node run-ledger-session.mjs --plugin claude-code|codex --server <url>
-//     --org <org> --namespace <ns> --scenario ledger --report <file>
+//     --org <org> --namespace <ns> --scenario ledger|overlap-a|overlap-b|questions
+//     [--branch <name>] --report <file>
 //
-// LOOM_API_KEY holds the token. Scenario `ledger`: a prompt, a permission
+// LOOM_API_KEY holds the token; the checkout is on `--branch` (default fix/f1).
+// Scenario `ledger`: a prompt, a permission
 // prompt, a test run that fails after it, the same run failing again and then
-// passing, a reply that ends the turn, the session's end. After each step the
-// session drains and the run is read with run.get (straight from the server,
-// so the read is not one of the session's requests). The report is
+// passing, a `git commit`, a `gh pr create` that prints a pull request of the
+// checkout's origin, a reply that ends the turn, the session's end. After each
+// step the session drains and the run is read with run.get (straight from the
+// server, so the read is not one of the session's requests). The report is
 // {session_id, run_id, nonce, requests: [{at_ms, path, body}], outputs:
 // {<event>: stdout}, states: {<step>: run.get's state}, checks: {<step>:
-// run.get's checks and check_runs}}, the steps being prompt, permission, tool,
-// checks, stop and end; `nonce` is in the reply's first sentence.
+// run.get's checks and check_runs}, codes: {<step>: run.get's code}, active:
+// run.active's answer for the pull request after the end}, the steps being
+// prompt, permission, tool, checks, commit, pr, stop and end; `nonce` is in
+// the reply's first sentence.
+//
+// Scenario `overlap-a`: a prompt, an edit of src/billing.py and a reply, and
+// no session end, so the run stays active. Scenario `overlap-b`: a prompt, an
+// edit of src/billing.py, an edit of src/notes.py, a reply and the session's
+// end. Their report also has `edits: {billing, notes}`, what the hooks
+// printed before each edit (PreToolUse), and `marks: {billing, notes}`, the
+// ms each edit's PreToolUse started and `<file>_after` its PostToolUse.
+//
+// Scenario `questions`: five session starts, whose outputs are the report's
+// `starts`, then a prompt; under Claude Code the agent asks the person one
+// question with AskUserQuestion, which the person answers, and the run's
+// decisions are read after it (`decisions: {asked}`); then the session's end.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -36,8 +53,21 @@ const CX = path.join(CC, "..", "codex-plugin");
 export const ORIGIN = "https://github.com/loom-e2e/app.git";
 // A flusher job, or a payload handed to the recording launcher.
 const JOB_RE = /^loom-(?:record-\w+|flush)-\d+-\d+\.json$/;
+const SCENARIOS = ["ledger", "overlap-a", "overlap-b", "questions"];
 const USAGE =
-  "usage: run-ledger-session.mjs --plugin claude-code|codex --server <url> --org <org> --namespace <ns> --scenario ledger --report <file>";
+  "usage: run-ledger-session.mjs --plugin claude-code|codex --server <url> --org <org> --namespace <ns> " +
+  "--scenario ledger|overlap-a|overlap-b|questions [--branch <name>] --report <file>";
+// The question of the `questions` scenario and the label the person picks.
+const ASKED = {
+  question: "Which retry policy should the export job use?",
+  header: "Retries",
+  options: [
+    { label: "Exponential backoff", description: "spreads the load the upstream rate-limits" },
+    { label: "Fixed 30 s", description: "simpler to reason about" },
+  ],
+  multiSelect: false,
+};
+const PICKED = "Exponential backoff";
 
 function parseArgs(argv) {
   const out = {};
@@ -46,9 +76,9 @@ function parseArgs(argv) {
     if (!key || argv[i + 1] === undefined) throw new Error(`bad argument ${argv[i]}`);
     out[key] = argv[i + 1];
   }
-  const known = ["claude-code", "codex"].includes(out.plugin) && out.scenario === "ledger";
+  const known = ["claude-code", "codex"].includes(out.plugin) && SCENARIOS.includes(out.scenario);
   if (!known || !out.server || !out.org || !out.namespace || !out.report) throw new Error(USAGE);
-  return out;
+  return { branch: "fix/f1", ...out };
 }
 
 /** Logs each request as it arrives and forwards it to `target` unchanged. */
@@ -94,28 +124,29 @@ async function recorder(target) {
   };
 }
 
-/** A home, a temp directory and a checkout on a branch, its origin `ORIGIN`
+/** A home, a temp directory and a checkout on `branch`, its origin `ORIGIN`
  *  with a default branch, so the hooks find a repository, HEAD and merge base. */
-function sandbox() {
+function sandbox(branch) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-run-ledger-")));
   const box = { dir, home: path.join(dir, "home"), tmp: path.join(dir, "tmp"), cwd: path.join(dir, "work") };
   for (const d of [path.join(box.home, ".loom"), box.tmp, path.join(box.cwd, "src")])
     fs.mkdirSync(d, { recursive: true });
   fs.writeFileSync(path.join(box.cwd, "src", "app.py"), "def f1():\n    return 1\n");
-  const git = (...a) =>
-    execFileSync("git", ["-c", "user.name=e2e", "-c", "user.email=e2e@example.com", ...a], {
-      cwd: box.cwd,
-      stdio: "ignore",
-    });
+  fs.writeFileSync(path.join(box.cwd, "src", "billing.py"), "RATE = 1\n");
+  fs.writeFileSync(path.join(box.cwd, "src", "notes.py"), "NOTE = 1\n");
+  const git = (...a) => execFileSync("git", a, { cwd: box.cwd, stdio: "ignore" });
   git("init", "-q", "-b", "main");
+  // The checkout's own committer: the hooks report only the commits it made.
+  git("config", "user.name", "e2e");
+  git("config", "user.email", "e2e@example.com");
   git("remote", "add", "origin", ORIGIN);
   git("add", "-A");
   git("commit", "-q", "-m", "base");
   git("update-ref", "refs/remotes/origin/main", "HEAD");
   git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
-  git("checkout", "-q", "-b", "fix/f1");
+  git("checkout", "-q", "-b", branch);
   git("commit", "-q", "--allow-empty", "-m", "work");
-  return { ...box, transcript: path.join(dir, "session.jsonl") };
+  return { ...box, git, transcript: path.join(dir, "session.jsonl") };
 }
 
 /** No job file in two looks a second apart and nothing in flight, then six seconds more. */
@@ -141,8 +172,8 @@ async function main() {
   const manifest = cx ? codexManifest(read) : read;
   const token = process.env.LOOM_API_KEY || "";
   const rec = await recorder(opts.server);
-  const box = sandbox();
-  const sid = `ledger-${opts.plugin}-${randomUUID()}`;
+  const box = sandbox(opts.branch);
+  const sid = `${opts.scenario}-${opts.plugin}-${randomUUID()}`;
   const nonce = `loom-ledger-${randomUUID().replaceAll("-", "")}`;
   const env = hostEnv({
     PATH: process.env.PATH,
@@ -184,49 +215,142 @@ async function main() {
     for (const d of done) {
       if (d.code !== 0 || d.stderr.trim()) throw new Error(`${d.script} ${event}: exit ${d.code} ${d.stderr}`);
     }
-    outputs[event] = (outputs[event] || "") + done.map((d) => d.stdout).join("");
+    const stdout = done.map((d) => d.stdout).join("");
+    outputs[event] = (outputs[event] || "") + stdout;
+    return stdout;
   };
   const states = {};
   const checks = {};
+  const codes = {};
+  const decisions = {};
+  const starts = [];
+  let active = null;
   let runId = "";
+  // An op asked of the server straight, not through the session's recorder.
+  const ask = async (op, body) => {
+    const r = await fetch(new URL(`/v1/${op}`, opts.server), {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ org: opts.org, namespace: opts.namespace, ...body }),
+    });
+    return r.ok ? await r.json() : {};
+  };
   const snapshot = async (step) => {
     await drained(box, rec);
     runId ||= readRunState(sid, box.tmp).run_id || "";
-    const r = await fetch(new URL("/v1/run.get", opts.server), {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-      body: JSON.stringify({ org: opts.org, namespace: opts.namespace, run_id: runId }),
-    });
-    const got = r.ok ? await r.json() : {};
+    const got = await ask("run.get", { run_id: runId });
     states[step] = got.state ?? null;
     checks[step] = { checks: got.checks ?? [], check_runs: got.check_runs ?? [] };
+    codes[step] = got.code ?? null;
+    decisions[step] = got.decisions ?? [];
   };
-  const shell = cx
-    ? { tool: "shell", input: { command: ["bash", "-lc", "python3 -m pytest -q"] } }
-    : { tool: "Bash", input: { command: "python3 -m pytest -q", description: "run the tests" } };
-  // One test run: Claude Code runs PostToolUseFailure for a command that
+  const shellOf = (command) =>
+    cx
+      ? { tool: "shell", input: { command: ["bash", "-lc", command] } }
+      : { tool: "Bash", input: { command, description: "run the command" } };
+  const tests = "python3 -m pytest -q";
+  const shell = shellOf(tests);
+  // One shell call: Claude Code runs PostToolUseFailure for a command that
   // failed, with its output in `error`; Codex runs PostToolUse with the output
   // text alone, whatever the status.
   let calls = 0;
-  const testRun = async (output, failed) => {
+  const shellRun = async (command, output, failed = false) => {
+    const { tool, input } = shellOf(command);
     calls += 1;
-    const call = {
-      tool_name: shell.tool,
-      tool_input: shell.input,
-      tool_use_id: `${cx ? "call" : "toolu"}_e2e_${calls}`,
-    };
+    const call = { tool_name: tool, tool_input: input, tool_use_id: `${cx ? "call" : "toolu"}_e2e_${calls}` };
     const [event, result] = cx
       ? ["PostToolUse", { tool_response: output }]
       : failed
         ? ["PostToolUseFailure", { error: `Exit code 1\n${output}` }]
         : ["PostToolUse", { tool_response: { stdout: output, stderr: "", interrupted: false } }];
-    await fire("PreToolUse", call, shell.tool);
-    await fire(event, { ...call, ...result }, shell.tool);
+    await fire("PreToolUse", call, tool);
+    await fire(event, { ...call, ...result }, tool);
   };
+  const testRun = (output, failed) => shellRun(tests, output, failed);
   const failing = "..F\n==== 1 failed, 2 passed in 0.03s ====\n";
   const reply = `Fixed f1 for ${nonce}. The tests pass.`;
+  const edits = {};
+  const marks = {};
+  // One edit of src/<name>.py, made in the checkout between its PreToolUse and
+  // its PostToolUse: Claude Code's Edit, Codex's apply_patch.
+  const edit = async (name, before, after) => {
+    const rel = `src/${name}.py`;
+    const { tool, input, response } = cx
+      ? {
+          tool: "apply_patch",
+          input: { input: `*** Begin Patch\n*** Update File: ${rel}\n@@\n-${before}\n+${after}\n*** End Patch\n` },
+          response: `Success. Updated the following files:\nM ${rel}\n`,
+        }
+      : {
+          tool: "Edit",
+          input: { file_path: path.join(box.cwd, rel), old_string: before, new_string: after },
+          response: { filePath: path.join(box.cwd, rel), success: true },
+        };
+    calls += 1;
+    const call = { tool_name: tool, tool_input: input, tool_use_id: `${cx ? "call" : "toolu"}_e2e_${calls}` };
+    marks[name] = Date.now();
+    edits[name] = await fire("PreToolUse", call, tool);
+    fs.writeFileSync(path.join(box.cwd, rel), `${after}\n`);
+    marks[`${name}_after`] = Date.now();
+    await fire("PostToolUse", { ...call, tool_response: response }, tool);
+  };
+  const prompted = async (prompt) => {
+    await fire("SessionStart", { source: "startup" });
+    await fire("UserPromptSubmit", { prompt });
+    if (!cx) row("user", { role: "user", content: prompt });
+    await snapshot("prompt");
+  };
+  const replied = async (text) => {
+    if (!cx) {
+      const usage = { input_tokens: 10, output_tokens: 5 };
+      row("assistant", {
+        id: "msg_1",
+        model: "claude-e2e",
+        role: "assistant",
+        content: [{ type: "text", text }],
+        usage,
+      });
+    }
+    await fire("Stop", { stop_hook_active: false, last_assistant_message: text });
+    await snapshot("stop");
+  };
 
   try {
+    if (opts.scenario === "questions") {
+      // One notice for the person a start: those due before the questions' go first.
+      for (let i = 0; i < 5; i++) starts.push(await fire("SessionStart", { source: "startup" }));
+      await fire("UserPromptSubmit", { prompt: "add retries to the export job" });
+      if (!cx) {
+        row("user", { role: "user", content: "add retries to the export job" });
+        await snapshot("prompt");
+        const call = { tool_name: "AskUserQuestion", tool_input: { questions: [ASKED] }, tool_use_id: "toolu_e2e_ask" };
+        await fire("PreToolUse", call, "AskUserQuestion");
+        const response = { questions: [ASKED], answers: { [ASKED.question]: PICKED } };
+        await fire("PostToolUse", { ...call, tool_response: response }, "AskUserQuestion");
+        await snapshot("asked");
+      }
+      await fire("SessionEnd", { reason: "exit" });
+      await snapshot("end");
+      return;
+    }
+    if (opts.scenario === "overlap-a") {
+      await prompted("raise the billing rate");
+      await edit("billing", "RATE = 1", "RATE = 2");
+      await snapshot("billing");
+      await replied("Raised the billing rate.");
+      return;
+    }
+    if (opts.scenario === "overlap-b") {
+      await prompted("raise the billing rate and add a note");
+      await edit("billing", "RATE = 1", "RATE = 3");
+      await snapshot("billing");
+      await edit("notes", "NOTE = 1", "NOTE = 2");
+      await snapshot("notes");
+      await replied("Raised the billing rate and added a note.");
+      await fire("SessionEnd", { reason: "exit" });
+      await snapshot("end");
+      return;
+    }
     await fire("SessionStart", { source: "startup" });
     const prompt = "fix f1 so it returns two";
     await fire("UserPromptSubmit", { prompt });
@@ -239,6 +363,14 @@ async function main() {
     await testRun(failing, true);
     await testRun("...\n==== 3 passed in 0.02s ====\n", false);
     await snapshot("checks");
+    // The commit is made in the checkout before its PostToolUse, as the
+    // shell call made it: the hooks only watch the call.
+    fs.writeFileSync(path.join(box.cwd, "src", "app.py"), "def f1():\n    return 2\n");
+    box.git("commit", "-q", "-am", "Return two from f1");
+    await shellRun('git commit -am "Return two from f1"', "[fix/f1 5d1e2f3] Return two from f1\n 1 file changed\n");
+    await snapshot("commit");
+    await shellRun("gh pr create --fill", "Creating pull request for fix/f1\nhttps://github.com/loom-e2e/app/pull/7\n");
+    await snapshot("pr");
     if (!cx) {
       const usage = { input_tokens: 10, output_tokens: 5 };
       row("assistant", {
@@ -253,11 +385,30 @@ async function main() {
     await snapshot("stop");
     await fire("SessionEnd", { reason: "exit" });
     await snapshot("end");
+    active = await ask("run.active", {
+      repos: ["github.com/loom-e2e/app"],
+      pr_number: 7,
+      closed_within_seconds: 86400,
+    });
   } finally {
     rec.close();
     fs.writeFileSync(
       opts.report,
-      JSON.stringify({ session_id: sid, run_id: runId, nonce, requests: rec.requests, outputs, states, checks }),
+      JSON.stringify({
+        session_id: sid,
+        run_id: runId,
+        nonce,
+        requests: rec.requests,
+        outputs,
+        states,
+        checks,
+        codes,
+        active,
+        edits,
+        marks,
+        decisions,
+        starts,
+      }),
     );
     fs.rmSync(box.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }

@@ -36,6 +36,7 @@ from server.core.errors import (
 from server.core.tag_sql import list_tag_filter
 from server.embedding import get_embedder
 from server.knowledge.api.models_anchors import DraftOut, MarkOut
+from server.knowledge.api.models_discussion import DiscussionDocument
 from server.knowledge.api.models_knowledge import (
     HiddenPassageOut,
     KnowledgeGetInput,
@@ -51,6 +52,7 @@ from server.knowledge.api.models_knowledge import (
 from server.knowledge.app import (
     anchor_views,
     copy_freshness,
+    discussion_hits,
     document_rules,
     drafts,
     hidden_reads,
@@ -92,6 +94,7 @@ from server.knowledge.domain.text_owner import text_owner
 from server.knowledge.store import document_parses
 from server.memory.app.read_receipts import note_document
 from server.observability import degradations
+from server.observability.budget_shape import note_budget_shape
 from server.operations.read_projection import resolve as _resolve_projection
 
 if TYPE_CHECKING:
@@ -931,16 +934,15 @@ def _outline_output(
 async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     """Fetch an ordinary document or one current, admitted source copy, whole or the
     `lines` asked; with `known_as_of` or `revision`, the namespace's own document as
-    recorded then (`past_time.get_past`)."""
+    recorded then (`past_time.get_past`). A meeting or chat document answers its
+    `discussion`, with a page of turns when `include_turns`."""
     from server.knowledge.app import past_time, source_access, source_documents
 
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
     past = input.known_as_of is not None or input.revision is not None
-    if input.lines is not None:
-        if past:
-            raise PastTimeUnsupportedError(doc_lines.LINES_PAST_TIME)
-        doc_lines.check_range(input.lines.start, input.lines.end)
+    _check_turns(input, past=past)
+    _check_lines(input, past=past)
     if past:  # marks describe the document now: a read of the past carries none
         return await past_time.get_past(input)
     key = (input.namespace, input.source_uri)
@@ -987,19 +989,26 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
                 lines=input.lines,
                 include_hidden=input.include_hidden,
             )
+        _price_turn_read(input, row)
+        # A stale cursor is refused here, before any read the gather starts.
+        start = discussion_hits.turns_start(row, input.turns_cursor) if row is not None else 0
         reads = None if mirrored else await _draft_reads(drafts_task)  # a copy holds none
+        # The turn map is read beside the marks or the replacers, not after them.
         if row is not None and row.superseded_at is None:
             stored = (row.namespace, row.source_uri)  # a mirrored copy's marks are its own
             here = row.namespace == input.namespace
-            page, rules = await asyncio.gather(
+            page, rules, output.discussion = await asyncio.gather(
                 _page_marks(input.org, stored, marks_task if stored == key else None),
                 _review_rules(input.org, row.namespace, rules_task if here else None),
+                _discussion(input, row, start),
             )
             _living(output, row, page, rules, reads)
         else:  # a deleted address names its replacer, as after a rename; it has no marks
             _drop(marks_task)
             _drop(rules_task)
-            replacers = await links_read.replacers(input.org, [key])
+            replacers, output.discussion = await asyncio.gather(
+                links_read.replacers(input.org, [key]), _discussion(input, row, start)
+            )
             output.replaced_by = links_read.replaced_by_out(replacers.get(key))
         if not mirrored:  # a mirrored copy holds no drafts
             await _drafts(input.org, output, row, reads)
@@ -1041,6 +1050,61 @@ async def _drafts(
         degradations.partial("knowledge.get", "drafts_unread", error_summary(e))
         return
     output.your_draft, output.draft, output.drafts = served.your_draft, served.draft, served.drafts
+
+
+async def _discussion(
+    input: KnowledgeGetInput, row: DocumentRow | None, start: int
+) -> DiscussionDocument | None:
+    """The meeting or chat fields of the row the read answers, its turns from `start`
+    with `include_turns`; None without a row. A failed map read fails a read that asked
+    for turns, which an answer without them would misstate; any other read answers
+    without `discussion`, and `degraded` names `discussion_unread`."""
+    if row is None:
+        return None
+    try:
+        return await discussion_hits.document_discussion(
+            input.org, row, include_turns=input.include_turns, start=start
+        )
+    except Exception as e:  # a failed map read must not fail a get that asked for no turns
+        if input.include_turns:
+            raise
+        degradations.partial("knowledge.get", "discussion_unread", error_summary(e))
+        return None
+
+
+def _price_turn_read(input: KnowledgeGetInput, row: DocumentRow | None) -> None:
+    """Note the budget shape of a read of a meeting or chat document, which reads its turn
+    map: `turns` with `include_turns`, else `discussion`. Any other read keeps the op's
+    budget. Noted in the request's context: the gathered map read runs in a task, with its
+    own."""
+    if row is not None and discussion_hits.kind_of(row):
+        note_budget_shape(
+            discussion_hits.TURNS_SHAPE if input.include_turns else discussion_hits.DISCUSSION_SHAPE
+        )
+
+
+def _check_lines(input: KnowledgeGetInput, *, past: bool) -> None:
+    """Refuse `lines` at a past time, and a range `doc_lines.check_range` refuses."""
+    if input.lines is None:
+        return
+    if past:
+        raise PastTimeUnsupportedError(doc_lines.LINES_PAST_TIME)
+    doc_lines.check_range(input.lines.start, input.lines.end)
+
+
+def _check_turns(input: KnowledgeGetInput, *, past: bool) -> None:
+    """Refuse a request for turns the read cannot serve: at a past time, with `lines`
+    (turn ranges count the whole text) and a cursor without `include_turns`."""
+    if not input.include_turns and input.turns_cursor is None:
+        return
+    if past:
+        raise PastTimeUnsupportedError(discussion_hits.INCLUDE_TURNS_PAST_TIME)
+    if input.lines is not None:
+        raise ValidationError(
+            discussion_hits.INCLUDE_TURNS_WITH_LINES, reason="include_turns_with_lines"
+        )
+    if not input.include_turns:
+        raise ValidationError(discussion_hits.TURNS_CURSOR_ALONE, reason="turns_cursor_alone")
 
 
 def _drop(task: asyncio.Task[Any]) -> None:
@@ -1364,11 +1428,15 @@ def corpus_chunk(
     stored_at: tuple[str, str] | None = None,
 ) -> CorpusChunk:
     """One chunk as a model reads it: its text, led by its hidden-text label when the
-    original hid it. `stored_at`: a mirrored copy's mirror row (`CorpusChunk.stored_at`)."""
+    original hid it, and where its stored text stands in the document's text.
+    `stored_at`: a mirrored copy's mirror row (`CorpusChunk.stored_at`)."""
     from server.memory.domain.corpus_synthesis import CorpusChunk
 
     meta = read_structure(chunk_metadata)
     text = str(content or "")
+    # A chunk records its place only with a section path; without one the 0 read back
+    # is no place (`search._structure`).
+    start = meta.char_start if meta.section_path else -1
     return CorpusChunk(
         source_uri=source_uri,
         idx=int(idx),
@@ -1377,4 +1445,6 @@ def corpus_chunk(
         revision=meta.revision,
         locator=meta.locator,
         stored_at=stored_at,
+        char_start=start,
+        char_end=start + len(text) if start >= 0 else -1,
     )

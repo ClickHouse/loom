@@ -43,6 +43,7 @@ from server.knowledge.api.models_anchors import (
     ReplacedByOut,
     ReplacesOut,
 )
+from server.knowledge.api.models_discussion import DiscussionDocument, DiscussionHit
 from server.knowledge.api.models_legal_holds import omit_none
 from server.knowledge.api.models_live_search import KnowledgeLiveResults, LiveSourceRef
 from server.knowledge.api.models_query import (
@@ -53,6 +54,7 @@ from server.knowledge.api.models_query import (
 from server.knowledge.domain.anchor_grammar import ScopeVia
 from server.knowledge.domain.answer_plan import CALCULATION_SOURCE
 from server.knowledge.domain.datasets import DatasetType
+from server.knowledge.domain.discussion import TURNS_CURSOR_CHARS, CitedSpan, Kind
 from server.knowledge.domain.document_links import DERIVED_FROM_MAX, REPLACES_MAX
 from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
 from server.knowledge.domain.drafts import NOTE_CHARS_MAX
@@ -165,7 +167,7 @@ class KnowledgeAddInput(BaseModel):
     # draft) and shown to reviewers.
     change_note: str = Field(default="", max_length=NOTE_CHARS_MAX)
     # Under Agent drafts: the content_sha256 of your open draft of this document, which
-    # this write then replaces.
+    # this write then replaces. Omitting `derived_from` or `replaces` keeps the draft's.
     expected_draft_sha256: str | None = Field(default=None, min_length=64, max_length=64)
 
 
@@ -332,6 +334,8 @@ class _SearchHit(BaseModel):
         if self.since is None:
             for name in _PAST_TIME_HIT_FIELDS:
                 data.pop(name, None)
+        if not self.glossary_name:
+            data.pop("glossary_name", None)  # only a hit the glossary added carries it
         return data
 
     use_guidance: UseGuidance | None = None
@@ -351,6 +355,9 @@ class _SearchHit(BaseModel):
     # When the document's source last changed, ISO 8601 in UTC, as its `metadata` holds
     # it under `source_modified_at`; None when it holds none, or no such time.
     source_modified_at: str | None = None
+    # Who said the cited text and when, for a chunk of a meeting or chat; null for any
+    # other document.
+    discussion: DiscussionHit | None = None
     # Where in the document this chunk sits: the heading
     # breadcrumb as a list and as "A > B > C". Empty for unstructured text.
     section_path: list[str] = Field(default_factory=list)
@@ -399,6 +406,9 @@ class _SearchHit(BaseModel):
     # The query's identifier-shaped terms this chunk defines or reads (a table, a TOML
     # key path), from the exact-key leg of a hybrid search; empty otherwise.
     keys_matched: list[str] = Field(default_factory=list)
+    # With `glossary`: the name of the query's definition this passage holds, which
+    # brought it in after the ordinary hits; absent on an ordinary hit.
+    glossary_name: str = ""
     # True when the section is unanswered questions alone, or dated notes with no decision.
     noise: bool = False
     # For a chunk of a document a source's worker uploaded or an MCP worker source
@@ -452,6 +462,11 @@ class _SearchHit(BaseModel):
     _context: str = PrivateAttr(default="")
     # A mirrored chunk's stored document, `(mirror, source_uri)`; not served.
     _stored_at: tuple[str, str] | None = PrivateAttr(default=None)
+    # Where the chunk's text starts in its document's text, -1 when the chunk records no
+    # place; and whether the document is a meeting or a chat (`discussion_kind`, '' for
+    # neither, None before its row is read). Not served: they place `discussion`.
+    _char_start: int = PrivateAttr(default=-1)
+    _discussion_kind: Kind | Literal[""] | None = PrivateAttr(default=None)
     # The document's date a search ordered by date sorted this hit by; not served.
     _dated_at: datetime | None = PrivateAttr(default=None)
     # The document version of the chunk the hit serves: with the date and the address,
@@ -530,6 +545,9 @@ class KnowledgeSearchInput(BaseModel):
     # fact reads a sentence instead of a 1,500-character section. One extra
     # batched embed call over the returned hits' windows; the chunk is kept.
     narrow_spans: bool = False
+    # List every cited turn of a meeting or chat hit, up to 20, instead of the first and
+    # last; default false.
+    include_turns: bool = False
     # Keep one hit per (document, section): the best-ranked chunk represents
     # its section and reports how many siblings it folded. Chunks without a
     # section (headless documents) are never folded. False returns raw chunks.
@@ -572,6 +590,15 @@ class KnowledgeSearchInput(BaseModel):
     # explicit `namespace_scope: "all_mine"`, `order: "recent"`, `cursor` and
     # `live_sources` are refused with it. None = what is held now.
     known_as_of: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # Experimental: also return, after the hits, passages that hold another name of a
+    # governed definition the query names (docs/features/knowledge.md). Default off.
+    glossary: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # With `glossary`: the namespaces whose definitions are compared (at most 8, `@me` the
+    # caller's personal collection), each one the caller may read, else the call is
+    # refused (403). Empty = `namespace` alone.
+    glossary_namespaces: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(
+        default_factory=list, max_length=8, json_schema_extra=MCP_HIDDEN
+    )
     live_sources: list[LiveSourceRef] = Field(
         default_factory=list,
         max_length=3,
@@ -594,6 +621,12 @@ class KnowledgeSearchInput(BaseModel):
         if len(set(named)) != len(named):
             raise ValueError("live_sources names a source more than once")
         return v
+
+    @model_validator(mode="after")
+    def _glossary_namespaces_need_glossary(self) -> KnowledgeSearchInput:
+        if self.glossary_namespaces and not self.glossary:
+            raise ValueError("glossary_namespaces needs glossary: true")
+        return self
 
     @field_validator("source_classes")
     @classmethod
@@ -634,12 +667,43 @@ class VectorIndexSkip(BaseModel):
     reason: str
 
 
+class GlossaryDefinition(BaseModel):
+    # The governed definition a search applied: the namespace it is shared in, its key,
+    # the revision of its shared copy, the promotion that wrote that copy and the
+    # SHA-256 of the value read.
+    namespace: str
+    memory_key: str
+    version: int
+    promotion_event: str
+    content_sha256: str
+
+
+GlossaryStatus = Literal["expanded", "no_match", "ambiguous", "capped", "timed_out", "failed"]
+
+
+class GlossaryResult(BaseModel):
+    # What `glossary` did: `expanded` (the compared namespaces agree on every name the
+    # query holds; passages that hold the definition's other names were added within
+    # `top_k`, which may be none), `no_match` (the query names no governed definition),
+    # `ambiguous` (a name the query holds has different values in two compared
+    # namespaces), `capped` (a compared
+    # namespace holds more than `memory_shared_definitions_max` definitions), `timed_out`
+    # (matching ran out of its work bound or past `memory_term_leg_wait_ms`) or `failed`
+    # (reading a compared namespace's definitions, or the pass over the other names,
+    # failed). Nothing is added but under `expanded`.
+    status: GlossaryStatus
+    # `expanded`: the definition applied, one entry per compared namespace that holds it
+    # with the same value. `ambiguous`: each alternative. Empty otherwise.
+    definitions: list[GlossaryDefinition] = Field(default_factory=list)
+
+
 class KnowledgeSearchOutput(BaseModel):
     # Hits best first (empty when nothing matched): when `reranked_by` is set, the
     # reranked head in the reranker's order, then the rest by `score`; else by `score`
     # (then similarity). With `knowledge_noise_filter` on, noise sections then move
     # below the hits close to the query. With `order: "recent"`: one hit per document,
     # newest first by the document's date, then namespace and `source_uri` descending.
+    # With `glossary`, the passages it adds follow, each with its `glossary_name`.
     results: list[_SearchHit]
     # The reranker that ordered `results`; empty when no reranker ran, it failed, it ran
     # past its time limit, or it kept the fused order.
@@ -683,6 +747,20 @@ class KnowledgeSearchOutput(BaseModel):
     # What the served hits' code states compare and, when a repository document's section
     # is marked, that a branch fix clears at the merge; '' when no hit names code.
     code_note: str = ""
+    # What the request's `glossary` did; absent when the request did not send it.
+    glossary: GlossaryResult | None = None
+    # Not on the wire: the query's vector, which the glossary's pass reuses, and whether
+    # these hits miss the query (a knowledge gap), which the glossary judges again.
+    _query_vec: list[float] = PrivateAttr(default_factory=list)
+    _missed: bool = PrivateAttr(default=False)
+
+    @property
+    def query_vec(self) -> list[float]:
+        return self._query_vec
+
+    @property
+    def missed(self) -> bool:
+        return self._missed
 
     @model_serializer(mode="wrap")
     def _drop_absent_live(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -696,6 +774,8 @@ class KnowledgeSearchOutput(BaseModel):
         # `coverage` only on an answer to a request that sent `known_as_of`.
         if self.coverage is None:
             data.pop("coverage", None)
+        if self.glossary is None:
+            data.pop("glossary", None)
         return data
 
 
@@ -766,8 +846,8 @@ class _KnowledgeEntryRefusal(BaseModel):
     # required regression suite holds, `LOCKED` for new text on a repository's document
     # or an agent's write that a protected document refuses, `AUTH_INSUFFICIENT`
     # (`review_required`) for an agent's entry Agent drafts would hold that sends
-    # `derived_from` or `replaces`, `DRAFT_LIMIT` past the drafts limits, `OVERLOADED`
-    # when the review settings changed meanwhile.
+    # `replaces: []` or names one over a document no write numbered, `DRAFT_LIMIT` past
+    # the drafts limits, `OVERLOADED` when the review settings changed meanwhile.
     code: str
     # That error's `reason`; '' when it has none.
     reason: str = ""
@@ -897,12 +977,23 @@ class KnowledgeGetInput(BaseModel):
     # Also return the passages the original hid, each listed in hidden_passages. A
     # person's token over HTTP only; refused to agents and over MCP.
     include_hidden: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Also return every turn of a meeting or chat document, 200 a page, in
+    # `discussion.turns`, each with its char range in the whole document's text; false
+    # returns the discussion fields without turns. Not with `known_as_of` or `revision`
+    # (PAST_TIME_UNSUPPORTED), nor with `lines`, whose slice the ranges would not count
+    # (VALIDATION_FAILED).
+    include_turns: bool = False
+    # The `discussion.next_turns_cursor` of the page before, to read the next 200 turns;
+    # needs include_turns. Unset reads the first page.
+    turns_cursor: str | None = Field(default=None, max_length=TURNS_CURSOR_CHARS)
 
     # Agent drafts
 
     # `mine`: also serve your open draft of this document with its text.
     draft: Literal["mine"] | None = None
-    # A writer reads this draft of the document with its text.
+    # Read this draft of the document with its text: a writer of the namespace, its author,
+    # or, for a draft with `drafted_from: "code"` on a repository's trunk, any reader of
+    # the trunk.
     draft_id: str | None = Field(default=None, min_length=36, max_length=36)
 
 
@@ -1062,6 +1153,9 @@ class KnowledgeSynthesizeInput(BaseModel):
     # Cap on map calls; a corpus needing more is answered from the first
     # `max_windows` windows and `truncated` is set.
     max_windows: int = Field(default=64, ge=1, le=512)
+    # List every turn each cited chunk of a meeting or chat covers, up to 20, in
+    # `cited_chunks[i].discussion`, instead of the first and last; default false.
+    include_turns: bool = False
     # Hidden text
     # Also read the chunks whose text the original hid, each led by its label. A person's
     # token over HTTP only; refused to agents and over MCP.
@@ -1099,6 +1193,11 @@ class _CitedChunk(BaseModel):
     # The worst state of the code the chunk's section describes, as on knowledge hits; ''
     # when the section tracks no code.
     code_state: SectionCodeState = ""
+    # Who said the chunk's text and when, for a chunk of a meeting or chat, each turn's
+    # char range in the document's text; null for any other document.
+    discussion: DiscussionHit | None = None
+    # The chunk's place in its stored document, which places `discussion`; not served.
+    _cited: CitedSpan | None = PrivateAttr(default=None)
 
 
 class KnowledgeSynthesizeOutput(BaseModel):
@@ -1154,8 +1253,9 @@ class KnowledgeGetOutput(BaseModel):
         # The hold fields ride only on an answer to a namespace admin.
         return omit_none(data, ("on_hold", "hold_ids"))
 
-    # False when no document matched; every other field except `source_uri` and
-    # `replaced_by` is then None (and, on a read with `known_as_of` or `revision`,
+    # False when no document matched; every other field except `source_uri`,
+    # `replaced_by` and the drafts (`your_draft`, `draft`, `drafts`: a new document held
+    # as a draft has them) is then None (and, on a read with `known_as_of` or `revision`,
     # `history_coverage`).
     found: bool
     # The document's identifier (the input `source_uri` when not found).
@@ -1241,9 +1341,10 @@ class KnowledgeGetOutput(BaseModel):
     # decided within 30 days; without its text. It, `draft` and `drafts` are also served
     # with `found: false`, for the drafts of a deleted document.
     your_draft: DraftOut | None = None
-    # With its text: the draft `draft_id` names (a writer of the namespace or its author),
-    # or with `draft: "mine"` the open one `your_draft` names; null for a draft you may
-    # not read.
+    # With its text: the draft `draft_id` names (a writer of the namespace, its author, or,
+    # for a draft with `drafted_from: "code"` on a repository's trunk, any reader of the
+    # trunk, who is served no `review`), or with `draft: "mine"` the open one `your_draft`
+    # names; null for a draft you may not read.
     draft: DraftOut | None = None
     # For a writer of the namespace: every draft of the document from the last 30 days,
     # open first, then the newest, without their text; null for a viewer.
@@ -1282,6 +1383,11 @@ class KnowledgeGetOutput(BaseModel):
     # The passages present in `content` that the original hid (hidden slides and sheets,
     # and every one with include_hidden), offsets into `content`.
     hidden_passages: list[HiddenPassageOut] = Field(default_factory=list)
+    # The document's meeting or chat fields: kind, topic, participants, links, time
+    # precision and, with include_turns, a page of turns; null for any other document, on
+    # a read at a past time, and when its turn map could not be read on a read without
+    # include_turns (`degraded` names `discussion_unread`).
+    discussion: DiscussionDocument | None = None
     # The ranges of the stored text the read left out, for the marks' heading lines; not
     # served.
     _hidden_cuts: tuple[tuple[int, int], ...] = PrivateAttr(default=())
@@ -1604,7 +1710,19 @@ class KnowledgeRestoreOutput(BaseModel):
     # True when the document and its chunks were made live again.
     restored: bool
     # Why nothing was restored, "" when it was (the reasons: docs/features/knowledge.md).
-    reason: Literal["", "not_found", "live", "revision_mismatch", "not_restorable", "expired"] = ""
+    # `purged`: the document was deleted for good for privacy (`purge_cause`), so no copy
+    # is left to restore.
+    reason: Literal[
+        "", "not_found", "live", "revision_mismatch", "not_restorable", "expired", "purged"
+    ] = ""
+    # With reason `purged`: what removed it: retention, store_deleted, rule,
+    # channel_change, optout or erasure; "" otherwise.
+    purge_cause: Literal[
+        "", "retention", "store_deleted", "rule", "channel_change", "optout", "erasure"
+    ] = ""
+    # With reason `purged`: when it was purged, or when it was removed while its purge is
+    # still to run (UTC); null otherwise.
+    purged_at: datetime | None = None
     # The id of the document the answer is about: the restored one, the live one, or the
     # deleted one left retired.
     doc_id: str = ""
@@ -1845,7 +1963,7 @@ class KnowledgeDedupResolveOutput(BaseModel):
 
 class KnowledgeIngestOptions(BaseModel):
     # The file's format when its name does not say (`markdown`, `html`, `text`, `sql`,
-    # `toml`, ...); it never overrides what the bytes are.
+    # `toml`, `transcript`, ...); it never overrides what the bytes are.
     format: str = ""
     # The text encoding when it is not UTF-8 and the file has no byte-order mark.
     encoding: str = ""
@@ -1855,7 +1973,8 @@ class KnowledgeIngestOptions(BaseModel):
 
 class KnowledgeIngestInput(BaseModel):
     """Extract an uploaded file (the extractor service parses it, the server
-    checks what it returns) and publish it as a document revision,
+    checks what it returns; the server converts a transcript upload, `.vtt` or
+    `.transcript.json`, itself) and publish it as a document revision,
     asynchronously: the answer names the job, and `knowledge.ingest_status`
     follows it."""
 
@@ -1867,7 +1986,8 @@ class KnowledgeIngestInput(BaseModel):
     # The document's stable identifier in the namespace; a later ingest of the same
     # source_uri publishes its next revision.
     source_uri: str
-    # Document title; empty takes the upload's file name.
+    # Document title; empty takes the upload's file name, or for a `.transcript.json`
+    # upload the file's own `title` when it has one.
     title: str = ""
     # Prepended with the title to each chunk before embedding.
     description: str = ""
@@ -1933,9 +2053,9 @@ class KnowledgeIngestStatusOutput(BaseModel):
     stage: str = ""
     # Runs of the job so far, a retry after a transient failure included.
     attempts: int = 0
-    # Why it failed (`format_unavailable`, `encoding`, `incomplete_extraction`,
-    # `revision_conflict`, `too_large`, `no_text`, `quota_exceeded`, `retries_exhausted`,
-    # ...), or `retrying` while it waits for its next attempt; empty otherwise.
+    # Why it failed (`no_text`, `transcript_invalid`, `retries_exhausted`, ...), `retrying`
+    # while it waits for its next attempt, or `turn_map_retrying` while a published
+    # transcript waits to write its turns; empty otherwise.
     error_code: str = ""
     # The failure in words, for a person; empty when it did not fail.
     error_message: str = ""
@@ -1972,9 +2092,9 @@ class KnowledgeIngestCancelInput(BaseModel):
 class KnowledgeIngestCancelOutput(BaseModel):
     # False when no job of this id is in the namespace.
     found: bool
-    # The job's state after the call: `cancelled` for a job that had not started,
-    # its running state when the worker will stop it before publishing, or where it
-    # already ended (a published revision stays published).
+    # The job's state after the call: `cancelled` for a job that had not started, its
+    # running state when the worker will stop it, `pending` for a published transcript
+    # still writing its turns, or the state it ended in.
     state: str = ""
     # True when this call stopped the job, or asked the worker to.
     cancelled: bool = False

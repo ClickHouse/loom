@@ -383,6 +383,7 @@ async def test_jit_provisions_when_enabled(monkeypatch) -> None:
     monkeypatch.setattr(self_signup, "provision_account", fake_provision)
     monkeypatch.setattr(login, "resolve_identity_for_email", fake_resolve)
     monkeypatch.setattr(jit, "registry_row", none_registered)
+    monkeypatch.setattr(jit, "holds_state", _holds_nothing)
 
     async def no_accounts(org: str, ident: str) -> list[dict[str, Any]]:
         return []
@@ -397,7 +398,9 @@ async def test_jit_provisions_when_enabled(monkeypatch) -> None:
     assert calls["namespace"].startswith("u-bob-") and calls["password_hash"] == ""
 
 
-def _jit_on(monkeypatch) -> dict[str, Any]:
+def _jit_on(monkeypatch, *, real_holds_state: bool = False) -> dict[str, Any]:
+    """JIT on in `acme`, its writes recorded. No name holds state with no account unless
+    `real_holds_state`, which leaves the lookup to the namespace directory."""
     monkeypatch.setattr(settings, "oidc_jit_provision", True)
     monkeypatch.setattr(settings, "oidc_jit_org", "acme")
     monkeypatch.setattr(settings, "oidc_jit_email_domains", "")
@@ -416,11 +419,106 @@ def _jit_on(monkeypatch) -> dict[str, Any]:
     monkeypatch.setattr(login, "resolve_identity_for_email", fake_resolve)
     monkeypatch.setattr(jit, "accounts_naming", no_accounts)
     monkeypatch.setattr(org_admins, "is_admin", _no_admin_rows)
+    if not real_holds_state:
+        monkeypatch.setattr(jit, "holds_state", _holds_nothing)
     return provisioned
 
 
 async def _no_admin_rows(org: str, subject: str) -> bool:
     return False
+
+
+async def _holds_nothing(org: str, namespace: str) -> bool:
+    return False
+
+
+async def _none_registered(org: str, namespace: str) -> None:
+    return None
+
+
+class _Directory:
+    """A namespace directory whose `in_use` answers for the names in `held`, or raises
+    `error`, and records each call."""
+
+    def __init__(self, held: frozenset[str] = frozenset(), error: Exception | None = None):
+        self.held = held
+        self.error = error
+        self.asked: list[tuple[str, str, bool]] = []
+
+    async def in_use(
+        self, org: str, namespace: str, *, ch: Any = None, skip_request_traces: bool = False
+    ) -> bool:
+        self.asked.append((org, namespace, skip_request_traces))
+        if self.error is not None:
+            raise self.error
+        return namespace in self.held
+
+
+async def test_jit_passes_a_name_holding_state_with_no_registry_row(monkeypatch) -> None:
+    # Data, a grant on the name or an open erasure with no account: an account there would
+    # inherit it, so the person gets the next name, the one an IdP owner redeem would give.
+    from server.auth import directory
+
+    provisioned = _jit_on(monkeypatch, real_holds_state=True)
+    monkeypatch.setattr(jit, "registry_row", _none_registered)
+    base = jit.account_name("bob@acme.com")
+    names = _Directory(held=frozenset({base}))
+    monkeypatch.setattr(directory, "_directory", names)
+    assert await jit.jit_provision_for_email("bob@acme.com") is not None
+    assert provisioned["namespace"] == f"{base}-2"
+    assert names.asked == [("acme", base, False), ("acme", f"{base}-2", False)]
+
+
+@pytest.mark.parametrize("why", ["raises", "unwired"])
+async def test_jit_hands_out_no_name_whose_state_it_cannot_read(monkeypatch, why: str) -> None:
+    from server.auth import directory
+
+    provisioned = _jit_on(monkeypatch, real_holds_state=True)
+    monkeypatch.setattr(jit, "registry_row", _none_registered)
+    asked: list[tuple[str, str]] = []
+    holds_state = jit.holds_state
+
+    async def recorded(org: str, namespace: str) -> bool:
+        asked.append((org, namespace))
+        return await holds_state(org, namespace)
+
+    monkeypatch.setattr(jit, "holds_state", recorded)
+    away = _Directory(error=ConnectionError("the census is away")) if why == "raises" else None
+    monkeypatch.setattr(directory, "_directory", away)
+    with pytest.raises(login.SignInUnavailable):
+        await jit.jit_provision_for_email("bob@acme.com")
+    assert provisioned == {}
+    assert asked == [("acme", jit.account_name("bob@acme.com"))]
+
+
+async def test_jit_in_clickhouse_only_mode_reads_the_census_and_no_postgres(monkeypatch) -> None:
+    from server.auth import directory
+    from server.core import pg
+    from server.identity.app.directory import IdentityDirectory
+    from server.identity.store import namespace_census
+
+    provisioned = _jit_on(monkeypatch, real_holds_state=True)
+    monkeypatch.setattr(jit, "registry_row", _none_registered)
+    monkeypatch.setattr(directory, "_directory", IdentityDirectory())
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    statements: list[Any] = []
+
+    async def fetchrow(*args: Any, **kw: Any) -> None:
+        statements.append(args)
+
+    monkeypatch.setattr(pg, "fetchrow", fetchrow)
+    census: list[tuple[str, str]] = []
+
+    async def in_use(org: str, namespace: str, tables: list[str], *, ch: Any = None) -> bool:
+        census.append((org, namespace))
+        return False
+
+    monkeypatch.setattr(namespace_census, "in_use", in_use)
+    base = jit.account_name("bob@acme.com")
+    assert await jit.jit_provision_for_email("bob@acme.com") is not None
+    assert provisioned["namespace"] == base
+    assert census == [("acme", base)]
+    assert statements == []
 
 
 @pytest.mark.parametrize(

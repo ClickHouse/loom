@@ -372,7 +372,8 @@ def test_a_tokenless_401_says_to_sign_in(
     monkeypatch.setattr(cli, "connect", lambda args: ("", "none"))
     assert cli._cmd_status(_args(token=None)) == 1
     shown = capsys.readouterr()
-    assert shown.err.splitlines() == [line, "not signed in; run `loom login`"] and shown.out == ""
+    hint = "not signed in; run `loom login --server http://loom.test/`"
+    assert shown.err.splitlines() == [line, hint] and shown.out == ""
     monkeypatch.setattr(cli, "connect", lambda args: ("t", "--token"))
     assert cli._cmd_status(_args()) == 1
     assert capsys.readouterr().err.splitlines() == [line]

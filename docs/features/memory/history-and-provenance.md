@@ -534,6 +534,66 @@ with who verified each and when
 - Snapshots and restores carry the attestation columns; a restore never strips
   `verified_by`.
 
+### A decision's review records
+
+For a decision, the attestation is not the whole story. Every confirmation of a decision
+is a review record in `loom.decision_reviews`, and the records are what is true:
+`verified_by`, `verified_at` and `verified_sha256` are their projection. Every read of a
+decision (`memory.get`, `memory.get_by_id`, search, recall, a list, `decision.chain`)
+serves `confirmation`, folded from its records:
+
+| `confirmation` field | Meaning                                                                                                                                                           |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `state`              | `confirmed`: one or more people stand behind the current content; `corrected`: the current content is a reviewer's correction they confirmed; else `unconfirmed`. |
+| `by`                 | The people who confirmed the current content and have not withdrawn, newest first, one entry each, with `actor`, `at` and `participant`.                          |
+| `process_checked`    | A service account checked the current content. It is not a confirmation.                                                                                          |
+| `stale_review`       | A person confirmed an earlier content: read it again and confirm.                                                                                                 |
+| `needs_evidence`     | A steward asked for evidence after the newest confirmation.                                                                                                       |
+| `marked_wrong`       | The standing mark that keeps the decision out, with who and when; `null` when none stands.                                                                        |
+
+How the existing ops map onto records, for every decision:
+
+| Call                                             | Record                                                  | Repeated                                   |
+| ------------------------------------------------ | ------------------------------------------------------- | ------------------------------------------ |
+| `memory.verify` by a person                      | `confirm`                                               | No record; `verified_at` moves to now      |
+| `memory.verify` by a service account             | `process_checked`                                       | No record                                  |
+| `memory.verify revoke=true`                      | `cleared`, when something stands at the current content | Nothing stands: no record, `changed=false` |
+| `stewardship.review result=confirmed`            | `confirm`                                               | No record; `verified_at` moves             |
+| `stewardship.review result=correction_requested` | `cleared`                                               | Nothing stands: no record                  |
+| `stewardship.review result=needs_evidence`       | `cleared` and `needs_evidence`                          | One record per change of state             |
+
+`verified_by` names the earliest person still standing behind the current content who
+is not the decision's writer; else the writer, when they confirmed it; else the earliest
+service account check. `verified_at` is the newest standing record of that kind. A second
+person's confirmation leaves `verified_by` on the first and moves `verified_at`; a
+withdraw moves `verified_by` to the next person who stands. The writer comes last
+because every reader of `verified_by` (`reviewed_only`, a copy rule's `verified`
+condition) asks whether another person stands behind the row. Actors are compared and
+stored case-folded.
+
+An attestation made before review records were kept, by a server build that writes
+none, or restored by `namespace.restore`, reads `confirmed` at once: a read folds it as
+an `upgrade` record of the attestation's actor, and the `decision_cascade` worker stores
+that record. A decision holds at most 500 records; past that, `memory.verify` answers 422
+`review_history_full` and the decision reads `unconfirmed`. Record it again with
+`decision.record` to review it. A read that could not fold a decision's records names
+`decision_trust: review_records_unread` (or `review_records_over_cap`, past the limit)
+in `degraded` and serves it `unconfirmed`; the dashboard and `loom review show` then say
+the decision's reviews could not be read instead of labelling it.
+
+A review writes its record, then the attestation. When the second write fails, a retry
+finishes it (a repeat writes no record), and so does the `decision_cascade` worker's next
+pass, which reconciles every decision with a new record.
+
+`memory.get` and `memory.get_by_id` take `include_reviews=true` to return `reviews`,
+every record of the decision in order: `action`, `via` (`memory.verify`,
+`stewardship.review`, `decision.review` or `upgrade`), `actor`, `at`, `participant`,
+`fields` (the names a correction changed) and, for a correction, `before` and `after`,
+the decision's text at those versions as `memory.history` serves them, `null` when that
+version is gone or the decision reads `high`. A reject's `reason` and a reviewer's
+`note` are served only to writers of the namespace. `loom review show <memory_id>
+--history` prints the same list. The field is not listed on MCP tools.
+
 ## Scrubbing history: `memory.redact`
 
 `memory.redact(memory_id, version)` scrubs one historical version's text everywhere it is

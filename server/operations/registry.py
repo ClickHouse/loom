@@ -40,6 +40,7 @@ from server.insights.api import ops_mentor as mentor
 from server.insights.api import ops_ops as ops
 from server.insights.api import ops_sql_access as sql_access
 from server.insights.api import ops_ui as ui
+from server.insights.api import ops_usage as usage
 from server.knowledge.api import ops_citations as knowledge_citations
 from server.knowledge.api import ops_connections as connections
 from server.knowledge.api import ops_conversations as conversations
@@ -86,6 +87,7 @@ from server.memory.api import ops_user_corrections as user_corrections
 from server.memory.api import ops_webhook as webhook
 from server.memory.api import ops_working_memory as working_memory
 from server.operations.base import Operation
+from server.tasks.api import ops_question as question
 from server.tasks.api import ops_revision as run_revision
 from server.tasks.api import ops_run as run
 from server.tasks.api import ops_task as task
@@ -122,6 +124,7 @@ _OPERATION_MODULES = (
     conflicts,
     erasure,
     cost,
+    usage,
     analysis,
     sql_access,
     assistant,
@@ -161,6 +164,7 @@ _OPERATION_MODULES = (
     policy,
     tracker,
     task,
+    question,
     ui,
     curator,
     skills,

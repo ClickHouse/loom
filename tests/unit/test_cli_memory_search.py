@@ -53,6 +53,8 @@ def test_the_body_org_follows_flag_then_token_then_dev(
         search_mode="bm25_hybrid",
         namespace_scope=None,
         reviewed_only=False,
+        since=None,
+        until=None,
         tags=None,
         memory_type=None,
         explain=False,
@@ -148,6 +150,8 @@ def _search_args(**more: Any) -> argparse.Namespace:
         "search_mode": "bm25_hybrid",
         "namespace_scope": None,
         "reviewed_only": False,
+        "since": None,
+        "until": None,
         "tags": None,
         "memory_type": None,
         "explain": False,
@@ -322,6 +326,54 @@ def test_reviewed_only_is_sent(
     assert shell._cmd_memory_search(_search_args()) == 0
     assert "reviewed_only" not in sent[1]
     assert "bodies" not in sent[1]
+
+
+def test_a_date_window_is_sent_as_typed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when `--since` or `--until` does not reach the request as typed, or when a
+    search without them sends either field."""
+    sent = _answering(monkeypatch, {"results": []})
+    args = _search_args(since="2026-11-02T00:00:00Z", until="2026-11-09T00:00:00+02:00")
+    assert shell._cmd_memory_search(args) == 0
+    assert (sent[0]["since"], sent[0]["until"]) == (
+        "2026-11-02T00:00:00Z",
+        "2026-11-09T00:00:00+02:00",
+    )
+    assert shell._cmd_memory_search(_search_args(since="2026-11-02T00:00:00Z")) == 0
+    assert "until" not in sent[1]
+    assert shell._cmd_memory_search(_search_args()) == 0
+    assert "since" not in sent[2] and "until" not in sent[2]
+    parsed = _parser().parse_args([*_SEARCH, "--since", "2026-11-02T00:00:00Z", "--until", "x"])
+    assert (parsed.since, parsed.until) == ("2026-11-02T00:00:00Z", "x")
+
+
+@pytest.mark.parametrize(
+    ("flags", "ignored", "error"),
+    [
+        ({"since": "2026-11-02T00:00:00Z"}, ["since"], "--since"),
+        (
+            {"since": "2026-11-02T00:00:00Z", "until": "2026-11-09T00:00:00Z"},
+            ["since", "until"],
+            "--since and --until",
+        ),
+        ({"reviewed_only": True, "until": "2026-11-09T00:00:00Z"}, ["until"], "--until"),
+    ],
+)
+def test_an_ignored_date_window_prints_no_hit_and_exits_1(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    flags: dict[str, Any],
+    ignored: list[str],
+    error: str,
+) -> None:
+    """A server that does not know `since` or `until` answers unfiltered hits and names
+    them in `ignored_args`. Fails when the command prints a hit or exits 0, or names a
+    flag the server applied."""
+    hit = {"memory_key": "undated", "content_excerpt": "from any time", "similarity": 0.9}
+    _answering(monkeypatch, {"results": [hit], "ignored_args": ignored})
+    assert shell._cmd_memory_search(_search_args(**flags)) == 1
+    printed = capsys.readouterr()
+    assert printed.err.strip() == f"this server did not apply {error}"
+    assert printed.out == ""
 
 
 @pytest.mark.parametrize(
@@ -628,7 +680,7 @@ def test_a_tokenless_401_says_to_sign_in(
     assert shell._cmd_memory_search(_search_args(token=None)) == 1
     assert capsys.readouterr().err.splitlines() == [
         "  ✗ memory.search returned HTTP 401 AUTH_INVALID: expired",
-        "not signed in; run `loom login`",
+        "not signed in; run `loom login --server http://x`",
     ]
     # A refused token is the server's line alone, and is not sent again.
     assert shell._cmd_memory_search(_search_args(token="minted")) == 1

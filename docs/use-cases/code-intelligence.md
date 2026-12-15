@@ -2,7 +2,7 @@
 title: "ClickHouse Loom: a code index and call graphs for coding agents"
 description: ClickHouse Loom indexes the repositories a team's coding agents share. Ask for a definition, its callers, or the lessons flagged when that code changes.
 seo:
-  title: "ClickHouse Loom: code index and call graphs"
+  title: "ClickHouse Loom: code search MCP server and code index for coding agents"
 ---
 
 # ClickHouse Loom: a code index and call graphs for coding agents
@@ -72,8 +72,8 @@ Do not pick ClickHouse Loom to index uncommitted edits. Nothing is read from an 
 - **Freshness you can check.** Each tier can trail the branch. Inspect `as_of` when
   returned, or use `code.index_status` for the relevant tier's watermark. Missing
   freshness metadata is unknown. [Freshness](../features/code-index/freshness.md)
-- **Plugins and MCP clients.** The Claude Code plugin connects on the `coding` toolset and
-  the Codex plugin on `core,coding,tracker,tasks`; both list the code tools. Cursor, GitHub
+- **Plugins and MCP clients.** The Claude Code and Codex plugins connect on the `coding`
+  toolset, which lists the code tools. Cursor, GitHub
   Copilot, Gemini CLI, Cline, Kilo Code, OpenCode and other MCP clients list them with
   `?toolset=coding` on their URL (`loom install` adds it for Cursor; `--toolset coding` adds
   it for the others it writes).

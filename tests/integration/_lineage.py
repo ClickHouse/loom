@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import contextlib
 import time
-from collections.abc import Iterator
+import uuid
+from collections.abc import Iterator, Mapping
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from server.memory.domain.lineage import EXTRACTOR_AGENT
+from server.memory.domain.lineage import EXTRACTOR_AGENT, Quote
 
 if TYPE_CHECKING:
     from server.memory.app.decision_extract import ExtractReport
@@ -29,6 +31,25 @@ DOC = (
     "## Retries\n\n"
     "Writes retry three times with backoff. "
     "A fourth failure is returned to the caller so it can decide.\n"
+)
+
+# A Zoom meeting of one section: Ben's turn starts 12:34 into its one recording file, and
+# the fake model mines his line as the outcome and Ana's as the reason.
+MEETING_START = datetime(2026, 11, 3, 14, 0, tzinfo=UTC)
+MEETING_TITLE = "Weekly planning 2026-11-03"
+RECORDING_LINK = "https://zoom.us/rec/share/decision-origin"
+MEETING_OUTCOME = "Ben: We ship the export on Friday."
+MEETING_SAID_AT = MEETING_START + timedelta(seconds=754)
+# The edge quote of the meeting's outcome, located in Ben's turn, the first.
+MEETING_QUOTE = Quote(
+    text=MEETING_OUTCOME,
+    turn_id=1,
+    speaker="Ben",
+    offset_start_ms=754000,
+    offset_end_ms=758000,
+    said_at=MEETING_SAID_AT,
+    permalink="",
+    recording_file=1,
 )
 
 
@@ -66,6 +87,43 @@ async def add(org: str, namespace: str, uri: str, content: str = DOC) -> int:
     )
     assert out.written, out
     return int(out.revision)
+
+
+async def add_meeting(org: str, namespace: str) -> str:
+    """Write the meeting's transcript as a recording source's sync pass writes it, with
+    its turn map and recording link; its address."""
+    from server.knowledge.app import discussion_writes
+    from server.knowledge.app.source_sync_recording import listing_meta
+    from server.knowledge.domain.discussion import DiscussionItem
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
+    from server.knowledge.domain.transcripts import Entry, recording_turn_map
+    from server.memory.domain.provenance import pipeline_actor
+
+    meeting = uuid.uuid4().hex[:10]
+    f = {
+        "id": f"rec-{meeting}",
+        "name": MEETING_TITLE,
+        "modifiedTime": MEETING_START.isoformat().replace("+00:00", "Z"),
+        "uri": f"https://api.zoom.us/v2/meetings/{meeting}/recordings",
+        "meeting_id": meeting,
+    }
+    entries = [
+        Entry(754.0, 758.0, "Ben", MEETING_OUTCOME.removeprefix("Ben: ")),
+        Entry(759.0, 763.0, "Ana Ruiz", "The customer demo is on Monday."),
+    ]
+    text, tm = recording_turn_map(
+        entries,
+        recording_start=MEETING_START,
+        item_time=MEETING_START,
+        recording_link=RECORDING_LINK,
+    )
+    src = KnowledgeSource(
+        org=org, namespace=namespace, name="calls", kind="recording", source_id=str(uuid.uuid4())
+    )
+    item = DiscussionItem(listing_meta(f), f["name"], text, tm, {})
+    with pipeline_actor(SYNC_WORKER_ACTOR):
+        assert await discussion_writes.write_item(src, f, item, ingested_format="transcript")
+    return str(f["uri"])
 
 
 async def delete(org: str, namespace: str, uri: str) -> None:
@@ -155,12 +213,18 @@ async def record_as_extractor(
 
 
 async def record_mined(
-    org: str, namespace: str, key: str, doc_namespace: str, uri: str, section: str, quote: str
+    org: str,
+    namespace: str,
+    key: str,
+    doc_namespace: str,
+    uri: str,
+    section: str,
+    quote: str | Quote,
+    doc_metadata: Mapping[str, Any] | None = None,
 ) -> None:
     """The edge the extractor writes for the extractor's row of `key`, mined from `uri`
-    with one quote."""
+    (whose metadata gives its origin) with one quote: its words alone, or located."""
     from server.memory.app import decision_lineage
-    from server.memory.domain.lineage import Quote
     from server.memory.store import memory_rows_by_identity_keys
 
     ident = (org, namespace, EXTRACTOR_AGENT, "-", "-", key)
@@ -172,8 +236,10 @@ async def record_mined(
         source_uri=uri,
         section=section,
         doc_revision=1,
-        doc_metadata={},
-        quotes=[Quote(quote, None, "", None, None, None, "")],
+        doc_metadata=doc_metadata or {},
+        quotes=[
+            quote if isinstance(quote, Quote) else Quote(quote, None, "", None, None, None, "")
+        ],
         check_flags=(),
     )
     await decision_lineage.record_mined(org, [(row, fresh)])

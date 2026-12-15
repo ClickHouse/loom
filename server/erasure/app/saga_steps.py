@@ -32,6 +32,7 @@ from server.core.vectors.index.domain import (
 )
 from server.erasure.store import census as erasure_census
 from server.erasure.store import refusals as refusal_steps
+from server.erasure.store import steps_discussion_turns as discussion_turn_steps
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_index_vectors as index_vector_steps
 from server.erasure.store import steps_ledgers as ledger_steps
@@ -252,6 +253,17 @@ async def _step_release_erased(org: str, namespace: _NS) -> int:
     )
 
 
+async def _step_delete_discussion_turns_by_user(org: str, user_id: str) -> int:
+    """The turn maps of the documents the user wrote, by whole key, under any spelling the
+    directory ties to the user."""
+    return await discussion_turn_steps.delete_by_user(org, await folded_spellings(org, user_id))
+
+
+async def _step_delete_discussion_turns_by_ns(org: str, namespace: _NS) -> int:
+    """The namespace's turn maps."""
+    return await discussion_turn_steps.delete_by_namespace(org, namespace)
+
+
 async def _step_delete_documents_by_ns(org: str, namespace: _NS) -> int:
     """Erase the namespace's uploaded originals, then delete its
     whole-document rows. The originals go first, while
@@ -299,12 +311,18 @@ async def _step_scrub_stewardship_by_user(org: str, user_id: str) -> int:
     return await ledger_steps.scrub_stewardship_by_user(org, await folded_spellings(org, user_id))
 
 
-async def _step_delete_reminder_tasks_by_user(org: str, user_id: str) -> int:
-    """The reminder tasks whose brief names the user, under every spelling the directory
-    ties to them."""
-    return await ledger_steps.delete_reminder_tasks_by_user(
+async def _step_scrub_decision_reviews_by_user(org: str, user_id: str) -> int:
+    """The user as the reviewer of a decision, under every spelling the directory ties to
+    them, with their reason and note. The records stay, by `<erased>`."""
+    return await ledger_steps.scrub_decision_reviews_by_user(
         org, await folded_spellings(org, user_id)
     )
+
+
+async def _step_delete_person_tasks_by_user(org: str, user_id: str) -> int:
+    """The reminder tasks whose brief names the user and the questions addressed to them
+    or posted by their token, under every spelling the directory ties to them."""
+    return await ledger_steps.delete_person_tasks_by_user(org, await folded_spellings(org, user_id))
 
 
 async def _step_scrub_schema_checks_by_user(org: str, user_id: str) -> int:
@@ -684,6 +702,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("learnings_queue.delete", ledger_steps.delete_learnings_queue_by_namespace),
     ("namespace_guides.delete", ledger_steps.delete_namespace_guides_by_namespace),
     ("stewardship.delete", ledger_steps.delete_stewardship_by_namespace),
+    ("decision_reviews.delete", ledger_steps.delete_decision_reviews_by_namespace),
     ("schema_checks.delete", ledger_steps.delete_schema_checks_by_namespace),
     ("skills.delete", ledger_steps.delete_skills_by_namespace),
     ("knowledge_suites.delete", ledger_steps.delete_knowledge_suites_by_namespace),
@@ -726,7 +745,9 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
 
 
 # The Postgres authority's own steps, each marking itself in `erasure_ledger.pg_steps`.
-PG_ONLY_STEPS = frozenset({"pg_memory.delete", "pg_knowledge.delete", "pg_cell_jobs.delete"})
+PG_ONLY_STEPS = frozenset(
+    {"pg_memory.delete", "pg_knowledge.delete", "pg_cell_jobs.delete", "pg_suites.delete"}
+)
 
 # The steps only a Postgres-authority saga runs: those, the capture of what the
 # deliveries `pg_memory.delete` removed landed, and the revocation of the worker
@@ -756,7 +777,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     # First: the authority's copy, then the wait for its publishers, so every
     # ClickHouse copy the steps below look for has landed.
     ("pg_memory.delete", pg_steps.delete_pg_memory_by_user),
-    # What a removed delivery sent may have landed after the refusal step read history.
+    # The one capture of what a delivery writes, once nothing a removed delivery sent can
+    # still land.
     ("memory.refusals.delivered", refusal_steps.capture_delivered_by_user),
     ("pg_knowledge.delete", pg_steps.delete_pg_knowledge_by_user),
     # The jobs carrying the user's content, before any ClickHouse step: it waits out the
@@ -832,22 +854,28 @@ USER_STEPS: tuple[UserStep, ...] = (
     # After the documents: a parse that read a document before its delete and wrote
     # after this step is residue the census finds, and a resumed saga runs it again.
     ("living_documents.delete", _step_delete_living_documents_by_user),
+    # After the documents, as the step above: a map written by a write that read its
+    # document before the tombstone is residue the census finds.
+    ("discussion_turns.delete_by_user", _step_delete_discussion_turns_by_user),
     # The user as a principal (`user:<user_id>`): what a grant, a group or the
     # tree still says about them.
     ("grants.revoke", _step_revoke_grants_by_user),
     # An assignment made after the step can name the user again: the census counts that
     # row, and a resumed saga runs the step again.
     ("stewardship.scrub", _step_scrub_stewardship_by_user),
+    # A review written after the step can name the user again: the census counts that
+    # row, and a resumed saga runs the step again.
+    ("decision_reviews.scrub", _step_scrub_decision_reviews_by_user),
     # A definition written after the step can name the user again: the census counts
     # that row, and a resumed saga runs the step again.
     ("schema_checks.scrub", _step_scrub_schema_checks_by_user),
     # An identity decision made after the step can name the user again: the census counts
     # that row, and a resumed saga runs the step again.
     ("entity_decisions.scrub", _step_scrub_entity_decisions_by_user),
-    # The reminder tasks whose brief names the user. A transition a person makes after
-    # the step can write a row version that still holds the brief: the census counts it,
-    # and a resumed saga runs the step again.
-    ("tasks.reminder_delete", _step_delete_reminder_tasks_by_user),
+    # The reminder and question tasks that name the user. A transition a person makes
+    # after the step can write a row version that still holds the brief: the census
+    # counts it, and a resumed saga runs the step again.
+    ("tasks.person_delete", _step_delete_person_tasks_by_user),
     ("groups.remove_member", _step_remove_from_groups_by_user),
     ("personal.retire", _step_retire_personal_collection_by_user),
     ("collections.forget_owner", _step_forget_collection_owner_by_user),
@@ -920,7 +948,12 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("document_drafts.delete", _step_delete_document_drafts_by_ns),
     ("living_documents.delete", _step_delete_living_documents_by_ns),
     ("legal_holds.release_erased", _step_release_erased),
+    ("discussion_turns.delete", _step_delete_discussion_turns_by_ns),
     *_LATE_STEPS_NS,
+    # The suites' Postgres rows, after `knowledge_suites.delete` deleted their ClickHouse
+    # rows: a page of the boot's copy that read one of those has committed its copy by the
+    # time this step holds the suite locks.
+    ("pg_suites.delete", pg_steps.delete_pg_suites_by_namespace),
     # After every step that removes memory content: the pre-copy's next pass copies the
     # namespace again from what they left.
     ("authority_copy.forget", _step_forget_copy_by_ns),

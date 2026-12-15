@@ -1557,6 +1557,47 @@ async def test_a_purge_request_newer_than_the_build_rebuilds_at_the_audit(
     assert reasons == [vi.BEGAN_PURGE, vi.BEGAN_PURGE]
 
 
+async def test_a_windowed_purge_rebuilds_at_the_first_audit_after_its_window(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A windowed request newer than the build's start waits for its `due_at`: an audit
+    before it leaves the index ready, the first one after it begins the build again. A
+    `due_at` that does not read counts as passed."""
+    reasons = _counted(monkeypatch)
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.ready()  # began 700 s ago
+    ch._row(SCOPE)["purge_due_age_ms"] = 100_000
+    ch._row(SCOPE)["purge_due_past_ms"] = -60_000  # its window closes in a minute
+
+    ch.audit_due()
+    await build.run_once()
+    assert ch.written() == [vi.READY] and reasons == []
+
+    ch._row(SCOPE)["purge_due_past_ms"] = 1
+    ch.audit_due()
+    await build.run_once()
+    assert ch.written()[1] == vi.BUILDING and reasons == [vi.BEGAN_PURGE]
+
+
+async def test_a_windowed_purge_on_a_failed_index_waits_for_its_window(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reasons = _counted(monkeypatch)
+    ch.add(1, 2, 3)
+    ch.method(vi.HNSW)
+    ch.blind_index = True
+    await _until(ch, vi.FAILED, step_s=120)
+    ch._row(SCOPE)["purge_due_age_ms"] = 0
+    ch._row(SCOPE)["purge_due_past_ms"] = -1000
+    ch.elapse(vi.AUDIT_SECONDS)
+    await build.run_once()
+    assert ch.state().build == vi.FAILED and reasons == [vi.RESET_SET]
+    ch._row(SCOPE)["purge_due_past_ms"] = None  # unreadable: closed
+    await build.run_once()
+    assert ch.state().build == vi.BUILDING and reasons == [vi.RESET_SET, vi.BEGAN_PURGE]
+
+
 async def test_a_purge_request_on_a_failed_index_drops_its_partitions(
     ch: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:

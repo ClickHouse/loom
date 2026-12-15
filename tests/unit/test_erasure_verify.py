@@ -140,9 +140,9 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     out = asyncio.run(erasure_census.residue_census("o", "namespace", "ns", ch=ch))
     assert set(out) == set(erasure_census.census_tables("namespace"))
     # every namespace-scoped substrate, entity, identity, cache, chunk-link and code table,
-    # the spelling counts, the org's instance transfers, and the lineage edges of mined
-    # decisions
-    assert len(out) == 110 and sum(out.values()) == 0
+    # the spelling counts, the org's instance transfers, the lineage edges of mined
+    # decisions, their review records, and the turn maps of meeting and chat documents
+    assert len(out) == 142 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
@@ -238,6 +238,8 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
         "loom.document_drafts",
         # the lineage edges quoting the user's documents
         "loom.decision_sources",
+        # the turn maps of the documents the user wrote, by whole key
+        "loom.discussion_turns",
     } <= set(out)
     assert "loom.memory_answers" not in out
     # the spelling counts of the namespaces that still hold a live search row of the user
@@ -245,9 +247,16 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     # the identity decisions the user made or revoked; the alias map is the prune's to check
     assert "loom.entity_decisions" in out and "loom.entity_canonical_map" not in out
     # the live state of the runs the user began, the checks those runs or the user reported,
-    # and what those runs reported changing
-    assert {"loom.run_state", "loom.run_checks", "loom.run_intents"} <= set(out)
-    assert len(out) == 88
+    # what those runs reported changing, and the commits and pull requests they produced
+    assert {
+        "loom.run_state",
+        "loom.run_checks",
+        "loom.run_intents",
+        "loom.code_run_links",
+    } <= set(out)
+    # the review records that name the user as a decision's reviewer
+    assert "loom.decision_reviews" in out
+    assert len(out) == 91
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter

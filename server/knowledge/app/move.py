@@ -17,7 +17,7 @@ from typing import Any, Literal, NoReturn, TypeGuard
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
 from server.core import org_quota
-from server.core.ch import own_write_reads
+from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.errors import HoldsUnreadableError, LegalHoldError, ValidationError
 from server.core.hashing import sha256_document_text
@@ -26,6 +26,7 @@ from server.core.logging_config import request_id_var
 from server.core.naming import present
 from server.core.object_store import ObjectStoreError
 from server.core.pg_lease import PublicationPending
+from server.core.repo_base import _default_client
 from server.core.shielded import to_its_end
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import may_cover
@@ -39,6 +40,7 @@ from server.knowledge.api.models_knowledge import (
 from server.knowledge.app import (
     anchoring,
     chunk_writes,
+    discussion_writes,
     document_effects,
     document_gate,
     document_rules,
@@ -51,9 +53,10 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.domain import document_review
+from server.knowledge.domain.discussion import TurnMap, discussion_kind
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
-from server.knowledge.store import blobs
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, json_object
+from server.knowledge.store import blobs, discussion_turns
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import documents as documents_repo
@@ -374,7 +377,15 @@ async def _claimed(
         return "busy"
     if copying and not _live(now_there):  # a hold placed since the call's check
         await legal_holds.assert_tags_kept(org, dst, {uri: (now_there, doc.tags)}, verb="move_over")
-    copy = await _copy(doc, dst, there, originals, admission) if copying else None
+    earlier = None if copying else now_there  # an earlier move's whole copy
+    moved_map = await _moved_map(doc, dst, earlier)
+    copy = (
+        await _copy(doc, dst, there, originals, admission, turn_map=moved_map) if copying else None
+    )
+    if earlier is not None and moved_map is not None:
+        # Before the delete, under both claims: a failure raises out of here, so the source
+        # stays live and a retry finds the whole copy again and writes its map.
+        await discussion_writes.record_turn_map(earlier, moved_map, strict=True)
     try:
         # An erasure registered since the call's first read may have passed the copy, this
         # one or an earlier move's, already: read again before the source goes.
@@ -401,6 +412,21 @@ async def _claimed(
     # Any other failure of the delete may follow its tombstone: the document is left in
     # both places, and a retry finds the copy and only deletes the source.
     return ""
+
+
+async def _moved_map(doc: DocumentRow, dst: str, earlier: DocumentRow | None) -> TurnMap | None:
+    """The turn map of `doc`'s revision, for the copy where it goes to keep at its own key:
+    for a new copy (`earlier` None), or for an earlier move's whole copy (`earlier`) whose
+    map was never written, as when the process stopped between its row and its map. None
+    for a document that is no meeting or chat, or has no map."""
+    if not discussion_kind(json_object(doc.metadata)):
+        return None
+    if earlier is not None:
+        with sequential_reads():  # a lagging replica must not hide the map the earlier call wrote
+            if await discussion_turns.has_turn_map(doc.org, dst, doc.source_uri, earlier.revision):
+                return None
+    key = (doc.namespace, doc.source_uri, doc.revision)
+    return (await discussion_turns.turn_maps_many(doc.org, [key])).get(key)
 
 
 async def _earlier_copy(
@@ -463,11 +489,14 @@ async def _copy(
     there: DocumentRow | None,
     originals: dict[str, Any],
     admission: DocumentAdmission,
+    *,
+    turn_map: TurnMap | None = None,
 ) -> _Copy:
     """Write `doc` into `dst` over `there` (a deleted document at its source, an earlier
     move's incomplete copy, or none): its chunks and table rows copied inside ClickHouse,
-    then its catalog rows and its document row built and inserted. Anything that does not
-    land whole is taken back before the error answers."""
+    then its catalog rows and its document row built and inserted, then `turn_map` at the
+    copy's key. Anything that does not land whole is taken back before the error
+    answers."""
     # not served: a move copies rows; it serves no text
     if _live(there) and await _serves(there) > await _serves(doc):
         raise _ServesMore
@@ -525,6 +554,7 @@ async def _copy(
                 )
         except PublicationPending:  # committed: the delivery worker publishes it
             copy = replace(copy, published=False)
+        await discussion_writes.record_turn_map(row, turn_map, strict=True)
         # Under the ClickHouse authority `over` is not checked: a write there since
         # `there` was read (an older build's text write takes no claim) with a later
         # version wins.
@@ -651,7 +681,8 @@ async def _take_back_held(copy: _Copy) -> None:
 
 async def _remove_copy(copy: _Copy) -> None:
     """Remove what a move wrote where it goes: its row (and under the Postgres authority
-    its commit), its chunks and its tables. Its originals stay for the sweep."""
+    its commit), its chunks, its turn map and its tables. Its originals stay for the
+    sweep."""
     org, dst, uri, version = copy.doc.org, copy.dst, copy.doc.source_uri, copy.version
     # The chunks are retired first, in one statement that ends inside the claims' TTL, so
     # a later move reads the copy short (failure-and-recovery.md, "Knowledge move").
@@ -661,6 +692,9 @@ async def _remove_copy(copy: _Copy) -> None:
     await documents_repo.drop_committed(org, dst, uri, version)
     await restore_repo.delete_row(org, dst, uri, version)
     await chunks_repo.delete_versions(org, dst, [(uri, version)])
+    if discussion_kind(json_object(copy.doc.metadata)):
+        revision = int(copy.row["revision"])
+        await discussion_turns.delete_revisions(_default_client(), org, dst, [(uri, revision)])
     await datasets_repo.forget(org, dst, [uri], only=version)
     for t in copy.tables:
         await datasets_repo.forget_snapshot(t)

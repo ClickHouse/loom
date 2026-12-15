@@ -83,9 +83,15 @@ settingsFileWithPostgres:
   memory_search_slot_linger_ms: 25
   memory_search_slot_statements: 2
   memory_search_scan_max_threads: 2
+  # The leader's ingest pass runs eight entries' commits side by side; a code.refresh on a
+  # web pod covers one entry, so only the workers pods' passes use the lanes.
+  code_ingest_lanes: 8
 
 workers:
   enabled: true
+  # Under the Postgres authority each workers pod runs code_ingest and the compiler tiers
+  # over the code entries it owns: max(2, ceil(entries / 250)) pods, so the EKS overlay's
+  # 2 hold up to 500 entries.
 
 cache:
   # The workers pods' claims keep the git mirrors across rollouts; a web pod's go with it.

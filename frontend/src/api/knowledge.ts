@@ -85,6 +85,9 @@ export interface KnowledgeListResponse {
   checked?: CheckStateOut[];
   /** With `mine`, when nothing listed is the caller's to act on: why. */
   mine_note?: string;
+  /** With `has_open_draft` or `my_drafts`: the drafts of the listed places, a new
+   *  document's too, which no row lists. */
+  drafts?: Draft[] | null;
 }
 
 // ===== Living documents (server/knowledge/api/models_anchors.py) =====
@@ -397,7 +400,7 @@ export async function listKnowledge(
     excludeReplaced?: boolean;
     /** Only protected documents: one by one, or under a protected prefix. */
     protected?: boolean;
-    /** Only documents with an agent's draft waiting for review (writers of their place). */
+    /** Only documents with a draft waiting for review (writers of their place). */
     has_open_draft?: boolean;
   } & RequestOpts = {},
 ): Promise<KnowledgeListResponse> {
@@ -563,13 +566,21 @@ export async function deleteKnowledge(
   });
 }
 
-export type RestoreRefusal = "not_found" | "live" | "revision_mismatch" | "not_restorable" | "expired";
+export type RestoreRefusal = "not_found" | "live" | "revision_mismatch" | "not_restorable" | "expired" | "purged";
+
+/** What deleted a document for good for privacy (`knowledge.restore`'s `purge_cause`). */
+export type PurgeCause = "retention" | "store_deleted" | "rule" | "channel_change" | "optout" | "erasure";
 
 export type KnowledgeRestoreResult = {
   doc_id: string;
   revision: number | null;
   chunks_restored: number;
   original: "kept" | "gone" | "none";
+  /** With reason `purged`: what removed it. */
+  purge_cause?: PurgeCause | "";
+  /** With reason `purged`: when it was purged, or when it was removed while its purge is
+   *  still to run (UTC). */
+  purged_at?: string | null;
 } & ({ restored: true; reason: "" } | { restored: false; reason: RestoreRefusal });
 
 /** Undo a delete: the deleted revision and its chunks are live again, never what an
@@ -707,6 +718,13 @@ export interface KnowledgeDocument {
   /** To a writer of its namespace, every author's drafts of the document from the last 30
    *  days, open first, without their text; null to another reader. */
   drafts?: Draft[] | null;
+  /** Where the document lives in its store (an http(s) link), or null. */
+  source_link?: string | null;
+  /** A meeting's or chat's fields: absent from a server that serves none, null for any other
+   *  document. */
+  discussion?: DiscussionDocument | null;
+  /** The request's fields this server did not apply. */
+  ignored_args?: string[];
 }
 
 /** A passage of a document's text that its original file hid. */
@@ -723,6 +741,61 @@ export interface HiddenPassage {
   /** True when agents do not read it: a hidden slide or sheet is served, and a person can
    *  show a passage to agents. */
   excluded: boolean;
+}
+
+/** One turn of a meeting or chat. Char ranges count Unicode code points of the document's text,
+ *  so slice it with `codePointSlice` (`lib/discussion.ts`), never `String.prototype.slice`. */
+export interface DiscussionTurn {
+  turn_id: number;
+  speaker: string;
+  /** From the start of the turn's own recording file; null for chat and section precision. */
+  offset_start_ms: number | null;
+  offset_end_ms: number | null;
+  /** 1 for a single recording; more when recording was stopped and started; 0 for chat and Meet
+   *  exports. */
+  recording_file: number;
+  said_at: string | null;
+  permalink: string;
+  char_start: number;
+  char_end: number;
+  /** The vendor's confidence for the turn, 0 to 1; null when the format has none (absent from
+   *  an older server). */
+  asr_confidence?: number | null;
+}
+
+export interface DiscussionParticipant {
+  name: string;
+  /** Served to namespace admins only. */
+  email: string | null;
+}
+
+/** `discussion` of a `knowledge.get` answer. */
+export interface DiscussionDocument {
+  kind: "meeting" | "chat";
+  title: string;
+  topic: string;
+  item_time: string | null;
+  recording_link: string | null;
+  recording_files: number;
+  time_precision: "turn" | "marker" | "section";
+  confidence_available: boolean;
+  low_confidence_spans: { char_start: number; char_end: number; asr_confidence: number; offset_ms: number }[];
+  participants: DiscussionParticipant[];
+  turns: DiscussionTurn[];
+  next_turns_cursor: string | null;
+}
+
+/** `discussion` of a search hit of a meeting or chat: who said the cited text and when. A
+ *  turn's char range counts code points of the hit's `content`. */
+export interface DiscussionHit extends Omit<DiscussionDocument, "participants" | "turns" | "next_turns_cursor"> {
+  /** Where the first cited turn starts, as a person reads it; "" without an offset. */
+  offset_text: string;
+  /** The first and last cited turns; every cited turn, up to 20, with include_turns. */
+  turns: DiscussionTurn[];
+  turn_count: number;
+  /** Each speaker of the cited turns in the order they first speak, at most 20. */
+  speakers: string[];
+  turns_truncated: boolean;
 }
 
 /** One passage of a document as an earlier ingestion wrote it. */
@@ -756,6 +829,8 @@ export async function getKnowledge(
     revision?: number;
     /** Also the passages the original hid, listed in `hidden_passages`: a person's read. */
     includeHidden?: boolean;
+    includeTurns?: boolean;
+    turnsCursor?: string;
   } = {},
 ): Promise<KnowledgeDocument> {
   return post<KnowledgeDocument>(
@@ -767,6 +842,9 @@ export async function getKnowledge(
       ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
       ...(opts.revision ? { revision: opts.revision } : {}),
       ...(opts.includeHidden ? { include_hidden: true } : {}),
+      // Sent only when set: a server that predates them names them in `ignored_args`.
+      ...(opts.includeTurns ? { include_turns: true } : {}),
+      ...(opts.turnsCursor ? { turns_cursor: opts.turnsCursor } : {}),
     },
     opts.signal,
   );
@@ -956,6 +1034,9 @@ export interface KnowledgeHit {
   since?: "current" | "changed" | null;
   /** Its document was restored after the time asked with no recorded delete time. */
   restored_since?: boolean;
+  /** Who said the passage and when, for a meeting or chat; a server older than the field
+   *  sends none. */
+  discussion?: DiscussionHit | null;
 }
 
 /** A searched namespace whose method is `hnsw` that a search ranked by brute force. */
@@ -1393,7 +1474,8 @@ export interface IngestCancelResult {
 }
 
 /** POST /v1/knowledge.ingest_cancel: a pending job stops at once, a running one before
- *  it publishes; one that already ended answers `cancelled: false` with its state. */
+ *  it publishes; one that already ended answers `cancelled: false` with its state, and a
+ *  published transcript whose job waits to write its turns answers `pending`. */
 export async function cancelIngestion(
   id: Pick<Identity, "org" | "namespace">,
   ingestionId: string,

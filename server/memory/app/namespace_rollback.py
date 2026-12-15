@@ -39,7 +39,7 @@ async def wait_published(org: str, namespace: str, *, documents: bool) -> None:
     from server.memory.app.search import pg_validation
 
     owed = pg_memory.SEARCHED if documents else pg_memory.MEMORY_ROW
-    await pg_validation.admit(org, [namespace], owed=owed, stamps=False)
+    await pg_validation.admit(org, [namespace], owed=owed)
 
 
 async def earliest_version(

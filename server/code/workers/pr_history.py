@@ -6,6 +6,11 @@ since `pr_cursor` (the max `updated_at` seen; re-seeing the tail is absorbed by
 deterministic RMT upserts), then walks GitHub entries back through
 `code_pr_backfill_months` from `pr_backfill_date`, a day at a time. A rate limit
 or 5xx leaves the cursor it hit unmoved.
+
+In Postgres mode every workers pod runs the pass over the entries its shard owns, whose
+mirrors the head fill and the link resolution read after the sync, each entry under its
+lease (`_entry_lease`), and the holder of the workers lease alone walks every GitHub entry
+back (`_walks`).
 """
 
 from __future__ import annotations
@@ -19,20 +24,22 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from server.core import org_registry
+from server.code.app import run_links
+from server.code.app.index.entry_lock import EntryLockHeld, pass_lease
+from server.core import org_registry, pg
 from server.core.datetimes import naive_utc_now
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
-from server.workers import pass_context
+from server.workers import leader, pass_context
 from server.workers.status import log_pass_errors, record_pass
 
 logger = logging.getLogger("loom.workers.code_pr_history")
 
 _warned_no_token = False
 _BUDGET_FRACTION = 0.75
-# The history walk's state, this process's: the worker runs under one lease, so a
-# restart or a lease handover can spend one more hour's share once.
+# The history walk's state, this process's: the walk runs under the workers lease
+# (`_walks`), so a restart or a lease handover can spend one more hour's share once.
 _walked: list[tuple[float, int]] = []  # (when, PRs read)
 _searched: dict[str, float] = {}  # token -> when its last search request went out
 _HOUR_S = 3600.0  # not a setting: the share and the back-off after a GitHub error are hourly
@@ -51,6 +58,13 @@ class CodePrHistoryResult:
     reviews_upserted: int = 0
     prs_backfilled: int = 0
     cursor: str = ""
+    # Pending run commits this pass resolved, and those it read and left pending.
+    links_resolved: int = 0
+    links_pending: int = 0
+    # Markers written for the runs a merged PR's `Loom-Run:` trailer names, and the run
+    # ids a trailer named that more than one namespace holds, which link nothing.
+    trailer_markers: int = 0
+    trailers_ambiguous: int = 0
     errors: list[str] = field(default_factory=list)
     note: str = ""
 
@@ -65,14 +79,25 @@ async def run_pass() -> CodePrHistoryResult:
             "reviews_upserted": result.reviews_upserted,
             "prs_backfilled": result.prs_backfilled,
             "heads_filled": result.heads_filled,
+            "links_resolved": result.links_resolved,
+            "links_pending": result.links_pending,
+            "trailer_markers": result.trailer_markers,
+            "trailers_ambiguous": result.trailers_ambiguous,
             "cursor": result.cursor,
             "errors": len(result.errors),
             "note": result.note,
         }
+        pass_context.public_counts(
+            links_resolved=result.links_resolved,
+            links_pending=result.links_pending,
+            trailer_markers=result.trailer_markers,
+            trailers_ambiguous=result.trailers_ambiguous,
+        )
     return result
 
 
 async def _run(result: CodePrHistoryResult) -> None:
+    from server.code.app.index import shards
     from server.code.app.index.bootstrap import awaits_first_index
     from server.code.app.index.pass_budget import rotate_to
     from server.code.domain.index.repos import configured_repos
@@ -86,7 +111,10 @@ async def _run(result: CodePrHistoryResult) -> None:
     # An org that is not active on this cell waits; a shut cell gate takes no entry.
     refused = await org_registry.work_refused()
     configured = [c for c in configured_repos() if org_registry.takes_work(c.org, refused)]
-    repos = rotate_to(configured, pass_context.resume_cursor())
+    # A workers pod in Postgres mode syncs the entries its shard owns: it holds their
+    # mirrors, which the head fill and the link resolution read after the sync.
+    owned = await shards.owned(configured)
+    repos = rotate_to(owned, pass_context.resume_cursor())
     walkable: list[Any] = []  # the entries whose forge answered this pass's sync
     for i, cfg in enumerate(repos):
         if budget.exhausted():
@@ -103,7 +131,7 @@ async def _run(result: CodePrHistoryResult) -> None:
         # A pass cancelled inside this entry resumes at the next one, so one
         # entry that outlasts the deadline does not stall the rest; a pass that
         # finishes leaves the configured order's first entry.
-        nxt = repos[i + 1] if i + 1 < len(repos) else configured[0]
+        nxt = repos[i + 1] if i + 1 < len(repos) else owned[0]
         pass_context.set_cursor(nxt.namespace)
         pass_context.set_namespace(cfg.namespace)
         if not cfg.pr_source:
@@ -113,23 +141,51 @@ async def _run(result: CodePrHistoryResult) -> None:
             if await awaits_first_index(cfg, repo):
                 result.note = f"{cfg.label}: no git_head watermark yet; run `loom code backfill`"
                 continue
-            if await _sync_repo(cfg, repo, result):
-                walkable.append(cfg)
-            if cfg.pr_source == "github":  # issues, PR heads and reviews are GitHub's alone
-                await _sync_items(cfg, repo, result)
-                await _fill_pr_heads(cfg, repo, result)
+            async with _entry_lease(cfg):
+                if await _sync_repo(cfg, repo, result):
+                    walkable.append(cfg)
+                if cfg.pr_source == "github":  # issues, PR heads and reviews are GitHub's alone
+                    await _sync_items(cfg, repo, result)
+                    await _fill_pr_heads(cfg, repo, result)
+                # After the ledger and the PR heads are current; the trunk entry's alone.
+                await run_links.resolve_pending(cfg, repo, result)
+        except EntryLockHeld:
+            logger.info("code_pr_history: %s runs in another process; skipped", cfg.label)
         except Exception as e:
             result.errors.append(f"{cfg.label}: {type(e).__name__}: {e}")
             logger.exception("code_pr_history: repo %s failed", cfg.label)
             pass_context.note_failure(e, cfg.namespace)
+    if leader.runs_shards():
+        # The walk's hourly share is one process's: the lease holder walks every entry,
+        # synced on this pod or not, and the other pods walk none.
+        walkable = configured if _walks() else []
     await _backfill_windows(walkable, repo, budget, result)
+
+
+def _entry_lease(cfg: Any) -> contextlib.AbstractAsyncContextManager[object]:
+    """In Postgres mode the entry's `code_pr_history:` lease, taken without waiting: two
+    pods whose reads of the members differ may both reach it; ClickHouse-only, nothing."""
+    if pg.enabled():
+        return pass_lease("code_pr_history", cfg.org, cfg.namespace)
+    return contextlib.nullcontext()
+
+
+def _walks() -> bool:
+    """Whether this process runs the history walk. Its hourly share and search pacing are
+    this process's (`_walked`, `_searched`), so on a workers pod in Postgres mode only the
+    holder of a fresh workers lease walks; elsewhere always."""
+    if not leader.runs_shards():
+        return True
+    lease = leader.current()
+    return lease is not None and lease.fresh()
 
 
 async def _backfill_windows(
     repos: list[Any], repo: Any, budget: Any, result: CodePrHistoryResult
 ) -> None:
     """A bounded step of each GitHub entry's walk back through `code_pr_backfill_months`,
-    in order, after the syncs, for each entry whose sync answered. GitHub's sync reads
+    in order, after the syncs, for each entry whose sync answered (on a workers pod, the
+    lease holder's walk takes every entry, whichever pod syncs it). GitHub's sync reads
     the newest PRs since its cursor, so without the walk a repository's ledger starts on
     the day of its first pass; Forgejo's sync starts at the window's oldest day and
     needs none. The walk spends what is left of `code_pr_backfill_prs_per_hour` over the
@@ -141,12 +197,15 @@ async def _backfill_windows(
     def wrote(n: int) -> None:
         result.prs_backfilled += n
 
+    def stop() -> bool:
+        return budget.exhausted() or not _walks()
+
     limited: set[str] = set()
     for cfg in repos:
         left = _hour_left()
-        if left <= 0 or budget.exhausted():
+        if left <= 0 or stop():
             return
-        if not await _walkable(cfg, limited):
+        if not await _walkable(cfg, repo, limited):
             continue
         pass_context.set_namespace(cfg.namespace)
         try:
@@ -155,7 +214,7 @@ async def _backfill_windows(
                 repo,
                 months=settings.code_pr_backfill_months,
                 max_prs=left,
-                stop=budget.exhausted,
+                stop=stop,
                 wrote=wrote,
             )
         except Exception as e:  # one entry's walk must not stop the others'
@@ -163,6 +222,8 @@ async def _backfill_windows(
             logger.exception("code_pr_history: backfill of %s failed", cfg.label)
             pass_context.note_failure(e, cfg.namespace)
             continue
+        result.trailer_markers += step.trailer_markers
+        result.trailers_ambiguous += step.trailers_ambiguous
         if isinstance(step.error, RateLimited):
             limited.add(cfg.github_token)
             result.note = f"{cfg.label} backfill: {step.error}"
@@ -183,16 +244,21 @@ def _hour_left() -> int:
     return settings.code_pr_backfill_prs_per_hour - sum(n for _, n in _walked)
 
 
-async def _walkable(cfg: Any, limited: set[str]) -> bool:
+async def _walkable(cfg: Any, repo: Any, limited: set[str]) -> bool:
     """A GitHub entry with a token this pass has not seen rate limited, whose walk has
-    not failed in the last hour, and that no erasure is purging."""
+    not failed in the last hour, that no erasure is purging and that has its first index."""
     from server.code.app.index import erasing
+    from server.code.app.index.bootstrap import awaits_first_index
 
     if cfg.pr_source != "github" or not cfg.github_token or cfg.github_token in limited:
         return False  # the anonymous 60 requests an hour belong to the sync
     if (cfg.org, cfg.namespace) in _walk_failed:
         return False  # a day GitHub fails is read again an hour later, not every pass
-    return not await erasing.being_erased(cfg.org, cfg.namespace)
+    if await erasing.being_erased(cfg.org, cfg.namespace):
+        return False
+    # Elsewhere the entry's sync in this pass asked already; a lease holder also walks
+    # entries another pod syncs.
+    return not (leader.runs_shards() and await awaits_first_index(cfg, repo))
 
 
 @dataclass
@@ -200,6 +266,9 @@ class WindowStep:
     prs: int = 0
     resume_day: str = ""  # the day the next step reads first
     error: Exception | None = None  # the GitHub read that stopped the step, cursor kept
+    # What the PRs' `Loom-Run:` trailers wrote, and the run ids several namespaces hold.
+    trailer_markers: int = 0
+    trailers_ambiguous: int = 0
 
 
 async def walk_window(
@@ -256,7 +325,11 @@ async def walk_window(
         if read:
             rows = await pr_rows(repo, org, ns, read)
             pass_context.check_stop()  # after the reads: a lost lease writes nothing
+            # While the full bodies are in hand: the ledger keeps an excerpt.
+            marks = await run_links.record_trailers(cfg, read)
             await repo.insert_rows("code_pr_history", rows)
+            out.trailer_markers += marks.written
+            out.trailers_ambiguous += marks.ambiguous
             out.prs += len(rows)
             wrote(len(rows))
         if not whole:
@@ -284,11 +357,14 @@ async def pr_rows(repo: Any, org: str, ns: str, prs: list[Any]) -> list[dict[str
     description with the template stripped + the titles of
     the linked issues the items sync already holds. The title lookup is one
     read; a missing title leaves the numbers in linked_issues regardless.
-    The numbers are parsed out of the full description, not the capped excerpt."""
-    from server.code.domain.pr_lexemes import linked_issues
+    The numbers are parsed out of the full description without its Loom block, not the
+    capped excerpt."""
+    from server.code.domain.pr_lexemes import BODY_EXCERPT_CHARS, linked_issues
     from server.code.store.index.rows import pr_history_row
+    from server.memory.domain.pr_block import strip_block
 
-    linked = {pr.number: linked_issues(pr.body) for pr in prs}
+    bodies = {pr.number: strip_block(pr.body) for pr in prs}
+    linked = {n: linked_issues(body) for n, body in bodies.items()}
     wanted = sorted({n for numbers in linked.values() for n in numbers})
     titles: dict[int, str] = {}
     if wanted:
@@ -302,7 +378,7 @@ async def pr_rows(repo: Any, org: str, ns: str, prs: list[Any]) -> list[dict[str
             namespace=ns,
             pr_number=pr.number,
             title=pr.title,
-            body_excerpt=pr.body_excerpt,
+            body_excerpt=bodies[pr.number][:BODY_EXCERPT_CHARS],
             author=pr.author,
             labels=list(pr.labels),
             files=list(pr.files),
@@ -387,7 +463,11 @@ async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult) -> bool:
 
     rows = await pr_rows(repo, org, ns, prs)
     pass_context.check_stop()  # after the GitHub reads: a lost lease writes nothing
+    # While the full bodies are in hand: the ledger keeps an excerpt.
+    marks = await run_links.record_trailers(cfg, prs)
     await repo.insert_rows("code_pr_history", rows)
+    result.trailer_markers += marks.written
+    result.trailers_ambiguous += marks.ambiguous
     result.prs_upserted = len(rows)
     if token and settings.code_pr_reviews_enabled and cfg.pr_source == "github":
         result.reviews_upserted += await _sync_reviews(

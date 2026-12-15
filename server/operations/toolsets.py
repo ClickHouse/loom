@@ -104,6 +104,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "org.get",
         "org.list",
         "org.update",
+        # A platform admin's billing read of every org's meters, from the API or an SDK.
+        "usage.month",
         # History policy: rules are an operator surface; the dry run
         # `policy.check` stays callable so an agent can ask first.
         "policy.set",
@@ -226,25 +228,18 @@ _MCP_CODE_CORE_OPS: frozenset[str] = frozenset(
 # runs through loom_op, since each listed tool is read on every turn.
 _MCP_CORE_OPS: frozenset[str] = frozenset(
     {
-        # Save, revise, forget, keep: the belief-revision verbs.
+        # Save, revise, forget, keep: the belief-revision verbs. Keep is
+        # memory.set with `pinned=true`; memory.pin and memory.lock run through
+        # loom_op: agents seldom call them.
         "memory.set",
-        # The standing-memory verb: a pinned fact is never evicted by a later
-        # conflicting write. Its description names memory.set as the default
-        # save and pin as the exception, or a model routes every 'remember X'
-        # to it.
-        "memory.pin",
         "memory.update",
         "memory.delete",
         # Refuse: the in-band "never remember X" consent verb.
         "blacklist.add",
-        # Read by exact key, and every version of a key; recall by meaning is
-        # loom_search.
+        # Read by exact key; recall by meaning is loom_search. A key's versions
+        # (memory.history) and a write over many rows (memory.apply) run through
+        # loom_op: their schemas are large and agents seldom call them.
         "memory.get",
-        "memory.history",
-        # The two write shapes an agent reaches for after set/delete: a wide,
-        # previewed write over a scope and a per-row lock.
-        "memory.apply",
-        "memory.lock",
         # One-call task-context loader.
         "context.pack",
     }
@@ -258,7 +253,7 @@ _MCP_CORE_OPS: frozenset[str] = frozenset(
 # erasures. The listing is the memory-side ops below plus _MCP_CODE_CORE_OPS
 # (the code tools ride the coding tier regardless of LOOM_MCP_CODE_TOOLS —
 # they are its point) plus the three synthetic tools. It carries what coding
-# clients actually call; everything on `core` (memory.pin, blacklist.add,
+# clients actually call; everything else (memory.pin, blacklist.add,
 # memory.lock, …) stays callable by name, since the transport reads
 # the registry, not the roster. memory.update stays: it is the revision verb
 # the descriptions and the planning bench's revision tasks name.
@@ -331,6 +326,8 @@ _MCP_TASK_OPS: frozenset[str] = frozenset(
         "inbox.list",
         # An orchestrator polls the state of the runs it started.
         "run.active",
+        # A headless run asks a person and waits for the answer.
+        "question.ask",
     }
 )
 

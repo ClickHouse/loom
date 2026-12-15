@@ -50,6 +50,12 @@ _NOT_HOOK_READ = (
     "NOT (operation = 'memory.get' "
     "AND match(if(memory_key != '', memory_key, args['memory_key']), {hook_keys:String}))"
 )
+# The `code.*` calls a model makes itself, over MCP, in a code namespace. Such a call names
+# no agent, so the agent's rows (`_LEDGER_AGENT`) never hold it: it is known by the verified
+# token subject. A plugin hook's `code.*` calls carry the same subject over HTTP, every
+# session, whatever the model does: counted, they would hide that the model never asks the
+# code index.
+_CODE_CALL = "startsWith(operation, 'code.') AND transport = 'mcp'"
 # A session the client named. '-' and '*' are what the transports write
 # when a call names none; a week of such calls is not one session.
 _REAL_SESSION = "session_id NOT IN ('', '-', '*')"
@@ -130,6 +136,21 @@ class ProfileReads:
         rows = await self._rows(
             f"SELECT operation, count() AS n {_LEDGER_AGENT} AND {_NOT_HOOK_READ} "
             "GROUP BY operation ORDER BY n DESC LIMIT 400"
+        )
+        return {str(r["operation"]): int(r["n"]) for r in rows}
+
+    async def code_calls(self, namespaces: list[str], subjects: list[str]) -> dict[str, int]:
+        """The `code.*` calls these subjects made in these code namespaces, by operation.
+        The agent's own namespace and name are left out: `op_counts` holds those rows."""
+        rows = await self._rows(
+            f"SELECT operation, count() AS n FROM {MASKED_EVENTS} "
+            "WHERE org = {org:String} AND namespace IN {code_ns:Array(String)} "
+            f"AND subject IN {{subjects:Array(String)}} AND {_CODE_CALL} AND {_WIN} "
+            f"AND kind != 'worker' AND {_AGENT_CALL} "
+            "AND NOT (namespace = {ns:String} AND agent = {agent:String}) "
+            "GROUP BY operation ORDER BY n DESC LIMIT 400",
+            code_ns=namespaces,
+            subjects=subjects,
         )
         return {str(r["operation"]): int(r["n"]) for r in rows}
 

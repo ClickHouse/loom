@@ -31,8 +31,9 @@ class CodeRefreshInput(_CodeIdentity):
     # memories linked to the namespace's code unless another pass is checking them or the
     # recheck fails; default fire-and-forget returns immediately.
     wait: bool = False
-    # With `wait`: seconds to wait for the pass (10..900); the call fails when the pass outlasts
-    # it, and a link recheck that outlasts it is left to the link worker.
+    # With `wait`: seconds to wait for the pass (10..900), and in Postgres mode first for a pass
+    # that holds the namespace's lease; the call fails when they outlast it, and a link recheck
+    # that outlasts it is left to the link worker.
     wait_timeout_seconds: int = Field(default=300, ge=10, le=900)
 
 
@@ -64,8 +65,8 @@ class CodeScipIngestInput(_CodeIdentity):
     commit_sha: str = ""
     # The commit the delta was computed from; recorded on the batch row.
     base_sha: str = ""
-    # The indexer that built the delta (scip-clang, scip-python, scip-typescript, scip-go); it
-    # picks the watermark key the batch advances, '' = the C++ key `scip_commit`.
+    # The indexer that built the delta (scip-clang, scip-python, scip-typescript, scip-go,
+    # scip-jvm); it picks the watermark key the batch advances, '' = the C++ key `scip_commit`.
     producer: str = ""
     payload: str  # one part of the JSON-encoded ScipDelta
     # The holder of the entry's lease the delta was built under (`loom code entry-lock`

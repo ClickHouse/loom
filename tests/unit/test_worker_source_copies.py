@@ -1379,7 +1379,7 @@ def test_sync_prints_the_held_count(monkeypatch, capsys) -> None:
     assert capsys.readouterr().out.splitlines() == [
         "team docs: 2 of 2 source(s) synced, 3 written, 0 retired, 0 unconverted, "
         "1 skipped, 4 held by a required suite, 0 mined for decisions",
-        "held files: loom knowledge source list --namespace 'team docs'",
+        "held files: loom knowledge source list --namespace 'team docs' --org org",
     ]
 
 

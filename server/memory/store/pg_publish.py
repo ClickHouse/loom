@@ -15,15 +15,19 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import re
 import time
-from collections.abc import Callable, Hashable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from server.core import instances, pg, pg_lease, rmt_carry
-from server.core.ch_writes import batched_insert_settings, partition_blocks
+from server.core.ch_writes import (
+    Partition,
+    batched_insert_settings,
+    partition_blocks,
+    partition_of,
+)
 from server.core.error_summary import error_summary
 from server.core.errors import OverloadedError
 from server.core.hashing import hash_text
@@ -49,32 +53,8 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# A row's partition in a table (`partition_of`).
-Partition = Callable[[Mapping[str, Any]], Hashable]
 # The tables a delivery's send inserts into.
 SENT_TABLES = ("memory", "audit_log", "memory_embeddings")
-_MONTH = re.compile(r"toYYYYMM\(\s*(\w+)\s*\)")
-_COLUMN = re.compile(r"\b([A-Za-z_]\w*)\b(?!\s*\()")
-
-
-def partition_of(key: str) -> Partition | None:
-    """A row's partition under a table's partition key (`system.tables.partition_key`),
-    for `partition_blocks`; None for an unpartitioned table. Each column the key names
-    stands for itself, and one under `toYYYYMM` for its month: two rows that differ in
-    no such value share a partition, so a block of at most 100 of these spans at most 100
-    partitions, whatever the key computes from them."""
-    if key.strip() in ("", "tuple()"):
-        return None
-    months = sorted(set(_MONTH.findall(key)))
-    columns = sorted(set(_COLUMN.findall(_MONTH.sub("", key))))
-
-    def partition(row: Mapping[str, Any]) -> Hashable:
-        return (
-            *(str(row.get(c) or "")[:7] for c in months),
-            *(row.get(c) for c in columns),
-        )
-
-    return partition
 
 
 async def read_partitions() -> dict[str, Partition | None]:
@@ -157,7 +137,7 @@ class RecheckRefusedFirstWrite(RecheckRolloutRefused):
 
 
 # Set once this process read every live process keeping recheck times; one below that
-# afterwards is a rollback, which rule 298 says loses the times.
+# afterwards is a rollback, which rule 320 says loses the times.
 _recheck_kept_everywhere = False
 
 
@@ -175,7 +155,7 @@ async def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> No
     a head that holds one. While a live process of any deployment sharing this ClickHouse
     runs such a build, a commit of a row with a recheck time is refused (503, retry in
     30 s), whichever write it is: a set, an update, a restore, an import, a copy, a
-    worker's version (docs/architecture/rolling-upgrades.md, rule 298). The live processes
+    worker's version (docs/architecture/rolling-upgrades.md, rule 320). The live processes
     are read here, whatever this process's own `LOOM_DEPLOYMENT` (a CLI run from a host
     `.env` has none); a read that fails, or finds no live process because none runs,
     refuses too. A process of such a build that beat within `older_build_margin_s` may
@@ -308,15 +288,18 @@ async def publish_rows(
     retried: bool,
     ch: _CHClient | None = None,
     partitions: Mapping[str, Partition | None] | None = None,
+    held: int = 0,
 ) -> BaseException | None:
-    """The memory rows and the audit rows of these deliveries into ClickHouse, then
-    each target cleared under its holder's token. The audit rows are already durable
-    in Postgres: an audit row ClickHouse refuses stays owed and does not fail a
-    request's publish (the delivery worker sends it again); a memory row it refuses
-    fails the call; the audit rows' error is returned, for the delivery worker to count
-    once its search documents are in (LOOM_PG_DELIVERY_MAX_ATTEMPTS). `retried`: an
-    earlier attempt may have stored some of the audit rows, which are not inserted
-    again. `partitions`: a partitioned table's rows go in blocks (`blocks`)."""
+    """The memory rows and the audit rows of these deliveries into ClickHouse, then each
+    target cleared under its holder's token, but those of `held`, which the caller clears (a
+    publication lane's memory rows, once its confirm). The memory rows' send is a
+    delivery's, which takes no fence (`insert_memory_versions`). The audit rows are already
+    durable in Postgres: an audit row ClickHouse refuses stays owed and does not fail a
+    request's publish (the delivery worker sends it again); a memory row it refuses fails
+    the call; the audit rows' error is returned, for the delivery worker to count once its
+    search documents are in (LOOM_PG_DELIVERY_MAX_ATTEMPTS). `retried`: an earlier attempt
+    may have stored some of the audit rows, which are not inserted again. `partitions`: a
+    partitioned table's rows go in blocks (`blocks`)."""
     ch = ch or _default_client()
     split = partitions or {}
 
@@ -342,7 +325,8 @@ async def publish_rows(
         )
     else:
         landed |= AUDIT_ROW
-    await pg_memory.complete(seqs, landed, tokens=tokens)
+    if landed & ~held:
+        await pg_memory.complete(seqs, landed & ~held, tokens=tokens)
     return audit_done if isinstance(audit_done, BaseException) else None
 
 
@@ -357,14 +341,14 @@ async def retire_old_vectors(
     """Retire the vectors below each row's version, which its delivery owes
     (`OLD_VECTORS`), under the lease ending at `deadline`, and clear the target once they
     are in. The tombstones hold no text (`retire_vectors_for_keys(bare=True)`): a
-    redaction can purge the key while one is in flight."""
+    redaction can purge the key while one is in flight. A delivery's send: no fence."""
     from server.core.ch import sequential_reads
     from server.memory.store.embeddings import retire_vectors_for_keys
 
     # A retirement reads first: on a replica that has what landed before it.
     with pg_lease.leased(deadline), sequential_reads():
         await retire_vectors_for_keys(
-            [(identity_key(r), int(r["version"])) for r in rows], ch=ch, bare=True
+            [(identity_key(r), int(r["version"])) for r in rows], ch=ch, bare=True, delivered=True
         )
     await pg_memory.complete(seqs, pg_memory.OLD_VECTORS, tokens=tokens)
 
@@ -519,16 +503,16 @@ def document_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
 
 async def held_document_keys(
     keys: Sequence[tuple[Any, ...]], *, ch: _CHClient
-) -> set[tuple[Any, ...]]:
+) -> dict[tuple[Any, ...], str]:
     """Which of these search documents (`document_key`), of any namespaces, ClickHouse
-    holds at that version: one read a slice of keys at a time, from a replica that has
-    them."""
+    holds at that version, each with the embedding model of a copy it holds: one read a
+    slice of keys at a time, from a replica that has them."""
     if not keys:
-        return set()
+        return {}
     rows = await query_all_sliced(
         ch,
-        "SELECT org, namespace, agent, user_id, session_id, memory_key, version "
-        "FROM loom.memory_embeddings "
+        "SELECT org, namespace, agent, user_id, session_id, memory_key, version, "
+        "embedding_model FROM loom.memory_embeddings "
         "WHERE org IN {orgs:Array(String)} AND namespace IN {nss:Array(String)} "
         "AND (org, namespace, agent, user_id, session_id, memory_key, version) IN "
         "{keys:Array(Tuple(String, String, String, String, String, String, UInt64))} "
@@ -540,7 +524,7 @@ async def held_document_keys(
         },
         "keys",
     )
-    return {document_key(r) for r in rows}
+    return {document_key(r): str(r["embedding_model"]) for r in rows}
 
 
 async def commit_and_publish(

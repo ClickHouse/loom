@@ -422,6 +422,19 @@ def test_profile_flag_takes_that_session_and_its_server(
     assert args.server_url == "https://staging.example"
 
 
+# The `--server-url` a refused run was given, by case.
+_REFUSED_AT = {
+    "other_server": "https://user:secret@other.example",
+    "not_signed_in_at_a_server": "https://staging.example",
+    "not_signed_in_at_a_server_with_a_credential": "https://user:secret@staging.example?k=secret",
+    "not_signed_in_at_no_address": "user:secret@staging.example",
+}
+_SIGN_IN_AT = (
+    "not signed in (profile 'staging'); "
+    "run `loom login --server https://staging.example --profile staging`"
+)
+
+
 @pytest.mark.parametrize(
     ("case", "line"),
     [
@@ -429,6 +442,14 @@ def test_profile_flag_takes_that_session_and_its_server(
         ("with_token", "pass --profile or --token, not both"),
         ("agent", f"ERROR: {_client.AGENT_NO_TOKEN}"),
         ("not_signed_in", "not signed in (profile 'staging'); run `loom login --profile staging`"),
+        # The sign-in it names is at the server the run was given, without a credential.
+        ("not_signed_in_at_a_server", _SIGN_IN_AT),
+        ("not_signed_in_at_a_server_with_a_credential", _SIGN_IN_AT),
+        (
+            "not_signed_in_at_no_address",
+            "not signed in (profile 'staging'); "
+            "run `loom login --server '<server-url>' --profile staging`",
+        ),
         (
             "other_server",
             "profile 'staging' is a session for https://staging.example; "
@@ -443,9 +464,9 @@ def test_profile_flag_refusals(
     case: str,
     line: str,
 ) -> None:
-    if case != "not_signed_in":
+    if not case.startswith("not_signed_in"):
         sign_in(home, staging=("https://staging.example", "S1"))
-    args = _ns(profile="staging")
+    args = _ns(profile="staging", server_url=_REFUSED_AT.get(case))
     if case == "no_sdk":
         monkeypatch.setitem(sys.modules, "loom", None)
         monkeypatch.setitem(sys.modules, "loom.credentials", None)
@@ -454,13 +475,11 @@ def test_profile_flag_refusals(
     if case == "agent":
         monkeypatch.setenv("LOOM_CLIENT_ID", "ci")
         monkeypatch.setenv("LOOM_WORKLOAD_TOKEN", "proof")
-    if case == "other_server":
-        args.server_url = "https://user:secret@other.example"
     with pytest.raises(SystemExit) as refused:
         _client.connect(args)
     assert refused.value.code == 2
     out = capsys.readouterr()
-    assert out.err == line + "\n" and out.out == ""
+    assert out.err == line + "\n" and out.out == "" and "secret" not in out.err
     assert _client._session is None
 
 

@@ -39,6 +39,7 @@ from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import restore as restore_repo
 from server.knowledge.store import vector_index as repo
+from tests.integration import _vector_index
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.oldest_clickhouse
@@ -199,19 +200,8 @@ class _Namespace:
         return len(live)
 
     async def two_hours_later(self) -> None:
-        """Write the ready row again as it reads two hours on: its audit is due, and
-        no fill statement of the build can still commit."""
-        state = await self.state()
-        assert state.build == vi.READY
-        old = (await get_client().query_all(_HOURS_AGO, {"h": 2}))[0]["t"]
-        await index_state.write_build(
-            DOCUMENT_INDEX,
-            self.org,
-            self.ns,
-            vi.READY,
-            detail=json.dumps({**state.detail, vi.AUDITED_AT: old, vi.FILL_STARTED_AT: old}),
-            actor="test",
-        )
+        """Write the ready row again as it reads two hours on (`audit_due`)."""
+        await _vector_index.audit_due(self.org, self.ns)
 
     async def add_versions(self, first: int, versions: int, *, shift: float) -> None:
         """Ingestions of the hot document, each with its index rows."""

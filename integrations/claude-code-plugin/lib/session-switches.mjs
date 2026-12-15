@@ -650,12 +650,6 @@ export function noRecallNow(payload, view, event) {
   return Boolean(nr) && nr.turn !== "next";
 }
 
-/** Whether `client`'s wiring applies a switch: Claude Code's launcher, and the
- *  Codex and generic prompt hook. Cline runs none of them. */
-export function appliesSwitches(client) {
-  return client === "claude-code" || client === "codex" || client === "generic";
-}
-
 const CLEARED = { turn: "", at_ms: 0 };
 
 /**

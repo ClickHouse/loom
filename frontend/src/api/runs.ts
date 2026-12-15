@@ -2,7 +2,7 @@
 // in that view's chunk and the shell evaluates only the functions it calls. Importers
 // still import from `api.ts`.
 import { post } from "../api";
-import type { Coverage, Identity } from "../api";
+import type { Coverage, DecisionOrigin, Identity } from "../api";
 
 // ---------------------------------------------------------------------------
 // Run ledger: one row per agent execution — goal → recalled → used → written → cost → outcome. Wire shapes mirror server/tasks/api/models_run.py.
@@ -39,6 +39,179 @@ export interface RunRow {
   graded_at: string;
 }
 
+// A run's live state, checks, code, intents, decisions and questions, as run.get answers
+// them (server/tasks/api/models_run.py, models_question.py, server/memory/api/models_decision.py).
+// A time the server has not got arrives as "" (some as null): both read as no value.
+
+export type RunStateName = "working" | "waiting_on_person" | "stuck" | "unknown" | "completed" | "failed" | "cancelled";
+export type CheckResult = "pass" | "fail" | "error" | "skipped";
+
+/** CheckSummaryView: one check name with its newest result and how many in a row ended so. */
+export interface CheckSummary {
+  name: string;
+  latest: CheckResult;
+  streak: number;
+  failures?: number;
+  last_ran_at?: string | null;
+  requirements?: string[];
+}
+
+/** CheckRowView: one check the run reported. */
+export interface CheckRow {
+  check_id: string;
+  name: string;
+  command: string;
+  result: CheckResult;
+  summary: string;
+  requirement: string;
+  source: "hook" | "agent" | "ci" | "";
+  subagent: string;
+  ran_at: string;
+  duration_ms: number;
+  actor: string;
+}
+
+/** RunStateView: the facts the run reported and the state computed from them. */
+export interface RunStateView {
+  state: RunStateName;
+  reason: string;
+  state_since: string | null;
+  repo: string;
+  repo_id: string;
+  branch: string;
+  head_sha: string;
+  base_commit: string;
+  task_id: string;
+  turn_open: boolean | null;
+  waiting: string;
+  waiting_since: string | null;
+  live_signal_at: string | null;
+  last_activity_at: string | null;
+  doing: string;
+  last_action: string;
+  presence: "on" | "off";
+  client: string;
+  actor: string;
+}
+
+/** VisibleTo: who sees the caller's own run. */
+export interface VisibleTo {
+  kind: "you" | "namespace_readers" | "repo_maintainers" | "repo_readers";
+  name: string;
+}
+
+export interface RunSummaryWire {
+  done: string;
+  dropped: string[];
+}
+
+/** RequirementView: a requirement run.begin stored, and whether a passing check covers it. */
+export interface RequirementCoverage {
+  id: string;
+  text?: string;
+  covered: boolean;
+}
+
+/** How a commit or a pull request is linked to its run; "" while pending. */
+export type LinkSource = "explicit" | "trailer" | "branch" | "sha" | "direct" | "";
+
+export interface RunCommit {
+  sha: string;
+  repo_id: string;
+  branch: string;
+  subject: string;
+  committed_at: string | null;
+  pr_number: number;
+  state: "pending" | "linked" | "direct";
+  source: LinkSource;
+  merged: boolean;
+  merged_at: string | null;
+}
+
+export interface RunPr {
+  repo_id: string;
+  pr_number: number;
+  source: LinkSource;
+  merged: boolean;
+  merged_at: string | null;
+  merge_sha: string;
+}
+
+export type PendingCause = "pr_history_off" | "repo_not_indexed" | "not_merged";
+
+export interface RunPending {
+  sha: string;
+  repo_id: string;
+  cause: PendingCause;
+}
+
+/** RunCode: the commits and pull requests the run produced. */
+export interface RunCode {
+  commits: RunCommit[];
+  prs: RunPr[];
+  pending: RunPending[];
+}
+
+/** IntentView: a file or symbol the run reported changing; `radius` rows are other files
+ *  that call a symbol it changes. */
+export interface RunIntent {
+  repo_id: string;
+  path: string;
+  symbol: string;
+  source: "edited" | "declared";
+  kind: "path" | "symbol" | "radius";
+  first_seen: string;
+  last_seen: string;
+}
+
+/** DecisionRow: a decision recorded under the run's id. */
+export interface RunDecision {
+  memory_key: string;
+  namespace?: string;
+  scenario: string;
+  outcome: string;
+  reasoning: string;
+  alternatives: string[];
+  decision_maker: string;
+  run_id?: string;
+  /** When the decision was made: a meeting or chat decision's said time (its `valid_at`),
+   *  else when it was recorded. */
+  made_at: string;
+  /** Where the decision came from; absent from a server that predates it. */
+  origin?: DecisionOrigin;
+  answered_via?: string;
+  addressed_to?: string;
+}
+
+export type QuestionStatus = "open" | "answered" | "settled_by_precedent" | "dismissed" | "expired";
+
+/** QuestionAnswer: an answer as served, with the decision it is. */
+export interface QuestionAnswerWire {
+  choice: string;
+  label: string;
+  text: string;
+  note: string;
+  answered_by: string;
+  answered_via: string;
+  answered_at: string | null;
+  decision_key: string;
+  decision_namespace: string;
+  decision_record_id: string;
+}
+
+/** QuestionSummary: one question the run asked a person. */
+export interface QuestionSummary {
+  question_id: string;
+  title: string;
+  status: QuestionStatus;
+  inbox: string;
+  inbox_namespace: string;
+  addressed_to: string;
+  asked_at: string;
+  deadline?: string;
+  answer: QuestionAnswerWire | null;
+}
+
 export interface RunGetResponse {
   found: boolean;
   run: RunRow | null;
@@ -51,6 +224,159 @@ export interface RunGetResponse {
   unpriced_turns: number;
   elapsed_seconds: number;
   over_budget: ("cost" | "time")[];
+  // Absent from a server a release behind, which knows none of them: a missing field is
+  // "no value", never an empty list.
+  own?: boolean;
+  state?: RunStateView | null;
+  summary?: RunSummaryWire | null;
+  requirements?: RequirementCoverage[];
+  checks?: CheckSummary[];
+  check_runs?: CheckRow[];
+  code?: RunCode;
+  intents?: RunIntent[];
+  intents_expired?: boolean;
+  decisions?: RunDecision[];
+  questions?: QuestionSummary[];
+  // Only on the caller's own run.
+  visible_to?: VisibleTo[];
+  cwd?: string;
+  // `run_get: <part>_failed` for each part of the answer that could not be read, which is
+  // then answered empty: checks, state, intents, code, decisions or questions.
+  degraded?: string[];
+}
+
+// The fleet of runs, as run.active lists them (RunActiveInput, RunActiveOutput in
+// server/tasks/api/models_run.py). Keys the server leaves out (None) are absent, never null.
+
+/** The longest window of closed runs a read lists, with a task or a pull request
+ *  (`closed_within_seconds`' le). */
+export const RUN_ACTIVE_MAX_CLOSED_WITHIN = 2_592_000;
+/** The largest pull request number a read takes (`pr_number`'s le). */
+export const PR_NUMBER_MAX = 2_147_483_647;
+
+/** Another active run on the same code. A hidden one names only the viewer's own `path` or
+ *  `symbol`; a presence one carries no `summary`. */
+export interface Overlap {
+  kind: "same_path" | "same_symbol" | "radius";
+  direction: "" | "calls" | "called_by";
+  path: string;
+  symbol: string;
+  hidden: boolean;
+  presence_only: boolean;
+  run_id?: string;
+  namespace?: string;
+  agent?: string;
+  client?: string;
+  actor?: string;
+  branch?: string;
+  last_activity_at?: string;
+  their_paths?: string[];
+  summary?: string;
+  own?: boolean;
+}
+
+/** IntentSummary: what a listed run reports changing, with its overlaps. */
+export interface ActiveRunIntents {
+  paths: number;
+  sample: string[];
+  overlaps: Overlap[];
+}
+
+/** QuestionRef: an open question, by what answering it needs. */
+export interface QuestionRef {
+  question_id: string;
+  inbox: string;
+  namespace: string;
+}
+
+/** One run run.active lists. A presence row (`presence_only`) carries no goal, doing, last
+ *  action, cwd or visible_to. */
+export interface ActiveRun {
+  run_id: string;
+  namespace: string;
+  agent: string;
+  client: string;
+  actor: string;
+  repo: string;
+  repo_id: string;
+  branch: string;
+  state: RunStateName;
+  reason: string;
+  state_since: string | null;
+  last_activity_at: string | null;
+  started_at: string;
+  checks: CheckSummary[];
+  presence_only: boolean;
+  open_questions: number;
+  intents?: ActiveRunIntents;
+  user_id?: string;
+  session_id?: string;
+  head_sha?: string;
+  task_id?: string;
+  goal?: string;
+  doing?: string;
+  last_action?: string;
+  closed_at?: string | null;
+  own?: boolean;
+  cwd?: string;
+  pr_numbers?: number[];
+  visible_to?: VisibleTo[];
+  oldest_question?: QuestionRef | null;
+}
+
+/** RepoRead: a repository presence was asked for, the viewer's audience on it, and why no
+ *  presence was read. */
+export interface RepoRead {
+  repo: string;
+  repo_id: string;
+  audience: "maintainer" | "reader" | "none";
+  cause: string;
+}
+
+/** What a read asks. `namespaces[0]` is the call's own namespace; every field left out is no
+ *  filter, and a field a server a release behind does not know is named in `ignored_args`. */
+export interface RunActiveRequest {
+  namespaces: string[];
+  repos?: string[];
+  my_repos?: boolean;
+  with_intents?: boolean;
+  states?: RunStateName[];
+  mine?: boolean;
+  actors?: string[];
+  clients?: string[];
+  task_id?: string;
+  pr_number?: number;
+  closed_within_seconds?: number;
+  limit?: number;
+}
+
+export interface RunActiveResponse {
+  runs: ActiveRun[];
+  truncated: boolean;
+  namespaces_read: string[];
+  repos_read: RepoRead[];
+  presence_scope: string;
+  generated_at: string;
+  ignored_args: string[];
+}
+
+/** The runs of the namespaces `req` names, with presence of others' runs in the repositories
+ *  it asks for. The request is sent as built: a caller adds a filter only when it is set. */
+export async function activeRuns(org: string, req: RunActiveRequest, signal?: AbortSignal): Promise<RunActiveResponse> {
+  const out = await post<Partial<RunActiveResponse>>(
+    "/v1/run.active",
+    { org, namespace: req.namespaces[0], ...req },
+    signal,
+  );
+  return {
+    runs: out.runs ?? [],
+    truncated: out.truncated === true,
+    namespaces_read: out.namespaces_read ?? [],
+    repos_read: out.repos_read ?? [],
+    presence_scope: out.presence_scope ?? "",
+    generated_at: out.generated_at ?? "",
+    ignored_args: out.ignored_args ?? [],
+  };
 }
 
 export type RunOrder =

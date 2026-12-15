@@ -81,7 +81,7 @@ from server.memory.store import refusals as refusal_store
 from server.memory.store.history import HistoryVersion
 from server.memory.store.past_time import Head, KeyBounds, KeyId, Registration
 from server.memory.store.refusals import ReadProbe
-from server.memory.store.rows import MemoryRow, parse_memory_value, version_time
+from server.memory.store.rows import MemoryRow, read_memory_value, version_time
 from server.settings import settings
 
 Since = Literal["current", "changed", "deleted"]
@@ -693,7 +693,7 @@ async def _admit(org: str, namespace: str) -> None:
     from server.memory.app.search import pg_validation
     from server.memory.store import pg_memory
 
-    await pg_validation.admit(org, [namespace], owed=pg_memory.MEMORY_ROW, stamps=False)
+    await pg_validation.admit(org, [namespace], owed=pg_memory.MEMORY_ROW)
 
 
 async def key_of_id(org: str, namespace: str, memory_id: str, *, live: bool) -> KeyId | None:
@@ -1896,7 +1896,7 @@ async def history_guard(
         return await refusal_store.refused_values(
             ch,
             (org, namespace, user_id),
-            [parse_memory_value(r.value) for r in members],
+            [read_memory_value(r.value) for r in members],
             erasure_only=erasure_only,
         )
 

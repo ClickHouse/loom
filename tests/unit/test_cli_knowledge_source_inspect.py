@@ -34,7 +34,7 @@ PRIVATE = "This answer holds text from a private source."
 HELD = (
     "HELD notes: 12 of 40 documents are no longer listed and were not retired. Check the "
     "source, then accept the loss: loom knowledge source sync-now --namespace docs "
-    "--name notes --accept-absent"
+    "--name notes --accept-absent --server-url http://x --org acme"
 )
 # A newline, a carriage return, an escape, a tab, a C1 control and the two Unicode
 # separators, and the line a terminal may print for them.

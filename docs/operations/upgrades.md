@@ -1345,7 +1345,7 @@ serves (rule 219). Under the Postgres authority, a rollback to a build without r
 times loses the times the newer build set: the previous build's next version of such a
 memory drops them, and its delivery worker parks a revision that holds one; once the
 newer build serves again, retry the parked deliveries and set the lost times again
-(rule 298). A namespace erasure the previous build runs leaves the
+(rule 320). A namespace erasure the previous build runs leaves the
 namespace's promoted rows live; step 14 of the upgrade procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
 and a bot that build saves keeps 3600 as its maximum; reapply a shorter or longer one
@@ -1512,6 +1512,47 @@ WHERE org = {org:String} AND document_review != 'off'
 ```sql
 SELECT namespace, source_uri, draft_id, actor FROM loom.document_drafts FINAL
 WHERE org = {org:String} AND state = 'open'
+```
+
+A build that keeps no links on drafts publishes a draft's text without the links it
+carries ([rolling upgrades](../architecture/rolling-upgrades.md), rule 308). Before
+rolling back to one, publish or reject the open drafts that carry links:
+
+```sql
+SELECT namespace, source_uri, draft_id, replaces, derived_from FROM loom.document_drafts FINAL
+WHERE org = {org:String} AND state = 'open' AND (notEmpty(replaces) OR derived_from != '')
+```
+
+Such a build's revision history also gives the change note and publisher of each
+published draft that applied links alone to the revision it linked, which an earlier
+write made, until the draft is deleted 30 days after its decision. These are the rows it
+misattributes:
+
+```sql
+SELECT namespace, source_uri, draft_id, published_revision FROM loom.document_drafts FINAL
+WHERE org = {org:String} AND state = 'published' AND published_revision = base_revision
+```
+
+Nothing is turned off before or after rolling back to a build without decision review
+records ([rolling upgrades](../architecture/rolling-upgrades.md), rule 318). Once the
+newer build serves alone, repeat the revokes, the `correction_requested` and
+`needs_evidence` stewardship reviews, and the confirmations a later attestation
+overwrote, that the previous build made on decisions that have review records: its audit
+log's `memory.verify` and `stewardship.review` rows since the rollback name them. Run
+`loom erasure-re-verify --completed-since <rollback start> --resume` for the namespace and
+user erasures it ran. Then delete the records of the decisions it purged. A decision keeps
+its records while any row of it is left, and a deleted one keeps its tombstoned head, so
+only the records of a decision purged whole match:
+
+```sql
+DELETE FROM loom.decision_reviews
+WHERE agent = 'loom-decisions' AND user_id = '-' AND session_id = '-'
+  AND (org, namespace, memory_id) NOT IN (
+      SELECT org, namespace, memory_id FROM loom.memory
+      WHERE agent = 'loom-decisions' AND user_id = '-' AND session_id = '-'
+      UNION ALL
+      SELECT org, namespace, memory_id FROM loom.memory_versions
+      WHERE agent = 'loom-decisions' AND user_id = '-' AND session_id = '-')
 ```
 
 There are no down-migrations. To return to an earlier schema, restore a backup taken

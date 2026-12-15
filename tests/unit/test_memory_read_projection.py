@@ -27,6 +27,7 @@ from server.memory.api.models_crud import (
     _MemoryListEntry,
 )
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
+from server.memory.api.models_trust import DECISION_ROW_EXTRAS, DECISION_TRUST_FIELDS
 from server.memory.domain.event_refs import EventRef
 from server.memory.store.rows import MemoryRow
 from server.operations import read_projection
@@ -47,8 +48,8 @@ def test_new_input_fields_default_off() -> None:
 # `instruction_refs` is left out while the memory has none: an org that never synced an
 # instruction file pays no tokens for it. `events` likewise while the memory names no PR
 # or issue, the upstream changes while nothing it rests on changed, the scope fields while
-# it applies everywhere, and `recheck_after_seconds` for a row with no recheck cadence, as
-# these are.
+# it applies everywhere, and `recheck_after_seconds` for a row with no recheck cadence. A
+# row that is no decision carries no decision trust field.
 _UNSCOPED = {"fact_scope", "fact_branch", "fact_scope_label", "fact_scope_ended"}
 _NOT_ON_A_PLAIN_READ = {
     "canonical_key",
@@ -61,10 +62,13 @@ _NOT_ON_A_PLAIN_READ = {
     "recheck_after_seconds",
     *_UNSCOPED,
     *PAST_TIME_ITEM_FIELDS,
+    *DECISION_TRUST_FIELDS,
+    *DECISION_ROW_EXTRAS,
 }
 # What an entry of a list with no time field never carries: the item fields and the
 # provenance of the version a list at another time serves; `instruction_refs` while the
-# memory has none; the scope fields while it applies everywhere.
+# memory has none; the scope fields while it applies everywhere; the decision trust fields
+# on a row that is no decision.
 _NOT_ON_TODAYS_LIST = {
     "canonical_key",
     "actor",
@@ -73,6 +77,7 @@ _NOT_ON_TODAYS_LIST = {
     "instruction_refs",
     *_UNSCOPED,
     *PAST_TIME_ITEM_FIELDS,
+    *DECISION_TRUST_FIELDS,
 }
 
 

@@ -107,7 +107,7 @@ LABELS: dict[str, Text] = {
         operation=_names(
             "code.callers code.diagram code.enclosing code.grep code.history code.impact",
             "code.outline code.pr_check code.read code.rename_plan code.repos code.search",
-            "code.symbol code.test_gate code.trace code.verify",
+            "code.symbol code.test_gate code.trace code.verify question.ask run.intent",
             "loom_code_ask loom_code_callers loom_code_context_pack loom_code_enclosing",
             "loom_code_grep loom_code_impact loom_code_outline loom_code_rename_plan",
             "loom_code_search loom_code_symbol loom_op",
@@ -171,6 +171,17 @@ LABELS: dict[str, Text] = {
         operation=_names("memory.get"),
     ),
     "integrations/claude-code-plugin/skills/loom-switch": Text(),
+    # The served copy tells the agent to pass the id `run.begin` returned.
+    "server/transport/served_skills/loom-code": Text(
+        operation=_names(
+            "code.callers code.diagram code.enclosing code.grep code.history code.impact",
+            "code.outline code.pr_check code.read code.rename_plan code.repos code.search",
+            "code.symbol code.test_gate code.trace code.verify question.ask run.begin",
+            "run.intent loom_code_ask loom_code_callers loom_code_context_pack",
+            "loom_code_enclosing loom_code_grep loom_code_impact loom_code_outline",
+            "loom_code_rename_plan loom_code_search loom_code_symbol loom_op",
+        ),
+    ),
     # The served copy drops the plugin's passages, and `code.repos` with them.
     "server/transport/served_skills/loom-memory": Text(
         operation=_names(
@@ -231,7 +242,8 @@ LABELS: dict[str, Text] = {
         operation=_names(
             "code.callers code.diagram code.enclosing code.grep code.history code.impact",
             "code.outline code.pr_check code.read code.rename_plan code.repos code.search",
-            "code.symbol code.test_gate code.trace code.verify mentor.guide loom_code_ask",
+            "code.symbol code.test_gate code.trace code.verify mentor.guide question.ask",
+            "run.begin run.intent loom_code_ask",
             "loom_code_callers loom_code_context_pack loom_code_enclosing loom_code_grep",
             "loom_code_impact loom_code_outline loom_code_rename_plan loom_code_search",
             "loom_code_symbol loom_op",
@@ -280,7 +292,6 @@ MIRRORS: dict[str, str] = {
             "loom-switch",
         )
     },
-    "server/transport/served_skills/loom-code": f"{_PLUGIN}/loom-code",
 }
 
 

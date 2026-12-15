@@ -14,7 +14,11 @@ writer, so no writer overwrites another's fact:
   ClickHouse's clock. The row is written again each time the
   build is verified, so its `written_at` says when the index was last known whole.
 - `purge`: a request to drop vector copies whose source rows a writer deleted, which
-  the build's next audit answers by building the index again (the memory index only).
+  the build's next audit answers by building the index again (both indexes: the
+  document purge writes it too).
+- `purge_due`: a windowed request to drop vector copies whose source rows an automatic
+  purge deleted, answered by the first audit after its `due_at`, which its `detail`
+  holds: automatic purges of a namespace share one rebuild a window.
 - `size`: the source rows a namespace's exact scans read, as the selection of the
   namespaces to index last counted them (the memory index only).
 
@@ -33,7 +37,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Final, NamedTuple
 
 
@@ -70,8 +74,20 @@ METHOD: Final = "method"
 RESET: Final = "reset"
 BUILD: Final = "build"
 PURGE: Final = "purge"
+PURGE_DUE: Final = "purge_due"
 SIZE: Final = "size"
-SLOTS: Final = (METHOD, RESET, BUILD, PURGE, SIZE)
+SLOTS: Final = (METHOD, RESET, BUILD, PURGE, PURGE_DUE, SIZE)
+# How long the first windowed purge request of a namespace waits before the audit
+# rebuilds: every automatic purge of the window shares that one rebuild. The window, an
+# audit period and a rebuild stay inside the 24 hours a privacy removal's copies may
+# outlive it.
+# not a setting: bound by those 24 hours
+PURGE_WINDOW_SECONDS: Final = 43_200
+# The latest an automatic purge's window closes after its removal: the 24 hours less an
+# audit period and a rebuild. The document purge worker and the decision cascade pass
+# the removal's time plus this as `due_by`.
+# not a setting: derived from that bound
+PURGE_DUE_BY: Final = timedelta(hours=22)
 
 BRUTE_FORCE: Final = "brute_force"
 HNSW: Final = "hnsw"
@@ -203,6 +219,11 @@ SKIP_REASONS: Final = (
 # The reasons an answer names in `degraded`: the others are how the method works.
 NOTED_SKIPS: Final = frozenset({SKIP_UNVERIFIED, SKIP_FAILED})
 
+# A pending window that closes this little after a request's `due_by` counts as no
+# later: two hosts' clocks never write a row a call.
+# not a setting: a bound on the clock difference between hosts
+_DUE_SKEW_MS: Final = 60_000
+
 # What a walk counts of the index rows of a range: how many, their distinct keys, and
 # the dead rows among them, whose source row is no longer live.
 COUNT_NAMES: Final = ("n", "keys", "dead")
@@ -232,12 +253,39 @@ class IndexState(NamedTuple):
     reset_reason: str = ""
     # Milliseconds since the newest purge request; None with none.
     purge_age_ms: int | None = None
+    # Milliseconds since the newest windowed purge request; None with none.
+    purge_due_age_ms: int | None = None
+    # Milliseconds since that request's `due_at`, on ClickHouse's clock: negative while
+    # its window is open; None when it holds none that reads.
+    purge_due_past_ms: int | None = None
+
+    def _since_start(self, age_ms: int | None) -> bool:
+        started = self.ages_ms.get(STARTED_AT)
+        return age_ms is not None and (started is None or age_ms < started)
 
     def purged_since_start(self) -> bool:
         """Whether a purge request came after the build began: the index may hold a
         copy of a vector its source row no longer has."""
-        started = self.ages_ms.get(STARTED_AT)
-        return self.purge_age_ms is not None and (started is None or self.purge_age_ms < started)
+        return self._since_start(self.purge_age_ms)
+
+    def purge_due_since_start(self) -> bool:
+        """Whether a windowed purge request came after the build began and its window
+        closed; a `due_at` that does not read counts as closed."""
+        if not self._since_start(self.purge_due_age_ms):
+            return False
+        return self.purge_due_past_ms is None or self.purge_due_past_ms >= 0
+
+    def purge_pending(self) -> bool:
+        """Whether a purge or a windowed purge request came after the build began: a
+        rebuild to come already answers a later windowed request."""
+        return self.purged_since_start() or self._since_start(self.purge_due_age_ms)
+
+    def purge_due_by(self, due_by_ms: int) -> bool:
+        """Whether a windowed request after the build's start closes no later than
+        `due_by_ms` from now (within a minute, for the hosts' clocks)."""
+        if not self._since_start(self.purge_due_age_ms) or self.purge_due_past_ms is None:
+            return False
+        return -self.purge_due_past_ms <= due_by_ms + _DUE_SKEW_MS
 
     def names(self, *, model: str, width: int) -> bool:
         """Whether the build row is of the newest reset, this model and this width."""
@@ -308,8 +356,14 @@ def index_state(row: Mapping[str, Any]) -> IndexState:
         },
         build_written_at=row.get("build_written_at") if row.get("build") else None,
         reset_reason=str(row.get("reset_reason") or ""),
-        purge_age_ms=None if row.get("purge_age_ms") is None else int(row["purge_age_ms"]),
+        purge_age_ms=_ms(row.get("purge_age_ms")),
+        purge_due_age_ms=_ms(row.get("purge_due_age_ms")),
+        purge_due_past_ms=_ms(row.get("purge_due_past_ms")),
     )
+
+
+def _ms(value: Any) -> int | None:
+    return None if value is None else int(value)
 
 
 def kept_sample[K: Hashable](

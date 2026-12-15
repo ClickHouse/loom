@@ -21,7 +21,9 @@ from pydantic import (
 
 from server.code.domain.event_coverage import EventCoverage, OutOfDateGap
 from server.core.naming import SENTINEL
+from server.knowledge.api.models_discussion import DiscussionHit
 from server.memory.api.models_common import IdentityName, _Identity
+from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
@@ -215,13 +217,13 @@ class ContextBlock(BaseModel):
     source_count: int = 0
 
 
-class ContextUseGuidance(BaseModel):
+class ContextUseGuidance(DecisionTrustOptional):
     @model_serializer(mode="wrap")
     def _omit_unchanged(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
         if self.upstream_changed is None:
             data.pop("upstream_changed", None)
-        return data
+        return without_unset_trust(data, self)
 
     section: str
     citation: str
@@ -230,6 +232,18 @@ class ContextUseGuidance(BaseModel):
     # True when a memory the item rests on changed after it was written or last
     # confirmed (its line prints `(upstream changed: …)`); off the wire otherwise.
     upstream_changed: bool | None = None
+
+
+class ContextDiscussion(BaseModel):
+    """Who said the passage a pack line cites from a meeting or chat, and when."""
+
+    section: str = Field(description="The rendered section the item is in (`knowledge`).")
+    citation: str = Field(description="The citation the item's line prints in its bracket.")
+    item_index: int = Field(description="Zero-based item index within the rendered section.")
+    discussion: DiscussionHit = Field(
+        description="Who said the passage the item cites and when: the meeting's or chat's "
+        "fields and its first and last cited turns, their char ranges in the passage."
+    )
 
 
 class ContextPackOutput(BaseModel):
@@ -254,6 +268,10 @@ class ContextPackOutput(BaseModel):
     use_guidance: list[ContextUseGuidance] = Field(
         default_factory=list,
         description="Guidance for the cited items retained in the rendered pack.",
+    )
+    discussion: list[ContextDiscussion] = Field(
+        default_factory=list,
+        description="Who said each retained item cited from a meeting or chat, and when.",
     )
     # Per-section details by name: source count, citations, whether it was cut, its
     # size, its token budget and fill ratio (above 1.0 means it was cut). The

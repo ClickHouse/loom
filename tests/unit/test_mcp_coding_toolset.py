@@ -171,13 +171,7 @@ def test_coding_listing_is_its_roster_plus_the_code_tools_regardless_of_the_flag
         assert {TOOL_TO_OP[n] for n in names - SYNTHETIC} == _MCP_CODING_OPS | _MCP_CODE_CORE_OPS
     # what the census found no coding client calling is not listed …
     core_only = _names(_listing("core", True)) - _names(_listing("coding", True))
-    assert {
-        "loom_memory_apply",
-        "loom_memory_lock",
-        "loom_memory_pin",
-        "loom_memory_history",
-        "loom_blacklist_add",
-    } <= core_only
+    assert "loom_blacklist_add" in core_only
     # … and every one of those stays callable by name (the transport reads the
     # registry, not the roster)
     assert all(
@@ -235,7 +229,7 @@ def test_coding_descriptions_derive_from_the_core_texts():
     assert "Other writes" in CODING_TOOL_DESCRIPTIONS["memory.set"]
     # the removal pick line on memory.delete: listed paths by tool, the rest marked
     expected = {
-        "core": ("loom_memory_apply with", "loom_blacklist_add;"),
+        "core": ("memory.apply (via loom_op) with", "loom_blacklist_add;"),
         "coding": ("memory.apply (via loom_op) with", "blacklist.add (via loom_op);"),
     }
     for toolset, (apply_ref, refuse_ref) in expected.items():
@@ -263,7 +257,7 @@ def test_coding_descriptions_derive_from_the_core_texts():
     # the core tier does not see the coding texts
     core = {t["name"]: t for t in _listing("core", True)}
     assert _shown(core, "core", "loom_memory_set", TOOL_DESCRIPTIONS["memory.set"])
-    assert _shown(core, "core", "loom_memory_pin", TOOL_DESCRIPTIONS["memory.pin"])
+    assert _shown(core, "core", "loom_memory_update", TOOL_DESCRIPTIONS["memory.update"])
 
 
 def test_activation_triggers_are_one_list_on_both_tiers():
@@ -294,7 +288,15 @@ def test_activation_triggers_are_one_list_on_both_tiers():
         "Do NOT call for general knowledge",
     ):
         assert must in coding_s["description"], must
-    assert coding_s["inputSchema"] == core_s["inputSchema"]
+    # The same schema less the date window, which the coding listing does not list.
+    core_schema = core_s["inputSchema"]
+    assert {"since", "until"} <= core_schema["properties"].keys()
+    assert coding_s["inputSchema"] == {
+        **core_schema,
+        "properties": {
+            k: v for k, v in core_schema["properties"].items() if k not in ("since", "until")
+        },
+    }
     # the inert-default rule reaches the synthetic schemas on every tier
     props = core_s["inputSchema"]["properties"]
     assert "default" not in props["recipe"] and "default" not in props["page"]
@@ -335,8 +337,9 @@ def test_catalogue_carries_the_toolset_membership():
         assert f["toolsets"] == op_toolsets(op.name)
     # ops.capabilities: `toolsets` per op, additive beside mcp_tier
     snap = capability_snapshot()["ops"]
-    assert snap["memory.pin"]["toolsets"] == ["all", "core"]
-    assert snap["memory.pin"]["mcp_tier"] == "core"
+    assert snap["blacklist.add"]["toolsets"] == ["all", "core"]
+    assert snap["blacklist.add"]["mcp_tier"] == "core"
+    assert snap["memory.pin"]["toolsets"] == [] and snap["memory.pin"]["mcp_tier"] == "extended"
     assert snap["memory.search"]["toolsets"] == ["assistant"]
     from server.code.api.models_status import CodeIndexStatusOutput
     from server.code.app.index_status import code_op_catalogue
@@ -945,6 +948,8 @@ def test_memory_scoped_primers_set_the_task_pack_order() -> None:
     )
     assert f"Skip it when {FIRST_STEP_HOOK}." in rules
     assert "For one fact, rule 2's search alone is enough." in rules
+    # the bundle already carries the task's memories: a second recall call repeats them
+    assert "It runs a memory search for the task, so search after it only" in rules
     summary = first_sentence(TOOL_DESCRIPTIONS["context.pack"])
     assert summary == "Retrieve task context by passing the task as `query`."
     assert mcp_op._purpose(OPERATIONS_BY_NAME["context.pack"]) == summary

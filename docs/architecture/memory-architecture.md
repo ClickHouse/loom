@@ -1584,8 +1584,10 @@ and shared duplicate selection by phrase completion.
 
 1. **Settle the request** (`request.py`): recipe and namespace `retrieval_defaults`, read
    scope, the `top_k` ceiling. A parked `page` handle is served directly.
-2. **Read-your-writes** (`consistency.py`): a namespace this process just wrote re-reads
-   under sequential consistency ([ClickHouse](clickhouse.md#read-your-writes)).
+2. **Read-your-writes** (`consistency.py`): on ClickHouse alone, a namespace whose write key
+   is within the window re-reads under sequential consistency
+   ([ClickHouse](clickhouse.md#read-your-writes)). Under the Postgres authority the barrier
+   before the legs decides instead ([storage authority](storage-authority.md#search)).
 3. **Plan** (`plan.py`, `memory/domain/query_planner.py`): dates, recency, preference
    attribute, entities and sub-queries choose the mode, HyDE and the planes, and size
    the pool.
@@ -1708,6 +1710,18 @@ first copy written, so a later window never renumbers a ref. No statement reads 
 evidence with `FINAL`: an evidence row is written once and never revised.
 [Conversations and sessions](../features/conversations-and-sessions.md#searching-past-sessions)
 has what a caller sees.
+
+## Entity identity
+
+The graph projections store each name as written; which names are one entity is decided on read.
+A read that names entities (`facts.*`, `memory.timeline`, `memory.related`, search's entity filter
+and seeds) gathers the names' alias-map rows and the person decisions naming them in its own time
+slice, combines them into clusters and matches every name of the asked name's cluster, then reports
+what it did in its `identity` block. Nothing combined is stored, so a decision or a revoke rewrites
+no memory row and no graph row, and an erasure leaves no cluster to repair. An identity that cannot
+be read in time leaves the read matching names as written, with `identity_unavailable` in
+`degraded`, never a failed read. The layers, the gather, the decision write path and the dashboard
+that drives them are in [entity identity](entity-identity.md).
 
 ## Background passes
 
@@ -2362,6 +2376,73 @@ content, and a record `memory.set_from_messages` projected from a transcript is 
 with its source transcript: a redaction reaches neither. A record written under the
 `decision` schema with the decision's key and writer and no `memory_id` is read as the
 version's.
+
+## Decision reviews
+
+Several people can stand behind one decision, and every surface has to agree on whether
+one does. One attestation column cannot say that: `memory.verify` keeps the last actor,
+so a second confirmation hides the first and a withdraw has nothing to fall back to. So
+the confirmations of a decision are append-only review records in `loom.decision_reviews`
+(`MergeTree`, ordered by `(org, namespace, memory_id, at)`), and the records are the one
+truth. `loom.memory.verified_by`, `verified_at` and `verified_sha256` are their
+projection, written through the memory write path, so every reader that already filters on
+the attestation (`reviewed_only`, copy rules, disputes, the stale-verification worklist)
+keeps working unchanged. Reinforce is a record; the projection follows it.
+
+A record names its decision by `memory_id` with the row's identity tuple, its `action`
+(`confirm`, `correct`, `reject`, `withdraw`, `cleared`, `process_checked`,
+`needs_evidence`), `via`, the case-folded `actor`, the content hashes before and after,
+the names of the fields a correction changed (never text), a reason and a note. A
+`withdraw` names the record it undoes. `server/memory/domain/review_state.py` holds every
+fold, with no I/O: `live_reviews`, `derive_confirmation`, `projection`, `repeat_of`,
+`adopted`. `server/memory/store/decision_reviews.py` holds every statement, and
+`server/memory/app/decision_review.py` the writes.
+
+- **Writes.** `memory.verify` and `stewardship.review` of a decision take the decision's
+  review lease (`decision_review:<org>:<memory_id>`, 15 seconds), read the records and
+  the head, write the record, then the projected attestation. A repeat by an actor who
+  already stands at the current content writes no record: its `verified_at` moves to the
+  first whole second after the newest record, so an event that made the memory stale
+  reads fresh again. A revoke decides from the records, not from the column, whether
+  anything stands.
+- **Reads.** `decision_trust.trust_fields` reads the records of a page in one statement
+  (at most 500 per decision and 20,000 per statement; a decision past the first reads
+  unconfirmed and names `review_records_over_cap` in `degraded`) and folds
+  `confirmation` beside `origin`.
+- **Attestations no record explains.** A build without records, or `namespace.restore`,
+  can leave an attestation with no record behind it. Every read folds it as an `upgrade`
+  record of its actor (`adopted`), whose id is a UUIDv5 of the decision, the content, the
+  actor and `verified_at`, so the backfill, the next review and the reconcile leg store
+  the same record. A person's erasure that began, or finished within the ledger's
+  retention, stores the record as `<erased>`.
+- **Repair.** The review leg of the `decision_cascade` worker reconciles every decision
+  with a record written since its last pass (keyset pages, its state in
+  `loom.code_index_state`), rewriting a projection that disagrees with the records, and
+  stores the upgrade record of each attested decision that has none.
+- **Erasure.** A namespace erasure deletes the namespace's records; a user's replaces the
+  user as the actor with `<erased>` and clears their reason and note, so a decision's
+  confirmation still folds. A purged decision's records go with it
+  (`decision_purge.purge_decisions`).
+
+The extractor reads the records of its own rows on a document once per run: it leaves a
+row a person marked wrong, keeps the text of a row a person corrected, does not mine a
+quote of a decision marked wrong again, and leaves its frozen rows as they are when the
+records cannot be read.
+
+Records and the leg are written only once every replica runs a build that reads them
+(`machines.fleet_at(ch, DECISION_REVIEW_MIGRATION)`); until then `memory.verify` writes
+the attestation alone, which every newer read folds as above.
+
+The alternatives:
+
+- several attestation columns, or an array of actors on `loom.memory`, need a version of
+  the row per confirmation, lose who withdrew, and give a decision's history to every
+  copy and snapshot of the row;
+- reusing `loom.stewardship_events` mixes reviews of a decision with a steward's
+  assignments, caps a target at 500 events per read and types its result as an `Enum8`
+  each new action would migrate;
+- deriving confirmation from the audit log's `memory.verify` rows reads a hash-only log,
+  which holds no reason, note or changed field, on every read of a decision.
 
 ## Erasure saga
 
@@ -3152,5 +3233,5 @@ writes no outbox rows ([rule 22](rolling-upgrades.md#the-rules)).
   [retention and erasure](../features/memory/retention-and-erasure.md),
   [history and provenance](../features/memory/history-and-provenance.md).
 - [ClickHouse](clickhouse.md), [LLM architecture](llm-architecture.md),
-  [coding-session control](coding-session-control.md).
+  [coding-session control](coding-session-control.md), [entity identity](entity-identity.md).
 - [Operations reference](../reference/operations.md#memory).

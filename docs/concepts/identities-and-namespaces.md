@@ -636,6 +636,8 @@ reason, and, for an admin, **Allow both** on a name whose two definitions disagr
 `memory.search` serves a governed definition first when the query names its term or one of
 its aliases, marked `governed: true`. This term leg runs wherever `memory.search` runs:
 inside `memory.ask` and `context.pack`, and in `loom_search`'s memory section.
+`knowledge.search` with `glossary: true` matches a query by the same rules and under the
+same wait ([matching the namespace's glossary](../features/knowledge.md#matching-the-namespaces-glossary)).
 
 A governed hit says whether another live definition of the namespace holds one of its
 names with different text, and carries those definitions in
@@ -682,7 +684,8 @@ name, so the copy the search serves, the latest promotion, carries the other.
   `below_threshold` is never set. A response that serves one has `abstain` false;
   `retrieval_confidence` and `retrieval_risk` describe the other hits.
 - **When it is off.** A page handle, and a field that asks for other rows: `memory_type`,
-  `tags` or `category` (not with `tags_soft` or `category_soft`), `min_body_chars`,
+  `tags` or `category` (not with `tags_soft` or `category_soft`), `since` or `until` (a
+  definition's shared copy has no date the window can check), `min_body_chars`,
   `recent_first` or `anchor_first` above 0, or `legs` without `memory`. An invalid Unicode
   query turns it off when the bounded Unicode check reads it; a query beyond that check's
   work bound reports `timed_out` before validation. A field that says whose rows to read

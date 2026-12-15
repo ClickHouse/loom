@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from server.core.naming import SENTINEL
 from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.memory.api.models_common import FileRefs, IdentityName
+from server.memory.api.models_trust import DecisionTrustOut, QuoteOut
 from server.memory.api.models_upstream import NotLive, SettledNote
 from server.memory.domain.decision_schema import Stage
 from server.memory.domain.provenance import DeclaredSourceClass
@@ -132,10 +133,18 @@ class DecisionRecordOutput(BaseModel):
     next: str = ""
 
 
-class DecisionRow(BaseModel):
+class DecisionRow(DecisionTrustOut):
     memory_key: str
     # The namespace the decision is recorded in.
     namespace: str = ""
+    # The live row's id, content hash and version: feed memory.get_by_id without another
+    # read. '' and 0 when the row was not read.
+    memory_id: str = ""
+    content_sha256: str = ""
+    version: int = 0
+    # The outcome quote and its turn; null when the decision has none (recorded, or its
+    # edge holds no quote).
+    quote: QuoteOut | None = None
     category: str = ""
     scenario: str = ""
     reasoning: str = ""
@@ -146,6 +155,8 @@ class DecisionRow(BaseModel):
     run_id: str = ""
     realized_outcome: str = ""
     success: bool | None = None
+    # When the decision was made, ISO 8601: its valid_at (for a decision mined from a
+    # meeting or a chat, when its outcome was said), else when it was recorded.
     made_at: str = ""
     # "proposed" when the decision was recorded as put forward, not yet chosen or built, and
     # no outcome is recorded.

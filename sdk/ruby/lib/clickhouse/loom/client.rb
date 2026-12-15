@@ -72,7 +72,14 @@ module ClickHouse
       # What an attempt returns for an answer a client with a store could not read. The
       # answer is refused by the caller of the attempt, after the attempt's rescue ended.
       UNCHECKED = Object.new.freeze
-      private_constant :UNCHECKED
+      # The three bytes of a UTF-8 byte order mark, compared as bytes whatever a body is tagged.
+      BYTE_ORDER_MARK = "\xEF\xBB\xBF".b.freeze
+      # The Arrays and Hashes an argument nests inside one another. Lower than
+      # SessionProtection::DEPTH_LIMIT, which bounds an answer: the generator recurses once
+      # for each level, and a value that holds itself recurses to the bound before it is
+      # refused.
+      WRITE_DEPTH_LIMIT = 256
+      private_constant :UNCHECKED, :BYTE_ORDER_MARK, :WRITE_DEPTH_LIMIT
 
       # The bound identity sent with every call ("org", "namespace", "agent"; blank ones left out).
       attr_reader :identity
@@ -109,6 +116,7 @@ module ClickHouse
         config = Loom.configuration
         @base_url = first_non_blank(base_url, config.base_url, ENV.fetch("LOOM_BASE_URL", nil),
                                     DEFAULT_BASE_URL).sub(%r{/+\z}, "").freeze
+        check_base_url
         resolve_credential(config, api_key, token_provider)
         @identity = { "org" => first_non_blank(org, config.org),
                       "namespace" => first_non_blank(namespace, config.namespace),
@@ -148,6 +156,10 @@ module ClickHouse
       # A request that asks the op for another time and gets an answer with no coverage
       # block raises PastTimeNotAnswered: that server served today's state.
       #
+      # Each argument of +input+ is sent when its Arrays and Hashes nest at most 256 inside
+      # one another. A deeper one, or one that holds itself, raises ArgumentError before
+      # anything is sent and before the store is read.
+      #
       # +automatic_capture+ (any truthy value) says the application sends this call on its
       # own, from a callback, a background job or a hook, and no agent chose it. Before
       # each attempt of such a call of a session-content op (Generated::SESSION_CONTENT_OPS),
@@ -159,7 +171,7 @@ module ClickHouse
         sent = @identity.merge((input || {}).transform_keys(&:to_s))
         policy = RetryPolicy.resolve(@retry_policy, retry_policy, "call #{op}")
         headers = request_headers(spec, idempotency_key)
-        answer = send_with_retries(op, spec, JSON.generate(sent), headers, policy, automatic_capture)
+        answer = send_with_retries(op, spec, request_body(op, sent), headers, policy, automatic_capture)
         require_coverage(op, sent, answer, headers["X-Request-Id"])
         answer
       end
@@ -213,9 +225,9 @@ module ClickHouse
         DeleteResult.new(found: out["found"] == true, tombstoned: out["tombstoned"] == true, version: out["version"])
       end
 
-      # Names the server and the identity, never the token.
+      # Names the server (see Logging.server_shown) and the identity, never the token.
       def inspect
-        "#<#{self.class.name} #{@base_url} #{@identity.map { |k, v| "#{k}=#{v}" }.join(" ")}>"
+        "#<#{self.class.name} #{Logging.server_shown(@base_url)} #{@identity.map { |k, v| "#{k}=#{v}" }.join(" ")}>"
       end
 
       private
@@ -236,6 +248,14 @@ module ClickHouse
 
         @protection = store.nil? ? nil : SessionProtection::Latch.new(store)
         @declare_protection = declare == true && !@protection.nil?
+      end
+
+      # The JSON of one request. The request object is the level above its arguments, so
+      # the generator's bound is one more than an argument's.
+      def request_body(op, sent)
+        JSON.generate(sent, max_nesting: WRITE_DEPTH_LIMIT + 1)
+      rescue JSON::NestingError
+        raise ArgumentError, "#{op}: an argument nests arrays and objects more than #{WRITE_DEPTH_LIMIT} deep"
       end
 
       def request_headers(spec, idempotency_key)
@@ -330,9 +350,10 @@ module ClickHouse
         @protection.mark! if marked
       end
 
-      # Whether the answer's body carries the mark. Raises for a body that is not one
-      # JSON object, a mark that is not a Boolean and an answer past the walk's limits.
-      # An empty body is nothing to check only where the status has none.
+      # Whether the answer's body carries the mark. Raises for a body that is not UTF-8,
+      # that starts with a byte order mark or that is not one JSON object, a mark that is
+      # not a Boolean and an answer past the walk's limits. An empty body is nothing to
+      # check only where the status has none.
       def carries_mark?(response)
         text = response.body.to_s
         if text.empty?
@@ -340,7 +361,11 @@ module ClickHouse
 
           raise SessionProtectionUnavailable.new, cause: nil
         end
-        parsed = JSON.parse(text)
+        # The client makes both checks itself, so no parser's reading of such a body decides.
+        raise SessionProtectionUnavailable.new, cause: nil unless text.dup.force_encoding(Encoding::UTF_8).valid_encoding?
+        raise SessionProtectionUnavailable.new, cause: nil if text.b.start_with?(BYTE_ORDER_MARK)
+
+        parsed = SessionProtection.decode_answer(text)
         raise SessionProtectionUnavailable.new, cause: nil unless parsed.is_a?(Hash)
 
         SessionProtection.marked?(parsed)
@@ -358,6 +383,24 @@ module ClickHouse
           nil
         end
         raise SessionProtectionUnavailable.new, cause: nil
+      end
+
+      # A base URL no request can be sent to builds no client: one URI() refuses, or one
+      # that is no http or https URL with a host. Neither does one Logging.server_shown
+      # cannot show: an "@" is left once its user information is cut, and an "@" in a path
+      # is written %40. The message holds no part of the value. Raised after the rescue
+      # has ended, so the error has no cause.
+      def check_base_url
+        uri = begin
+          URI(@base_url)
+        rescue URI::InvalidURIError
+          nil
+        end
+        refusal = "Client: base_url must be an http(s) URL with a host"
+        raise ArgumentError, refusal unless uri.is_a?(URI::HTTP) && !uri.host.to_s.empty?
+        return unless Logging.server_shown(@base_url) == Logging::SERVER_PLACEHOLDER
+
+        raise ArgumentError, "#{refusal}; an @ in its path is written %40"
       end
 
       # The credential, first found wins: the token_provider: argument, the api_key:
@@ -438,8 +481,8 @@ module ClickHouse
       def attempt(op, spec, body, headers, policy, state)
         state[:attempt_started] = now
         state[:answering] = false
-        @log.debug("#{op} → POST #{@base_url}/v1/#{op} attempt #{state[:attempt]} waits #{(@read_timeout * 1000).round} " \
-                   "ms bytes #{body.bytesize} #{Logging.redact_headers(headers)}")
+        @log.debug("#{op} → POST #{Logging.server_shown(@base_url)}/v1/#{op} attempt #{state[:attempt]} waits " \
+                   "#{(@read_timeout * 1000).round} ms bytes #{body.bytesize} #{Logging.redact_headers(headers)}")
         post(op, body, headers, state)
       rescue *NETWORK_ERRORS => e
         # An answer whose head arrived and whose body did not cannot be checked.
@@ -522,7 +565,7 @@ module ClickHouse
       end
 
       def post(op, body, headers, state)
-        uri = URI("#{@base_url}/v1/#{op}")
+        uri = request_uri(op)
         request = Net::HTTP::Post.new(uri)
         headers.each { |name, value| request[name] = value }
         request.body = body
@@ -533,8 +576,18 @@ module ClickHouse
         end
       end
 
+      # Where +op+ is posted. The base URL parsed when the client was built, so an address
+      # URI() refuses here is refused for the op name. Raised with no cause, so the op name
+      # is all the error names.
+      def request_uri(op)
+        URI("#{@base_url}/v1/#{op}")
+      rescue URI::InvalidURIError
+        raise ArgumentError, "#{op}: not an op name a request can carry", cause: nil
+      end
+
+      # A 2xx answer is decoded as the check of a client with a store decodes it.
       def parse_object(text)
-        parsed = JSON.parse(text.to_s)
+        parsed = SessionProtection.decode_answer(text.to_s)
         parsed.is_a?(Hash) ? parsed : nil
       rescue JSON::ParserError
         nil

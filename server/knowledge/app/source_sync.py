@@ -107,6 +107,7 @@ import functools
 import json
 import logging
 import time
+import uuid
 from collections import Counter, defaultdict, deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass, field
@@ -139,6 +140,8 @@ from server.core.hashing import sha256_text
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeUpsertInput
 from server.knowledge.app import (
+    discussion_writes,
+    document_removals,
     extractors,
     legal_holds,
     private_sync,
@@ -150,6 +153,7 @@ from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.in_flight import InFlight
 from server.knowledge.domain import access_list, convert, hidden_text, source_fields, transcripts
+from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap, section_map
 from server.knowledge.domain.document_gate import SATISFIED, held_record
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
@@ -205,6 +209,8 @@ _BUDGET_FRACTION = 0.75  # not a setting: the shape every cursor-resumed worker 
 _MIRROR_SHARE = 1 / 3  # not a setting: the design's split of a pass
 # A source's lease outlives a stalled renewal by this much; it is renewed while held.
 _LEASE_TTL_S = 120.0  # not a setting: the entry-lease shape
+# Deferred removal records one read pages: removals_where's longest page.
+_DEFERRED_PAGE = 10_000  # not a setting
 # Passes one file's failure that may pass (a 5xx, a timeout, its extractor call, its
 # write) holds the turn before the file counts as unconverted: about 45 minutes at
 # the default interval, past a restart or a redeploy of the service it needs, and
@@ -331,6 +337,9 @@ class TurnResult:
     documents_seen: int = 0
     changed: int = 0
     removed: int = 0
+    # Retirements a legal hold keeps back: each a `deferred` removal record, run once
+    # the hold is released (`hold_release`).
+    deferred: int = 0
     unconverted: int = 0
     skipped: int = 0
     error: str = ""
@@ -358,6 +367,9 @@ class TurnResult:
     # Under the Postgres authority, the org's documents room as this turn read it once
     # (`_org_full`); None: no limit to hold back for.
     org_room: int | None | _Unread = _Unread.UNREAD
+    # What legal holds cover where the source's documents live, read once a turn when a
+    # retirement first asks (`_turn_holds`); None: they could not be read.
+    holds: HeldSet | None | _Unread = _Unread.UNREAD
     # Why files were unconverted: reason -> count.
     reasons: dict[str, int] = field(default_factory=dict)
     # Files waiting on a failure that may pass: id -> [revision, passes, reason].
@@ -461,6 +473,8 @@ class PassResult:
     synced: int = 0
     changed: int = 0
     removed: int = 0
+    # Retirements a legal hold keeps back, each a deferred removal record.
+    deferred: int = 0
     unconverted: int = 0
     skipped: int = 0
     # Documents of removed sources retired at an admin's request.
@@ -513,6 +527,8 @@ class Pass:
     budget: PassBudget
     left: int
     formats: dict[str, bool | None] = field(default_factory=dict)
+    # Names the removal records the pass's retirements a legal hold keeps back write.
+    pass_id: str = field(default_factory=lambda: "p_" + uuid.uuid4().hex[:12])
     # The source workers that gave a watch call no answer in this pass, by the channel's
     # deadline or for a failed connection: no later turn of the pass sends them one, so a
     # worker that hangs costs the pass one deadline and not one a source.
@@ -875,6 +891,7 @@ def _tally(src: KnowledgeSource, turn: TurnResult, result: PassResult) -> None:
     result.synced += 1
     result.changed += turn.changed
     result.removed += turn.removed
+    result.deferred += turn.deferred
     result.unconverted += turn.unconverted
     result.skipped += turn.skipped
     result.checks_held += turn.checks_held_total
@@ -1286,23 +1303,36 @@ async def retire_absent(
     with `gone(id)`: a listing paged while items changed can miss one, so only an
     item the store reports gone counts. `gone` answers False when the lookup fails
     (nothing is retired) and None when the turn must stop (it records why). A document
-    under legal hold, by any source tag of its head or its address, is kept and looked up
-    for nothing; unread holds retire nothing."""
-    held = await _held_or_none(src)
+    under legal hold, by any source tag of its head or its address, gets a `deferred`
+    record instead (`store_retired`), which the release leg runs once the hold is
+    released; one already deferred is looked up for nothing. A deferred document the
+    listing names at its own address again has its record cancelled. Unread holds
+    retire nothing."""
+    held = await _turn_holds(src, turn)
     if held is None:
         return
+    namespace = home(src)[0]
     docs = await store.source_revisions(src.org, *home(src), searchable_only=False)
+    waiting = await document_removals.deferred_uris(src.org, namespace, source_name=src.name)
+    relisted = {
+        doc["source_uri"]
+        for doc in docs
+        if doc["source_uri"] in waiting and listed.get(doc["file_id"]) == doc["source_uri"]
+    }
+    if relisted:
+        await _cancel_relisted(src, relisted, run.pass_id)
     absent = [doc for doc in docs if listed.get(doc["file_id"]) != doc["source_uri"]]
     try:
         kept = await legal_holds.held_documents(
-            src.org, home(src)[0], [doc["source_uri"] for doc in absent], held=held
+            src.org, namespace, [doc["source_uri"] for doc in absent], held=held
         )
     except HoldsUnreadable as e:
         log.warning("source %s: document heads unread, nothing retired: %s", src.source_id, e)
         return
     for doc in absent:
-        if doc["source_uri"] in kept:
-            continue
+        uri = doc["source_uri"]
+        if uri in kept and uri in waiting:
+            continue  # its retirement waits on the hold already
         address = listed.get(doc["file_id"])
         if bound := run.cut_by():
             turn.mark(TurnMark.PASS_BOUND, bound=bound)
@@ -1314,9 +1344,80 @@ async def retire_absent(
                 return
             if not found_gone:
                 continue
+        if uri in kept:
+            await _defer_retired(src, {uri: kept[uri]}, run, turn)
+            continue
         await require_current(src)
-        if await retire(src, doc["source_uri"]):
+        if await retire(src, uri):
             turn.removed += 1
+
+
+async def _cancel_relisted(src: KnowledgeSource, uris: set[str], pass_id: str) -> None:
+    """Cancel the `store_retired` deferrals of the source's documents a complete listing
+    names at their own address again: the store has them, so nothing runs on release."""
+    namespace = home(src)[0]
+    after = ("", "")
+    while page := await document_removals.removals_where(
+        src.org,
+        namespace,
+        state="deferred",
+        kind="restorable",
+        cause="store_retired",
+        source_name=src.name,
+        after=after,
+        limit=_DEFERRED_PAGE,
+    ):
+        back = [r for r in page if r.source_uri in uris]
+        await document_removals.set_state(src.org, namespace, back, "cancelled", pass_id=pass_id)
+        if len(page) < _DEFERRED_PAGE:
+            return
+        after = (page[-1].address_sha256, page[-1].removal_id)
+
+
+async def _defer_retired(
+    src: KnowledgeSource, docs: dict[str, tuple[int, ...]], run: Pass, turn: TurnResult
+) -> None:
+    """The documents of `docs` (address -> the holds covering it) the store reports gone,
+    or moved away from, while a legal hold keeps them: a `store_retired` deferral each,
+    which the release leg retires once nothing holds them."""
+    turn.deferred += await document_removals.defer_restorable(
+        src.org,
+        home(src)[0],
+        docs,
+        cause="store_retired",
+        source_name=src.name,
+        pass_id=run.pass_id,
+        actor=SYNC_WORKER_ACTOR,
+    )
+
+
+async def _retire_moved(src: KnowledgeSource, uri: str, run: Pass, turn: TurnResult) -> None:
+    """Retire the address a written document's item moved away from. A legal hold that
+    covers it (by any source tag of its head, or the address) defers the retirement; so
+    does one placed since, which refuses the delete, and holds that cannot be read (the
+    release leg judges the record once they read)."""
+    namespace = home(src)[0]
+    held = await _turn_holds(src, turn)
+    hit = await _held_now(src, namespace, uri, held) if held is not None else {uri: ()}
+    if uri not in hit:
+        if await retire(src, uri):
+            turn.removed += 1
+            return
+        hit = await _held_now(src, namespace, uri, None)  # refused: a hold landed since?
+        if uri not in hit:
+            return  # no longer the source's
+    await _defer_retired(src, {uri: hit[uri]}, run, turn)
+
+
+async def _held_now(
+    src: KnowledgeSource, namespace: str, uri: str, held: HeldSet | None
+) -> dict[str, tuple[int, ...]]:
+    """The holds covering `uri` (from `held`, else read fresh); the address with none when
+    they cannot be read."""
+    try:
+        return await legal_holds.held_documents(src.org, namespace, [uri], held=held)
+    except HoldsUnreadable:
+        return {uri: ()}
 
 
 async def file_gone(
@@ -1490,8 +1591,7 @@ async def sync_item(
     if outcome == "written" and prior is None:
         turn.room -= 1
     if outcome == "written" and prior and prior["source_uri"] != uri:
-        if await retire(src, prior["source_uri"]):
-            turn.removed += 1
+        await _retire_moved(src, prior["source_uri"], run, turn)
     return True
 
 
@@ -1637,17 +1737,23 @@ async def _fetch_and_write(
         # a write that fails leaves the old copy and its old key.
         extra["text_sha256"] = sha256_text(f"{f.get('name') or ''}\n{fetched.content}")
     try:
-        written = await write_document(
-            src,
-            f,
-            uri,
-            fetched.content,
-            ingested_format=fetched.ingested_format,
-            original=fetched.original,
-            extra_metadata=extra or None,
-            permissions=permissions,
-            hidden=fetched.hidden,
-        )
+        if fetched.ingested_format == "transcript":  # a Meet export: a meeting with its turns
+            item = _meet_export(f, uri, fetched.content, extra)
+            written = await discussion_writes.write_item(
+                src, f, item, ingested_format="transcript", permissions=permissions
+            )
+        else:
+            written = await write_document(
+                src,
+                f,
+                uri,
+                fetched.content,
+                ingested_format=fetched.ingested_format,
+                original=fetched.original,
+                extra_metadata=extra or None,
+                permissions=permissions,
+                hidden=fetched.hidden,
+            )
     except QuotaExceededError:  # the org reached its limit since the item was checked
         turn.quota_held += 1
         turn.org_room = 0
@@ -1664,6 +1770,30 @@ async def _fetch_and_write(
             log.warning("knowledge_source_sync: writing %s failed: %s", f["id"], e)
         return wait(f, turn, f"write_failed:{type(e).__name__}", type(e).__name__)
     return counted(turn, written)
+
+
+def _meet_export(
+    f: dict[str, Any], uri: str, content: str, extra: dict[str, Any]
+) -> DiscussionItem:
+    """A recognized Meet export at `uri` as a meeting item, dated by its last change: its
+    `marker` map from the text's time markers, or a `section` map when they cannot be
+    placed. The text is written as exported."""
+    item_time = transcripts.parse_time(str(f.get("modifiedTime") or ""))
+    turn_map = transcripts.drive_export_turn_map(content, item_time=item_time) or section_map(
+        kind="meeting", item_type="meeting_transcript", item_time=item_time
+    )
+    title = str(f.get("name") or "")
+    meta = ItemMeta(
+        item_id=str(f["id"]),
+        address=uri,
+        item_type="meeting_transcript",
+        item_time=item_time,
+        title=title,
+        topic=turn_map.topic,
+        participant_names=tuple(p.name for p in turn_map.participants),
+        participants_known=bool(turn_map.participants),
+    )
+    return DiscussionItem(meta, title, content, turn_map, extra)
 
 
 def hold_for_checks(f: dict[str, Any], turn: TurnResult, error: ChecksRequiredError) -> str:
@@ -1918,6 +2048,8 @@ async def write_document(
     extra_metadata: dict[str, Any] | None = None,
     permissions: access_list.AccessList = access_list.UNREAD,
     hidden: hidden_text.HiddenMarks | None = None,
+    turn_map: TurnMap | None = None,
+    source_date: str | None = None,
 ) -> bool:
     """Write one item (`f`: its `id`, `name`, `modifiedTime` and, with an original,
     its `mimeType`) at `uri` in the source's home (`domain.home`) with
@@ -1932,7 +2064,9 @@ async def write_document(
     writer took the address, or the source's exclusion list came to name it, while the
     item was fetched: the check before the fetch is seconds old by now. `hidden`: the
     passages an extracted file hid, stored with the text; its description is taken from
-    the text without them. ExclusionsUnreadable as `_may_write`."""
+    the text without them. `turn_map`: a meeting or chat item's, stored after its row
+    (`discussion_writes.write_item`). `source_date`: the item's time, stored as the source
+    date instead of `modifiedTime`. ExclusionsUnreadable as `_may_write`."""
     namespace, tag = home(src)
     if owner_only(src):
         permissions = access_list.AccessList(owner=src.owner_subject)
@@ -1966,7 +2100,9 @@ async def write_document(
         tags=tags,
         metadata=metadata,
         source_link=source_fields.stored_link(str(f.get("webViewLink") or "")),
-        source_modified_at=source_fields.stored_date(str(f.get("modifiedTime") or "")),
+        source_modified_at=source_fields.stored_date(
+            source_date or str(f.get("modifiedTime") or "")
+        ),
         original_bytes_b64=base64.b64encode(original).decode() if original else None,
         original_filename=str(f.get("name") or "") if original else "",
         blob_content_type=str(f.get("mimeType") or "") if original else "",
@@ -1984,6 +2120,7 @@ async def write_document(
             duplicate_hints=False,  # no caller reads a sync write's answer
             review_route="internal:source-sync",
             hidden=hidden,
+            turn_map=turn_map,
         )
     return True
 
@@ -1996,6 +2133,13 @@ async def _held_or_none(src: KnowledgeSource) -> HeldSet | None:
     except HoldsUnreadable as e:
         log.warning("source %s: legal holds unread, nothing retired: %s", src.source_id, e)
         return None
+
+
+async def _turn_holds(src: KnowledgeSource, turn: TurnResult) -> HeldSet | None:
+    """`_held_or_none`, read once a turn."""
+    if turn.holds is _Unread.UNREAD:
+        turn.holds = await _held_or_none(src)
+    return turn.holds
 
 
 async def retire(src: KnowledgeSource, uri: str) -> bool:
@@ -2208,19 +2352,24 @@ async def _retire_all(src: KnowledgeSource, run: Pass, result: PassResult) -> No
     held = await _held_or_none(src)
     if held is None:
         return
+    namespace = home(src)[0]
     docs = await store.source_documents(src.org, *home(src))
+    kept: dict[str, tuple[int, ...]] = {}
     for doc in docs:
         uri = str(doc["source_uri"])
-        if not held.empty() and held.covers(source_names_of(doc["tags"]), uri):
-            continue  # kept: the source stays pending_delete while a hold keeps a document
+        if not held.empty() and (nos := held.covers(source_names_of(doc["tags"]), uri)):
+            kept[uri] = nos  # deferred below: the hold's release retires it
+            continue
         if bound := run.cut_by():
             result.cut_on(bound)
             return
         run.left -= 1
         if await retire(src, uri):
             result.retired += 1
+    if not await _defer_source_retired(src, namespace, kept, run, result):
+        return  # cut: the next pass defers the rest before the request is cleared
     with sequential_reads():
-        if await store.count_documents(src.org, *home(src)):
+        if await store.count_documents(src.org, *home(src)) > len(kept):
             return
     try:
         async with source_ops.sources_lease(src.org, src.namespace):
@@ -2237,6 +2386,41 @@ async def _retire_all(src: KnowledgeSource, run: Pass, result: PassResult) -> No
                 await store.insert_source(dataclasses.replace(latest, pending_delete=False))
     except OverloadedError:
         return  # the next pass clears it
+
+
+async def _defer_source_retired(
+    src: KnowledgeSource,
+    namespace: str,
+    kept: dict[str, tuple[int, ...]],
+    run: Pass,
+    result: PassResult,
+) -> bool:
+    """A `source_retired` deferral for each document of a removed source a legal hold
+    keeps that has none yet: the release leg retires it while the source stays removed.
+    Each deferral spends one of the pass's documents; False when the pass's bound cut
+    it, and a later pass defers the rest (`deferred_uris` skips what it wrote)."""
+    if not kept:
+        return True
+    waiting = await document_removals.deferred_uris(src.org, namespace, source_name=src.name)
+    todo = sorted(u for u in kept if u not in waiting)
+    done = 0
+    while done < len(todo):
+        if bound := run.cut_by():
+            result.cut_on(bound)
+            return False
+        part = todo[done : done + min(document_removals.MAX_ADDRESSES, run.left)]
+        done += len(part)
+        run.left -= len(part)
+        result.deferred += await document_removals.defer_restorable(
+            src.org,
+            namespace,
+            {u: kept[u] for u in part},
+            cause="source_retired",
+            source_name=src.name,
+            pass_id=run.pass_id,
+            actor=SYNC_WORKER_ACTOR,
+        )
+    return True
 
 
 def _mined_of(detail: dict[str, Any]) -> dict[str, str]:

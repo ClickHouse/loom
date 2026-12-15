@@ -586,7 +586,7 @@ What its members can then count on:
 - **A member's sessions start with its guide and its pinned rows,** in whichever of the
   member's namespaces the session runs, once the member has taken the namespace up
   ([below](#what-a-session-is-given-from-other-namespaces)). Pinning a row
-  (`memory.pin`) is what puts it in front of every member.
+  (`memory.set` with `pinned: true`) is what puts it in front of every member.
 - **A file rule reaches a member before the edit.** A rule for the files it covers is a
   `memory.set` with `files` and the `constraint` tag: `files=["src/payments/charge.py"]`,
   `tags=["constraint"]`. A member who took the namespace up is given it by
@@ -949,13 +949,15 @@ drafted that wait for an admin ([below](#drafted-answers-in-the-worklist)), the
 ([below](#skill-drafts-in-the-worklist)), the `document_draft` kind the agents' document
 drafts that wait for a person ([below](#document-drafts-in-the-worklist)), the
 `suite_draft` kind the regression suites whose draft cases wait for an admin
-([below](#suite-drafts-in-the-worklist)), and the `correction` kind the
+([below](#suite-drafts-in-the-worklist)), the `question` kind the questions agents asked
+a person that wait for the answer ([below](#questions-in-the-worklist)), and the
+`correction` kind the
 [corrections](../architecture/corrections.md) that stopped or whose change plan waits
 for review ([below](#corrections-in-the-worklist)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
 changed evidence, changed upstreams, stale document sections, reports, stale
 verifications, rows due for a recheck, reviews, proposals, drafted answers, skill
-drafts, document drafts, suite drafts, then corrections, so
+drafts, document drafts, suite drafts, questions, then corrections, so
 what is served wrong comes first, then what waits unserved. The
 conflict and proposal totals are the two counts of the Review queue badge. A kind carries
 its whole count (`total`), `truncated` when it holds more than `limit` lists (10 per kind
@@ -1382,6 +1384,29 @@ and `namespace.findings_history` shows it to an admin only.
 A suite leaves the kind when none of its drafts is pending: an admin publishes a case
 under each draft's id (`settle_op: knowledge.suites.publish`, `settle_role: admin`) or
 dismisses it. The admin's next read no longer lists it.
+
+#### Questions in the worklist
+
+The `question` kind lists the namespace's open
+[questions](tasks-and-decisions.md#questions): the ones asked into one of the
+namespace's inboxes that nobody answered, dismissed or settled, past their deadline too.
+It is listed to every viewer (`listing_role: viewer`), but a caller sees only the
+questions addressed to that caller and the ones addressed to anyone, never one addressed
+to another person; a call whose read is narrowed below the whole namespace gets a total
+of 0.
+
+Each one is an entry: `target_kind` is `task`, `target_key` and `ref` the question's task
+id, `agent` the asking agent, `revision` null, `state` `for_you` or `for_anyone`, `label`
+the question's inbox and `waiting_since` when it was asked. An entry carries no question,
+option or run. The entries are ordered by when they were asked, oldest first, then by id.
+`total` counts up to 1,000 and sets `capped` past that. The count the curator's scheduled
+pass [stores each day](#stored-findings) is read by the pass, not by a person, so it holds
+only the questions open to anyone, never one addressed to a person, and
+`namespace.findings_history` shows it to an admin only.
+
+A question leaves the kind when a writer of the namespace answers it
+(`settle_op: question.answer`, `settle_role: writer`), or when it is dismissed with
+`task.cancel`.
 
 #### Corrections in the worklist
 

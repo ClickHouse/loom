@@ -16,6 +16,7 @@ import pytest
 from loom import cli, cli_holds
 
 from server.cli.login import SDK_COMMANDS
+from tests.unit.cli_commands import parsed
 from tests.unit.test_cli_curator import _wired
 
 HOLD = {
@@ -96,10 +97,25 @@ def test_show_prints_the_hold_and_how_to_list_its_documents(
         "Targets: source weekly-planning (live) · 31 documents; "
         "document Acme MSA (docs://acme-msa.pdf) · 1 document",
         "Covers 32 documents",
-        "List the documents with: loom holds show H-7 --namespace legal --documents",
+        "List the documents with: loom holds show H-7 --namespace legal --documents --org acme",
     ]
     op, body = wire.calls[0]
     assert op == "knowledge.legal_hold.get" and body["hold_id"] == "h-7"
+
+
+def test_show_prints_what_the_server_left_out_after_the_hold(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The text goes to stdout and the answer's notes to stderr after it; under --json
+    the notes stay in the answer."""
+    degraded = ["identity: holds_unverified"]
+    answer = {"hold": HOLD, "documents": [], "next_cursor": None, "degraded": degraded}
+    wired((200, answer), (200, answer))
+    code, out, err = _run(capsys, "show", "h-7", "--namespace", "legal")
+    assert code == 0 and out.startswith("H-7 · legal · Matter 2026-14")
+    assert err.splitlines() == ["degraded: identity: holds_unverified"]
+    code, out, err = _run(capsys, "show", "h-7", "--namespace", "legal", "--json")
+    assert (code, err) == (0, "") and json.loads(out)["degraded"] == degraded
 
 
 def test_a_release_with_nothing_waiting_applies_at_once(
@@ -176,6 +192,31 @@ def test_at_a_terminal_the_person_types_the_hold_id(
     sent = wire.calls[2][1]
     assert sent["confirm"] == "H-7" and sent["preview_sha256"] == "c" * 64
     assert out.splitlines()[-1] == "Released H-7 in legal. The deletions start within 15 minutes."
+
+
+def test_at_a_terminal_the_previews_notes_come_before_the_prompt(
+    wired: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the server could not read for the preview is shown before the person types
+    the hold id, not only after the change is applied."""
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", _typed("H-7"))
+    refusal = {"detail": {"code": "CONFIRM_REQUIRED", "message": "confirm", "would_run": WAITING}}
+    preview = {
+        "released": False,
+        "would_run": WAITING,
+        "hold": HOLD,
+        "degraded": ["example: preview_part_unread"],
+    }
+    wired(
+        (422, refusal),
+        (200, preview),
+        (200, {"released": True, "would_run": WAITING, "hold": HOLD}),
+    )
+    code, out, err = _run(capsys, "release", "H-7", "--namespace", "legal", "--json")
+    assert code == 0 and json.loads(out)["released"] is True
+    # Under --json every line for a person is on stderr, in the order it was printed.
+    assert err.index("degraded: example: preview_part_unread") < err.index("Type H-7")
 
 
 STALE = {
@@ -343,9 +384,133 @@ def test_apply_command_keeps_the_typed_order_and_quotes() -> None:
         server=None,
         profile=None,
     )
-    assert (
-        cli_holds.apply_command(args)
-        == 'loom holds update h-7 --namespace legal --remove-source "weekly planning"'
+    command = cli_holds.apply_command(args)
+    assert command == "loom holds update h-7 --namespace legal --remove-source 'weekly planning'"
+    assert parsed(command).remove_source == ["weekly planning"]
+
+
+@pytest.mark.parametrize(
+    "forged,word",
+    [("0; id", "0; id"), ("0\x1b[2J\n; id", "0\\x1b[2J\\n; id"), ("$(id)`id`", "$(id)`id`")],
+)
+def test_a_dry_run_prints_the_answers_hash_as_one_shell_word(
+    wired: Any, capsys: pytest.CaptureFixture[str], forged: str, word: str
+) -> None:
+    """Fails when a `preview_sha256` of the answer that holds a space, a `;`, a `$` or a
+    character that is not printable reaches the printed command as more than one shell
+    word, or unescaped: copied, the line runs a second command."""
+    wired((200, {"released": False, "would_run": {**WAITING, "preview_sha256": forged}}))
+    code, out, _ = _run(
+        capsys, "release", "H-7", "--namespace", "legal", "--dry-run", "--org", "acme"
+    )
+    command = out.splitlines()[-1].strip()
+    assert code == 0 and command.isprintable()
+    typed = ["loom", "holds", "release", "H-7", "--namespace", "legal", "--org", "acme"]
+    assert shlex.split(command) == [*typed, "--confirm", "H-7", "--preview-sha256", word]
+    # In single quotes: a shell expands `$(...)` and a backtick inside double quotes.
+    assert command.endswith(f" --preview-sha256 '{word}'")
+    assert parsed(command).preview_sha256 == word
+
+
+def test_a_dry_run_prints_a_value_that_begins_with_a_dash_as_one_word(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a typed `--reason=-x`, or a hash of the answer that begins with `-`, is
+    printed as a word of its own: the parser reads it as an option and refuses the
+    printed command."""
+    forged = {"released": False, "would_run": {**WAITING, "preview_sha256": "--json"}}
+    wired((200, {"hold": HOLD}), (200, forged))
+    typed = ["--namespace", "legal", "--reason=-x", "--source", "weekly-planning"]
+    code, out, _ = _run(capsys, "place", *typed, "--dry-run")
+    command = out.splitlines()[-1].strip()
+    assert code == 0
+    assert command == "loom holds place --namespace legal --reason=-x --source weekly-planning"
+    assert parsed(command).reason == "-x"
+    code, out, _ = _run(capsys, "release", "H-7", "--namespace", "legal", "--dry-run")
+    command = out.splitlines()[-1].strip()
+    assert command == (
+        "loom holds release H-7 --namespace legal --confirm H-7 --preview-sha256=--json"
+    )
+    again = parsed(command)
+    assert (again.preview_sha256, again.json) == ("--json", False)
+
+
+def test_a_dry_run_prints_a_typed_value_as_typed(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a typed value that holds a character `str.isprintable` rejects (a
+    no-break space, an ideographic space, a tab, a zero-width non-joiner) is printed as
+    its escape: a shell passes an escape as its own characters, so the printed command
+    places or changes a hold with other text than the dry run previewed. Fails too when
+    the answer's hash, in the same line, is printed as sent."""
+    reason, document = "Affaire 2026 : Dupont", "docs://final　draft.pdf"
+    forged = {**WAITING, "preview_sha256": "0\x1b[2J; id"}
+    wired((200, {"hold": HOLD}), (200, {"changed": False, "would_run": forged, "hold": HOLD}))
+    typed = ["--namespace", "legal", "--reason", reason, "--source", "s", "--document", document]
+    code, out, _ = _run(capsys, "place", *typed, "--dry-run", "--org", "acme")
+    command = out.splitlines()[-1].strip()
+    assert code == 0
+    assert command == (
+        f"loom holds place --namespace legal --reason '{reason}' --source s "
+        f"--document '{document}' --org acme"
+    )
+    again = parsed(command)
+    assert (again.reason, again.document) == (reason, [document])
+    added, removed, matter = "notes\tfinal.md", "docs://a‌b", "Matter 2026"
+    typed = ["--namespace", "legal", "--add-document", added, "--remove-document", removed]
+    code, out, _ = _run(capsys, "update", "H-7", *typed, "--reason", matter, "--dry-run")
+    command = out.splitlines()[-1].strip()
+    assert code == 0
+    assert command == (
+        f"loom holds update H-7 --namespace legal --add-document '{added}' "
+        f"--remove-document '{removed}' --reason '{matter}' "
+        "--confirm H-7 --preview-sha256 '0\\x1b[2J; id'"
+    )
+    again = parsed(command)
+    assert (again.add_document, again.remove_document) == ([added], [removed])
+    assert (again.reason, again.preview_sha256) == (matter, "0\\x1b[2J; id")
+
+
+@pytest.mark.parametrize(
+    "cursor,printed,word",
+    [
+        ("abc=\n", "--cursor 'abc=\\n'", "abc=\\n"),
+        ("a b\x1b[2J; id", "--cursor 'a b\\x1b[2J; id'", "a b\\x1b[2J; id"),
+        ("-x", "--cursor=-x", "-x"),
+    ],
+)
+def test_the_next_page_command_prints_the_answers_cursor_as_one_shell_word(
+    wired: Any, capsys: pytest.CaptureFixture[str], cursor: str, printed: str, word: str
+) -> None:
+    """Fails when a `next_cursor` of the answer that ends in a line feed, holds a space
+    or a control character, or begins with `-`, is printed bare: the line breaks in two,
+    drives the terminal, or reads as another option."""
+    wired(
+        (200, {"holds": [HOLD], "next_cursor": cursor, "placement": "not_in_release"}),
+        (200, {"hold": HOLD, "documents": [], "next_cursor": cursor}),
+    )
+    code, out, _ = _run(capsys, "list", "--namespace", "legal", "--org", "acme")
+    assert code == 0
+    assert out.splitlines()[-1] == f"More: loom holds list --namespace legal --org acme {printed}"
+    code, out, _ = _run(capsys, "show", "H-7", "--namespace", "legal", "--documents")
+    assert code == 0
+    more = f"loom holds show H-7 --namespace legal --documents {printed}"
+    assert out.splitlines()[-1] == f"More: {more}"
+    assert parsed(more).cursor == word
+
+
+def test_apply_command_repeats_the_session_options_without_url_userinfo() -> None:
+    args = argparse.Namespace(
+        holds_cmd="release",
+        hold_id="H-7",
+        given=[("--namespace", "legal"), ("--dry-run", None)],
+        org="acme",
+        server="https://ci:s3cret@loom.example",
+        profile="ci",
+    )
+    assert cli_holds.apply_command(args) == (
+        "loom holds release H-7 --namespace legal "
+        "--org acme --server https://loom.example --profile ci"
     )
 
 
@@ -355,3 +520,130 @@ def test_cause_words_match_the_server() -> None:
     assert dict(cli_holds.CAUSE_WORDS) == dict(hold_causes.CAUSE_WORDS)
     assert cli_holds.cause_words("store_deleted", "slack") == "deleted at Slack"
     assert cli_holds.cause_by("unknown") == "for privacy"
+
+
+def test_show_prints_the_waiting_deletions_by_cause(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A hold counts across source kinds, so `{store}` reads "the source"; a cause at 0
+    is left out."""
+    waiting = {"retention": 2, "store_deleted": 1, "source_retired": 1, "rule": 0}
+    hold = {**HOLD, "deferred_deletions": waiting}
+    wired((200, {"hold": hold, "documents": [], "next_cursor": None}))
+    code, out, _ = _run(capsys, "show", "H-7", "--namespace", "legal")
+    assert code == 0
+    assert out.splitlines()[2] == (
+        "Covers 32 documents · waiting deletions: 4 (retention passed 2, "
+        "deleted at the source 1, source retired 1)"
+    )
+
+
+@pytest.mark.parametrize("deferred", [{}, None], ids=["none", "unread"])
+def test_show_prints_no_waiting_deletions_when_none_are_counted(
+    wired: Any, capsys: pytest.CaptureFixture[str], deferred: Any
+) -> None:
+    wired((200, {"hold": {**HOLD, "deferred_deletions": deferred}, "documents": []}))
+    _, out, _ = _run(capsys, "show", "H-7", "--namespace", "legal")
+    assert out.splitlines()[2] == "Covers 32 documents"
+
+
+def test_show_waiting_lists_the_documents_with_their_cause_and_other_holds(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    documents = [
+        {
+            "source_uri": "kb://eng/plan-0312.md",
+            "title": "Weekly planning 2026-03-12",
+            "item_time": "2026-03-12T15:00:00Z",
+            "target": "source:weekly-planning",
+            "deferred_cause": "retention",
+            "also_held_by": [],
+        },
+        {
+            "source_uri": "kb://eng/plan-0402.md",
+            "title": "Weekly planning 2026-04-02",
+            "item_time": "2026-04-02T15:00:00Z",
+            "target": "source:weekly-planning",
+            "deferred_cause": "store_retired",
+            "also_held_by": ["H-9", "H-12"],
+        },
+    ]
+    wire = wired((200, {"hold": HOLD, "documents": documents, "next_cursor": None}))
+    code, out, _ = _run(capsys, "show", "H-7", "--namespace", "legal", "--waiting")
+    assert code == 0
+    assert out.splitlines()[3:] == [
+        "kb://eng/plan-0312.md · Weekly planning 2026-03-12 · 2026-03-12 15:00 UTC · "
+        "retention passed",
+        "kb://eng/plan-0402.md · Weekly planning 2026-04-02 · 2026-04-02 15:00 UTC · "
+        "gone from the source · stays under H-9, H-12",
+    ]
+    _, body = wire.calls[0]
+    assert body["documents"] is True and body["waiting_only"] is True
+    assert "if_removed" not in body
+
+
+def test_show_if_removed_sends_the_targets_and_implies_documents(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = wired((200, {"hold": HOLD, "documents": [], "next_cursor": None}))
+    argv = ["show", "H-7", "--namespace", "legal", "--if-removed-source", "weekly-planning"]
+    code, out, _ = _run(capsys, *argv, "--if-removed-document", "docs://acme-msa.pdf")
+    assert code == 0 and "List the documents with" not in out
+    _, body = wire.calls[0]
+    assert body["documents"] is True and "waiting_only" not in body
+    assert body["if_removed"] == [
+        {"kind": "source", "value": "weekly-planning"},
+        {"kind": "document", "value": "docs://acme-msa.pdf"},
+    ]
+
+
+def test_show_without_the_new_flags_sends_what_it_sent_before(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = wired((200, {"hold": HOLD, "documents": [], "next_cursor": None}))
+    _run(capsys, "show", "H-7", "--namespace", "legal", "--documents")
+    sent = wire.calls[0][1]
+    assert (sent["documents"], sent["limit"]) == (True, 100)
+    assert not {"waiting_only", "if_removed"} & sent.keys()
+
+
+def test_a_release_dry_run_prints_how_to_list_what_waits(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired((200, {"released": False, "would_run": WAITING, "hold": HOLD}))
+    _, out, _ = _run(capsys, "release", "H-7", "--namespace", "legal", "--dry-run")
+    lines = out.splitlines()
+    listed = lines.index(
+        "List them with: loom holds show H-7 --namespace legal --documents --waiting"
+    )
+    assert lines[listed + 1] == "Nothing was changed (--dry-run). Release it with:"
+
+
+def test_an_update_dry_run_lists_what_its_removals_let_go(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired((200, {"changed": False, "would_run": WAITING, "hold": HOLD}))
+    argv = ["update", "H-7", "--namespace", "legal", "--remove-source", "weekly-planning"]
+    _, out, _ = _run(capsys, *argv, "--remove-document", "docs://a b.md", "--dry-run")
+    assert (
+        "List them with: loom holds show H-7 --namespace legal --documents --waiting "
+        "--if-removed-source weekly-planning --if-removed-document 'docs://a b.md'"
+    ) in out.splitlines()
+
+
+def test_a_dry_run_with_nothing_waiting_prints_no_list_line(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired((200, {"released": False, "would_run": NOTHING, "hold": HOLD}))
+    _, out, _ = _run(capsys, "release", "H-7", "--namespace", "legal", "--dry-run")
+    assert "List them with" not in out
+
+
+def test_off_a_terminal_the_preview_prints_no_list_line(
+    wired: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    refusal = {"detail": {"code": "CONFIRM_REQUIRED", "message": "confirm", "would_run": WAITING}}
+    wired((422, refusal))
+    _, out, _ = _run(capsys, "release", "H-7", "--namespace", "legal")
+    assert "List them with" not in out

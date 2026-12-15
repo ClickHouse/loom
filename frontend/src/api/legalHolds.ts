@@ -47,6 +47,9 @@ export interface LegalHold {
   coverage: TargetCoverage[];
   /** Distinct documents the hold covers. */
   documents: number;
+  /** cause -> documents whose deletion waits on this hold; null when unread, or on a
+   *  placement's dry run. */
+  deferred_deletions?: Record<string, number> | null;
 }
 
 export interface StillHeld {
@@ -84,7 +87,11 @@ export interface HeldDocument {
   item_time: string | null;
   /** "source:<name>" or "document:<address>". */
   target: string;
+  /** Why its deletion waits on the hold; null when nothing waits. */
   deferred_cause?: string | null;
+  /** Other active holds that preserve it, lowest first: empty when releasing this hold
+   *  lets it go. */
+  also_held_by?: string[];
 }
 
 /** Whether a hold can be placed now. */
@@ -149,7 +156,16 @@ export function listLegalHolds(
 
 export function getLegalHold(
   scope: Scope,
-  body: { hold_id: string; documents?: boolean; limit?: number; cursor?: string | null },
+  body: {
+    hold_id: string;
+    documents?: boolean;
+    /** Only documents whose deletion waits on a legal hold. */
+    waiting_only?: boolean;
+    /** The documents removing these targets lets go, in place of the hold's. */
+    if_removed?: HoldTargetInput[];
+    limit?: number;
+    cursor?: string | null;
+  },
   opts: RequestOpts = {},
 ): Promise<LegalHoldDetail> {
   const { cursor, ...rest } = body;

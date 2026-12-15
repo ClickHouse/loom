@@ -695,6 +695,16 @@ def test_shunt_repo_is_derived_from_the_mirrors_origin_never_a_path() -> None:
     assert slug_of_remote("git@github.com:ClickHouse/loom.git") == "clickhouse/loom"
     assert slug_of_remote("ssh://git@host/ClickHouse/loom") == "clickhouse/loom"
     assert slug_of_remote("/opt/loom") == "" and slug_of_remote("") == ""
+    # A URL's user info is no part of the slug: a path of one part is its host and name.
+    for url in (
+        "https://ci:made-up@git.example/api.git",
+        "https://made-up@git.example/api.git",
+        "https://ci@corp.example:made-up@git.example/api.git",
+        "helper::https://ci:made-up@git.example/api",
+        "HTTPS://ci:made-up@Git.Example/Api.git",
+        "ssh://git@git.example/api.git",
+    ):
+        assert slug_of_remote(url) == "git.example/api", url
 
 
 def test_shunt_resolved_reads_the_hooks_cache_in_the_cells_tmp(tmp_path) -> None:

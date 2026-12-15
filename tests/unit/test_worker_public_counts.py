@@ -40,6 +40,9 @@ def test_the_counted_worker_is_the_retirement_pass() -> None:
         "audit_verifier",
         "decision_cascade",
         "oauth_signin_state_sweep",
+        "code_pr_history",
+        "knowledge_document_purge",
+        "knowledge_source_governance",
     }
     assert status.PUBLIC_COUNTS[WORKER] == frozenset(COUNTS)
 

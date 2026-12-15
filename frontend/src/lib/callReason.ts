@@ -15,7 +15,8 @@ export const ACCESS_LOADING = "Your access is still loading.";
 /** The namespace-gated ops only in-page controls gate: a page's writes, and the reads a page,
  *  a tab or a section makes when it opens (the Review queue's Duplicates, Definitions,
  *  Stewardship, Reports, Curator and Corrections tabs, the Regression suites page, Health's
- *  Namespace tab, the Audit log's Exposure tab, Settings' Webhooks and Structure). Each has the
+ *  Namespace tab, the Audit log's Exposure tab, Settings' Webhooks and Structure, the Graph
+ *  view's Identity section). Each has the
  *  registry's role (`callReason.test.ts` checks them against
  *  sdk/typescript/src/generated/ops.ts). Here, not in canCall.ts's table, which the boot chunk
  *  holds and no background read needs these from. */
@@ -52,6 +53,11 @@ export const PAGE_OP_MIN_ROLE = {
   // Fetches tab reads when it is opened, and the read its Compare button makes.
   "run.revision_runs": "viewer",
   "run.compare_revisions": "viewer",
+  // A repository's Catch up tab, the review brief drawer every PR opens in, and the Why
+  // panel under a step of the brief.
+  "code.catch_up": "viewer",
+  "code.review_brief": "viewer",
+  "code.why": "viewer",
   "grants.list": "viewer",
   // The SQL read access line of the namespace settings dialog and of a namespace row's menu.
   "insights.sql_access": "viewer",
@@ -112,6 +118,10 @@ export const PAGE_OP_MIN_ROLE = {
   "task.reassign": "writer",
   "inbox.register": "admin",
   "inbox.policy_set": "admin",
+  // A question's panel: its answer, and the decisions it shows (its own answer, precedents).
+  "question.answer": "writer",
+  "decision.precedents": "viewer",
+  "decision.chain": "viewer",
   "inbox.principals": "admin",
   // The Skills page: its list and a skill's own page read on open, and Check a folder
   // stays in view with its reason.
@@ -144,6 +154,11 @@ export const PAGE_OP_MIN_ROLE = {
   "profile_schema.clear": "admin",
   "namespace.register_ontology": "admin",
   "namespace.register_category": "writer",
+  // Settings → Structure's Entity identity panel, the Graph view's Identity section and the
+  // memory drawer's entity chip: anyone who reads the namespace reads identity, and a
+  // namespace admin records and revokes its decisions.
+  "entity.history": "viewer",
+  "entity.decide": "admin",
   "conflicts.resolve": "admin",
   "conflicts.allowlist_remove": "admin",
   "learnings.review": "admin",

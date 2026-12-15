@@ -70,8 +70,9 @@ the catalog entry of an object in an S3-compatible bucket, which holds the bytes
 keys (`signing_keys`), admin runtime overrides of rate limits, latency budgets and live
 settings (`runtime_overrides`), sign-in attempt counts (`auth_attempts`), graph-walk
 marks (`graph_projections`: the projections in flight and each namespace's last graph
-write, kept in Postgres instead under the Postgres authority), each namespace's last
-write (`namespace_write_keys`) and the supervisor lease are in ClickHouse too, so a new
+write, kept in Postgres instead under the Postgres authority), the write keys
+(`namespace_write_keys`: when a namespace's identity decisions last changed, and on
+ClickHouse alone its last write) and the supervisor lease are in ClickHouse too, so a new
 Loom pointed at this ClickHouse (and its Postgres, under the Postgres memory authority),
 and the document bucket while rows name objects in it, gets every feature back. On the
 filesystem: the code plane's git mirrors under `var/code_repos`, a cache of the remotes
@@ -1606,7 +1607,7 @@ is no age bound: a dead row is the vector of a version `memory_embeddings` still
 so it holds nothing its source does not. A namespace rebuilds after about as many
 indexed revisions as it holds heads.
 
-**How content leaves.** A row leaves `memory_embeddings` in one of three ways, and its
+**How content leaves.** A row leaves `memory_embeddings` in one of four ways, and its
 copy follows each (`tests/unit/test_memory_vector_delete_sites.py`):
 
 - The user and namespace erasure sagas drop the partitions in the step
@@ -1624,6 +1625,17 @@ copy follows each (`tests/unit/test_memory_vector_delete_sites.py`):
   No search serves a deleted version meanwhile: a search takes its rows from
   `memory_embeddings`. The start, not the drop, is the line, because a write may copy a
   vector between the drop and the row that stamps it.
+- The decision purge (`decision_purge.delete_embeddings`) deletes a purged decision's
+  rows and then joins the namespace's purge window, or writes a `purge` row when its
+  caller asks for the copies to go now. The first windowed request writes a `purge_due`
+  row whose `due_at` is 12 hours later (`PURGE_WINDOW_SECONDS`), or the caller's
+  `due_by` when that is sooner; a later request writes nothing while a window newer
+  than the build's start closes in time, or a `purge` row is pending. A request that
+  cannot read the state writes a `purge` row, so a window that closed unanswered is never
+  moved later. The first audit after `due_at` builds the index again, once for every
+  purge of the window, so a copy leaves at worst about 13.5 hours after its request: the
+  window, an audit period and the rebuild. The document purge joins the window of
+  `chunk_vector_state` the same way.
 - The retention TTL of `memory_embeddings` has a twin on `memory_vectors`, with the same
   window, the same namespace overrides and no warm tier, so the graphs stay on the hot
   volume. An index row carries its source row's retention stamps. Under the Postgres
@@ -2132,9 +2144,10 @@ each text, not the text.
 Loom deletes memory by writing a tombstone version (`tombstoned_at` set, every other column
 carried). It is visible to the next `FINAL` read, keeps prior versions in `memory_versions`.
 Only automatic retirement without permanent refusal has a restore window. Physical removal
-is for erasure, stale vector caches, runner state, the supersession rows `knowledge.restore`
-removes, the retired chunk versions of imported documents, and an instance transfer's stored
-bundle and older versions.
+is for erasure, documents removed for privacy and the decisions mined from them, stale
+vector caches, runner state, the supersession rows `knowledge.restore` removes, the retired
+chunk versions of imported documents, and an instance transfer's stored bundle and older
+versions.
 
 - **`knowledge.restore`** runs a lightweight `DELETE FROM loom.chunk_supersessions` for the
   rows one delete wrote: the document's `source_uri`, the ingestions of its revision and
@@ -2148,7 +2161,8 @@ bundle and older versions.
 
 - **The retired-version purge** (`knowledge_retired_purge`,
   `server/knowledge/workers/retired_purge.py`) deletes the chunk rows of the replaced
-  versions of documents of class `imported`. Hourly, it walks
+  versions of documents of class `imported`, and the turn maps of the revisions those
+  documents no longer serve. Hourly, it walks
   `loom.chunk_supersessions FINAL` by its sort key from the pass cursor, 5,000 rows a
   read, for the versions retired longer ago than
   `knowledge_retired_version_purge_seconds`. For each `(org, namespace)` of a batch it
@@ -2159,7 +2173,24 @@ bundle and older versions.
   `knowledge.restore` that lands between the two reads: it stamps the document's row
   with its clock, removes the supersession rows of the delete it undoes and then
   writes the row, so the version the walk read as retired is live under a row stamped
-  inside that time. For the rest it runs a lightweight delete of their chunks, waiting
+  inside that time. For each of the other documents the same read answers its revision
+  and whether its row is a delete. Before any chunk of the namespace's batch, the pass
+  reads the revisions `loom.discussion_turns` holds at those addresses
+  (`SELECT DISTINCT source_uri, revision`, no `FINAL`) and deletes the maps of every
+  revision below the document's, and of the document's own revision when its row is a
+  delete past the restore window, waiting for every replica:
+
+  ```sql
+  DELETE FROM loom.discussion_turns
+  WHERE org = {org:String} AND namespace = {namespace:String}
+    AND (source_uri, revision) IN {pairs:Array(Tuple(String, UInt64))}
+  ```
+
+  The maps are judged on that one read: a revision above it was written since and
+  stays, and a document deleted after it, which `knowledge.restore` can still bring
+  back, keeps the map of its last revision. They go before the chunks because the walk
+  reads an address again only while retired chunks are left there. For the retired
+  versions of those documents it then runs a lightweight delete of their chunks, waiting
   for every replica (`lightweight_deletes_sync = 2`):
 
   ```sql
@@ -2187,18 +2218,22 @@ bundle and older versions.
   64 KiB a statement.
 
   A pass is bounded three ways. After it reads a batch and before it deletes any of it,
-  it reads `system.mutations` and ends while a mutation of `chunks` or
-  `chunk_supersessions` is unfinished, and, until it has sent a delete of postings that
-  is not waited for, while one of `chunk_terms` is. After that delete the postings are
-  left out of the read: its mutation would end the pass that sent it.
-  It sends at most 16 delete statements to `chunks` and to `chunk_supersessions`, and
-  twice as many to `chunk_terms`, across every namespace. It
+  it reads `system.mutations` and ends while a mutation of `chunks`,
+  `chunk_supersessions` or `discussion_turns` is unfinished, and, until it has sent a
+  delete of postings that is not waited for, while one of `chunk_terms` is. After that
+  delete the postings are left out of the read: its mutation would end the pass that
+  sent it. It sends at most 16 lists across every namespace: each delete of turn maps
+  is one, and so is each list of versions, which sends one delete to `chunks` and one
+  to `chunk_supersessions`, and up to two to `chunk_terms`. A pass whose lists run out
+  among a batch's turn maps keeps its cursor before the batch, and the next pass deletes
+  the rest of the maps and then the chunks. It
   starts no batch past 80% of its deadline. The cursor is the last key whose deletes
   were sent, kept on the pass's `worker_status` row, and the start of the table once the
   walk is done. After a pass that stopped at its delete statements or its deadline, the
   next one starts `knowledge_retired_purge_behind_interval_seconds` (300) later instead
   of an hour later; a pass that an unfinished mutation ended waits the hour. With the
-  setting at 0 the pass sends no statement.
+  setting at 0 the pass sends no statement. The pass record counts the maps it deleted
+  under `turn_maps_purged`.
 
   The deletes mask rows: every read stops returning them at once, and their bytes leave
   when a merge rewrites the part or when `erasure_reclaim` applies the deleted mask of
@@ -2308,6 +2343,18 @@ bundle and older versions.
   `DELETE FROM` that names such a table, in the statement or through a constant of its
   module; it does not see a table that a caller passes in or another module names.
 
+- **The one-time identity pass** (`entity_redecide`) deletes the link rows of
+  `loom.entity_edge_rows` and `loom.entity_triple_rows` that hold an endpoint it
+  re-derived under another name, after it inserted the re-derived links of that value
+  (`server/memory/store/entity_repair.py`). The same full mutation as a pair-link drop,
+  for the same projection, waited for on every replica: the pass saves its cursor only
+  once every statement returns. Each names its rows by `cityHash64` of (org, namespace,
+  memory id, content hash, endpoint), batched across namespaces up to one bound
+  parameter, at most one batch per table per pass, each statement bounded by the
+  smaller of `LOOM_CH_TIMEOUT_DDL_S` and half the pass. A pass that finds an unfinished
+  mutation on either table waits and names a failing one's reason in its outcome; it
+  never kills one.
+
 - **The `entity_communities` pass** removes a namespace's rows of
   `loom.entity_communities` with a lightweight `DELETE FROM` when its tested read finds
   no pair a live row names (`server/memory/app/entity_communities.py`): a pass with no
@@ -2316,14 +2363,42 @@ bundle and older versions.
   worker's pass, where no request waits.
 
 - **Instance transfers** remove a transfer's stored bundle with a lightweight
-  `DELETE FROM loom.instance_transfer_parts` by transfer id, and its row's older versions
-  with one on `loom.instance_transfers` below a version
+  `DELETE FROM loom.instance_transfer_parts` by transfer id, and under ClickHouse-only its
+  row's older versions with one on `loom.instance_transfers` below a version
   (`server/identity/store/instance_transfers.py`). `instance.transfer.delete` issues both,
   and so does the erasure step `instance_transfers.drop` for every transfer that names
-  the org, at any scope. Otherwise whatever ends a transfer, or finds it ended, drops what
-  the transfer no longer keeps: a run, a part request, a read of a stored bundle an
-  erasure reached, and the worker's pass over what a run cut off left. A part is up to
-  4 MiB, so the bundle is never rewritten in place.
+  the org, at any scope; under the Postgres authority, where a transfer is a job, they
+  issue the parts' delete alone. A boot under the Postgres authority removes every version
+  of each transfer it carried into a job with one lightweight
+  `DELETE FROM loom.instance_transfers` by transfer id
+  (`server/identity/app/transfers_boot.py`). Otherwise whatever ends a transfer, or finds
+  it ended, drops what the transfer no longer keeps: a run, a part request, a read of a
+  stored bundle an erasure reached, and the worker's pass over what a run cut off left. A
+  part is up to 4 MiB, so the bundle is never rewritten in place.
+
+- **The privacy purges** delete every version and copy of a document removed for privacy
+  (`knowledge_document_purge`, `server/knowledge/store/document_purge.py`) and of the
+  decisions mined from it (`server/memory/store/decision_purge.py`)
+  ([decision lineage](decision-lineage.md#purge)). Every delete is a lightweight
+  `DELETE FROM` waited for on every replica (`lightweight_deletes_sync = 2`), except three
+  mutations: `memory_versions`, `entity_edge_rows` and `entity_triple_rows` carry
+  projections, so the decision purge removes their rows with `ALTER TABLE ... DELETE`,
+  listed in `tests/unit/test_clickhouse_mutation_inventory.py`, and never waits for them.
+  It sends a table's mutation only while none of that table runs, and
+  `decision_purge.mutations_behind` tells its caller to defer while a table holds
+  `MUTATIONS_AHEAD_PER_TABLE` (2) unfinished mutations, any writer's. The history's
+  mutation is sent only once no entity table holds a row of the key's ids: until it
+  finishes, the history is what names every id the key held. The decision purge runs its
+  deletes inside the rule-256 fence a forget takes (the namespace's gate and every
+  stripe). Under the ClickHouse authority no write of the extractor's namespace lands
+  between them. Under Postgres a delivery's send holds no stripe: the purge waits out the
+  leases of the deliveries it removes, but one it did not remove, of a key committed again
+  or an id its first read missed, can land between the deletes, so the purge's residue check
+  also counts the keys' Postgres heads. The document purge stops each pass while a table it
+  purges has an unfinished mutation. Both read the residue after their deletes, and only a
+  clean residue marks a record `purged` or an edge `deleted`. `loom.document_removals` has
+  no TTL: its finished records are deleted by key, every version changed before the
+  selection's cut, so a TTL merge never leaves an older version of a key the `FINAL` winner.
 
 - **Usage counters** never mutate `loom.memory`. A reader takes the greater of the row's
   counters and its `memory_usage_totals` sums (`server/core/usage_counters.py`), and the
@@ -2510,8 +2585,9 @@ bundle and older versions.
   listener, then drops that key while it still holds that nonce, as a lease is released:
   one strict-mode Keeper delete.
 - **Namespace write keys** (`loom.namespace_write_keys`, KeeperMap, only where the server
-  has a Keeper): a write to a memory plane overwrites its namespace's key in the request
-  tail. One Keeper write, no part, no mutation.
+  has a Keeper): on ClickHouse alone a write to a memory plane overwrites its namespace's
+  key in the request tail. One Keeper write, no part, no mutation. Under the Postgres
+  authority no write sets one.
 
 **Classification for erasure.** `server/erasure/store/census.py` puts every table in
 `schemas/schema.sql` in the lists below, and `tests/unit/test_every_table_is_classified.py`
@@ -2637,7 +2713,7 @@ client is gone only when the statement is read-only: the driver sets
 `cancel_http_readonly_queries_on_client_close`, which applies at `readonly` 1 or 2. A read
 sent without `readonly` runs on to its class deadline after its slot was released. A read of
 the block is sent with `readonly = 2`, the level at which a statement still carries its own
-settings, and is gone from `system.processes` within a second of the cut, logged with code 394. Shared work started in the block (`shared_work()`, `shared_context()`) is sent as any read: a cache fill, and the fact leg's key-axis and patch-part probes, whose readings every search uses. Optional work that takes ordinary pool slots asks `pool_has_room(n)` before it starts:
+settings, and is gone from `system.processes` within a second of the cut, logged with code 394. Shared work started in the block (`shared_work()`, `shared_context()`) is sent as any read: a cache fill, and the fact leg's patch-part probe, whose reading every search uses. The key-axis probe runs as a task of its own with an empty context, so no block reaches it. Optional work that takes ordinary pool slots asks `pool_has_room(n)` before it starts:
 whether `n` slots are free and no statement waits for one. The reads of a search's taken-up
 namespaces use both ([`namespace_scope: taken_up`](../features/memory/search-and-ask.md#filters-and-scope)):
 they start only with room, and the dense read of each namespace stops when it is cut.
@@ -2690,16 +2766,17 @@ adds `select_sequential_consistency = 1` where it matters:
   `own_write` (`knowledge.citations.check`) does so only under the ClickHouse authority:
   under the Postgres authority the head answers for the write
   ([storage authority](storage-authority.md#knowledge-documents)).
-- **Searches of a namespace written recently** (within
-  `LOOM_CH_READ_YOUR_WRITES_WINDOW_S`, 20 s) run under `sequential_reads()`. An empty pool,
-  or a hit ingested within the window, re-runs the search that way while the wall budget
-  has time left (`LOOM_CH_READ_YOUR_WRITES`); a re-run the budget skips names
-  `memory.search: read_your_writes_unchecked` in `degraded`, as a failed one does. Under
-  the Postgres authority the search barrier's statement reads the write stamp of each
-  namespace the barrier captures, which every searched publication and direct write
-  raises on the Postgres clock ([storage authority](storage-authority.md#search)). A write
-  is also known through `loom.namespace_write_keys`, one Keeper key per namespace that a
-  write sets, stamped by the server's clock, before it answers.
+- **Searches of a namespace written recently** (within `LOOM_CH_READ_YOUR_WRITES_WINDOW_S`,
+  20 s) run under `sequential_reads()` on ClickHouse alone. A write is known through
+  `loom.namespace_write_keys`, one Keeper key per namespace that a write sets, stamped by
+  the server's clock, before it answers. An empty pool, or a hit ingested within the window,
+  re-runs the search that way while the wall budget has time left
+  (`LOOM_CH_READ_YOUR_WRITES`); a re-run the budget skips names
+  `memory.search: read_your_writes_unchecked` in `degraded`, as a failed one does. Under the
+  Postgres authority the search barrier's statement decides instead: the search reads
+  sequentially when a delivery of a namespace it reads is owed or an unconfirmed marker of
+  one stands ([storage authority](storage-authority.md#search)), and only an empty pool
+  re-runs it that way.
 - **A `facts.traverse` of a namespace whose graph was written** within the same window
   walks under `sequential_reads()` and is not kept in the walk memo.
 

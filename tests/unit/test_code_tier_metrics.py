@@ -293,7 +293,8 @@ async def test_the_full_run_counts_its_own_entries_while_the_delta_worker_is_off
 def test_each_tier_names_the_registered_worker_that_writes_its_records() -> None:
     from server.workers.registry import worker_meta
 
-    assert set(recorder.RECORDED_BY) == set(tier_health.TIERS)
+    # the jvm tier has no worker: `entry-lock --tier jvm` records the operator's run
+    assert set(recorder.RECORDED_BY) == set(tier_health.TIERS) - {"jvm"}
     assert set(recorder.RECORDED_BY.values()) <= set(worker_meta())
 
 
@@ -350,6 +351,9 @@ def test_the_gauges_register_with_annotation_units_and_read_the_snapshot(
         "loom.code.tier_entries": "{entry}",
         "loom.code.tier_orgs": "{org}",
         "loom.code.tiers_failing_orgs": "{org}",
+        "loom.code.tier_sweep_seconds": "s",
+        "loom.code.mirror_bytes": "By",
+        "loom.code.mirror_disk_bytes": "By",
         "loom.memory.code_link_repos_behind": "{repository}",
         "loom.memory.code_link_repos": "{repository}",
         "loom.knowledge.anchor_repos_behind": "{repository}",

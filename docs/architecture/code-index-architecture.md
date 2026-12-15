@@ -472,6 +472,12 @@ from it: `code.tests_for` and the closest-test scoring read that table, as a bui
 release behind does, and none of them sees a contract kind
 ([rolling upgrades](rolling-upgrades.md), rule 214).
 
+A Java file's routes come from `java_routes.py`, which gives none from a file whose tree
+has a syntax error: each of its skips proves that something is absent, and a partly read
+tree cannot show an absence. Every Java file that names a route framework's package or has
+such an error takes the rule that lets the test facets ride the symbol stage, so a re-read
+that gives its routes up tombstones the routes of the earlier read.
+
 Extraction is `contract_facets(pf, path)` in `code/domain/extract/contract_facets.py`,
 regexes over the source with the import bindings read once per file:
 
@@ -604,12 +610,13 @@ applies it. Per touched file the apply upserts what the delta emits and tombston
 file's `scip` rows it no longer emits; a deleted file is tombstoned whole. Re-applying a
 delta gives the same live set.
 
-| Producer          | Language                | Watermark        | Workers                                                | How it runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| ----------------- | ----------------------- | ---------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `scip-clang`      | C++                     | `scip_commit`    | `code_scip_full`, `code_scip_delta`, `code_scip_apply` | Changed TUs (and TUs including changed headers, capped) via `run_delta.sh`; `code_scip_full` seeds the tier and re-indexes it weekly.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `scip-typescript` | TypeScript / JavaScript | `scip_commit_ts` | `code_scip_ts_delta`                                   | Indexes named projects, or the members of an umbrella root tsconfig (including explicit tsconfig file references), one process per project of their reference closures, each project once; a delta indexes only the projects that contain the window's files unless a shared config or lockfile changed, or a TypeScript file no project contains changed beside one that selects a project; a window whose only changes are TypeScript files outside every project indexes none. A project whose indexer exits with an error leaves the others: its files keep their rows, marked stale. The converter still bounds the output to the TypeScript window. |
-| `scip-go`         | Go                      | `scip_commit_go` | `code_scip_go_delta`                                   | One build per module (`run_go_monorepo_delta.sh`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `scip-python`     | Python                  | `scip_commit_py` | `code_scip_py_delta`, `code_scip_apply`                | Per-merge delta (`run_python_delta.sh`); a first run indexes the tree.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Producer          | Language                | Watermark         | Workers                                                | How it runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ----------------- | ----------------------- | ----------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scip-clang`      | C++                     | `scip_commit`     | `code_scip_full`, `code_scip_delta`, `code_scip_apply` | Changed TUs (and TUs including changed headers, capped) via `run_delta.sh`; `code_scip_full` seeds the tier and re-indexes it weekly.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `scip-typescript` | TypeScript / JavaScript | `scip_commit_ts`  | `code_scip_ts_delta`                                   | Indexes named projects, or the members of an umbrella root tsconfig (including explicit tsconfig file references), one process per project of their reference closures, each project once; a delta indexes only the projects that contain the window's files unless a shared config or lockfile changed, or a TypeScript file no project contains changed beside one that selects a project; a window whose only changes are TypeScript files outside every project indexes none. A project whose indexer exits with an error leaves the others: its files keep their rows, marked stale. The converter still bounds the output to the TypeScript window. |
+| `scip-go`         | Go                      | `scip_commit_go`  | `code_scip_go_delta`                                   | One build per module (`run_go_monorepo_delta.sh`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `scip-python`     | Python                  | `scip_commit_py`  | `code_scip_py_delta`, `code_scip_apply`                | Per-merge delta (`run_python_delta.sh`); a first run indexes the tree.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `scip-jvm`        | Java, Scala             | `scip_commit_jvm` | `code_scip_apply`                                      | Upload only: `run_jvm_delta.sh` builds each Maven module in a worktree of the indexed commit with scip-java (and the SemanticDB compiler plugin for Scala) and uploads one delta; no worker runs it.                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 `code/domain/index/compiler_tiers.py` (`TIERS`) is the one table of watermark, label
 and workers per producer; status handlers and the dashboard read it. A delta worker
@@ -617,6 +624,19 @@ compares its watermark with `git_head`, moves the checkout (fetching from the lo
 mirror, not the network), runs the producer in a subprocess and applies the delta
 through the same path `code.scip_ingest` uses. One pass covers every merge since the
 watermark.
+
+The JVM tier has no worker: an operator or a CI job runs its harness with a writer token,
+and `code_scip_apply` applies the upload. `scip_to_delta.py` writes `delta_version` 3 for
+any JVM producer (`scip-jvm`, `scip-java`, `jvm`), which a build that applies versions 1
+and 2 only refuses instead of applying it as the C++ tier's. A
+delta file that a worker or `loom code scip-full --apply-delta` reads applies as the
+reader's own tier, so it stays at versions 1 and 2. The JVM watermark's time is the second
+the fast tier reached the commit the build indexed (the delta's `indexed_at`), not the
+second the upload applied: a Java or Scala file row is current for the tier when the fast
+tier wrote it before that second or at that commit, so a file it rewrote while the build
+ran is stale for compiler reads. A JVM batch without `indexed_at` therefore fails before
+the apply, with no row written and no watermark moved, and the converter refuses to
+upload one.
 
 An external producer such as a CI job can upload a delta in parts with
 `code.scip_ingest`; parts are staged in `code_scip_batches` / `code_scip_parts` and
@@ -866,6 +886,7 @@ after one on N. Other processes keep the rows they read for up to
 | `code_search_trace`, `code_search_outcome`, `code_search_memo` | MT with 180-day TTL; RMT with 60-minute TTL                                                   | Per-query traces and outcomes; a short-lived memo of served `code.search` responses.                  |
 | `code_hook_events`                                             | RMT with 180-day TTL                                                                          | One row per local read or search a code hook checked ([agent-use telemetry](agent-use-telemetry.md)). |
 | `code_commit_cache`                                            | RMT(`created_at`), `(org, namespace, key)`, by day, 7-day TTL                                 | Payloads one indexed commit fixes ([per-commit caches](#per-commit-caches)).                          |
+| `code_repair_done`                                             | RMT, keyed by namespace, Git head, path and tombstone identity and version                    | Exact tombstones a completed repair wrote. `code.branch.diff` uses them when checking publication.    |
 
 Every column is in the generated [schema reference](../reference/schema.md). A trace or
 outcome row records who made the call: its session, client and principal
@@ -1218,11 +1239,11 @@ nothing but its cache rows; the agent applies the diff.
   - **Resolution.** A TypeScript name binds in the type space, the value space or both,
     so an interface and a value of one name are two bindings, and a type reference reads
     only the type space. A JSX tag that starts with a lowercase letter or holds a `-`
-    (`<title>`), and a namespaced JSX name (`<svg:title>`, `xlink:href`), is a string
-    that JSX passes to `createElement`: a mention, never a variable read. Any other tag
-    reads its variable, so a new name that starts with a lowercase letter is a shadowing
-    conflict at each tag of the target: `<card />` would name an element. Inside an
-    enum's body, a read of a name that a body of that enum in the file binds is a
+    (`<title>`, `<my-title>`), and a namespaced JSX name (`<svg:title>`, `xlink:href`), is
+    a string that JSX passes to `createElement`: a mention, never a variable read. Any
+    other tag reads its variable, so a new name that starts with a lowercase letter is a
+    shadowing conflict at each tag of the target: `<card />` would name an element. Inside
+    an enum's body, a read of a name that a body of that enum in the file binds is a
     `rebound_name` site: TypeScript merges the bodies of one enum and reads the merged
     member there (`enum E { A = 1 }`, then `enum E { B = A }`), while the walker binds
     it only in the body that declares it. Namespaces merge further: the bodies of one
@@ -1230,7 +1251,8 @@ nothing but its cache rows; the agent applies the diff.
     `namespace A { namespace B }`), and an inner namespace reads its outer one's members.
     So inside any named namespace's body, a read of a name that any named namespace's
     body in the file binds is a `rebound_name` site (`namespace A { export const B = 1 }`,
-    then `namespace A.C { [B] }`). A class member binds through `this` in the class's methods, field initializers
+    then `namespace A.C { [B] }`).
+    A class member binds through `this` in the class's methods, field initializers
     and static blocks, and through a receiver whose annotation is the class, or a
     `const` constructed from it: a `let` or `var` may be assigned another object later.
     `require`, `exports`, `module.exports` and a dynamic `import()`, the parameter of its
@@ -1923,11 +1945,22 @@ names is deleted. Install also adds `X-Loom-Client: <client>` to the client's MC
 and `--remove` deletes only an entry that carries it, since no other writer adds it.
 
 Cursor blocks a call whose hook output does not match its schema, so
-`HookClient.allow_verified` (`server/code/domain/clients.py`) gates its entries: until a
-recorded Cursor session confirms `CURSOR_ALLOW`, install writes none. Once it is set,
-install first runs the installed hook on an allowed `Shell` payload in Cursor's documented
-shape and writes `hooks.json` only when the hook exits 0 printing exactly the bundle's
-`CURSOR_ALLOW`.
+`HookClient.allow_verified` (`server/code/domain/clients.py`) gates a client's entries:
+install writes none for a client whose allow output no recorded session has confirmed.
+For Cursor, recorded Grok Build sessions did: in 3.34.14, Cursor ran `Shell`, `Grep` and
+`Read` calls whose `preToolUse` hook printed `CURSOR_ALLOW` (`{}`), and its payloads
+carried a `Grep`'s path as `file_path`. In 3.34.23, with the Allowlist run mode and a
+command off the allowlist, Cursor still asked the person before it ran a `Shell` call the
+hook let run with `{}`: an allow that names no permission leaves the run mode deciding.
+Neither session showed a refusal reaching the model or a call of a Loom MCP tool, so
+Cursor's `refusal_verified` and `tool_follow_verified` are false. Before it writes the
+hook's entries to `hooks.json`, install runs the installed hook on an allowed `Shell`
+payload with the recorded fields, and writes them only when the hook exits 0 printing
+exactly the bundle's `CURSOR_ALLOW`. When that step fails (no Node 18, or a failed
+self-test), a no to record-sessions still takes a stored transcript capture out of
+`hooks.json`: the entries that name the capture wrapper (`_CAPTURE`) go, the file's other
+entries stay. Every Cursor payload also carries the person's `user_email`, which the
+adapter never reads, so the hook neither records nor sends it.
 
 The repository-root packages (`.cursor-plugin/`, `plugin.json`, `gemini-extension.json`)
 carry no hooks. A root `hooks/hooks.json` would be the default hooks path of a Cursor
@@ -1945,15 +1978,18 @@ no valid output. `tests/unit/test_cursor_plugin.py` keeps a `hooks/` directory a
 - A shell command is refused only where the payload names the directory it runs in.
   Cursor runs a `Shell` command in `tool_input.cwd`, a relative one under the workspace
   root, and one with no `cwd` where the conversation's shell stands, which an earlier
-  `cd` moves: that one is only observed. Copilot CLI's `cwd` is the session's directory,
-  where a `bash` call with no `shellId` starts a new shell; a call that names a `shellId`
-  runs in that earlier shell and is only observed.
+  `cd` moves: that one is only observed. Grok Build 3.34.23 sends an empty `cwd` for a
+  `Shell` call a background subagent runs (Multitask Mode). Copilot CLI's `cwd` is the
+  session's directory, where a `bash` call with no `shellId` starts a new shell; a call
+  that names a `shellId` runs in that earlier shell and is only observed.
 - A call that lacks the field it is judged by (a path, a pattern, a command, Cursor's
   directory) is not judged, and neither is a read of a directory or of a missing path.
 - Cursor's hook reference lists `permission` as the one required `preToolUse` output and
   says output its schema rejects blocks the call. Its allow output is `{}`, which names
   no permission, where `{"permission":"allow"}` would grant one past the user's own
-  rules; no hook has run in Cursor, so whether Cursor accepts `{}` is not verified.
+  rules. In recorded sessions Cursor ran `Shell`, `Grep` and `Read` calls with it (Grok
+  Build 3.34.14), and still asked before a `Shell` command the Allowlist run mode does
+  not allow (Grok Build 3.34.23).
 - Copilot CLI denies a call whose hook exits non-zero, which the entry never does.
 - A call a Copilot CLI program makes (`run_program`) is judged like any other call, since
   no recorded payload shows how Copilot CLI marks one, and a refusal of one reaches the
@@ -1999,7 +2035,10 @@ Mode program; a read, grep or shell call marked `codemode` would be only observe
 reach the program, not the model. The payloads in `tests/fixtures/hook-payloads/opencode/`
 and `tests/fixtures/hook-payloads/gemini/`, and Codex's Loom tool calls
 (`tests/fixtures/hook-payloads/codex/mcp-symbol.json` and `mcp-rename-plan.json`), were
-recorded from the clients' own sessions.
+recorded from the clients' own sessions. Cursor's `Shell`, `Grep` and `Read` payloads
+(`tests/fixtures/hook-payloads/cursor/`) carry the fields recorded sessions sent, with the
+tests' own values; `shell-no-cwd.json` has the shape of a background subagent's `Shell`
+call in Grok Build 3.34.23.
 
 ### Hook events
 

@@ -1048,12 +1048,14 @@ class _Searched(_CH):
         if table == "loom.memory" and self.later is not None:
             from server.memory.store.rows import build_memory_version_row, identity_key
 
-            self.heads[identity_key(self.later)] = build_memory_version_row(self.later)
+            # drawn right after the label's row, whatever the clock reads
+            later = self.later.model_copy(update={"version": rows[0]["version"] + 1})
+            self.heads[identity_key(later)] = build_memory_version_row(later)
             self.search_row |= {
-                "content_excerpt": self.later.value,
-                "content_sha256": self.later.content_sha256,
-                "tags": self.later.tags,
-                "version": self.later.version,
+                "content_excerpt": later.value,
+                "content_sha256": later.content_sha256,
+                "tags": later.tags,
+                "version": later.version,
             }
 
     async def query_all(
@@ -1083,7 +1085,6 @@ async def test_a_label_mirrors_only_its_own_search_row(
         value=later_value,
         content_sha256=sha256_value(later_value),
         tags=["fresh"],
-        version=2 * 10**18,
     )
     search_row = {
         **{k: getattr(head, k) for k in ("org", "namespace", "agent", "user_id", "session_id")},

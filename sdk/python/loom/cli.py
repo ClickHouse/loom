@@ -1,7 +1,8 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
-copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
-instructions | repo-group | docs | agent-use | rename-plan | suites | definitions |
-learnings | stewardship | tasks | git-hook | runs | guardrails`:
+copy-rule | proposals | review | history | corrections | reports | worklist | holds |
+memory | namespace | instructions | repo-group | docs | agent-use | rename-plan | suites |
+definitions | learnings | stewardship | tasks | git-hook | runs | guardrails | why |
+catch-up | questions`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -123,15 +124,28 @@ prints one, a weekly reminder with its counts as lines, `loom tasks accept`, `co
 writes `Loom-Run: <run id>` into a commit message while LOOM_RUN_ID holds a run id,
 `loom git-hook uninstall` removes it and `loom git-hook status` says whether it is
 installed (`loom git-hook --help`).
-`loom runs list` prints a namespace's runs, `loom runs show` prints one with its
-figures, its grade and, with `--served`, what it was served, `loom runs grade` records
-whether a closed run's result held up, and `loom runs retract-credit` cancels a run's
-memory credit (`loom runs --help`).
+`loom runs` lists your active runs with their state, worktree, branch and checks, or with
+`--pr` the runs of a pull request, `loom runs show` prints one run whole, `loom runs list`
+prints a namespace's runs, `loom runs grade` records whether a closed run's result held
+up, and `loom runs retract-credit` cancels a run's memory credit (`loom runs --help`).
 
 `loom guardrails rules show` prints the extraction rules an org or a namespace runs
 under, `loom guardrails rules set` and `clear` change them, and `loom guardrails
 never-save list`, `add`, `remove` and `sweep` manage the patterns a namespace never
 saves (`loom guardrails --help`).
+
+`loom why PATH:L1-L2` prints why lines of a file exist: the merged pull requests that last
+changed them, the runs you can read linked to each, with their goal, decisions and
+checks, and the decisions linked to the file (`loom why --help`).
+
+`loom catch-up SCOPE` prints what merged in a folder, a file or a symbol since your last
+catch-up there: the merged pull requests, oldest first by module, with the runs you can
+read behind each; at your terminal it remembers where you got to (`loom catch-up --help`).
+
+`loom questions` lists the questions agents asked you in the namespaces you read,
+`loom questions show` prints one with its options numbered, and `loom questions answer`
+and `loom questions dismiss` answer or close one by its id or the first characters of it
+(`loom questions --help`).
 
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). Its fields are typed from the op table of
@@ -186,6 +200,7 @@ from urllib.parse import parse_qsl, urlsplit
 from loom import (
     _person_only,
     cli_agent_use,
+    cli_catch_up,
     cli_copy_rule,
     cli_corrections,
     cli_curator,
@@ -202,14 +217,17 @@ from loom import (
     cli_namespace,
     cli_output,
     cli_proposals,
+    cli_questions,
     cli_rename,
     cli_repo_groups,
     cli_reports,
+    cli_review,
     cli_runs,
     cli_skill,
     cli_stewardship,
     cli_suites,
     cli_tasks,
+    cli_why,
     cli_worklist,
     credentials,
 )
@@ -237,6 +255,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("skill", cli_skill),
     ("copy-rule", cli_copy_rule),
     ("proposals", cli_proposals),
+    ("review", cli_review),
     ("history", cli_history),
     ("corrections", cli_corrections),
     ("reports", cli_reports),
@@ -257,6 +276,9 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("git-hook", cli_git_hook),
     ("runs", cli_runs),
     ("guardrails", cli_guardrails),
+    ("why", cli_why),
+    ("catch-up", cli_catch_up),
+    ("questions", cli_questions),
 )
 
 COMMANDS = (
@@ -332,6 +354,10 @@ def _take_tokens(
             args.body = None if asks else _body(args)
         elif tokens_op is not None:
             args.token_fields = cli_fields.build_body(tokens_op, extra)
+    except cli_fields.UnknownField as e:
+        # The route sends the body as given, with no org: the server options alone.
+        route = ["loom", "call", f"/v1/{e.op}"]
+        parser.error(f"{e}: {cli_output.printed_command(route, cli_output.server_words(args))}")
     except (cli_fields.FieldError, argparse.ArgumentTypeError) as e:
         parser.error(str(e))
     except (ValueError, OSError) as e:
@@ -531,7 +557,10 @@ def _pointers_parser(sub: Any) -> None:
         help="written before each path: the checkout's directory under the agent's "
         "working directory, such as repo/",
     )
-    p.add_argument("--server", help="server URL (default: LOOM_BASE_URL or localhost)")
+    p.add_argument(
+        "--server",
+        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+    )
     p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
 
 
@@ -544,7 +573,10 @@ def _connect_parser(sub: Any) -> None:
     )
     p.add_argument("provider", choices=tuple(_CONNECT_KINDS))
     p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
-    p.add_argument("--server", help="server URL (default: the one `loom login` signed in to)")
+    p.add_argument(
+        "--server",
+        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+    )
 
 
 def _token_target(entries: list[Any], saves_to: str | None) -> tuple[Any, str | None]:
@@ -590,7 +622,10 @@ def _token_parser(sub: Any) -> None:
     common.add_argument(
         "--profile", help="credentials profile (default: LOOM_PROFILE or 'default')"
     )
-    common.add_argument("--server", help="server URL (default: the one `loom login` signed in to)")
+    common.add_argument(
+        "--server",
+        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+    )
     p = sub.add_parser(
         "token",
         help="make, list and revoke your tokens for CI and agents",
@@ -670,7 +705,10 @@ def _call_parser(sub: Any) -> None:
         help="print this help, or with an op name its reference",
     )
     p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
-    p.add_argument("--server", help="server URL (default: LOOM_BASE_URL or localhost)")
+    p.add_argument(
+        "--server",
+        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+    )
     p.add_argument(
         "target",
         nargs="?",
@@ -825,11 +863,16 @@ def _offline_help(op: str) -> str:
     return "\n".join(out)
 
 
-def _unknown_operation(name: str) -> str:
+def _unknown_operation(name: str, session: Sequence[str]) -> str:
+    """The refusal of a name the installed table lacks, with the command that lists the
+    server's operations and the route that calls the name. `session` is the run's
+    `--server` and `--profile`: neither command sends an org."""
+    listing = cli_output.printed_command(["loom", "call", "--list"], session)
+    route = cli_output.printed_command(["loom", "call", f"/v1/{name}"], session)
     return (
-        f"loom call: unknown operation {name!r}: `loom call --list` lists the server's "
+        f"loom call: unknown operation {name!r}: `{listing}` lists the server's "
         "operations; one this SDK lacks is called by its route, "
-        f"`loom call /v1/{name}`, which fills in and types nothing"
+        f"`{route}`, which fills in and types nothing"
     )
 
 
@@ -850,10 +893,13 @@ def _op_help(args: argparse.Namespace) -> int:
             # After the reference, and on standard error: a script reads the reference alone.
             sys.stdout.flush()
             path, anchor = _reference(name)
+            words = ["loom", "call", "help.get", f"path={path}", f"anchor={anchor}"]
+            words.append(f"offset:={reference.rest}")
+            # `help.get` is an op call: it sends the org.
+            read_on = cli_output.printed_command(words, cli_output.session_words(args))
             print(
                 f"loom call: the reference for {name} is longer than five reads; the rest "
-                f"starts at offset {reference.rest} (loom call help.get path={path} "
-                f"anchor={anchor} offset:={reference.rest})",
+                f"starts at offset {reference.rest} ({read_on})",
                 file=sys.stderr,
             )
         return 0
@@ -866,7 +912,7 @@ def _op_help(args: argparse.Namespace) -> int:
     if not reference.absent:
         # The server did not say whether it knows the name.
         print(unread, file=sys.stderr)
-    print(_unknown_operation(op), file=sys.stderr)
+    print(_unknown_operation(op, cli_output.server_words(args)), file=sys.stderr)
     return 2
 
 
@@ -987,9 +1033,10 @@ def _run(args: argparse.Namespace) -> int:
     # A declared command's capsule withholds an answer it cannot observe.
     except cli_output.FAILURES as e:
         if args.cmd == "connect":
+            login = cli_output.printed_command(["loom", "login"], cli_output.login_words(args))
             print(
                 "loom connect: could not read your provider dashboard link. "
-                "Check your server and sign-in with `loom login`.",
+                f"Check your server and sign-in with `{login}`.",
                 file=sys.stderr,
             )
         else:
@@ -1002,13 +1049,14 @@ def _run_call(args: argparse.Namespace) -> int:
     """`loom call <op | /path>`: the answer as JSON on standard output, then on standard
     error the fields the server did not apply and, when asked, the request id."""
     target = args.target
+    # The listing and a route send no org: a refusal names them with the server options.
+    session = cli_output.server_words(args)
     if not target:
-        print(
-            "loom call: name an op or a /path (`loom call --list` lists the ops)", file=sys.stderr
-        )
+        listing = cli_output.printed_command(["loom", "call", "--list"], session)
+        print(f"loom call: name an op or a /path (`{listing}` lists the ops)", file=sys.stderr)
         return 2
     if not (target.startswith("/") or target in OPS):
-        print(_unknown_operation(target), file=sys.stderr)
+        print(_unknown_operation(target, session), file=sys.stderr)
         return 2
     result, request_id = asyncio.run(_call(args))
     if result is not None:

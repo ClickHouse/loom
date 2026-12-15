@@ -243,4 +243,167 @@ class ClientTest < LoomTest
 
     assert_equal %w[run-1 run-1 run-1], @server.requests.map { |r| r.headers[RUN_HEADER] }
   end
+
+  # An argument whose Arrays, or whose Hashes under one key, nest +levels+ deep, with
+  # the JSON it is sent as.
+  NESTED = {
+    arrays: lambda do |levels|
+      value = []
+      (levels - 1).times { value = [value] }
+      [value, ("[" * levels) + ("]" * levels)]
+    end,
+    hashes: lambda do |levels|
+      value = {}
+      (levels - 1).times { value = { "a" => value } }
+      [value, "#{'{"a":' * (levels - 1)}{}#{'}' * (levels - 1)}"]
+    end
+  }.freeze
+
+  # The bytes of a memory.set of +text+ under the key k, as the server received them.
+  def set_body(text)
+    %({"org":"dev","namespace":"local","agent":"assistant","memory_key":"k","value":#{text}})
+  end
+
+  # 99 is the deepest argument the generator writes by default and 256 is the client's
+  # bound; 100, 101 and 253 lie between the two.
+  def test_an_argument_nested_up_to_the_bound_is_sent
+    [99, 100, 101, 253, 256].each do |levels|
+      NESTED.each do |shape, build|
+        value, text = build.call(levels)
+        respond_json(200, { memory_id: "m1" })
+
+        client.set("k", value)
+
+        assert_equal set_body(text), sent.body, "#{shape} nested #{levels}"
+      end
+    end
+    assert_equal 10, @server.requests.size
+  end
+
+  def test_a_generated_method_and_call_send_an_argument_nested_to_the_bound
+    value, text = NESTED.fetch(:hashes).call(256)
+    respond_json(200, { memory_id: "m1" })
+    respond_json(200, { written: 0 })
+
+    client.memory.set(memory_key: "k", value: value)
+
+    assert_equal set_body(text), sent.body
+
+    client.call("memory.bulk_set", { "entries" => value })
+
+    assert_equal %({"org":"dev","namespace":"local","agent":"assistant","entries":#{text}}), sent.body
+    assert_equal %w[/v1/memory.set /v1/memory.bulk_set], @server.requests.map(&:path)
+  end
+
+  def test_an_argument_past_the_bound_is_an_argument_error_and_nothing_is_sent
+    itself_inside = []
+    itself_inside << itself_inside
+    past = { "arrays nested 257" => NESTED.fetch(:arrays).call(257).first,
+             "hashes nested 257" => NESTED.fetch(:hashes).call(257).first,
+             "an Array that holds itself" => itself_inside }
+
+    past.each do |name, value|
+      calls = { "set" => ["memory.set", -> { client.set("k", value) }],
+                "a generated method" => ["memory.set", -> { client.memory.set(memory_key: "k", value: value) }],
+                "call" => ["memory.bulk_set", -> { client.call("memory.bulk_set", { "entries" => value }) }] }
+      calls.each do |through, (op, send_it)|
+        error = assert_raises(ArgumentError, "#{name} through #{through}", &send_it)
+
+        assert_equal "#{op}: an argument nests arrays and objects more than 256 deep", error.message
+        assert_instance_of JSON::NestingError, error.cause
+      end
+    end
+    assert_empty @server.requests
+  end
+
+  # The generator recurses once for each level: a fiber's stack is the smallest it runs on.
+  def test_the_deepest_argument_is_sent_from_a_fiber_and_a_thread
+    NESTED.each do |shape, build|
+      value, text = build.call(256)
+      2.times { respond_json(200, { memory_id: "m1" }) }
+      c = client
+
+      Fiber.new { c.set("k", value) }.resume
+
+      assert_equal set_body(text), sent.body, "#{shape} from a Fiber"
+
+      Thread.new { c.set("k", value) }.value
+
+      assert_equal set_body(text), sent.body, "#{shape} from a Thread"
+    end
+    assert_equal 4, @server.requests.size
+  end
+
+  def test_a_base_url_that_is_no_http_url_with_a_host_builds_no_client_and_is_not_repeated
+    ["https://ci:ma^de@loom.example", "ftp://loom.example", "localhost:7777", "not a url"].each do |given|
+      build = [-> { Loom::Client.new(base_url: given) },
+               lambda {
+                 # A base_url that configure holds wins over LOOM_BASE_URL.
+                 Loom.reset_configuration!
+                 ENV["LOOM_BASE_URL"] = given
+                 Loom::Client.new
+               },
+               lambda {
+                 Loom.configure { |c| c.base_url = given }
+                 Loom::Client.new
+               }]
+      build.each do |new_client|
+        error = assert_raises(ArgumentError, given, &new_client)
+
+        assert_equal "Client: base_url must be an http(s) URL with a host", error.message
+        assert_nil error.cause, given
+      end
+    end
+  end
+
+  # The @ left once the user information is cut stands in the path, the query or the fragment.
+  def test_a_base_url_with_an_at_sign_left_after_its_host_builds_no_client_and_is_not_repeated
+    ["https://ci:8443/made-up@loom.example", "https://loom.example/@team",
+     "http://127.0.0.1:7777/base?to=a@b", "http://127.0.0.1:7777/base#a@b"].each do |given|
+      error = assert_raises(ArgumentError, given) { Loom::Client.new(base_url: given) }
+
+      assert_equal "Client: base_url must be an http(s) URL with a host; an @ in its path is written %40",
+                   error.message
+      assert_nil error.cause, given
+    end
+  end
+
+  def test_a_base_url_whose_path_writes_an_at_sign_as_percent_40_builds_a_client
+    ["https://loom.example/%40team", "https://ci:made-up@loom.example/base"].each do |given|
+      assert_equal given, Loom::Client.new(base_url: given).base_url
+    end
+  end
+
+  def test_a_base_url_with_user_information_or_a_query_or_an_underscore_in_its_host_builds_a_client
+    ["http://ci:made-up@127.0.0.1:7777", "http://127.0.0.1:7777/base?key=word", "http://loom_server:7777"].each do |given|
+      assert_equal given, Loom::Client.new(base_url: given).base_url
+    end
+  end
+
+  def test_a_client_on_a_base_url_with_user_information_sends_its_calls_to_the_server
+    respond_json(200, { found: false })
+
+    client(base_url: @server.base_url.sub("://", "://ci:made-up@")).get("k")
+
+    assert_equal "/v1/memory.get", sent.path
+    assert_nil sent.headers["authorization"]
+  end
+
+  def test_a_client_on_a_base_url_whose_path_writes_an_at_sign_as_percent_40_sends_its_calls_there
+    respond_json(200, { found: false })
+
+    client(base_url: "#{@server.base_url}/%40team").get("k")
+
+    assert_equal "/%40team/v1/memory.get", sent.path
+  end
+
+  def test_an_op_name_no_request_can_carry_is_an_argument_error_that_names_no_part_of_the_base_url
+    loom = client(base_url: @server.base_url.sub("://", "://ci:made-up@"))
+
+    error = assert_raises(ArgumentError) { loom.call("memory get") }
+
+    assert_equal "memory get: not an op name a request can carry", error.message
+    assert_nil error.cause
+    assert_empty @server.requests
+  end
 end

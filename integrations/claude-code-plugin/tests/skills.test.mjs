@@ -35,11 +35,12 @@ test("automatic code guidance defers to LOCAL-FIRST sessions", () => {
 
 test("the loom-code skill stays short and names the MCP tools; the tables live in reference.md", () => {
   // Codex loads a skill by reading SKILL.md whole (`sed -n 1,240p`): a
-  // definition question can pay ~2,400 tokens for the file before the one
-  // loom_code_symbol call. Claude Code pays it on
-  // invocation too. Keep the short form short.
-  assert.ok(skill.length <= 4200, `SKILL.md is ${skill.length} chars`);
-  assert.ok(skill.split("\n").length <= 70, "SKILL.md is over 70 lines");
+  // definition question pays for the whole file before the one
+  // loom_code_symbol call, and Claude Code pays it on invocation too. The file
+  // is about 4,900 chars and 84 lines (about 1,230 tokens), of which the section
+  // on other runs is about 1,130 chars. Keep the short form short.
+  assert.ok(skill.length <= 5200, `SKILL.md is ${skill.length} chars`);
+  assert.ok(skill.split("\n").length <= 88, "SKILL.md is over 88 lines");
   for (const tool of [
     "loom_code_symbol",
     "loom_code_callers",
@@ -61,7 +62,7 @@ test("every plugin skill's SKILL.md stays under the size a host reads whole; lon
   // Codex loads a skill by reading SKILL.md in full: a long loom-mentor skill
   // costs ~4,000 tokens on a single duplicate-check question.
   const caps = {
-    "loom-code": 4200,
+    "loom-code": 5200,
     "loom-mentor": 4800,
     "loom-memory": 5900,
     "loom-status": 4400,

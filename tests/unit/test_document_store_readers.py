@@ -259,6 +259,7 @@ APPLIES = frozenset(
         "knowledge.app.document_reads.served_chunks",
         "knowledge.app.document_state.head_states",
         "knowledge.app.download_routes._download",
+        "knowledge.app.drafts._replaced",
         "knowledge.app.grep.run_grep",
         "knowledge.app.hit_documents._withheld",
         "knowledge.app.hit_documents.fill",
@@ -274,8 +275,11 @@ APPLIES = frozenset(
         "knowledge.app.inspect._Inspect.one",
         "knowledge.app.inspect._Inspect.withheld",
         "knowledge.app.link_targets._not_withheld",
+        "knowledge.app.link_targets._usable_targets",
+        "knowledge.app.link_targets.newly_replaced",
         "knowledge.app.link_targets.readable",
         "knowledge.app.links_read._dependants",
+        "knowledge.app.links_read.named_sources",
         "knowledge.app.links_read.serve",
         "knowledge.app.list_directory.list_directory",
         "knowledge.app.past_time._get_at",
@@ -324,6 +328,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the hook slices one section of a row its `covering_rows` built from a page `page_rows` read
     "knowledge.app.covering._section_text": ("inner", "knowledge.app.covering.hook_documents"),
     "knowledge.app.datasets._switch": "writer",
+    # a docs check plans a mirror's writes over the heads they would replace, in the
+    # repository's code namespace, and answers only the texts sent
+    "knowledge.app.document_checks._parsed": "mirror",
     "knowledge.app.document_rules.judge_scope_change": "writer",
     # a write's review of the documents its `replaces` names, which `link_targets` served
     "knowledge.app.document_rules._protections": "writer",
@@ -344,9 +351,12 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the lineage of a mined decision records its document's head as stored
     "knowledge.app.document_state.head_facts": "writer",
     "knowledge.app.grep.served": ("inner", "knowledge.app.grep.run_grep"),
+    "knowledge.app.hold_release._retire": "retirement and sync",
     "knowledge.app.ingest._recheck": "writer",
     "knowledge.app.ingest.handle_knowledge_ingest": "writer",
     "knowledge.app.ingest_run._finish_published": "writer",
+    # the head a published transcript's turn map is written at, its own revision
+    "knowledge.app.ingest_run._map_published": "writer",
     "knowledge.app.ingest_run._overtaken": "writer",
     "knowledge.app.ingest_run._own_publish": "writer",
     "knowledge.app.ingest_run._publish": "writer",
@@ -368,9 +378,11 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the heads a write or the links leg observes a page's sources against, and the live
     # documents an erasure's focus names
     "knowledge.app.link_targets.document_heads": "writer",
-    "knowledge.app.links_read._titles": (
+    "knowledge.app.links_read.titles": (
         "inner",
+        "knowledge.app.drafts._replaced",
         "knowledge.app.links_read._dependants",
+        "knowledge.app.links_read.named_sources",
         "knowledge.app.links_read.serve",
     ),
     "knowledge.app.move._arrived_s": "writer",

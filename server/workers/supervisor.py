@@ -164,21 +164,28 @@ class WorkerSupervisor:
         self._stopping = asyncio.Event()
         self._workers: list[WorkerSpec] = []
 
-    def start_all(self) -> None:
-        """Boot all enabled workers. Idempotent: a worker whose task still runs
-        (one that did not drain when a lost lease stopped them) is not started
-        a second time; it starts again once that task ends."""
+    def start_all(self, *, sharded_only: bool = False) -> None:
+        """Boot all enabled workers, or with `sharded_only` the sharded ones alone (a
+        workers pod that does not lead, `leader.runs_shards()`). Idempotent: a worker whose
+        task still runs (one that did not drain when a lost lease stopped them) is not
+        started a second time; it starts again once that task ends. A sharded worker
+        kept running across a lost lease (`stop_all(keep_sharded=True)`) runs on."""
         self._tasks = [t for t in self._tasks if not t.done()]
         running = {t.get_name(): t for t in self._tasks}
-        if running:
+        kept = {_task_name(spec) for spec in self._workers if _runs_sharded(spec)}
+        draining = {name: t for name, t in running.items() if name not in kept}
+        if draining:
             log.warning(
                 "WorkerSupervisor: %d workers still running; each restarts when it ends",
-                len(running),
+                len(draining),
             )
         # A supervisor stopped by a lost lease starts again when it is regained.
         self._stopping.clear()
 
-        self._workers = enabled_workers()
+        workers = enabled_workers()
+        if sharded_only:
+            workers = [spec for spec in workers if _runs_sharded(spec)]
+        self._workers = workers
         if not self._workers:
             log.info("WorkerSupervisor: no workers enabled")
             return
@@ -189,7 +196,10 @@ class WorkerSupervisor:
             [w.name for w in self._workers],
         )
         for spec in self._workers:
-            old = running.get(_task_name(spec))
+            name = _task_name(spec)
+            if name in kept and name in running:
+                continue
+            old = draining.get(name)
             if old is not None:
                 old.add_done_callback(functools.partial(self._restart, spec))
                 continue
@@ -215,27 +225,31 @@ class WorkerSupervisor:
         log.info("WorkerSupervisor: %s drained late; starting it", spec.name)
         self._spawn(spec)
 
-    async def stop_all(self, drain_timeout_s: float = 10.0) -> None:
-        """Cancel every supervised task and wait (bounded) for graceful exit.
+    async def stop_all(self, drain_timeout_s: float = 10.0, *, keep_sharded: bool = False) -> None:
+        """Cancel every supervised task and wait (bounded) for graceful exit; with
+        `keep_sharded` (a lost lease on a workers pod) the sharded workers run on.
 
         After cancellation, each worker's `asyncio.CancelledError` should
         bubble through the inner try/except so the supervised loop exits
         cleanly. drain_timeout_s caps how long we wait — beyond that,
         we log a warning but return so the lifespan exit can proceed.
         """
-        if not self._tasks:
+        kept = {_task_name(s) for s in self._workers if keep_sharded and _runs_sharded(s)}
+        stopping = [t for t in self._tasks if t.get_name() not in kept]
+        if not stopping:
             return
-        self._stopping.set()
-        log.info("WorkerSupervisor: cancelling %d workers", len(self._tasks))
-        for t in self._tasks:
+        if not kept:
+            self._stopping.set()
+        log.info("WorkerSupervisor: cancelling %d workers", len(stopping))
+        for t in stopping:
             t.cancel()
         try:
             await asyncio.wait_for(
-                asyncio.gather(*self._tasks, return_exceptions=True),
+                asyncio.gather(*stopping, return_exceptions=True),
                 timeout=drain_timeout_s,
             )
         except TimeoutError:
-            still_running = [t.get_name() for t in self._tasks if not t.done()]
+            still_running = [t.get_name() for t in stopping if not t.done()]
             log.warning(
                 "WorkerSupervisor: %d tasks did not drain within %ss — %s",
                 len(still_running),
@@ -243,9 +257,15 @@ class WorkerSupervisor:
                 still_running,
             )
         # A process that lost the lease runs no more passes, so it stops exporting a
-        # streak the new holder's passes would never clear.
+        # streak or a tier sweep the new holder's passes would never clear. A workers pod
+        # keeps its sharded passes, and so their streaks and its sweeps.
         for spec in self._workers:
-            _publish_streak(spec.name, 0)
+            if _task_name(spec) not in kept:
+                _publish_streak(spec.name, 0)
+        if not kept:
+            from server.observability import metrics_gauges
+
+            metrics_gauges.clear_code_tier_sweeps()
         # The last pass of a stopping colour reaches the store.
         await status_store.drain()
         # One that did not drain stays tracked: a restart must not run it twice.
@@ -304,7 +324,7 @@ class WorkerSupervisor:
                 pass
 
         while not self._stopping.is_set():
-            if not _lease_fresh():
+            if not _lease_fresh(spec):
                 # A holder that missed its renewals (a pause, a stalled
                 # network) starts nothing until it renews: another process
                 # may hold the lease by now. Its lease loop stops or resumes us.
@@ -316,7 +336,9 @@ class WorkerSupervisor:
             # report into; it is drained into one ledger row afterwards.
             acc = _begin_pass_accounting()
             # Legs that fail and continue note it here.
-            ctx = pass_context.begin(spec.name, resume_cursor=state.cursor)
+            ctx = pass_context.begin(
+                spec.name, resume_cursor=state.cursor, sharded=_runs_sharded(spec)
+            )
             # True only while the pass itself is awaited, so a
             # stop that lands in the interval sleep writes no `cancelled` row
             # — a row is what a pass did, and no pass was running.
@@ -336,6 +358,7 @@ class WorkerSupervisor:
                     # steps run under (`pass_context.git_fetch_timeout_s`).
                     ctx.git_fetch_timeout_s = float(settings.code_git_fetch_timeout_s)
                     deadline = spec.deadline_seconds(ctx.git_fetch_timeout_s)
+                    ctx.deadline_at = time.monotonic() + deadline
                     await _bounded_pass(spec, ctx, deadline)
                 in_pass = False
                 failures.ordinary = _after_pass(
@@ -416,9 +439,18 @@ def _task_name(spec: WorkerSpec) -> str:
 _STALE_LEASE_RECHECK_SECONDS = 1.0
 
 
-def _lease_fresh() -> bool:
+def _runs_sharded(spec: WorkerSpec) -> bool:
+    """A sharded worker on a workers pod: it runs whether or not this process leads."""
+    return leader.runs_shards() and spec.sharded
+
+
+def _lease_fresh(spec: WorkerSpec) -> bool:
     """The supervisor lease was renewed recently enough to start a pass
-    (always, outside `auto`, or with no lease set)."""
+    (always, outside `auto`, or with no lease set). A sharded worker on a workers
+    pod asks instead that the pod does not stand aside: each entry's lease fences
+    its writes."""
+    if _runs_sharded(spec):
+        return not leader.stand_aside_reason()
     lease = leader.current()
     return lease is None or lease.fresh()
 
@@ -532,7 +564,9 @@ async def _begin_loop(spec: WorkerSpec) -> tuple[float, LoopState]:
         overdue = await _overdue_delay(spec, stagger)
         if overdue is not None:
             stagger, state.trigger = overdue, "overdue"
-    state.cursor = await status_store.resume_cursor(spec.name)
+    # A workers pod's sharded worker continues where this pod's last pass stopped: each pod
+    # runs its own entries.
+    state.cursor = await status_store.resume_cursor(spec.name, this_host=_runs_sharded(spec))
     return stagger, state
 
 

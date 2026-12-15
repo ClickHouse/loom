@@ -41,7 +41,7 @@ KIND_SQL: dict[str, str] = {
 _RANKED_SQL = """
     SELECT w.kind AS kind, toString(w.memory_id) AS id, w.memory_key AS memory_key,
            w.agent AS agent, w.user_id AS user_id, w.session_id AS session_id,
-           w.version AS version, w.redacted_at AS redacted_at,
+           w.version AS version, w.redacted_at AS redacted_at, w.memory_type AS memory_type,
            w.source_class AS source_class, w.sensitivity AS sensitivity,
            w.updated_at AS updated_at,
            w.verified_by AS verified_by, w.verified_at AS verified_at,
@@ -50,7 +50,7 @@ _RANKED_SQL = """
            count() OVER (PARTITION BY w.kind) AS total
     FROM (
         SELECT memory_id, memory_key, agent, user_id, session_id, version, redacted_at,
-               source_class, sensitivity, updated_at, verified_by, verified_at,
+               memory_type, source_class, sensitivity, updated_at, verified_by, verified_at,
                arrayJoin(arrayFilter(k -> k != '', [{kinds}])) AS kind
         FROM loom.memory FINAL
         WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL

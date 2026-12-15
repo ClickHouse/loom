@@ -85,6 +85,28 @@ session. `loom logout` revokes it on the server. `--profile NAME` (or
 `LOOM_PROFILE`) keeps sessions for several servers side by side; a profile's
 token is only ever sent to the server it signed in to.
 
+`loom login` takes the server's address alone: scheme, host, port and path,
+with an `@` in the path written `%40`. Given any other address, such as one
+that holds a `user:password@`, a query or a fragment, it sends nothing and
+stores nothing. Its refusal names the address to give where it can tell one,
+and otherwise says how to write the address. `loom login`, `loom whoami` and
+the messages of the Python SDK (the client, its transport and the commands of
+`python -m loom`) show a server's address without any `user:password@`, query
+or fragment, as a printed command does.
+
+A command `loom` prints for you to run next repeats the `--server` you gave as
+the address without any `user:password@`, query or fragment. Where it cannot
+show the address it prints `<server-url>`, which stands for the server's
+address written without `user:password@`: write that in its place before you
+run the command. `loom login` signs in at `--server`, else `LOOM_BASE_URL`,
+else localhost, and replaces the session its profile holds, so a sign-in hint
+for a run given `--profile` and no `--server` names the server of that
+profile's session. A hint for a run given neither option names the server of
+the session stored without `--profile` when `LOOM_BASE_URL` is unset; when it
+is set, `loom login` signs in there, as the run did, and the hint names no
+server. A sign-in hint never repeats `--org`, which at `loom login` picks the
+org's cell.
+
 **CI and services** have no one to approve a code. Give them a token that reads
 only the namespaces they need instead, made under **Settings → Tokens** (_Only what you
 choose_), with `loom token create --namespace …`, or by an operator. Pass it as
@@ -734,11 +756,12 @@ sign-in to an external IdP (`LOOM_OIDC_ISSUER`, `LOOM_OIDC_CLIENT_ID`,
 own token. `LOOM_OIDC_JIT_PROVISION=true` creates a personal namespace in `LOOM_OIDC_JIT_ORG`
 for a first sign-in with no account (`LOOM_OIDC_JIT_EMAIL_DOMAINS` restricts it); off, such
 a sign-in is refused. A person who has an active account in that org, whatever its name, is
-signed in to it and never given another. JIT never rebuilds an existing name: a released,
-deleted or another account's one is skipped for the next free name, `<name>-2` and on,
-then a random suffix. Two first sign-ins of one person at the same moment are kept to one
-account on one server; on two servers, with every predictable name taken, each may pick a
-different random name, and an operator releases the extra one.
+signed in to it and never given another. JIT never takes a name that is taken or in use
+([what a new name may claim](../architecture/security.md#what-a-new-name-may-claim)): the
+person gets the next free one, `<name>-2` and on, then a random suffix. Two first sign-ins
+of one person at the same moment are kept to one account on one server; on two servers, with
+every predictable name taken, each may pick a different random name, and an operator
+releases the extra one.
 
 To offboard a JIT user, revoke their subject (`loom revoke-token --subject <namespace>`)
 and delete their account: JIT refuses while any inactive account in the org still naming

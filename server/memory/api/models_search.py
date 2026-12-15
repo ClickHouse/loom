@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any, Literal, Self
 
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     Field,
     SerializerFunctionWrapHandler,
@@ -17,6 +18,7 @@ from server.core.past_time import Coverage
 from server.memory.api.models_common import MemoryType, _Identity, without_unscoped_fields
 from server.memory.api.models_crud import CodeLink
 from server.memory.api.models_identity import IdentityEntry
+from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.domain.code_change import CodeState, compared
 from server.memory.domain.event_refs import EventFlag
@@ -478,6 +480,15 @@ class MemorySearchInput(BaseModel):
     # With a time field: drop a hit whose world start was not stated by its writer (the
     # coverage counts it). Refused without a time field.
     stated_dates_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Keep only memory rows dated at or after this time, ISO 8601 with an offset: a row's
+    # date is its valid_at (when the fact or decision happened; a meeting decision's said
+    # time), or its write time when it has none. Chunks, digests, summaries, computed rows
+    # and promoted shared rows are not served. Not combinable with `recent_first`,
+    # `anchor_first` or `scope` "shared". Unset = no lower bound.
+    since: AwareDatetime | None = None
+    # Keep only rows dated at or before this time, by the date `since` compares; one
+    # earlier than `since` is refused (DATE_RANGE_EMPTY). Unset = no upper bound.
+    until: AwareDatetime | None = None
     # Internal: 1 inside a pass memory.search re-entered itself (the iterative retry, a
     # read-your-writes re-read after the first pass); such a pass never re-enters again.
     _pass_depth: int = 0
@@ -557,7 +568,7 @@ def _omit_schema_default(schema: dict[str, Any]) -> None:
     schema.pop("default", None)
 
 
-class _MemorySearchHit(BaseModel):
+class _MemorySearchHit(DecisionTrustOptional):
     @model_serializer(mode="wrap")
     def _omit_unrequested(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # `tags` is on the wire only when the request asked for it: None = not
@@ -617,7 +628,7 @@ class _MemorySearchHit(BaseModel):
         # `explain: true`). Empty for every response that pinned nothing.
         for name in self._elide:
             data.pop(name, None)
-        return data
+        return without_unset_trust(data, self)
 
     # Keys dropped from the wire payload; private, set by the
     # handler, never in the schema. In-process readers still see the values.
@@ -638,6 +649,9 @@ class _MemorySearchHit(BaseModel):
     # never on the wire: the code annotation reads that memory's links, and a `memory.get`
     # hint in `next` names them so it reads this row. None = not read.
     _row_identity: tuple[str, str, str] | None = None
+    # The id of the head the guidance read found holding the served body, private: a
+    # decision hit's trust fields name its own lineage edges by it. '' when none was read.
+    _memory_id: str = ""
     # The stored memory's recorded writer as the head read gave it, private: another
     # person's person-scoped row is labelled with its name (`serve_line.mark_hits`).
     # None = no head was read.
@@ -687,6 +701,10 @@ class _MemorySearchHit(BaseModel):
     # kept when a later step drops the hit's guidance (memory.ask's precedent check).
     _recheck_at: datetime | None = None
     _recheck_read: bool = False
+    # Under `since` or `until`: the date check found this row's date inside the window
+    # (`date_window.enforce_date_window`). Never on the wire and not parked: a page's tail
+    # holds only rows that passed.
+    _in_window: bool = False
 
     memory_key: str
     memory_type: MemoryType

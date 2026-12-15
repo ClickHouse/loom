@@ -169,11 +169,17 @@ file (`same_path`), the same symbol (`same_symbol`), or a file that calls a symb
 other changes (`radius`). Advisory: Loom never locks a file. See
 [intents and overlaps](features/runs.md#intents-and-overlaps).
 
-**Pinned** — a memory marked by `memory.pin`. A conflicting write against a pinned memory
+**Pinned** — a memory written with `pinned: true` (`memory.set`, or `memory.pin`). A conflicting write against a pinned memory
 is rejected with `409 PINNED_CONFLICT`.
 
 **Plane** — a product area with its own ops and tables: memory, knowledge, conversation,
 graph, code, tracker, runs and tasks, audit.
+
+**Presence** — what people outside a run's namespace see of it when its person chose
+`presence: on`: its person, agent, client, namespace, repository, branch, files and
+symbols, state and check results, never its goal or replies. Shown to the repository's
+maintainers by default (`LOOM_RUN_PRESENCE_SCOPE`), and never for a run of a restricted
+namespace. See [who sees a run](features/runs.md#who-sees-a-run).
 
 **Procedure** — a reusable how-to (`procedure.add` / `match`), stored as a memory of type
 `procedural`. See [procedures and learnings](features/memory/procedures-and-learnings.md).
@@ -183,6 +189,11 @@ graph, code, tracker, runs and tasks, audit.
 
 **Projection** — a row derived from a write (an embedding, a graph edge, a summary).
 A projection that fails is recorded and retried (`ops.projection_failures.*`).
+
+**Question** — what an agent asks a person during a run (`question.ask`): a task of kind
+`question` with two to six options and a recommended one. A person's answer
+(`question.answer`) is recorded as a decision, and the agent reads it by waiting on the
+question. See [questions](features/tasks-and-decisions.md#questions).
 
 **Read scope** — `read_scope`, which bounds a read inside one namespace: `namespace`
 (every row, the default), `own_user` or `own_session`. A token's claim is a ceiling a
@@ -208,6 +219,11 @@ privilege. Each op declares the minimum it needs.
 
 **Run** — one agent execution, bracketed by `run.begin` and `run.complete`, recording what
 it recalled and wrote and, while it is active, its live state. See [runs](features/runs.md).
+
+**Run link** — a row of `loom.code_run_links` that ties a commit a run made to the pull
+request it landed in, or to the trunk for a direct push. A commit stays pending until
+the run names its pull request or the PR history resolves it. See
+[commits and pull requests](features/runs.md#commits-and-pull-requests).
 
 **Run state** — what a run's client reports while it works, one row a run in
 `loom.run_state`: its repository, branch and head, whether a turn is open, a prompt

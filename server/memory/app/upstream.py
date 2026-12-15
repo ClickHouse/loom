@@ -405,9 +405,15 @@ def live_identities(read: KeysRead, key: str, now: datetime) -> set[KeyId]:
     """The identities holding a live row at `key` in `read`. Under the Postgres authority
     one whose head the history does not hold yet counts as live: a first write answers at
     its commit, before its flush."""
-    states, _ = _states({key: read.versions.get(key, [])})
-    live = {vs[-1].identity for vs in states.get(key, {}).values() if alive(vs[-1], now)}
+    live = {vs[-1].identity for vs in key_rows(read, key).values() if alive(vs[-1], now)}
     return live | {i for i in lagging_ids(read.versions, read.heads) if i[3] == key}
+
+
+def key_rows(read: KeysRead, key: str) -> dict[str, list[Version]]:
+    """The rows of `key` in `read` as their states (memory id -> versions in version
+    order, event times set), `memory.amend` corrections left out."""
+    states, _ = _states({key: read.versions.get(key, [])})
+    return states.get(key, {})
 
 
 def held_keys(versions: Mapping[str, list[Version]], now: datetime) -> set[str]:

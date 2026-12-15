@@ -73,6 +73,10 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("code.search", "lesson_namespaces"): "server.memory.app.code_plane_reads.lesson_namespaces",
     ("code.verify_citations", "base_namespace"): "server.code.app.citations._readable_namespaces",
     ("knowledge.search", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
+    # Each name through `readable_namespaces` before any definition is read.
+    ("knowledge.search", "glossary_namespaces"): (
+        "server.knowledge.app.glossary_search.compared_namespaces"
+    ),
     ("knowledge.list", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("knowledge.grep", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("knowledge.covering", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
@@ -125,6 +129,7 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("task.pull", "inbox"): _READABLE_INBOX,
     ("task.list", "inbox"): _READABLE_INBOX,
     ("task.counts", "inbox"): _READABLE_INBOX,
+    ("task.counts", "question_namespaces"): "server.knowledge.app.readable.readable_subset",
     ("task.updates", "inbox"): _READABLE_INBOX,
     ("inbox.policy_set", "inbox"): "server.tasks.app.common._require_admin_side",
     ("inbox.policy_list", "inbox"): _READABLE_INBOX,
@@ -135,6 +140,7 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     # A token that wields platform_admin reaches every org; no other reaches the op
     ("instance.export", "orgs"): "server.identity.app.instance_transfers._admin",
     ("instance.export", "namespaces"): "server.identity.app.instance_transfers._admin",
+    ("usage.month", "orgs"): "server.auth.authz.require_platform_admin",
     ("code.coverage.watch", "inbox"): "server.code.app.coverage_watch._authorize",
     ("code.coverage.unwatch", "inbox"): "server.code.app.coverage_watch._authorize",
     # each named namespace passes row_reach at the op's role (viewer for a plan, writer

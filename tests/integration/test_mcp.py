@@ -100,9 +100,8 @@ async def test_tools_list_returns_all_operations(control_plane_url: str) -> None
     assert {"loom_memory_get", "loom_memory_set", "loom_activate", "loom_search"} <= names
     assert "loom_blacklist_add" in names
     assert "loom_knowledge_search" not in names  # use loom_search
-    # Pin is the standing-memory verb an agent controls; it is
-    # in core, with the WHEN NOT pointing at memory.set.
-    assert "loom_memory_pin" in names
+    # A standing fact is memory.set with `pinned`; pin and lock run through loom_op.
+    assert not {"loom_memory_pin", "loom_memory_lock"} & names
 
     for tool in tools:
         assert "inputSchema" in tool

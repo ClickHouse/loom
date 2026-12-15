@@ -41,6 +41,7 @@ from server.cli._ingest_sessions import (
     import_target,
     ingest_mode,
     prepare_args,
+    recording_off_line,
     undo_line,
 )
 from server.cli._transcripts import opencode
@@ -48,6 +49,7 @@ from server.cli._transcripts.model import SessionInfo, format_bytes
 from server.cli._transcripts.sqlite_read import StoreTooLarge, read_store
 from server.cli.client_state import offhold_path, rest_key
 from server.cli.dispatch import dry_run_hint
+from tests.unit.cli_commands import session_of
 from tests.unit.cli_notes import NOTED, carrying, in_calls, run_notes_of
 from tests.unit.login_session import bearer_server, empty_home, jwt, refreshes, sign_in
 from tests.unit.transcript_fakes import Server, http_error
@@ -1450,6 +1452,53 @@ def test_a_window_carries_the_plugins_project_and_repo_tags(
     }
 
 
+def test_the_import_reads_a_checkouts_remote_without_the_user_info_of_its_url(
+    tmp_path: Path,
+) -> None:
+    """Fails when the URL the import takes a checkout's `repo:<id>` from holds the user
+    info of a URL with a scheme (a user name that holds `@`, a URL behind a remote-helper
+    prefix), read from `LOOM_REPO_REMOTE` or from the checkout's remote, or when a remote
+    with none is not returned as git prints it."""
+    from server.cli import native_memory
+
+    named = "https://git.example/acme/api.git"
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True)
+    for url, read in (
+        ("https://ci@corp.example:made-up@git.example/acme/api.git", named),
+        (
+            "helper::https://ci:made-up@git.example/acme/api",
+            "helper::https://git.example/acme/api",
+        ),
+        (named, named),
+        ("git@git.example:acme/api.git", "git@git.example:acme/api.git"),
+    ):
+        assert native_memory.checkout_remote(tmp_path, {"LOOM_REPO_REMOTE": url}) == read
+        for argv in (["remote", "remove", "origin"], ["remote", "add", "origin", url]):
+            subprocess.run(["git", *argv], cwd=tmp_path, check=False, capture_output=True)
+        assert native_memory.checkout_remote(tmp_path, {}) == read
+
+
+def test_a_window_from_a_checkout_whose_remote_holds_user_info_carries_the_repositorys_tag(
+    home: Path, srv: Server, tmp_path: Path
+) -> None:
+    """Fails when an imported window's `repo:<id>` is derived from the checkout's remote
+    with its user info: for a user name that holds `@` that is another id than the one
+    the plugins stamp on a capture from the same checkout
+    (integrations/claude-code-plugin/tests/repo-identity.test.mjs holds the same id)."""
+    from server.code.domain.index.remote import repo_tag
+
+    checkout = tmp_path / "api"
+    checkout.mkdir()
+    remote = "https://ci@corp.example:made-up@git.example/acme/api.git"
+    for argv in (["init", "-q"], ["remote", "add", "origin", remote]):
+        subprocess.run(["git", *argv], cwd=checkout, check=True, capture_output=True)
+    write_claude_session(home, "s1", _said(4), cwd=str(checkout))
+    assert _run("--discover", *EXTRACT) == 0
+    tags = {b["session_id"]: b["extra_tags"][1:3] for b in _queued(srv)}
+    assert repo_tag("https://git.example/acme/api.git") == "repo:f838eeb29e"
+    assert tags == {"s1": ["project:api", "repo:f838eeb29e"]}
+
+
 def test_the_shells_project_name_and_repo_remote_name_the_checkout_the_run_started_in_alone(
     home: Path, srv: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1827,7 +1876,7 @@ def test_a_stop_after_a_replica_ignored_the_field_names_the_call_and_exits_4(
     assert _ingest_sessions.mixed_call_line("q", "s1", batch) in out
     assert out[-3:] == [
         "Record conversations is off for n, so nothing is stored. Turn it on: loom call "
-        "conversation.set_logging org=o namespace=n enabled=true",
+        "conversation.set_logging org=o namespace=n enabled=true --server http://x",
         "stopped after 0 turn(s)",
         _ingest_sessions.queued_line(1, batch),
     ]
@@ -2323,6 +2372,53 @@ def test_the_undo_line_names_where_the_batch_is(
     assert prepare_args(later) is None and ingest_mode(later) == "undo"
 
 
+def test_the_undo_line_names_its_server_without_a_credential() -> None:
+    """Fails when the line prints the `user:password@` of the server the import wrote
+    to, or names another server than that one."""
+    args = _parse("--server-url", "https://ci:s3cret@staging.example", "--namespace", "n")
+    line = undo_line(import_target(args, TOKEN, UNDO))
+    assert "s3cret" not in line
+    assert _printed(line).server_url == "https://staging.example"
+
+
+def test_the_undo_line_joins_a_namespace_that_begins_with_a_dash_to_its_option() -> None:
+    """Fails when a namespace that begins with `-` is printed as a word of its own,
+    which the parser of the undo reads as an option."""
+    line = undo_line(import_target(_parse("--namespace=-team"), TOKEN, UNDO))
+    assert "--namespace=-team" in shlex.split(line)
+    assert _printed(line).namespace == "-team"
+
+
+def _turn_on(*argv: str) -> str:
+    """The call a run given `argv` prints for a namespace whose recording is off."""
+    target = import_target(_parse("--org", "o", *argv), TOKEN, UNDO)
+    line = recording_off_line(target.org, target.namespace, None, None, target.session)
+    return line.split(", or with ")[1].removesuffix(" and an admin token.")
+
+
+def test_the_call_that_turns_recording_on_names_the_server_the_run_was_given() -> None:
+    """Fails when the printed call leaves out the server or the profile the import was
+    given, so it turns recording on at the server the shell resolves; when it carries
+    `--org`, which its `org` field already names; when a run given neither prints an
+    option; or when a namespace with a space is more than one word."""
+    call = _turn_on("--namespace", "n", "--server-url", "http://x")
+    assert (
+        call
+        == "loom call conversation.set_logging org=o namespace=n enabled=true --server http://x"
+    )
+    assert session_of(call) == (None, "http://x", None)
+    assert _turn_on("--namespace", "n") == (
+        "loom call conversation.set_logging org=o namespace=n enabled=true"
+    )
+    spaced = _turn_on("--namespace", "team docs", "--server-url", "http://x", "--profile", "work")
+    assert spaced == (
+        "loom call conversation.set_logging org=o 'namespace=team docs' enabled=true "
+        "--server http://x --profile work"
+    )
+    assert session_of(spaced) == (None, "http://x", "work")
+    assert shlex.split(spaced)[4] == "namespace=team docs"
+
+
 @pytest.mark.parametrize("profile", ["default", "staging"])
 def test_the_undo_line_names_the_server_a_session_chose(
     home: Path,
@@ -2667,7 +2763,7 @@ def test_logging_off_names_the_owner_action(
     assert _run("--discover", *APPLY) == 0
     assert _out(capsys)[-1] == (
         "Record conversations is off for n, so nothing is stored. Turn it on: loom call "
-        "conversation.set_logging org=o namespace=n enabled=true"
+        "conversation.set_logging org=o namespace=n enabled=true --server http://x"
     )
     assert srv.posted("conversation.import") == []
 
@@ -2683,7 +2779,8 @@ def test_logging_off_names_admins_on_a_shared_namespace(
     assert _out(capsys)[-1] == (
         "Record conversations is off for n, so nothing is stored. A namespace admin (owner@x, "
         "a0@x, a1@x) turns it on on the dashboard's Conversations page, or with loom call "
-        "conversation.set_logging org=o namespace=n enabled=true and an admin token."
+        "conversation.set_logging org=o namespace=n enabled=true --server http://x and an "
+        "admin token."
     )
     srv.grants, srv.owner_email = [], ""
     assert _run("--discover", *APPLY) == 0

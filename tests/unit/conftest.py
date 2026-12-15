@@ -232,13 +232,24 @@ def _no_page_documents(request: pytest.FixtureRequest) -> Iterator[None]:
 def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
     """A delete, move, exclusion, retag, source retirement, a turn of namespace
     retention on and an admin's document or source read read the active legal holds
-    (`server.knowledge.app.legal_holds`), and so does the funnel's backstop. The unit
-    fakes hold no hold, so each read finds none unless a test is marked `legal_holds`
-    and answers it. No `monkeypatch`, as above."""
+    (`server.knowledge.app.legal_holds`), and so does the funnel's backstop; an admin's
+    source read and a source removal also read what waits on them, and a sync turn's
+    retirement reads what of its source already waits. The unit fakes hold no hold, so
+    each read finds none unless a test is marked `legal_holds` and answers it. No
+    `monkeypatch`, as above."""
+    from server.knowledge.app import document_removals
     from server.knowledge.store import legal_holds
 
-    names = ("active_rows", "active_rows_in", "active_count", "active_namespaces")
+    names = (
+        "active_rows",
+        "active_rows_in",
+        "active_count",
+        "active_namespaces",
+        "deferred_counts",
+        "held_count_of_source",
+    )
     before = {name: getattr(legal_holds, name) for name in names}
+    waiting_before = document_removals.deferred_uris
     if not request.node.get_closest_marker("legal_holds"):
 
         async def _none(*_args: Any, **_kwargs: Any) -> list[Any]:
@@ -247,16 +258,23 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
         async def _zero(*_args: Any, **_kwargs: Any) -> int:
             return 0
 
-        async def _no_namespace(*_args: Any, **_kwargs: Any) -> set[str]:
+        async def _empty_set(*_args: Any, **_kwargs: Any) -> set[str]:
             return set()
+
+        async def _no_counts(*_args: Any, **_kwargs: Any) -> dict[Any, int]:
+            return {}
 
         legal_holds.active_rows = _none  # type: ignore[assignment]
         legal_holds.active_rows_in = _none  # type: ignore[assignment]
         legal_holds.active_count = _zero  # type: ignore[assignment]
-        legal_holds.active_namespaces = _no_namespace  # type: ignore[assignment]
+        legal_holds.active_namespaces = _empty_set  # type: ignore[assignment]
+        legal_holds.deferred_counts = _no_counts  # type: ignore[assignment]
+        legal_holds.held_count_of_source = _zero  # type: ignore[assignment]
+        document_removals.deferred_uris = _empty_set  # type: ignore[assignment]
     yield
     for name, read in before.items():
         setattr(legal_holds, name, read)
+    document_removals.deferred_uris = waiting_before
 
 
 @pytest.fixture(autouse=True)
@@ -863,6 +881,17 @@ def _code_registry_read() -> Iterator[None]:
     yield
     common._GATE_DEFAULT_REFUSED.reset(token)
     repos._registry_loaded = before
+
+
+@pytest.fixture(autouse=True)
+def _one_clickhouse_server() -> Iterator[None]:
+    """Each test starts as a process on one ClickHouse server, whose listing is read: no
+    confirm and no unconfirmed marker. A test of a replicated one sets the listing."""
+    from server.core import unconfirmed
+
+    unconfirmed._listing = None
+    yield
+    unconfirmed._listing = None
 
 
 @pytest.fixture(autouse=True)

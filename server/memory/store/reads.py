@@ -48,6 +48,7 @@ from server.memory.store.sql import (
     _IDENTITY_KEY_TUPLE,
     _MEMORY_FINAL_PROJECTION,
     _SEQUENTIAL,
+    PINNED_KEYS_CAP,
     SERVED_VALUE,
     _is_full_row,
     read_your_writes_enabled,
@@ -722,6 +723,23 @@ async def evidence_turn_rows(
     )
 
 
+async def _head_columns(keys: Sequence[IdentityKey], columns: str) -> list[dict[str, Any]]:
+    """`columns` of each key's head in ClickHouse, the identity tuple first."""
+    return await query_all_sliced(
+        _default_client(),
+        f"""
+        SELECT org, namespace, agent, user_id, session_id, memory_key,
+               {columns}
+        FROM loom.memory FINAL
+        PREWHERE (org, namespace, agent, user_id, session_id, memory_key)
+                 IN {{keys:{_IDENTITY_KEY_TUPLE}}}
+        {_SEQUENTIAL if read_your_writes_enabled() else ""}
+        """,
+        {"keys": sorted(set(keys))},
+        "keys",
+    )
+
+
 async def guidance_heads(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
     """Current guidance metadata and procedure lifecycle fields."""
     from server.memory.store.sql import PROCEDURE_GUIDANCE_FIELDS
@@ -731,20 +749,26 @@ async def guidance_heads(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[
     if pg.enabled():
         return await pg_memory.guidance_heads(keys, _GUIDANCE_COLUMNS)
     columns = ", ".join(_GUIDANCE_COLUMNS)
-    rows = await query_all_sliced(
-        _default_client(),
-        f"""
-        SELECT org, namespace, agent, user_id, session_id, memory_key,
-               {columns}, {PROCEDURE_GUIDANCE_FIELDS}
-        FROM loom.memory FINAL
-        PREWHERE (org, namespace, agent, user_id, session_id, memory_key)
-                 IN {{keys:{_IDENTITY_KEY_TUPLE}}}
-        {_SEQUENTIAL if read_your_writes_enabled() else ""}
-        """,
-        {"keys": sorted(set(keys))},
-        "keys",
-    )
+    rows = await _head_columns(keys, f"{columns}, {PROCEDURE_GUIDANCE_FIELDS}")
     return {identity_key(r): r for r in rows}
+
+
+# What a row is dated by: when it happened, as its writer stated it, else its write time.
+_DATE_COLUMNS = ("valid_at", "created_at")
+
+
+async def row_dates(
+    keys: Sequence[IdentityKey],
+) -> dict[IdentityKey, tuple[datetime | None, datetime | None]]:
+    """Each head's (valid_at, created_at) by identity key, read as `guidance_heads` reads
+    the head; a key with no row is absent."""
+    if not keys:
+        return {}
+    if pg.enabled():
+        heads = await pg_memory.guidance_heads(keys, _DATE_COLUMNS)
+        return {k: (h.get("valid_at"), h.get("created_at")) for k, h in heads.items()}
+    rows = await _head_columns(keys, ", ".join(_DATE_COLUMNS))
+    return {identity_key(r): (r["valid_at"], r["created_at"]) for r in rows}
 
 
 async def clickhouse_head_versions(
@@ -1461,8 +1485,9 @@ async def find_related_by_entities(
     Returns:
       - source_entities: the entity list on the source row (may be []
         if the extractor hasn't processed it or is disabled).
-      - related_rows: list of {memory_key, memory_type, content_excerpt,
-        overlap_count, shared_entities} for matches. Self is excluded.
+      - related_rows: list of {memory_id, memory_key, memory_type, version, agent,
+        user_id, session_id, content_excerpt, overlap_count, shared_entities} for
+        matches. Self is excluded.
 
     If source_entities is empty, related_rows is also empty (no query).
     Both statements stay inside `scope`. The scan and the excerpt fetch are not one
@@ -1526,6 +1551,9 @@ async def find_related_by_entities(
             memory_key,
             memory_type,
             version,
+            agent,
+            user_id,
+            session_id,
             arrayIntersect(entities, {{ents:Array(String)}}) AS shared_entities,
             arrayCount(g -> hasAny(entities, g), {{groups:Array(Array(String))}}) AS overlap_count
         FROM loom.memory FINAL
@@ -1637,6 +1665,16 @@ def _identity_where(identity: Identity, where: list[str], params: dict[str, Any]
         params["sid"] = identity.session_id
 
 
+# The keys of the namespace with a pinned version, found without FINAL (whose exact mode
+# widens the pinned index to every key range a kept granule overlaps). A key whose newest
+# version is pinned has one, so FINAL over these keys keeps the same rows.
+_KEYS_WITH_A_PINNED_VERSION = """(agent, user_id, session_id, memory_key) IN (
+    SELECT agent, user_id, session_id, memory_key
+    FROM loom.memory
+    WHERE org = {org:String} AND namespace = {ns:String} AND pinned = 1
+)"""
+
+
 def _content_where(
     where: list[str],
     params: dict[str, Any],
@@ -1651,12 +1689,15 @@ def _content_where(
     contains: str | None,
 ) -> None:
     """The content filters `list_by_namespace` and `count_by_namespace` share, added to
-    `where` and `params`, so a page and its count match the same rows."""
+    `where` and `params`, so a page and its count match the same rows. `pinned_only` reads
+    the statement's `org` and `ns` parameters, and its statement ends with
+    `PINNED_KEYS_CAP`."""
     if memory_type is not None:
         where.append("memory_type = {mt:String}")
         params["mt"] = memory_type
     if pinned_only:
         where.append("pinned = 1")
+        where.append(_KEYS_WITH_A_PINNED_VERSION)
     if conflicted_only:
         where.append("status = 'conflicted'")
     if undecided_only:
@@ -1808,6 +1849,7 @@ async def list_by_namespace(
         where.append("memory_type NOT IN {xmt:Array(String)}")
         params["xmt"] = list(exclude_memory_types)
 
+    tail = PINNED_KEYS_CAP if pinned_only else ""
     order_clause = _LIST_ORDER.get(order_by)
     if order_clause is None:
         raise ValueError(
@@ -1822,7 +1864,7 @@ async def list_by_namespace(
     if preview:
         # Locate, then read — see _locate_then_preview.
         return await _locate_then_preview(
-            ch, identity, where=where, order_clause=order_clause, params=params
+            ch, identity, where=where, order_clause=order_clause, params=params, tail=tail
         )
     rows = await ch.query_all(
         f"""
@@ -1840,6 +1882,7 @@ async def list_by_namespace(
         WHERE {" AND ".join(where)}
         {order_clause}
         LIMIT {{limit:UInt32}} OFFSET {{offset:UInt32}}
+        {tail}
         """,
         params=params,
     )
@@ -1853,6 +1896,7 @@ async def _locate_then_preview(
     where: list[str],
     order_clause: str,
     params: dict[str, Any],
+    tail: str,
 ) -> list[MemoryRow]:
     """The preview page in two statements. The page's ORDER BY is not the
     sort key, so under FINAL one statement sees every version of every key
@@ -1880,6 +1924,7 @@ async def _locate_then_preview(
         WHERE {" AND ".join(where)}
         {order_clause}
         LIMIT {{limit:UInt32}} OFFSET {{offset:UInt32}}
+        {tail}
         """,
         params=params,
     )
@@ -2140,8 +2185,9 @@ async def count_by_namespace(
     if created_since is not None:
         where.append("created_at >= {since:DateTime}")
         params["since"] = created_since
+    tail = PINNED_KEYS_CAP if pinned_only else ""
     row = await ch.query_one(
-        f"SELECT count() AS n FROM loom.memory FINAL WHERE {' AND '.join(where)}",
+        f"SELECT count() AS n FROM loom.memory FINAL WHERE {' AND '.join(where)} {tail}",
         params=params,
     )
     return int(row["n"]) if row else 0

@@ -27,6 +27,8 @@ Search every plane of the caller's Loom content in one call.
 | `namespace_scope` | `Literal['this', 'all_mine'] \| None` | `None` | Memory, knowledge, profile and conversation scope: `this` reads the addressed namespace, `all_mine` adds readable memory-kind namespaces; unset is `all_mine`, or `this` with a time field. |
 | `known_as_of` | `datetime \| None` | `None` | ISO time: answer from what was recorded by then. |
 | `as_of` | `datetime \| None` | `None` | ISO date: answer about what held on that date. |
+| `since` | `AwareDatetime \| None` | `None` | Keep only memory rows and documents dated at or after this time, ISO 8601 with an offset: a row's valid_at (a meeting decision's said time), a document's source date, else the write time. |
+| `until` | `AwareDatetime \| None` | `None` | Keep only memory rows and documents dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
 | `recipe` | `Literal['', 'fast', 'balanced', 'quality', 'verbatim', 'code', 'temporal', 'graph']` | `''` | Named `memory.search` preset for the memory leg (`fast`, `balanced`, `quality`, ...); empty = the server's defaults. |
 | `bodies` | `Literal['full', 'excerpt', 'none', 'unit']` | `'excerpt'` | What each memory hit carries: `excerpt` (the first 200 characters; a decision or a constraint as stored), `full` (the stored clip; a `kind:summary` row its head, `next` reads the rest), `none` (keys and scores only) or `unit` (whole values… |
 | `explain` | `bool` | `False` | Every section unwithheld, and the ranking terms of each memory hit. |
@@ -34,6 +36,7 @@ Search every plane of the caller's Loom content in one call.
 | `reviewed_only` | `bool` | `False` | Keep only memory rows that a person other than their writer attested at their current content. |
 | `include_scoped` | `bool` | `False` | True also returns memories kept for one session, branch or person, each labelled; pass true when the user refers to this task, session or branch; default false leaves them out. |
 | `page` | `str` | `''` | A `memory.next_page` handle from an earlier answer, to read the memory leg's next page; empty = the first page. |
+| `include_turns` | `bool` | `False` | List every cited turn of a meeting or chat knowledge hit, up to 20; default false. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -28,6 +29,7 @@ from pydantic import (
 from typing_extensions import TypedDict
 
 from server.core.past_time import Coverage
+from server.knowledge.api.models_discussion import DiscussionHit
 from server.memory.domain.use_guidance import UseGuidance
 
 
@@ -67,6 +69,14 @@ class SearchInput(BaseModel):
     known_as_of: datetime | None = None
     # ISO date: answer about what held on that date.
     as_of: datetime | None = None
+    # Keep only memory rows and documents dated at or after this time, ISO 8601 with an
+    # offset: a row's valid_at (a meeting decision's said time), a document's source date,
+    # else the write time. Profile, conversations and tracker ignore it; live sources are
+    # not searched with it. Unset = no bound.
+    since: AwareDatetime | None = None
+    # Keep only memory rows and documents dated at or before this time, by the date `since`
+    # compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). Unset = no bound.
+    until: AwareDatetime | None = None
     # Named `memory.search` preset for the memory leg (`fast`, `balanced`, `quality`, ...);
     # empty = the server's defaults.
     recipe: Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"] = ""
@@ -77,6 +87,7 @@ class SearchInput(BaseModel):
     # Every section unwithheld, and the ranking terms of each memory hit.
     explain: bool = False
     # Search the asker's connected sources without storing their results; off by default.
+    # Not run with tags, `since`, `until`, `reviewed_only` or a page.
     live: StrictBool = False
     # Keep only memory rows that a person other than their writer attested at their current
     # content. Only the memory section answers; `knowledge`, `profile` and `conversations`
@@ -95,6 +106,8 @@ class SearchInput(BaseModel):
     # A `memory.next_page` handle from an earlier answer, to read the memory leg's next page;
     # empty = the first page.
     page: str = Field(default="", max_length=120)
+    # List every cited turn of a meeting or chat knowledge hit, up to 20; default false.
+    include_turns: bool = False
 
     @field_validator("phrase")
     @classmethod
@@ -137,6 +150,8 @@ class SearchSectionHit(TypedDict, total=False):
     """A plane's hit with guidance for the maintained revision it serves."""
 
     use_guidance: UseGuidance | None
+    # A knowledge hit of a meeting or chat: who said the cited text and when.
+    discussion: DiscussionHit | None
 
 
 @with_config(ConfigDict(extra="allow", json_schema_extra={"additionalProperties": {}}))

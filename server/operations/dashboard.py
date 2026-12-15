@@ -55,6 +55,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "code.backport_gaps",
             "code.bisect_candidates",
             "code.blame_range",
+            "code.branch.diff",
             "code.conventions",
             "code.coverage_claim",
             "code.edit_context",
@@ -70,7 +71,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "code.pr_check",
             "code.read",
             "code.rename_plan",
-            "code.review_brief",
             "code.setting_facts",
             "code.symbol_history",
             "code.test_gate",
@@ -104,9 +104,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "conversation.append",
             "conversation.compact",
             "conversation.import",
-            "decision.chain",
             "decision.outcome",
-            "decision.precedents",
             "decision.record",
             "help.get",
             "help.search",
@@ -154,6 +152,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "profile.render",
             "profile.replace",
             "profile.structured",
+            # an agent asks a person and waits for the answer
+            "question.ask",
             "run.begin",
             "run.complete",
             "run.intent",
@@ -202,9 +202,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "ops.capabilities",
             # polled by clients; the dashboard shows deployment health on its own pages
             "ops.incidents",
-            # an orchestrator, the SDK and `loom call` poll the fleet of runs
-            "run.active",
             "run.retract_credit",
+            # billing reads each cell's month; a person reads one org's spend on the cost page
+            "usage.month",
         ),
         CLIENT_CALL,
     ),
@@ -334,14 +334,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         "knowledge.source.worker_unlink": (
             "Experimental source worker setup; the dashboard has no team source view yet"
-        ),
-        "entity.decide": (
-            "Experimental: the dashboard has no identity view yet; a namespace admin "
-            "records identity decisions with loom call"
-        ),
-        "entity.history": (
-            "Experimental: the dashboard has no identity view yet; loom call lists a name's "
-            "cluster and the decisions on it"
         ),
     },
 )

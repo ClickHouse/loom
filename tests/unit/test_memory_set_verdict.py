@@ -347,7 +347,7 @@ async def test_a_merge_is_a_noop_with_an_evidence_event(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_repeated_merge_names_memory_pin(monkeypatch) -> None:
+async def test_a_repeated_merge_names_a_pinned_set(monkeypatch) -> None:
     _, _ = _wire(
         monkeypatch,
         ConflictResult(
@@ -356,11 +356,11 @@ async def test_a_repeated_merge_names_memory_pin(monkeypatch) -> None:
         existing_by_id=_existing_row(evidence_count=3),
     )
     out = await write_mod.handle_memory_set(_input())
-    assert "memory.pin(memory_key='deploy_day'" in out.next
+    assert "memory.set(memory_key='deploy_day', value=..., pinned=true)" in out.next
 
 
 @pytest.mark.asyncio
-async def test_a_merge_after_an_unfolded_merge_names_memory_pin(monkeypatch) -> None:
+async def test_a_merge_after_an_unfolded_merge_names_a_pinned_set(monkeypatch) -> None:
     """The row still holds its write's count; an earlier merge's evidence event in the
     usage totals is enough to make this merge a repeat."""
     ch, _ = _wire(
@@ -374,7 +374,7 @@ async def test_a_merge_after_an_unfolded_merge_names_memory_pin(monkeypatch) -> 
         {"memory_id": _PEER_ID, "evidence_count": 1, "recall_count": 0, "last_recalled_at": None}
     ]
     out = await write_mod.handle_memory_set(_input())
-    assert "memory.pin(memory_key='deploy_day'" in out.next
+    assert "memory.set(memory_key='deploy_day', value=..., pinned=true)" in out.next
 
 
 @pytest.mark.asyncio
@@ -387,7 +387,7 @@ async def test_a_merge_without_cosine_peers_names_the_row_it_merged_into(monkeyp
     out = await write_mod.handle_memory_set(_input())
     assert [p.memory_key for p in out.peers] == ["deploy_day"]
     assert out.peers[0].excerpt == "Deploys happen on Tuesday" and out.peers[0].similarity == 1.0
-    assert "memory.pin" in out.next
+    assert "pinned=true" in out.next
 
 
 @pytest.mark.asyncio
@@ -437,14 +437,16 @@ def test_next_hint_is_empty_on_the_common_cases() -> None:
     assert set_next_hint("merge", [peer]) == ""
     assert set_next_hint("conflict", []) == ""
     assert "memory.update(memory_key='k'" in set_next_hint("conflict", [peer])
-    assert "memory.pin(memory_key='k'" in set_next_hint("merge", [peer], repeated_merge=True)
+    assert "memory.set(memory_key='k', value=..., pinned=true)" in set_next_hint(
+        "merge", [peer], repeated_merge=True
+    )
     unlinked = set_next_hint("merge", [peer], relations_unlinked=True)
     # Restating them would merge again: no call is suggested.
     assert (
         unlinked == "verdict=merge: relations not linked: this merged into a row that is not yours."
     )
     both = set_next_hint("merge", [peer], repeated_merge=True, relations_unlinked=True)
-    assert both.startswith(unlinked) and "memory.pin(memory_key='k'" in both
+    assert both.startswith(unlinked) and "pinned=true" in both
     assert both.count("verdict=merge") == 1
 
 

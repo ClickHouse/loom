@@ -123,28 +123,28 @@ LOOM_CODE_REPOS_JSON='[
 ]'
 ```
 
-| Field                                | Meaning                                                                                                                       |
-| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
-| `namespace`, `org`                   | where the index lives                                                                                                         |
-| `repo`                               | `owner/name` on GitHub, `host/owner/name` on a Forgejo host                                                                   |
-| `git_dir`, `git_remote`              | the bare clone and its remote; entries that share a clone name the same remote                                                |
-| `git_branch`                         | the branch this namespace tracks                                                                                              |
-| `path_prefixes`                      | prefixes to index (list or comma-separated); an entry without it indexes the whole tree minus the built-in denylist           |
-| `exclude`                            | globs never indexed (list or comma-separated)                                                                                 |
-| `embed_exclude`                      | globs indexed but never described or embedded (see below): symbols, edges, the test map and the lexical leg keep them         |
-| `exclude_generated`                  | refuse files whose content marks them generated (`Code generated … DO NOT EDIT.`, `@generated`)                               |
-| `include_contrib_paths`              | vendored `contrib/` paths to index anyway, so their definitions bind the repository's call sites                              |
-| `depends_on`                         | other code namespaces this code calls into; a definition missing here is looked up there                                      |
-| `embed_reuse_from`                   | a namespace whose embeddings are reused when the chunk text is identical (a release branch of the same repository)            |
-| `public`                             | the repository is public on its host: anyone in the org can join its index as a reader at once                                |
-| `classification`                     | `restricted` for a private repository: a maintainer approves each reader, and it is never org-readable                        |
-| `scip_producer`, `scip_checkout_dir` | the compiler-tier indexer (`clang`, `typescript`, `python`, `go`; unset, the tree's build files pick) and its working tree    |
-| `scip_extra_producers`               | further compiler-tier producers over the same tree (a Python repository with a TypeScript frontend), each in its own checkout |
-| `git_extra_branches`                 | globs of other remote branches the shared mirror should carry                                                                 |
-| `github_token`                       | per-entry override of `LOOM_CODE_GITHUB_TOKEN`                                                                                |
-| `forge`                              | `forgejo` for a Forgejo host: its pull requests are read from the host's API                                                  |
-| `git_proxy_identity`                 | the user name its git presents to an operator's [git proxy](#git-through-a-forward-proxy); unset, the deployment's default    |
-| `indexer`                            | who builds the index: `local` (default) or `external`, [another Loom instance](#an-entry-indexed-by-another-loom-instance)    |
+| Field                                | Meaning                                                                                                                                                                                               |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `namespace`, `org`                   | where the index lives                                                                                                                                                                                 |
+| `repo`                               | `owner/name` on GitHub, `host/owner/name` on a Forgejo host                                                                                                                                           |
+| `git_dir`, `git_remote`              | the bare clone and its remote; entries that share a clone name the same remote                                                                                                                        |
+| `git_branch`                         | the branch this namespace tracks                                                                                                                                                                      |
+| `path_prefixes`                      | prefixes to index (list or comma-separated); an entry without it indexes the whole tree minus the built-in denylist                                                                                   |
+| `exclude`                            | globs never indexed (list or comma-separated)                                                                                                                                                         |
+| `embed_exclude`                      | globs indexed but never described or embedded (see below): symbols, edges, the test map and the lexical leg keep them                                                                                 |
+| `exclude_generated`                  | refuse files whose content marks them generated (`Code generated … DO NOT EDIT.`, `@generated`)                                                                                                       |
+| `include_contrib_paths`              | vendored `contrib/` paths to index anyway, so their definitions bind the repository's call sites                                                                                                      |
+| `depends_on`                         | other code namespaces this code calls into; a definition missing here is looked up there                                                                                                              |
+| `embed_reuse_from`                   | a namespace whose embeddings are reused when the chunk text is identical (a release branch of the same repository)                                                                                    |
+| `public`                             | the repository is public on its host: anyone in the org can join its index as a reader at once                                                                                                        |
+| `classification`                     | `restricted` for a private repository: a maintainer approves each reader, and it is never org-readable                                                                                                |
+| `scip_producer`, `scip_checkout_dir` | the compiler-tier indexer (`clang`, `typescript`, `python`, `go`; unset, the tree's build files pick; [`jvm`](#compiler-tier) only when named, never inferred, an uploaded tier) and its working tree |
+| `scip_extra_producers`               | further compiler-tier producers over the same tree (a Python repository with a TypeScript frontend), each in its own checkout; a `jvm` extra has no checkout Loom manages                             |
+| `git_extra_branches`                 | globs of other remote branches the shared mirror should carry                                                                                                                                         |
+| `github_token`                       | per-entry override of `LOOM_CODE_GITHUB_TOKEN`                                                                                                                                                        |
+| `forge`                              | `forgejo` for a Forgejo host: its pull requests are read from the host's API                                                                                                                          |
+| `git_proxy_identity`                 | the user name its git presents to an operator's [git proxy](#git-through-a-forward-proxy); unset, the deployment's default                                                                            |
+| `indexer`                            | who builds the index: `local` (default) or `external`, [another Loom instance](#an-entry-indexed-by-another-loom-instance)                                                                            |
 
 Name a `git_remote` host in ASCII, as punycode for an internationalised name: a page
 add refuses any other, so the two spell a host alike.
@@ -321,20 +321,29 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   the host keeps no mirrors). The mirror is a cache of the remote ClickHouse
   records: every serving host clones the mirrors of indexed entries at boot
   (`LOOM_CODE_MIRROR_WARMUP`) and, every `LOOM_CODE_MIRROR_FETCH_INTERVAL_S`, fetches
-  the refs the leader's pass recorded in ClickHouse that it lacks (no `ls-remote`, and
+  the refs the ingest pass recorded in ClickHouse that it lacks (no `ls-remote`, and
   no network call when it is current). Until a host has the mirror, its history reads
   answer `no_git_mirror: cloning <entry>`; `/v1/health?include=mirrors` counts the host's
-  mirrors under `mirrors`. Disk: every host holds a copy of every mirror (N replicas, N copies), and
-  an operator `git_dir` must be writable by the `loom` user. Network: a host with an
-  empty disk makes one full clone per indexed repository; keep `LOOM_CODE_REPOS_ROOT`
-  on a persistent volume so a rollout does not re-clone every mirror on every pod.
+  mirrors under `mirrors`. Disk: every host holds a copy of every mirror (N replicas, N
+  copies), but a workers pod in Postgres mode only its shard's
+  ([entry shards](#entry-shards)), and an operator `git_dir` must be writable by the `loom`
+  user. Network: a host with an empty disk makes one full clone per indexed repository; keep
+  `LOOM_CODE_REPOS_ROOT` on a persistent volume so a rollout does not re-clone every mirror
+  on every pod.
 - `backfill` parses, chunks, and extracts symbols and edges. With `--embed`, it also
   embeds each file. It is resumable: re-run it after an interruption.
   `--phase index` then `--phase embed` splits the work, since the unembedded rows are
   the embed phase's queue. The embed phase copies vectors from `embed_reuse_from` as an
   inline embed does, and reports them as `reused`. `--commit <sha>` pins
   the tree (and implies `--no-fetch`); `--concurrency N` parallelises files; `--limit N`
-  indexes a sample. A run of the whole tree (no `--paths-file`, `--languages`,
+  indexes a sample, which writes no first watermark and never moves a `queued` entry on.
+  A run of the whole tree moves a `queued` entry to `embedding` before it writes the first
+  watermark, then to `ready` once the vectors cover the chunks, read with sequential
+  consistency as the worker's pass reads them; a run that finds the entry already
+  `embedding` settles it the same way, and if a run ends in between, the next worker pass
+  finishes it. An entry an older build's `--limit` run left `queued`
+  with a watermark stays `queued` until a run of the whole tree settles it.
+  A run of the whole tree (no `--paths-file`, `--languages`,
   `--contract-facets`, `--limit` or `--embedding-model-suffix`) also tombstones the rows of
   indexed files that its commit does not have, once its index phase has ended and before
   the edge pass and the watermark, and keeps a file outside the entry's `path_prefixes`
@@ -524,26 +533,35 @@ preflight and prints the commands. It reads `LOOM_BASE_URL` and `LOOM_ADMIN_TOKE
 Enable the workers in `.env` on the workers container and recreate it. Every worker's
 cadence setting and default is in the [workers reference](../reference/workers.md).
 
-| Worker                 | Flag                                     | Does                                                                                                                                                                                                                                                                                                                                                                                                 |
-| ---------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `code_ingest`          | `LOOM_CODE_INGEST_ENABLED` (on)          | every `LOOM_CODE_INGEST_INTERVAL_SECONDS`: fetch, then per first-parent commit re-chunk only changed content, refresh symbols and edges, tombstone deletions, build the merged PR's context pack, advance `git_head`. Hourly it also finds indexed files whose chunks predate their content at head and heals up to `LOOM_CODE_RECONCILE_HEAL_PER_PASS` per pass. Builds self-service first indexes. |
-| `code_embed_recovery`  | `LOOM_CODE_EMBED_RECOVERY_ENABLED`       | embeds chunks left without a vector (provider outage, `--phase index`)                                                                                                                                                                                                                                                                                                                               |
-| `code_pr_history`      | `LOOM_CODE_PR_HISTORY_ENABLED`           | syncs newly merged PRs from GitHub or a Forgejo host, and walks a GitHub entry's history window back (`LOOM_CODE_PR_BACKFILL_PRS_PER_HOUR`)                                                                                                                                                                                                                                                          |
-| `code_graph_stats`     | `LOOM_CODE_GRAPH_STATS_ENABLED`          | weekly: PageRank over the include graph, per-file degrees, the test ↔ source map                                                                                                                                                                                                                                                                                                                     |
-| `code_summary`         | `LOOM_CODE_SUMMARY_ENABLED`              | weekly: LLM file and module cards for `code.map` (cost-capped per namespace)                                                                                                                                                                                                                                                                                                                         |
-| `code_scip_apply`      | `LOOM_CODE_SCIP_APPLY_ENABLED`           | applies compiler-tier deltas uploaded through `code.scip_ingest`                                                                                                                                                                                                                                                                                                                                     |
-| `code_coverage_notify` | `LOOM_CODE_COVERAGE_NOTIFY_ENABLED` (on) | a task event when a watched commit's coverage is ready in every tier                                                                                                                                                                                                                                                                                                                                 |
-| `code_backport_gaps`   | `LOOM_CODE_BACKPORT_GAPS_ENABLED` (on)   | the nightly backport report; runs only with `code_pr_history`                                                                                                                                                                                                                                                                                                                                        |
+| Worker                 | Flag                                     | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ---------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code_ingest`          | `LOOM_CODE_INGEST_ENABLED` (on)          | every `LOOM_CODE_INGEST_INTERVAL_SECONDS`: fetch, then per first-parent commit re-chunk only changed content, refresh symbols and edges, tombstone deletions, build the merged PR's context pack, advance `git_head`. Hourly it also finds indexed files whose chunks predate their content at head and heals up to `LOOM_CODE_RECONCILE_HEAL_PER_PASS` per pass. Builds self-service first indexes.                                                              |
+| `code_embed_recovery`  | `LOOM_CODE_EMBED_RECOVERY_ENABLED`       | embeds chunks left without a vector (provider outage, `--phase index`)                                                                                                                                                                                                                                                                                                                                                                                            |
+| `code_pr_history`      | `LOOM_CODE_PR_HISTORY_ENABLED`           | syncs newly merged PRs from GitHub or a Forgejo host, and walks a GitHub entry's history window back (`LOOM_CODE_PR_BACKFILL_PRS_PER_HOUR`); resolves the commits runs reported to merged PRs ([commits and pull requests](../features/runs.md#commits-and-pull-requests)), counted as `links_resolved` and `links_pending` in `/v1/admin/workers.status`, beside `trailer_markers` and `trailers_ambiguous` for the runs a merged PR's `Loom-Run:` trailer named |
+| `code_graph_stats`     | `LOOM_CODE_GRAPH_STATS_ENABLED`          | weekly: PageRank over the include graph, per-file degrees, the test ↔ source map                                                                                                                                                                                                                                                                                                                                                                                  |
+| `code_summary`         | `LOOM_CODE_SUMMARY_ENABLED`              | weekly: LLM file and module cards for `code.map` (cost-capped per namespace)                                                                                                                                                                                                                                                                                                                                                                                      |
+| `code_scip_apply`      | `LOOM_CODE_SCIP_APPLY_ENABLED`           | applies compiler-tier deltas uploaded through `code.scip_ingest`                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `code_coverage_notify` | `LOOM_CODE_COVERAGE_NOTIFY_ENABLED` (on) | a task event when a watched commit's coverage is ready in every tier                                                                                                                                                                                                                                                                                                                                                                                              |
+| `code_backport_gaps`   | `LOOM_CODE_BACKPORT_GAPS_ENABLED` (on)   | the nightly backport report; runs only with `code_pr_history`                                                                                                                                                                                                                                                                                                                                                                                                     |
 
 The per-language compiler-tier workers are in the next section.
 
 **Push-triggered refresh.** A CI job can call `POST /v1/code.refresh` (`WRITER`) right
 after a merge. It runs the same ingest pass immediately for that namespace on the replica
-that received it, under the namespace's lease (`code_refresh:<org>/<namespace>`), so
-triggers landing on different replicas coalesce into one pass. It answers 404 for a
-namespace no entry configures, so the pusher never decides what gets indexed. It works
-with the poller disabled (`LOOM_CODE_INGEST_ENABLED=false`); a repository of such a
-deployment that no CI job has refreshed is the `code_repos_untriggered` health error
+that received it, under the namespace's lease (`code_refresh:<org>/<namespace>`). On a
+ClickHouse-only deployment, triggers landing on different replicas coalesce into one pass.
+In Postgres mode the `code_ingest` pass takes the same lease for each entry it runs, skips
+an entry another process holds and writes nothing more for one whose lease it lost. Once
+the entry's own work in the pass has ended, it records the entry's tier health and gives
+up its lease. Its fetch may predate the push, so a trigger waits for the lease, whoever
+holds it, and then runs its own pass: within `wait_timeout_seconds` with `wait=true`, or
+in the background for up to the `code_ingest` deadline. Only a trigger that finds a
+refresh already running or waiting on its replica answers `already_running`. When the
+lease store does not answer, a call with `wait=true` fails with 503 and can be sent again,
+and a background trigger runs no pass. It answers 404 for a namespace no entry configures,
+so the pusher never decides what gets indexed. It works with the poller disabled
+(`LOOM_CODE_INGEST_ENABLED=false`); a repository of such a deployment that no CI job has
+refreshed is the `code_repos_untriggered` health error
 ([trigger-only deployments](../features/code-index/freshness.md#trigger-only-deployments)).
 After the pass it rechecks the memories linked to the namespace's code under the link
 worker's per-repository lease, with no model call, so link state does not wait for the
@@ -551,6 +569,52 @@ worker's per-repository lease, with no model call, so link state does not wait f
 that worker.
 
 Open pull requests are not indexed; the working tree stays the client's own.
+
+### Entry shards
+
+Under the Postgres authority, with the workers on pods of their own
+([separate workers](kubernetes.md#separate-workers)), every workers pod runs the code
+workers whose work is per entry and reads the entry's git mirror over the code entries it
+owns, whether or not it holds the workers lease: `code_ingest`, the compiler tiers and the
+per-repository code passes
+([which process runs the workers](../reference/workers.md#which-process-runs-the-workers)).
+Every other worker runs on the leader alone. An entry's owner is the rendezvous-hash winner
+of its mirror among the member pods, so the branches of one repository share a pod, and a
+pod that joins or leaves moves only the entries it wins or won. Two pods whose reads of the
+members differ may both start one entry: each run takes the entry's or the repository's
+lease, or writes what a second run repeats harmlessly. An operator command run in a workers
+pod (`kubectl exec`) runs every entry it is asked to.
+
+A pod becomes a member once its mirror warm-up has cloned the mirrors it would own, and then
+keeps its presence row `code_shard/<host>` in `loom.leases`. It counts as a member while
+that row was renewed within `LOOM_CODE_SHARD_GRACE_S` (600 s): a restart or a rollout within
+the grace moves no entry, and the entries of a pod gone for longer go to the others. A cell
+with no member (every pod stopped for longer than the grace, a restore, a scale from zero)
+forms instead: each pod that starts within `LOOM_CODE_SHARD_FORMING_S` (300 s) of the first
+one joins at once, and none of them clones or runs an entry until that time has passed, so
+each clones only its share among them. A pod that starts later joins once it has cloned its
+share, as a pod added to a running cell does, and the earlier pods hold its entries until
+then. Raise the setting when the pods of a cell can start further apart (nodes added for
+them). A single workers pod sets it to 0, and then clones before it runs; the chart does
+so with `workers.replicaCount: 1` beside `postgres.host`, unless `env`, `extraEnv`,
+`secrets.extra` or `settingsFile` sets it. The chart cannot see `secrets.existingSecret` or
+an `envFrom` source, and its 0 wins over a value set there. A restart within the grace keeps
+the time its pod joined, so a cell whose pods all restarted is not forming. A pod standing
+aside for a drifted configuration or a shut cell gate gives up its row at once.
+
+A pod keeps the mirrors and compiler checkouts of the entries it would own: the warm-up
+clones only those, and the mirror sweep removes the ones it has neither kept nor run for the
+grace, so an entry that moved during a long compiler run keeps its checkout until a grace
+after that run. `loom.code.mirror_bytes` gives the bytes used on a pod's mirror disk
+(`heir="all"`) and, by `heir`, the share of them that pod would take over were this one
+lost: the used bytes split by the size of the mirrors each heir would take, so the checkouts
+and build output that go with them count too. `loom.code.mirror_disk_bytes` gives the size
+of the disk. [`LoomCodeMirrorClaimFilling`](alerts.md#loomcodemirrorclaimfilling) fires when
+a pod's used bytes plus the most one other pod would hand it pass 80% of its disk, and
+[`LoomCodeTierSweepHigh`](alerts.md#loomcodetiersweephigh) when one pod's active sweep of a
+tier stays above 3.5 hours for 8 hours. Start at `max(2, ceil(entries / 250))` workers pods.
+
+ClickHouse-only, and with the workers on a web pod, the leader runs every entry.
 
 ## Compiler tier
 
@@ -567,6 +631,43 @@ index does.
 | TypeScript | `typescript`    | `LOOM_CODE_SCIP_TS_DELTA_ENABLED`                             | Node and the pinned indexer/package managers (included in the image); dependencies are prepared automatically       |
 | Python     | `python`        | `LOOM_CODE_SCIP_PY_DELTA_ENABLED`                             | scip-python (in the image)                                                                                          |
 | Go         | `go`            | `LOOM_CODE_SCIP_GO_DELTA_ENABLED`                             | Go and scip-go (in the image)                                                                                       |
+
+Java and Scala have no worker. For an entry that names `jvm` as its `scip_producer` or in
+`scip_extra_producers`, run `scripts/scip_harness/run_jvm_delta.sh` with a writer token on
+a host or CI job that has `mvn`, a JDK 11 or later and scip-java, under
+`loom code entry-lock --org ORG --namespace NS --tier jvm -- <command>` so that no other
+pass runs on the entry at the same time and the run is recorded as the tier's health.
+`code_scip_apply` must be on: it applies the upload and moves `scip_commit_jvm`. Each Maven
+module builds as a repository job in a temporary worktree of the indexed commit, so the
+checkout's working tree (its tracked files, local edits and build output) is neither
+written nor cleaned. The pass does write to the checkout's repository: an upload fetches
+the indexed commit into it, and a pass that builds registers its worktree there (removed
+when the pass ends, left behind if the pass is killed), so a checkout this user cannot
+write fails. Those git commands run no hook, whatever the checkout's `core.hooksPath`
+names: a hook would run outside the sandbox with the pass's credentials. The worktree holds no submodule content, so a build that reads a submodule
+fails. Inside the sandbox Maven reaches public repositories through the job's relay alone
+(Maven Central, unless a pom names another) and never reads the operator's
+`~/.m2/settings.xml`, so a build that resolves through a private mirror or a repository
+that needs credentials fails. A failed build uploads nothing. Scala needs the SemanticDB
+compiler plugin declared in the module's pom; the harness README has the setup and the
+module rules. An upload builds only a module the entry keeps a source of: one whose sources
+all lie outside its `path_prefixes` or are refused by its `exclude` globs, or by the
+built-in denylist when `LOOM_CODE_INGEST_DENYLIST_BUILTIN` is on, is a skip line with no
+scip-java build of its own. The root `mvn install` still builds every module the root pom
+lists, so a refused module that fails there fails the pass when a kept module is
+Scala-only or resolves a sibling the install left out: take such a module out of the root
+pom's `<modules>`. A JVM upload from any other uploader
+(`scip_to_delta.py --producer scip-java` in a CI job) must name `--indexed-at`, the Unix
+second the fast tier reached the commit: `code.repos` gives it as the entry's `indexed_at`,
+the `git_head` row's time (`YYYY-MM-DD HH:MM:SS`, UTC), which dates only the commit
+`git_head` names. The converter refuses to upload without it, and `code_scip_apply` fails
+such a batch before it writes a row or moves `scip_commit_jvm`. The converter also reads
+the source to bound every call edge, under `--source-root`, else the index's
+`project_root`: the directory at the commit that the index's document paths are relative
+to. For one module's scip-java index converted with `--path-prefix`, that is the module
+directory; for an index `semanticdb_to_scip.py --prefix` merged, the repository checkout.
+A document whose source the root does not hold carries no call edges, and the converter
+prints one warning with their count and the root it read.
 
 An entry that names no `scip_producer` gets every tier whose build file its tree carries:
 `go.mod` (at any depth) for Go; `tsconfig.json`, `jsconfig.json` or `package.json` at the
@@ -586,6 +687,17 @@ switched off is noted with the variable that turns it on, with or without a wate
 `code_scip_apply` runs, each upload it applies moves the watermark of the tier it names: a
 switched-off tier with a watermark gets no note, and one without is noted as having no
 applied upload, with `code.scip_status` named for a batch already sent.
+
+**Tier scheduling.** A tier's pass starts at the entry its last pass left as its cursor,
+and before each entry compares the entry's last run on this process with the time left
+before the pass's deadline. The first entry of a pass always runs. When a later one's last
+run would not fit, the pass ends there, behind: the next pass starts at that entry after
+`LOOM_CODE_TIER_BEHIND_INTERVAL_SECONDS` (5) instead of the tier's interval. So an entry
+waits at most one sweep of the others, however long they run. A run counts when it applied
+a delta or failed; an entry with no known run, as after a restart, runs. The gauge
+`loom.code.tier_sweep_seconds` sums the last runs per tier: `scope="all"` for every entry
+this process runs, and `scope="active"` for those that ran in the last 7 days. A sweep
+longer than the tier's interval means its entries wait longer than the interval.
 
 All the workers are enabled by default (Loom Lite starts with them off: its
 [defaults](../architecture/loom-lite.md#defaults)), and the Docker image carries every
@@ -748,19 +860,24 @@ memory the workers process has. The full index of such a tree takes about an hou
   under `skipped` ("entry lock held (full pass running)"). Different entries run side by
   side. These passes also take the entry's lease (`scip_entry:<org>/<namespace>`, a key
   of `loom._migration_lock`, or a `loom.leases` row under the Postgres authority), so
-  passes on two hosts exclude each other too; a dead holder's key expires after 120 s.
-  A pass that cannot take the key (ClickHouse or Keeper unreachable) fails instead of
-  running on the host's file alone. A holder counts its key lost after 60 s without a
-  renewal (a pause included), before another host can take it, and writes no further
-  index row or watermark: every such write checks the key first, and the pass ends with
-  `EntryLockLost`. A manual harness run goes under
+  passes on two hosts exclude each other too; a dead holder's key expires after three
+  times `LOOM_CH_TIMEOUT_WRITE_S`, 180 s at least. A pass that cannot take the key
+  (ClickHouse or Keeper unreachable) fails instead of running on the host's file alone. A
+  holder counts its key lost after half that without a renewal (a pause included),
+  before another host can take it, and writes no further index row or watermark: every
+  such write checks the key before each attempt it sends, a retry's included, and the pass
+  ends with `EntryLockLost`. An attempt sent just before that has the other half to land,
+  one and a half times its timeout. In Postgres mode the Python, TypeScript and Go passes
+  take the entry's `code_tier:<tier>:<org>/<namespace>` lease the same way, without a lock
+  file, and skip an entry another process holds ("entry lease held (another process runs
+  it)"); ClickHouse-only deployments take none. A manual harness run goes under
   `loom code entry-lock --org ORG --namespace NS -- <command>`, which takes both locks,
-  exits 75 when another pass holds the entry, and kills the command (exit 3) if the key
-  is lost. It hands the command the key's holder (`LOOM_ENTRY_LEASE_HOLDER`), which the
+  exits 75 when another pass holds the entry, and kills the command (exit 3) if the key is
+  lost. It hands the command the key's holder (`LOOM_ENTRY_LEASE_HOLDER`), which the
   harness's uploads carry: `code.scip_ingest` refuses a part (409 `ENTRY_LEASE_NOT_HELD`)
-  once that holder no longer has the key, so a pass that lost its entry completes no
-  batch for `scip_apply`. With `--tier <producer>` it also records the command's exit as
-  that compiler tier's health on the entry (`tier_health` in `code.repos`), and relays the
+  once that holder no longer has the key, so a pass that lost its entry completes no batch
+  for `scip_apply`. With `--tier <producer>` it also records the command's exit as that
+  compiler tier's health on the entry (`tier_health` in `code.repos`), and relays the
   command's output, stderr included, to stdout.
 - **TypeScript dependencies are automatic.** Fresh checkouts install dependencies before
   compiler indexing, including development dependencies containing type definitions. Loom
@@ -842,7 +959,7 @@ memory the workers process has. The full index of such a tree takes about an hou
   `loom code scip-retry <batch_id>` resets it to pending.
 - **Manual and CI producers** live in `scripts/scip_harness/` (`run_delta.sh`,
   `run_typescript_delta.sh`, `run_python_delta.sh`, `run_go_monorepo_delta.sh`,
-  `scip_to_delta.py`; see its README).
+  `run_jvm_delta.sh`, `scip_to_delta.py`; see its README).
 
 ### Disk reserve
 
@@ -870,8 +987,9 @@ as well.
 
 **Build-based tiers execute repository code.** The C/C++ tier runs the repository's own
 `cmake` configure (a `CMakeLists.txt` is a program), the Go tier runs `go mod download`
-over the repository's module graph, and the TypeScript tier installs the packages its
-manifest and lockfile name. Treat every compiler-tier run as running code the repository's
+over the repository's module graph, the TypeScript tier installs the packages its
+manifest and lockfile name, and the JVM harness runs each module's Maven build and the
+plugins its pom declares. Treat every compiler-tier run as running code the repository's
 authors wrote, on the host that runs it.
 
 Loom runs every repository job (clone, fetch and `ls-remote`, `git submodule update`,
@@ -1411,12 +1529,12 @@ Each serving process runs `git gc --no-prune` on its host's mirrors every
 copy plus `LOOM_CODE_MIRROR_GC_MARGIN_GB`, 5 GB by default; without it the gc waits
 another interval and logs a warning), and sweeps `LOOM_CODE_REPOS_ROOT` of the mirrors,
 `checkout-*` trees and mirror lock files no active entry names, so a removed repository leaves
-every host, not only the one `code.repo.remove` reached. Between those gcs, a mirror
-or checkout with more than `LOOM_CODE_MIRROR_GC_PACK_LIMIT` (500 by default) packs a gc may
-rewrite gets
-`git repack -d -l --geometric=2`, which merges the small packs its fetches write and
-leaves the large one, under the same room check as the gc (without room it logs a
-warning and tries again next round). The
+every host, not only the one `code.repo.remove` reached. A workers pod under the Postgres
+authority also sweeps those of the entries another pod owns ([entry shards](#entry-shards)).
+Between those gcs, a mirror or checkout with more than `LOOM_CODE_MIRROR_GC_PACK_LIMIT`
+(500 by default) packs a gc may rewrite gets `git repack -d -l --geometric=2`, which
+merges the small packs its fetches write and leaves the large one, under the same room
+check as the gc (without room it logs a warning and tries again next round). The
 `loom.host.disk.free_bytes` / `loom.host.disk.total_bytes` gauges are the disk alarm's input.
 
 ## Measured coverage
@@ -1623,6 +1741,27 @@ docker exec loom-workers loom code backfill --namespace "$NS" --languages csharp
 then. A text row of a file outside the prefixes is not re-read, and it stays listed until
 the file is retired. Any other value, or a lane this build has no parser for, exits 2,
 and the flag is not taken with `--paths-file`, `--limit` or `--contract-facets`.
+
+**JVM files after an upgrade.** Some builds change what the index reads from Java and
+Kotlin files outside the stamp: files indexed before such a build keep the rows of their
+earlier read, only a later commit's re-read reaches some of them, and `code.coverage` and
+the Health tab show no state for it. Once every replica runs such a build, re-read them
+once per namespace at the namespace's watermark:
+
+```bash
+HEAD=$(docker exec loom-workers loom code stats --namespace "$NS" | awk '$1 == "git_head" {print $2}')
+git --git-dir var/code_repos/<name>.git ls-tree -r --name-only "$HEAD" | grep -E '\.(java|kt|kts)$' > /tmp/$NS-jvm.txt
+docker cp /tmp/$NS-jvm.txt loom-workers:/tmp/
+docker exec loom-workers loom code backfill --namespace "$NS" --commit "$HEAD" --no-fetch --embed \
+  --paths-file /tmp/$NS-jvm.txt
+```
+
+One run of this step after the newest build that owes it covers every earlier one. No
+answer shows whether it ran; when unsure, run it again, which is harmless. A build that
+resolves JVM imports owes this step: Java and Kotlin files indexed before it keep their
+earlier include edges. A build that reads Java annotation routes owes this step: until
+then a Java file indexed before the build holds no route, and `cross_repo.keys` is 0 on
+its handlers.
 
 **Contract facts.** The [contract facts](../architecture/code-index-architecture.md#contract-facets)
 that tie a call in one repository to what another defines or publishes (HTTP client

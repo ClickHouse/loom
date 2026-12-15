@@ -329,16 +329,18 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.document_marks",
         "loom.document_mark_events",
         "loom.document_rules",
+        "loom.discussion_turns",
         "loom.memory",
         "loom.documents",
         "loom.context_blobs",
         "loom.document_links",
         "loom.document_link_targets",
-        # A run's live state, its checks and its intents: a person's rows sit among every
-        # other run's.
+        # A run's live state, its checks, its intents and its commit links: a person's rows
+        # sit among every other run's.
         "loom.run_state",
         "loom.run_checks",
         "loom.run_intents",
+        "loom.code_run_links",
         # Agents' held edits: a user's go whole, every version of a draft at once.
         "loom.document_drafts",
         # Wide rows (quotes of document text), no projection.

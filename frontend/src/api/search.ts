@@ -96,6 +96,9 @@ export interface SearchHit {
   /** Signed ranking terms (key_match, date_proximity_boost, entity, ...)
    *  beside the base `rank_score`; same gating as `explanation`. */
   score_components?: Record<string, number>;
+  /** The stored name the hit matched an asked entity through, when it is another name of
+   *  that entity's cluster; absent otherwise. */
+  entity_via?: string | null;
   // Only a hit of a search at another time carries the fields below.
   /** What matched the hit: its stored vector (a text unchanged since) or its words. */
   matched_on?: "vector" | "words" | null;
@@ -130,6 +133,8 @@ export async function searchMemory(
     // "taken_up" answers this namespace as "this" does and adds `taken_up_results`.
     namespace_scope?: SearchScope | "taken_up";
     agent?: string;
+    user_id?: string;
+    session_id?: string;
     // How much of each hit's body to carry: "excerpt" is the first ~200
     // chars, a decision or constraint as stored (the Graph panel clamps to two
     // lines); the server default is "full".
@@ -203,6 +208,8 @@ export async function searchMemory(
     ...(opts.search_mode ? { search_mode: opts.search_mode } : {}),
     ...(opts.legs ? { legs: opts.legs } : {}),
   };
+  if (opts.user_id) body["user_id"] = opts.user_id;
+  if (opts.session_id) body["session_id"] = opts.session_id;
   if (opts.memory_type) body["memory_type"] = opts.memory_type;
   if (opts.pinned_only) body["pinned_only"] = true;
   if (opts.observation_date) body["observation_date"] = opts.observation_date;

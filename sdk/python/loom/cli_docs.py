@@ -1,5 +1,6 @@
 """`loom docs`: Loom's documents from a terminal, with the stored session (`loom login`).
-`loom knowledge` runs on the server host; `loom docs` reaches any server you signed in to.
+`loom knowledge`, in the server package, manages their sources and schema checks;
+`loom docs` needs only the SDK and reaches any server you signed in to.
 
   loom docs ls docs/adr/
   loom docs cat docs/adr/0001.md --lines 10:40 -n
@@ -189,6 +190,15 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.review.draft_row": (
         '[{n}] {uri}  {id} by {author}, {age}, base revision {base}, {size}: "{note}"'
     ),
+    "cli.review.draft_row_new": (
+        "[{n}] {uri}  {id} by {author}, {age}, a new document replacing {replaces}, {size}: "
+        '"{note}"'
+    ),
+    "cli.review.draft_row_code": (
+        '[{n}] {uri}  {id} Loom, from code at {author}\'s request, {age}, {base}, {size}: "{note}"'
+    ),
+    "cli.review.row_base_new": "a new document",
+    "cli.review.row_base": "base revision {base}",
     "cli.review.none": "no document draft waits for review",
     "cli.review.decided_header": "Outdated or decided in the last 30 days:",
     "cli.review.decided_row": "{id} {uri}: {state}{by}{note}",
@@ -208,8 +218,24 @@ CLI_TEXT: Mapping[str, str] = {
     ),
     "cli.review.change_note": "Change note: {note}",
     "cli.review.authors": "{draft} against {published}",
+    "cli.review.authors_code": (
+        "Drafted from code by Loom at {author}'s request against {published}"
+    ),
     "cli.review.base": "Builds on revision {base}; written {age} ago",
+    "cli.review.base_new": "A new document; written {age} ago",
     "cli.review.state": "This draft is {state}: {note}",
+    "cli.review.creates": "Publishing creates {uri}",
+    "cli.review.replaces": "Publishing marks replaced:",
+    "cli.review.replaced": "  {name}",
+    "cli.review.replaced_refused": "  {name}: you cannot replace it, so publishing is refused",
+    "cli.review.sources": "Publishing records it built from:",
+    "cli.review.source.live": "  {name} at revision {revision}",
+    "cli.review.source.revised": "  {name} at revision {revision}, since revised to {now}",
+    "cli.review.source.deleted": "  {name} at revision {revision}, since deleted",
+    "cli.review.source_refused": "  a source you cannot read or record: publishing is refused",
+    "cli.review.unreplaces": "Publishing no longer marks replaced:",
+    "cli.review.unrecords": "Publishing no longer records it built from:",
+    "cli.review.unread": "  a document you cannot read",
     "cli.review.clears": "Publishing clears:",
     "cli.review.after_draft": "Opened after this draft; publishing does not address it:",
     "cli.review.mark": "  {section}",
@@ -218,7 +244,14 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.review.stat": "{plus} added, {minus} removed",
     "cli.review.publish_prompt": "Publish draft {id} of {uri} as revision {revision}? [y/N] ",
     "cli.review.reject_prompt": "Reject draft {id} of {uri}? [y/N] ",
+    "cli.review.publish_prompt_new": "Publish draft {id}, creating {uri}? [y/N] ",
+    "cli.review.publish_prompt_links": (
+        "Publish the links of draft {id} of {uri}, keeping revision {revision}? [y/N] "
+    ),
     "cli.review.published": "published draft {id} of {uri} as revision {revision}",
+    "cli.review.published_links": (
+        "published the links of draft {id} of {uri}; revision {revision} stays live"
+    ),
     "cli.review.rejected": "rejected draft {id} of {uri}",
     "cli.review.protect_usage": "loom docs {cmd}: name a document or --prefix <prefix>, not both",
     "cli.review.namespace_unknown": "loom docs {cmd}: {namespace}: no such namespace or collection",
@@ -248,6 +281,9 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.files.replaced_unreadable": (
         "loom docs cat: {address}: replaced by a document you cannot read"
     ),
+    "cli.files.turns_alone": "loom docs cat: --turns takes no --lines or -n",
+    "cli.files.no_turns": "loom docs cat: {address}: no turns (time_precision: {precision})",
+    "cli.files.not_discussion": "loom docs cat: {address}: not a meeting or chat document",
     "cli.files.grep_stopped": (
         "loom docs grep: stopped after {n} lines; narrow the pattern or the prefix, or raise "
         "--limit"
@@ -256,6 +292,7 @@ CLI_TEXT: Mapping[str, str] = {
         "live_sources is not read here: loom call knowledge.search prints the live section"
     ),
     "cli.search.where_revision": "revision {n}",
+    "cli.search.speakers_more": "{names} and {n} more",
     "cli.search.where_from": "from {name}",
     "cli.search.where_recorded": "recorded {at}",
     "cli.search.where_key": "key {path}",
@@ -431,7 +468,7 @@ def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "docs",
         help="read and search Loom's documents with the stored session "
-        "(`loom knowledge` runs on the server host)",
+        "(`loom knowledge`, in the server package, manages their sources and schema checks)",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -605,9 +642,12 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
 
 
 @contextlib.asynccontextmanager
-async def docs_session(args: argparse.Namespace, base_url: str | None) -> AsyncIterator[Agent]:
+async def docs_session(
+    args: argparse.Namespace, base_url: str | None, *, consumer: str = ""
+) -> AsyncIterator[Agent]:
     """An agent with the stored session on `--namespace` and `--org`, each from the token
-    unless given (as `loom call` reads them), closed on the way out."""
+    unless given (as `loom call` reads them), labelled `consumer` ('' leaves the label to
+    the token), closed on the way out."""
     from loom.agent import Agent
 
     agent = Agent(
@@ -616,6 +656,7 @@ async def docs_session(args: argparse.Namespace, base_url: str | None) -> AsyncI
         "loom-cli",
         base_url=base_url,
         profile=args.profile,
+        consumer=consumer,
         **agent_options(),
     )
     try:
@@ -719,7 +760,7 @@ async def repositories(agent: Agent, ref: str) -> list[dict[str, Any]]:
     if not named:
         wanted = ref.removeprefix("repo:")
         return [r for r in rows if wanted in (r["namespace"], _repo_id(r))]
-    if hosted := _host_owner_name(ref):
+    if hosted := _checkout.canonical_remote(ref):
         rid = hashlib.sha256(hosted.encode()).hexdigest()[:10]
         return [r for r in rows if rid == _repo_id(r) or hosted == r.get("repo_key")]
     return rows
@@ -727,18 +768,6 @@ async def repositories(agent: Agent, ref: str) -> list[dict[str, Any]]:
 
 def _repo_id(row: Mapping[str, Any]) -> str:
     return str((row.get("documents") or {}).get("repo_id") or "")
-
-
-def _host_owner_name(ref: str) -> str:
-    """`host/owner/name` of a remote URL or a host/owner/name reference, lowercased, with
-    the scheme, user, port and `.git` dropped, as the server derives a repository's id from
-    its remote; '' for a reference that states no host."""
-    u = re.sub(r"^[a-z+]+://", "", ref.strip(), flags=re.I)
-    u = re.sub(r"^[^@/]+@", "", u)
-    u = re.sub(r":(\d+)?/", "/", u, count=1).replace(":", "/", 1)
-    u = re.sub(r"\.git$", "", u.rstrip("/"), flags=re.I).rstrip("/").lower()
-    parts = [p for p in u.split("/") if p]
-    return "/".join(parts[:3]) if len(parts) >= 3 else ""
 
 
 async def one_repository(agent: Agent, ref: str) -> dict[str, Any] | None:

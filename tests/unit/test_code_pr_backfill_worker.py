@@ -76,7 +76,7 @@ def _indexed(*namespaces: str) -> dict[tuple[str, str], str]:
 def _merged(day: str, n: int) -> MergedPR:
     at = datetime.fromisoformat(f"{day}T10:00:00")
     return MergedPR(
-        number=n, title=f"PR {n}", body_excerpt="", author="a", labels=[],
+        number=n, title=f"PR {n}", author="a", labels=[],
         merge_commit_sha="f" * 40, merged_at=at, updated_at=at, files=["a.py"],
     )  # fmt: skip
 
@@ -141,6 +141,7 @@ async def _pass(
         patch.object(w, "_sync_repo", _sync),
         patch.object(w, "_sync_items", _noop),
         patch.object(w, "_fill_pr_heads", _noop),
+        patch.object(w.run_links, "resolve_pending", _noop),
         patch.object(settings, "code_pr_backfill_prs_per_hour", per_hour),
     ):
         return await w.run_pass()
@@ -171,6 +172,23 @@ async def test_the_walk_reads_its_hourly_share_and_the_next_hour_resumes(
     assert (await _pass(entries, repo, window)).prs_backfilled == 5
     assert [d for _, d in asked[3:]] == ["2026-11-30", "2026-11-29", "2026-11-28"]
     assert len(set(written)) == len(written) == 10
+
+
+@pytest.mark.asyncio
+async def test_each_walk_steps_trailer_counts_reach_the_pass() -> None:
+    """The markers each day's trailers wrote, and the run ids they named that several
+    namespaces hold, are the pass's `trailer_markers` and `trailers_ambiguous`."""
+    repo, _ = _repo(_indexed("code-a"))
+    read: list[int] = []
+
+    async def trailers(cfg: Any, prs: list[Any]) -> Any:
+        read.append(len(prs))
+        return w.run_links.TrailerMarks(written=len(prs), ambiguous=1)
+
+    with patch.object(w.run_links, "record_trailers", trailers):
+        result = await _pass([_entry("code-a")], repo, _two_a_day([]))
+    assert read == [2, 2, 1]
+    assert (result.trailer_markers, result.trailers_ambiguous) == (5, 3)
 
 
 @pytest.mark.asyncio

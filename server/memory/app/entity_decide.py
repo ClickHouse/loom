@@ -67,6 +67,7 @@ from server.memory.domain.entity_identity import (
 )
 from server.memory.domain.graph_quality import identifier_mismatch, is_single_valued_relation
 from server.memory.domain.provenance import source_class_for
+from server.memory.domain.upstream import claim_text
 from server.memory.store import entity_identity as store
 from server.observability import audit, degradations
 from server.settings import settings
@@ -74,8 +75,8 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 OP: Final = "entity.decide"
-# not a setting: the preview counts' slice once the strict read is done, the other half
-# of the op's budget; `latency_budget_multiplier` scales it
+# The preview counts' slice once the strict read is done: the other half of the op's budget.
+# not a setting: `latency_budget_multiplier` scales it with the op's budget
 PREVIEW_S: Final = 0.150
 # not a setting: a quarter of the read-your-writes window, so the rows land well inside it
 DECIDE_INSERT_S: Final = 5.0
@@ -664,4 +665,7 @@ async def _residue(ch: Any, org: str, namespace: str, pair: tuple[str, str]) -> 
     heads = await store.pair_residue_heads(ch, org=org, namespace=namespace, pair=pair)
     if len(heads) > store.RESIDUE_CAP:
         raise OverflowError(f"more than {store.RESIDUE_CAP} rows name the pair")
-    return sum(1 for value, entities in heads if algebra.is_residue(value, entities, pair))
+    # Judged on the decoded text, as the one-time pass judges a value (`entity_redecide`).
+    return sum(
+        1 for value, entities in heads if algebra.is_residue(claim_text(value), entities, pair)
+    )

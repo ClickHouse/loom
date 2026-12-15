@@ -360,7 +360,7 @@ module ClickHouse
       CODE = "CURSOR_VERSION_UNKNOWN"
     end
 
-    # `DATE_RANGE_EMPTY`: HTTP 422. 422 — a read names `until` earlier than `since`, a date range that holds no document: swap the two bounds.
+    # `DATE_RANGE_EMPTY`: HTTP 422. 422 — a read names `until` earlier than `since`, a date range that holds no document or memory row: swap the two bounds.
     class DateRangeEmpty < Error
       CODE = "DATE_RANGE_EMPTY"
     end
@@ -478,6 +478,16 @@ module ClickHouse
     # `GATEWAY_REQUIRED`: HTTP 503. 503 — a model call named a host LOOM_INFERENCE_GATEWAY_HOSTS does not list while the gateway is required (`LOOM_INFERENCE_GATEWAY_REQUIRED`, or a workload token); the message names the host.
     class GatewayRequired < Error
       CODE = "GATEWAY_REQUIRED"
+    end
+
+    # `GLOSSARY_NEEDS_LEXICAL`: HTTP 422. 422 — a `knowledge.search` sends `glossary` with `search_mode: "semantic"`: send `"hybrid"` or `"lexical"`, or leave `glossary` out.
+    class GlossaryNeedsLexical < Error
+      CODE = "GLOSSARY_NEEDS_LEXICAL"
+    end
+
+    # `GLOSSARY_ORDER_RECENT`: HTTP 422. 422 — a `knowledge.search` sends `glossary` with `order: "recent"`: send `order: "relevance"`, or leave `glossary` out.
+    class GlossaryOrderRecent < Error
+      CODE = "GLOSSARY_ORDER_RECENT"
     end
 
     # `GRANT_BUSY`: HTTP 503. 503 — the call lost a race on a row it changes: another change held the grant, account or bot past the wait, changed it after the call read it, or moved the bot to another org; send it again.
@@ -690,6 +700,11 @@ module ClickHouse
       CODE = "NAMESPACE_TAKEN"
     end
 
+    # `NOT_A_QUESTION_INBOX`: HTTP 422. 422 — `question.ask`'s `to` names an inbox (`inbox`) whose name does not start with `questions-`.
+    class NotAQuestionInbox < Error
+      CODE = "NOT_A_QUESTION_INBOX"
+    end
+
     # `NOT_A_REPO`: Server code
     class NotARepo < Error
       CODE = "NOT_A_REPO"
@@ -743,6 +758,11 @@ module ClickHouse
     # `NO_SUCH_CELL`: Server code
     class NoSuchCell < Error
       CODE = "NO_SUCH_CELL"
+    end
+
+    # `ONE_REPO_REQUIRED`: HTTP 422. 422 — `run.active` was sent `pr_number` with no entry in `repos`, or with several: name exactly the one repository the pull request belongs to.
+    class OneRepoRequired < Error
+      CODE = "ONE_REPO_REQUIRED"
     end
 
     # `OP_NOT_ON_MCP`: Server code
@@ -910,9 +930,34 @@ module ClickHouse
       CODE = "PROJECTION_BEHIND"
     end
 
+    # `PROVIDER_UNAVAILABLE`: HTTP 503. 503 — a model or embedding provider did not answer after the client's own retries.
+    class ProviderUnavailable < Error
+      CODE = "PROVIDER_UNAVAILABLE"
+    end
+
     # `PUBLICATION_PENDING`: HTTP 503. 503: the write is committed and the delivery worker publishes its rows; it is not to be made again.
     class PublicationPending < Error
       CODE = "PUBLICATION_PENDING"
+    end
+
+    # `QUESTION_ANSWERED`: HTTP 409. 409 — the question was already answered, or an earlier decision settled it; the answer is the decision `decision_key` in `decision_namespace`.
+    class QuestionAnswered < Error
+      CODE = "QUESTION_ANSWERED"
+    end
+
+    # `QUESTION_DISMISSED`: HTTP 409. 409 — the question was dismissed (its task cancelled, marked won't do or failed), so nothing waits for an answer and none is recorded.
+    class QuestionDismissed < Error
+      CODE = "QUESTION_DISMISSED"
+    end
+
+    # `QUESTION_INBOX_TAKEN`: HTTP 409. 409 — the run namespace's default question inbox (`inbox`) is registered to another namespace.
+    class QuestionInboxTaken < Error
+      CODE = "QUESTION_INBOX_TAKEN"
+    end
+
+    # `QUESTION_LIMIT`: HTTP 409. 409 — the run already holds five open questions (`open_questions` lists their ids and titles).
+    class QuestionLimit < Error
+      CODE = "QUESTION_LIMIT"
     end
 
     # `QUOTA_EXCEEDED`: HTTP 409. 409 — the write would take its org past its limit on what it holds, under the Postgres memory authority: `unit` (`memories` or `documents`), `limit`, and the org's `usage` as counted at `measured_at`…
@@ -998,6 +1043,11 @@ module ClickHouse
     # `RUN_CHECKS_LIMIT`: HTTP 409. 409 — `run.progress` or `run.complete` reported checks whose new ids would take the run past the distinct check ids it may hold (`limit`); `held` is how many it holds.
     class RunChecksLimit < Error
       CODE = "RUN_CHECKS_LIMIT"
+    end
+
+    # `RUN_NOT_ACTIVE`: HTTP 409. 409 — `question.ask` named a run that is closed (`status` says how): only an active run asks a person.
+    class RunNotActive < Error
+      CODE = "RUN_NOT_ACTIVE"
     end
 
     # `RUN_NOT_YOURS`: HTTP 409. 409 — the run is another principal's: only the run's own person, or any writer for a service run, may write this.
@@ -1382,6 +1432,8 @@ module ClickHouse
       "EXTRACTION_QUEUE_UNAVAILABLE" => ExtractionQueueUnavailable,
       "FORBIDDEN" => Forbidden,
       "GATEWAY_REQUIRED" => GatewayRequired,
+      "GLOSSARY_NEEDS_LEXICAL" => GlossaryNeedsLexical,
+      "GLOSSARY_ORDER_RECENT" => GlossaryOrderRecent,
       "GRANT_BUSY" => GrantBusy,
       "GRANT_WOULD_DOWNGRADE" => GrantWouldDowngrade,
       "HANDLER_HTTP_ERROR" => HandlerHttpError,
@@ -1424,6 +1476,7 @@ module ClickHouse
       "NAMESPACE_NOT_ACCESSIBLE" => NamespaceNotAccessible,
       "NAMESPACE_NOT_FOUND" => NamespaceNotFound,
       "NAMESPACE_TAKEN" => NamespaceTaken,
+      "NOT_A_QUESTION_INBOX" => NotAQuestionInbox,
       "NOT_A_REPO" => NotARepo,
       "NOT_A_SOURCE" => NotASource,
       "NOT_A_TRACKER_NAMESPACE" => NotATrackerNamespace,
@@ -1435,6 +1488,7 @@ module ClickHouse
       "NO_ROOT_SECRET" => NoRootSecret,
       "NO_SIGNING_KEY" => NoSigningKey,
       "NO_SUCH_CELL" => NoSuchCell,
+      "ONE_REPO_REQUIRED" => OneRepoRequired,
       "OP_NOT_ON_MCP" => OpNotOnMcp,
       "ORDER_RECENT_NEEDS_A_WORD" => OrderRecentNeedsAWord,
       "ORDER_RECENT_NEEDS_LEXICAL" => OrderRecentNeedsLexical,
@@ -1468,7 +1522,12 @@ module ClickHouse
       "PROBE_UNREACHABLE" => ProbeUnreachable,
       "PROCESS_STOPPING" => ProcessStopping,
       "PROJECTION_BEHIND" => ProjectionBehind,
+      "PROVIDER_UNAVAILABLE" => ProviderUnavailable,
       "PUBLICATION_PENDING" => PublicationPending,
+      "QUESTION_ANSWERED" => QuestionAnswered,
+      "QUESTION_DISMISSED" => QuestionDismissed,
+      "QUESTION_INBOX_TAKEN" => QuestionInboxTaken,
+      "QUESTION_LIMIT" => QuestionLimit,
       "QUOTA_EXCEEDED" => QuotaExceeded,
       "RATE_LIMITED" => RateLimited,
       "READS_LLM_FREE" => ReadsLlmFree,
@@ -1486,6 +1545,7 @@ module ClickHouse
       "RESTRICTED_NOT_OPEN" => RestrictedNotOpen,
       "ROLE_CEILING" => RoleCeiling,
       "RUN_CHECKS_LIMIT" => RunChecksLimit,
+      "RUN_NOT_ACTIVE" => RunNotActive,
       "RUN_NOT_YOURS" => RunNotYours,
       "RUN_REQUIRED" => RunRequired,
       "SANDBOX_UNAVAILABLE" => SandboxUnavailable,

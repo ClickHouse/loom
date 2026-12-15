@@ -333,13 +333,18 @@ def _inbox_name(value: str) -> str:
     return value
 
 
-def _session_options(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--org", help="its org (default: the token's)")
+def _session_options(p: argparse.ArgumentParser, **keywords: Any) -> None:
+    """`--org`, `--server` and `--profile`, each declared with `keywords` too (such as a
+    default)."""
+    p.add_argument("--org", help="its org (default: the token's)", **keywords)
     p.add_argument(
         "--server",
         help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+        **keywords,
     )
-    p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
+    p.add_argument(
+        "--profile", help="credentials profile (default: LOOM_PROFILE or 'default')", **keywords
+    )
 
 
 @contextlib.asynccontextmanager
@@ -1112,12 +1117,16 @@ def _stewardship(
         said += f", posted {_line(last['created_at'])}" if last.get("created_at") else ""
         out.append(said + (f", task {_line(task)}" if task else ""))
         if task and section.get("inbox_ok"):
-            named = f"{_line(task)} --namespace {namespace}"
-            tail = cli_output.session_tail(session)
-            out.append(f"  read it with `{program} tasks show {named}{tail}`")
+            # The id is the answer's text: one quoted, escaped word of each command, on
+            # the program as run.
+            tasks = [*program.split(), "tasks"]
+            named = [str(task), *cli_output.option("--namespace", namespace)]
+            read = cli_output.printed_command([*tasks, "show", *named], session)
+            out.append(f"  read it with `{read}`")
             if last.get("status") == "blocked":
                 # A reminder waits `blocked` on a person: no claim takes it.
-                out.append(f"  close it with `{program} tasks dismiss {named} --reason TEXT{tail}`")
+                close = [*tasks, "dismiss", *named, "--reason", "TEXT"]
+                out.append(f"  close it with `{cli_output.printed_command(close, session)}`")
     return out
 
 

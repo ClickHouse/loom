@@ -990,6 +990,18 @@ textarea[aria-invalid="true"]:focus-visible {
     font: var(--click-bigStat-typography-sm-title-default);
     color: var(--click-bigStat-color-title-default);
   }
+  .tq-attn[data-tiles="5"] {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  /* The questions tile's age and total, under its count. */
+  .tq-tile .hint {
+    font: var(--click-bigStat-typography-sm-label-default);
+    color: var(--color-text-muted);
+  }
+  .tq-tile[aria-disabled="true"] .n {
+    color: var(--color-text-muted);
+    font-weight: 500;
+  }
   .tq-tile:hover:not(:disabled) {
     background: var(--click-card-horizontal-default-color-background-hover);
   }
@@ -1547,6 +1559,19 @@ textarea[aria-invalid="true"]:focus-visible {
   .agent-badge * {
     min-width: 0;
     max-width: 100%;
+  }
+}
+
+/* RunStateChip: a run's state Badge with the words and the time that follow it, spaced as
+   Click UI's small Badge spaces its own icon and label, since the words are not part of the
+   Badge (it takes one line of text) and wrap after it in a narrow pane. */
+@layer components {
+  .run-state {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--click-badge-space-sm-gap);
+    min-width: 0;
   }
 }
 

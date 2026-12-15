@@ -274,12 +274,13 @@ With a store, the client:
   `mirrored: true`, and before it yields the `AssistantEvent::Mirrored` of an
   assistant stream;
 - withholds an answer or a stream event it cannot check, marks the store and does
-  not retry: a body that is not one JSON object, a body that did not arrive whole
-  and a flagged answer whose mark the store did not confirm. On the assistant's
-  route these are also an answer that is not an event stream, a stream whose body
-  fails while it is read (a read timeout, a transport failure, the body limit, a
-  byte that is not UTF-8), a body that ends inside an event and an event with
-  empty data;
+  not retry: a body that is not one JSON object, a body that is not UTF-8 or
+  starts with a byte order mark, one whose arrays and objects nest more than 127
+  deep, a body that did not arrive whole and a flagged answer whose mark the store
+  did not confirm. On the assistant's route these are also an answer that is not
+  an event stream, a stream whose body fails while it is read (a read timeout, a
+  transport failure, the body limit, a byte that is not UTF-8), a body that ends
+  inside an event and an event with empty data;
 - marks the store for an answer that ends before it was checked to its end: a
   call or a stream the caller drops once the answer began, a stream past its
   total deadline, and a stream the client stops reading at an event it checked
@@ -295,6 +296,14 @@ With a store, the client:
   an event stream read whole (read the assistant's stream through `assistant()`).
   A document `knowledge_download` served with status 200 is the stored file's
   bytes and is returned as they are.
+
+With or without a store, the client decodes an answer whose arrays and objects
+nest up to 127 deep, the bound of its JSON decoder, where the other Loom clients
+read 512 deep. The depth is bounded while the answer is parsed, so every value
+of a key written twice counts. With a store a deeper answer is withheld; without
+one, decoding it into a type that keeps the nested value fails with
+`Error::Protocol`. An escape for half of a surrogate pair is read as U+FFFD, and
+a number of any length keeps its digits as written.
 
 `client.with_automatic_capture()` returns a client for what the application sends
 on its own: a hook, a callback, a background flush. Its calls of a session-content

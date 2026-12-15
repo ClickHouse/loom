@@ -6,12 +6,15 @@ import {
   type Coverage,
   getRunReliance,
   listRunsPage,
+  type MyNamespaceEntry,
   PASS_AGENT,
+  type QuestionSummary,
   type RunGetResponse,
   type RunRow,
 } from "../api";
 import { toastError } from "../components/Toast";
 import { readPlace } from "../lib/place";
+import { NO_RUN_HERE } from "../lib/runWords";
 import { useStore } from "../lib/state";
 import { Runs } from "./Runs";
 
@@ -31,6 +34,21 @@ vi.mock("../api", async (importOriginal) => {
   };
 });
 vi.mock("../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
+// The review brief drawer reads on its own (its own tests cover it): here, what it is opened with.
+vi.mock("./code/ReviewBriefDrawer", () => ({
+  ReviewBriefDrawer: (p: {
+    open: boolean;
+    prNumber: number;
+    target: { repo: string };
+    layer?: string;
+    onOpenChange: (v: boolean) => void;
+  }) =>
+    p.open ? (
+      <button type="button" onClick={() => p.onOpenChange(false)}>
+        {`Close the brief of PR #${p.prNumber} in ${p.target.repo} (${p.layer})`}
+      </button>
+    ) : null,
+}));
 
 const row = (over: Partial<RunRow>): RunRow => ({
   run_id: "r-listed",
@@ -79,9 +97,9 @@ const answer = (run: RunRow | null): RunGetResponse => ({
 });
 
 const SCOPE = { org: "dev", namespace: "ns" };
-const HOME = "/runs?namespace=ns";
+const HOME = "/runs?namespace=ns&runs_tab=history";
 const address = () => window.location.pathname + window.location.search;
-const MISSING = "No run with this id in this namespace.";
+const MISSING = NO_RUN_HERE;
 
 function show(at: string) {
   window.history.replaceState(null, "", at);
@@ -123,6 +141,19 @@ describe("Runs keeps the open run in its address", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(list()).toHaveFocus());
     expect(address()).toBe(HOME);
+  });
+
+  // Fails when a PR the address names opens no brief, or one under the run it was opened over.
+  it("opens the PR's review brief the address names, over the run, and closing drops it", async () => {
+    show(`${HOME}&run=r-linked&pr=812&pr_repo=acme/api`);
+    await screen.findByRole("dialog", { name: "restore the backup" });
+    const close = await screen.findByRole("button", {
+      name: "Close the brief of PR #812 in acme/api (confirm)",
+    });
+    // The stub stands outside the run's dialog, which leaves no pointer to the page under it.
+    act(() => close.click());
+    await waitFor(() => expect(address()).toBe(`${HOME}&run=r-linked`));
+    expect(screen.getByRole("dialog", { name: "restore the backup" })).toBeInTheDocument();
   });
 
   // Fails when a refused read draws anything a missing run does not: a notice of its own,
@@ -213,10 +244,57 @@ describe("Runs keeps the open run in its address", () => {
     await screen.findByRole("dialog", { name: "restore the backup" });
     act(() => useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(address()).toBe("/runs?namespace=other");
+    expect(address()).toBe("/runs?namespace=other&runs_tab=history");
     await screen.findByRole("button", { name: "fix the thing" });
     expect(getRun.mock.calls.map(([id]) => id.namespace)).toEqual(["ns"]);
     expect(screen.queryByText(MISSING)).toBeNull();
+  });
+
+  // Fails when a run of another namespace is read in the page's, goes unnamed under the
+  // page's header, or keeps its namespace in the address after it closes.
+  it("opens a run of the namespace the address names, and closing drops both keys", async () => {
+    show(`${HOME}&run=r-linked&run_namespace=other`);
+    const dialog = await screen.findByRole("dialog", { name: "restore the backup" });
+    expect(getRun).toHaveBeenCalledTimes(1);
+    expect(getRun).toHaveBeenCalledWith({ org: "dev", namespace: "other" }, "r-linked");
+    expect(within(dialog).getByText("other")).toBeInTheDocument();
+    // What it was served is read in the run's namespace too.
+    await waitFor(() => expect(vi.mocked(getRunReliance)).toHaveBeenCalled());
+    expect(vi.mocked(getRunReliance).mock.calls[0][0]).toEqual({ org: "dev", namespace: "other" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(address()).toBe(HOME);
+  });
+
+  // Fails when a run in a namespace the viewer cannot read says more than a missing one.
+  it("a run in a namespace that refuses the read shows the one not-found state", async () => {
+    getRun.mockRejectedValue(new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "not this token's" }));
+    const page = show(`${HOME}&run=r-linked&run_namespace=private`);
+    await screen.findByText(MISSING);
+    expect(getRun).toHaveBeenCalledWith({ org: "dev", namespace: "private" }, "r-linked");
+    expect(page.container.textContent).not.toContain("private");
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  // Fails when a switch leaves the run's namespace in the address, so the namespace switched
+  // to reopens another namespace's run.
+  it("a namespace switch drops the run and its namespace", async () => {
+    show(`${HOME}&run=r-linked&run_namespace=other`);
+    await screen.findByRole("dialog", { name: "restore the backup" });
+    act(() => useStore.getState().setIdentity({ org: "dev", namespace: "third", agent: "loom-ui" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(address()).toBe("/runs?namespace=third&runs_tab=history");
+    expect(getRun).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when opening a listed run keeps another namespace's run key in the address.
+  it("a run opened from the list names no other namespace", async () => {
+    show(`${HOME}&run_namespace=other`);
+    await userEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    const dialog = await screen.findByRole("dialog", { name: "fix the thing" });
+    expect(address()).toBe(`${HOME}&run=r-listed`);
+    expect(getRun).toHaveBeenCalledWith(SCOPE, "r-listed");
+    expect(within(dialog).queryByText("other")).toBeNull();
   });
 
   // Fails when the entry a navigation leaves does not name the open run, or when arriving
@@ -251,6 +329,124 @@ describe("Runs keeps the open run in its address", () => {
     window.history.replaceState(null, "", HOME);
     act(() => void window.dispatchEvent(new PopStateEvent("popstate")));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+});
+
+// A run of another namespace (`?run_namespace=`) is read there, and everything the replay
+// opens or does for it goes there too: its memories, its grade, its precedent's decision.
+describe("Runs replays a run of another namespace in that namespace", () => {
+  const RUN_THERE = `${HOME}&run=r-linked&run_namespace=other`;
+  const inspected = () => {
+    const { inspectedMemoryKey, inspectedScope } = useStore.getState();
+    return [inspectedMemoryKey, inspectedScope?.namespace];
+  };
+  const mine = (namespace: string, role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
+    namespace,
+    role,
+    visibility: "private",
+    description: "",
+    joined_at: null,
+    is_new: false,
+  });
+  // A question the run asked that a decision of the namespace `decisions` settled.
+  const settled: QuestionSummary = {
+    question_id: "q-1",
+    title: "Restore from the nightly or the hourly backup?",
+    status: "settled_by_precedent",
+    inbox: "questions-other",
+    inbox_namespace: "other",
+    addressed_to: "",
+    asked_at: "2026-09-21T17:00:30Z",
+    answer: {
+      choice: "nightly",
+      label: "The nightly backup",
+      text: "",
+      note: "",
+      answered_by: "human:ada",
+      answered_via: "dashboard",
+      answered_at: "2026-09-20T09:00:00Z",
+      decision_key: "decision/backups",
+      decision_namespace: "decisions",
+      decision_record_id: "d-1",
+    },
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getRun.mockImplementation(async (_id, runId) =>
+      runId === elsewhere.run_id ? { ...answer(elsewhere), questions: [settled] } : answer(listed),
+    );
+    // The run read one memory of its own namespace, which the answer leaves unnamed.
+    vi.mocked(getRunReliance).mockResolvedValue({
+      found: true,
+      items: [
+        {
+          kind: "memory",
+          key: "deploy_window",
+          state: "returned",
+          revisions: [],
+          last_served_at: "2026-09-21T17:00:10Z",
+        },
+      ],
+      truncated: false,
+    });
+    useStore.setState({
+      authed: true,
+      whoami: { authenticated: true, subject: "ada", org: "dev", roles: [] },
+      // The viewer reads the namespace the precedent was decided in: its link opens there.
+      myNamespaces: [mine("ns", "writer"), mine("other", "viewer"), mine("decisions", "viewer")],
+      identity: { ...SCOPE, agent: "loom-ui" },
+      deniedNamespace: null,
+      view: "runs",
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    useStore.setState({
+      identity: null,
+      whoami: null,
+      myNamespaces: null,
+      inspectedMemoryKey: null,
+      inspectedScope: null,
+    });
+    vi.mocked(getRunReliance).mockImplementation(async () => ({ found: true, items: [], truncated: false }));
+  });
+
+  // Fails when a memory of the run is opened in the page's namespace, where the same key is
+  // another memory or none, or a precedent's decision anywhere but where it was recorded.
+  it("opens the run's memories in its namespace, and a precedent's decision in that decision's", async () => {
+    show(RUN_THERE);
+    const dialog = await screen.findByRole("dialog", { name: "restore the backup" });
+    const read = await within(dialog).findByRole("table", { name: "What this run read" });
+    await userEvent.click(within(read).getByRole("button", { name: "deploy_window" }));
+    expect(inspected()).toEqual(["deploy_window", "other"]);
+    await userEvent.click(within(dialog).getByRole("button", { name: "fact_a" }));
+    expect(inspected()).toEqual(["fact_a", "other"]);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Settled by precedent" }));
+    expect(inspected()).toEqual(["decision/backups", "decisions"]);
+  });
+
+  // Fails when a run of another namespace links to the recall history or a search of the
+  // page's namespace, which hold nothing of it.
+  it("offers neither the recall history nor a search as of the run", async () => {
+    show(`${HOME}&run=r-linked`);
+    const here = await screen.findByRole("dialog", { name: "restore the backup" });
+    expect(await within(here).findByRole("button", { name: "Recall history for this run" })).toBeInTheDocument();
+    expect(await within(here).findByRole("button", { name: "Search as of this run" })).toBeInTheDocument();
+    cleanup();
+    show(RUN_THERE);
+    const there = await screen.findByRole("dialog", { name: "restore the backup" });
+    await within(there).findByRole("table", { name: "What this run read" });
+    expect(within(there).queryByRole("button", { name: "Recall history for this run" })).toBeNull();
+    expect(within(there).queryByRole("button", { name: "Search as of this run" })).toBeNull();
+  });
+
+  // Fails when the grade of another namespace's run is offered by the role on the page's.
+  it("offers the grade by the role on the run's namespace", async () => {
+    show(RUN_THERE);
+    const dialog = await screen.findByRole("dialog", { name: "restore the backup" });
+    const held = await within(dialog).findByRole("button", { name: "Held up" });
+    expect(held).toHaveAccessibleDescription("Needs writer on other. An admin of it can grant that.");
   });
 });
 
@@ -354,7 +550,7 @@ describe("Runs starts from the agent its address names", () => {
     await screen.findByRole("button", { name: "Curator pass (scheduled)" });
     act(() => useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" }));
     await screen.findByRole("button", { name: "fix the thing" });
-    expect(address()).toBe("/runs?namespace=other");
+    expect(address()).toBe("/runs?namespace=other&runs_tab=history");
     expect(asked().at(-1)?.[0]).toBe("");
   });
 
@@ -468,7 +664,7 @@ describe("Runs starts from the memory its address names", () => {
     await screen.findByRole("button", { name: "fix the thing" });
     act(() => useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" }));
     await waitFor(() => expect(asked().at(-1)?.[0]).toBe(""));
-    expect(address()).toBe("/runs?namespace=other");
+    expect(address()).toBe("/runs?namespace=other&runs_tab=history");
   });
 
   // Fails when the page without the key sends one.
@@ -491,7 +687,8 @@ describe("Runs starts from the memory its address names", () => {
     await waitFor(() => expect(asked().at(-1)).toEqual(["deploy/window", ""]));
     expect(chip()).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(address()).toBe(`${HOME}&served_key=deploy%2Fwindow`);
+    expect(address()).toBe("/runs?namespace=ns&served_key=deploy%2Fwindow");
+    expect(screen.getByRole("tab", { name: "History" })).toHaveAttribute("aria-selected", "true");
     // Back to the entry without the key lists every run again.
     window.history.replaceState(null, "", HOME);
     act(() => void window.dispatchEvent(new PopStateEvent("popstate")));

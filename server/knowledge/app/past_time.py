@@ -55,7 +55,13 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeSearchOutput,
     _SearchHit,
 )
-from server.knowledge.app import copy_freshness, lexical_leg, search, vector_index_read
+from server.knowledge.app import (
+    copy_freshness,
+    discussion_hits,
+    lexical_leg,
+    search,
+    vector_index_read,
+)
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import past_time as store
@@ -496,7 +502,8 @@ async def passages_as_served(
 
 def _check_search(input: KnowledgeSearchInput) -> None:
     """Refuse what a search at a past time cannot honour: more than one namespace, an
-    order by date (its page reads today's rows), and live sources."""
+    order by date (its page reads today's rows), live sources and the glossary (it reads
+    today's definitions)."""
     refused = ""
     if input.namespaces:
         refused = "namespaces"
@@ -506,6 +513,8 @@ def _check_search(input: KnowledgeSearchInput) -> None:
         refused = 'order "recent" or a cursor'
     elif input.live_sources:
         refused = "live_sources"
+    elif input.glossary:
+        refused = "glossary"
     if refused:
         raise PastTimeUnsupportedError(
             f"knowledge.search with known_as_of reads one namespace's stored passages in "
@@ -560,6 +569,9 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
             if input.narrow_spans and top:
                 await live._narrow_spans(embedder, query_vec, top)
             await _mark(org, ns, top, restores, heads, found)
+            await discussion_hits.attach_discussion(
+                org, top, include_turns=input.include_turns, narrow=input.narrow_spans
+            )
             undone = sorted(restores.in_second)
             found.in_second = len(undone) + await store.retired_in_second(
                 org, ns, asked.k_s, besides=undone

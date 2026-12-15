@@ -61,6 +61,9 @@ client = Loom::Client.new(namespace: "user-42") # an argument wins over the conf
 | `session_protection`, `declare_session_protection` | None and `false`; arguments of `Client.new` only; see [Session protection](#session-protection) |
 
 An argument to `Client.new` wins over `Loom.configure`, which wins over the environment.
+`Client.new` raises `ArgumentError` for a `base_url` that is no http(s) URL with a host,
+and for one with an `@` after its host, which is written `%40`; the message does not
+repeat the value.
 
 ### Tokens
 
@@ -127,11 +130,12 @@ With a store, the client reads every answer before it returns it:
   withheld, with `Loom::SessionProtectionUnavailable`, when the store does not then read
   `:protected`.
 - An answer the client cannot check is withheld the same way, marks the store and is not
-  resent: a body that is not one JSON object, an empty body with a status other than 204
-  or 304, a mark that is not a Boolean, an answer cut off after its head, one nested
-  deeper than 100 levels, and one past the limits of the check (10,000 nodes, 4 MiB of
-  text blocks). The store stays marked afterwards, so a session-content call the
-  application sends on its own stays refused for that conversation.
+  resent: a body that is not one JSON object, a body that is not UTF-8 or starts with a
+  byte order mark, an empty body with a status other than 204 or 304, a mark that is not
+  a Boolean, an answer cut off after its head, one whose arrays and objects nest more
+  than 512 deep, and one past the limits of the check (10,000 nodes, 4 MiB of text
+  blocks). The store stays marked afterwards, so a session-content call the application
+  sends on its own stays refused for that conversation.
 - A call the application sends on its own, from a callback, a background job or a hook,
   passes `request_options: { automatic_capture: true }` (or `automatic_capture: true` to
   `client.call`). For an operation of `Loom::Generated::SESSION_CONTENT_OPS`, or one this
@@ -140,6 +144,11 @@ With a store, the client reads every answer before it returns it:
   with no store; nothing is sent. Calls without the option go on.
 
 The two classes are not `Loom::Error` and carry no text of an answer.
+
+With or without a store, the client reads an answer whose arrays and objects nest up to
+512 deep, and reads an escape for half of a surrogate pair as U+FFFD. The depth is
+bounded while the answer is parsed, so every value of a key written twice counts. A
+number of any length is read, and an integer keeps every digit.
 
 ## Calls
 
@@ -160,6 +169,9 @@ unless the client declares [session protection](#session-protection).
 - A keyword the op does not take raises `ArgumentError` before anything is sent, with the
   nearest field name. A `nil` keyword is left out; to send an explicit `null`, pass a Hash
   body first: `client.memory.set({ "ttl_seconds" => nil }, memory_key: "k", value: "v")`.
+- An argument is sent when its Arrays and Hashes nest up to 256 inside one another. A
+  deeper one, or one that holds itself, raises `ArgumentError` before anything is sent;
+  `client.call` and the memory shorthands do the same.
 - `request_options:` takes `idempotency_key:` (your own key, for a job that may run twice),
   `retry_policy:` (fields set over the client's policy for this call) and
   `automatic_capture:` (the application sends this call on its own; see
@@ -286,13 +298,17 @@ end
 | `info`  | One line per completed call: `memory.get 200 12 ms attempts=1 rid=...`                                    |
 | `warn`  | Each retry (`memory.get attempt 1/3 503 OVERLOADED; retrying in 250 ms ...`) and 429 wait                 |
 | `error` | The failure a call raises: `memory.get failed after 30 ms: ResourceNotFound RESOURCE_NOT_FOUND (404) ...` |
-| `debug` | Each request: the URL, the attempt, the body size and the headers                                         |
+| `debug` | Each request: the server and the op, the attempt, the body size and the headers                           |
 
 `LOOM_LOG_LEVEL` takes the same names as the server and the Python SDK (`warning`,
 `critical`, ...); a value it can't read is logged as a warning and `:warn` applies. The
 API key never reaches the logger: credential headers (`Authorization`, `X-Api-Key`,
 cookies) show only their scheme and last four characters, and any bearer token in a line
 is rewritten the same way (`Loom::Logging.redact_headers`, `Loom::Logging.redact_text`).
+The `debug` line names the server and the op, not the request address. It,
+`client.inspect` and `Loom.configuration.inspect` name the server without any
+`user:password@`, query or fragment (`Loom::Logging.server_shown`), and neither `inspect`
+holds the key; `client.base_url` is the address as given.
 
 ## Errors
 

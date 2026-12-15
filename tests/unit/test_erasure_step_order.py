@@ -116,6 +116,9 @@ _LIVING_DOCUMENTS_NS = (
 )
 # Agents' held edits, lightweight in every mode: a user's drafts whole, every version.
 _DOCUMENT_DRAFTS = ("document_drafts.delete", ((L, "loom.document_drafts"),))
+# The turn maps, lightweight deletes: a user's by whole key.
+_DISCUSSION_TURNS_USER = ("discussion_turns.delete_by_user", ((L, "loom.discussion_turns"),))
+_DISCUSSION_TURNS_NS = ("discussion_turns.delete", ((L, "loom.discussion_turns"),))
 
 # The stub answers one namespace that holds sources: its lease taken and released (every
 # erased namespace's lease and the turn lease are only read, which writes nothing).
@@ -239,6 +242,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _DOCUMENT_DRAFTS,
     _LIVING_DOCUMENTS_NS,
     _release_erased(1),
+    _DISCUSSION_TURNS_NS,
     (
         "conversations.tombstone",
         (
@@ -286,6 +290,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("namespace_guides.delete", ((D, "loom.namespace_guides"),)),
     ("stewardship.delete", ((D, "loom.stewardship_events"),)),
+    ("decision_reviews.delete", ((D, "loom.decision_reviews"),)),
     (
         "schema_checks.delete",
         (
@@ -315,7 +320,12 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("agent_runs.delete", ((D, "loom.agent_run_claims"), (D, "loom.agent_runs"))),
     (
         "run_ledger.delete",
-        ((L, "loom.run_state"), (L, "loom.run_checks"), (L, "loom.run_intents")),
+        (
+            (L, "loom.run_state"),
+            (L, "loom.run_checks"),
+            (L, "loom.run_intents"),
+            (L, "loom.code_run_links"),
+        ),
     ),
     (
         "curation.tombstone",
@@ -501,8 +511,10 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     _DOCUMENT_DRAFTS,
     _LIVING_DOCUMENTS_USER,
+    _DISCUSSION_TURNS_USER,
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
+    ("decision_reviews.scrub", ((U, "loom.decision_reviews"),)),
     (
         "schema_checks.scrub",
         (
@@ -513,7 +525,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("entity_decisions.scrub", ((U, "loom.entity_decisions"),)),
     (
-        "tasks.reminder_delete",
+        "tasks.person_delete",
         (("OTHER", "INSERT"), (D, "loom.tasks"), (D, "loom._migration_lock")),
     ),
     ("groups.remove_member", (("OTHER", "INSERT"),)),
@@ -584,7 +596,12 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     (
         "run_ledger.delete",
-        ((L, "loom.run_state"), (L, "loom.run_checks"), (L, "loom.run_intents")),
+        (
+            (L, "loom.run_state"),
+            (L, "loom.run_checks"),
+            (L, "loom.run_intents"),
+            (L, "loom.code_run_links"),
+        ),
     ),
     ("learnings_queue.delete", ((D, "loom.learnings_supporters"),)),
     ("consolidation_runs.delete", ((D, "loom.consolidation_runs"),)),

@@ -11,7 +11,6 @@ import logging
 import math
 import os
 import pathlib
-import shlex
 import sys
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -20,8 +19,10 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from server.cli import code_backfill_workers
 from server.cli._ch import connect_code_plane
+from server.cli._client import typed_command
 from server.cli.code_maintenance import _compact_after_bulk
-from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg
+from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg, code_command
+from server.code.store.index.repair_evidence import capture_repair
 from server.core.background import gather_or_cancel
 from server.llm import customer
 
@@ -241,21 +242,25 @@ class _Run:
     async def batch(self, paths: list[str]) -> str:
         """One cursor batch of the index phase: "" once written, else why it stops the
         run: the org's switch held it, or a write of it failed."""
-        held = await _held_batch(
-            self.repo,
-            self.org,
-            self.ns,
-            paths,
-            source=self.source,
-            one=self.one,
-            denylist=self.denylist,
-            git_dir=self.cfg.git_dir,
-            head=self.head,
-            counters=self.counters,
-            embedding_model=self.model_name,
-            # Only an embedding run asks the reuse namespace for vectors.
-            reuse_from=self.cfg.embed_reuse_from if self.embedder is not None else "",
-        )
+        repair = _is_repair(self.args)
+        with capture_repair(self.org, self.ns) if repair else contextlib.nullcontext() as retired:
+            held = await _held_batch(
+                self.repo,
+                self.org,
+                self.ns,
+                paths,
+                source=self.source,
+                one=self.one,
+                denylist=self.denylist,
+                git_dir=self.cfg.git_dir,
+                head=self.head,
+                counters=self.counters,
+                embedding_model=self.model_name,
+                # Only an embedding run asks the reuse namespace for vectors.
+                reuse_from=self.cfg.embed_reuse_from if self.embedder is not None else "",
+            )
+        if retired and not held and not self.counters["errors"] and not unwritten(self.counters):
+            await self.repo.set_repair_done(self.org, self.ns, self.head, retired)
         return held or write_failed(self.counters)
 
     async def edge_one(self, reads: Any, path: str, src: bytes) -> None:
@@ -458,7 +463,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
 
     git_dir = cfg.git_dir
     if not await asyncio.to_thread(os.path.isdir, git_dir):
-        print(f"git dir {git_dir} missing — run `loom code init`", file=sys.stderr)
+        print(f"git dir {git_dir} missing — {init_hint(args)}", file=sys.stderr)
         return 2
 
     head = await _backfill_head(git_dir, cfg, args)
@@ -578,12 +583,26 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     # A targeted repair proves nothing about the rest of the tree, and a twin label
     # nothing about the live label's coverage: the per-merge watermark keeps walking
     # every commit it has not seen, from where the live backfill left it.
-    if not repair and not suffix:
-        await repo.set_state(org, ns, "git_head", head, detail="backfill")
+    # A `--limit` sample leaves files out, so it never writes the first watermark, which
+    # would stop the worker's first build, and never settles the stage from its coverage.
+    sample = bool(args.limit)
+    first_watermark = not await repo.get_state(org, ns, "git_head")
+    if not repair and not suffix and not (sample and first_watermark):
         from server.code.app.index import history_bound
-        from server.code.app.index.bootstrap import record_backfill_stamps
+        from server.code.app.index.bootstrap import (
+            enter_embedding,
+            record_backfill_stamps,
+            settle_embedding_stage,
+        )
 
+        # A full run publishes the stage before the watermark: that is the evidence a
+        # `queued` entry's watermark is not a sample's, and a run that ends in between
+        # leaves `embedding`, which the worker finishes.
+        embedding = not sample and await enter_embedding(repo, org, ns)
+        await repo.set_state(org, ns, "git_head", head, detail="backfill")
         await record_backfill_stamps(repo, org, ns)
+        if embedding:
+            await settle_embedding_stage(repo, org, ns)
         # Where the commit sits in the merged-PR ledger, so a backfill of an older
         # commit is not ranked or linked by changes merged after it.
         await history_bound.publish(cfg, repo)
@@ -600,7 +619,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     print(f"backfill index phase complete at {head[:12]}: {counters}")
     _note(phase="index", head=head[:12], total_paths=len(paths), **counters)
     if not args.embed:
-        print("run: loom code backfill --phase embed")
+        print(embed_line(args))
     return backfill_index_exit_code(counters["files"], counters["errors"])
 
 
@@ -1283,9 +1302,19 @@ def _say_unwritten(head: str, lost: dict[str, dict[str, int]]) -> None:
     print(
         f"backfill at {head[:12]}: failed writes left up to {rows} rows out of the index "
         f"({passes})\nre-run to write them (rows already in the index are kept): "
-        + shlex.join(["loom", *sys.argv[1:]]),
+        + typed_command(["loom", *sys.argv[1:]]),
         file=sys.stderr,
     )
+
+
+def init_hint(args: argparse.Namespace) -> str:
+    """What a backfill with no clone says to run, on the code namespace it was given."""
+    return f"run `{code_command(args, 'init')}`"
+
+
+def embed_line(args: argparse.Namespace) -> str:
+    """What an index-only backfill names to run next, on the code namespace it was given."""
+    return f"run: {code_command(args, 'backfill', '--phase', 'embed')}"
 
 
 def backfill_index_exit_code(files: int, errors: int) -> int:

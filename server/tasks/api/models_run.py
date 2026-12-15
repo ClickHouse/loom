@@ -27,6 +27,7 @@ from pydantic import (
     model_validator,
 )
 
+from server.code.domain.run_links import COMMITS_PER_CALL, PR_NUMBER_MAX, SUBJECT_CHARS
 from server.core.naming import SENTINEL, named, names_session
 from server.core.past_time import Coverage
 from server.knowledge.api.models_knowledge import NamedNamespaces
@@ -34,6 +35,7 @@ from server.memory.api.models_common import IdentityName, version_number
 from server.memory.api.models_decision import DecisionRow
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
+from server.tasks.api.models_question import QuestionSummary
 from server.tasks.domain.budgets import BudgetKind
 from server.tasks.domain.intents import (
     INTENT_DIFF_CHARS,
@@ -73,6 +75,7 @@ from server.tasks.domain.run_summary import (
     DROPPED_ITEMS,
     REQUIREMENT_CHARS,
 )
+from server.tasks.domain.run_visibility import Audience, VisibleKind
 from server.tasks.domain.states import RunStatus
 
 
@@ -178,6 +181,143 @@ class CheckRowView(BaseModel):
     actor: str = ""
 
 
+class CommitIn(BaseModel):
+    # The commit's full sha, 40 or 64 hex digits; stored lower-cased.
+    sha: str = Field(pattern=r"^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$")
+    # The branch it was made on; "" takes the run's branch.
+    branch: str = Field(default="", max_length=BRANCH_CHARS)
+    # Its subject line; credential-shaped spans are stored as [redacted].
+    subject: str = Field(default="", max_length=SUBJECT_CHARS)
+    # When it was made; null when unknown.
+    committed_at: datetime | None = None
+
+
+class RunCommit(BaseModel):
+    # The commit's sha, lower case.
+    sha: str
+    # The 10-hex id of the repository it was reported in.
+    repo_id: str
+    # The branch it was made on; "" when unknown.
+    branch: str = ""
+    # Its subject line, masked.
+    subject: str = ""
+    # When it was made, ISO UTC; "" when unknown.
+    committed_at: str = ""
+    # The pull request it belongs to; 0 while pending, and for a push straight to the trunk.
+    pr_number: int = 0
+    # `pending` (not resolved to a pull request yet), `linked` (to `pr_number`) or
+    # `direct` (pushed straight to the trunk).
+    state: Literal["pending", "linked", "direct"]
+    # How it was linked: `explicit` (the run named the PR), `trailer` (a `Loom-Run:`
+    # trailer), `branch`, `sha` or `direct`; "" while pending.
+    source: str = ""
+    # Whether its pull request merged.
+    merged: bool = False
+    # When its pull request merged, ISO UTC; "" when not merged.
+    merged_at: str = ""
+
+
+class RunPr(BaseModel):
+    # The 10-hex id of its repository.
+    repo_id: str
+    # The pull request's number.
+    pr_number: int
+    # The strongest way the run is linked to it: `explicit`, `trailer`, `sha`, `branch`.
+    source: str = ""
+    # Whether it merged.
+    merged: bool = False
+    # When it merged, ISO UTC; "" when not merged.
+    merged_at: str = ""
+    # Its merge commit; "" when not merged or not known.
+    merge_sha: str = ""
+
+
+class RunPending(BaseModel):
+    # The pending commit's sha.
+    sha: str
+    # The 10-hex id of the repository it was reported in.
+    repo_id: str
+    # Why it is not linked to a pull request yet: `pr_history_off` (the deployment reads
+    # no PR history), `repo_not_indexed` (the repository is not in the code index the
+    # caller reads) or `not_merged` (no merged pull request holds it yet).
+    cause: Literal["pr_history_off", "repo_not_indexed", "not_merged"]
+
+
+class RunCode(BaseModel):
+    """The commits and pull requests a run produced.
+
+    Of a repository whose code index the caller does not read, only what the run reported
+    itself: a commit the PR history pass resolved reads as `pending` (`repo_not_indexed`),
+    a pull request only a trailer names is left out, and no pull request carries merge
+    facts."""
+
+    # The commits the run reported, oldest first, at most 500 links.
+    commits: list[RunCommit] = Field(default_factory=list)
+    # The pull requests the run is linked to, by repository and number.
+    prs: list[RunPr] = Field(default_factory=list)
+    # Each pending commit with why it is pending.
+    pending: list[RunPending] = Field(default_factory=list)
+
+
+class LinkedRequirement(BaseModel):
+    """A requirement of a linked run and whether it is covered.
+    Keys that are null are left off the wire."""
+
+    @model_serializer(mode="wrap")
+    def _drop_none(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return {k: v for k, v in handler(self).items() if v is not None}
+
+    # The requirement's id.
+    id: str
+    # Whether a check naming it passed and no later check of that name failed.
+    covered: bool
+    # What it requires; on a run the caller reads.
+    text: str | None = None
+
+
+class LinkedRun(BaseModel):
+    """A run linked to a pull request or a direct push, as a code answer lists it.
+    Keys that are null are left off the wire."""
+
+    @model_serializer(mode="wrap")
+    def _drop_none(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return {k: v for k, v in handler(self).items() if v is not None}
+
+    # The run's id.
+    run_id: str
+    # The run's namespace.
+    namespace: str
+    # The pull request it is linked to; 0 for a push straight to the trunk.
+    pr_number: int = 0
+    # The run's agent; on a run the caller reads.
+    agent: str | None = None
+    # The run's client (`claude-code`, `codex`, `sdk-python`, ...).
+    client: str = ""
+    # The run's person: the principal whose run it is.
+    started_by: str = ""
+    # When the run started, ISO UTC.
+    started_at: str = ""
+    # The run's status: `active`, `completed`, `failed` or `cancelled`.
+    outcome: str = ""
+    # True when the run is in a namespace you do not read and only its presence is shown:
+    # its id, namespace, client, person, start, outcome, link, checks (name, latest result,
+    # streak) and requirement ids with their coverage, never its agent, goal, summary,
+    # requirement text or decisions.
+    presence_only: bool = False
+    # How the run is linked: `explicit`, `trailer`, `sha`, `branch` or `direct`.
+    link_source: str = ""
+    # The run's goal, its first 200 characters; on a run the caller reads.
+    goal: str | None = None
+    # What the run did and dropped; on a run the caller reads.
+    summary: RunSummary | None = None
+    # The run's requirements with their coverage.
+    requirements: list[LinkedRequirement] | None = None
+    # One entry per check name the run reported.
+    checks: list[CheckSummaryView] | None = None
+    # The decisions recorded under the run's id, newest first; on a run the caller reads.
+    decisions: list[DecisionRow] | None = None
+
+
 class RunBeginInput(BaseModel):
     org: str
     namespace: str
@@ -245,10 +385,12 @@ class RunBeginInput(BaseModel):
     # The task the run works on, a Loom task id or the team's own; "" keeps the stored one.
     task_id: str = Field(default="", max_length=TASK_ID_CHARS, json_schema_extra=MCP_HIDDEN)
     # Whether people outside the run's namespace may see that it runs; null keeps the
-    # stored choice, and a run no begin chose for stores `off`. Stored and answered in
-    # run.get's `state`; no answer shows a run outside its namespace. Forced `off` when
-    # metadata says `off_record`. Hidden over MCP: the run's person chooses it, not the
-    # agent.
+    # stored choice, and a run no begin chose for stores `off`. `on` shows the run's
+    # presence (never its goal, replies, summaries or commands) to its repository's
+    # maintainers, and an anonymous overlap to the readers of its code index, as
+    # `LOOM_RUN_PRESENCE_SCOPE` says. Stored and answered in run.get's `state`. Forced
+    # `off` when metadata says `off_record`. Hidden over MCP: the run's person chooses
+    # it, not the agent.
     presence: Presence | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
 
     @field_validator("budget_usd")
@@ -395,6 +537,16 @@ class RunCompleteInput(BaseModel):
     checks: list[CheckIn] = Field(
         default_factory=list, max_length=CHECKS_PER_CALL, json_schema_extra=MCP_HIDDEN
     )
+    # The commits the run made, at most 50, stored as `run.progress` stores them. Not
+    # listed over MCP, as `checks`.
+    commits: list[CommitIn] = Field(
+        default_factory=list, max_length=COMMITS_PER_CALL, json_schema_extra=MCP_HIDDEN
+    )
+    # The pull request the run opened, as `run.progress` takes it; null for none. Not
+    # listed over MCP, as `checks`.
+    pr_number: int | None = Field(
+        default=None, ge=1, le=PR_NUMBER_MAX, json_schema_extra=MCP_HIDDEN
+    )
 
     @field_validator("used_versions")
     @classmethod
@@ -440,6 +592,8 @@ class RunCompleteOutput(BaseModel):
     expiring: int = 0
     # The checks stored, one for each distinct check id the call sent.
     checks_recorded: int = 0
+    # The commits stored: those of the call's distinct shas the run had not reported.
+    commits_recorded: int = 0
 
 
 class RunProgressInput(BaseModel):
@@ -481,6 +635,13 @@ class RunProgressInput(BaseModel):
     # call that holds only checks, from the run's own person, counts as the run's
     # activity.
     checks: list[CheckIn] = Field(default_factory=list, max_length=CHECKS_PER_CALL)
+    # The commits the run made, at most 50: stored whatever the run's status and whoever
+    # of the namespace's writers reports them, once a sha, while the run has a
+    # repository. Each stays pending until the PR history resolves it to a pull request.
+    commits: list[CommitIn] = Field(default_factory=list, max_length=COMMITS_PER_CALL)
+    # The pull request the run opened in its repository; null for none. Links to it the
+    # run's pending commits on its branch made before it merged.
+    pr_number: int | None = Field(default=None, ge=1, le=PR_NUMBER_MAX)
 
     @field_validator("run_id")
     @classmethod
@@ -497,10 +658,13 @@ class RunProgressOutput(BaseModel):
     state_recorded: bool = False
     # The checks stored, one for each distinct check id the call sent.
     checks_recorded: int = 0
+    # The commits stored: those of the call's distinct shas the run had not reported.
+    commits_recorded: int = 0
     # When the run first reported live state, ISO UTC; "" before.
     live_signal_at: str = ""
     # The fields not applied, each "field: reason": `run is <status>`, `not the run's
-    # person`, `older signal`, `blacklisted` or `run already has a repository`. A check's
+    # person`, `older signal`, `blacklisted`, `run already has a repository` or `run has
+    # no repository` (commits and a pull request need one). A check's
     # text a blacklist pattern matches is stored empty and named by its place in
     # `checks`, as `checks[2].summary: blacklisted`.
     skipped: list[str] = Field(default_factory=list)
@@ -560,9 +724,12 @@ class Overlap(BaseModel):
     path: str = ""
     # The symbol the overlap is on; "" for a file.
     symbol: str = ""
-    # True when the other run is not shown to you: no id, person, branch or other path.
+    # True when the other run is not shown to you (you read its repository's code index
+    # but not its namespace): only your own `path` or `symbol` is named, and no id,
+    # person, branch or other path.
     hidden: bool = False
-    # True when only the other run's presence is shown to you.
+    # True when only the other run's presence is shown to you (you maintain its
+    # repository but do not read its namespace): no `summary`.
     presence_only: bool = False
     # The other run: its id, namespace, agent, client, principal and branch, and when it
     # was last active, ISO UTC. Absent on a hidden overlap.
@@ -575,8 +742,8 @@ class Overlap(BaseModel):
     last_activity_at: str | None = None
     # The other run's files that meet yours, at most 5. Absent on a hidden overlap.
     their_paths: list[str] | None = None
-    # What the other run declared it plans to change. Absent on a hidden or presence
-    # overlap.
+    # What the other run declared it plans to change, on `run.intent`. Absent on a hidden
+    # or presence overlap, and on every overlap of `run.active`'s `intents`.
     summary: str | None = None
     # True when the other run is your own (another checkout of yours). Absent on a hidden
     # overlap.
@@ -587,6 +754,32 @@ class Overlap(BaseModel):
         # What is not shown is absent, not null.
         data: dict[str, Any] = handler(self)
         return {k: v for k, v in data.items() if v is not None}
+
+
+class IntentSummary(BaseModel):
+    """What a run listed by `run.active` reports changing."""
+
+    # How many files the run reported changing (path intents), as kept for 30 days.
+    paths: int = 0
+    # Up to 10 of those files.
+    sample: list[str] = Field(default_factory=list)
+    # The run's overlaps with the other live runs of the listed runs' repositories, the
+    # closest first, at most 20, as `run.intent` answers them but with no `summary`: a
+    # live run is an active one of a namespace the call reads, or of another namespace
+    # with presence and activity in the last hour. A run you see only as presence is
+    # `presence_only`, one you may not see `hidden`; a run of a repository you cannot
+    # read is not answered.
+    overlaps: list[Overlap] = Field(default_factory=list)
+
+
+class VisibleTo(BaseModel):
+    # `you`; `namespace_readers`, the readers of the namespace `name`; `repo_maintainers`
+    # or `repo_readers`, the maintainers (admin on its code namespace) or every reader of
+    # the code index of the repository `name` (owner/name, or its id when the run gave no
+    # name), who see the run's presence when the code index holds the repository.
+    kind: VisibleKind
+    # The namespace or the repository; "" for `you`.
+    name: str = ""
 
 
 class TrunkChange(BaseModel):
@@ -794,9 +987,11 @@ class RunStateView(BaseModel):
     # `working`, `waiting_on_person`, `stuck`, `unknown` (no live signal yet), or the
     # closed status.
     state: StateLabel
-    # Why: `permission`, `asked_in_session`, `no_live_signal`, `repeated_failure` (a check
-    # failed or errored `LOOM_RUN_STUCK_FAIL_STREAK` times in a row), `turn_ended`, `idle`,
-    # the closed status, or "" while working.
+    # Why: `question` (the run has an open question), `task_blocked` (the Loom task its
+    # `task_id` names is blocked on a person), `permission`, `asked_in_session`,
+    # `no_live_signal`, `repeated_failure` (a check failed or errored
+    # `LOOM_RUN_STUCK_FAIL_STREAK` times in a row), `turn_ended`, `idle`, the closed
+    # status, or "" while working.
     reason: str = ""
     # Since when the state holds, ISO UTC.
     state_since: str = ""
@@ -827,8 +1022,8 @@ class RunStateView(BaseModel):
     doing: str = ""
     # The run's last action, a few words.
     last_action: str = ""
-    # The run's choice of whether people outside its namespace may see that it runs; no
-    # answer shows a run outside its namespace.
+    # The run's choice of whether people outside its namespace may see that it runs: `on`
+    # shows its presence to its repository's maintainers (`LOOM_RUN_PRESENCE_SCOPE`).
     presence: Presence = "off"
     # The run's client (`claude-code`, `codex`, `sdk-python`, ...).
     client: str = ""
@@ -877,7 +1072,8 @@ class RunGetOutput(BaseModel):
     decisions: list[DecisionRow] = Field(default_factory=list)
     # The run's live state and the state computed from it; null for an MCP session's run
     # and a curator's, which report none, and when the read fails (`run_get: state_failed`
-    # in `degraded`).
+    # in `degraded`). When what the run waits on cannot be read, the state is computed
+    # without it (`run_get: waits_failed`).
     state: RunStateView | None = None
     # True when the run is the caller's own: its principal is one of the caller's spellings.
     own: bool = False
@@ -894,6 +1090,19 @@ class RunGetOutput(BaseModel):
     # True when the run began more than 30 days ago, longer than intents are kept, and it
     # lists none: any it reported have expired.
     intents_expired: bool = False
+    # The commits and pull requests the run produced, and why each pending commit is
+    # pending; empty when they cannot be read (`run_get: code_failed` in `degraded`).
+    code: RunCode = Field(default_factory=RunCode)
+    # The questions the run asked a person (question.ask), newest first, at most 50; a
+    # question waiting in a namespace you cannot read is left out. Empty when they cannot
+    # be read (`run_get: questions_failed` in `degraded`).
+    questions: list[QuestionSummary] = Field(default_factory=list)
+    # Who sees the run, on your own run only: you, the readers of its namespace and, while
+    # it shows its presence, its repository's maintainers or readers; null on another's.
+    visible_to: list[VisibleTo] | None = None
+    # The run's working directory, as its client recorded it, on your own run only; null
+    # on another's and when none was recorded.
+    cwd: str | None = None
 
 
 class RunActiveInput(BaseModel):
@@ -905,10 +1114,21 @@ class RunActiveInput(BaseModel):
     namespaces: Annotated[NamedNamespaces, Field(max_length=20)] = Field(default_factory=list)
     # Only the runs in these repositories, at most 10: `host/owner/name`, a remote URL,
     # `repo:<id>`, the 10-hex id, or an `owner/name` or code namespace the code index
-    # holds. A reference that names no repository id matches no run.
+    # holds. A reference that names no repository id matches no run. Also lists the
+    # presence of the active runs of other namespaces in them, for each one whose
+    # presence you may see: one you maintain, or, under `LOOM_RUN_PRESENCE_SCOPE=readers`,
+    # one whose code index you read (`repos_read` says why not).
     repos: list[Annotated[str, Field(min_length=1, max_length=REF_MAX)]] = Field(
         default_factory=list, max_length=10
     )
+    # Also list the presence of the active runs of other namespaces in the repositories of
+    # your own active runs, for each one you maintain or, under
+    # `LOOM_RUN_PRESENCE_SCOPE=readers`, whose code index you read (`repos_read` says why
+    # not).
+    my_repos: bool = False
+    # Also answer each run's `intents`: how many files it changes, ten of them, and its
+    # overlaps with other live runs. Without it no intent is read and `intents` is absent.
+    with_intents: bool = False
     # Only the runs in these states; empty lists every state.
     states: list[StateLabel] = Field(default_factory=list, max_length=7)
     # Only the caller's own runs: those whose `actor` is one of the caller's spellings.
@@ -924,14 +1144,30 @@ class RunActiveInput(BaseModel):
     )
     # Only the runs working on this task; "" is no filter.
     task_id: str = Field(default="", max_length=TASK_ID_CHARS)
+    # Only the runs linked to this pull request of the one repository `repos` names, open
+    # or merged, from every namespace the caller reads, whichever `namespaces` names (a
+    # maintainer sees others' active runs as presence); 0 is no filter. With a number,
+    # `repos` holds exactly one entry (422 `ONE_REPO_REQUIRED`).
+    pr_number: int = Field(default=0, ge=0, le=PR_NUMBER_MAX)
     # Also list the runs closed in this many seconds; 0 lists active runs only. Above
-    # 86,400 (a day) it needs `task_id`.
+    # 86,400 (a day) it needs `task_id` or `pr_number`.
     closed_within_seconds: int = Field(default=0, ge=0, le=CLOSED_WITHIN_TASK)
     # Seconds with an open turn and no report after which a run reads `stuck` (`idle`),
     # for this call; null reads `LOOM_RUN_STUCK_IDLE_SECONDS`.
     stuck_idle_seconds: int | None = Field(default=None, ge=60, le=86_400)
     # At most this many runs.
     limit: int = Field(default=100, ge=1, le=500)
+
+
+class QuestionRef(BaseModel):
+    """An open question, by what `question.answer` needs to answer it."""
+
+    # The question's id.
+    question_id: str
+    # The question inbox it waits in.
+    inbox: str
+    # The namespace that owns the inbox, whose writers answer it.
+    namespace: str
 
 
 class ActiveRun(BaseModel):
@@ -971,6 +1207,15 @@ class ActiveRun(BaseModel):
     # Each check name the run reported, by name, with its newest result and streak; empty
     # for an active run that has reported no live state.
     checks: list[CheckSummaryView]
+    # True when the run is in a namespace you do not read and only its presence is shown:
+    # its id, namespace, agent, client, person, repository, branch, state, times, checks
+    # (name, latest result, streak) and intents, never its goal, replies or commands.
+    presence_only: bool = False
+    # What the run reports changing; only with `with_intents`.
+    intents: IntentSummary | None = None
+    # How many open questions the active run asked, wherever they wait: one routed with
+    # `to` into a namespace you do not read counts too; 0 for a closed run.
+    open_questions: int = 0
     # The run's user, as run.begin took it.
     user_id: str | None = None
     # The run's conversation, as run.begin took it.
@@ -993,17 +1238,57 @@ class ActiveRun(BaseModel):
     # The run's working directory, as its client recorded it (`metadata.cwd`); only on
     # the caller's own runs, and absent when the client recorded none.
     cwd: str | None = None
+    # The pull request the call named with `pr_number`, which the run is linked to;
+    # absent from a call without one.
+    pr_numbers: list[int] | None = None
+    # Who sees the run; only on the caller's own runs.
+    visible_to: list[VisibleTo] | None = None
+    # The run's oldest open question that waits in a namespace you read, to open and
+    # answer; absent when it has none there, and on a presence row.
+    oldest_question: QuestionRef | None = None
+
+
+# Why a repository's presence was not read for the caller (`RepoRead.cause`).
+PresenceCause = Literal[
+    "", "scope_off", "registry_unread", "not_maintainer", "no_access", "task_filter", "pr_filter"
+]
+
+
+class RepoRead(BaseModel):
+    # The repository: its owner/name when you read its code index, else as named.
+    repo: str
+    # Its 10-hex id; "" for a reference that names none.
+    repo_id: str
+    # `maintainer` (admin on its code namespace), `reader` (you read its code index) or
+    # `none`; `none` also when the cause holds for the whole call (`scope_off`,
+    # `task_filter`, `pr_filter`), which reports no audience.
+    audience: Audience = "none"
+    # Why no presence was read: "" (it was: the runs of other namespaces there that the
+    # call's filters keep are listed); `scope_off` (`LOOM_RUN_PRESENCE_SCOPE` is off);
+    # `registry_unread` (the code registry could not be read); `not_maintainer` (you read
+    # its code index, and the scope shows presence to maintainers only); `no_access` (you
+    # cannot read its code index, or the code index does not hold it); `task_filter`
+    # (the call filters by `task_id`, which presence does not show); `pr_filter` (the
+    # call names `pr_number`: no other run's presence is read, and the pull request's
+    # linked runs are tiered on their own).
+    cause: PresenceCause = ""
 
 
 class RunActiveOutput(BaseModel):
     # The runs: the caller's own first, then waiting on a person, stuck, working,
     # unknown and closed, each by last activity, newest first; at most `limit`.
     runs: list[ActiveRun] = Field(default_factory=list)
-    # True when more runs match than `runs` holds: past `limit`, or past the 5,000 runs
-    # one call reads.
+    # True when more runs match than `runs` holds: past `limit`, past the 5,000 runs one
+    # call reads or the 2,000 runs of other namespaces it reads by repository, or when an
+    # intents read reached its 5,000 rows.
     truncated: bool = False
     # The namespaces read: `namespace` and each of `namespaces` the caller may read.
     namespaces_read: list[str] = Field(default_factory=list)
+    # The repositories whose presence was asked for (`repos`, `my_repos`), each with your
+    # audience on it and why its presence was not read.
+    repos_read: list[RepoRead] = Field(default_factory=list)
+    # `LOOM_RUN_PRESENCE_SCOPE` as this call read it: `maintainers`, `readers` or `off`.
+    presence_scope: str = ""
     # When the answer was computed, ISO UTC; each run's state holds at this time.
     generated_at: str = ""
 
@@ -1130,10 +1415,11 @@ class RunRelianceItem(BaseModel):
     # The namespace that holds the item: the run's, or one the call named. Empty only
     # in an answer of a build that does not send it: the item is then the run's.
     namespace: str = ""
-    # `memory`, `document` or `skill`. A plain string: a reader of a stored value takes
-    # one it does not know.
+    # `memory`, `document`, `skill`, or `code_catch_up` (a catch-up position the request
+    # kept). A plain string: a reader of a stored value takes one it does not know.
     kind: str
-    # The memory key, the document's source URI, or the skill's name.
+    # The memory key, the document's source URI, the skill's name, or the catch-up scope
+    # (`prefix:src/`).
     key: str
     # One of the four states; `items` says what each means.
     state: RelianceState

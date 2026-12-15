@@ -1,13 +1,18 @@
-"""loom.namespace_write_stamps — when a namespace last received ClickHouse rows, on the
-Postgres clock every replica shares.
+"""loom.namespace_write_stamps — when a searched delivery of a namespace was last
+cleared, on the Postgres clock every replica shares.
 
-Under the Postgres authority each namespace has one stamp row, only ever raised. The
-transaction that clears a searched delivery raises it before its commit, as does a
-transaction that holds a direct write (a ClickHouse insert no delivery publishes); a
-direct write outside any transaction raises it in a transaction of its own before the
-write returns. A raise is skipped while the stamp is within `SLACK_S` of the statement's
-time, so a stamp may trail the namespace's last write by that much: a reader must widen
-its window by it. It is kept for a search to tell whether its legs must read sequentially.
+Under the Postgres authority each namespace has one stamp row, only ever raised: the
+transaction that clears a searched delivery raises it before its commit. A raise is
+skipped while the stamp is within `SLACK_S` of the statement's time, so a stamp may trail
+the namespace's last clear by that much. The publication lanes read the newest stamp
+(`newest_age`) to tell whether ClickHouse took rows from any process since a send with no
+outcome started (the evidence rule, `pg_delivery`). No search reads a stamp: the barrier
+decides from the deliveries still owed and the unconfirmed markers.
+
+On a replicated ClickHouse a direct write (a ClickHouse insert no delivery publishes)
+leaves its unconfirmed markers (`server.core.unconfirmed`) in the `pg.transaction()`
+block it runs in, before that block commits, or else in a transaction of its own before
+it returns (`mark_direct`). It raises no stamp.
 """
 
 from __future__ import annotations
@@ -17,10 +22,12 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
+from server.core import unconfirmed
+
 TABLE = "loom.namespace_write_stamps"
 
 # Every row of these is a direct write. A loom.memory row is a delivery's publication,
-# and a loom.memory_embeddings row is one too, but for the shared mirror (`direct_pairs`).
+# and a loom.memory_embeddings row is one too, but for the shared mirror (`direct_rows`).
 DIRECT_TABLES = frozenset(
     {
         "loom.shared",
@@ -33,9 +40,9 @@ DIRECT_TABLES = frozenset(
 EMBEDDINGS = "loom.memory_embeddings"
 
 # A stamp this close to the statement's time is left as it is. The row lock of a raise
-# is held through the commit and its standby wait, so raising on every write would
-# commit a namespace's writers one at a time.
-SLACK_S = 1  # not a setting: a reader on any replica widens its window by every writer's slack
+# is held through the commit and its standby wait, so raising on every clear would commit
+# a namespace's clears one at a time.
+SLACK_S = 1  # not a setting: the evidence rule may see a clear up to this much late
 
 # One statement, its rows locked in byte order, so two writers cannot deadlock over
 # stamps. The freshness check reads without a lock. statement_timestamp(), not now():
@@ -55,10 +62,12 @@ Pair = tuple[str, str]
 
 
 class Noted:
-    """The stamps of one open `pg.transaction()` block, raised once before its commit."""
+    """The stamps of one open `pg.transaction()` block's clears, raised once before its
+    commit, and its direct writes' unconfirmed markers, inserted with them."""
 
     def __init__(self) -> None:
         self.pairs: set[Pair] = set()
+        self.markers: list[unconfirmed.Marker] = []
         self.open = True
 
 
@@ -73,15 +82,14 @@ async def raise_stamps(conn: Any, pairs: Iterable[Pair]) -> None:
         await conn.execute(RAISE_SQL, [k[0] for k in keys], [k[1] for k in keys])
 
 
-def direct_pairs(table: str, rows: Sequence[Mapping[str, Any]]) -> set[Pair]:
-    """The (org, namespace) pairs a direct write into `table` stamps. A row without both
-    has no namespace to stamp."""
+def direct_rows(table: str, rows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The rows of a write into `table` that are a direct write, each with an org and a
+    namespace: a row without both has no namespace to mark."""
     if table == EMBEDDINGS:
         rows = [r for r in rows if r.get("scope") == "shared"]
     elif table not in DIRECT_TABLES:
-        return set()
-    pairs = {(str(r.get("org") or ""), str(r.get("namespace") or "")) for r in rows}
-    return {(org, ns) for org, ns in pairs if org and ns}
+        return []
+    return [r for r in rows if r.get("org") and r.get("namespace")]
 
 
 @contextmanager
@@ -96,34 +104,46 @@ def collecting() -> Iterator[Noted]:
         _noted.reset(token)
 
 
-def note(pairs: Iterable[Pair]) -> bool:
-    """Add pairs to the innermost open block's set. False when there is none, or its set
-    was already raised (a task that outlived its block)."""
+def note(pairs: Iterable[Pair] = (), markers: Iterable[unconfirmed.Marker] = ()) -> bool:
+    """Add a clear's pairs, or a direct write's markers, to the innermost open block's
+    set. False when there is none, or its set was already raised (a task that outlived
+    its block)."""
     noted = _noted.get()
     if noted is None or not noted.open:
         return False
     noted.pairs.update(pairs)
+    noted.markers.extend(markers)
     return True
 
 
 async def raise_noted(conn: Any, noted: Noted) -> None:
-    """Close the block's set and raise it on the block's connection."""
+    """Close the block's set, raise it and insert its markers on the block's connection."""
     noted.open = False
     await raise_stamps(conn, noted.pairs)
+    await unconfirmed.insert(conn, noted.markers)
 
 
-async def stamp_direct(table: str, rows: Sequence[Mapping[str, Any]]) -> None:
-    """After a direct write returned: note its stamps into the open block, which raises
-    them before its commit, else raise them now in a transaction of their own."""
+async def mark_direct(table: str, rows: Sequence[Mapping[str, Any]]) -> None:
+    """After a direct write returned, on a replicated ClickHouse: note its markers
+    (`unconfirmed.direct_markers`) into the open block, which inserts them before its
+    commit, else insert them now in a transaction of their own. A write with none sends no
+    statement, and neither does one on one server, where an insert is visible at its
+    acknowledgement."""
     from server.core import pg
 
     if not pg.enabled():
         return
-    pairs = direct_pairs(table, rows)
-    if not pairs or note(pairs):
+    direct = direct_rows(table, rows)
+    if not direct:
+        return
+    listing = await unconfirmed.listing()
+    if listing is None:
+        return
+    markers = unconfirmed.direct_markers(table, direct, listing)
+    if not markers or note(markers=markers):
         return
     async with pg.transaction() as conn:
-        await raise_stamps(conn, pairs)
+        await unconfirmed.insert(conn, markers)
 
 
 async def newest_age() -> float | None:

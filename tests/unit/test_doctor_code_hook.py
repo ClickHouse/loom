@@ -6,6 +6,7 @@ the plugin's `tests/code-check.test.mjs`."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shutil
@@ -18,7 +19,7 @@ import pytest
 import server.cli.doctor_client as dc
 import server.cli.install_hooks as hooks
 from server.cli._install_common import RecordSessions
-from server.code.domain.clients import ALLOW_UNVERIFIED
+from server.code.domain.clients import ALLOW_UNVERIFIED, HOOK_CLIENTS
 from server.code.domain.units import LARGE_REPLY_TOOLS
 
 pytestmark = pytest.mark.skipif(shutil.which("sh") is None, reason="needs a POSIX sh")
@@ -86,11 +87,11 @@ def _checks(home: Path, **env: str) -> dict[str, tuple[str, str]]:
     return {name: (grade, detail) for name, grade, detail in lines}
 
 
-def _mcp(path: Path, headers: dict[str, str]) -> None:
-    """A `loom` entry under `mcpServers` with `headers`."""
+def _mcp(path: Path, headers: dict[str, str], name: str = "loom") -> None:
+    """An entry `name` under `mcpServers` with `headers`."""
     path.parent.mkdir(parents=True, exist_ok=True)
     entry = {"url": "https://loom.test/mcp", "headers": headers}
-    path.write_text(json.dumps({"mcpServers": {"loom": entry}}))
+    path.write_text(json.dumps({"mcpServers": {name: entry}}))
 
 
 # ---- one line per client -----------------------------------------------------------
@@ -171,11 +172,39 @@ def test_an_mcp_entry_install_wrote_without_its_hook_warns_and_no_entry_says_not
         "Fix: `loom install --client copilot`.",
     )
     assert lines["client:code-hook:cursor"] == (
+        "WARN",
+        "not installed; Cursor (Grok Build) agents are not steered to the index. "
+        "Fix: `loom install --client cursor`.",
+    )
+    assert "client:code-hook:gemini" not in lines, "an entry without the header is not ours"
+
+
+def test_the_fix_of_a_client_names_the_entry_install_wrote(home: Path) -> None:
+    """Fails when the fix of a client whose entry `loom install` wrote under another
+    name than `loom` leaves the name out: run as printed it would write a second entry
+    `loom` beside it."""
+    _mcp(home / ".copilot" / "mcp-config.json", {"X-Loom-Client": "copilot"}, "loom staging")
+    assert _checks(home)["client:code-hook:copilot"] == (
+        "WARN",
+        "not installed; GitHub Copilot CLI agents are not steered to the index. "
+        "Fix: `loom install --client copilot --name 'loom staging'`.",
+    )
+
+
+def test_an_mcp_entry_without_the_hook_of_a_client_whose_allow_output_waits_passes(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`loom install` puts no hook in a client whose allow output no recorded session
+    confirms: its fix would change nothing."""
+    table = dict(HOOK_CLIENTS)
+    table["cursor"] = dataclasses.replace(table["cursor"], allow_verified=False)
+    monkeypatch.setattr(dc, "HOOK_CLIENTS", table)
+    _mcp(home / ".cursor" / "mcp.json", {"X-Loom-Client": "cursor"})
+    assert _checks(home)["client:code-hook:cursor"] == (
         "PASS",
         "not installed; Cursor (Grok Build) agents are not steered to the index "
         f"({ALLOW_UNVERIFIED}).",
-    ), "loom install puts no Cursor hook yet: nothing to fix"
-    assert "client:code-hook:gemini" not in lines, "an entry without the header is not ours"
+    )
 
 
 def test_on_windows_an_mcp_entry_without_its_hook_passes(
@@ -198,7 +227,7 @@ def test_an_opencode_entry_in_jsonc_is_read(home: Path) -> None:
         '{\n  // mine\n  "mcp": {"servers": {"loom": {"type": "remote", "url": "u",'
         ' "headers": {"X-Loom-Client": "opencode"},},},},\n}\n'
     )
-    assert hooks.wrote_mcp_entry("opencode")
+    assert hooks.written_entries("opencode") == ["loom"]
     assert _checks(home)["client:code-hook:opencode"][0] == "WARN"
 
 
@@ -279,8 +308,8 @@ def test_without_a_hook_or_without_node_the_checkout_is_skipped_once(
 ) -> None:
     skipped = (
         "WARN",
-        "skipped: needs Node 18+ and the code hook (`loom install --client <client>`) or the "
-        "Loom plugin",
+        "skipped: needs Node 18+ and the code hook (`loom install --client '<client>'`) or "
+        "the Loom plugin",
     )
     assert _checks(home) == {"client:code-hook:checkout": skipped}
     _install_claude_plugin(home, PLUGIN)
