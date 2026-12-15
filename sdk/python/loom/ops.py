@@ -29917,6 +29917,7 @@ class CheckRowView(TypedDict, total=False):
 
 
 class IntentView(TypedDict, total=False):
+    repo_id: Required[str]
     path: Required[str]
     symbol: NotRequired[str]
     source: Required[str]

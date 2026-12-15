@@ -1008,13 +1008,15 @@ def test_get_lists_the_runs_intents_in_its_repository(env, monkeypatch) -> None:
     async def for_run(ch: Any, org: str, repo_id: str, ns: str, run_id: str) -> Any:
         asked.append((org, repo_id, ns, run_id))
         seen = {"seen_first": T0, "seen_last": T0 + timedelta(minutes=5)}
-        return [{"path": "src/a.py", "symbol": "", "source": "edited", "kind": "path", **seen}]
+        key = {"repo_id": repo_id, "path": "src/a.py", "symbol": "", "source": "edited"}
+        return [{**key, "kind": "path", **seen}]
 
     monkeypatch.setattr(run_progress.state_store, "fetch_state", state)
     monkeypatch.setattr(run_progress.intent_store, "for_run", for_run)
     out = _get_with(env, _run_row(), cost=0.0)
     assert [i.model_dump() for i in out.intents] == [
         {
+            "repo_id": "aaaaaaaaaa",
             "path": "src/a.py",
             "symbol": "",
             "source": "edited",
@@ -1068,14 +1070,67 @@ def test_a_run_with_no_live_state_lists_its_intents_in_any_repository(env, monke
     async def for_run(ch: Any, org: str, repo_id: str, ns: str, run_id: str) -> Any:
         asked.append(repo_id)
         seen = {"seen_first": T0, "seen_last": T0}
-        return [{"path": "src/a.py", "symbol": "", "source": "edited", "kind": "path", **seen}]
+        return [
+            {"repo_id": repo, "path": "src/a.py", "symbol": "", "source": "edited", "kind": "path"}
+            | seen
+            for repo in ("aaaaaaaaaa", "bbbbbbbbbb")
+        ]
 
     monkeypatch.setattr(run_progress.intent_store, "for_run", for_run)
     started = naive_utc_now_ms() - timedelta(days=31)
     out = _get_with(env, _run_row(started_at=started), cost=0.0)
-    assert [(i.path, i.kind) for i in out.intents] == [("src/a.py", "path")]
+    # One path in two repositories is two intents, each naming its repository.
+    assert [(i.repo_id, i.path, i.kind) for i in out.intents] == [
+        ("aaaaaaaaaa", "src/a.py", "path"),
+        ("bbbbbbbbbb", "src/a.py", "path"),
+    ]
     assert not out.intents_expired
     assert asked == [""]
+
+
+@pytest.mark.parametrize("repo_id", ["aaaaaaaaaa", ""])
+def test_a_code_index_row_is_listed_only_to_a_reader_of_that_index(
+    env, monkeypatch, repo_id: str
+) -> None:
+    """A writer who reads the code index recorded a diff: its callers (one in a group
+    member) and its symbol at its file. A viewer of the namespace who cannot read a
+    repository's code namespace is listed none of that repository's, as run.intent
+    answers none of them: any would show that the repository is indexed. Its files and
+    unplaced symbols are listed to anyone, with or without a live state naming the
+    repository."""
+    from server.tasks.app import repo_ref, run_progress
+
+    async def state(ch: Any, org: str, ns: str, run_id: str) -> dict[str, Any]:
+        return {"repo_id": repo_id, "actor": ""}
+
+    rows = [
+        ("aaaaaaaaaa", "billing/models.py", "", "path"),
+        ("aaaaaaaaaa", "", "pkg.unknown", "symbol"),
+        ("aaaaaaaaaa", "billing/models.py", "pkg.Invoice", "symbol"),
+        ("aaaaaaaaaa", "billing/api.py", "pkg.Invoice", "radius"),
+        ("bbbbbbbbbb", "svc/use.py", "pkg.Invoice", "radius"),
+    ]
+
+    async def for_run(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        seen = {"seen_first": T0, "seen_last": T0, "source": "edited"}
+        return [{"repo_id": r, "path": p, "symbol": s, "kind": k, **seen} for r, p, s, k in rows]
+
+    gated: list[str] = []
+
+    async def readable(org: str, repo: str, *, noted_as: str) -> str:
+        gated.append(repo)
+        return "code-acme-lib" if repo == "bbbbbbbbbb" else ""
+
+    monkeypatch.setattr(run_progress.state_store, "fetch_state", state)
+    monkeypatch.setattr(run_progress.intent_store, "for_run", for_run)
+    monkeypatch.setattr(repo_ref, "readable_code_namespace", readable)
+    out = _get_with(env, _run_row(), cost=0.0)
+    assert [(i.repo_id, i.path, i.symbol, i.kind) for i in out.intents] == [
+        rows[0],
+        rows[1],
+        rows[4],
+    ]
+    assert sorted(gated) == ["aaaaaaaaaa", "bbbbbbbbbb"], "each repository is gated once"
 
 
 def test_an_mcp_session_run_reads_no_intents(env, monkeypatch) -> None:

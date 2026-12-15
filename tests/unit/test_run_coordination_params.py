@@ -210,6 +210,7 @@ async def test_the_fleet_read_binds_each_list_in_one_field() -> None:
     )
     (statement,) = ch.statements()
     assert {"nss", "actors", "clients", "repo_ids"} <= set(statement.params)
+    assert _widest_field(ch) <= FIELD_BYTES
 
 
 # What one run.intent call can read: its 200 paths plus the definition files and callers

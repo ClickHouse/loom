@@ -21,11 +21,9 @@ from datetime import datetime
 from typing import Any
 
 from server.auth.authz import row_reach
-from server.code.app.repo_scope import readable_repo_namespace, repositories_by_id
 from server.code.app.search.priors import is_generated_file
 from server.code.app.symbol.radius import Radius, intent_radius, trunk_changes
 from server.code.domain.extract.py_layouts import is_vendored
-from server.code.domain.index.repos import RegistryUnread
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now_ms, to_naive_utc
 from server.core.errors import RunNotYoursError
@@ -114,7 +112,8 @@ async def handle_run_intent(input: RunIntentInput) -> RunIntentOutput:
 
     paths = _paths(input.paths)
     symbols = list(dict.fromkeys(s for raw in input.symbols if (s := normal_symbol(raw))))
-    code_ns = await _code_namespace(org, repo_id)
+    # The same "" for a repository that is not indexed and one the caller cannot read.
+    code_ns = await repo_ref.readable_code_namespace(org, repo_id, noted_as="run_intent")
     if not code_ns:
         out.cause = "repo_not_indexed"
     loop = asyncio.get_running_loop()
@@ -177,18 +176,6 @@ async def _repo_id(org: str, ref: str, stored: RunStateRow | None) -> str:
     return str((stored or {}).get("repo_id") or "")
 
 
-async def _code_namespace(org: str, repo_id: str) -> str:
-    """The repository's trunk code namespace when it is indexed and the caller reads it;
-    "" otherwise, the same answer for both, so the call never confirms that a repository
-    the caller cannot read is indexed."""
-    try:
-        repo = repositories_by_id(org).get(repo_id)
-    except RegistryUnread as e:
-        degradations.partial("run_intent", "registry_unread", e)
-        return ""
-    return await readable_repo_namespace(org, repo.code_namespace) if repo else ""
-
-
 def _paths(raw: Iterable[str]) -> list[str]:
     """The paths an intent records: repository-relative, lockfiles, generated and vendored
     files left out, each once, at most `PATH_ROWS`."""
@@ -204,13 +191,20 @@ async def _radius(
     org: str, code_ns: str, paths: list[str], symbols: list[str], diff: str, until: float
 ) -> Radius | None:
     """What the change touches and its callers, by `until`; None past it or when the read
-    fails. A caller read that reached its cap is noted: its callers are a floor."""
-    radius = await _optional(
-        "callers",
-        intent_radius(org, code_ns, paths, symbols, diff, caller_limit=RADIUS_ROWS),
-        None,
-        until,
+    fails. The read leaves out what `_intent` drops (a definition in an excluded file, a
+    name past `SYMBOL_ROWS`), so its callers never take part of the cap. A caller read
+    that reached its cap is noted: its callers are a floor."""
+    read = intent_radius(
+        org,
+        code_ns,
+        paths,
+        symbols,
+        diff,
+        caller_limit=RADIUS_ROWS,
+        name_limit=SYMBOL_ROWS,
+        excluded=_excluded,
     )
+    radius = await _optional("callers", read, None, until)
     if radius is not None and radius.capped:
         degradations.partial("run_intent", "callers_capped")
     return radius

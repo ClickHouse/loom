@@ -80492,6 +80492,7 @@ pub struct CheckRowView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct IntentView {
+    pub repo_id: String,
     pub path: String,
     #[serde(default = "default_intent_view_symbol")]
     pub symbol: String,

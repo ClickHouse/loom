@@ -88,15 +88,16 @@ _BY_SYMBOL = _OVERLAP_SQL.format(
     limit=OVERLAP_ROWS,
 )
 # One run's keys, the most recently seen first, in one repository or, with no repository
-# prefix, in all of them.
+# prefix, in all of them: a key is its repository's, so one path in two repositories is
+# two keys.
 _FOR_RUN_SQL = """
-SELECT path, symbol, source, kind,
+SELECT repo_id, path, symbol, source, kind,
        min(first_seen) AS seen_first, max(last_seen) AS seen_last
 FROM loom.run_intents
 PREWHERE org = {{org:String}}{repo}
 WHERE namespace = {{ns:String}} AND run_id = {{rid:String}}
-GROUP BY path, symbol, source, kind
-ORDER BY seen_last DESC, path, symbol, source, kind
+GROUP BY repo_id, path, symbol, source, kind
+ORDER BY seen_last DESC, repo_id, path, symbol, source, kind
 LIMIT {{lim:UInt32}}
 """
 _FOR_RUN_IN_REPO = _FOR_RUN_SQL.format(repo=" AND repo_id = {repo_id:String}")
@@ -154,11 +155,12 @@ async def _sliced(
 async def for_run(
     ch: Any, org: str, repo_id: str, ns: str, run_id: str, *, limit: int = RUN_INTENTS_LIMIT
 ) -> list[dict[str, Any]]:
-    """Run `(ns, run_id)`'s intents in repository `repo_id`, one row a key, the most
-    recently seen first: the repository prefix, then the `run_id` bloom index. A run's
-    radius rows keyed by a group member's repository are not among them. With `repo_id`
-    '' (the run's live state, expired or never written, names no repository), its
-    intents in every repository: the bloom index alone skips other runs' granules."""
+    """Run `(ns, run_id)`'s intents in repository `repo_id`, one row a key with its
+    `repo_id`, the most recently seen first: the repository prefix, then the `run_id`
+    bloom index. A run's radius rows keyed by a group member's repository are not among
+    them. With `repo_id` '' (the run's live state, expired or never written, names no
+    repository), its intents in every repository: the bloom index alone skips other
+    runs' granules."""
     params = {"org": org, "ns": ns, "rid": run_id, "lim": limit}
     if not repo_id:
         return list(await ch.query_all(_FOR_RUN_ANY_REPO, params))

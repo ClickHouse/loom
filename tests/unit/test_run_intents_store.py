@@ -129,11 +129,33 @@ async def test_a_run_read_with_no_repository_lists_its_rows_in_every_one(tmp_pat
         ],
     )
     rows = await store.for_run(ch, ORG, "", NS, "r1")
-    assert sorted((r["path"], r["kind"]) for r in rows) == [
-        ("src/a.py", "path"),
-        ("svc/use.py", "radius"),
+    assert sorted((r["repo_id"], r["path"], r["kind"]) for r in rows) == [
+        (REPO, "src/a.py", "path"),
+        (MEMBER, "svc/use.py", "radius"),
     ]
     assert await store.for_run(ch, ORG, "", NS, "r3") == []
+
+
+@pytest.mark.asyncio
+async def test_one_key_in_two_repositories_reads_as_two(tmp_path: Path) -> None:
+    """A run's callers of one name at one path in two members of its group are two
+    intents, each with its own repository and times."""
+    ch = await _kept(tmp_path)
+    late = naive_utc_now_ms().replace(microsecond=0) - timedelta(minutes=5)
+    early = late - timedelta(hours=1)
+    seen = {REPO: early, MEMBER: late}
+    await store.insert(
+        ch,
+        [
+            _intent("r1", "src/util.py", "pkg.f", "radius", repo_id=r, first_seen=t, last_seen=t)
+            for r, t in seen.items()
+        ],
+    )
+    rows = await store.for_run(ch, ORG, "", NS, "r1")
+    assert [(r["repo_id"], r["seen_first"], r["seen_last"]) for r in rows] == [
+        (MEMBER, late, late),
+        (REPO, early, early),
+    ]
 
 
 @pytest.mark.asyncio

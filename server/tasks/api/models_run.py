@@ -619,6 +619,9 @@ class RunIntentOutput(BaseModel):
 
 
 class IntentView(BaseModel):
+    # The 10-hex id of the file's repository: the run's, or for a caller of a symbol it
+    # changes, another repository of its group.
+    repo_id: str
     # The file, repository-relative; "" for a symbol the code index does not place.
     path: str
     # The symbol; "" for a file.
@@ -884,7 +887,9 @@ class RunGetOutput(BaseModel):
     # The run's newest checks, at most 200, newest first.
     check_runs: list[CheckRowView] = Field(default_factory=list)
     # What the run reported changing in its repository (run.intent), the most recently
-    # reported first, at most 500.
+    # reported first, at most 500. Its rows from the code index (a file that calls a
+    # symbol it changes, a symbol at its file) are listed only when you read the code
+    # index of their repository.
     intents: list[IntentView] = Field(default_factory=list)
     # True when the run began more than 30 days ago, longer than intents are kept, and it
     # lists none: any it reported have expired.

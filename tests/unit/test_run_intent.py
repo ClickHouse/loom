@@ -102,6 +102,7 @@ class _World:
         self.order: list[str] = []
         self.radius_calls: list[tuple[Any, ...]] = []
         self.caller_limits: list[int] = []
+        self.radius_bounds: list[dict[str, Any]] = []
         self.trunk_calls: list[tuple[Any, ...]] = []
         self.ledger_runs: list[str] = []
         self.ch = self._ch()
@@ -171,10 +172,11 @@ class _World:
         async def reach(org: str, ns: str, role: Any) -> bool:
             return ns in self.readable
 
-        async def radius(*args: Any, caller_limit: int) -> Radius:
+        async def radius(*args: Any, caller_limit: int, **kw: Any) -> Radius:
             self.seen.append(("radius", sequential_reads_active()))
             self.radius_calls.append(args)
             self.caller_limits.append(caller_limit)
+            self.radius_bounds.append(kw)
             await asyncio.sleep(self.radius_wait)
             return self.radius or Radius([(name, "") for name in args[3]], [], False)
 
@@ -195,8 +197,8 @@ class _World:
         monkeypatch.setattr(run_progress, "label_actor", lambda: self.actor)
         monkeypatch.setattr(run_intent, "source_class_for", lambda **kw: kw["default"])
         monkeypatch.setattr(run_progress, "own_actor_spellings", spellings)
-        monkeypatch.setattr(run_intent, "repositories_by_id", lambda org: repos)
-        monkeypatch.setattr(run_intent, "readable_repo_namespace", readable_code)
+        monkeypatch.setattr(repo_ref, "repositories_by_id", lambda org: repos)
+        monkeypatch.setattr(repo_ref, "readable_repo_namespace", readable_code)
         monkeypatch.setattr(run_intent, "row_reach", reach)
         monkeypatch.setattr(run_intent, "intent_radius", radius)
         monkeypatch.setattr(run_intent, "trunk_changes", trunk)
@@ -553,6 +555,17 @@ async def test_a_slow_code_index_degrades_and_never_fails(world: _World) -> None
     assert out.changed_on_trunk == []
     notes = degradations.current()
     assert any("callers_timeout" in n for n in notes) and any("trunk_timeout" in n for n in notes)
+
+
+@pytest.mark.asyncio
+async def test_the_radius_read_is_told_what_the_call_drops(world: _World) -> None:
+    """The name cap and the exclusion rule reach the read, so a definition the call
+    would drop seeds none of the callers the read's cap counts."""
+    await _call(paths=["src/a.py"], diff="--- a/src/a.py\n+++ b/src/a.py\n")
+    (bounds,) = world.radius_bounds
+    assert bounds["name_limit"] == intents.SYMBOL_ROWS
+    paths = ("gen/api_pb2.py", "web/yarn.lock", "src/a.py")
+    assert [bounds["excluded"](p) for p in paths] == [True, True, False]
 
 
 @pytest.mark.asyncio

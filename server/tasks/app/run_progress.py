@@ -54,6 +54,7 @@ from server.tasks.app import repo_ref, run_text
 from server.tasks.app.common import _readable
 from server.tasks.app.run import _iso, _parse_metadata
 from server.tasks.app.run_resolve import refuse_reserved, resolve_run
+from server.tasks.domain.intents import from_code_index
 from server.tasks.domain.run_states import (
     BRANCH_CHARS,
     CHECK_NAME_CHARS,
@@ -759,11 +760,22 @@ async def _live(
 
 
 async def _intents(ch: Any, run: RunLedgerRow, repo_id: str) -> list[IntentView]:
-    rows = await intent_store.for_run(
-        ch, str(run["org"]), repo_id, str(run["namespace"]), str(run["run_id"])
+    """The run's intents in repository `repo_id`, or in every repository for "". A row
+    only a read of the code index writes (`from_code_index`) is listed only to a caller
+    who reads its repository's code namespace, the rule run.intent's overlaps follow:
+    any such row would show that the repository is indexed."""
+    org = str(run["org"])
+    rows = await intent_store.for_run(ch, org, repo_id, str(run["namespace"]), str(run["run_id"]))
+    placed = sorted(
+        {str(r["repo_id"]) for r in rows if from_code_index(str(r["kind"]), str(r["path"]))}
     )
+    code_nss = await asyncio.gather(
+        *(repo_ref.readable_code_namespace(org, r, noted_as="run_get") for r in placed)
+    )
+    indexed = {r for r, code_ns in zip(placed, code_nss, strict=True) if code_ns}
     return [
         IntentView(
+            repo_id=str(r["repo_id"]),
             path=str(r["path"]),
             symbol=str(r["symbol"]),
             source=str(r["source"]),
@@ -772,4 +784,5 @@ async def _intents(ch: Any, run: RunLedgerRow, repo_id: str) -> list[IntentView]
             last_seen=_iso(r["seen_last"]),
         )
         for r in rows
+        if str(r["repo_id"]) in indexed or not from_code_index(str(r["kind"]), str(r["path"]))
     ]

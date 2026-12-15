@@ -33,14 +33,22 @@ def _edge(
 
 
 class _Repo:
-    """Each namespace's symbols `{name: (id, path)}` and its call edges."""
+    """Each namespace's symbols `{name: [(id, path), ...]}` and its call edges, the
+    definitions a diff touches, and the files each diff read left out."""
 
     def __init__(self) -> None:
-        self.symbols: dict[str, dict[str, tuple[str, str]]] = {
-            APP: {"pkg.Invoice": ("app:inv", "billing/models.py"), "pkg.total": ("app:tot", "")},
-            LIB: {"pkg.Invoice": ("lib:inv", "lib/invoice.py")},
-            HIDDEN: {"pkg.Invoice": ("hid:inv", "x.py")},
+        self.symbols: dict[str, dict[str, list[tuple[str, str]]]] = {
+            APP: {
+                "pkg.Invoice": [("app:inv", "billing/models.py")],
+                "pkg.total": [("app:tot", "")],
+            },
+            LIB: {"pkg.Invoice": [("lib:inv", "lib/invoice.py")]},
+            HIDDEN: {"pkg.Invoice": [("hid:inv", "x.py")]},
         }
+        self.touched = [
+            {"qualified_name": "pkg.Invoice", "path": "billing/models.py", "symbol_id": "app:inv"}
+        ]
+        self.skipped: list[frozenset[str]] = []
         self.edges: dict[str, list[dict[str, Any]]] = {
             APP: [
                 _edge("api.create", "billing/api.py", "pkg.Invoice", "app:inv"),
@@ -56,11 +64,16 @@ class _Repo:
         self, org: str, ns: str, names: list[str]
     ) -> dict[str, list[str]]:
         held = self.symbols.get(ns, {})
-        return {n: [held[n][0]] for n in names if n in held}
+        return {n: [i for i, _ in held[n]] for n in names if n in held}
 
     async def symbols_by_ids(self, org: str, ns: str, ids: list[str]) -> list[dict[str, Any]]:
         held = self.symbols.get(ns, {})
-        return [{"qualified_name": n, "path": p} for n, (i, p) in held.items() if i in ids]
+        return [
+            {"qualified_name": n, "path": p, "symbol_id": i}
+            for n, defs in held.items()
+            for i, p in defs
+            if i in ids
+        ]
 
     async def edges_for_symbols(
         self, org: str, ns: str, frontier: list[str], **kw: Any
@@ -82,12 +95,20 @@ def repo(monkeypatch: pytest.MonkeyPatch) -> _Repo:
     async def readable(org: str, ns: str) -> str:
         return "" if ns == HIDDEN else ns
 
-    async def touch(repo: Any, org: str, ns: str, files: list[str], diff: str, overlay: Any) -> Any:
+    async def touch(
+        repo: Any,
+        org: str,
+        ns: str,
+        files: list[str],
+        diff: str,
+        overlay: Any,
+        *,
+        exclude_paths: frozenset[str],
+    ) -> Any:
         assert ns == APP and overlay is None
-        return SimpleNamespace(
-            seed_ids=["app:inv"],
-            touched_rows=[{"qualified_name": "pkg.Invoice", "path": "billing/models.py"}],
-        )
+        fake.skipped.append(exclude_paths)
+        rows = [r for r in fake.touched if r["path"] not in exclude_paths]
+        return SimpleNamespace(touched_rows=rows)
 
     monkeypatch.setattr(radius, "CodeRepo", lambda: fake)
     monkeypatch.setattr(radius, "org_groups", groups)
@@ -97,21 +118,54 @@ def repo(monkeypatch: pytest.MonkeyPatch) -> _Repo:
     return fake
 
 
+def _generated(path: str) -> bool:
+    return path.startswith("gen/")
+
+
+async def _read(
+    paths: list[str], symbols: list[str], diff: str = "", *, names: int = 50
+) -> radius.Radius:
+    return await radius.intent_radius(
+        "o", APP, paths, symbols, diff, caller_limit=LIMIT, name_limit=names, excluded=_generated
+    )
+
+
+DIFF = "+++ b/billing/models.py\n@@ -1 +1 @@\n+++ b/gen/api_pb2.py\n@@ -1 +1 @@\n"
+
+
 @pytest.mark.asyncio
 async def test_a_diff_seeds_the_definitions_it_touches(repo: _Repo) -> None:
-    got = await radius.intent_radius(
-        "o", APP, ["billing/models.py"], [], "@@ -1 +1 @@", caller_limit=LIMIT
-    )
+    got = await _read(["billing/models.py"], [], DIFF)
     assert got.touched == [("pkg.Invoice", "billing/models.py")]
     assert ("aaaaaaaaaa", "billing/api.py", "pkg.Invoice") in got.callers
     assert not got.capped
 
 
 @pytest.mark.asyncio
-async def test_declared_names_resolve_to_their_definitions(repo: _Repo) -> None:
-    got = await radius.intent_radius(
-        "o", APP, [], ["pkg.Invoice", "pkg.total", "pkg.nowhere"], "", caller_limit=LIMIT
+async def test_a_diffs_excluded_file_is_read_as_if_the_diff_did_not_name_it(
+    repo: _Repo,
+) -> None:
+    """A regenerated file's definitions seed no caller read, so their callers never fill
+    the read's limit before the callers of the hand-written change."""
+    repo.touched.insert(
+        0, {"qualified_name": "api_pb2.Msg", "path": "gen/api_pb2.py", "symbol_id": "app:msg"}
     )
+    repo.edges[APP] = [
+        *(_edge(f"api.f{i}", f"api/f{i}.py", "api_pb2.Msg", "app:msg") for i in range(LIMIT)),
+        _edge("api.create", "billing/api.py", "pkg.Invoice", "app:inv"),
+    ]
+    got = await _read(["billing/models.py"], [], DIFF)
+    assert repo.skipped == [frozenset({"gen/api_pb2.py"})]
+    assert got.touched == [("pkg.Invoice", "billing/models.py")]
+    assert [c for c in got.callers if c[0] == "aaaaaaaaaa"] == [
+        ("aaaaaaaaaa", "billing/api.py", "pkg.Invoice")
+    ]
+    assert not got.capped
+
+
+@pytest.mark.asyncio
+async def test_declared_names_resolve_to_their_definitions(repo: _Repo) -> None:
+    got = await _read([], ["pkg.Invoice", "pkg.total", "pkg.nowhere"])
     assert got.touched == [
         ("pkg.Invoice", "billing/models.py"),
         ("pkg.total", ""),
@@ -120,8 +174,33 @@ async def test_declared_names_resolve_to_their_definitions(repo: _Repo) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_declared_definition_in_an_excluded_file_seeds_no_caller(repo: _Repo) -> None:
+    """A name defined only in an excluded file is left out; one also defined in another
+    file is placed there, and only that definition's callers are read."""
+    repo.symbols[APP]["pkg.Invoice"].insert(0, ("app:gen", "gen/invoice.py"))
+    repo.symbols[APP]["api_pb2.Msg"] = [("app:msg", "gen/api_pb2.py")]
+    repo.edges[APP] += [
+        _edge("gen.use", "gen/use.py", "pkg.Invoice", "app:gen"),
+        _edge("api.send", "billing/send.py", "api_pb2.Msg", "app:msg"),
+    ]
+    got = await _read([], ["api_pb2.Msg", "pkg.Invoice"])
+    assert got.touched == [("pkg.Invoice", "billing/models.py")]
+    assert [c for c in got.callers if c[0] == "aaaaaaaaaa"] == [
+        ("aaaaaaaaaa", "billing/api.py", "pkg.Invoice")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_name_past_the_limit_seeds_no_caller(repo: _Repo) -> None:
+    repo.edges[APP].append(_edge("api.sum", "billing/sum.py", "pkg.total", "app:tot"))
+    got = await _read([], ["pkg.Invoice", "pkg.total"], names=1)
+    assert got.touched == [("pkg.Invoice", "billing/models.py")]
+    assert all(called == "pkg.Invoice" for _, _, called in got.callers), got.callers
+
+
+@pytest.mark.asyncio
 async def test_group_members_tag_their_callers_with_their_own_repository(repo: _Repo) -> None:
-    got = await radius.intent_radius("o", APP, [], ["pkg.Invoice"], "", caller_limit=LIMIT)
+    got = await _read([], ["pkg.Invoice"])
     assert got.callers == [
         ("aaaaaaaaaa", "billing/api.py", "pkg.Invoice"),
         ("bbbbbbbbbb", "svc/use.py", "pkg.Invoice"),
@@ -133,7 +212,7 @@ async def test_the_callers_stop_at_their_limit(repo: _Repo) -> None:
     repo.edges[APP] = [
         _edge(f"api.f{i}", f"api/f{i}.py", "pkg.Invoice", "app:inv") for i in range(250)
     ]
-    got = await radius.intent_radius("o", APP, [], ["pkg.Invoice"], "", caller_limit=LIMIT)
+    got = await _read([], ["pkg.Invoice"])
     assert len(got.callers) == LIMIT
     assert got.capped
 
@@ -146,6 +225,20 @@ async def test_callers_depth1_leaves_out_a_seed_calling_a_seed(repo: _Repo) -> N
     assert sorted(r["from_qualified_name"] for r in rows) == ["api.create", "api.list"]
     assert not capped
     assert await callers_depth1(repo, "o", APP, []) == ([], False)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_callers_depth1_is_cut_when_it_binds_only_some_seeds(repo: _Repo) -> None:
+    """The edge read binds the first `EDGE_READ_IDS_MAX` seeds: the callers of the others
+    are not read, so the answer is a floor."""
+    from server.code.app.symbol.edges import callers_depth1
+    from server.code.store.index.edges import EDGE_READ_IDS_MAX
+
+    seeds = ["app:inv", *(f"app:{i}" for i in range(EDGE_READ_IDS_MAX))]
+    rows, capped = await callers_depth1(repo, "o", APP, seeds)  # type: ignore[arg-type]
+    assert rows and capped
+    _, capped = await callers_depth1(repo, "o", APP, seeds[:EDGE_READ_IDS_MAX])  # type: ignore[arg-type]
+    assert not capped
 
 
 MERGED = datetime(2030, 1, 2, 3, 4, 5)

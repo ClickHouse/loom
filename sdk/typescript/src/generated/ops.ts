@@ -16188,6 +16188,7 @@ export interface CheckRowView {
 }
 
 export interface IntentView {
+  repo_id: string;
   path: string;
   symbol?: string;
   source: string;

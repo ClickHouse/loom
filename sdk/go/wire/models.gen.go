@@ -7684,6 +7684,7 @@ type InstructionsSyncOutput struct {
 
 // IntentView is a model used by Loom operations.
 type IntentView struct {
+	RepoID    string  `json:"repo_id"`
 	Path      string  `json:"path"`
 	Symbol    *string `json:"symbol,omitempty"`
 	Source    string  `json:"source"`

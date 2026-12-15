@@ -4,7 +4,8 @@ of the other active runs on the same code.
 Pins: two runs declaring one symbol overlap on it; a call that names no run records
 under the run its `X-Loom-Run-Id` header claims, and with neither the call is refused; a
 run that completed is no longer an overlap; a lockfile is never recorded; `run.get`
-reads back every key a run recorded; an edited call answers no trunk changes.
+reads back every key a run recorded, and the rows the code index placed only to a reader
+of that index; an edited call answers no trunk changes.
 
 The HTTP cases need LOOM_BASE_URL. The code-index cases run the handler in this process
 on the store LOOM_CH_HOST names: they index two files of a repository and seed its PR
@@ -195,13 +196,14 @@ async def indexed(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     """A fresh org whose repository `REPO` is indexed in code namespace `code` (two files
     at one commit) with a PR ledger of two merges, and the registry answering for it."""
     from server.code.app.index.ingest import ingest_file
+    from server.code.app.repo_scope import Repository
     from server.code.app.symbol import radius
     from server.code.domain.index.remote import repo_id_of
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
     from server.embedding.fake import FakeNGramEmbedder
     from server.settings import settings
-    from server.tasks.app import run_intent
+    from server.tasks.app import repo_ref, run_intent
 
     org, code_ns, repo_id = unique_org("run-intent-code"), "code", repo_id_of(REPO)
     monkeypatch.setattr(settings, "code_intel_enabled", True)
@@ -237,23 +239,27 @@ async def indexed(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
         column_names=["org", "namespace", "pr_number", "merge_commit_sha", "merged_at", "files"],
     )
 
+    # Whether the caller reads the code namespace; a case sets it false to read as a
+    # principal who does not.
+    found = SimpleNamespace(org=org, repo_id=repo_id, base="a" * 40, reads_code=True)
+
     async def readable(org_: str, ns: str) -> str:
-        return code_ns
+        return code_ns if found.reads_code else ""
 
     async def no_groups(org_: str) -> tuple[Any, ...]:
         return ()
 
-    registry = {repo_id: SimpleNamespace(repo_id=repo_id, code_namespace=code_ns)}
+    registry = {repo_id: Repository(repo_id, "acme/billing", code_ns)}
     # The code-index reads of a cold process can outrun the hook path's deadlines; these
     # cases check what the reads answer, not how fast.
     monkeypatch.setattr(run_intent, "RADIUS_S", 10.0)
     monkeypatch.setattr(run_intent, "TRUNK_S", 10.0)
     monkeypatch.setattr(run_intent, "OPTIONAL_S", 20.0)
-    monkeypatch.setattr(run_intent, "repositories_by_id", lambda org_: registry)
-    monkeypatch.setattr(run_intent, "readable_repo_namespace", readable)
+    monkeypatch.setattr(repo_ref, "repositories_by_id", lambda org_: registry)
+    monkeypatch.setattr(repo_ref, "readable_repo_namespace", readable)
     monkeypatch.setattr(radius, "namespace_repo_tag", lambda org_, ns: f"repo:{repo_id}")
     monkeypatch.setattr(radius, "org_groups", no_groups)
-    return SimpleNamespace(org=org, repo_id=repo_id, base="a" * 40)
+    return found
 
 
 async def _in_process_run(org: str, branch: str, base: str) -> str:
@@ -305,3 +311,31 @@ async def test_a_declared_call_lists_the_files_changed_on_trunk_since_the_base(
     ]
     edited = await _intent(indexed.org, run_id, paths=["billing/models.py"], source="edited")
     assert edited.changed_on_trunk == []
+
+
+@pytest.mark.asyncio
+async def test_run_get_lists_the_code_index_rows_only_to_a_reader_of_that_index(
+    indexed: Any,
+) -> None:
+    """A writer who reads the code index records a diff: its symbol at its file and the
+    file that calls it. A viewer of the namespace who cannot read the repository's code
+    namespace reads the run with its file and neither of them, as run.intent answers
+    neither: any of them would show that the repository is indexed."""
+    from server.tasks.api.models_run import RunGetInput
+    from server.tasks.app.run import handle_run_get
+
+    run_id = await _in_process_run(indexed.org, "feat/total", indexed.base)
+    out = await _intent(indexed.org, run_id, paths=["billing/models.py"], diff=_DIFF)
+    assert out.cause == ""
+    read = RunGetInput(org=indexed.org, namespace="ns", run_id=run_id)
+    listed = {(i.repo_id, i.kind, i.path) for i in (await handle_run_get(read)).intents}
+    assert {
+        (indexed.repo_id, "path", "billing/models.py"),
+        (indexed.repo_id, "symbol", "billing/models.py"),
+        (indexed.repo_id, "radius", "billing/api.py"),
+    } <= listed, listed
+    indexed.reads_code = False
+    hidden = (await handle_run_get(read)).intents
+    assert [(i.repo_id, i.kind, i.path, i.symbol) for i in hidden] == [
+        (indexed.repo_id, "path", "billing/models.py", "")
+    ]

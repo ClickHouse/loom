@@ -11,6 +11,7 @@ from server.code.api.models_symbol import CodeCallersInput, CodeEdgeWire
 from server.code.app.spans import code_span, span_attrs
 from server.code.store.index import CodeRepo
 from server.code.store.index import prefer_scip_edges as _prefer_scip_edges
+from server.code.store.index.edges import EDGE_READ_IDS_MAX
 from server.core.errors import ValidationError
 from server.observability import degradations
 
@@ -226,13 +227,15 @@ async def callers_depth1(
 ) -> tuple[list[dict[str, Any]], bool]:
     """The edges into `seed_ids` from their direct callers, one row an edge with the
     caller (`from_qualified_name`, `path`) and the seed it reaches (`to_symbol_id`,
-    `to_qualified_name`), and whether the read hit `read_limit`. A caller that is itself a
-    seed is left out."""
+    `to_qualified_name`), and whether the read was cut: it hit `read_limit`, or it bound
+    only the first `EDGE_READ_IDS_MAX` seeds. A caller that is itself a seed is left
+    out."""
     if not seed_ids:
         return [], False
     rows, capped = await _caller_rows(repo, org, ns, seed_ids, read_limit=read_limit, overlay=None)
     seeds = set(seed_ids)
-    return [r for r in rows if str(r["from_symbol_id"]) not in seeds], capped
+    kept = [r for r in rows if str(r["from_symbol_id"]) not in seeds]
+    return kept, capped or len(seed_ids) > EDGE_READ_IDS_MAX
 
 
 def _with_overlay_rows(

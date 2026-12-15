@@ -9,7 +9,7 @@ holds no `CodeRepo`. The caller has checked that the principal reads `code_ns`
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -18,8 +18,10 @@ from server.code.app.groups import org_groups
 from server.code.app.index.commit_coverage import commit_coverage
 from server.code.app.index.mirrors import history_dir
 from server.code.app.repo_scope import namespace_repo_tag, readable_repo_namespace
+from server.code.app.symbol.diff import _parse_unified_diff_full
 from server.code.app.symbol.edges import callers_depth1
 from server.code.app.symbol.impact import diff_touch
+from server.code.app.symbol.resolve import walk_ids
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.domain.time_window import iso_z
 from server.code.store.index import CodeRepo
@@ -33,8 +35,8 @@ TRUNK_LIMIT = 20  # not a setting: the answer's bound
 
 @dataclass(frozen=True, slots=True)
 class Radius:
-    # (qualified_name, definition path): what the change touches; path "" for a declared
-    # name the index does not hold
+    # (qualified_name, definition path): what the change touches, at most `name_limit`;
+    # path "" for a declared name the index does not hold
     touched: list[tuple[str, str]]
     # (repo_id, caller path, qualified_name it calls), at most `caller_limit`
     callers: list[tuple[str, str, str]]
@@ -50,41 +52,53 @@ async def intent_radius(
     diff: str,
     *,
     caller_limit: int,
+    name_limit: int,
+    excluded: Callable[[str], bool],
 ) -> Radius:
     """The definitions `diff` touches in `paths` and the declared `symbols`, with their
-    definition paths, and their direct callers in `code_ns` and in the members of each
-    repository group holding it that the caller reads, at most `caller_limit` in all. A
-    member's callers are of the same qualified names resolved in that member, keyed by
-    its repository."""
+    definition paths, the first `name_limit` names, and their direct callers in `code_ns`
+    and in the members of each repository group holding it that the caller reads, at
+    most `caller_limit` in all. A member's callers are of the same qualified names
+    resolved in that member, keyed by its repository. A definition in a file `excluded`
+    matches is left out before the caller read, so its callers never take part of the
+    limit: such a file of `paths` or of the diff is read as if the diff did not name it,
+    and a declared name defined only in such files is not returned."""
     repo = CodeRepo()
+    # Each name's definition path, the first read, and the ids its callers are read by.
     touched: dict[str, str] = {}
-    seed: list[str] = []
+    ids_of: dict[str, list[str]] = {}
     if diff:
-        touch = await diff_touch(repo, org, code_ns, list(paths), diff, None)
-        seed += touch.seed_ids
+        hunks = _parse_unified_diff_full(diff)[0]
+        skip = frozenset(p for p in [*paths, *hunks] if excluded(p))
+        touch = await diff_touch(repo, org, code_ns, list(paths), diff, None, exclude_paths=skip)
         for r in touch.touched_rows:
-            touched.setdefault(str(r["qualified_name"]), str(r["path"]))
+            if name := str(r["qualified_name"]):
+                touched.setdefault(name, str(r["path"]))
+                ids_of.setdefault(name, []).extend(walk_ids(r))
     if symbols:
         ids = await repo.symbol_ids_for_names(org, code_ns, list(symbols))
-        flat = [i for name in symbols for i in ids.get(name, [])]
-        seed += flat
-        defined = {
-            str(r["qualified_name"]): str(r["path"])
-            for r in await repo.symbols_by_ids(org, code_ns, flat)
-        }
+        found = await repo.symbols_by_ids(
+            org, code_ns, [i for n in symbols for i in ids.get(n, [])]
+        )
+        where = {str(r["symbol_id"]): str(r["path"]) for r in found}
         for name in symbols:
-            touched.setdefault(name, defined.get(name, ""))
-    names = [name for name in touched if name]
+            kept = [i for i in ids.get(name, []) if not (where.get(i) and excluded(where[i]))]
+            if ids.get(name) and not kept:
+                continue
+            touched.setdefault(name, next((where[i] for i in kept if where.get(i)), ""))
+            ids_of.setdefault(name, []).extend(kept)
+    names = list(touched)[:name_limit]
+    seed = list(dict.fromkeys(i for name in names for i in ids_of.get(name, ())))
     # The members' reads need none of the run's own: under the caller's deadline a late
     # read loses the whole radius, so neither waits for the other.
     (callers, capped), (theirs, cut) = await asyncio.gather(
-        _callers(repo, org, code_ns, list(dict.fromkeys(seed)), caller_limit),
+        _callers(repo, org, code_ns, seed, caller_limit),
         _group_callers(repo, org, code_ns, names, caller_limit),
     )
     callers, capped = callers + theirs, capped or cut
     if len(callers) > caller_limit:
         callers, capped = callers[:caller_limit], True
-    return Radius(list(touched.items()), callers, capped)
+    return Radius([(name, touched[name]) for name in names], callers, capped)
 
 
 async def _callers(
