@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 import httpx
+import loom.transport
 import pytest
 from loom.agent import Agent
 from loom.datapack import Datapack
@@ -446,18 +447,51 @@ async def test_nonobject_error_is_refused_before_error_conversion(
         await transport.close()
 
 
+def test_a_text_block_with_an_unpaired_surrogate_is_read(family: SessionProtection) -> None:
+    """Half of a surrogate pair is a character of a text block like any other: a block
+    that holds one and no object is plain text, and the capsule stays clean."""
+    answer = {"content": [{"type": "text", "text": "x \ud800"}]}
+    assert family.observe(answer) is answer
+    assert not family.protected
+
+
 @pytest.mark.asyncio
-async def test_bound_json_route_is_decoded_once(family: SessionProtection) -> None:
+async def test_an_error_body_led_by_a_byte_order_mark_is_withheld(
+    family: SessionProtection,
+) -> None:
+    """An error answer is checked as any other: one whose bytes start with a byte order
+    mark is withheld before it becomes an error, and the capsule is protected."""
+    transport = Transport("http://inert.invalid", session_protection=family, pacing=False)
+    transport._client._transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            500,
+            content=b'\xef\xbb\xbf{"detail":{"code":"INTERNAL_ERROR","message":"example"}}',
+            headers={"content-type": "application/json"},
+        )
+    )
+    try:
+        with pytest.raises(SessionProtectionUnavailable):
+            await transport.post("/v1/code.repos", {})
+        assert family.protected
+    finally:
+        await transport.close()
+
+
+@pytest.mark.asyncio
+async def test_bound_json_route_is_decoded_once(
+    family: SessionProtection, monkeypatch: pytest.MonkeyPatch
+) -> None:
     decoded = []
+    decode_answer = loom.transport.decode_answer
 
-    class Response(httpx.Response):
-        def json(self, **kwargs):
-            decoded.append(1)
-            return super().json(**kwargs)
+    def counted(raw: bytes | str) -> object:
+        decoded.append(1)
+        return decode_answer(raw)
 
+    monkeypatch.setattr(loom.transport, "decode_answer", counted)
     transport = Transport("http://inert.invalid", session_protection=family)
     transport._client._transport = httpx.MockTransport(
-        lambda request: Response(200, json={"found": False})
+        lambda request: httpx.Response(200, json={"found": False})
     )
     try:
         assert await transport.request_json("GET", "/v1/example") == {"found": False}

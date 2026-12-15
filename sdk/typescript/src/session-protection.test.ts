@@ -286,6 +286,21 @@ describe("bound transport observation", () => {
     expect(state.value).toBe("protected");
   });
 
+  it("withholds an error body led by a byte order mark and protects", async () => {
+    const { state, root } = family();
+    const body = new TextEncoder().encode('\ufeff{"detail":{"code":"INTERNAL_ERROR","message":"example"}}');
+    const client = new LoomClient({
+      baseUrl: "http://inert.invalid",
+      sessionProtection: root,
+      fetch: async () => new Response(body, { status: 500, headers: { "content-type": "application/json" } }),
+      logLevel: "off",
+    });
+    await expect(client.call("knowledge.get", { org: "o", namespace: "n", source_uri: "doc" })).rejects.toBeInstanceOf(
+      SessionProtectionUnavailable,
+    );
+    expect(state.value).toBe("protected");
+  });
+
   it("keeps explicit calls available after protection and leaves ordinary shapes intact", async () => {
     const { state, root } = family();
     state.value = "protected";

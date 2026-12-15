@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import json
 from collections.abc import AsyncIterator, Iterator
 from typing import NoReturn
 
@@ -12,9 +11,9 @@ import httpx
 from loom.session_protection import (
     SessionProtection,
     SessionProtectionUnavailable,
+    decode_answer,
     observation_scope,
     observe_response,
-    refuse_constant,
     refuse_response,
 )
 
@@ -51,7 +50,7 @@ class _Frames:
             text = "\n".join(data)
             if text == "[DONE]":
                 return
-            value = json.loads(text, parse_constant=refuse_constant)
+            value = decode_answer(text)
             if not isinstance(value, dict):
                 self.refuse()
         except (ValueError, UnicodeError, RecursionError):
