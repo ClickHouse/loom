@@ -71,7 +71,8 @@ _CONFIG_CONDITIONS = frozenset({"require", "types", "node", "default"})
 # The targets a config lookup reads the `.json` file beside, in place of the target.
 _CONFIG_BESIDE = (".d.ts", ".ts", ".js")
 # The endings a `typesVersions` target names a file by, which TypeScript tries as it is.
-_EXTENSIONS = frozenset({".json", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"})
+# It tests the target as written, so one ending in `/` names none.
+_EXTENSIONS = (".json", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 
 
 def strip_jsonc(text: str) -> str:
@@ -322,10 +323,10 @@ def _in_directory(
     directory: Path, manifest: dict[str, Any], ranged: bool, field: bool
 ) -> list[Path]:
     """The configs TypeScript tries in `directory` as a directory, in its order: the files
-    the `typesVersions` of `manifest` maps to the path the `tsconfig` field of the
-    directory's `package.json` names (with `field`; `""` when it names the directory),
-    else to `tsconfig`, when that path lies in the directory (`_versioned`), then the
-    files TypeScript tries for that path (`_package_config`), then the directory's
+    the `typesVersions` of `manifest` maps the path the `tsconfig` field of the
+    directory's `package.json` names to (with `field`; `""` when it names the directory),
+    else `tsconfig`, when that path lies in the directory (`_versioned`), then the files
+    TypeScript tries for that path (`_package_config`), then the directory's
     tsconfig.json. A `typesVersions` key that matches ends the list."""
     config = _package_config(directory) if field else None
     index, files = config or (directory / "tsconfig", [])
@@ -433,7 +434,7 @@ def _substituted(
     of `root` only in the package's own directory, which a target ending in `/` never
     names, as TypeScript keeps the separator."""
     path = Path(os.path.normpath(directory / target))
-    files = [path] if Path(pattern).suffix in _EXTENSIONS else []
+    files = [path] if pattern.endswith(_EXTENSIONS) else []
     folder = target.endswith("/")
     if root is None:
         return [*files, *([] if folder else _as_file(path)), path / "tsconfig.json"]

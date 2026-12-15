@@ -939,13 +939,27 @@ def _versioned_package(tmp_path: Path, spec: str, manifest: dict[str, Any]) -> N
             "d/tsconfig.json",
             "d.json",
         ),
+        # an ending before the `/` does not make the target a file to try as it is
+        (
+            "@org/config/sub",
+            {"typesVersions": {"*": {"sub": ["cfg.json/", "fallback.json"]}}},
+            "fallback.json",
+            "cfg.json",
+        ),
+        (
+            "@org/config",
+            {"typesVersions": {"*": {"tsconfig": ["cfg.json/", "fallback.json"]}}},
+            "fallback.json",
+            "cfg.json",
+        ),
     ],
     ids=["subpath", "longest-pattern", "added-json", "beside-a-js-target", "no-key"]
     + ["package-tsconfig", "package-field", "directory-tsconfig", "target-directory"]
     + ["pattern-without-an-ending", "false-exports", "empty-star"]
     + ["directory-field", "directory-field-empty-key", "target-package-field"]
     + ["target-package-field-mapped", "target-package-slash", "target-folder-dot-json"]
-    + ["target-folder", "directory-map-folder"],
+    + ["target-folder", "directory-map-folder", "target-folder-with-an-ending"]
+    + ["directory-map-folder-with-an-ending"],
 )
 def test_a_package_extends_counts_the_config_its_types_versions_maps_it_to(
     tmp_path: Path, spec: str, manifest: dict[str, Any], read: str, unread: str
