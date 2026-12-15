@@ -2139,6 +2139,10 @@
         "run": {
           "class": "RunOps",
           "methods": {
+            "active": [
+              "body",
+              "options"
+            ],
             "begin": [
               "body",
               "options"
@@ -4278,6 +4282,18 @@
     "run": {
       "class": "RunClient",
       "methods": {
+        "active": [
+          "namespaces",
+          "repos",
+          "states",
+          "mine",
+          "actors",
+          "clients",
+          "task_id",
+          "closed_within_seconds",
+          "stuck_idle_seconds",
+          "limit"
+        ],
         "begin": [
           "goal",
           "user_request",

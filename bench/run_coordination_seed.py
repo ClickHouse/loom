@@ -7,7 +7,9 @@ it (every column, an explicit version). Then it prints the table's rows and part
 `--point-reads` reads of one seeded run each, as `run.progress` makes them (`fetch_state`
 under sequential consistency): their count, p50/p99 duration, rows, bytes and granules
 read per statement and peak memory from `system.query_log`, against the granules of the
-whole table.
+whole table. `--fleet-reads` reads of every seeded namespace at once follow, as
+`run.active` makes them (`namespace_states`): the rows each answered, the same query
+log figures and the statement's `EXPLAIN indexes = 1`.
 
 `--table run_checks` writes `--checks-per-run` checks for each of `--runs` runs over
 `--namespaces` namespaces, as `run.progress` writes them: a few check names a run,
@@ -43,7 +45,8 @@ Free: no provider is called. The rows land under the org `--org` (default
 ClickHouse.
 
     PYTHONPATH=$PWD .venv/bin/python bench/run_coordination_seed.py --table run_state \
-        --runs 100000 --namespaces 20 --repos 10 --active 5000 --point-reads 200
+        --runs 100000 --namespaces 20 --repos 10 --active 5000 --point-reads 200 \
+        --fleet-reads 50
     PYTHONPATH=$PWD .venv/bin/python bench/run_coordination_seed.py --table run_checks \
         --runs 100000 --checks-per-run 20 --namespaces 20 --active 5000 --point-reads 200 \
         --days 395
@@ -71,15 +74,16 @@ from server.core.ch import get_client, own_write_reads, query_tag
 from server.core.ch_names import database
 from server.core.datetimes import naive_utc_now_ms
 from server.tasks.store import run_checks
-from server.tasks.store.run_state import fetch_state
+from server.tasks.store.run_state import fetch_state, namespace_states
 
 _BATCH = 10_000
 _CLIENTS = ("claude-code", "codex", "sdk-python", "cline")
 _WAITS = ("", "", "", "permission", "asked_in_session")
 # How long ago a closed run's row was last written, at most: a day inside the TTL.
 _CLOSED_SPAN_S = 29 * 86_400 - 3600
-# The query tag of the point reads, which finds them in the query log.
+# The query tags of the point reads and the fleet reads, which find them in the query log.
 _POINT_READ_TAG = "bench.run_state_point_read"
+_FLEET_READ_TAG = "bench.run_state_fleet_read"
 # The check names a seeded run reports, and the results of one name in turn: a failing
 # streak the stuck rule reads, then a pass, a skip and an error.
 _CHECK_NAMES = ("pytest", "ruff", "mypy", "eslint", "go test")
@@ -308,6 +312,9 @@ async def _seed_run_state(args: argparse.Namespace) -> dict[str, Any]:
     if args.point_reads:
         keys = [(str(r["namespace"]), str(r["run_id"])) for r in rows]
         out["point_reads"] = await _point_reads(args.org, keys, args.point_reads)
+    if args.fleet_reads:
+        namespaces = sorted({str(r["namespace"]) for r in rows})
+        out["fleet_reads"] = await _fleet_reads(args.org, namespaces, args.fleet_reads)
     return out
 
 
@@ -326,6 +333,32 @@ async def _point_reads(org: str, keys: list[tuple[str, str]], n: int) -> dict[st
         {"db": database()},
     )
     return {**logged, "table_granules": int((table or {}).get("granules") or 0)}
+
+
+class _Recorded:
+    """A client that sends each statement on and keeps the last one and its params."""
+
+    def __init__(self, ch: Any) -> None:
+        self.ch, self.sql, self.params = ch, "", {}
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        self.sql, self.params = sql, dict(params or {})
+        return list(await self.ch.query_all(sql, params))
+
+
+async def _fleet_reads(org: str, namespaces: list[str], n: int) -> dict[str, Any]:
+    """`n` reads of every active run of `namespaces`, as `run.active` makes them, the rows
+    the last one answered, what the query log says each read, and the statement's
+    `EXPLAIN indexes = 1`."""
+    ch = _Recorded(get_client())
+    since = time.time()
+    answered = 0
+    with query_tag(_FLEET_READ_TAG):
+        for _ in range(n):
+            answered = len(await namespace_states(ch, org, namespaces))
+    logged = await _logged(_FLEET_READ_TAG, since, time.time())
+    plan = await ch.ch.query_all(f"EXPLAIN indexes = 1 {ch.sql}", ch.params)
+    return {"rows": answered, **logged, "explain": [str(r["explain"]) for r in plan]}
 
 
 def _percentile(values: list[float], q: float) -> float:
@@ -514,6 +547,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--active", type=int, default=5_000, help="of them, active (--table)")
     p.add_argument(
         "--point-reads", type=int, default=0, help="seeded runs to read one by one (--table)"
+    )
+    p.add_argument(
+        "--fleet-reads",
+        type=int,
+        default=0,
+        help="reads of every seeded namespace's active runs (--table run_state)",
     )
     p.add_argument(
         "--checks-per-run", type=int, default=20, help="checks a run (--table run_checks)"

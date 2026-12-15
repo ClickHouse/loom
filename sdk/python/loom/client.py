@@ -4009,6 +4009,12 @@ class RunOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def active(
+        self, body: _ops.RunActiveBody | None = None, /, **options: Any
+    ) -> _ops.RunActiveOutput:
+        """`run.active`."""
+        return cast("_ops.RunActiveOutput", await self._agent.call("run.active", body, **options))
+
     async def begin(
         self, body: _ops.RunBeginBody | None = None, /, **options: Any
     ) -> _ops.RunBeginOutput:

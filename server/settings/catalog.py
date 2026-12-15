@@ -7963,6 +7963,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "profile_schema.get": 50,
     # One synchronous insert.
     "profile_schema.set": 100,
+    # One read of the live state of up to 5,000 runs by the namespaces' key prefix, then
+    # two pairs reads side by side, four slices at a time: the run rows, and the check
+    # summaries folded in SQL (one row a run and check name).
+    "run.active": 400,
     # For a sent run id, its Keeper claim and the run row's read; then the run row's insert
     # beside its live state's write, then the claim's release. For a run that exists, that
     # write reads the live state (sequentially consistent), then, concurrently, a new Loom

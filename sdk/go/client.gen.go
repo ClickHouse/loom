@@ -8,6 +8,9 @@ import (
 	"github.com/ClickHouse/loom/sdk/go/wire"
 )
 
+// ActiveRun is a model used by Loom operations.
+type ActiveRun = wire.ActiveRun
+
 // AdminUsersInput is the request to admin.users.
 type AdminUsersInput = wire.AdminUsersInput
 
@@ -4129,6 +4132,12 @@ type RequirementView = wire.RequirementView
 
 // ResourceIdentity is a model used by Loom operations.
 type ResourceIdentity = wire.ResourceIdentity
+
+// RunActiveInput is the request to run.active.
+type RunActiveInput = wire.RunActiveInput
+
+// RunActiveOutput is the response from run.active.
+type RunActiveOutput = wire.RunActiveOutput
 
 // RunBeginInput is the request to run.begin.
 type RunBeginInput = wire.RunBeginInput
@@ -11206,6 +11215,19 @@ func (s ProfileSchemaService) Set(ctx context.Context, in ProfileSchemaSetInput)
 	return callOperation[ProfileSchemaSetOutput](s.client, ctx, "profile_schema.set", in)
 }
 
+// Active calls run.active.
+// Use WithInput to supply additional request fields.
+func (s RunService) Active(ctx context.Context, opts ...Option[RunActiveInput]) (*RunActiveOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[RunActiveOutput](s.client, ctx, "run.active", in)
+}
+
 // Begin calls run.begin.
 // Use WithInput to supply additional request fields.
 func (s RunService) Begin(ctx context.Context, goal string, opts ...Option[RunBeginInput]) (*RunBeginOutput, error) {
@@ -12737,6 +12759,7 @@ var operationPolicies = map[string]operationPolicy{
 	"profile_schema.clear":                   {idempotent: true, readOnly: false},
 	"profile_schema.get":                     {idempotent: true, readOnly: true},
 	"profile_schema.set":                     {idempotent: true, readOnly: false},
+	"run.active":                             {idempotent: true, readOnly: true},
 	"run.begin":                              {idempotent: true, readOnly: false},
 	"run.compare_revisions":                  {idempotent: true, readOnly: true},
 	"run.complete":                           {idempotent: false, readOnly: false},

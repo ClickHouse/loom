@@ -5687,7 +5687,13 @@ full stop covers it.
      and N-1 publishes agents' writes again, so list the namespaces with Agent drafts on
      before rolling back ([upgrades](../operations/upgrades.md)).
 
-292. **An argument nests at most 100 arrays and objects** (no migration; no stored form,
+292. **The fleet read is served by N only** (`run.active`, no migration): N-1 answers
+     404 to it, which a client reads as a server that predates the op. N reads the
+     status of each run from its run row, so a run N-1 closed, whose live state still
+     says active, lists as closed. Nothing is written, so a rollback leaves nothing
+     behind. The mixed-version gate does not check this rule.
+
+293. **An argument nests at most 100 arrays and objects** (no migration; no stored form,
      wire field or statement changes): N refuses a call with a deeper argument before
      validation with 422 `VALIDATION_FAILED` naming the argument, and refuses a
      `namespace.restore` or an instance import of a memory whose value nests deeper,

@@ -8,6 +8,34 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 <!-- prettier-ignore-start -->
 
+## `run.active`
+
+WHAT: The active runs (coding sessions and SDK runs) of `namespace` and the `namespaces` you name, each with its state (working, waiting_on_person, stuck or unknown), the reason and since when…
+
+`POST /v1/run.active` · MCP `loom_run_active` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `namespaces` | `list[str]` | *(computed)* | Other namespaces whose runs are listed beside `namespace`'s, at most 20 (`@me` is the end user's personal collection). |
+| `repos` | `list[str]` | *(computed)* | Only the runs in these repositories, at most 10: `host/owner/name`, a remote URL, `repo:<id>`, the 10-hex id, or an `owner/name` or code namespace the code index holds. |
+| `states` | `list[Literal['working', 'waiting_on_person', 'stuck', 'unknown', 'completed', 'failed', 'cancelled']]` | *(computed)* | Only the runs in these states; empty lists every state. |
+| `mine` | `bool` | `False` | Only the caller's own runs: those whose `actor` is one of the caller's spellings. |
+| `actors` | `list[str]` | *(computed)* | Only the runs whose `actor` is one of these principals (`human:<subject>`, `process:<subject>`), compared in any case. |
+| `clients` | `list[str]` | *(computed)* | Only the runs of these clients (`claude-code`, `codex`, `sdk-python`, ...). |
+| `task_id` | `str` | `''` | Only the runs working on this task; "" is no filter. |
+| `closed_within_seconds` | `int` | `0` | Also list the runs closed in this many seconds; 0 lists active runs only. |
+| `stuck_idle_seconds` | `int \| None` | `None` | Seconds with an open turn and no report after which a run reads `stuck` (`idle`), for this call; null reads `LOOM_RUN_STUCK_IDLE_SECONDS`. |
+| `limit` | `int` | `100` | At most this many runs. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `runs` | `list[ActiveRun]` | The runs: the caller's own first, then waiting on a person, stuck, working, unknown and closed, each by last activity, newest first; at most `limit`. |
+| `truncated` | `bool` | True when more runs match than `runs` holds: past `limit`, or past the 5,000 runs one call reads. |
+| `namespaces_read` | `list[str]` | The namespaces read: `namespace` and each of `namespaces` the caller may read. |
+| `generated_at` | `str` | When the answer was computed, ISO UTC; each run's state holds at this time. |
+
 ## `run.begin`
 
 Open a RUN — one execution of a task — BEFORE you start working on it.

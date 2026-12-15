@@ -380,6 +380,11 @@ What an agent framework holds between turns:
   (or `since=`, `until=` for the caller's own labels in a window, `dry_run=True` to only
   count) cancels credit already posted. See [Runs](../features/runs.md) and
   [taking back a run's credit](../features/runs.md#taking-back-a-runs-credit).
+- `await bot.run.active(states=["waiting_on_person", "stuck"])` lists the active runs
+  of the agent's namespace and of the `namespaces` named, each with its `state`,
+  `reason` and checks, the caller's own first; `mine`, `repos`, `actors`, `clients`,
+  `task_id` and `closed_within_seconds` narrow it, and each is sent only when set
+  ([active runs](../features/runs.md#active-runs)).
 
 ```python
 async with bot.session("thread-42", user_id="u1") as s:

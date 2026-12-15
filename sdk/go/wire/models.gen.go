@@ -5,6 +5,34 @@ package wire
 
 import "encoding/json"
 
+// ActiveRun is a model used by Loom operations.
+type ActiveRun struct {
+	RunID          string             `json:"run_id"`
+	Namespace      string             `json:"namespace"`
+	Agent          string             `json:"agent"`
+	Client         string             `json:"client"`
+	Actor          string             `json:"actor"`
+	Repo           string             `json:"repo"`
+	RepoID         string             `json:"repo_id"`
+	Branch         string             `json:"branch"`
+	State          string             `json:"state"`
+	Reason         string             `json:"reason"`
+	StateSince     string             `json:"state_since"`
+	LastActivityAt string             `json:"last_activity_at"`
+	StartedAt      string             `json:"started_at"`
+	Checks         []CheckSummaryView `json:"checks"`
+	UserID         Optional[string]   `json:"user_id,omitempty"`
+	SessionID      Optional[string]   `json:"session_id,omitempty"`
+	HeadSHA        Optional[string]   `json:"head_sha,omitempty"`
+	TaskID         Optional[string]   `json:"task_id,omitempty"`
+	Goal           Optional[string]   `json:"goal,omitempty"`
+	Doing          Optional[string]   `json:"doing,omitempty"`
+	LastAction     Optional[string]   `json:"last_action,omitempty"`
+	ClosedAt       Optional[string]   `json:"closed_at,omitempty"`
+	Own            Optional[bool]     `json:"own,omitempty"`
+	Cwd            Optional[string]   `json:"cwd,omitempty"`
+}
+
 // AdminUsersInput is the request to admin.users.
 type AdminUsersInput struct {
 	Org                    string           `json:"org"`
@@ -16685,6 +16713,34 @@ type RequirementView struct {
 type ResourceIdentity struct {
 	Type string `json:"type"`
 	ID   string `json:"id"`
+}
+
+// RunActiveInput is the request to run.active.
+type RunActiveInput struct {
+	Org                 string          `json:"org"`
+	Namespace           string          `json:"namespace"`
+	Namespaces          *[]string       `json:"namespaces,omitempty"`
+	Repos               *[]string       `json:"repos,omitempty"`
+	States              *[]string       `json:"states,omitempty"`
+	Mine                *bool           `json:"mine,omitempty"`
+	Actors              *[]string       `json:"actors,omitempty"`
+	Clients             *[]string       `json:"clients,omitempty"`
+	TaskID              *string         `json:"task_id,omitempty"`
+	ClosedWithinSeconds *int64          `json:"closed_within_seconds,omitempty"`
+	StuckIdleSeconds    Optional[int64] `json:"stuck_idle_seconds,omitempty"`
+	Limit               *int64          `json:"limit,omitempty"`
+}
+
+// RunActiveOutput is the response from run.active.
+type RunActiveOutput struct {
+	IgnoredArgs    *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored       *bool              `json:"mirrored,omitempty"`
+	Degraded       *[]string          `json:"degraded,omitempty"`
+	Runs           *[]ActiveRun       `json:"runs,omitempty"`
+	Truncated      *bool              `json:"truncated,omitempty"`
+	NamespacesRead *[]string          `json:"namespaces_read,omitempty"`
+	GeneratedAt    *string            `json:"generated_at,omitempty"`
 }
 
 // RunBeginInput is the request to run.begin.

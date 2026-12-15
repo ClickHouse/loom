@@ -548,6 +548,55 @@ class RunClient:
             {"org": self._agent.org, "namespace": self._agent.namespace, "run_id": run_id},
         )
 
+    async def active(
+        self,
+        *,
+        namespaces: Sequence[str] | None = None,
+        repos: Sequence[str] | None = None,
+        states: Sequence[str] | None = None,
+        mine: bool = False,
+        actors: Sequence[str] | None = None,
+        clients: Sequence[str] | None = None,
+        task_id: str = "",
+        closed_within_seconds: int = 0,
+        stuck_idle_seconds: int | None = None,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        """The active runs of the agent's namespace and of `namespaces` (at most
+        20; one the caller cannot read is left out and missing from
+        `namespaces_read`), each with its `state` (`working`,
+        `waiting_on_person`, `stuck`, `unknown`, or the closed status), `reason`,
+        `state_since`, repository, branch, goal, `doing`, last activity and
+        `checks`; the caller's own runs first (`own`, with `cwd`). `repos`,
+        `states`, `mine`, `actors`, `clients` and `task_id` keep the runs that
+        match; `closed_within_seconds` adds the runs closed that recently (above
+        a day only with `task_id`); `stuck_idle_seconds` replaces the
+        deployment's idle window for this call. Returns {runs, truncated,
+        namespaces_read, generated_at}. Each filter is sent only when set; a server
+        that predates the op answers 404 (`NotFound`)."""
+        payload: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace,
+            "limit": limit,
+        }
+        lists = {
+            "namespaces": namespaces,
+            "repos": repos,
+            "states": states,
+            "actors": actors,
+            "clients": clients,
+        }
+        payload.update({k: list(v) for k, v in lists.items() if v})
+        if mine:
+            payload["mine"] = True
+        if task_id:
+            payload["task_id"] = task_id
+        if closed_within_seconds:
+            payload["closed_within_seconds"] = closed_within_seconds
+        if stuck_idle_seconds is not None:
+            payload["stuck_idle_seconds"] = stuck_idle_seconds
+        return await self._agent.transport.post("/v1/run.active", payload)
+
     async def reliance(
         self,
         run_id: str | None = None,
