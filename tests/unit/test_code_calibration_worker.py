@@ -297,6 +297,23 @@ async def test_a_namespace_with_no_row_is_calibrated_before_an_outgrown_fixture_
     assert world.calibrated == ["fixture"], "a no-row namespace still embedding holds nothing back"
 
 
+async def test_an_outgrown_fixture_row_waits_for_its_namespace_to_finish_embedding(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace with stubs left to embed keeps its outgrown fixed-corpus row: its own
+    probes would read a half-embedded index."""
+    running = stage_stamps()["chunk"]
+    outgrown = {"extractor_stamp_chunk": running, CALIBRATION_SOURCE_KEY: "older"}
+    _namespaces(
+        monkeypatch,
+        {"fixture": (3, 5)},
+        {"fixture": _stored(SERVED)},
+        index_state={"fixture": outgrown},
+    )
+    await _pass()
+    assert world.calibrated == []
+
+
 async def test_an_outgrown_fixture_row_in_a_gated_namespace_is_left_alone(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
