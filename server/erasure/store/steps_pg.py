@@ -233,6 +233,7 @@ async def _erase_page(
             await refusals.lock_namespaces(conn, org, names)
         # Read before this page deletes anything; a user's scope reads the org's evidence.
         earlier = await _earlier_run(conn, org, names if user_id is None else None)
+        sends = await _summary_sends(conn, org, names, user_id)
         candidates, read_all = await _candidates(conn, org, names, user_id, limit)
         cut = _within(candidates, limit)
         dependents: list[tuple[str, UUID]] = []
@@ -338,8 +339,35 @@ async def _erase_page(
             await _mark_step(conn, org)
         # Last, so the counter row is the last lock taken and held only to the commit.
         await usage_counts.apply(conn, org, org_quota.MEMORIES, -int(heads["live"]), key=org)
-    leases = [float(x) for x in [*removed["left_s"], *earlier]]
+    leases = [float(x) for x in [*removed["left_s"], *earlier, *sends]]
     return int(removed["n"] or 0) + int(heads["n"]) + int(follow), leases, last
+
+
+# The latest lease of the verified digest sends in flight (`summary_sources`) in the
+# namespaces ($2), or of the user ($2) in every namespace.
+_NAMESPACE_SENDS = (
+    "SELECT extract(epoch FROM max(lease_until) - now()) FROM loom.summary_deliveries "
+    "WHERE org = $1 AND namespace = ANY($2::text[])"
+)
+_USER_SENDS = (
+    "SELECT extract(epoch FROM max(lease_until) - now()) FROM loom.summary_deliveries "
+    "WHERE org = $1 AND user_id = $2"
+)
+
+
+async def _summary_sends(conn: Any, org: str, names: list[str], user_id: str | None) -> list[float]:
+    """The lease left on the digest sends in flight in the page's scope, as one lease. As in
+    `_candidates`, `user_id` picks the scope: the user's rows in every namespace, with
+    `names` unread, or else the rows of `names`. Read under the lock a digest's checking
+    transaction shares (the user's `user_erasure` lock, or each namespace's), so a delivery
+    committed before it is found and none commits after (the open ledger row refuses it).
+    Read, not deleted: a send has one lease, and a run of the step after a crash reads it
+    again."""
+    if user_id is None:
+        left_s = await conn.fetchval(_NAMESPACE_SENDS, org, names)
+    else:
+        left_s = await conn.fetchval(_USER_SENDS, org, user_id)
+    return [] if left_s is None else [float(left_s)]
 
 
 def _page_where(alias: str) -> str:
@@ -1383,6 +1411,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.suite_sends": (
         "a random token and a deadline per row; no content, and no build writes it."
+    ),
+    "loom.summary_deliveries": (
+        "a user id, a random token and a lease end per verified digest send in flight; no "
+        "content. Deleted by its sender once the insert landed, or past its lease and the "
+        "insert bound by the namespace's next send; an erasure waits its lease out."
     ),
     "loom.memory_usage_counters": (
         "the usage fold's counts and last recall time per (org, namespace, memory_id); no "

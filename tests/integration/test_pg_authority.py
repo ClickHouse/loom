@@ -9795,10 +9795,25 @@ async def test_user_erasure_covers_every_appended_occurrence(
 
 
 def _land_late(ch_client: Any, table: str, org: str, ns: str, user: str, text: str) -> None:
-    """A memory row (copied into `loom.memory_versions` by its view) or a search document
-    of the scope, as a delivery's send lands it."""
+    """A memory row (copied into `loom.memory_versions` by its view), a search document or a
+    session digest of the scope, as a delivery's send lands it."""
     identity = [org, ns, "a", user, "-", "late", "fact"]
     columns = ["org", "namespace", "agent", "user_id", "session_id", "memory_key", "memory_type"]
+    if table == "loom.session_summaries":
+        ch_client.insert(
+            "loom.session_summaries",
+            [[*identity[:5], text, [0.0] * 3072, "m", 3072, [text], ["late"]]],
+            column_names=[
+                *columns[:5],
+                "summary_text",
+                "summary_embedding",
+                "embedding_model",
+                "embedding_dim",
+                "key_facts",
+                "derived_from",
+            ],
+        )
+        return
     if table == "loom.memory_versions":
         ch_client.insert(
             "loom.memory",
@@ -9824,15 +9839,18 @@ def _land_late(ch_client: Any, table: str, org: str, ns: str, user: str, text: s
 
 @pytest.mark.usefixtures("process_ch")
 @pytest.mark.parametrize("landed", ["before", "after"])
-@pytest.mark.parametrize("table", ["loom.memory_versions", "loom.memory_embeddings"])
+@pytest.mark.parametrize(
+    "table", ["loom.memory_versions", "loom.memory_embeddings", "loom.session_summaries"]
+)
 @pytest.mark.parametrize("kind", ["namespace", "user_id"])
 async def test_an_erasure_refuses_what_a_delivery_landed_after_its_refusal_step(
     call: Any, pg_conn: Any, org: str, ch_client: Any, kind: str, table: str, landed: str
 ) -> None:
-    """A memory row or search document of the scope, landed before or after the refusal
-    step, is refused once `pg_memory.delete` and `memory.refusals.delivered` have run, and
-    not before: the refusal step reads neither table under this authority. The unit order
-    test pins `memory.refusals.delivered` right after `pg_memory.delete`."""
+    """A memory row, search document or session digest of the scope, landed before or after
+    the refusal step, is refused once `pg_memory.delete` and `memory.refusals.delivered`
+    have run, and not before: the refusal step reads none of those tables under this
+    authority. The unit order test pins `memory.refusals.delivered` right after
+    `pg_memory.delete`."""
     from server.core import pg
     from server.erasure.app.saga_steps import NAMESPACE_STEPS, USER_STEPS, authority_steps
 
@@ -9960,6 +9978,132 @@ async def test_a_refusal_step_does_not_wait_for_a_delivery_send_and_the_next_cap
     )
     assert returned.status_code == 422, returned.text
     assert returned.json()["detail"]["reason"] == "forgotten"
+
+
+async def _quoted_digest(call: Any, pg_conn: Any, org: str, ns: str, user: str) -> Any:
+    """A verified session digest of two published memories of the user, quoting each."""
+    from server.memory.store import build_session_summary_row
+
+    facts = [f"a fact a digest quotes {uuid.uuid4().hex}" for _ in range(2)]
+    for n, fact in enumerate(facts):
+        made = await call("memory.set", _set(ns, f"k{n}", fact, user_id=user, classify=False))
+        assert made.status_code == 200, made.text
+    await _published(pg_conn, org)
+    return build_session_summary_row(
+        org=org,
+        namespace=ns,
+        agent="a",
+        user_id=user,
+        session_id="-",
+        summary_text="\n".join(facts),
+        summary_embedding=[0.0] * 3072,
+        embedding_model="m",
+        embedding_dim=3072,
+        key_facts=facts,
+        derived_from=["k0", "k1"],
+    )
+
+
+@pytest.mark.usefixtures("process_ch")
+async def test_a_refusal_step_does_not_wait_for_a_digest_send_and_the_next_capture_records_it(
+    call: Any, pg_conn: Any, org: str, ch_client: Any
+) -> None:
+    """A verified session digest of the user's memories, held inside its insert, does not
+    hold up the refusal step: its checks committed a delivery row, and it takes no fence for
+    the step's drain to wait out. While it is held, the reads of the user's digest sends and
+    of its namespace's find its lease, and those of another user or namespace find none.
+    Once it has landed, `memory.refusals.delivered` pages it beside the user's memory rows
+    and search documents: its text and each of its two facts. Its text is refused."""
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.erasure.app.saga_steps import USER_STEPS, authority_steps
+    from server.erasure.store import steps_pg
+    from server.memory.store import summary_sources
+    from server.settings import settings
+
+    ns, user = f"pg-{uuid.uuid4().hex[:8]}", f"u-{uuid.uuid4().hex[:8]}"
+    digest = await _quoted_digest(call, pg_conn, org, ns, user)
+    held = _HeldInsert(get_client(), "loom.session_summaries")
+    steps = dict(authority_steps(USER_STEPS))
+    sending = asyncio.create_task(summary_sources.insert_verified_summaries(held, [digest]))
+    try:
+        await asyncio.wait_for(held.entered.wait(), timeout=30)
+        assert (
+            await pg_conn.fetchval(
+                "SELECT count(*) FROM loom.summary_deliveries WHERE org = $1 AND namespace = $2",
+                org,
+                ns,
+            )
+            == 1
+        )
+        # A user's page reads by user, a namespace's page by namespace.
+        for names, user_id in (([], user), ([ns], None)):
+            [left_s] = await steps_pg._summary_sends(pg_conn, org, names, user_id)
+            assert 0 < left_s <= settings.pg_request_lease_seconds
+        assert await steps_pg._summary_sends(pg_conn, org, [], "someone-else") == []
+        assert await steps_pg._summary_sends(pg_conn, org, [f"{ns}-other"], None) == []
+        # Well inside the write limit a drain waits on a held fence.
+        await asyncio.wait_for(steps["memory.refusals"](org, user), timeout=20)
+        assert not sending.done()
+        held.release.set()
+        assert await asyncio.wait_for(sending, timeout=30) == 1
+        await steps["pg_memory.delete"](org, user)
+        recorded = await steps["memory.refusals.delivered"](org, user)
+    finally:
+        held.release.set()
+        await asyncio.gather(sending, return_exceptions=True)
+        await pg.close_pool()
+    assert (
+        await pg_conn.fetchval("SELECT count(*) FROM loom.summary_deliveries WHERE org = $1", org)
+        == 0
+    )
+    versions, documents = ch_client.query(
+        "SELECT (SELECT count() FROM loom.memory_versions WHERE org = {o:String} "
+        "AND user_id = {u:String}), "
+        "(SELECT count() FROM loom.memory_embeddings WHERE org = {o:String} "
+        "AND user_id = {u:String})",
+        parameters={"o": org, "u": user},
+        settings=_SEQUENTIAL,
+    ).result_rows[0]
+    assert recorded == versions + documents + 3
+    # The digest's text, which no memory row carries, is refused.
+    returned = await call(
+        "memory.set", _set("future", "again", digest["summary_text"], user_id=user, classify=False)
+    )
+    assert returned.status_code == 422, returned.text
+    assert returned.json()["detail"]["reason"] == "forgotten"
+
+
+@pytest.mark.usefixtures("process_ch")
+async def test_a_digest_send_deletes_its_namespaces_delivery_rows_that_bound_nothing(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """A digest send that failed leaves its delivery row. The namespace's next send deletes
+    the rows whose lease and insert bound have passed, and keeps one still inside its lease
+    and another namespace's."""
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.memory.store import summary_sources
+
+    ns, other, user = f"pg-{uuid.uuid4().hex[:8]}", f"pg-{uuid.uuid4().hex[:8]}", "u"
+    digest = await _quoted_digest(call, pg_conn, org, ns, user)
+    expired, live, elsewhere = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    await pg_conn.executemany(
+        "INSERT INTO loom.summary_deliveries (org, namespace, user_id, token, lease_until) "
+        "VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5))",
+        [
+            (org, ns, user, expired, -86400.0),
+            (org, ns, user, live, 3600.0),
+            (org, other, user, elsewhere, -86400.0),
+        ],
+    )
+    try:
+        assert await summary_sources.insert_verified_summaries(get_client(), [digest]) == 1
+        left = await pg_conn.fetch("SELECT token FROM loom.summary_deliveries WHERE org = $1", org)
+        assert {r["token"] for r in left} == {live, elsewhere}
+    finally:
+        await pg_conn.execute("DELETE FROM loom.summary_deliveries WHERE org = $1", org)
+        await pg.close_pool()
 
 
 async def test_a_member_deleted_in_postgres_ahead_of_clickhouse_skips_the_cluster(
