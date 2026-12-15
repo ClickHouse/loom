@@ -3,7 +3,8 @@ runs.
 
 The fast-tier parse of a `.java` file — type declarations as `class` / `interface` / `enum`
 / `record`, methods and constructors as `function` symbols qualified `<pkg
-path>::<Class>.<method>`, `import a.b.C` as raw include specifiers — plus the SQL islands:
+path>::<Class>.<method>`, imports as include specifiers resolved by `jvm_imports` — plus
+the SQL islands:
 the argument of a JDBC (`prepareStatement`, `executeQuery`, `executeUpdate`, `execute`,
 `addBatch`), Spring `JdbcTemplate` (`query`, `queryForObject`, `queryForList`, `update`,
 `batchUpdate`), JPA (`createQuery`, `createNativeQuery`) or jOOQ (`fetch`, `execute`,
@@ -19,7 +20,7 @@ import re
 from functools import lru_cache
 from typing import Any
 
-from server.code.domain.extract import bounded_parse
+from server.code.domain.extract import bounded_parse, jvm_imports
 from server.code.domain.extract.lang_code_islands import CodeSqlUnits, IslandGrammar, code_sql_units
 from server.code.domain.extract.lang_python import module_scope
 from server.code.domain.extract.treesitter import ParsedFile, Symbol, node_text
@@ -140,11 +141,11 @@ def _params(node: Any, source: bytes) -> str:
 
 
 def parse_java(path: str, source: bytes) -> ParsedFile:
-    """Type declarations, methods, constructors and imports of one Java file."""
+    """Type declarations, methods and constructors of one Java file. Its imports stay off
+    `pf.includes`: their files are known only at resolution (`java_import_specs`)."""
     tree = bounded_parse.parse(_parser(), source)
     pf = ParsedFile(path=path, lang=LANG_JAVA, tree=tree, source=source)
     mod = module_scope(path)
-    imports: list[str] = []
 
     def add(name: str, kind: str, sig: str, node: Any, scope: list[str]) -> None:
         inner = ".".join([*scope, name])
@@ -175,36 +176,75 @@ def parse_java(path: str, source: bytes) -> ParsedFile:
             if name is not None:
                 # `function`, the edge walker's caller kind, qualified under the class
                 add(node_text(name, source), "function", _params(n, source), n, scope)
-        elif t == "import_declaration":
-            spec = node_text(n, source).removeprefix("import").strip().rstrip(";").strip()
-            spec = spec.removeprefix("static").strip()
-            if spec:
-                imports.append(spec)
         for c in n.children:
             visit(c, scope)
 
     visit(tree.root_node, [])
-    # `import a.b.C` names a class, not a repository file: no include edge (resolving it
-    # would need a source-root resolver)
-    pf.includes = []
     return pf
 
 
-def java_imports(pf: ParsedFile) -> list[str]:
-    """The file's import specifiers, from the tree."""
-    out: list[str] = []
+def _import_nodes(pf: ParsedFile) -> list[Any]:
+    """The file's `import_declaration` nodes. On a tree without errors, the root's children:
+    Java allows an import only at the top of a compilation unit, before its types. On one
+    with an error, every node, in source order: recovery can move an import below the
+    root."""
     if pf.tree is None:
-        return out
-
-    def visit(n: Any) -> None:
+        return []
+    root = pf.tree.root_node
+    if not root.has_error:
+        return [n for n in root.children if n.type == "import_declaration"]
+    out: list[Any] = []
+    stack = [root]
+    while stack:
+        n = stack.pop()
         if n.type == "import_declaration":
-            spec = node_text(n, pf.source).removeprefix("import").strip().rstrip(";").strip()
-            out.append(spec.removeprefix("static").strip())
-        for c in n.children:
-            visit(c)
-
-    visit(pf.tree.root_node)
+            out.append(n)
+        stack.extend(reversed(n.children))
     return out
+
+
+def java_imports(pf: ParsedFile) -> list[str]:
+    """The file's import texts, `static` dropped (`a.b.C`, `a.b.*`)."""
+    out: list[str] = []
+    for n in _import_nodes(pf):
+        spec = node_text(n, pf.source).removeprefix("import").strip().rstrip(";").strip()
+        out.append(spec.removeprefix("static").strip())
+    return out
+
+
+def _import_decls(pf: ParsedFile) -> list[tuple[str, bool, bool]]:
+    """(dotted path, static, on demand) of each import: the `scoped_identifier` text with
+    whitespace removed, whether a `static` token is present, whether an `asterisk` is. An
+    import recovery left without its name is none."""
+    out: list[tuple[str, bool, bool]] = []
+    for n in _import_nodes(pf):
+        name = next(
+            (c for c in n.named_children if c.type in ("scoped_identifier", "identifier")), None
+        )
+        if name is None:
+            continue
+        kinds = {c.type for c in n.children}
+        dotted = "".join(node_text(name, pf.source).split())
+        out.append((dotted, "static" in kinds, "asterisk" in kinds))
+    return out
+
+
+def java_import_specs(pf: ParsedFile) -> list[str]:
+    """The include specifiers (`jvm_imports.import_specs`) of the class each import names:
+    the path of a single-type import or a static on-demand one, the path less its member
+    of a static member import, and the path of a type on-demand import whose last segment
+    starts upper-case (`import a.b.Outer.*;`). A package on-demand import and a platform
+    import name none."""
+    package = java_package(pf)
+    out: dict[str, None] = {}
+    for dotted, static, on_demand in _import_decls(pf):
+        if static and not on_demand:
+            dotted = dotted.rpartition(".")[0]
+        elif on_demand and not static and not dotted.rpartition(".")[2][:1].isupper():
+            continue
+        if dotted and not jvm_imports.is_platform(dotted):
+            out.update(dict.fromkeys(jvm_imports.import_specs(pf.path, package, dotted)))
+    return list(out)
 
 
 def java_file_dialect(pf: ParsedFile) -> str:
@@ -235,64 +275,6 @@ def java_package(pf: ParsedFile) -> str:
     return ""
 
 
-def java_source_root(path: str, package: str) -> str:
-    """The source root of a file from its own path and package:
-    `x/src/main/java/com/acme/Foo.java` in `com.acme` → `x/src/main/java`; '' when the
-    path does not end in the package's directories."""
-    directory = path.rsplit("/", 1)[0] if "/" in path else ""
-    suffix = package.replace(".", "/")
-    if not suffix:
-        return directory
-    if directory == suffix:
-        return ""
-    if directory.endswith("/" + suffix):
-        return directory[: -len(suffix) - 1]
-    return ""
-
-
-def java_import_candidates(spec: str, roots: list[str]) -> list[str]:
-    """Repository files an `import a.b.C` may name under each source root
-    (`<root>/a/b/C.java`); a wildcard import and a static member import name
-    the class before the last segment; an import of a well-known external
-    package names nothing."""
-    spec = spec.strip().removeprefix("static").strip()
-    if spec.startswith(
-        (
-            "java.",
-            "javax.",
-            "jakarta.",
-            "org.junit.",
-            "org.springframework.",
-            "com.fasterxml.",
-            "org.slf4j.",
-            "com.google.",
-            "kotlin.",
-            "scala.",
-            "lombok.",
-        )
-    ):
-        return []
-    parts = [p for p in spec.split(".") if p]
-    if parts and parts[-1] == "*":
-        parts = parts[:-1]
-    out: list[str] = []
-    for root in roots:
-        prefix = root.strip("/") + "/" if root.strip("/") else ""
-        out.append(prefix + "/".join(parts) + ".java")
-        if len(parts) > 1:
-            out.append(prefix + "/".join(parts[:-1]) + ".java")  # static member import
-    return list(dict.fromkeys(out))
-
-
-def java_resolve_imports(specs: list[str], roots: list[str], present: set[str]) -> list[str]:
-    out: list[str] = []
-    for spec in specs:
-        hit = next((c for c in java_import_candidates(spec, roots) if c in present), None)
-        if hit and hit not in out:
-            out.append(hit)
-    return out
-
-
 def java_sql_units(pf: ParsedFile) -> CodeSqlUnits:
     return code_sql_units(pf, JAVA_ISLANDS, java_file_dialect(pf))
 
@@ -304,11 +286,9 @@ __all__ = [
     "LANG_JAVA",
     "java_callee",
     "java_file_dialect",
-    "java_import_candidates",
+    "java_import_specs",
     "java_imports",
     "java_package",
-    "java_resolve_imports",
-    "java_source_root",
     "java_sql_units",
     "java_string_value",
     "parse_java",

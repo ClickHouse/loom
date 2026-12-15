@@ -1687,6 +1687,25 @@ then. A text row of a file outside the prefixes is not re-read, and it stays lis
 the file is retired. Any other value, or a lane this build has no parser for, exits 2,
 and the flag is not taken with `--paths-file`, `--limit` or `--contract-facets`.
 
+**JVM files after an upgrade.** Some builds change what the index reads from Java and
+Kotlin files outside the stamp: files indexed before such a build keep the rows of their
+earlier read, only a later commit's re-read reaches some of them, and `code.coverage` and
+the Health tab show no state for it. Once every replica runs such a build, re-read them
+once per namespace at the namespace's watermark:
+
+```bash
+HEAD=$(docker exec loom-workers loom code stats --namespace "$NS" | awk '$1 == "git_head" {print $2}')
+git --git-dir var/code_repos/<name>.git ls-tree -r --name-only "$HEAD" | grep -E '\.(java|kt|kts)$' > /tmp/$NS-jvm.txt
+docker cp /tmp/$NS-jvm.txt loom-workers:/tmp/
+docker exec loom-workers loom code backfill --namespace "$NS" --commit "$HEAD" --no-fetch --embed \
+  --paths-file /tmp/$NS-jvm.txt
+```
+
+One run of this step after the newest build that owes it covers every earlier one. No
+answer shows whether it ran; when unsure, run it again, which is harmless. A build that
+resolves JVM imports owes this step: Java and Kotlin files indexed before it keep their
+earlier include edges.
+
 **Contract facts.** The [contract facts](../architecture/code-index-architecture.md#contract-facets)
 that tie a call in one repository to what another defines or publishes (HTTP client
 calls, IDL definitions and references, package manifests and imports) are outside the
