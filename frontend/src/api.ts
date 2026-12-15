@@ -639,7 +639,7 @@ async function send(
  *  that is not JSON (a proxy's page in place of Loom's answer) is an ApiError that says so,
  *  not the parser's words: the dashboard passes a SyntaxError through only for text the
  *  person typed or a file they picked. */
-async function readJson<T>(r: Response): Promise<T> {
+export async function readJson<T>(r: Response): Promise<T> {
   try {
     const body: unknown = await r.json();
     observe(body);
@@ -1254,37 +1254,6 @@ export async function getBudgetStatus(
 
 export type Visibility = "private" | "public";
 
-export interface SelfSignupResponse {
-  token: string;
-  namespace: string;
-  // Personal namespace + the explicit one — what the user now owns.
-  namespaces: string[];
-  org: string;
-  subject: string;
-  expires_at: string | null;
-}
-
-// Password sign-in: classic email-or-namespace + password → JWT.
-export interface LoginResponse {
-  token: string;
-  subject: string;
-  org: string;
-  namespaces: string[];
-  expires_at: string | null;
-}
-
-/** `org`: the org whose account signs in; empty for the org host's, else the default org. */
-export async function loginWithPassword(identifier: string, password: string, org = ""): Promise<LoginResponse> {
-  const r = await fetch("/v1/auth/login", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(org ? { identifier, password, org } : { identifier, password }),
-    signal: boundedSignal(),
-  });
-  if (!r.ok) throw await apiErrorFromResponse(r);
-  return readJson(r);
-}
-
 // Admin claim-release: revoke the grants on a namespace whose owner lost their token and
 // deactivate it. The name stays reserved.
 export interface ClaimReleaseResponse {
@@ -1292,27 +1261,6 @@ export interface ClaimReleaseResponse {
   namespace: string;
   previous_owner: string;
   grants_revoked: number;
-}
-
-/** Mint a JWT for a chosen namespace. Returns 404 if LOOM_SELF_SIGNUP=off. */
-export async function selfSignup(
-  namespace: string,
-  opts: { org?: string; ttl_days?: number; email?: string; password?: string } = {},
-): Promise<SelfSignupResponse | null> {
-  const body: Record<string, unknown> = { namespace };
-  if (opts.org) body["org"] = opts.org;
-  if (opts.ttl_days) body["ttl_days"] = opts.ttl_days;
-  if (opts.email) body["email"] = opts.email;
-  if (opts.password) body["password"] = opts.password;
-  const r = await fetch("/v1/auth/self-signup", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal: boundedSignal(),
-  });
-  if (r.status === 404) return null; // self-signup disabled
-  if (!r.ok) throw await apiErrorFromResponse(r);
-  return readJson(r);
 }
 
 export interface MyNamespaceEntry {
@@ -1680,3 +1628,4 @@ export * from "./api/facts";
 export * from "./api/tracker";
 export * from "./api/assistant";
 export * from "./api/skills";
+export * from "./api/signIn";

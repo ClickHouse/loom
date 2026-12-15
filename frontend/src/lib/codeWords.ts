@@ -95,8 +95,10 @@ export function whyCauseLines(causes: readonly string[]): string[] {
 }
 
 export const WHY_OPEN_PR = "Why is shown for merged PRs.";
-export const WHY_NEEDS_NEWER = "Why needs a newer server. Try again after the upgrade.";
-export const CATCH_UP_NEEDS_NEWER = "Catch up needs a newer server. Try again after the upgrade.";
+export const TRY_AFTER_UPGRADE = "Try again after the upgrade.";
+export const WHY_NEEDS_NEWER = `Why needs a newer server. ${TRY_AFTER_UPGRADE}`;
+/** The title of the Catch up tab on a server without `code.catch_up`, over `TRY_AFTER_UPGRADE`. */
+export const CATCH_UP_NEEDS_NEWER = "Catch up needs a newer server";
 export const PICK_SCOPE = "Pick a folder, file or symbol to see what merged there.";
 export const PICK_DATE = "Pick a date to see what merged since then.";
 export const PICK_COMMIT = "Enter a commit of 7 to 40 hex characters to see what merged since then.";

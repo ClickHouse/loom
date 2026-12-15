@@ -157,7 +157,8 @@ function StoredRows({ rows }: { rows: Record<string, unknown>[] }) {
 function Brief({ brief, merged, id }: { brief: ReviewBriefResponse; merged: boolean; id: CodeId }) {
   const symbols = brief.sections.symbols;
   const steps = symbols?.steps;
-  const stored = (brief.ignored_args ?? []).includes("order") || !steps;
+  // A server that does not order steps for reading names `order` ignored, or sends no steps.
+  const stored = (brief.ignored_args ?? []).includes("order");
   // A read of the linked runs that failed lists none: that says nothing of what is linked.
   const runsUnread = (brief.degraded ?? []).some((d) => d.endsWith("runs_unread"));
   return (

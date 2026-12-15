@@ -2,7 +2,7 @@
 // last caught up there, oldest first and by module, each pull request opening its review
 // brief. Loading the tab moves no position: only Mark as caught up keeps one, up to the
 // newest pull request the list showed, read up to the time the first page was read.
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Link } from "@clickhouse/click-ui/Link";
@@ -37,6 +37,7 @@ import {
   showNext,
   sinceHeader,
   truncationLead,
+  TRY_AFTER_UPGRADE,
 } from "../../lib/codeWords";
 import { utcDay } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
@@ -114,7 +115,8 @@ function keepRecent(namespace: string, scope: CatchUpScope): string[] {
   return next;
 }
 
-/** The newest pull request an answer lists, in the order the server lists them. */
+/** The newest pull request an answer lists by `(merged_at, pr_number)`, the pair the server's
+ *  catch-up position orders by. */
 function newestPr(a: CatchUpResponse): number {
   let newest: CatchUpPR | null = null;
   for (const g of a.groups) {
@@ -131,6 +133,14 @@ function newestPr(a: CatchUpResponse): number {
 }
 
 const prCount = (a: CatchUpResponse) => a.groups.reduce((n, g) => n + g.prs.length, 0);
+
+/** Whether a change to the scope field is a pick from its suggestions: a browser fills a
+ *  datalist pick as one replacement (`insertReplacementText`, or an event that is no
+ *  InputEvent), while each typed key is an InputEvent of its own. */
+function pickedSuggestion(e: ChangeEvent<HTMLInputElement> | undefined): boolean {
+  const native = e?.nativeEvent;
+  return native !== undefined && (!("inputType" in native) || native.inputType === "insertReplacementText");
+}
 
 /** What a read asked for: where it starts and where it ends ('' for the indexed head). */
 type Page = { since: string; until: string };
@@ -286,18 +296,21 @@ export function CatchUpTab({ id, onOpenPr }: { id: CodeId; onOpenPr: (pr: number
     return [...new Set(values)];
   }, [recent, modules, kind]);
 
-  const answer = shown?.answer ?? null;
+  // The list the body shows, and so the one Mark as caught up marks: none while the body asks
+  // for a date or a commit, says the server needs an upgrade or shows a failed read.
+  const listed = since !== null && !absent && error === null ? shown : null;
+  const answer = listed?.answer ?? null;
   const count = answer ? prCount(answer) : 0;
   const lastPr = answer ? newestPr(answer) : 0;
   const rowNav = useRowNav({ enabled: count > 0 });
 
   const mark = async () => {
-    if (!shown || marking) return;
+    if (!listed || marking) return;
     setMarking(true);
     try {
       // The list on screen, to the end its first page was read up to.
-      const until = shown.page.until || shown.answer.until_at;
-      const out = await codeCatchUp(id, { scope: shown.scope, since: shown.page.since, until, remember: true });
+      const until = listed.page.until || listed.answer.until_at;
+      const out = await codeCatchUp(id, { scope: listed.scope, since: listed.page.since, until, remember: true });
       if (out.remembered) {
         toast(markedCaughtUp(newestPr(out)), "ok");
         setMode("last");
@@ -329,7 +342,7 @@ export function CatchUpTab({ id, onOpenPr }: { id: CodeId; onOpenPr: (pr: number
   const commitProblem = commitDraft && !COMMIT.test(commitDraft) ? PICK_COMMIT : null;
 
   const runsRead = !(answer?.causes ?? []).includes("runs_unread");
-  const current = shown !== null && shown.key === queryKey;
+  const current = listed !== null && listed.key === queryKey;
 
   let body;
   if (!scope) {
@@ -337,11 +350,10 @@ export function CatchUpTab({ id, onOpenPr }: { id: CodeId; onOpenPr: (pr: number
   } else if (since === null) {
     body = <p className="text-sm text-text-muted">{mode === "date" ? PICK_DATE : PICK_COMMIT}</p>;
   } else if (absent) {
-    const [title, description] = CATCH_UP_NEEDS_NEWER.split(". ");
-    body = <ListState kind="empty" icon="history" title={title} description={description} />;
+    body = <ListState kind="empty" icon="history" title={CATCH_UP_NEEDS_NEWER} description={TRY_AFTER_UPGRADE} />;
   } else if (error !== null) {
     body = <ListState kind="error" things="what merged here" error={error} onRetry={() => setReads((n) => n + 1)} />;
-  } else if (!answer || !shown) {
+  } else if (!answer || !listed) {
     body = (
       <LoadingSkeleton label="Loading what merged here">
         <div className="space-y-2">
@@ -358,13 +370,20 @@ export function CatchUpTab({ id, onOpenPr }: { id: CodeId; onOpenPr: (pr: number
     body = (
       <div className="space-y-3" aria-busy={(busy && !current) || undefined}>
         <p className="m-0 text-sm">
-          {sinceHeader(answer.since_resolved, answer.since_at, shown.page.since, shown.scope, answer.coverage.receipts)}{" "}
+          {sinceHeader(
+            answer.since_resolved,
+            answer.since_at,
+            listed.page.since,
+            listed.scope,
+            answer.coverage.receipts,
+          )}{" "}
           <Link
             component="button"
             type="button"
             size="sm"
             onClick={() => {
-              setMode("date");
+              // As the Since choice does: the address names the start and the first page reads again.
+              pickSince("date");
               setFocusDate(true);
             }}
           >
@@ -436,10 +455,11 @@ export function CatchUpTab({ id, onOpenPr }: { id: CodeId; onOpenPr: (pr: number
             autoComplete="off"
             maxLength={512}
             value={draft}
-            onChange={(v) => {
+            onChange={(v, e) => {
               setDraft(v);
-              // A suggestion picked from the list reads at once.
-              if (suggestions.includes(v)) applyScope(scopeOf(kind, v));
+              // A suggestion picked from the list reads at once; a typed value waits for Show,
+              // so a folder typed past a suggestion is not read halfway.
+              if (pickedSuggestion(e) && suggestions.includes(v)) applyScope(scopeOf(kind, v));
             }}
           />
           <datalist id={listId}>

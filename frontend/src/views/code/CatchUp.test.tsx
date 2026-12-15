@@ -2,10 +2,18 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CatchUpPR, CatchUpResponse } from "../../api";
 import { toast, toastWithId } from "../../components/Toast";
-import { CATCH_UP_NEEDS_NEWER, NOT_INDEXED, PICK_SCOPE, PR_HISTORY_OFF, rememberWords } from "../../lib/codeWords";
+import {
+  CATCH_UP_NEEDS_NEWER,
+  NOT_INDEXED,
+  PICK_DATE,
+  PICK_SCOPE,
+  PR_HISTORY_OFF,
+  rememberWords,
+  TRY_AFTER_UPGRADE,
+} from "../../lib/codeWords";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
-import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import { CatchUpTab, NOTHING_TO_MARK, parseScope } from "./CatchUp";
 
 // The Catch up tab reads with `remember` off, so loading it moves no position; only Mark as
@@ -198,7 +206,8 @@ describe("the Catch up tab", () => {
   it("says a server without code.catch_up needs an upgrade, and offers Retry on a failure", async () => {
     queued = [new Response("{}", { status: 404 })];
     const { unmount } = tab();
-    expect(await screen.findByText(CATCH_UP_NEEDS_NEWER.split(". ")[0])).toBeInTheDocument();
+    expect(await screen.findByText(CATCH_UP_NEEDS_NEWER)).toBeInTheDocument();
+    expect(screen.getByText(TRY_AFTER_UPGRADE)).toBeInTheDocument();
     unmount();
 
     const user = userEvent.setup();
@@ -211,6 +220,72 @@ describe("the Catch up tab", () => {
     tab();
     await user.click(await screen.findByRole("button", { name: "Retry" }));
     expect(await screen.findByText("#830 Change 830")).toBeInTheDocument();
+  });
+
+  it("marks nothing while the list is not on screen", async () => {
+    const user = userEvent.setup();
+    tab();
+    await screen.findByText("#830 Change 830");
+    const markButton = screen.getByRole("button", { name: "Mark as caught up" });
+    expect(markButton).not.toHaveAttribute("aria-disabled", "true");
+
+    // A date not picked yet: the body asks for one, so the last list is not marked.
+    await user.click(screen.getByRole("button", { name: "A date" }));
+    expect(screen.getByText(PICK_DATE)).toBeInTheDocument();
+    expect(markButton).toHaveAttribute("aria-disabled", "true");
+
+    // A failed read shows its error, not the list before it.
+    queued = [
+      new Response(JSON.stringify({ code: "BACKEND_UNAVAILABLE", message: "down" }), {
+        status: 503,
+        headers: { "Content-Type": "application/json" },
+      }),
+    ];
+    await user.click(screen.getByRole("button", { name: "My last catch-up" }));
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(markButton).toHaveAttribute("aria-disabled", "true");
+    await user.click(markButton);
+    expect(bodies.some((b) => b.remember === true)).toBe(false);
+  });
+
+  it("picks an earlier date the way the Since choice does: in the address, from the first page", async () => {
+    const user = userEvent.setup();
+    const day = `${year}-12-01`;
+    window.history.replaceState(null, "", `/repositories?scope=prefix:server/tasks/&since=${day}`);
+    tab();
+    await screen.findByText("#830 Change 830");
+    base = answer({ truncated: true, next_since: `${year}-12-03 10:00:00` });
+    await user.click(screen.getByRole("button", { name: "My last catch-up" }));
+    await user.click(await screen.findByRole("button", { name: "show the next 200" }));
+    await waitFor(() => expect(bodies).toHaveLength(3));
+    expect(new URLSearchParams(window.location.search).get("since")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Pick an earlier date" }));
+    await waitFor(() => expect(bodies).toHaveLength(4));
+    expect(bodies[3]).toMatchObject({ since: day, until: "", remember: false });
+    expect(new URLSearchParams(window.location.search).get("since")).toBe(day);
+    expect(screen.getByLabelText("Date")).toHaveFocus();
+  });
+
+  it("reads a picked suggestion at once and a typed folder only on Show", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("loom_catch_up_scopes_v1", JSON.stringify({ "code-app": ["prefix:billing/"] }));
+    tab();
+    await screen.findByText("#830 Change 830");
+    const field = screen.getByLabelText("Folder");
+
+    // Typing passes through the suggestion billing/ and reads nothing on the way.
+    await user.clear(field);
+    await user.type(field, "billing/models/");
+    expect(bodies).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "Show" }));
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    expect(bodies[1]).toMatchObject({ prefix: "billing/models/" });
+
+    // A pick from the list is one replacement of the field's text.
+    fireEvent.input(field, { target: { value: "billing/" }, inputType: "insertReplacementText" });
+    await waitFor(() => expect(bodies).toHaveLength(3));
+    expect(bodies[2]).toMatchObject({ prefix: "billing/" });
   });
 
   it("opens a PR's brief from its row", async () => {
