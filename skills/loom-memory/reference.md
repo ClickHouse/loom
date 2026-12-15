@@ -59,6 +59,26 @@ through a redirect. When the namespace is being used as an object store,
   never remember a class of thing, `blacklist.add` the pattern — that is the
   in-band "refuse" verb and it also filters recall.
 
+## Recording a choice
+
+`category` and `scenario` key a decision: recording the same pair again supersedes the
+earlier record. One `decision.record` call:
+
+```json
+{
+  "namespace": "code-acme-uploads",
+  "category": "upload-retries",
+  "scenario": "How the upload client waits between retries after a 503",
+  "outcome": "Exponential backoff with full jitter, capped at 30 s",
+  "reasoning": "Clients on a fixed delay retry in step and hit the upstream together.",
+  "alternatives": [
+    "A fixed 5 s delay, because every client retries at the same moment",
+    "No retry, because most 503s from the upstream clear within seconds"
+  ],
+  "files": ["src/uploads/retry.py"]
+}
+```
+
 ## Changing a document someone else may change
 
 A person, another agent or a sync may write the document while you edit it.

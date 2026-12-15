@@ -81,8 +81,17 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "kept. This skill",
         ),
         Edit(
-            "nothing to read first; a Loom\ndefect is `improve-loom-for-my-repo`.",
-            "nothing to read first.",
+            "nothing\nto read first; a Loom defect is `improve-loom-for-my-repo`.",
+            "nothing\nto read first.",
+        ),
+        # The plugin's session start names the trunk and, under Codex, the run.
+        Edit(
+            "namespace the session start names;",
+            "namespace (`primary_namespace` on `code.repos`);",
+        ),
+        Edit(
+            "Name `run_id` only when the session start gives you one.",
+            "Name `run_id` only for a run your `run.begin` returned.",
         ),
         Edit(
             "the primer's `<namespace_guide>` (data its writers keep)",

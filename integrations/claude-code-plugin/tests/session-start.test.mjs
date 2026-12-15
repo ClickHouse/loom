@@ -3156,13 +3156,13 @@ test("Codex relays the questions' notice with the dashboard alone, is not told o
   );
   assert.match(
     text,
-    /# Loom: this session's run id is cx-s1; pass it as run_id to run\.complete, run\.progress and run\.intent\. Pass it to question\.ask only in a headless run; when your person is in this conversation, ask them here\./,
+    /# Loom: this session's run id is cx-s1; pass it as run_id to run\.complete, run\.progress, run\.intent and decision\.record\. Pass it to question\.ask only in a headless run; when your person is in this conversation, ask them here\./,
   );
   assert.doesNotMatch(await startSession(loom.url, dir, home, { client: "codex" }), /Loom records the answers/);
   // An unattended run asks with question.ask.
   const other = checkout(t);
   const ci = await startSession(loom.url, other.dir, other.home, { client: "codex", env: { CI: "true" } });
-  assert.match(ci, /run\.intent\. This run is unattended: ask with question\.ask, passing it\./);
+  assert.match(ci, /run\.intent and decision\.record\. This run is unattended: ask with question\.ask, passing it\./);
 });
 
 test("no question notice from a server that marks no row for the person, nor with the inbox line off", async (t) => {
