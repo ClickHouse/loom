@@ -41,6 +41,7 @@ from tests.integration.test_graph_links_at_current_value import (
     _revised_to,
     _rolled_back,
 )
+from tests.integration.test_graph_walk_support import _rows_read
 
 pytestmark = pytest.mark.oldest_clickhouse
 
@@ -857,18 +858,6 @@ async def test_a_neighbour_one_side_of_which_lost_its_row_keeps_the_other_alone(
     stated = [("ann", "like", 4, True), ("ann", "know", 3, False), ("bob", "own", 2, False)]
     await _rows_stating(ch, org, "one-side", stated, to_alice=("know",))
     assert await _neighbours(org, "one-side", 2) == [("ann", 3, "subject"), ("bob", 2, "object")]
-
-
-async def _rows_read(ch: Any, tag: str) -> int:
-    """`read_rows` of the largest statement sent under `tag`, from `system.query_log`."""
-    await ch.execute("SYSTEM FLUSH LOGS query_log")
-    (row,) = await ch.query_all(
-        "SELECT max(read_rows) AS read_rows FROM system.query_log"
-        " WHERE position(log_comment, {tag:String}) > 0 AND type = 'QueryFinish'"
-        " AND event_time > now() - INTERVAL 10 MINUTE",
-        params={"tag": tag},
-    )
-    return int(row["read_rows"])
 
 
 async def test_a_list_by_subject_reads_no_more_link_rows_as_the_namespace_grows(org, ch) -> None:

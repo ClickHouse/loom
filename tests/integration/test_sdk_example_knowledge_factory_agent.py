@@ -13,7 +13,6 @@ from functools import partial
 from types import ModuleType
 from typing import Any
 
-import httpx
 import pytest
 import pytest_asyncio
 
@@ -31,9 +30,6 @@ DEFINITION = "definition/active-account"
 SOURCE = "urn:loom:example:kf:data-dictionary"
 # Each turn's role, by turn name.
 TURNS = {"run_1": "reporter", "investigation": "curator", "run_2": "reporter"}
-# The `run.reliance` answer of each turn's run, read by `agent_run` before any test: the
-# cleanup test erases the run's namespaces, and the tests run in random order.
-RECEIPTS: dict[str, httpx.Response] = {}
 
 
 @pytest.fixture(scope="module")
@@ -56,10 +52,12 @@ async def agent_run(
         patch.setenv("PYTHONPATH", str(SDK))
         setup.code = await example.main(["run", *flags, *names])
     setup.result = read(setup.path)
+    # Each turn's receipts, read before any test: the cleanup test erases the run's
+    # namespaces, and the tests run in random order.
     if setup.code == 0:
         for name, role in TURNS.items():
             run_id = stage(setup.result, name)["agent_turn"]["run_id"]
-            RECEIPTS[name] = await past_rate_limit(
+            setup.receipts[name] = await past_rate_limit(
                 partial(setup.send, role, "run.reliance", run_id=run_id)
             )
     return setup
@@ -108,7 +106,7 @@ async def test_the_scripted_commands_reads_are_in_the_runs_receipts(agent_run: S
 
     def items(name: str) -> dict[tuple[str, str], list[str]]:
         """The versions the run of the turn `name` was served, by kind and key."""
-        answer = RECEIPTS[name]
+        answer = agent_run.receipts[name]
         assert answer.status_code == 200, answer.text
         got = answer.json()
         assert got["found"] is True
