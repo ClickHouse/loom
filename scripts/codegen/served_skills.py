@@ -180,6 +180,11 @@ SERVED: dict[str, dict[str, Served]] = {
                     "when the\n  session primer says your checkout is behind, report them",
                     "when your\n  checkout is at another commit, report them",
                 ),
+                (
+                    "(Claude Code needs no `run_id`; under Codex pass the run id from the "
+                    "session's context)",
+                    "(pass `run_id`: the id your `run.begin` returned)",
+                ),
             ),
         ),
         "reference.md": Served(

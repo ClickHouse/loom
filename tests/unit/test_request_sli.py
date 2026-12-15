@@ -1280,6 +1280,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # namespaces and the decisions of their answers: `identity: question_precedents_unverified`
         # and `identity: question_reads_unverified`)
         ("server/tasks/app/questions.py", "_reads", never),
+        # (the link and recording file count of a document in another namespace that a
+        # decision's quote cites: `identity: decision_source_unverified`)
+        ("server/memory/app/decision_trust.py", "_reads", never),
         # (the session start's out-of-date slot: none, and every memory stays in the pack)
         ("server/memory/app/event_ref_reads.py", "out_of_date_slot", never),
         # The memory is readable without guidance about its supporting source.
@@ -1414,9 +1417,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # The runs of other namespaces that Loom lists or names on its own (presence rows
         # and overlaps), and the caller's audience on their repositories: an unverified
         # verdict shows nothing of a run and refuses nothing, and is named in `degraded`
-        # (`identity: run_visibility_unverified`).
+        # (`identity: run_visibility_unverified`). The runs linked to a pull request,
+        # which the caller asked for, mark (`hides_answer`).
         ("server/tasks/app/run_visibility.py", "_reach", never),
-        ("server/tasks/app/run_visibility.py", "tiers", never),
+        ("server/tasks/app/run_visibility.py", "tiers", cond),
         # The SQL users whose grant covers a namespace are listed either way; this picks
         # whether their names are shown.
         ("server/insights/app/sql_access.py", "handle_insights_sql_access", never),

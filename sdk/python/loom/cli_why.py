@@ -19,10 +19,12 @@ numbers may name other lines: standard error says so, and `--json` adds
 repository, the path is the file's path in it, and the lines are read at the indexed
 commit.
 
-The answer names each pull request with the runs you can read linked to it: their goal,
-what they did and dropped, the decisions they recorded, their checks and the
-requirements no check covered. A run in a namespace you cannot read is not shown or
-counted. Then the decisions and constraints linked to the file. When no change can be
+The answer names each pull request with the runs linked to it that you read in full:
+their goal, what they did and dropped, the decisions they recorded, their checks and the
+requirements no check covered. A run whose namespace you cannot read, but whose presence
+you see (by default as a maintainer of the repository), is listed with its checks and
+"Details hidden" with whom to ask for read; any other is not shown or counted. Then the
+decisions and constraints linked to the file. When no change can be
 named, each reason is printed. A part of the answer that could not be read, such as the
 runs of the pull requests, is named on standard error. `--json` prints the server's
 answer as served, with `at_commit_refused` added as above.

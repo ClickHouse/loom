@@ -15,7 +15,8 @@ credential's, and `past_rate_limit_sync` does so for a blocking client.
 `past_admission_contention` sends a write again after a 503 `ADMISSION_CONTENDED`
 refuses it as contended. `as_person` runs an in-process handler call as a person's token.
 `letters_id` draws a random id of letters alone, for a value the server is to grade no
-sensitivity. `own_scip_batches` keeps a `code_scip_apply` pass to the uploads one org staged.
+sensitivity. `auth_on` tells whether the server checks bearers. `own_scip_batches`
+keeps a `code_scip_apply` pass to the uploads one org staged.
 """
 
 from __future__ import annotations
@@ -120,6 +121,13 @@ def letters_id() -> str:
     """A random id of 32 letters: a hexadecimal id with its digits written as the ten
     letters after `f`, so no run of digits in it reads as a card number."""
     return uuid.uuid4().hex.translate(_DIGITS_AS_LETTERS)
+
+
+async def auth_on(url: str) -> bool:
+    """Whether the server at `url` checks bearers: a read route answers 401 without one."""
+    async with httpx.AsyncClient(base_url=url, timeout=10.0) as c:
+        r = await c.get("/v1/me/service_accounts")
+    return r.status_code == 401
 
 
 def worker_history_orgs(client: Any, orgs: Iterable[str] | None = None) -> dict[str, int]:

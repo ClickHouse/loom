@@ -356,6 +356,15 @@ async def test_a_same_question_precedent_behind_three_others_is_listed_first(
     ]
 
 
+async def test_a_searched_precedent_says_where_it_came_from(world: World) -> None:
+    world.precedents = [_precedent(outcome="Build from source", origin="meeting")]
+    asked = await ask()
+    assert [(p.origin, p.check_flags) for p in asked.precedents] == [("meeting", [])]
+    # A poll serves the references the question stored, with no origin on the wire.
+    polled = await ask(question_id=asked.question_id, to=asked.inbox)
+    assert "origin" not in polled.model_dump(mode="json")["precedents"][0]
+
+
 async def test_the_same_question_with_other_options_keeps_its_score(world: World) -> None:
     # Recorded under this question's key, but choosing an option this ask does not offer.
     world.precedents = [_precedent(outcome="Build from source")]

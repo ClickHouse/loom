@@ -49,8 +49,8 @@ async def _history_reviews(
 async def _linked_runs(
     org: str, ns: str, rows: list[dict[str, Any]]
 ) -> dict[int, list[dict[str, Any]]]:
-    """The runs linked to each row's PR that the caller reads, by PR number, in the summary
-    form: one link read and one run read for the page, no checks or decisions. Empty for a
+    """The runs linked to each row's PR that the caller sees, by PR number, in the summary
+    form: one link read and the run reads for the page, no checks or decisions. Empty for a
     narrowed token, a namespace with no repository and a failed read
     (`run_links.linked_runs_in`)."""
     prs = [int(r["pr_number"]) for r in rows]

@@ -150,8 +150,8 @@ def set_next_hint(
     `conflict` names the peer the store now disagrees with and the update verb
     keyed by that peer's key; a third copy of the fact would not settle it.
     A `merge` the store has seen before (the row was already reinforced) names
-    `memory.pin`: the fact keeps arriving, so the agent may want it to outrank
-    its neighbours. A merge into another writer's row says the write's `relations`
+    `memory.set` with `pinned=true`: the fact keeps arriving, so the agent may want
+    it to outrank its neighbours. A merge into another writer's row says the write's `relations`
     were not linked (`relations_unlinked`). A first merge, a duplicate, a clear write:
     empty.
     """
@@ -180,8 +180,8 @@ def set_next_hint(
         hints.append(
             f"loom already holds this fact as {p.memory_key!r} and has now "
             "heard it more than once; nothing was written. If it should outrank its "
-            f"neighbours, memory.pin(memory_key={p.memory_key!r}, value=...) makes it a "
-            "write-time invariant."
+            f"neighbours, memory.set(memory_key={p.memory_key!r}, value=..., pinned=true) "
+            "keeps it over later conflicting writes."
         )
     return "verdict=merge: " + " ".join(hints) if hints else ""
 

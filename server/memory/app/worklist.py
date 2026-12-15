@@ -349,6 +349,7 @@ async def _rows(
                 used_count=used,
                 harm_count=harm,
                 state=evidence.get(str(r["id"]), "") if r["kind"] == EVIDENCE_CHANGED else "",
+                memory_type=str(r.get("memory_type") or ""),
             )
         )
     return totals, items

@@ -23,9 +23,11 @@ Code, Codex, a run of the Loom plugins, a workload agent) or with its output pip
 remembers nothing. `--remember` and `--no-remember` decide either way.
 
 Each pull request is printed under its module with its stored review brief's headline,
-the runs you can read linked to it (those past the server's bounds are counted), its
-decisions and its runs' checks. A run in a namespace you cannot read is not shown or
-counted. A part of the answer that could not be read is named on standard error.
+the runs linked to it that you read in full, and those whose presence you see (by
+default as a maintainer of the repository), with their checks and "Details hidden" (the
+linked runs past the server's bounds are counted), its decisions and its runs' checks. Any other run
+is not shown or counted. A part of the answer that could not be read is named on
+standard error.
 `--json` prints the server's answer as served.
 
 Exit 0 for every answer, an empty one included. Exit 2 when the command could not run:
@@ -294,7 +296,7 @@ def _pr_lines(pr: Mapping[str, Any], *, runs_read: bool) -> list[str]:
     runs = [r for r in pr.get("runs") or [] if isinstance(r, Mapping)]
     out.extend(f"  {text}" for text in runs_lines(runs))
     if left_out := int(pr.get("runs_left_out") or 0):
-        are = "run you can read is" if left_out == 1 else "runs you can read are"
+        are = "linked run is" if left_out == 1 else "linked runs are"
         out.append(f"    {left_out} more {are} not listed")
     elif not runs and runs_read:
         out.append(f"    {TEXT['no_readable_run']}")

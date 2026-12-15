@@ -187,9 +187,16 @@ export function decisionMaker(maker: string, runId = ""): string {
   return runId ? `${name}, run ${runId}` : name;
 }
 
-/** How a decision's answer reached Loom; "" for a value that names none. */
+/** How a decision's answer reached Loom; "" for a value that names none. A maker not known
+ *  ("") leaves its clause out: "answered by an agent". */
 export function answeredViaWords(via: string, maker: string): string {
-  return (ANSWERED_VIA[via] ?? "").replace("<maker>", maker);
+  const words = ANSWERED_VIA[via] ?? "";
+  return maker ? words.replace("<maker>", maker) : words.replace(" (<maker>)", "");
+}
+
+/** Whether `answeredViaWords` names the maker for this way of answering (an agent's). */
+export function viaNamesMaker(via: string): boolean {
+  return ANSWERED_VIA[via]?.includes("<maker>") ?? false;
 }
 
 export const QUESTION_STATUS_WORDS: Record<QuestionStatus, string> = {

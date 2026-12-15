@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 import pytest
 from loom import Agent, cli, cli_output, ops
+from loom._address import SERVER_PLACEHOLDER
 from loom.cli_fields import ANY_OP_KEYS, FieldError, FieldForm, build_body, forms, with_flags
 from loom.errors import AuthInsufficient
 
@@ -1380,7 +1381,7 @@ _AT_LEFT = (
     "https://ci#s3cret@loom.example",
     "https://loom.example/@team",
 )
-_WORD = ["--server", cli_output.SERVER_PLACEHOLDER]
+_WORD = ["--server", SERVER_PLACEHOLDER]
 
 
 def test_a_printed_command_never_shows_url_userinfo() -> None:
@@ -1405,7 +1406,7 @@ def test_a_printed_command_never_shows_url_userinfo() -> None:
         ("https://ci:s3cret@loom.example/base/?x=1#y", "https://loom.example/base/"),
     ):
         assert words(held) == ["--server", shown], held
-    assert cli_output.SERVER_PLACEHOLDER == "<server-url>"
+    assert SERVER_PLACEHOLDER == "<server-url>"
     unreachable = ("https://a:b@host:port", "ci:s3cret@loom.example", "ftp://a:b@host")
     for hidden in (*_AT_LEFT, *unreachable, "loom.example/?token=abc", "loom.example#abc"):
         assert words(hidden) == _WORD, hidden
@@ -1440,7 +1441,7 @@ def test_a_hint_never_prints_an_address_it_cannot_show(server: str, wire, capsys
     printed = capsys.readouterr()
     assert printed.out == ""
     assert printed.err == f"loom call: name an op or a /path (`{listing}` lists the ops)\n"
-    assert session_of(listing) == (None, cli_output.SERVER_PLACEHOLDER, "work")
+    assert session_of(listing) == (None, SERVER_PLACEHOLDER, "work")
     with pytest.raises(SystemExit):
         cli.main(["call", "memory.search", "qurey=x", "--org", "acme", "--server", server])
     refused = capsys.readouterr()
@@ -1463,7 +1464,7 @@ def test_the_placeholder_address_sends_no_request(wire, capsys, monkeypatch) -> 
     monkeypatch.setattr("socket.getaddrinfo", no_network)
     monkeypatch.setattr("socket.socket.connect", no_network)
     monkeypatch.setenv("LOOM_BASE_URL", "https://loom.example")
-    given = ["--server", cli_output.SERVER_PLACEHOLDER]
+    given = ["--server", SERVER_PLACEHOLDER]
     refusal = "loom call: Transport: base_url must be an http(s) URL with a host\n"
     for words in (["memory.search", "query=x"], ["/v1/memory.search"]):
         assert cli.main(["call", *words, *given]) == 1

@@ -1328,3 +1328,71 @@ def test_a_hidden_name_of_another_namespace_names_it() -> None:
         "('todo' is marked not an entity in this namespace)",
         "('todo' is marked not an entity in namespace alice)",
     ]
+
+
+def _transcript_text(spans: list[dict[str, Any]], bodies: str = "excerpt") -> str:
+    """The loom_search text for one hit of an uploaded transcript whose words `spans`
+    marks low, past the 200 characters its line shows."""
+    from server.knowledge.api.models_discussion import DiscussionHit, LowConfidenceSpan, Turn
+    from server.knowledge.api.models_knowledge import _SearchHit
+    from server.transport.mcp_tools import search_answer
+
+    content = "Ben: " + "we wait " * 30 + "then ship Rusk."
+    said = DiscussionHit(
+        kind="meeting",
+        title="Pricing review",
+        time_precision="turn",
+        recording_files=1,
+        confidence_available=True,
+        low_confidence_spans=[LowConfidenceSpan(**s) for s in spans],
+        turns=[
+            Turn(
+                turn_id=1,
+                speaker="Ben",
+                offset_start_ms=754_000,
+                char_start=0,
+                char_end=len(content),
+            )
+        ],
+        turn_count=1,
+        speakers=["Ben"],
+    )
+    hit = _SearchHit(
+        source_uri="uploads/pricing",
+        chunk_idx=0,
+        content=content,
+        tags=[],
+        distance=0.4,
+        similarity=0.6,
+    )
+    hit.discussion = said
+    payload = {
+        "memory": {"results": []},
+        "knowledge": {"results": [hit.model_dump()]},
+        "profile": {"results": []},
+        "conversations": {"results": []},
+    }
+    out = search_answer(payload, {"query": "q", "bodies": bodies}, "team", "")
+    # The structured result carries each span with its offset.
+    (structured,) = out["structuredContent"]["knowledge"]["results"]
+    assert structured["discussion"].get("low_confidence_spans", []) == spans
+    return out["content"][0]["text"]
+
+
+_RUSK = {"char_start": 255, "char_end": 259, "asr_confidence": 0.42, "offset_ms": 760_000}
+
+
+def test_a_transcript_hit_lists_its_low_confidence_words_after_its_line() -> None:
+    lines = _transcript_text([_RUSK]).splitlines()
+    at = next(i for i, line in enumerate(lines) if line.startswith("  - [uploads/pricing"))
+    # Read from the whole content, past the excerpt the line shows.
+    assert "Rusk" not in lines[at]
+    assert (
+        lines[at + 1]
+        == "    Low-confidence words, check the recording: Rusk at 12:40 into the recording"
+    )
+
+
+def test_no_span_or_no_body_prints_no_low_confidence_line() -> None:
+    assert "Low-confidence words" not in _transcript_text([])
+    assert "Low-confidence words" not in _transcript_text([_RUSK], bodies="none")

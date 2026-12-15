@@ -15,7 +15,6 @@ from typing import Any
 import pytest
 
 import server.auth.authz as authz
-import server.tasks.app.linked_runs as linked_runs_app
 from server.code.api.models_history import CodeCatchUpInput, CodeCatchUpOutput
 from server.code.app import catch_up, repo_scope, run_links
 from server.code.domain import catch_up as cu
@@ -34,6 +33,8 @@ from server.operations.dashboard import NOT_IN_DASHBOARD
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.tasks.api.models_run import LinkedRun
 from server.tasks.app.linked_runs import LinkedViews
+from server.tasks.domain.run_visibility import LINKED_PRESENCE_KEYS
+from tests.unit.test_linked_runs import FREE_TEXT, Reads, _head
 
 REAL_LINKED_RUNS = run_links.linked_runs
 
@@ -560,6 +561,53 @@ async def test_an_unreadable_linked_run_answers_as_no_link(wired, monkeypatch) -
     """The real views over one link in a namespace the caller cannot read, against no link
     at all: the same answer."""
     links: list[dict[str, Any]] = []
+    _real_links(monkeypatch, links)
+    Reads(monkeypatch, [], readable={"team-secret": False}, repository=REPOSITORY)
+    wired.repo.prs = [_pr(812, NOW - timedelta(days=1))]
+    links.append(_hidden_link())
+    hidden = _wire(await catch_up.handle_code_catch_up(_input()))
+    links.clear()
+    plain = _wire(await catch_up.handle_code_catch_up(_input()))
+    assert hidden == plain and hidden["groups"][0]["prs"][0]["runs"] == []
+    assert "run-hidden" not in str(hidden) and "team-secret" not in str(hidden)
+
+
+@pytest.mark.parametrize("maintainer", [True, False])
+async def test_a_maintainer_reads_the_presence_of_a_linked_run_it_cannot_read(
+    wired, monkeypatch, maintainer: bool
+) -> None:
+    """A run in a namespace the caller cannot read, which chose presence and named PR 812
+    itself: the repository's maintainer reads it in goal form as presence, its checks
+    summed up at the pull request and no decision of it read; a reader of the code index
+    alone gets the answer of a PR no run is linked to."""
+    links: list[dict[str, Any]] = []
+    _real_links(monkeypatch, links)
+    reads = Reads(
+        monkeypatch,
+        [_head("team-secret", "run-hidden")],
+        readable={"team-secret": False},
+        maintainer=maintainer,
+        repository=REPOSITORY,
+    )
+    wired.repo.prs = [_pr(812, NOW - timedelta(days=1))]
+    links.append(_hidden_link(link_source="explicit", link_presence="on"))
+    seen = _wire(await catch_up.handle_code_catch_up(_input()))
+    assert reads.decision_reads == []
+    (pr,) = seen["groups"][0]["prs"]
+    if not maintainer:
+        links.clear()
+        assert seen == _wire(await catch_up.handle_code_catch_up(_input()))
+        assert pr["runs"] == []
+        return
+    (run,) = pr["runs"]
+    assert run["presence_only"] is True and set(run) <= LINKED_PRESENCE_KEYS
+    assert "checks" not in run and "goal" not in run
+    assert pr["checks"] == {"passed": 1, "failed": 0, "names": ["pytest"]}
+    assert not [t for t in FREE_TEXT if t in str(seen)]
+
+
+def _real_links(monkeypatch: pytest.MonkeyPatch, links: list[dict[str, Any]]) -> None:
+    """The real `run_links.linked_runs` and builder over `links`, PR 812's."""
 
     async def for_prs(org: str, repo_id: str, prs: Any) -> list[dict[str, Any]]:
         return links
@@ -567,29 +615,23 @@ async def test_an_unreadable_linked_run_answers_as_no_link(wired, monkeypatch) -
     async def direct(org: str, repo_id: str, shas: Any) -> list[dict[str, Any]]:
         return []
 
-    async def nobody(org: str, ns: str, role: Role = Role.VIEWER, **_kw: Any) -> bool:
-        return False
-
     monkeypatch.setattr(run_links, "linked_runs", REAL_LINKED_RUNS)
     monkeypatch.setattr(run_links, "for_prs", for_prs)
     monkeypatch.setattr(run_links, "direct_for_shas", direct)
-    monkeypatch.setattr(linked_runs_app, "row_in_scope", nobody)
-    wired.repo.prs = [_pr(812, NOW - timedelta(days=1))]
-    links.append(
-        {
-            "pr_number": 812,
-            "namespace": "team-secret",
-            "run_id": "run-hidden",
-            "link_source": "trailer",
-            "link_actor": "human:eve",
-            "link_client": "codex",
-        }
-    )
-    hidden = _wire(await catch_up.handle_code_catch_up(_input()))
-    links.clear()
-    plain = _wire(await catch_up.handle_code_catch_up(_input()))
-    assert hidden == plain and hidden["groups"][0]["prs"][0]["runs"] == []
-    assert "run-hidden" not in str(hidden) and "team-secret" not in str(hidden)
+
+
+def _hidden_link(**over: Any) -> dict[str, Any]:
+    """A link of PR 812 to a run in `team-secret`, which the caller does not read."""
+    return {
+        "pr_number": 812,
+        "namespace": "team-secret",
+        "run_id": "run-hidden",
+        "link_source": "trailer",
+        "link_actor": "human:eve",
+        "link_client": "codex",
+        "link_presence": "off",
+        **over,
+    }
 
 
 async def test_decisions_come_from_the_prs_files_then_its_runs_at_most_five(wired) -> None:

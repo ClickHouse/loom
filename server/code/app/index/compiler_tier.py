@@ -811,7 +811,7 @@ async def restamp_current(
     (`_landed_by`), and leaves the stamp to a later pass until then: the previous build's
     apply worker records its batch applied before it moves the watermark, so the batch
     holds no restamp, and its move takes that version when ClickHouse's clock is not past
-    the row (rolling-upgrades rule 313)."""
+    the row (rolling-upgrades rule 315)."""
     from server.core.ch import own_write_reads
 
     org, ns = cfg.org, cfg.namespace

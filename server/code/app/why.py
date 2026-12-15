@@ -1,14 +1,15 @@
 """code.why: why lines of a file exist. The merged pull requests that last changed them,
 from a blame of the range over the PR history (`code.blame_range`, stage
 `last_touched`); the runs linked to those pull requests, and to the direct pushes among
-the range's commits, that the caller may read, each with its goal, summary, checks and
-decisions; and the decisions and constraints of the repository linked to the file.
+the range's commits, that the caller reads, each with its goal, summary, checks and
+decisions, or sees as presence, each with its presence fields alone; and the decisions
+and constraints of the repository linked to the file.
 
 The blame window starts at the PR history's oldest merge (the ledger horizon): a line
 last changed before it names no pull request, and the answer says so
-(`before_pr_history`). A linked run the caller cannot read is left out and not counted,
-so an answer whose only linked run is unreadable equals the answer for a pull request no
-run is linked to (`no_readable_run`)."""
+(`before_pr_history`). A linked run the caller neither reads nor sees as presence is left
+out and not counted, so an answer whose only linked run is such a run equals the answer
+for a pull request no run is linked to (`no_readable_run`)."""
 
 from __future__ import annotations
 
@@ -324,7 +325,7 @@ def _pr(c: dict[str, Any]) -> WhyPr:
 async def _linked(
     org: str, target: ReadableRepository, prs: list[int], direct: list[str]
 ) -> LinkedViews | None:
-    """The runs the caller reads linked to `prs` and to the direct pushes `direct`;
+    """The runs the caller sees linked to `prs` and to the direct pushes `direct`;
     None when the links or the runs could not be read."""
     try:
         return await run_links.linked_runs(

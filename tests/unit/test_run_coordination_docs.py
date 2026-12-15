@@ -77,6 +77,8 @@ ACTIONS: dict[str, list[str]] = {
 }
 BEFORE = {"runs": "## Before you start", "history": "## Before you start"}
 BEFORE_COLUMNS = ["Capability", "Needs", "Without it"]
+# The row both pages hold for reading another person's run in full.
+FULL_RUN_ROW = "Across people: a teammate's run in full (goal, summary, decisions, commands)"
 BEFORE_ROWS: dict[str, list[str]] = {
     "runs": [
         "Live state of a run",
@@ -84,8 +86,14 @@ BEFORE_ROWS: dict[str, list[str]] = {
         "Commits and PRs linked to merged pull requests",
         "Runs of a PR by number",
         "Across people: overlaps with a teammate's run in a namespace you do not read",
+        FULL_RUN_ROW,
     ],
-    "history": ["Reading order of a review brief", "Why a line exists", "Catch up on an area"],
+    "history": [
+        "Reading order of a review brief",
+        "Why a line exists",
+        "Catch up on an area",
+        FULL_RUN_ROW,
+    ],
 }
 # The hand-written Python SDK classes a cell may name, by module.
 PY_CLASSES = {
@@ -113,6 +121,7 @@ _SURFACE_SOURCES = (
     ROOT / "integrations" / "claude-code-plugin",
 )
 _ARCHITECTURE = DOCS / "architecture" / "run-coordination.md"
+_HOOKS = ROOT / "integrations" / "claude-code-plugin" / "hooks" / "HOOKS.md"
 # The dashboard's sidebar, which names each admin page, and the client of its admin routes.
 _SIDEBAR = ROOT / "frontend" / "src" / "layout" / "Sidebar.tsx"
 _ADMIN_API = ROOT / "frontend" / "src" / "api" / "admin.ts"
@@ -305,8 +314,15 @@ def test_before_you_start_rows() -> None:
 
 
 def test_settings_the_pages_name_exist() -> None:
-    # A client variable such as LOOM_RUN_ID is documented as a non-setting name.
-    known = {f"LOOM_{name.upper()}" for name in Settings.model_fields} | NON_SETTINGS_ENV
+    # A client variable such as LOOM_RUN_ID is documented as a non-setting name, and a
+    # coding plugin's (LOOM_RUN_LEDGER) in the first cell of a row of its hooks reference.
+    plugin = {
+        name
+        for line in _HOOKS.read_text().splitlines()
+        if line.startswith("| `LOOM_")
+        for name in re.findall(r"`(LOOM_[A-Z_]+)`", line.split("|")[1])
+    }
+    known = {f"LOOM_{name.upper()}" for name in Settings.model_fields} | NON_SETTINGS_ENV | plugin
     for page in [*PAGES.values(), _ARCHITECTURE]:
         named = set(re.findall(r"LOOM_RUN_[A-Z_]+", page.read_text()))
         assert named <= known, f"{page.name}: {sorted(named - known)}"

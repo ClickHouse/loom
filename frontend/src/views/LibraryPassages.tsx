@@ -34,7 +34,13 @@ import { NOT_ANSWERED, SINCE } from "../lib/pastTimeWords";
 import { Alert } from "../components/ui/Alert";
 import { BusyButton } from "../components/ui/BusyButton";
 import { DegradedNotes } from "../components/ui/DegradedNotes";
-import { DiscussionCitation, DiscussionCitationLink, discussionLabel } from "../components/DiscussionCitation";
+import {
+  DiscussionCitation,
+  DiscussionCitationLink,
+  DiscussionExcerpt,
+  discussionLabel,
+  LowConfidenceLine,
+} from "../components/DiscussionCitation";
 import { ExternalLink } from "../components/ui/ExternalLink";
 import { ListRow } from "../components/ui/ListRow";
 import { ListTime } from "../components/ui/ListTime";
@@ -577,7 +583,11 @@ export function LibraryPassages({
                       ))}
                     </span>
                     <span id={excerptId} className="mt-1 line-clamp-2 text-sm text-text-muted">
-                      {excerpt(h.content)}
+                      {said?.low_confidence_spans.length ? (
+                        <DiscussionExcerpt content={h.content} discussion={said} max={EXCERPT_CHARS} />
+                      ) : (
+                        excerpt(h.content)
+                      )}
                     </span>
                   </button>
                   {/* Beside the open button, never inside it: the row opens the document in
@@ -588,6 +598,7 @@ export function LibraryPassages({
                         Source date <ListTime time={dated} quiet />
                       </span>
                     )}
+                    {said && <LowConfidenceLine content={h.content} discussion={said} />}
                     {said && (
                       <DiscussionCitationLink
                         discussion={said}

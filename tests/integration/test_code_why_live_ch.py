@@ -5,8 +5,10 @@ its PR ledger row, and runs in a team namespace linked to the PR by `run.complet
 A reader of the team namespace and the code namespace gets the PR and each run whole: its
 person, goal, summary, checks and decisions with their alternatives, the goal of a run
 kept off the record left out with nothing else. A reader of the code namespace alone gets
-`no_readable_run`, nothing of the runs, and the answer a PR with no linked run gets. With
-PR history off the answer says so.
+`no_readable_run`, nothing of the runs, and the answer a PR with no linked run gets. Its
+admin, a maintainer of the repository, gets the presence of the one run begun with
+presence on, with its checks and nothing of its text. With PR history off the answer
+says so.
 
 Skips cleanly when LOOM_CH_HOST is unset.
 """
@@ -80,8 +82,9 @@ def _mirror(tmp_path: Path) -> tuple[Path, str, str]:
 
 
 @contextlib.contextmanager
-def _reader(org: str, *namespaces: str) -> Iterator[None]:
-    """In-process calls in this block act as a viewer of `namespaces`."""
+def _reader(org: str, *namespaces: str, admin: bool = False) -> Iterator[None]:
+    """In-process calls in this block act as a viewer of `namespaces`, or their admin
+    with `admin`."""
     from server.auth.context import current_auth, set_current_auth
     from server.auth.jwt import AuthInfo
     from server.operations.base import Role
@@ -92,7 +95,7 @@ def _reader(org: str, *namespaces: str) -> Iterator[None]:
             subject="reader@example.com",
             org=org,
             namespaces=namespaces,
-            roles=(Role.VIEWER,),
+            roles=(Role.ADMIN if admin else Role.VIEWER,),
             is_service_account=False,
         )
     )
@@ -166,7 +169,8 @@ async def ledger(
             )
         ],
     )
-    runs = {"full": f"run-why-{nonce}", "off": f"run-off-{nonce}"}
+    # `shown` is begun with presence on, the others with none.
+    runs = {"full": f"run-why-{nonce}", "off": f"run-off-{nonce}", "shown": f"run-on-{nonce}"}
     for kind, run_id in runs.items():
         off = kind == "off"
         await handle_run_begin(
@@ -180,6 +184,7 @@ async def ledger(
                 repo=REMOTE,
                 branch="fix/rounding",
                 metadata={"off_record": True} if off else {},
+                presence="on" if kind == "shown" else None,
             )
         )
         await handle_decision_record(
@@ -217,11 +222,11 @@ async def ledger(
     )
 
 
-async def _why(w: dict[str, Any], *namespaces: str) -> Any:
+async def _why(w: dict[str, Any], *namespaces: str, admin: bool = False) -> Any:
     from server.code.api.models_history import CodeWhyInput
     from server.code.app.why import handle_code_why
 
-    with _reader(w["org"], *namespaces):
+    with _reader(w["org"], *namespaces, admin=admin):
         return await handle_code_why(
             CodeWhyInput(org=w["org"], repo="acme/ledger", path=PATH, start_line=4, end_line=6)
         )
@@ -275,6 +280,35 @@ async def test_a_reader_of_the_code_alone_gets_no_readable_run(
         ["repo_not_indexed"],
         "",
     )
+
+
+@pytest.mark.asyncio
+async def test_a_maintainer_gets_the_presence_of_a_run_that_shows_it(
+    ledger: dict[str, Any],
+) -> None:
+    from server.tasks.domain.run_visibility import LINKED_PRESENCE_KEYS
+
+    w = ledger
+    out = await _why(w, w["trunk"], admin=True)
+    assert (out.verdict, out.causes) == ("found", [])
+    [run] = out.runs
+    shown = run.model_dump(mode="json")
+    assert (shown["run_id"], shown["presence_only"]) == (w["runs"]["shown"], True)
+    assert set(shown) <= LINKED_PRESENCE_KEYS
+    assert shown["checks"] == [{"name": "pytest", "latest": "pass", "streak": 1}]
+    # The nonce is in the run's id and namespace too: its texts are what must not show.
+    wire = json.dumps(out.model_dump(mode="json", exclude={"trace_run_id"}))
+    for text in (
+        "Fix the rounding",
+        "Rounded totals",
+        "the tax table",
+        "Round half to even",
+        "round half up",
+        "pytest tests/",
+        w["runs"]["full"],
+        w["runs"]["off"],
+    ):
+        assert text not in wire, text
 
 
 @pytest.mark.asyncio

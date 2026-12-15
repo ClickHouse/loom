@@ -17,7 +17,15 @@ from loom import cli_docs_check as check
 from loom.cli_docs import CLI_TEXT
 
 from tests.unit.cli_notes import NOTED, NOTES
-from tests.unit.docs_cli import ScriptedServer, Wire, checkout, docs, wiring
+from tests.unit.docs_cli import (
+    NoRepository,
+    ScriptedServer,
+    Wire,
+    checkout,
+    docs,
+    holds_user_info,
+    wiring,
+)
 
 COMMIT = "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0"
 ORIGIN = "https://example.com/acme/widgets.git"
@@ -681,6 +689,22 @@ def test_an_unknown_repository_exits_2(
     code, _, err = docs(capsys, "check", "--changed", "main")
     assert code == 2
     assert err.count("unknown to this server, or you cannot read it") == 1
+
+
+@pytest.mark.parametrize("mode", [("--changed", "main"), ("--local", "docs")])
+def test_the_checkouts_repository_is_asked_for_and_named_without_its_origins_user_info(
+    wired: Wire, branch: Path, capsys: pytest.CaptureFixture[str], mode: tuple[str, ...]
+) -> None:
+    """Fails when the `repo` sent to `code.repos`, or the line that names a repository
+    the server does not know, holds the user info of the origin's URL."""
+    origin = ORIGIN.replace("://", "://ci:made-up@")
+    subprocess.run(["git", "remote", "set-url", "origin", origin], cwd=branch, check=True)
+    server = wired(NoRepository())
+    code, out, err = docs(capsys, "check", *mode)
+    assert (code, out) == (2, "")
+    assert [sent["repo"] for sent in server.sent("code.repos")] == [ORIGIN]
+    assert err == f"loom docs check: {ORIGIN}: unknown to this server, or you cannot read it\n"
+    assert not holds_user_info(server, out, err)
 
 
 def test_a_shallow_clone_without_the_base_exits_2(

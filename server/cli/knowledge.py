@@ -14,12 +14,12 @@ registered ClickHouse sources over a running server
 from __future__ import annotations
 
 import argparse
-import shlex
 import sys
 import time
 from typing import TYPE_CHECKING, Any
 
 from server.cli._ch import dry_run_orgs, run_connected
+from server.cli._client import option, printed_command, session_words
 from server.cli.knowledge_query_history import register_knowledge_query_history_cli
 from server.cli.knowledge_schema_checks import register_knowledge_schema_checks_cli
 from server.cli.knowledge_source import register_knowledge_source_cli
@@ -111,8 +111,9 @@ def _cmd_sync(args: argparse.Namespace) -> int:
         )
         if held:
             # The source list names each held file with the hash results are recorded under.
-            listing = f"loom knowledge source list --namespace {shlex.quote(args.namespace)}"
-            print(f"held files: {listing}")
+            listing = ["loom", "knowledge", "source", "list"]
+            listing += option("--namespace", args.namespace)
+            print(f"held files: {printed_command(listing, session_words(args))}")
         for line in result.errors:
             print(f"error: {line}", file=sys.stderr)
         await _record(args.namespace, started, result)

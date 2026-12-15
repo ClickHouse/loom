@@ -3442,6 +3442,11 @@ settings:
   # rather than flood the embedder. [live]
   # knowledge_ingest_max_chunks: 20000
 
+  # Confidence (0 to 1) below which an uploaded transcript's words or turns are reported
+  # as low confidence beside the text; marks are made when the transcript is stored.
+  # [live]
+  # knowledge_transcript_low_confidence: 0.6
+
   # --- timeouts, budgets and caches ---
 
   # Seconds the repository-docs read for a brief may take. [live]
@@ -6706,9 +6711,9 @@ settings:
   # make a run read stuck (reason repeated_failure; 0 = off). [live]
   # run_stuck_fail_streak: 3
 
-  # Advertised in GET /v1/health as run_intent_hook, for a coding plugin to call
-  # run.intent before the first edit of a file only while it is on. No plugin calls
-  # run.intent, and the op answers either way. [live]
+  # Whether the coding plugins call run.intent before the first edit of a file,
+  # advertised in GET /v1/health as run_intent_hook; the plugins read it at session
+  # start. Off: they record the path after the edit. The op answers either way. [live]
   # run_intent_hook_enabled: true
 
   # Who sees the presence of runs in namespaces they cannot read, which shows at most

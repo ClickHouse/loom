@@ -414,6 +414,8 @@ export default function App() {
             rememberKinds(mine);
           } catch {
             /* fail-quiet: the default namespace alone */
+          } finally {
+            useStore.setState({ membershipSettled: true });
           }
           const land = authOffLanding(
             linkedNamespace(),
@@ -509,6 +511,8 @@ export default function App() {
           rememberKinds(mine); // the next visit's deep link knows its kind
         } catch {
           /* fail-quiet: fall back to the JWT claim alone */
+        } finally {
+          useStore.setState({ membershipSettled: true });
         }
         // A link's namespace opens when the account can read it, and is never saved as the
         // pick. One it cannot read leaves the page on the namespace a visit without the

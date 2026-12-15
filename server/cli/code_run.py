@@ -12,11 +12,22 @@ from collections.abc import Coroutine, Iterator
 from typing import Any
 
 from server.cli._ch import connect_declared, disconnect, reads
+from server.cli._client import printed_command, session_words
 from server.cli._proc import TERMINATED_EXIT, Terminated, cancel_on_sigterm
 from server.code.app.index.repo_modes import repo_umask
 from server.core.retirement import unfinished
 
 log = logging.getLogger("loom.cli.code")
+
+# The options that select the code namespace a `loom code` command acts on.
+_CODE_OPTIONS = (("--org", "org"), ("--namespace", "namespace"))
+
+
+def code_command(args: argparse.Namespace, *words: str) -> str:
+    """`loom code <words>` as a command prints it for the person to run next, with the
+    `--org` and `--namespace` the run was given: without them the printed command acts
+    on the deployment's default code namespace. Nothing for one read from the settings."""
+    return printed_command(["loom", "code", *words], session_words(args, _CODE_OPTIONS))
 
 
 def _identity(args: argparse.Namespace) -> tuple[str, str]:

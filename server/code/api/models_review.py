@@ -72,7 +72,8 @@ class CodeReviewBriefInput(_CodeIdentity, _PrPostImage):
     risk, rationale; full: + blame, qa); `sections` narrows further; a positive
     `token_budget` limits the returned rows; `order: reading` adds the served symbol rows
     as steps in call order. `runs` lists the runs linked to the PR that the caller reads,
-    with their checks, requirement coverage and decisions."""
+    with their checks, requirement coverage and decisions, and those it sees as presence,
+    with their checks and requirement coverage alone."""
 
     # The PR to brief; 0 = find it by `merge_sha`. Required with `open`. A PR merged
     # after the commit the namespace indexes answers `missing`, as an unknown PR.
@@ -246,7 +247,9 @@ class CodeReviewBriefOutput(BaseModel):
     # The runs linked to the PR (by the run naming it, a `Loom-Run:` trailer, its branch or
     # its head) in namespaces the caller reads, ordered by start, at most 10: each with its
     # summary, its requirements and whether checks cover them, its check results and its
-    # 10 newest decisions. Empty when no brief was found, for a token narrowed below the
+    # 10 newest decisions. A run the caller sees as presence (`presence_only`) carries its
+    # requirement ids with their coverage and its checks' names, latest results and
+    # streaks alone. Empty when no brief was found, for a token narrowed below the
     # namespace, for a namespace with no repository configured, and when the read failed
     # (`degraded` names `runs_unread`).
     runs: list[LinkedRun] = Field(default_factory=list)

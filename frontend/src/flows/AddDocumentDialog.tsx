@@ -51,6 +51,7 @@ import {
   type IngestPhase,
   ingestFile,
   ingestStep,
+  stopFoundPublished,
   tagsFrom,
   titleFromName,
 } from "../lib/fileIngest";
@@ -657,7 +658,7 @@ export function AddDocumentDialog({
     setStopping(true);
     try {
       const r = await cancelIngestion(identity, jobId);
-      if (published(r)) onAdded();
+      if (stopFoundPublished(r)) onAdded();
       toast(stopped(sourceUri.trim(), r), "info");
     } catch (e) {
       // The follow is stopped and the cancel may or may not have landed.
@@ -1006,13 +1007,11 @@ function PastedTextHold({
 }
 
 /** What a Stop came to: a running job only stops before it publishes, and one that ended
- *  meanwhile stays as it ended. */
+ *  or published meanwhile stays as it is. */
 function stopped(uri: string, r: IngestCancelResult): string {
   if (!r.found) return `${uri} has no ingestion to stop`;
   if (r.cancelled) return r.state === "processing" ? `Stopping ${uri} before it publishes` : `Stopped ${uri}`;
-  if (published(r)) return `${uri} was already added`;
+  if (stopFoundPublished(r)) return `${uri} was already added`;
   if (r.state === "failed") return `${uri} had already failed`;
   return `${uri} was already stopped`;
 }
-
-const published = (r: IngestCancelResult) => r.found && (r.state === "ready" || r.state === "partial");

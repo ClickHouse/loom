@@ -1094,6 +1094,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_INGEST_MAX_PASS_SECONDS` | `int` | `900` |  | Seconds one pass, which runs one job, may take before it is cancelled: the extractor's timeout plus embedding the largest source. A job cut off runs again from its start and counts toward its attempts. |
 | `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` | `int` | `5` |  | Attempts a job gets after a transient failure (a provider or store outage) before it fails for good. |
 | `LOOM_KNOWLEDGE_INGEST_MAX_CHUNKS` | `int` | `20000` | live | Most chunks one source may publish; a larger extraction fails with `too_large` rather than flood the embedder. |
+| `LOOM_KNOWLEDGE_TRANSCRIPT_LOW_CONFIDENCE` | `float` | `0.6` | live | Confidence (0 to 1) below which an uploaded transcript's words or turns are reported as low confidence beside the text; marks are made when the transcript is stored. |
 
 ### Timeouts, budgets and caches
 
@@ -2234,7 +2235,7 @@ The task inbox workers and what run.complete does to a run's rows.
 | --- | --- | --- | --- | --- |
 | `LOOM_RUN_STUCK_IDLE_SECONDS` | `int` | `1800` | live | Seconds with an open turn and no activity after which a run reads as stuck (reason idle); 0 turns the rule off. |
 | `LOOM_RUN_STUCK_FAIL_STREAK` | `int` | `3` | live | Failing results (fail or error) of one check name in a row, over its 50 newest, that make a run read stuck (reason repeated_failure; 0 = off). |
-| `LOOM_RUN_INTENT_HOOK_ENABLED` | `bool` | `True` | live | Advertised in GET /v1/health as run_intent_hook, for a coding plugin to call run.intent before the first edit of a file only while it is on. No plugin calls run.intent, and the op answers either way. |
+| `LOOM_RUN_INTENT_HOOK_ENABLED` | `bool` | `True` | live | Whether the coding plugins call run.intent before the first edit of a file, advertised in GET /v1/health as run_intent_hook; the plugins read it at session start. Off: they record the path after the edit. The op answers either way. |
 | `LOOM_RUN_PRESENCE_SCOPE` | `'maintainers' \| 'readers' \| 'off'` | `'maintainers'` | live | Who sees the presence of runs in namespaces they cannot read, which shows at most the person, agent, client, namespace, branch, files and symbols, state, check results, open questions and PR numbers of an active run, and the start, outcome and requirement ids of a run linked to a PR; never goals, summaries, replies or commands. "maintainers" (admins of the repository's code namespace; its other readers get anonymous overlaps), "readers" (every reader of its code index, who then sees unpushed branch names and paths) or "off". No one outside a restricted namespace sees its runs. Advertised in GET /v1/health as run_presence_scope. |
 
 ### Questions

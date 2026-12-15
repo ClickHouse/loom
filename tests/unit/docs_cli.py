@@ -47,6 +47,40 @@ class ScriptedServer:
         return self.bodies.get(op, [])
 
 
+class NoRepository(ScriptedServer):
+    """A server that knows no repository: `code.repos` lists none, and `knowledge.covering`
+    and `knowledge.list` answer the check of an unknown repository, which names the `repo`
+    sent in the server's words. Any other op answers as scripted."""
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        op = request.url.path.removeprefix("/v1/")
+        body = json.loads(request.content)
+        ref = body.get("repo") or ""
+        note = f"{ref}: not checked: unknown to this server, or you cannot read it"
+        check = {"repo": ref, "state": "not_checked", "reason": "unknown", "note": note}
+        covering = {"repo": ref, "code_namespace": "", "rows": [], "total": 0, "checked": check}
+        answers: dict[str, dict[str, Any]] = {
+            "code.repos": {"repos": []},
+            "knowledge.covering": covering,
+            "knowledge.list": {"rows": [], "checked": [check] if ref else [], "next_cursor": None},
+        }
+        if op not in answers:
+            return super().__call__(request)
+        self.bodies.setdefault(op, []).append(body)
+        return httpx.Response(200, json=answers[op])
+
+
+# The parts of the user info `ci:made-up@`, which a test puts before the host of an origin.
+USER_INFO_MARKS = ("ci:", "ci@", "made-up")
+
+
+def holds_user_info(server: ScriptedServer, *texts: str) -> bool:
+    """Whether a body `server` was sent, or one of `texts`, holds a part of the user info
+    `ci:made-up@`."""
+    said = (json.dumps(server.bodies), *texts)
+    return any(mark in text for text in said for mark in USER_INFO_MARKS)
+
+
 Wire = Callable[[ScriptedServer], ScriptedServer]
 
 

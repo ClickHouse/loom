@@ -37,6 +37,7 @@ from server.memory.api.models_common import (
     without_unscoped_fields,
 )
 from server.memory.api.models_instructions import InstructionRef
+from server.memory.api.models_trust import DecisionTrustOptional, QuoteOut, without_unset_trust
 from server.memory.api.models_upstream import UpstreamChange
 from server.memory.domain import memory_stage
 from server.memory.domain.code_change import CodeState
@@ -142,7 +143,7 @@ class CodeLink(BaseModel):
     was_symbol: str = ""
 
 
-class MemoryGetOutput(ProjectedRow, PastTimeItem):
+class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional):
     # `_projection` (a ProjectedRow) is the requested field
     # whitelist (plus `found` / `unchanged`, and `resolved_from` when set), or None =
     # every field. This row's own serializer drops two unset optionals first.
@@ -175,6 +176,7 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
             without_past_time_fields(data, "coverage")
         elif self.coverage is None:
             data.pop("coverage", None)
+        without_unset_trust(data, self)
         # Then the caller's field whitelist, when one was sent.
         return _project_fields(data, self._projection)
 
@@ -230,8 +232,8 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
     temporal_anchor: datetime | None = None
     # How precisely the source pinned `temporal_anchor`, 0..1; 0 = unscored.
     temporal_confidence: float = 0.0
-    # True when the row was saved with `memory.pin`: a write that does not pin never
-    # replaces it (409 PINNED_CONFLICT).
+    # True when the row was saved pinned (`pinned=true` or `memory.pin`): a write that
+    # does not pin never replaces it (409 PINNED_CONFLICT).
     pinned: bool = False
     # Who wrote the live version (`human:<subject>` / `process:<subject>`) and how
     # the content entered memory (asserted | extracted | observed | derived |
@@ -274,6 +276,13 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
     upstream_changes: list[UpstreamChange] = Field(default_factory=list)
     # How many more changes there are than `upstream_changes` lists.
     upstream_changes_more: int = 0
+    # The outcome quote of a mined decision with its turn, speaker, offset and link; null
+    # for a recorded decision and one mined before quotes were recorded. Left out, with
+    # `source_gone`, for a row that is no decision.
+    quote: QuoteOut | None = None
+    # True for a decision mined from a document that was removed, kept because a person
+    # stood behind it: its quotes can no longer be checked.
+    source_gone: bool = False
     # For a `status='superseded'` row, the memory_id of the row
     # that replaced it ('' otherwise) — the bundle turns it into a
     # `supersedes` edge on the newer row.
@@ -490,7 +499,11 @@ class MemorySetInput(_Identity):
     # interval. Read paths drop a row past its valid_to the way they drop one
     # past expires_at.
     valid_to: datetime | None = None
-    pinned: bool = False  # True when written via memory.pin (explicit-save)
+    pinned: bool = Field(
+        default=False,
+        description="Keep a standing fact ('always remember X') over later conflicting "
+        "writes; default false.",
+    )
     # Call the namespace's classify_endpoint to derive memory_type from `value`.
     # Classifier wins iff non-empty and inside tag_registry; else caller's value. Fail-open.
     classify: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
@@ -556,8 +569,8 @@ class MemorySetInput(_Identity):
 
 class MemorySetOutput(BaseModel):
     version: int  # nanosecond version assigned by the server
-    # True when the stored row is pinned: a `memory.pin`, or a restatement of a
-    # pinned row.
+    # True when the stored row is pinned: a write with `pinned=true`, or a restatement
+    # of a pinned row.
     pinned: bool = False
     memory_id: str = ""  # UUID assigned to this insert; usable with memory.get_by_id
     # SHA-256 of the just-written value; usable as if_match_sha256 on next write.
@@ -595,7 +608,8 @@ class MemorySetOutput(BaseModel):
     # holds. Empty on `clear`.
     peers: list[MemorySetPeer] = Field(default_factory=list)
     # A short machine hint naming the op to reach for: memory.update(key) on a
-    # conflict, memory.pin on a merge the store has seen before, "" otherwise.
+    # conflict, memory.set with pinned=true on a merge the store has seen before, ""
+    # otherwise.
     next: str = ""
     # True when this call wrote nothing: a `merge` (the store already held the
     # fact; its row was reinforced instead) or a dry run.
@@ -1017,7 +1031,7 @@ class MemoryListInput(_Identity):
     known_version: int | str | None = None
 
 
-class _MemoryListEntry(ProjectedRow, PastTimeItem):
+class _MemoryListEntry(ProjectedRow, PastTimeItem, DecisionTrustOptional):
     # See MemoryGetOutput._projection; `memory_key` always rides.
     @model_serializer(mode="wrap")
     def _omit_past_time_fields_and_project(
@@ -1032,6 +1046,7 @@ class _MemoryListEntry(ProjectedRow, PastTimeItem):
         if not self.instruction_refs:
             data.pop("instruction_refs", None)
         without_unscoped_fields(data)
+        without_unset_trust(data, self)
         return _project_fields(data, self._projection)
 
     memory_key: str
@@ -1212,7 +1227,7 @@ class MemoryGetByIdInput(BaseModel):
     omit_high_value: bool = False
 
 
-class MemoryGetByIdOutput(PastTimeItem):
+class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional):
     @model_serializer(mode="wrap")
     def _omit_past_time_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
@@ -1223,7 +1238,7 @@ class MemoryGetByIdOutput(PastTimeItem):
         if not self.upstream_changes:
             data.pop("upstream_changes", None)
             data.pop("upstream_changes_more", None)
-        return data
+        return without_unset_trust(data, self)
 
     # False when no live row carries this id in the org, the caller cannot read its
     # namespace, or it can read more than one holding it (a restored namespace keeps the
@@ -1258,7 +1273,7 @@ class MemoryGetByIdOutput(PastTimeItem):
     valid_at: datetime | None = None
     # End of the fact's stated validity; None = open interval.
     valid_to: datetime | None = None
-    # True when the row was saved with `memory.pin`.
+    # True when the row was saved pinned.
     pinned: bool = False
     # SHA-256 of the live value (canonical JSON); pass back as if_match_sha256
     # on the next memory.update_by_id for a no-clobber update.
@@ -1297,6 +1312,13 @@ class MemoryGetByIdOutput(PastTimeItem):
     upstream_changes: list[UpstreamChange] = Field(default_factory=list)
     # How many more changes there are than `upstream_changes` lists.
     upstream_changes_more: int = 0
+    # The outcome quote of a mined decision with its turn, speaker, offset and link; null
+    # for a recorded decision and one mined before quotes were recorded. Left out, with
+    # `source_gone`, for a row that is no decision.
+    quote: QuoteOut | None = None
+    # True for a decision mined from a document that was removed, kept because a person
+    # stood behind it: its quotes can no longer be checked.
+    source_gone: bool = False
 
 
 class MemoryUpdateByIdInput(BaseModel):

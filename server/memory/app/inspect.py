@@ -45,6 +45,7 @@ from server.memory.api.models_inspect import (
     MemoryInspectOutput,
 )
 from server.memory.app import extraction_policy
+from server.memory.app.decision_trust import apply_page_trust
 from server.memory.app.exposure_ledger import record_exposure
 from server.memory.app.finding_evidence import IDENTITY, revisions_for
 from server.memory.app.search import pg_validation
@@ -202,6 +203,14 @@ class _Inspect:
                 )
                 for r in newest
             ]
+            # A listed decision's trust fields, one read for the sample.
+            await apply_page_trust(
+                i.org,
+                [
+                    (row, {**r, "memory_id": str(r["id"])})
+                    for row, r in zip(out.newest, newest, strict=True)
+                ],
+            )
         out.complete = self.published and counted and len(out.newest) >= out.live_rows
         return out
 
