@@ -331,7 +331,9 @@ reports a state; it never stops, reassigns or messages a run.
   only where the namespace records conversations; the checks its shell calls ran
   ([checks](#checks)); and the commits and pull request they made
   ([commits and pull requests](#commits-and-pull-requests)). A session off the record
-  reports only its turn and wait.
+  reports only its turn and wait. The person's answer to a question the agent asked in
+  the session is also recorded as the run's decision
+  ([client coverage of questions](tasks-and-decisions.md#client-coverage)).
 - The Codex plugin does the same for its `cx-<session_id>` run, but reports no wait on a
   question asked in the session: Codex has no event for it. An interrupted turn needs
   Codex 0.150 or later. Codex tells its hooks no exit status, so its checks come from

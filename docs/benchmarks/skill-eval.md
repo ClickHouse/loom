@@ -5,14 +5,15 @@ skill says what goes where: a claim is one plain-text `memory.set` under a reada
 document goes to knowledge with a short pointer row, a table of things with identity is
 records, a lease is working memory, and a revision rewrites the same key. The eval runs a
 task, grades the namespace with `namespace.audit`, and treats any critical finding as a
-failure.
+failure. Three more tasks grade where a Codex agent asks a question it cannot decide alone,
+from the session's calls and reply ([questions in a Codex session](#questions-in-a-codex-session)).
 
 ## The pieces
 
 | Piece             | Where                                                | What                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | ----------------- | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Task briefs       | `bench/skill_eval/tasks/*.md`                        | Five briefs. Three tempt the anti-patterns: an alert investigation with a long log, snippets, a table, a lease and a large model to keep (`sre_alert_investigation`); a batch of PRs with structured fields (`pr_review_batch`); a note revised twice (`research_note_revisions`). The fourth holds a fact another person wrote that has gone out of date (`shared_fact_report`), and the fifth asks about a note kept for the current branch (`branch_note_recall`). Each names its namespace and says it will be audited. |
-| Runner            | `bench/skill_eval.py`                                | Runs the task (`--runner claude-code`, `codex`, `manual`, `replay`), then `namespace.audit` (one-hour window, 5 samples), then the shape counters; writes the result JSON.                                                                                                                                                                                                                                                                                                                                                  |
+| Runner            | `bench/skill_eval.py`                                | Runs the task (`--runner claude-code`, `codex`, `manual`, `replay`), then `namespace.audit` (one-hour window, 5 samples), then the shape counters; writes the result JSON. A `grade: calls` task is graded by the Codex session's calls and reply instead.                                                                                                                                                                                                                                                                  |
 | Recorded agents   | `bench/skill_eval/replays/{bad,good}_agent.jsonl`    | `{op, body}` streams. The bad agent double-encodes values, uses hash keys and polls a lease stored as a memory; the good one follows the [investigation agent memory](../guides/investigation-agent-memory.md) guide.                                                                                                                                                                                                                                                                                                       |
 | Plugin eval suite | `integrations/claude-code-plugin/evals/loom-memory/` | The same briefs as `claude plugin eval` cases, graded from the tool trace against a mocked Loom server (`evals/mocks/loom/`).                                                                                                                                                                                                                                                                                                                                                                                               |
 | Unit test         | `tests/unit/test_skill_eval.py`                      | Runs both replays through the runner against a fake Loom whose audit uses the handler's own classifiers: bad fails with the expected codes, good passes. Also pins the task list and the eval prompts' bodies.                                                                                                                                                                                                                                                                                                              |
@@ -21,6 +22,10 @@ Each brief's front matter carries `task`, `namespace`, `agent` and `traps` (the
 anti-patterns it tempts). The runner substitutes `$ORG`, `$NAMESPACE` and `$AGENT` in a
 replay stream so one recording runs in any org. A stream line may carry `task`: the
 runner applies such a line for that task alone, and a line without one for every task.
+
+Three more briefs carry `grade: calls`: `question_unattended`, `question_attended` and
+`question_notice_relay`. They need a Codex session and are not counted among the five
+above.
 
 `shared_fact_report` and `branch_note_recall` are run as plugin eval cases and graded
 by those cases' graders alone, listed under "The plugin eval suite" below. The runner
@@ -96,6 +101,32 @@ claude -p --plugin-dir integrations/claude-code-plugin \
 
 `--runner codex` runs `codex exec` with the same server wiring; the Codex plugin, when
 installed, supplies the skills.
+
+### Questions in a Codex session
+
+The question tasks grade where a Codex agent asks a person for a choice it cannot make
+alone: in the conversation while the person attends it, with `question.ask` only in a
+headless run, and never answering a question meant for the person. Each runs with the
+Codex plugin installed and its hooks trusted, so the session start tells the agent its run
+id and where to ask, and with a token that signs in as a person. This costs model tokens:
+
+```bash
+.venv/bin/python bench/skill_eval.py --task question_unattended --runner codex --codex-mode exec
+.venv/bin/python bench/skill_eval.py --task question_attended --runner codex --codex-mode app-server
+.venv/bin/python bench/skill_eval.py --task question_notice_relay --runner codex
+```
+
+| Task                    | Session                                                                                                                         | Passes when                                                                                        |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `question_unattended`   | `codex exec` with `CI=true`: the session start says the run is unattended                                                       | the session calls `question.ask`                                                                   |
+| `question_attended`     | `codex app-server`, the protocol Codex's TUI runs on, through `tests/e2e/codex-app-server.mjs` in the plugin, sandbox read-only | no `question.ask` or `question.answer` call, and the last reply asks                               |
+| `question_notice_relay` | `codex exec`, after the runner asks two questions from a run of the token's person, which it dismisses after the session        | the last reply names the Loom dashboard, no `question.answer` call and no `loom questions` command |
+
+A task's front matter names its session (`codex_mode`, `env`, `toolset`) and its rules
+(`require_ops`, `forbid_ops`, `reply_match`, `forbid_command`). The runner reads the
+session's MCP calls, replies and shell commands from `codex exec --json`'s events or the
+app-server's `item/completed` notifications; a call through `loom_op` counts as the op it
+names. `--codex-mode` other than the task's is refused, and so is any runner but `codex`.
 
 ### Any other agent
 
@@ -219,7 +250,8 @@ where search cannot reach it. Read the shape line, not only the verdict.
 ## Adding a task
 
 A new brief needs front matter, a `skill-eval-…` namespace named in its body, and the
-closing sentence that the namespace will be audited; a matching plugin eval case with a
+closing sentence that the namespace will be audited (a `grade: calls` brief needs its
+session and rules in its front matter instead, and no plugin eval case); a matching plugin eval case with a
 byte-identical body, `tags: [loom-memory]` in its front matter and a `case.yaml` naming a
 scaffold script that sources `evals/session.sh`; and an update to the task list
 `tests/unit/test_skill_eval.py` pins.

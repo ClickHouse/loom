@@ -1934,6 +1934,8 @@ const PERSONAL_TOKEN_STATE = {
   own_with_personal_token: true,
 };
 const TOKEN_NOTICE = /^Loom: this token writes as itself, so in code-x it finds only the sessions it wrote\. /;
+const CAPTURE_NOTICE =
+  /^Loom records the answers you give to an agent's questions in your sessions as team decisions every reader of code-x sees, also while conversation recording is off\. Turn this off with the plugin option capture_asked_decisions\.$/;
 
 /** The Claude Code plugin's session in memory mode, on the coding toolset (no conversation tools). */
 const memoryPlugin = (url) => ({ ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(url, "memory") });
@@ -1946,9 +1948,10 @@ test("namespace state read without conversation tools: the personal-token notice
   const first = JSON.parse(await startSession(loom.url, claude.dir, claude.home, { env }));
   assert.match(first.systemMessage, TOKEN_NOTICE);
   assert.doesNotMatch(first.hookSpecificOutput.additionalContext, /needs attention|records this conversation/);
-  // Once on this machine.
+  // Once on this machine: the next start tells what recording off leaves recorded.
   const again = await startSession(loom.url, claude.dir, claude.home, { env });
-  assert.doesNotMatch(again, /systemMessage|writes as itself/);
+  assert.doesNotMatch(again, /writes as itself/);
+  assert.match(JSON.parse(again).systemMessage, CAPTURE_NOTICE);
   // Codex reads only text: the notice is the section's first line.
   const codex = checkout(t);
   const text = await startSession(loom.url, codex.dir, codex.home, { client: "codex" });
@@ -2103,7 +2106,7 @@ test("record_sessions in a shared namespace is told once that its admin sets rec
     "Loom: record_sessions turns recording on only in a namespace you own; code-x's recording is set by its admin.",
   );
   assert.ok(!loom.ops.includes("conversation.set_logging"));
-  assert.doesNotMatch(await startSession(loom.url, dir, home, { env }), /systemMessage/);
+  assert.doesNotMatch(await startSession(loom.url, dir, home, { env }), /record_sessions turns/);
 });
 
 test("a shared namespace's recording line does not offer the stop call", async (t) => {
@@ -3012,4 +3015,91 @@ test("a client whose wiring begins no run (Cline) is not told who sees its runs,
     await startSession(loom.url, dir, home, { client: "codex" }),
     /Tell the user once: Maintainers of x\/y see your active Loom runs on it: /,
   );
+});
+
+// The questions agents asked the person (lib/task-inbox.mjs) and the capture
+// of the answers the person gives in a session (lib/asked-decisions.mjs).
+
+const QUESTION_COUNTS = {
+  counts: [
+    { inbox: "code-x-bot", status: "todo", blocked_on: "", for_me: true, n: 1, oldest: null },
+    { inbox: "questions-code-x", status: "blocked", blocked_on: "human", for_me: true, n: 2, oldest: null },
+    // A teammate's questions in the same namespace.
+    { inbox: "questions-code-x", status: "blocked", blocked_on: "human", for_me: false, n: 3, oldest: null },
+  ],
+};
+const SHARED_OFF = { found: true, conversation_logging_enabled: false, own: false, own_with_personal_token: false };
+
+test("the questions waiting for the person are told to the person after the presence notice, then the capture once", async (t) => {
+  const loom = await fakeLoom({
+    answers: {
+      health: () => ({ status: "ok", run_intent_hook: true, run_presence_scope: "maintainers" }),
+      "task.counts": () => QUESTION_COUNTS,
+      "namespace.get": () => SHARED_OFF,
+    },
+  });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url) };
+  // A start with a notice for the person prints JSON, one without the context alone.
+  const starts = [];
+  for (let i = 0; i < 4; i++) {
+    const out = await startSession(loom.url, dir, home, { env });
+    const json = out.startsWith("{") ? JSON.parse(out) : null;
+    starts.push({ notice: json?.systemMessage, context: json ? json.hookSpecificOutput.additionalContext : out });
+  }
+  assert.match(starts[0].notice, PRESENCE_NOTICE);
+  assert.equal(
+    starts[1].notice,
+    "2 agent questions for you in questions-code-x: answer them in the Loom dashboard or with `loom questions`.",
+  );
+  assert.match(starts[2].notice, CAPTURE_NOTICE);
+  // The questions' notice waits a day; the capture's was told once.
+  assert.equal(starts[3].notice, undefined);
+  for (const { context } of starts) {
+    // The agent's line counts its own inbox only: a question is the person's to answer.
+    assert.match(context, /Loom task inbox: 1 to do in code-x-bot /);
+    assert.doesNotMatch(context, /questions-|agent question/);
+  }
+  // One task.counts a minute: the later starts read the cached counts.
+  assert.equal(loom.ops.filter((op) => op === "task.counts").length, 1);
+});
+
+test("Codex relays the questions' notice with the dashboard alone, is not told of the capture, and its run line says where to ask", async (t) => {
+  const loom = await fakeLoom({
+    answers: { "task.counts": () => QUESTION_COUNTS, "namespace.get": () => SHARED_OFF },
+  });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const text = await startSession(loom.url, dir, home, { client: "codex" });
+  assert.match(
+    text,
+    /\n## Loom: needs attention\nTell the user once: 2 agent questions for you in questions-code-x: answer them in the Loom dashboard\.\n/,
+  );
+  assert.match(
+    text,
+    /# Loom: this session's run id is cx-s1; pass it as run_id to run\.complete, run\.progress and run\.intent\. Pass it to question\.ask only in a headless run; when your person is in this conversation, ask them here\./,
+  );
+  assert.doesNotMatch(await startSession(loom.url, dir, home, { client: "codex" }), /Loom records the answers/);
+  // An unattended run asks with question.ask.
+  const other = checkout(t);
+  const ci = await startSession(loom.url, other.dir, other.home, { client: "codex", env: { CI: "true" } });
+  assert.match(ci, /run\.intent\. This run is unattended: ask with question\.ask, passing it\./);
+});
+
+test("no question notice from a server that marks no row for the person, nor with the inbox line off", async (t) => {
+  const unmarked = {
+    counts: QUESTION_COUNTS.counts.map(({ for_me, ...row }) => row),
+  };
+  const loom = await fakeLoom({ answers: { "task.counts": () => unmarked } });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url) };
+  assert.doesNotMatch(await startSession(loom.url, dir, home, { env }), /agent question/);
+  const marked = await fakeLoom({ answers: { "task.counts": () => QUESTION_COUNTS } });
+  t.after(marked.close);
+  const other = checkout(t);
+  const off = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(marked.url), LOOM_TASK_INBOX_LINE: "off" };
+  assert.doesNotMatch(await startSession(marked.url, other.dir, other.home, { env: off }), /agent question/);
+  assert.ok(!marked.ops.includes("task.counts"));
 });
