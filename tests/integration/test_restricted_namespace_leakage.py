@@ -601,6 +601,93 @@ def test_a_question_in_the_restricted_namespace_answers_as_missing(
     assert rows == [("blocked",)], rows
 
 
+_ROUTED: dict[str, tuple[str, str, str]] = {}
+
+
+def _routed_question(base: str, seed: _Seed, ch_client, mint_test_token) -> tuple[str, str, str]:
+    """A run of the readable namespace whose one open question is routed with `to` into
+    the restricted namespace's question inbox: the run, the question id and the inbox."""
+    if base in _ROUTED:
+        return _ROUTED[base]
+    _asked_question(base, seed, ch_client, mint_test_token)
+    token = mint_test_token(
+        org=seed.org,
+        namespaces=[seed.ns_mem, seed.ns_code],
+        roles=["writer"],
+        subject="author@canary.invalid",
+    )
+    ident = {"org": seed.org, "namespace": seed.ns_mem, "agent": "author"}
+    begun = _post(base, token, "run.begin", {**ident, "goal": "routed run", "presence": "off"})
+    assert begun.status_code == 200, begun.text
+    run_id = begun.json()["run_id"]
+    inbox = f"questions-{seed.ns_code}"
+    asked = _post(
+        base,
+        token,
+        "question.ask",
+        {
+            **ident,
+            "run_id": run_id,
+            "to": inbox,
+            "question": f"which guard keeps {seed.nonce}?",
+            "options": [{"id": "a", "label": "the first"}, {"id": "b", "label": "the second"}],
+            "recommended": "a",
+        },
+    )
+    assert asked.status_code == 200, asked.text
+    assert asked.json()["inbox"] == inbox, asked.text
+    # The positive control: the author reads the routed question on its run.
+    own = _post(base, token, "run.active", ident)
+    assert own.status_code == 200, own.text
+    (run,) = [r for r in own.json()["runs"] if r["run_id"] == run_id]
+    assert run["oldest_question"] == {
+        "question_id": asked.json()["question_id"],
+        "inbox": inbox,
+        "namespace": seed.ns_code,
+    }, run
+    _ROUTED[base] = (run_id, asked.json()["question_id"], inbox)
+    return _ROUTED[base]
+
+
+@pytest.mark.parametrize("who", ["claim_only", "grant_only"])
+def test_a_question_routed_into_the_restricted_namespace_counts_and_is_not_named(
+    control_plane_url, seed, tokens, who, ch_client, mint_test_token
+) -> None:
+    """A reader of the run's namespace whom the restricted namespace refuses sees the run
+    wait on a person for one open question, and nothing that names the question, its
+    inbox or the namespace it waits in."""
+    run_id, question_id, inbox = _routed_question(
+        control_plane_url, seed, ch_client, mint_test_token
+    )
+    r = _post(
+        control_plane_url,
+        tokens[who],
+        "run.active",
+        {"org": seed.org, "namespace": seed.ns_mem, "agent": "probe"},
+    )
+    assert r.status_code == 200, r.text
+    (run,) = [run for run in r.json()["runs"] if run["run_id"] == run_id]
+    assert (run["state"], run["reason"], run["open_questions"]) == (
+        "waiting_on_person",
+        "question",
+        1,
+    ), run
+    assert "oldest_question" not in run, run
+    # Other runs of the namespace come from other cases; this run and the envelope are
+    # what this one answers.
+    seen = json.dumps({**r.json(), "runs": [run]})
+    story = _post(
+        control_plane_url,
+        tokens[who],
+        "run.get",
+        {"org": seed.org, "namespace": seed.ns_mem, "agent": "probe", "run_id": run_id},
+    )
+    assert story.status_code == 200, story.text
+    assert (story.json()["state"]["reason"], story.json()["questions"]) == ("question", [])
+    for named in (seed.ns_code, inbox, question_id, seed.nonce):
+        assert named not in seen and named not in story.text, (who, named, seen[:600])
+
+
 @pytest.mark.parametrize("who", ["claim_only", "grant_only"])
 def test_a_run_naming_the_restricted_namespace_as_its_repository_learns_nothing(
     control_plane_url, seed, tokens, who
@@ -901,7 +988,13 @@ def test_a_citation_into_the_restricted_namespace_is_unreadable_to_a_refused_pri
     assert r.status_code == 200, r.text
     out = r.json()
     assert out["citations"] == [
-        {"verdict": "unchecked", "reason": "unreadable", "recheck": "", "text_sha256": ""}
+        {
+            "verdict": "unchecked",
+            "reason": "unreadable",
+            "recheck": "",
+            "text_sha256": "",
+            "discussion": None,
+        }
     ]
     assert out["reason_counts"] == {"unreadable": 1}
     assert not _leaked(d.nonce, r.text)

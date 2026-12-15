@@ -220,6 +220,14 @@ class CodeOps:
             "_ops.CodeBlameRangeOutput", await self._agent.call("code.blame_range", body, **options)
         )
 
+    async def branch_diff(
+        self, body: _ops.CodeBranchDiffBody | None = None, /, **options: Any
+    ) -> _ops.CodeBranchDiffOutput:
+        """`code.branch.diff`."""
+        return cast(
+            "_ops.CodeBranchDiffOutput", await self._agent.call("code.branch.diff", body, **options)
+        )
+
     async def calibrate(
         self, body: _ops.CodeCalibrateBody | None = None, /, **options: Any
     ) -> _ops.CodeCalibrateOutput:
@@ -242,6 +250,14 @@ class CodeOps:
         """`code.callers`."""
         return cast(
             "_ops.CodeCallersOutput", await self._agent.call("code.callers", body, **options)
+        )
+
+    async def catch_up(
+        self, body: _ops.CodeCatchUpBody | None = None, /, **options: Any
+    ) -> _ops.CodeCatchUpOutput:
+        """`code.catch_up`."""
+        return cast(
+            "_ops.CodeCatchUpOutput", await self._agent.call("code.catch_up", body, **options)
         )
 
     async def changed_paths(

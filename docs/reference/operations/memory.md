@@ -123,7 +123,7 @@ Append distinct episodic occurrences atomically on the Postgres authority.
 
 One scope grammar for every write that can touch more than one row.
 
-`POST /v1/memory.apply` · MCP `loom_memory_apply` · role `writer` · idempotent · audited
+`POST /v1/memory.apply` · MCP `loom_memory_apply` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -980,6 +980,8 @@ List the source turns a memory was extracted from, with the supporting span and 
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `origin` | `Literal['meeting', 'chat', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, document or recorded; left out for a row that is no decision. |
+| `check_flags` | `list[CheckFlagOut] \| None` | A meeting decision's words to check against the recording; [] for another decision, left out for a row that is no decision. |
 | `found` | `bool` | False when no live row has the key under the caller's identity (or a wildcard lookup). |
 | `memory_key` | `str` | The requested key, echoed; empty when not found. |
 | `memory_id` | `str` | The resolved memory row's id. |
@@ -1168,6 +1170,8 @@ WHAT: Fetch one memory by exact `memory_key`.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `origin` | `Literal['meeting', 'chat', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, document or recorded; left out for a row that is no decision. |
+| `check_flags` | `list[CheckFlagOut] \| None` | A meeting decision's words to check against the recording; [] for another decision, left out for a row that is no decision. |
 | `verdict` | `Literal['value', 'no_recorded_assertion', 'not_retained', 'withdrawn', 'ended', 'redacted', 'pending'] \| None` | What the key answers at the instants asked: `value` (the version's fields are served), `redacted` (a version was held and its content has been removed), `no_recorded_assertion` (nothing was held), `not_retained` (history of that time is no… |
 | `recorded_at` | `datetime \| None` | When the version served was committed. |
 | `valid_from` | `datetime \| None` | When the version's content starts to hold; null when it held from an unknown time until its `valid_to` (no stated start, and its anchor and first write not before that end). |
@@ -1210,6 +1214,8 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `instruction_refs` | `list[InstructionRef]` | The repositories whose instruction files carry this memory, or whose review declined or kept its line: each ref's repository, file, commit, state and whether it is at the memory's current version. |
 | `upstream_changes` | `list[UpstreamChange]` | The upstream rows this memory rests on (`depends_on` and `derived_from` edges) that changed after it was written or last confirmed: at most 10, newest change first, one per edge and changed row. |
 | `upstream_changes_more` | `int` | How many more changes there are than `upstream_changes` lists. |
+| `quote` | `QuoteOut \| None` | The outcome quote of a mined decision with its turn, speaker, offset and link; null for a recorded decision and one mined before quotes were recorded. |
+| `source_gone` | `bool` | True for a decision mined from a document that was removed, kept because a person stood behind it: its quotes can no longer be checked. |
 | `superseded_by` | `str` | For a `status='superseded'` row, the memory_id of the row that replaced it ('' otherwise) — the bundle turns it into a `supersedes` edge on the newer row. |
 | `duplicate_of` | `str` | The row this one duplicates (status='duplicate'), and the verdict the row shows on read, derived from `status` (active → clear, conflicted → conflict, duplicate, superseded). |
 | `conflict_verdict` | `str` | clear \| conflict \| duplicate \| superseded, as described above. |
@@ -1256,6 +1262,8 @@ Fetch a memory by its UUID (not memory_key).
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `origin` | `Literal['meeting', 'chat', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, document or recorded; left out for a row that is no decision. |
+| `check_flags` | `list[CheckFlagOut] \| None` | A meeting decision's words to check against the recording; [] for another decision, left out for a row that is no decision. |
 | `verdict` | `Literal['value', 'no_recorded_assertion', 'not_retained', 'withdrawn', 'ended', 'redacted', 'pending'] \| None` | What the key answers at the instants asked: `value` (the version's fields are served), `redacted` (a version was held and its content has been removed), `no_recorded_assertion` (nothing was held), `not_retained` (history of that time is no… |
 | `recorded_at` | `datetime \| None` | When the version served was committed. |
 | `valid_from` | `datetime \| None` | When the version's content starts to hold; null when it held from an unknown time until its `valid_to` (no stated start, and its anchor and first write not before that end). |
@@ -1300,6 +1308,8 @@ Fetch a memory by its UUID (not memory_key).
 | `instruction_refs` | `list[InstructionRef]` | The repositories whose instruction files carry this memory, or whose review declined or kept its line, as on memory.get. |
 | `upstream_changes` | `list[UpstreamChange]` | The upstream changes, as on memory.get. |
 | `upstream_changes_more` | `int` | How many more changes there are than `upstream_changes` lists. |
+| `quote` | `QuoteOut \| None` | The outcome quote of a mined decision with its turn, speaker, offset and link; null for a recorded decision and one mined before quotes were recorded. |
+| `source_gone` | `bool` | True for a decision mined from a document that was removed, kept because a person stood behind it: its quotes can no longer be checked. |
 
 ## `memory.health`
 
@@ -1343,7 +1353,7 @@ Knowledge-base health for (org, namespace): how much of what is stored is ever r
 
 Enumerate the version history of one memory_key.
 
-`POST /v1/memory.history` · MCP `loom_memory_history` · role `viewer` · read
+`POST /v1/memory.history` · MCP `loom_memory_history` · role `viewer` · read · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

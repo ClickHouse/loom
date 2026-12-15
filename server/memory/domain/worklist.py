@@ -395,6 +395,8 @@ class Listed:
     runs_readable: int | None = None
     grades: dict[str, int] | None = None
     runs_sampled: bool | None = None
+    # The row's memory type: the answer serves a decision's trust fields by it.
+    memory_type: str = ""
 
 
 @dataclass(frozen=True)

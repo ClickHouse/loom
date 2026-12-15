@@ -54,7 +54,11 @@ an earlier run may have written to, one read of the namespace's extractor rows (
 of the sort key) anti-joined with their edges, even once every row has an edge. After the
 writes, each row written, revised or found unchanged gets its edge with the
 candidate's quotes; a failed edge write is reported apart from the refusals, and a
-later run or the lineage worker writes an edge it left missing.
+later run or the lineage worker writes an edge it left missing. Each quote is located in
+the document's text and, for a meeting or chat, in the turn map of the mined revision
+(`server.memory.domain.quote_turns`): the speaker, offsets and time come from the map,
+never from the model, and a meeting or chat decision is recorded with `valid_at` = when
+its outcome quote was said, else the item time.
 
 A document outside a repository's code namespace names the repository: its code names
 resolve in the repository's trunk, and the rows go there or stay beside the document,
@@ -73,6 +77,7 @@ import logging
 import time
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import Any, Literal
 
 import httpx
@@ -87,6 +92,8 @@ from server.core.background import TaskSet
 from server.core.ch import own_write_reads
 from server.core.errors import LoomServerError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.knowledge.app import discussion_reads
+from server.knowledge.domain.discussion import TurnMap
 from server.llm import customer
 from server.memory.api.models_decision import DecisionRecordInput
 from server.memory.app import decision_lineage
@@ -102,8 +109,10 @@ from server.memory.domain.lineage import (
     LineageEdge,
     Quote,
     citation_prefix,
-    cut_quote,
+    item_time_of,
+    origin_of,
 )
+from server.memory.domain.quote_turns import locate_quotes, said_time
 from server.memory.domain.trust import confirmed, row_content_sha256, verification_state
 from server.memory.store import (
     Identity,
@@ -114,6 +123,7 @@ from server.memory.store import (
     live_writer_record,
     memory_rows_by_identity_keys,
 )
+from server.observability import degradations
 from server.observability.genai import llm_stage
 from server.operations.base import Role
 from server.settings.budgets import llm_max_tokens
@@ -341,9 +351,9 @@ def no_model_error() -> str:
 
 
 # What a read or write the run makes may raise, reported per candidate or row (or as the
-# run's error before any model call): a server refusal, or the embedding provider's own
-# error (memory.set and memory.search embed in-process and let an HTTP error or a timeout
-# through as raised).
+# run's error before any model call): a server refusal (an embedding provider that did not
+# answer is PROVIDER_UNAVAILABLE), the provider's refusal of the request, or a timeout
+# (memory.set and memory.search embed in-process and let these through as raised).
 _REPORTED_ERRORS = (HTTPException, LoomServerError, httpx.HTTPError, TimeoutError)
 
 
@@ -560,6 +570,7 @@ async def extract_document(
         if report.error:
             # Held, out of time or nothing read: such a run must not write or retire anything.
             return report
+        state.located = await _located(org, namespace, source_uri, doc)
         # An empty TaskSet is falsy: the caller's is told apart from none by `is None`.
         units = TaskSet() if writes is None else writes
         written = await _write_kept(org, t, source_uri, state, dry_run, report, may_write, units)
@@ -570,21 +581,25 @@ async def extract_document(
         return report
 
 
-def _mined_quotes(cand: dx.Candidate) -> list[Quote]:
-    """The candidate's quotes as an edge stores them, outcome first; the turn fields and
-    the character range are not located here."""
-    return [
-        Quote(
-            text=cut_quote(q),
-            turn_id=None,
-            speaker="",
-            offset_start_ms=None,
-            offset_end_ms=None,
-            said_at=None,
-            permalink="",
-        )
-        for q in cand.quotes()
-    ]
+async def _located(org: str, namespace: str, source_uri: str, doc: Any) -> _Located:
+    """The mined document as the run reads it: its text, kind, item time and, for a
+    meeting or chat, the turn map of its revision. A map that cannot be read leaves the
+    quotes without turns; mining goes on. A text served without hidden passages no longer
+    holds the revision's character offsets, which an edge's quote ranges count in, so its
+    quotes are stored unlocated: no range and no turn."""
+    meta = doc.metadata or {}
+    origin = origin_of(meta)
+    if doc.hidden_omitted:
+        return _Located("", None, origin, item_time_of(meta))
+    revision = int(doc.revision or 0)
+    turn_map = None
+    if origin in ("meeting", "chat"):
+        try:
+            maps = await discussion_reads.turn_maps(org, namespace, [(source_uri, revision)])
+            turn_map = maps.get((source_uri, revision))
+        except Exception as e:  # noqa: BLE001 — a missing turn map degrades citations, never mining
+            degradations.partial("decisions.extract", "turn_map_unread", e)
+    return _Located(doc.content or "", turn_map, origin, item_time_of(meta))
 
 
 async def _record_edges(
@@ -644,6 +659,7 @@ async def _wanted_edges(
         row = rows.get(ident)
         if row is None or not row.source_resource_id.startswith(cited):
             continue
+        quotes = state.quotes.get(row.memory_key) or _quotes(cands[row.memory_key], state.located)
         fresh = decision_lineage.fresh_edge(
             org,
             row,
@@ -652,7 +668,7 @@ async def _wanted_edges(
             section=row.source_resource_id.removeprefix(cited),
             doc_revision=int(doc.revision or 0),
             doc_metadata=md,
-            quotes=_mined_quotes(cands[row.memory_key]),
+            quotes=quotes,
             check_flags=(),
         )
         if decision_lineage.edge_wanted(state.edges.get(row.memory_key), row, fresh):
@@ -1111,6 +1127,28 @@ class _Kept:
     # the author of its current content.
     edges: dict[str, LineageEdge] = field(default_factory=dict)
     authors: dict[str, str] = field(default_factory=dict)
+    # The mined document as the run read it, set before the writes.
+    located: _Located | None = None
+    # key -> the located quotes of the candidate written under it, outcome first
+    quotes: dict[str, tuple[Quote, ...]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class _Located:
+    """The mined document's text to locate quotes in ('' when it was served without its
+    hidden passages), turn map (None for a document, or a map not read), kind
+    (`lineage.origin_of`) and item time."""
+
+    doc_text: str
+    turn_map: TurnMap | None
+    origin: str
+    item_time: datetime | None
+
+
+def _quotes(cand: dx.Candidate, loc: _Located | None) -> tuple[Quote, ...]:
+    """The candidate's quotes as its edge stores them, outcome first, located in the
+    document's text and turn map when the run read them."""
+    return locate_quotes(cand.quotes(), loc.doc_text if loc else "", loc.turn_map if loc else None)
 
 
 def _verdict(verdicts: list[bool], windows: int) -> bool | None:
@@ -1417,6 +1455,20 @@ def _own_tags(tags: list[str]) -> set[str]:
     return {t for t in tags if t == CONSTRAINT_TAG or t.startswith("repo:")}
 
 
+def _said(
+    inp: DecisionRecordInput, key: str, cand: dx.Candidate, state: _Kept
+) -> DecisionRecordInput:
+    """`inp`, the record of `key`, with the candidate's quotes located for its edge
+    (`state.quotes`) and, for a meeting or chat, `valid_at` = when its outcome was said:
+    the decision took effect then."""
+    loc = state.located
+    quotes = _quotes(cand, loc)
+    state.quotes[key] = quotes
+    if loc is None or loc.origin not in ("meeting", "chat"):
+        return inp
+    return inp.model_copy(update={"valid_at": said_time(quotes, loc.item_time)})
+
+
 async def _reconcile(
     org: str,
     t: Target,
@@ -1439,10 +1491,10 @@ async def _reconcile(
     )
     # A path the document writes out (`src/Storages/MergeTreeData.cpp`) is a file too; the
     # explicit list turns off decision.record's own detection, so it is merged in here.
-    cited = "\n".join(cand.quotes())
-    files = normalize_files([*files, *detect_value_files(cited)])
+    files = normalize_files([*files, *detect_value_files("\n".join(cand.quotes()))])
     inp = _record_input(org, t, source_uri, cand, section, files)
     key = svc.decision_key(inp.category, inp.scenario)
+    inp = _said(inp, key, cand, state)
     rec = RecordReport(key, "written", record_body(inp), signals, unresolved)
     writer = await live_writer_record(org, namespace, key)
     if writer is None:

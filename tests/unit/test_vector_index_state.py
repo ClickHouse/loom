@@ -57,11 +57,21 @@ SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
     },
     # the index build, which alone says what an index is
     vi.BUILD: {"write_build": {"server/core/vectors/index/build.py"}},
-    # a redaction and a refusal cleanup that deleted search documents
+    # a redaction and a refusal cleanup that deleted search documents, and the purges of
+    # documents and decisions asked to finish now
     vi.PURGE: {
         "request_purge": {
             "server/memory/store/redaction.py",
             "server/memory/store/refusals.py",
+            "server/knowledge/store/document_purge.py",
+            "server/memory/store/decision_purge.py",
+        }
+    },
+    # the automatic purges of documents and decisions, which share a window's rebuild
+    vi.PURGE_DUE: {
+        "request_purge_within": {
+            "server/knowledge/store/document_purge.py",
+            "server/memory/store/decision_purge.py",
         }
     },
     # the memory index's selection
@@ -107,6 +117,7 @@ def test_each_slot_has_its_writers() -> None:
         S.write_reset_every_index: vi.RESET,
         S.write_build: vi.BUILD,
         S.write_purge: vi.PURGE,
+        S.write_purge_due: vi.PURGE_DUE,
         S.write_size: vi.SIZE,
     }
     assert all(s.startswith("INSERT INTO loom.chunk_vector_state ") for s in inserts)

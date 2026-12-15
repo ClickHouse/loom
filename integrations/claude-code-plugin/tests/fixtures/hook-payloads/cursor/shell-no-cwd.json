@@ -4,7 +4,7 @@
   "generation_id": "490b90b7-gen1",
   "model": "auto",
   "hook_event_name": "preToolUse",
-  "cursor_version": "3.34.14",
+  "cursor_version": "3.34.23",
   "workspace_roots": ["{cwd}"],
   "user_email": "dev@example.com",
   "transcript_path": null,

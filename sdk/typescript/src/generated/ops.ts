@@ -601,6 +601,81 @@ export interface CodeBlameRangeOutput {
   trace_run_id?: string;
 }
 
+export interface CodeBranchDiffInput {
+  org?: string;
+  namespace?: string;
+  agent?: string;
+  user_id?: string;
+  consumer?: string;
+  /** The namespace to compare `namespace` against, usually the trunk's. */
+  against: string;
+  /** Compare only the paths under this prefix; '' compares every indexed path. */
+  path_prefix?: string;
+  /** Also name the other readable namespaces of this repository that change the same definitions against the same base. */
+  overlaps?: boolean;
+  /** At most this many rows in each list of the answer (1..500). */
+  limit?: number;
+}
+
+export interface BranchDiffSide {
+  namespace: string;
+  git_branch?: string;
+  git_head: string;
+}
+
+export interface BranchDiffDivergence {
+  state?: string;
+  merge_base?: string;
+  ahead?: number;
+  behind?: number;
+  reason?: string;
+}
+
+export interface BranchDiffDefinition {
+  path: string;
+  qualified_name: string;
+  kind: string;
+  change: string;
+  reasons?: string[];
+  start_line?: number;
+  end_line?: number;
+  signature?: string;
+  base_start_line?: number;
+  base_end_line?: number;
+  base_signature?: string;
+}
+
+export interface BranchDiffOverlap {
+  namespace: string;
+  git_branch?: string;
+  git_head: string;
+  definitions?: Array<Record<string, unknown>>;
+  definitions_total?: number;
+}
+
+export interface CodeBranchDiffOutput {
+  compares?: string;
+  head?: BranchDiffSide | null;
+  base?: BranchDiffSide | null;
+  divergence?: BranchDiffDivergence | null;
+  heads_stable?: boolean;
+  files_added?: string[];
+  files_removed?: string[];
+  files_changed?: string[];
+  files_added_total?: number;
+  files_removed_total?: number;
+  files_changed_total?: number;
+  definitions?: BranchDiffDefinition[];
+  definitions_total?: number;
+  definitions_moved?: number;
+  definitions_complete?: boolean;
+  truncated?: boolean;
+  overlaps?: BranchDiffOverlap[];
+  overlaps_skipped?: Array<Record<string, string>>;
+  as_of?: Record<string, unknown>;
+  against_as_of?: Record<string, unknown>;
+}
+
 export interface CodeCalibrateInput {
   org?: string;
   namespace?: string;
@@ -791,6 +866,189 @@ export interface CodeCallersOutput {
   by_hop_counts?: Record<string, number>;
   candidate_sites?: CodeCandidateSitesWire | null;
   cross_repo?: CrossRepoBlock | null;
+  trace_run_id?: string;
+}
+
+export interface CodeCatchUpInput {
+  org?: string;
+  namespace?: string;
+  agent?: string;
+  user_id?: string;
+  consumer?: string;
+  /** owner/name, host/owner/name, a remote URL or a code namespace; '' reads `namespace` */
+  repo?: string;
+  /** a file, from the repository's root */
+  path?: string;
+  /** a folder; '/' is the whole repository */
+  prefix?: string;
+  /** a symbol; the files that define it are read */
+  symbol?: string;
+  /** last | YYYY-MM-DD[THH:MM[:SS]][Z] | a next_since token | a 7-40 hex commit */
+  since?: string;
+  /** '' = the indexed head; a date, a date and time, or a commit */
+  until?: string;
+  /** true only when the person asks to mark the area as read */
+  remember?: boolean;
+  limit?: number;
+}
+
+export interface CatchUpCoverage {
+  pr_history?: "on" | "off";
+  indexed?: boolean;
+  pr_history_from?: string;
+  receipts?: "on" | "off";
+}
+
+export interface CatchUpGroup {
+  module: string;
+  prs: CatchUpPr[];
+}
+
+export interface CatchUpPr {
+  pr_number: number;
+  title?: string;
+  author?: string;
+  merged_at?: string;
+  url?: string;
+  headline?: string;
+  brief_stored?: boolean;
+  callers_changed?: CatchUpCaller[];
+  runs?: LinkedRun[];
+  runs_left_out?: number;
+  decisions?: CodeDecisionRef[];
+  checks?: CatchUpChecks;
+}
+
+export interface CatchUpCaller {
+  symbol: string;
+  path: string;
+  fan_in?: number;
+}
+
+export interface LinkedRun {
+  run_id: string;
+  namespace: string;
+  pr_number?: number;
+  agent?: string;
+  client?: string;
+  started_by?: string;
+  started_at?: string;
+  outcome?: string;
+  presence_only?: boolean;
+  link_source?: string;
+  goal?: string | null;
+  summary?: RunSummary | null;
+  requirements?: LinkedRequirement[] | null;
+  checks?: CheckSummaryView[] | null;
+  decisions?: DecisionRow[] | null;
+}
+
+export interface RunSummary {
+  done?: string;
+  dropped?: string[];
+}
+
+export interface LinkedRequirement {
+  id: string;
+  covered: boolean;
+  text?: string | null;
+}
+
+export interface CheckSummaryView {
+  name: string;
+  latest: string;
+  streak: number;
+  failures?: number | null;
+  last_ran_at?: string | null;
+  requirements?: string[] | null;
+}
+
+export interface DecisionRow {
+  origin?: "meeting" | "chat" | "document" | "recorded";
+  check_flags?: CheckFlagOut[];
+  memory_key: string;
+  namespace?: string;
+  memory_id?: string;
+  content_sha256?: string;
+  version?: number;
+  quote?: QuoteOut | null;
+  category?: string;
+  scenario?: string;
+  reasoning?: string;
+  outcome?: string;
+  alternatives?: string[];
+  confidence?: number | null;
+  decision_maker?: string;
+  run_id?: string;
+  realized_outcome?: string;
+  success?: boolean | null;
+  made_at?: string;
+  stage?: "decided" | "proposed";
+  similarity?: number;
+  answered_via?: string;
+  addressed_to?: string;
+  question_id?: string;
+  record_id?: string;
+}
+
+export interface CheckFlagOut {
+  category: "number" | "name" | "term" | "term_near";
+  text: string;
+  field: "outcome" | "reasoning" | "scenario" | "alternatives" | "quote";
+  quote_index?: number | null;
+  char_start: number;
+  char_end: number;
+  offset_ms?: number | null;
+  said_at?: string | null;
+  suggestion?: string;
+  reviewed?: boolean;
+}
+
+export interface QuoteOut {
+  text: string;
+  turn_id?: number | null;
+  speaker?: string;
+  offset_start_ms?: number | null;
+  offset_end_ms?: number | null;
+  said_at?: string | null;
+  permalink?: string;
+  recording_file?: number;
+  recording_files?: number;
+  offset_text?: string;
+  link?: string;
+  link_kind?: "recording" | "transcript" | "chat" | "";
+  time_precision?: "turn" | "marker" | "section";
+  section_window?: string;
+}
+
+export interface CodeDecisionRef {
+  memory_key: string;
+  namespace: string;
+  kind?: "decision" | "constraint";
+  line?: string;
+  via?: "path" | "run";
+  run_id?: string;
+}
+
+export interface CatchUpChecks {
+  passed?: number;
+  failed?: number;
+  names?: string[];
+}
+
+export interface CodeCatchUpOutput {
+  since_resolved?: "receipt" | "date" | "commit" | "default";
+  since_at?: string;
+  until_at?: string;
+  coverage?: CatchUpCoverage;
+  groups?: CatchUpGroup[];
+  truncated?: boolean;
+  next_since?: string;
+  remembered?: boolean;
+  remember_cause?: "" | "not_requested" | "receipts_off" | "replicas_behind" | "nothing_returned" | "already_past" | "write_failed";
+  causes?: string[];
+  repo?: string;
+  namespace?: string;
   trace_run_id?: string;
 }
 
@@ -2346,66 +2604,6 @@ export interface CodeReviewBriefInput {
   order?: "stored" | "reading";
 }
 
-export interface LinkedRun {
-  run_id: string;
-  namespace: string;
-  pr_number?: number;
-  agent?: string;
-  client?: string;
-  started_by?: string;
-  started_at?: string;
-  outcome?: string;
-  presence_only?: boolean;
-  link_source?: string;
-  goal?: string | null;
-  summary?: RunSummary | null;
-  requirements?: LinkedRequirement[] | null;
-  checks?: CheckSummaryView[] | null;
-  decisions?: DecisionRow[] | null;
-}
-
-export interface RunSummary {
-  done?: string;
-  dropped?: string[];
-}
-
-export interface LinkedRequirement {
-  id: string;
-  covered: boolean;
-  text?: string | null;
-}
-
-export interface CheckSummaryView {
-  name: string;
-  latest: string;
-  streak: number;
-  failures?: number | null;
-  last_ran_at?: string | null;
-  requirements?: string[] | null;
-}
-
-export interface DecisionRow {
-  memory_key: string;
-  namespace?: string;
-  category?: string;
-  scenario?: string;
-  reasoning?: string;
-  outcome?: string;
-  alternatives?: string[];
-  confidence?: number | null;
-  decision_maker?: string;
-  run_id?: string;
-  realized_outcome?: string;
-  success?: boolean | null;
-  made_at?: string;
-  stage?: "decided" | "proposed";
-  similarity?: number;
-  answered_via?: string;
-  addressed_to?: string;
-  question_id?: string;
-  record_id?: string;
-}
-
 export interface CodeReviewBriefOutput {
   verdict?: "" | "gaps" | "no_source_change" | "nothing_to_check" | "covered_no_gaps" | "unsettled";
   verdict_causes?: string[];
@@ -2949,15 +3147,6 @@ export interface WhyPr {
   merge_sha?: string;
 }
 
-export interface CodeDecisionRef {
-  memory_key: string;
-  namespace: string;
-  kind?: "decision" | "constraint";
-  line?: string;
-  via?: "path" | "run";
-  run_id?: string;
-}
-
 export interface CodeWhyOutput {
   verdict?: "found" | "no_readable_run" | "unknown";
   causes?: string[];
@@ -3188,6 +3377,8 @@ export interface ConflictsListInput {
 }
 
 export interface ConflictRow {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   memory_id: string;
   memory_key: string;
   memory_type: string;
@@ -3440,12 +3631,88 @@ export interface ContextBlock {
 }
 
 export interface ContextUseGuidance {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   section: string;
   citation: string;
   /** Zero-based item index within the rendered section. */
   item_index: number;
   use_guidance: UseGuidance;
   upstream_changed?: boolean | null;
+}
+
+export interface ContextDiscussion {
+  /** The rendered section the item is in (`knowledge`). */
+  section: string;
+  /** The citation the item's line prints in its bracket. */
+  citation: string;
+  /** Zero-based item index within the rendered section. */
+  item_index: number;
+  /** Who said the passage the item cites and when: the meeting's or chat's fields and its first and last cited turns, their char ranges in the passage. */
+  discussion: DiscussionHit;
+}
+
+export interface DiscussionHit {
+  /** meeting for a transcript, chat for a Slack thread or channel-day. */
+  kind: "meeting" | "chat";
+  /** The document's title. */
+  title?: string;
+  /** The meeting's topic as the store names it; '' when unknown. */
+  topic?: string;
+  /** When the meeting started or the thread's last message was sent, UTC; the store's last-modified time for a Meet export. */
+  item_time?: string | null;
+  /** A link to the recording with no passcode in it, which opens at its start; null when none is kept. */
+  recording_link?: string | null;
+  /** How many recording files the meeting's transcript was read from: more than 1 when the recording was stopped and started, and each file plays from 0:00; 0 for ch */
+  recording_files?: number;
+  /** turn: per-turn times; marker: the nearest time marker (a Meet export); section: only the 5-minute section is known. */
+  time_precision: "turn" | "marker" | "section";
+  /** Whether the transcript format carried confidence scores. */
+  confidence_available?: boolean;
+  /** Words below the deployment's confidence threshold, counted as turn char ranges are; empty when the format has no confidence. */
+  low_confidence_spans?: LowConfidenceSpan[];
+  /** Where the first cited turn starts, as a person reads it ('12:34 into the recording', or '0:05 into recording 2 of 2' for a meeting recorded in several files); ' */
+  offset_text?: string;
+  /** The first and last cited turns; every cited turn, up to 20, with include_turns or narrow_spans. */
+  turns?: Turn[];
+  /** How many turns the cited text covers. */
+  turn_count?: number;
+  /** Who speaks in the cited text: each distinct speaker label of the cited turns in the order they first speak, at most 20; empty when the turns name none. */
+  speakers?: string[];
+  /** With include_turns or narrow_spans, true when over 20 turns are cited and `turns` lists 20; without them false, `turns` holding the first and last cited turns. */
+  turns_truncated?: boolean;
+}
+
+export interface LowConfidenceSpan {
+  /** Where the low-confidence words start, counted as a turn's char_start. */
+  char_start: number;
+  /** Where they end (exclusive). */
+  char_end: number;
+  /** The vendor's lowest confidence among them, 0 to 1. */
+  asr_confidence: number;
+  /** Milliseconds from the recording's start to the first low-confidence word; -1 when unknown. */
+  offset_ms?: number;
+}
+
+export interface Turn {
+  /** The turn's number in this revision of the document, from 1. */
+  turn_id: number;
+  /** The speaker's label as the transcript or chat shows it; '' when the store gives none. */
+  speaker?: string;
+  /** Milliseconds from the start of the recording file the turn is in (recording_file); null for chat and when only the 5-minute section is known. */
+  offset_start_ms?: number | null;
+  /** Milliseconds from the start of the same recording file to the turn's end; null for chat and at marker precision. */
+  offset_end_ms?: number | null;
+  /** Which recording file the turn is in, from 1, when a meeting was stopped and started (each file plays from 0:00); 1 for a single recording; 0 for chat and Meet e */
+  recording_file?: number;
+  /** When it was said, UTC: the message time for chat, the recording start plus the offset for a meeting whose start is known; null otherwise. */
+  said_at?: string | null;
+  /** The message's link in the store, for chat; '' otherwise. */
+  permalink?: string;
+  /** Where the turn starts in the served text, in Unicode code points: the hit's content on a search hit, else the document's text; clipped to the served text. */
+  char_start: number;
+  /** Where the turn ends (exclusive), counted as char_start is. */
+  char_end: number;
 }
 
 export interface ScopedEnded {
@@ -3494,6 +3761,8 @@ export interface ContextPackOutput {
   blocks?: ContextBlock[];
   /** Guidance for the cited items retained in the rendered pack. */
   use_guidance?: ContextUseGuidance[];
+  /** Who said each retained item cited from a meeting or chat, and when. */
+  discussion?: ContextDiscussion[];
   section_meta?: Record<string, Record<string, unknown>>;
   section_count: number;
   truncated?: boolean;
@@ -5687,6 +5956,8 @@ export interface KnowledgeCitationsCheckInput {
   namespace: string;
   /** The citations to check, 1 to 50; each answers at the same position. */
   citations: Citation[];
+  /** List every turn a found quote of a meeting or chat covers, up to 20, instead of the first and last; default false. */
+  include_turns?: boolean;
 }
 
 export interface CitationAnswer {
@@ -5698,6 +5969,8 @@ export interface CitationAnswer {
   recheck?: string;
   /** Hash of the document text the check compared; empty unless `found`. Store it as `ref.sha256`. */
   text_sha256?: string;
+  /** Who said the quoted words and when, for a `found` quote of a meeting or chat, each turn's char range in the document's text; null otherwise. */
+  discussion?: DiscussionHit | null;
 }
 
 export interface KnowledgeCitationsCheckOutput {
@@ -6463,6 +6736,7 @@ export interface DraftOut {
   decided_channel?: string;
   decided_at?: string | null;
   published_revision?: number;
+  replaces?: string[];
   bytes?: number;
   created_at: string; // date-time
   updated_at: string; // date-time
@@ -6473,12 +6747,26 @@ export interface DraftOut {
 export interface DraftReviewOut {
   clears_marks?: MarkRef[];
   after_draft_marks?: MarkRef[];
+  replaces?: ReplacedByOut[];
+  derived_from?: DerivedFromOut[];
+  ends_replaces?: ReplacesOut[];
+  ends_derived_from?: DerivedFromOut[];
   outdates?: OpenDraftOut[];
+  writes_revision?: boolean;
   synced_from?: string;
   live_revision?: number;
   published_author?: string;
   published_author_kind?: "person" | "agent" | "worker" | "";
   published_at?: string | null;
+}
+
+export interface ReplacesOut {
+  readable: boolean;
+  declared_by: "field" | "frontmatter";
+  namespace?: string;
+  source_uri?: string;
+  title?: string;
+  live?: boolean;
 }
 
 export interface OpenDraftOut {
@@ -6575,15 +6863,6 @@ export interface KnowledgeGetInput {
   draft_id?: string | null;
 }
 
-export interface ReplacesOut {
-  readable: boolean;
-  declared_by: "field" | "frontmatter";
-  namespace?: string;
-  source_uri?: string;
-  title?: string;
-  live?: boolean;
-}
-
 export interface DocumentPassage {
   chunk_idx: number;
   content: string;
@@ -6630,43 +6909,11 @@ export interface DiscussionDocument {
   next_turns_cursor?: string | null;
 }
 
-export interface LowConfidenceSpan {
-  /** Where the low-confidence words start, counted as a turn's char_start. */
-  char_start: number;
-  /** Where they end (exclusive). */
-  char_end: number;
-  /** The vendor's lowest confidence among them, 0 to 1. */
-  asr_confidence: number;
-  /** Milliseconds from the recording's start to the first low-confidence word; -1 when unknown. */
-  offset_ms?: number;
-}
-
 export interface DiscussionParticipant {
   /** The participant's display name. */
   name: string;
   /** The participant's email; served to namespace admins only, null for anyone else and when the store gives none. */
   email?: string | null;
-}
-
-export interface Turn {
-  /** The turn's number in this revision of the document, from 1. */
-  turn_id: number;
-  /** The speaker's label as the transcript or chat shows it; '' when the store gives none. */
-  speaker?: string;
-  /** Milliseconds from the start of the recording file the turn is in (recording_file); null for chat and when only the 5-minute section is known. */
-  offset_start_ms?: number | null;
-  /** Milliseconds from the start of the same recording file to the turn's end; null for chat and at marker precision. */
-  offset_end_ms?: number | null;
-  /** Which recording file the turn is in, from 1, when a meeting was stopped and started (each file plays from 0:00); 1 for a single recording; 0 for chat and Meet e */
-  recording_file?: number;
-  /** When it was said, UTC: the message time for chat, the recording start plus the offset for a meeting whose start is known; null otherwise. */
-  said_at?: string | null;
-  /** The message's link in the store, for chat; '' otherwise. */
-  permalink?: string;
-  /** Where the turn starts in the document's text, in Unicode code points. */
-  char_start: number;
-  /** Where the turn ends (exclusive), counted as char_start is. */
-  char_end: number;
 }
 
 export interface KnowledgeGetOutput {
@@ -7952,7 +8199,9 @@ export interface KnowledgeRestoreInput {
 
 export interface KnowledgeRestoreOutput {
   restored: boolean;
-  reason?: "" | "not_found" | "live" | "revision_mismatch" | "not_restorable" | "expired";
+  reason?: "" | "not_found" | "live" | "revision_mismatch" | "not_restorable" | "expired" | "purged";
+  purge_cause?: "" | "retention" | "store_deleted" | "rule" | "channel_change" | "optout" | "erasure";
+  purged_at?: string | null;
   doc_id?: string;
   revision?: number | null;
   chunks_restored?: number;
@@ -8113,6 +8362,7 @@ export interface KnowledgeSearchInput {
   contains?: string | null;
   lexical_weight?: number;
   narrow_spans?: boolean;
+  include_turns?: boolean;
   collapse_sections?: boolean;
   uri_prefix?: string[];
   session_ids?: string[];
@@ -8142,6 +8392,7 @@ export interface SearchHit {
   title?: string;
   source_link?: string | null;
   source_modified_at?: string | null;
+  discussion?: DiscussionHit | null;
   section_path?: string[];
   section?: string;
   lexical_score?: number;
@@ -9620,6 +9871,7 @@ export interface KnowledgeSynthesizeInput {
   window_chars?: number;
   max_answer_chars?: number;
   max_windows?: number;
+  include_turns?: boolean;
   include_hidden?: boolean;
 }
 
@@ -9629,6 +9881,7 @@ export interface CitedChunk {
   revision?: number;
   locator?: Record<string, unknown> | null;
   code_state?: "" | "fresh" | "moved" | "changed" | "unresolved" | "missing" | "unknown";
+  discussion?: DiscussionHit | null;
 }
 
 export interface SynthesizeCalculation {
@@ -10270,6 +10523,8 @@ export interface MemoryAskInput {
 }
 
 export interface MemorySearchHit {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   memory_key: string;
   memory_type: string;
   content_excerpt: string;
@@ -10564,6 +10819,8 @@ export interface MemoryBulkGetInput {
 }
 
 export interface MemoryGetOutput {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   verdict?: "value" | "no_recorded_assertion" | "not_retained" | "withdrawn" | "ended" | "redacted" | "pending" | null;
   recorded_at?: string | null;
   valid_from?: string | null;
@@ -10606,6 +10863,8 @@ export interface MemoryGetOutput {
   instruction_refs?: InstructionRef[];
   upstream_changes?: UpstreamChange[];
   upstream_changes_more?: number;
+  quote?: QuoteOut | null;
+  source_gone?: boolean;
   superseded_by?: string;
   duplicate_of?: string;
   conflict_verdict?: string;
@@ -11378,6 +11637,8 @@ export interface MemoryEvidenceItem {
 }
 
 export interface MemoryEvidenceOutput {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   found: boolean;
   memory_key?: string;
   memory_id?: string;
@@ -11542,6 +11803,8 @@ export interface MemoryForFileInput {
 }
 
 export interface MemoryForFileHit {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   memory_key: string;
   memory_type: string;
   value: string;
@@ -11718,6 +11981,8 @@ export interface MemoryGetByIdInput {
 }
 
 export interface MemoryGetByIdOutput {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   verdict?: "value" | "no_recorded_assertion" | "not_retained" | "withdrawn" | "ended" | "redacted" | "pending" | null;
   recorded_at?: string | null;
   valid_from?: string | null;
@@ -11762,6 +12027,8 @@ export interface MemoryGetByIdOutput {
   instruction_refs?: InstructionRef[];
   upstream_changes?: UpstreamChange[];
   upstream_changes_more?: number;
+  quote?: QuoteOut | null;
+  source_gone?: boolean;
 }
 
 export interface MemoryHealthInput {
@@ -12062,6 +12329,8 @@ export interface InspectCount {
 }
 
 export interface InspectRow {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   memory_key: string;
   memory_id: string;
   version: number;
@@ -12386,6 +12655,8 @@ export interface MemoryListInput {
 }
 
 export interface MemoryListEntry {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   verdict?: "value" | "no_recorded_assertion" | "not_retained" | "withdrawn" | "ended" | "redacted" | "pending" | null;
   recorded_at?: string | null;
   valid_from?: string | null;
@@ -13130,6 +13401,8 @@ export interface MemoryRelatedInput {
 }
 
 export interface MemoryRelatedHit {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   memory_key: string;
   memory_type: string;
   content_excerpt: string;
@@ -13561,6 +13834,8 @@ export interface MemoryStackInput {
 }
 
 export interface StackEntry {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   use_guidance?: UseGuidance | null;
   section: "profile" | "pinned" | "recent_recall" | "procedure" | "knowledge";
   memory_key?: string;
@@ -13636,6 +13911,8 @@ export interface MemoryTimelineInput {
 }
 
 export interface MemoryTimelineEntry {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   memory_key: string;
   memory_type: string;
   content_excerpt: string;
@@ -15081,9 +15358,12 @@ export interface WorklistKind {
 }
 
 export interface WorklistItem {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   kind: string;
   memory_key: string;
   memory_id: string;
+  memory_type?: string;
   version: number;
   agent: string;
   user_id: string;
@@ -16269,6 +16549,8 @@ export interface QuestionAskInput {
 }
 
 export interface QuestionPrecedent {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   memory_key: string;
   namespace: string;
   scenario?: string;
@@ -16299,6 +16581,8 @@ export interface RunActiveInput {
   namespace: string;
   namespaces?: string[];
   repos?: string[];
+  my_repos?: boolean;
+  with_intents?: boolean;
   states?: Array<"working" | "waiting_on_person" | "stuck" | "unknown" | "completed" | "failed" | "cancelled">;
   mine?: boolean;
   actors?: string[];
@@ -16325,6 +16609,9 @@ export interface ActiveRun {
   last_activity_at: string;
   started_at: string;
   checks: CheckSummaryView[];
+  presence_only?: boolean;
+  intents?: IntentSummary | null;
+  open_questions?: number;
   user_id?: string | null;
   session_id?: string | null;
   head_sha?: string | null;
@@ -16336,12 +16623,59 @@ export interface ActiveRun {
   own?: boolean | null;
   cwd?: string | null;
   pr_numbers?: number[] | null;
+  visible_to?: VisibleTo[] | null;
+  oldest_question?: QuestionRef | null;
+}
+
+export interface IntentSummary {
+  paths?: number;
+  sample?: string[];
+  overlaps?: Overlap[];
+}
+
+export interface Overlap {
+  kind: "same_path" | "same_symbol" | "radius";
+  direction?: "" | "calls" | "called_by";
+  path?: string;
+  symbol?: string;
+  hidden?: boolean;
+  presence_only?: boolean;
+  run_id?: string | null;
+  namespace?: string | null;
+  agent?: string | null;
+  client?: string | null;
+  actor?: string | null;
+  branch?: string | null;
+  last_activity_at?: string | null;
+  their_paths?: string[] | null;
+  summary?: string | null;
+  own?: boolean | null;
+}
+
+export interface VisibleTo {
+  kind: "you" | "namespace_readers" | "repo_maintainers" | "repo_readers";
+  name?: string;
+}
+
+export interface QuestionRef {
+  question_id: string;
+  inbox: string;
+  namespace: string;
+}
+
+export interface RepoRead {
+  repo: string;
+  repo_id: string;
+  audience?: "maintainer" | "reader" | "none";
+  cause?: "" | "scope_off" | "registry_unread" | "not_maintainer" | "no_access" | "task_filter" | "pr_filter";
 }
 
 export interface RunActiveOutput {
   runs?: ActiveRun[];
   truncated?: boolean;
   namespaces_read?: string[];
+  repos_read?: RepoRead[];
+  presence_scope?: string;
   generated_at?: string;
 }
 
@@ -16722,6 +17056,8 @@ export interface RunGetOutput {
   intents_expired?: boolean;
   code?: RunCode;
   questions?: QuestionSummary[];
+  visible_to?: VisibleTo[] | null;
+  cwd?: string | null;
 }
 
 export interface RunGradeInput {
@@ -16766,25 +17102,6 @@ export interface RunIntentInput {
   summary?: string;
   source?: "edited" | "declared";
   subagent?: string;
-}
-
-export interface Overlap {
-  kind: "same_path" | "same_symbol" | "radius";
-  direction?: "" | "calls" | "called_by";
-  path?: string;
-  symbol?: string;
-  hidden?: boolean;
-  presence_only?: boolean;
-  run_id?: string | null;
-  namespace?: string | null;
-  agent?: string | null;
-  client?: string | null;
-  actor?: string | null;
-  branch?: string | null;
-  last_activity_at?: string | null;
-  their_paths?: string[] | null;
-  summary?: string | null;
-  own?: boolean | null;
 }
 
 export interface TrunkChange {
@@ -17044,6 +17361,7 @@ export interface SearchQueryInput {
   /** True also returns memories kept for one session, branch or person, each labelled; pass true when the user refers to this task, session or branch; default false  */
   include_scoped?: boolean;
   page?: string;
+  include_turns?: boolean;
 }
 
 export interface LiveSearchResults {
@@ -17068,6 +17386,7 @@ export interface SearchSection {
 
 export interface SearchSectionHit {
   use_guidance?: UseGuidance | null;
+  discussion?: DiscussionHit | null;
   [key: string]: unknown;
 }
 
@@ -18657,9 +18976,11 @@ export type OpName =
   | "code.backport_gaps"
   | "code.bisect_candidates"
   | "code.blame_range"
+  | "code.branch.diff"
   | "code.calibrate"
   | "code.callees"
   | "code.callers"
+  | "code.catch_up"
   | "code.changed_paths"
   | "code.context_pack"
   | "code.context_packs"
@@ -19184,9 +19505,11 @@ export interface OpMap {
   "code.backport_gaps": { input: CodeBackportGapsInput; output: CodeBackportGapsOutput };
   "code.bisect_candidates": { input: CodeBisectCandidatesInput; output: CodeBisectCandidatesOutput };
   "code.blame_range": { input: CodeBlameRangeInput; output: CodeBlameRangeOutput };
+  "code.branch.diff": { input: CodeBranchDiffInput; output: CodeBranchDiffOutput };
   "code.calibrate": { input: CodeCalibrateInput; output: CodeCalibrateOutput };
   "code.callees": { input: CodeCallersInput; output: CodeCallersOutput };
   "code.callers": { input: CodeCallersInput; output: CodeCallersOutput };
+  "code.catch_up": { input: CodeCatchUpInput; output: CodeCatchUpOutput };
   "code.changed_paths": { input: CodeChangedPathsInput; output: CodeChangedPathsOutput };
   "code.context_pack": { input: CodeContextPackInput; output: CodeContextPackOutput };
   "code.context_packs": { input: CodeContextPacksInput; output: CodeContextPacksOutput };
@@ -19711,9 +20034,11 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.backport_gaps", group: "code", method: "backportGaps", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "code.bisect_candidates", group: "code", method: "bisectCandidates", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "code.blame_range", group: "code", method: "blameRange", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 6000, audit: false, readOnly: true },
+  { name: "code.branch.diff", group: "code", method: "branchDiff", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true },
   { name: "code.calibrate", group: "code", method: "calibrate", idempotent: false, role: "admin", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "code.callees", group: "code", method: "callees", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "code.callers", group: "code", method: "callers", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true },
+  { name: "code.catch_up", group: "code", method: "catchUp", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true },
   { name: "code.changed_paths", group: "code", method: "changedPaths", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "code.context_pack", group: "code", method: "contextPack", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: true },
   { name: "code.context_packs", group: "code", method: "contextPacks", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: true },
@@ -19861,7 +20186,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.add", group: "knowledge", method: "add", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 115, audit: false, readOnly: false, appliedFields: {"change_note": "", "derived_from": "", "expected_draft_sha256": "", "expected_revision": "outcome", "replaces": ""} },
   { name: "knowledge.bulk_add", group: "knowledge", method: "bulkAdd", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false, appliedFields: {"entries[].derived_from": "sources_linked", "entries[].expected_revision": "outcomes", "entries[].replaces": "replaces_linked"} },
   { name: "knowledge.bulk_delete", group: "knowledge", method: "bulkDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
-  { name: "knowledge.citations.check", group: "knowledge", method: "citationsCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "knowledge.citations.check", group: "knowledge", method: "citationsCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"include_turns": ""} },
   { name: "knowledge.corrections.apply", group: "knowledge", method: "correctionsApply", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false },
   { name: "knowledge.corrections.cancel", group: "knowledge", method: "correctionsCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "knowledge.corrections.checkpoint", group: "knowledge", method: "correctionsCheckpoint", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
@@ -19908,7 +20233,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.schema_checks.list", group: "knowledge", method: "schemaChecksList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "knowledge.schema_checks.run", group: "knowledge", method: "schemaChecksRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 32000, audit: false, readOnly: false, clientTimeoutMs: 135000 },
   { name: "knowledge.schema_checks.set", group: "knowledge", method: "schemaChecksSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
-  { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"include_hidden": ""} },
+  { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"include_hidden": "", "include_turns": ""} },
   { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": ""} },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
   { name: "knowledge.source.exclude", group: "knowledge", method: "sourceExclude", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
@@ -19947,7 +20272,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.suites.publish", group: "knowledge", method: "suitesPublish", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.suites.results", group: "knowledge", method: "suitesResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.suites.submit_results", group: "knowledge", method: "suitesSubmitResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
-  { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"include_hidden": ""} },
+  { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"include_hidden": "", "include_turns": ""} },
   { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"auto_anchors": "", "check": "", "confirm": "confirm_results", "expected_revision": "outcome", "hidden_visible": "hidden_visible", "replaces": "", "protected": "protected"} },
   { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 165, audit: false, readOnly: false, appliedFields: {"change_note": "", "derived_from": "", "expected_draft_sha256": "", "expected_revision": "outcome", "replaces": ""} },
   { name: "knowledge.vector_search_set", group: "knowledge", method: "vectorSearchSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false },
@@ -20139,7 +20464,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "profile_schema.set", group: "profile_schema", method: "set", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "question.answer", group: "question", method: "answer", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 2500, audit: true, readOnly: false },
   { name: "question.ask", group: "question", method: "ask", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
-  { name: "run.active", group: "run", method: "active", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"pr_number": ""} },
+  { name: "run.active", group: "run", method: "active", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"my_repos": "", "pr_number": ""} },
   { name: "run.begin", group: "run", method: "begin", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false },
   { name: "run.compare_revisions", group: "run", method: "compareRevisions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "run.complete", group: "run", method: "complete", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 800, audit: true, readOnly: false },
@@ -20151,7 +20476,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "run.reliance", group: "run", method: "reliance", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "run.retract_credit", group: "run", method: "retractCredit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.revision_runs", group: "run", method: "revisionRuns", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
-  { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage" },
+  { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"include_turns": ""} },
   { name: "session.brief_delete", group: "session", method: "briefDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 250, audit: true, readOnly: false },
   { name: "session.brief_get", group: "session", method: "briefGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "session.brief_list", group: "session", method: "briefList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },

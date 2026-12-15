@@ -361,17 +361,19 @@ superseded in the record plane and does not keep the record.
 - **Retires the record**: `memory.delete` or `memory.delete_version` of the writer's decision row, including
   `memory.apply` with `action="delete"`, which deletes through `memory.delete_version` (under Postgres through
   `memory.delete`, held to the version the call names); `memory.move` with `keep_redirect=false`, which tombstones the
-  source row itself; `conflicts.resolve` and `memory.dedup_resolve` for the side they tombstone; `blacklist.add` with
-  `sweep=true` and `blacklist.sweep`. `decision.chain`, `decision.precedents` and `decision.outcome` stop serving it,
-  and `memory.record.history` shows the last version with `status="tombstoned"`. Two retirements that race can each
-  write a tombstoned version, so history may list the tombstone twice.
+  source row itself; the row a `conflicts.resolve` `contract` tombstones; `memory.dedup_resolve` for the side it
+  tombstones; `blacklist.add` with `sweep=true` and `blacklist.sweep`. `decision.chain`, `decision.precedents` and
+  `decision.outcome` stop serving it, and `memory.record.history` shows the last version with `status="tombstoned"`.
+  Two retirements that race can each write a tombstoned version, so history may list the tombstone twice.
 - **After a retirement**: a reversible automatic retirement can be restored, but this revives the row without the
   record; call `decision.record` again. A row moved with `keep_redirect=false` is no longer a decision: its new key
   has no record, and `decision.record` with the same category and scenario records it again under its derived key.
 - **Leaves the record active**: a delete of another identity's row; `memory.clear` and `namespace.rollback`, which
   tombstone rows another way; `memory.move` with `keep_redirect=true`, whose redirect row still counts as the
   writer's live row under the old key; a `memory.set` under the writer's identity that rewrites the key with another
-  `memory_type`; the expiry sweep's tombstone of an expired writer row.
+  `memory_type`; the expiry sweep's tombstone of an expired writer row; a supersession of the writer's row, by the
+  conflict resolver or by a `conflicts.resolve` `revise` that keeps another row, after which `decision.chain` keeps
+  serving the record and `decision.outcome` answers not-found for it.
 - **A record with no decision row**: `memory.record.write` on the `decision` schema writes the record alone.
   `decision.chain` serves it, and `decision.outcome` answers not-found for it; record decisions with `decision.record`.
 - **`decision.outcome`**: writes under the record's writer, keeping a pinned row's pin, and answers not-found when
@@ -381,8 +383,8 @@ superseded in the record plane and does not keep the record.
   leaves the row's value as it was, so the outcome also checks the writer's record before its row write and again
   before its record write, and answers the same 409 when it moved; caught at the second check, the row holds the
   outcome's statement and outcome tags until the call is made again, and that call counts as a restatement of the
-  row. The condition is on the row's value, not its pin: a `memory.unpin` that lands between the outcome's read and
-  its write is undone, as the outcome writes the row pinned again.
+  row. The condition is on the row's value, not its pin or status: a `memory.unpin` or a supersession that lands
+  between the outcome's read and its write is undone, as the outcome writes the row pinned and serves it again.
 
 | Operation             | Role   | Does                                                                                                                                                           |
 | --------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -448,6 +450,76 @@ program did. A reader reads a stored value it does not know as `''`.
 
 A namespace whose `decision` schema was registered before these fields existed gains them, as optional fields of the
 same schema, on its next `decision.record` or `decision.outcome`.
+
+### Where a decision came from
+
+Every read that serves a decision row says where the decision came from in `origin`: `memory.get`,
+`memory.get_by_id`, `memory.list`, `memory.search`, `memory.for_file`, `memory.related`, `memory.timeline`,
+`memory.stack`, `memory.inspect`, `memory.evidence`, `conflicts.list`, `namespace.worklist`, the `use_guidance`
+entries of `context.pack`, each decision `decision.precedents`, `decision.chain` and `run.get` serve, the decisions of
+the runs `code.why` and `code.review_brief` list, and the precedents `question.ask` finds (a poll serves the stored
+references, without them). A read that serves rows of every type answers these fields on its decision rows only.
+
+| `origin`   | The decision                                                                                  |
+| ---------- | --------------------------------------------------------------------------------------------- |
+| `meeting`  | was mined from a meeting transcript                                                           |
+| `chat`     | was mined from a Slack thread or a channel's day                                              |
+| `document` | was mined from any other document                                                             |
+| `recorded` | was recorded through `decision.record` by an agent or a person, or written under another name |
+
+A mined decision is a row of the extractor's identity (agent `loom-decisions`, user and session `-`). Its origin
+comes from its [lineage edge](../architecture/decision-lineage.md). For a row with no edge yet (one an older build
+mined), a read takes it from the document the row's `source_resource_id` cites, which is what the edge the
+`decision_cascade` worker writes will say. Some reads skip that second read and serve such a row without `origin`:
+
+- reads with a time bound: `memory.search` hits, within the bound of the search's other reads, and `conflicts.list`,
+  within 40 ms;
+- reads whose rows carry no citation: `namespace.worklist`, `memory.inspect`, and `memory.list` ordered by score.
+
+A decision record whose writer's row is gone, as `decision.chain` can serve one, takes the origin its key's edges name,
+else `document`. A read whose edge or document read fails serves the row without the fields it could not work out and
+names `decision_trust` in `degraded`.
+
+`check_flags`, the words of a meeting decision to check against its recording, is served empty.
+
+`memory.get` and `memory.get_by_id` also answer `quote` and `source_gone` for a decision, and leave both out for a row
+that is no decision. Each decision `decision.precedents`, `decision.chain` and `run.get` serve, and each decision of a
+run `code.why` and `code.review_brief` list, answers `quote`, and names its live row's `memory_id`, `content_sha256` and
+`version`, which `memory.get_by_id` takes with no other read (empty and 0 when the row was not read).
+
+- **`quote`**: the decision's outcome quote, the first of its edge's quotes, with the turn it was said in:
+  `speaker`, `said_at`, `turn_id`, `offset_start_ms` and `offset_end_ms`, `permalink` for a Slack message, and
+  `time_precision` (`turn`; `marker` when the transcript gives a turn's start alone; `section` when the quote was not
+  found in a turn). A recorded decision, or a mined one whose edge holds no quote, has none.
+- **Said by**: `offset_text` is how far into the recording the turn starts, written for people:
+  `12:34 into the recording`, `12:34 into the meeting` at `marker` precision, and empty for a chat quote or one with
+  no turn. A meeting that was stopped and started has one recording file per part, and each plays from 0:00, so an
+  offset alone would point into the wrong file: `recording_file` is the quoted turn's file (1 for the first, 0 for chat
+  or no turn) and `recording_files` the meeting's count (0 when not known), and a turn 5 seconds into the second of two
+  files reads `0:05 into recording 2 of 2`. Without the count, as when the document's namespace is one the caller cannot read, it
+  reads `0:05 into recording 2`. A quote with no turn in a meeting with one recording file gives the transcript
+  section's time span in `section_window` (`10:00–15:00`); it is empty with several files, since a section heading
+  counts from the start of the first.
+- **Link**: `link` opens the quote's source: the Slack message, or for a meeting its recording, else its transcript,
+  and `link_kind` says which (`chat`, `recording` or `transcript`; empty with no link). A recording link opens the recording at its start, not at the turn, so a reader goes to the offset by hand. A
+  document in another namespace than the decision's serves its link and file count only to a caller who may read that
+  namespace; anyone who may read the decision reads its quote's words. When that grant cannot be read, the link and
+  file count are left out and `degraded` names `identity: decision_source_unverified`.
+- **`source_gone`**: true when the decision's document was removed while a person kept the decision (pinned,
+  attested, edited or restored), which the `decision_cascade` worker records as a `kept` edge
+  ([the frozen rule](../architecture/decision-lineage.md#the-frozen-rule)).
+
+In the dashboard, the memory drawer shows a decision's origin as a badge ("From a meeting transcript", "From Slack",
+"From a document", "Recorded"). Under the value it shows who said the outcome and when: "Said by Ben · 0:05 into
+recording 2 of 2 · Nov 3, 2026, 14:20 UTC", or for a quote with no turn "Said between 10:00 and 15:00 into the
+recording". A button beside it opens what `link_kind` names: "Open recording", followed by "then go to 0:05 in
+recording 2 of 2" since the recording opens at its start, "Open transcript in Drive", or "Open in Slack". A decision whose source is gone
+shows "Source gone: the document this decision was mined from was removed. A person stood behind the decision, so it
+stays."
+
+An agent's `context.pack` decision line names where a mined decision's outcome was said, with the labels a meeting's
+knowledge line prints: `date=` and `at=` (the UTC day and time of the turn), `speaker=`, `offset=` (as `2/0:05` in the
+second of several recording files) and `link=`, each left out when unknown. A line with `date=` prints no other date.
 
 ### Decisions that rest on assumptions
 
@@ -695,7 +767,12 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   decision whose statement spans two windows of a long document can read as no longer stated in each.
 - **Citing the document**: each row the run writes, revises or finds unchanged gets a lineage edge on the document,
   with the section, the quotes that ground it and the document's revision
-  ([decision lineage](../architecture/decision-lineage.md)), and the run reads the extractor's rows of a document
+  ([decision lineage](../architecture/decision-lineage.md)). The edge keeps up to six quotes, the outcome's first,
+  each with its character range in the document when it is found there. In a meeting transcript or a Slack
+  conversation, each quote also takes the turn holding its first character, from the turn map of the document's
+  revision: the speaker, the time it was said, the offset into its recording file and the message's permalink come
+  from that map, never from the model ([where a decision came from](#where-a-decision-came-from)). A map that cannot
+  be read, or a text served with passages hidden from the run, leaves the quotes without turns. The run reads the extractor's rows of a document
   through those edges, pairing an edge with a row only when the edge names the row's `memory_id`. A failed edge write,
   or one that found the stored edge changed since the run read it, is reported apart from the refusals and leaves the
   row written: it does not change the exit code, and the sync does not mine the document again for it. A row in the namespace the rows go to that cites the document with no edge of
@@ -707,6 +784,10 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   `knowledge:<document namespace>/<source_uri>#<section>`, the namespace that holds the document (not where the row
   is), so a heading holding `#` (`C# bindings`) is no obstacle, unless a document `<source_uri>#<part>` it also starts
   with was ever ingested in that namespace: `doc#v2#Intro` cites `doc#v2` once that document exists.
+- **Said time**: a decision mined from a meeting transcript or a Slack conversation is written with `valid_at` set to
+  when its outcome quote's turn was said, else to the time the source gives the conversation (`source_modified_at`),
+  since the decision took effect then.
+  `decision.outcome` keeps it. A decision mined from any other document has no `valid_at`.
 - **Clearing `source-changed`**: when the run emits a candidate under a tagged row's key and the support check finds
   the row stated again, the run drops the tag, pinned or not, as long as the row is this document's. The retire step
   never drops it.
@@ -801,7 +882,8 @@ optional `why`), `recommended` (an option's id), `recommended_reason`, `links` (
   `open_questions` names the five; wait for an answer, or dismiss one with `task.cancel`.
 - **Precedents.** Unless `force`, the ask searches the decisions answered to earlier questions (category `question`) in
   the run's namespace, and in the inbox's namespace when the caller reads it. The answer lists the three most similar
-  in `precedents`.
+  in `precedents`. When the caller's grant on the inbox's namespace cannot be read, only the run's namespace is
+  searched and `degraded` names `identity: question_precedents_unverified`.
 
 The most similar decided precedent settles the question, without asking, when all of these hold:
 
@@ -833,9 +915,12 @@ another within about 2 s. The asking fields a poll does not use are named in `ig
 
 `run_ended` is true once the asking run is no longer active, and `next` says what to do next. `answer` holds `choice`,
 `label`, `text` (an `other` answer's own words), `note`, `answered_by`, `answered_via`, `answered_at`, `decision_key`,
-`decision_namespace` and `decision_record_id`. The label of an `other` answer, the text, the note and the answerer are
-read from the decision record version that answer wrote: a later answer to the same question text revises the
-decision, and each question still serves its own answer. Once that version is erased, they read empty.
+`decision_namespace` and `decision_record_id`. The label of an `other` or a settled answer, the text, the note and
+the answerer are read from the decision record version that answer wrote: a later answer to the same question text
+revises the decision, and each question still serves its own answer. Once that version is erased, they read empty. A
+settled question's decision can be in another namespace; for a caller who cannot read it they read empty too, and when
+the caller's grant there cannot be read, `degraded` names `identity: question_reads_unverified`. A settled answer
+with an empty label has a `next` that says so instead of naming the label.
 
 The SDK's `Question.wait()` polls until the question closes; the blocking client waits with
 `questions.wait(question_id, inbox=...)`. `agent.questions.list(namespaces=[...])` lists the open questions for you in those namespaces.

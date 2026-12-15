@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import pytest
+
 from server.tasks.domain.questions import PrecedentFacts, settles
 
 MAYA, SAM = "human:maya@loom.test", "human:sam@loom.test"
@@ -88,3 +90,22 @@ def test_a_proposed_precedent_is_ignored() -> None:
 def test_a_tie_takes_the_first() -> None:
     first, second = _p(record_id="r1"), _p(memory_key="decision:2", record_id="r2")
     assert _settles([first, second]) is first
+
+
+def test_an_ask_settles_by_the_threshold_and_agent_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from server.settings import settings
+    from server.tasks.app import questions
+
+    agent = _p(similarity=0.8, answered_via="mcp")
+    found = [SimpleNamespace(facts=agent)]
+    monkeypatch.setattr(settings, "question_precedent_min_similarity", 0.8)
+    monkeypatch.setattr(settings, "question_precedent_from_agents", False)
+    assert questions._settling(found, "") is None  # type: ignore[arg-type]
+    monkeypatch.setattr(settings, "question_precedent_from_agents", True)
+    assert questions._settling(found, "") is agent  # type: ignore[arg-type]
+    monkeypatch.setattr(settings, "question_precedent_min_similarity", 0.81)
+    assert questions._settling(found, "") is None  # type: ignore[arg-type]

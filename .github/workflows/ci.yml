@@ -1231,6 +1231,7 @@ jobs:
           tests/integration/test_blacklist.py
           tests/integration/test_sensitivity_high_canary.py
           tests/integration/test_run_begin_claims.py
+          tests/integration/test_run_presence_leakage.py
           tests/integration/test_decision_provenance.py
           tests/integration/test_questions.py
           tests/integration/test_run_retract_credit.py
@@ -1604,10 +1605,14 @@ jobs:
           tests/integration/test_pg_lanes.py
           tests/integration/test_worker_refused_picks.py
           tests/integration/test_knowledge_pg_heads.py
+          tests/integration/test_document_purge.py
+          tests/integration/test_document_purge_pg.py
           tests/integration/test_update_metadata_check.py
           tests/integration/test_knowledge_guarded_writes.py::test_fifty_guarded_upserts_store_one_under_postgres
           tests/integration/test_decision_lineage.py
           tests/integration/test_decision_lineage_survivors.py
+          tests/integration/test_decision_purge.py
+          tests/integration/test_decision_origin.py
           tests/integration/test_knowledge_pg_datasets.py
           tests/integration/test_knowledge_pg_jobs.py
           tests/integration/test_knowledge.py
@@ -1678,6 +1683,7 @@ jobs:
           tests/integration/test_code_linked_runs_live_ch.py
           tests/integration/test_code_why_live_ch.py
           tests/integration/test_questions.py
+          tests/integration/test_code_catch_up_live_ch.py
           tests/integration/test_memory_id_liveness.py
           tests/integration/test_bulk_conflicts.py
           tests/integration/test_blacklist.py
@@ -1959,7 +1965,10 @@ jobs:
       # queue, projection failures) hold no Postgres row: they run on the ClickHouse job. Of
       # the copy rule runs, one test reads its proposal back through the Postgres read paths
       # and one looks a `served_to` rule's receipts up by the authority's heads; the others
-      # read ClickHouse rows and run on that job.
+      # read ClickHouse rows and run on that job. The presence leakage file holds no
+      # Postgres row either, but runs here too: the reads that answer a run across
+      # namespaces are checked under auth in both storage modes, as the tenant-isolation
+      # files are.
       - name: pytest isolation gates (Postgres authority, auth on)
         if: ${{ !cancelled() && matrix.profile == 'isolation' && steps.auth_on.outcome == 'success' }}
         env:
@@ -1978,6 +1987,7 @@ jobs:
           tests/integration/test_mirror_checked_list_http.py
           tests/integration/test_analysis_isolation.py
           tests/integration/test_sensitivity_high_canary.py
+          tests/integration/test_run_presence_leakage.py
           tests/integration/test_pg_authority.py
           tests/integration/test_copy_rule_unattended.py::test_a_requested_run_proposes_under_the_postgres_authority
           tests/integration/test_copy_rule_runs_worker.py::test_a_scheduled_pass_proposes_under_the_postgres_authority

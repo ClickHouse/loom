@@ -43,6 +43,7 @@ from tests.integration import _in_process
 from tests.integration._eventually import (
     ACL_OPS,
     acl_change_adopted,
+    eventually,
     overrides_adopted_sync,
     registry_change_adopted,
     wait_until,
@@ -1931,7 +1932,13 @@ def test_a_citation_from_own_namespace_into_namespace_a_is_unreadable(
     assert r.status_code == 200, r.text
     out = r.json()
     assert out["citations"] == [
-        {"verdict": "unchecked", "reason": "unreadable", "recheck": "", "text_sha256": ""}
+        {
+            "verdict": "unchecked",
+            "reason": "unreadable",
+            "recheck": "",
+            "text_sha256": "",
+            "discussion": None,
+        }
     ]
     assert out["reason_counts"] == {"unreadable": 1}
     assert not seed.leaked(r.text), f"{who}: {seed.leaked(r.text)}"
@@ -2802,6 +2809,102 @@ async def test_hidden_text_reads(control_plane_url: str, mint_test_token: Any) -
             r = await download(token)
             assert r.status_code in (403, 404), (who, r.text[:300])
             assert RUN not in r.text and WHITE not in r.text, who
+
+
+async def test_a_decision_quoting_another_namespaces_meeting_links_it_only_for_its_readers(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """A decision in Y mined from a meeting in X serves its own copy of the outcome
+    quote (the words, the speaker, the time said) to anyone who may read Y. Its recording
+    link, the meeting's file count and title reach only a caller who may also read X:
+    a viewer of Y alone finds none of them in `memory.get`, `memory.get_by_id`,
+    `decision.precedents` or `context.pack`, and a viewer of both gets the link. Both
+    read `origin` `meeting`."""
+    from server.core.ch import get_client
+    from server.memory.domain.lineage import EXTRACTOR_AGENT
+    from tests.integration import _lineage as lineage
+
+    await get_client().connect()
+    org = unique_org("leak-meeting")
+    ns_x, ns_y = f"x-{uuid.uuid4().hex[:6]}", f"y-{uuid.uuid4().hex[:6]}"
+    uri = await lineage.add_meeting(org, ns_x)
+    citation = f"knowledge:{ns_x}/{uri}#12:34–12:43: We ship the export on Friday."
+    key = await lineage.record_as_extractor(
+        org, ns_y, citation, "export ship date", lineage.MEETING_OUTCOME
+    )
+    await lineage.record_mined(
+        org,
+        ns_y,
+        key,
+        ns_x,
+        uri,
+        "12:34–12:43: We ship the export on Friday.",
+        lineage.MEETING_QUOTE,
+        {"ingested_format": "transcript"},
+    )
+    memory_id = (await lineage.rows(org, ns_y))[key]["memory_id"]
+
+    def person(namespaces: list[str]) -> str:
+        return mint_test_token(
+            org=org, namespaces=namespaces, roles=["viewer"], subject="p", is_service_account=False
+        )
+
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+
+        async def call(token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+            r = await c.post(
+                f"/v1/{op}",
+                json={"org": org, "namespace": ns_y, **body},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert r.status_code == 200, (op, r.status_code, r.text[:300])
+            out: dict[str, Any] = r.json()
+            return out
+
+        async def reads(token: str) -> dict[str, dict[str, Any]]:
+            got = {
+                "get": await call(
+                    token, "memory.get", {"agent": EXTRACTOR_AGENT, "memory_key": key}
+                ),
+                "get_by_id": await call(token, "memory.get_by_id", {"memory_id": memory_id}),
+            }
+            query = {"query": "ship the export on Friday", "top_k": 5}
+
+            async def served() -> dict[str, dict[str, Any]] | None:
+                found = await call(token, "decision.precedents", query)
+                mine = [p for p in found["precedents"] if p["memory_key"] == key]
+                pack = await call(token, "context.pack", {"agent": "a", **query})
+                if mine and "speaker=Ben" in pack["rendered"]:
+                    return {"precedent": mine[0], "pack": pack}
+                return None
+
+            found = await eventually(
+                served,
+                max_wait=60,
+                interval=1.0,
+                description="the decision in precedents and the pack",
+            )
+            return {**got, **found}
+
+        alone = await reads(person([ns_y]))
+        for name, out in alone.items():
+            text = json.dumps(out)
+            assert lineage.RECORDING_LINK not in text, (name, text[:500])
+            assert lineage.MEETING_TITLE not in text, (name, text[:500])
+        for name in ("get", "get_by_id", "precedent"):
+            quote = alone[name]["quote"]
+            assert alone[name]["origin"] == "meeting", alone[name]
+            assert (quote["text"], quote["speaker"]) == (lineage.MEETING_OUTCOME, "Ben"), quote
+            assert (quote["link"], quote["permalink"], quote["recording_files"]) == ("", "", 0)
+        # The pack's decision line says who said it, and links nothing of X.
+        (line,) = [ln for ln in alone["pack"]["rendered"].splitlines() if key in ln]
+        assert " speaker=Ben" in line and " link=" not in line, line
+
+        both = await reads(person([ns_x, ns_y]))
+        for name in ("get", "get_by_id", "precedent"):
+            assert both[name]["origin"] == "meeting", both[name]
+            assert both[name]["quote"]["link"] == lineage.RECORDING_LINK, both[name]["quote"]
+        assert f"link={lineage.RECORDING_LINK}" in both["pack"]["rendered"], both["pack"]
 
 
 def test_a_session_delete_without_reach_answers_as_for_an_unknown_session(
@@ -6008,6 +6111,60 @@ def _set_default_scope(base: str, operator: str, body: dict[str, Any]) -> None:
         timeout=30.0,
     )
     assert r.status_code == 200, r.text
+
+
+def test_code_catch_up_into_namespace_a_reads_nothing(
+    control_plane_url: str, anchored_repo: _AnchoredRepo, mint_test_token, ch_client
+) -> None:
+    """A member who cannot read the repository's code namespace, and a principal of
+    another org, are answered `code.catch_up` exactly as for a repository Loom does not
+    know, by name and by code namespace, and keep no position there even when the call
+    asks. Naming the repository's org from another org is refused without its names."""
+    r, base = anchored_repo, control_plane_url
+    tag = uuid.uuid4().hex[:6]
+    reader = mint_test_token(
+        org=r.org, namespaces=[r.code_ns], roles=["viewer"], subject=f"reader-{tag}"
+    )
+    member = mint_test_token(
+        org=r.org, namespaces=[f"docs-{tag}"], roles=["writer"], subject=f"member-{tag}"
+    )
+    other_org = f"{r.org}-other"
+    stranger = mint_test_token(
+        org=other_org, namespaces=["*"], roles=["admin", "writer"], subject=f"mallory-{tag}"
+    )
+    ask = {"org": r.org, "prefix": "/", "since": "2026-01-01", "remember": True}
+
+    def caught_up(token: str, **named: str) -> dict[str, Any]:
+        out = _post(base, token, "code.catch_up", {**ask, **named})
+        assert out.status_code == 200, out.text[:300]
+        # the window's ends follow the clock: two calls may fall in two seconds
+        clocked = ("trace_run_id", "since_at", "until_at")
+        return {k: v for k, v in out.json().items() if k not in clocked}
+
+    # Positive control: the reader is told the repository and its code namespace.
+    known = caught_up(reader, repo=r.name)
+    assert known["coverage"]["indexed"] is True
+    assert (known["repo"], known["namespace"]) == (r.name, r.code_ns)
+
+    unknown = caught_up(member, repo=f"acme/nothing-{tag}")
+    assert unknown["coverage"]["indexed"] is False and unknown["repo"] == ""
+    for named in ({"repo": r.name}, {"repo": r.code_ns}, {"namespace": r.code_ns}):
+        hidden = caught_up(member, **named)
+        assert hidden == unknown, named
+        assert r.name not in json.dumps(hidden) and r.code_ns not in json.dumps(hidden)
+        # another org's principal, in its own org, over a folder of the repository
+        foreign = caught_up(stranger, org=other_org, prefix="canary/", **named)
+        assert foreign == unknown, named
+        assert r.name not in json.dumps(foreign) and r.code_ns not in json.dumps(foreign)
+    refused = _post(base, stranger, "code.catch_up", {**ask, "repo": r.name})
+    assert refused.status_code == 403, refused.text[:300]
+    assert r.code_ns not in refused.text
+    kept = ch_client.query(
+        "SELECT count() FROM loom.read_receipts WHERE kind = 'code_catch_up'"
+        " AND org IN {orgs:Array(String)} AND actor IN {actors:Array(String)}",
+        parameters={"orgs": [r.org, other_org], "actors": [f"member-{tag}", f"mallory-{tag}"]},
+    ).result_rows[0][0]
+    assert kept == 0
 
 
 # The lookups each assertion repeats, so that more than one web process answers. They

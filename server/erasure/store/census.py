@@ -169,6 +169,7 @@ CODE_INDEX_TABLES: tuple[str, ...] = (
     "loom.code_index_state",
     "loom.code_pr_history",
     "loom.code_pr_reviews",
+    "loom.code_repair_done",
     "loom.code_review_briefs",
     "loom.code_scip_batches",
     "loom.code_scip_parts",
@@ -952,6 +953,11 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "loom.chunks key; no chunk text. It narrows what loom.chunks serves and goes where "
         "that table's purge goes: a purge deletes the chunks it names, and a row left "
         "behind names no chunk."
+    ),
+    "loom.document_removals": (
+        "Addresses, address hashes, causes, item times and hold numbers of removed "
+        "documents; no title or text. The record a privacy removal leaves so the purge and "
+        "knowledge.restore know why the document went."
     ),
     # -- telemetry derived from the ledger -----------------------------------
     "loom_telemetry.sli_minute": (

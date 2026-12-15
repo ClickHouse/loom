@@ -175,6 +175,12 @@ is rejected with `409 PINNED_CONFLICT`.
 **Plane** — a product area with its own ops and tables: memory, knowledge, conversation,
 graph, code, tracker, runs and tasks, audit.
 
+**Presence** — what people outside a run's namespace see of it when its person chose
+`presence: on`: its person, agent, client, namespace, repository, branch, files and
+symbols, state and check results, never its goal or replies. Shown to the repository's
+maintainers by default (`LOOM_RUN_PRESENCE_SCOPE`), and never for a run of a restricted
+namespace. See [who sees a run](features/runs.md#who-sees-a-run).
+
 **Procedure** — a reusable how-to (`procedure.add` / `match`), stored as a memory of type
 `procedural`. See [procedures and learnings](features/memory/procedures-and-learnings.md).
 

@@ -1,4 +1,5 @@
-import type { DiscussionDocument, DiscussionTurn } from "../api";
+import type { DiscussionDocument, DiscussionHit, DiscussionTurn } from "../api";
+import { displayLink } from "./displayLink";
 
 // A meeting's or chat's turns as the Library shows them. A turn's char range counts Unicode
 // code points (the server's string indices), so text is cut with `codePointSlice`: a
@@ -31,6 +32,16 @@ export function offsetText(ms: number, precision: string, file = 1, files = 1): 
   return `${clockText(ms)} into the recording`;
 }
 
+/** Where to go in a recording that opens at its start: "then go to 12:34", or "then go to 0:05
+ *  in recording 2 of 2" for a later file of a meeting recorded in several; '' without a
+ *  turn's own offset. */
+export function goToText(at: number | null, precision: string, file: number, files: number): string {
+  if (at === null || precision !== "turn") return "";
+  return files > 1 && file >= 1
+    ? `then go to ${clockText(at)} in recording ${file} of ${files}`
+    : `then go to ${clockText(at)}`;
+}
+
 /** Where a turn can be opened: a meeting's recording (which opens at its start, so `goTo` says
  *  where to go in it), a chat message's own link, or the transcript in its store; null when
  *  none is kept. */
@@ -40,18 +51,54 @@ export function turnLink(
   doc: { source_link?: string | null },
 ): { label: string; href: string; goTo: string } | null {
   if (discussion.recording_link) {
-    const at = turn.offset_start_ms;
-    let goTo = "";
-    if (at !== null && discussion.time_precision === "turn") {
-      const files = discussion.recording_files;
-      goTo =
-        files > 1 && turn.recording_file >= 1
-          ? `then go to ${clockText(at)} in recording ${turn.recording_file} of ${files}`
-          : `then go to ${clockText(at)}`;
-    }
+    const { recording_files: files, time_precision: precision } = discussion;
+    const goTo = goToText(turn.offset_start_ms, precision, turn.recording_file, files);
     return { label: "Open recording", href: discussion.recording_link, goTo };
   }
   if (turn.permalink) return { label: "Open in Slack", href: turn.permalink, goTo: "" };
   if (doc.source_link) return { label: "Open transcript in Drive", href: doc.source_link, goTo: "" };
   return null;
+}
+
+/** The names a cited passage shows, as the agent's `speaker=` label lists them: three, then
+ *  "and N more". */
+export function speakerText(speakers: string[]): string {
+  const shown = speakers.slice(0, 3).join(", ");
+  return speakers.length > 3 ? `${shown} and ${speakers.length - 3} more` : shown;
+}
+
+/** Where a meeting passage plays: "12:34–12:51 into the recording" from its first cited turn's
+ *  start to its last one's end; the first start alone when the two are in different recording
+ *  files or the last has no end ("19:58 into recording 1 of 2"), and at a Meet export's time
+ *  markers ("12:34 into the meeting"). "" for a chat, a section and a turn with no offset. */
+export function citedSpanText(d: Pick<DiscussionHit, "kind" | "time_precision" | "recording_files" | "turns">): string {
+  const first = d.turns[0];
+  const last = d.turns[d.turns.length - 1];
+  if (d.kind !== "meeting" || !first || first.offset_start_ms === null) return "";
+  const start = first.offset_start_ms;
+  const end = last.recording_file === first.recording_file ? last.offset_end_ms : null;
+  if (d.time_precision !== "turn" || end === null || end <= start) {
+    return offsetText(start, d.time_precision, first.recording_file, d.recording_files);
+  }
+  const span = `${clockText(start)}–${clockText(end)}`;
+  const files = d.recording_files;
+  return files > 1 && first.recording_file >= 1
+    ? `${span} into recording ${first.recording_file} of ${files}`
+    : `${span} into the recording`;
+}
+
+/** Where a cited passage can be opened (`turnLink` of its first cited turn), checked as any
+ *  link the dashboard shows; null when none is kept. */
+export function citedLink(
+  d: DiscussionHit,
+  sourceLink: string | null | undefined,
+): { label: string; href: string; goTo: string } | null {
+  const first = d.turns[0];
+  const link = first
+    ? turnLink(first, d, { source_link: sourceLink })
+    : d.recording_link
+      ? { label: "Open recording", href: d.recording_link, goTo: "" }
+      : null;
+  const href = link ? displayLink(link.href) : null;
+  return link && href ? { ...link, href } : null;
 }

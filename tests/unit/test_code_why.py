@@ -31,6 +31,7 @@ from server.identity.domain.read_scope import (
     honours_read_scope,
 )
 from server.memory.app.code_plane_reads import DecisionRows
+from server.observability import degradations
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.tasks.api.models_run import LinkedRun
@@ -287,18 +288,26 @@ async def test_blame_reads_from_the_horizon_parent_in_blame_order_once_cached(wi
     assert wired.repo.reads == [(TRUNK, "main")]  # the horizon came from the cache
 
 
-async def test_a_horizon_whose_parent_the_mirror_lacks_is_the_merge_and_not_kept(wired) -> None:
+async def test_a_horizon_whose_parent_the_mirror_lacks_is_the_merge_until_it_names_it(
+    wired,
+) -> None:
     wired.parent = ""
     await why.handle_code_why(_input())
     assert wired.blame_inputs[0].from_sha == MERGE
+    # the oldest merge is kept and its parent asked again, then kept once named
+    wired.parent = PARENT
     await why.handle_code_why(_input())
-    assert len(wired.repo.reads) == 2
+    wired.parent = ""
+    await why.handle_code_why(_input())
+    assert [b.from_sha for b in wired.blame_inputs[1:]] == [PARENT, PARENT]
+    assert len(wired.repo.reads) == 1
 
 
 async def test_a_release_namespace_horizon_is_the_older_of_its_ledger_and_the_trunks(
     wired,
 ) -> None:
     wired.repo.horizon[RELEASE] = {"merge_sha": "c" * 40, "merged_at": datetime(2026, 3, 1)}
+    degradations.begin()
     out = await why.handle_code_why(_input(namespace=RELEASE))
     assert out.namespace == RELEASE and out.pr_history_from == "2025-11-03"
     assert sorted(wired.repo.reads) == [(TRUNK, "main"), (RELEASE, "26.3")]
@@ -308,11 +317,23 @@ async def test_a_release_namespace_horizon_is_the_older_of_its_ledger_and_the_tr
     wired.reach[TRUNK] = False
     out = await why.handle_code_why(_input(namespace=RELEASE))
     assert out.pr_history_from == "2026-03-01" and wired.repo.reads == [(RELEASE, "26.3")]
+    assert degradations.current() == []  # a refused trunk is no unread one
     # and the trunk reader's horizon is still its own
     wired.repo.reads.clear()
     wired.reach[TRUNK] = True
     out = await why.handle_code_why(_input(namespace=RELEASE))
     assert out.pr_history_from == "2025-11-03" and wired.repo.reads == []
+
+
+async def test_an_unread_trunk_grant_reads_the_branchs_ledger_and_names_it_in_degraded(
+    wired,
+) -> None:
+    wired.repo.horizon[RELEASE] = {"merge_sha": "c" * 40, "merged_at": datetime(2026, 3, 1)}
+    wired.reach[TRUNK] = None
+    degradations.begin()
+    out = await why.handle_code_why(_input(namespace=RELEASE))
+    assert out.pr_history_from == "2026-03-01" and wired.repo.reads == [(RELEASE, "26.3")]
+    assert "identity: why_trunk_unverified" in degradations.current()
 
 
 @pytest.mark.parametrize(

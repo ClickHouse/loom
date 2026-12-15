@@ -17,6 +17,7 @@ from server.core.past_time import Coverage
 from server.memory.api.models_common import MemoryType, _Identity, without_unscoped_fields
 from server.memory.api.models_crud import CodeLink
 from server.memory.api.models_identity import IdentityEntry
+from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.domain.code_change import CodeState, compared
 from server.memory.domain.event_refs import EventFlag
@@ -557,7 +558,7 @@ def _omit_schema_default(schema: dict[str, Any]) -> None:
     schema.pop("default", None)
 
 
-class _MemorySearchHit(BaseModel):
+class _MemorySearchHit(DecisionTrustOptional):
     @model_serializer(mode="wrap")
     def _omit_unrequested(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # `tags` is on the wire only when the request asked for it: None = not
@@ -615,7 +616,7 @@ class _MemorySearchHit(BaseModel):
         # `explain: true`). Empty for every response that pinned nothing.
         for name in self._elide:
             data.pop(name, None)
-        return data
+        return without_unset_trust(data, self)
 
     # Keys dropped from the wire payload; private, set by the
     # handler, never in the schema. In-process readers still see the values.
@@ -636,6 +637,9 @@ class _MemorySearchHit(BaseModel):
     # never on the wire: the code annotation reads that memory's links, and a `memory.get`
     # hint in `next` names them so it reads this row. None = not read.
     _row_identity: tuple[str, str, str] | None = None
+    # The id of the head the guidance read found holding the served body, private: a
+    # decision hit's trust fields name its own lineage edges by it. '' when none was read.
+    _memory_id: str = ""
     # The stored memory's recorded writer as the head read gave it, private: another
     # person's person-scoped row is labelled with its name (`serve_line.mark_hits`).
     # None = no head was read.

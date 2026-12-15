@@ -929,6 +929,7 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
         S._State([{"namespace": NS, "slot": "method", "value": "hnsw"}], frozenset({NS}), 8),
     )
     await S.request_purge(MEMORY_INDEX, ORG, NS, actor="process:x", ch=ch)
+    await S.request_purge_within(MEMORY_INDEX, ORG, NS, actor="process:x", ch=ch)
     S.forget(MEMORY_INDEX, ORG)
     await S.write_size(MEMORY_INDEX, ORG, NS, detail='{"rows": 1}', actor="process:x", ch=ch)
     await S.other_graph_bytes(INDEX_SPECS, MEMORY_INDEX, ORG, NS, ch=ch)
@@ -1058,7 +1059,7 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await C.lookup_target(ORG, NS, _UUID, ch=ch)
     await C.mark_active_by_ids(ORG, [_UUID], ch=ch, namespace=NS)
     await C.settle(
-        ORG, namespace=NS, tombstone=[_UUID], activate=[], audit_note="note", when=_DT, ch=ch
+        ORG, namespace=NS, retire=[_UUID], activate=[], audit_note="note", when=_DT, ch=ch
     )
     await B.find_active_pattern(_UUID, org=ORG if f else None, ch=ch)
     await B.list_for_scope(ORG, NS, scope="namespace" if f else None, ch=ch)
@@ -1428,6 +1429,8 @@ async def _user_correction_reads(ch: RecordingCH, v: dict[str, Any]) -> None:
     await read_receipts.keys_read_in_session(
         ORG, NS, ["k1"], _DT, session_id="s1", run_id="-", ch=ch
     )
+    # A person's catch-up position in a code namespace (code.catch_up)
+    await read_receipts.cursor_watermark(ORG, NS, "code_catch_up", "prefix:src/", "alice", ch=ch)
     await namespaces.user_corrections_switch(ORG, NS, ch=ch)
     await user_corrections.corrections(
         ORG,
@@ -1601,20 +1604,23 @@ async def _run_intent_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The question statements: a run's open questions and its questions (the `q_run_id`
-    bloom reads), a namespace's open questions for its caller and the counts of several
-    namespaces (both by the question inboxes they own), a poll's read by the whole sort
-    key, `task.list` and `task.counts` with `for_me`, and the decision record versions a
-    served answer reads."""
+    bloom reads), the open questions of the runs `run.active` lists, a namespace's open
+    questions for its caller and the counts of several namespaces (both by the question
+    inboxes they own), a poll's read by the whole sort key, the tasks of listed runs that
+    wait on a person (by the whole key), `task.list` and `task.counts` with `for_me`, and
+    the decision record versions a served answer reads."""
     from server.memory.store import records
     from server.tasks.store import questions, repo
 
     me = ["human:ana@x.io"]
     await questions.open_for_run(ORG, NS, "r1", limit=6, ch=ch)
     await questions.for_run(ORG, NS, "r1", ch=ch)
+    await questions.open_counts_by_run(ORG, ["r1", "r2"], ch=ch)
     await questions.open_for_namespace(ORG, NS, me, limit=1001, ch=ch)
     await questions.question_counts(ORG, [NS, "team"], me, ch=ch)
     task_id = "00000000-0000-4000-8000-000000000001"
     await repo.fetch_task(ORG, task_id, inbox=f"questions-{NS}", ch=ch)
+    await repo.task_waits(ORG, [("work", task_id)], ch=ch)
     await repo.list_tasks(ORG, inbox=f"questions-{NS}", for_me=me, ch=ch)
     await repo.inbox_counts(ORG, namespace=NS, me=me, ch=ch)
     await records.decision_record_versions(
@@ -2174,8 +2180,9 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The statements of the lineage edge store (`server.memory.store.decision_sources`)
-    and the document head read the lineage takes (`documents.head_facts`)."""
+    """The statements of the lineage edge store (`server.memory.store.decision_sources`),
+    the document head read the lineage takes (`documents.head_facts`) and the head's
+    labels a decision's quote links from (`documents.head_labels`)."""
     from server.knowledge.store import documents
     from server.memory.domain.lineage import LineageEdge
     from server.memory.store import decision_sources as store
@@ -2221,6 +2228,7 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.unbacked_keys(ORG, NS, 500, doc=(NS, "a.md"), ch=ch)
     await store.content_authors(ORG, NS, [("k1", "a" * 64)], ch=ch)
     await documents.head_facts(ORG, NS, ["a.md"], ch=ch)
+    await documents.head_labels(ORG, NS, ["a.md"], ch=ch)
 
 
 async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2239,14 +2247,19 @@ async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _discussion_turn_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The turn-map reads by key: the maps of several revisions with their turns and with
-    the header columns only (`knowledge.get` without include_turns), then whether any
-    version of a map is stored at one key (`knowledge.move`'s whole-copy branch)."""
+    the header columns only (`knowledge.get` without include_turns), a search page's 50
+    cited revisions across namespaces, then whether any version of a map is stored at one
+    key (`knowledge.move`'s whole-copy branch), then the newest map's item columns of each
+    document a decision's quote cites."""
     from server.knowledge.store import discussion_turns as store
 
     keys = [(NS, "doc://a", 3), (NS, "doc://b", 1)]
     await store.turn_maps_many(ORG, keys, ch=ch)
+    page = [(f"{NS}-{i % 3}", f"doc://{i}", i + 1) for i in range(50)]
+    await store.turn_maps_many(ORG, page, ch=ch)
     await store.turn_maps_many(ORG, keys, with_turns=False, ch=ch)
     await store.has_turn_map(ORG, NS, "doc://a", 3, ch=ch)
+    await store.item_rows(ORG, NS, ["doc://a", "doc://b"], ch=ch)
 
 
 async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:

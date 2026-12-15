@@ -58,11 +58,14 @@ with `installed: …; failed: …` and exit 1.
 
 ### Cursor (Grok Build)
 
-Cursor blocks a call when a hook's output does not match its schema. In a recorded
-Grok Build 3.34.14 session, Cursor ran `Shell`, `Grep` and `Read` calls whose `preToolUse`
-hook printed the output the hook prints for a call it lets run. Before it changes
+Cursor blocks a call when a hook's output does not match its schema. The hook is checked
+with Grok Build 3.34.14 and 3.34.23. The output it prints for a call it lets run names no
+permission, so the run mode you chose in Cursor still decides whether a command asks. In
+recorded sessions, Cursor ran `Shell`, `Grep` and `Read` calls whose `preToolUse` hook
+printed that output (3.34.14), and in the Allowlist run mode it still asked before a shell
+command that is not on the allowlist (3.34.23). Before it adds the hook's entries to
 `~/.cursor/hooks.json`, `loom install --client cursor` runs the installed hook on a shell
-call it lets run, and refuses to install unless the hook exits 0 printing exactly that
+call it lets run, and refuses to install it unless the hook exits 0 printing exactly that
 output within 5 seconds. Cursor puts your email address in every hook payload
 (`user_email`); the hook neither records nor sends it.
 
@@ -71,14 +74,17 @@ answers it). Yes installs Cursor's
 [transcript capture](../features/integrations/cursor.md#transcript-capture) as a
 `sessionEnd` entry, for a token that names one namespace. The capture entry is written
 with the hook's, so it needs Node 18 and a passing self-test too: when the hook fails,
-the command changes nothing in `~/.cursor/hooks.json`, capture included. A rerun keeps an
-installed capture without asking; `--no-record-sessions` takes it out and says so. With
-`codex` in the same command, one question covers both clients and shows what the answer
-means for each. When the run installs no Cursor code hook (`--no-hook`, or auto-detect
-without `--hook` and without a yes to the hook question), `--record-sessions` and
-`--no-record-sessions` leave `~/.cursor/hooks.json` alone: when capture is not installed,
-the first prints the command that installs it, and when it is, the second says it stays
-on and prints the command that takes it out.
+the command adds no capture, and with `--record-sessions` it says so when no capture is
+installed. A rerun keeps an installed capture without asking; `--no-record-sessions` takes
+it out and says so, even when the hook fails, and leaves the other entries in
+`~/.cursor/hooks.json` as they are.
+With `codex` in the same command, one question covers both clients and shows what the
+answer means for each. When the run installs no Cursor code hook (`--no-hook`, or
+auto-detect without `--hook` and without a yes to the hook question), `--record-sessions`
+and `--no-record-sessions` leave `~/.cursor/hooks.json` alone: when capture is not
+installed, the first prints the command that installs it, and when it is, the second says
+it stays on and prints the command that takes it out. Each printed command installs the
+code hook too.
 
 ## What the hook answers and observes
 
