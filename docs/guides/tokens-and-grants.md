@@ -85,6 +85,12 @@ session. `loom logout` revokes it on the server. `--profile NAME` (or
 `LOOM_PROFILE`) keeps sessions for several servers side by side; a profile's
 token is only ever sent to the server it signed in to.
 
+`loom login` takes the server's address alone: scheme, host, port and path.
+Given an address that holds a `user:password@`, a query or a fragment, it sends
+nothing, stores nothing and names the address to give. `loom whoami`, the line
+`loom login` ends with and every message that names a server show the address
+without them, as a printed command does.
+
 A command `loom` prints for you to run next repeats the `--server` you gave as
 the address without any `user:password@`, query or fragment. Where it cannot
 show the address it prints `<server-url>`, which stands for the server's

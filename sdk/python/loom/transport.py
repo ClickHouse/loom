@@ -3,9 +3,10 @@
 The transport identifies itself (`User-Agent`, `X-Loom-SDK`,
 `X-Loom-Runtime`, `X-Loom-Retry-Count`), sends an `X-Request-Id` of the form
 the server accepts and echoes (1 to 64 letters, digits, `.`, `_` or `-`),
-never exposes the credential through `repr()`, parses `Retry-After` as
-seconds or an HTTP-date, and hands back the response metadata (`CallResult`)
-when a caller asks for it.
+never exposes the credential through `repr()`, names its server in a `repr()` or
+an error without any `user:password@`, query or fragment
+(`loom._address.server_shown`), parses `Retry-After` as seconds or an HTTP-date,
+and hands back the response metadata (`CallResult`) when a caller asks for it.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from typing import Any
 
 import httpx
 
+from loom._address import sendable, server_shown
 from loom._logging import logger, redact_headers, redact_secret
 from loom._not_applied import check_applied
 from loom._protected_stream import protect_event_stream
@@ -152,20 +154,6 @@ def consumer_label(value: Any) -> str:
     return text[:CONSUMER_MAX_CHARS]
 
 
-def _sendable(url: str) -> bool:
-    """Whether `url` parses as an http(s) URL with a host."""
-    try:
-        parsed = httpx.URL(url)
-    except httpx.InvalidURL:
-        return False
-    return parsed.scheme in ("http", "https") and bool(parsed.host)
-
-
-def _without_userinfo(url: str) -> str:
-    """`url` as a repr or an error message may show it: no `user:password@`."""
-    return str(httpx.URL(url).copy_with(userinfo=b"")) if "@" in url else url
-
-
 @dataclass
 class RateLimit:
     """Last-known X-RateLimit-* values for a path."""
@@ -264,19 +252,20 @@ def unreachable_error(
     base_url: str, exc: BaseException, *, request_id: str = ""
 ) -> BackendUnavailable:
     """`BackendUnavailable` for a request that got no complete response:
-    `cannot reach <base_url>: <reason>`, `response from <base_url> cut off:
-    <reason>`, or `no response from <base_url>: <reason>` for a write that broke
-    off or a call that timed out; `code="NETWORK"`, `status=0`, `request_id` the id
-    this SDK sent. The httpx exception rides along as `__cause__`."""
-    base_url = _without_userinfo(base_url)
+    `cannot reach <address>: <reason>`, `response from <address> cut off:
+    <reason>`, or `no response from <address>: <reason>` for a write that broke
+    off or a call that timed out, the address being `base_url` without any
+    `user:password@`, query or fragment; `code="NETWORK"`, `status=0`, `request_id`
+    the id this SDK sent. The httpx exception rides along as `__cause__`."""
+    shown = server_shown(base_url)
     detail = str(exc).strip()
     reason = type(exc).__name__ + (f": {detail}" if detail else "")
     if isinstance(exc, _CUT_OFF_ERRORS):
-        where = f"response from {base_url} cut off"
+        where = f"response from {shown} cut off"
     elif isinstance(exc, _MAY_HAVE_RUN):
-        where = f"no response from {base_url}"
+        where = f"no response from {shown}"
     else:
-        where = f"cannot reach {base_url}"
+        where = f"cannot reach {shown}"
     err = BackendUnavailable(f"{where}: {reason}")
     err.code = NETWORK_ERROR_CODE
     err.status = 0
@@ -332,7 +321,7 @@ class Transport:
         declare_session_protection: bool = False,
     ) -> None:
         self._base_url = base_url.rstrip("/")
-        if not _sendable(self._base_url):
+        if not sendable(self._base_url):
             # Refused when built, not on the first call.
             bad = LoomError("Transport: base_url must be an http(s) URL with a host")
             _set_sdk_class(bad, "input", False)
@@ -501,7 +490,7 @@ class Transport:
 
     def __repr__(self) -> str:
         return (
-            f"Transport(base_url={_without_userinfo(self._base_url)!r}, api_key={self._key_hint}, "
+            f"Transport(base_url={server_shown(self._base_url)!r}, api_key={self._key_hint}, "
             f"timeout_s={self._timeout_s:g}, pacing={self._pacing}, "
             f"retry={self.retry.max_attempts} attempts, sdk={SDK_IDENT!r})"
         )
@@ -586,7 +575,7 @@ class Transport:
         roots = response_roots(self.session_protection)
         automatic = automatic_roots(self.session_protection)
         if not path.startswith("/") or path.startswith("//"):
-            raise ValueError(f"not a path on {self.base_url}: {path!r}")
+            raise ValueError(f"not a path on {server_shown(self._base_url)}: {path!r}")
         request_id = str(uuid.uuid4())
         headers = {**self._ident_headers, "X-Request-Id": request_id}
         if content is not None:
@@ -650,7 +639,7 @@ class Transport:
         roots = response_roots(self.session_protection)
         automatic = automatic_roots(self.session_protection)
         if not path.startswith("/") or path.startswith("//"):
-            raise ValueError(f"not a path on {self.base_url}: {path!r}")
+            raise ValueError(f"not a path on {server_shown(self._base_url)}: {path!r}")
         request_id = str(uuid.uuid4())
         sent = {
             **self._ident_headers,

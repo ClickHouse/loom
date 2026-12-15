@@ -11,6 +11,11 @@ access token as it goes. `logout()` revokes the session on the server and forget
 A profile is one sign-in to one server: `profile="staging"` (or
 `LOOM_PROFILE=staging`) keeps a second server's tokens beside the first.
 
+`login()` takes the server's address alone and refuses one that holds a
+`user:password@`, a query or a fragment before it sends a request. Every message
+here that names a server, and the `server` that `whoami()` answers, show the address
+without them (`loom._address.server_shown`).
+
 The refresh token rotates on every use and the server ends the session when
 a spent one comes back, so two processes must never refresh the same profile
 at once: a refresh holds an exclusive lock on the credentials file and
@@ -42,6 +47,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from loom._address import SERVER_PLACEHOLDER, server_shown
 from loom.errors import (
     INVALID_RESPONSE_CODE,
     AuthInvalid,
@@ -49,6 +55,7 @@ from loom.errors import (
     LoomError,
     RateLimited,
     _busy,
+    _set_sdk_class,
 )
 
 CREDENTIALS_FILE = Path("~/.loom/credentials")
@@ -403,24 +410,28 @@ else:
 
 
 @contextlib.contextmanager
-def _server(url: str) -> Iterator[httpx.Client]:
-    """A client for `url` whose failures to reach it come out as
+def _server(server: str) -> Iterator[httpx.Client]:
+    """A client for `server` whose failures to reach it come out as
     BackendUnavailable: callers catch LoomError, never httpx."""
     try:
-        with httpx.Client(base_url=url, timeout=_REQUEST_TIMEOUT_S) as client:
+        with httpx.Client(base_url=server, timeout=_REQUEST_TIMEOUT_S) as client:
             yield client
     except httpx.TransportError as e:
-        raise BackendUnavailable(f"cannot reach {url}: {type(e).__name__}") from e
+        reason = type(e).__name__
+        raise BackendUnavailable(f"cannot reach {server_shown(server)}: {reason}") from e
 
 
 def _json(r: httpx.Response) -> dict[str, Any]:
-    """A 200's JSON object; anything else is the server's fault, said as one."""
+    """A 200's JSON object; anything else is the server's fault, said as one that
+    names the address asked."""
     try:
         body = r.json()
     except ValueError as e:
-        raise BackendUnavailable(f"{r.request.url} answered something that is not JSON") from e
+        asked = server_shown(str(r.request.url))
+        raise BackendUnavailable(f"{asked} answered something that is not JSON") from e
     if not isinstance(body, dict):
-        raise BackendUnavailable(f"{r.request.url} answered something that is not a JSON object")
+        asked = server_shown(str(r.request.url))
+        raise BackendUnavailable(f"{asked} answered something that is not a JSON object")
     return body
 
 
@@ -445,6 +456,7 @@ def _endpoints(
 ) -> dict[str, str]:
     """The server's sign-in endpoints, each checked to be on the server itself,
     so a code or token only ever goes where the user chose to sign in."""
+    shown = server_shown(str(client.base_url))
     r = client.get("/.well-known/oauth-authorization-server", timeout=timeout)
     if r.status_code not in (200, 404):
         raise _failed(r, "reading the server's sign-in endpoints")
@@ -458,23 +470,23 @@ def _endpoints(
                 "token_endpoint": f"{base}/oauth/token",
                 "revocation_endpoint": f"{base}/oauth/revoke",
             }
-        raise LoomError(f"sign in at {own}: {client.base_url} hands sign-in to it")
+        raise LoomError(f"sign in at {server_shown(own)}: {shown} hands sign-in to it")
     if "device_authorization_endpoint" not in meta:  # no sign-in, or none of `loom login`'s
         if signed_in:
             # It signed this session in, so a previous build answered: ask again later.
             raise BackendUnavailable(
-                f"{client.base_url} answered from a build without `loom login`; retry "
+                f"{shown} answered from a build without `loom login`; retry "
                 "(if it no longer signs in, run `loom logout`)"
             )
         raise LoomError(
-            f"{client.base_url} has no sign-in: it runs without auth (no login needed) "
+            f"{shown} has no sign-in: it runs without auth (no login needed) "
             "or predates `loom login`"
         )
     endpoints = {}
     for name in ("device_authorization_endpoint", "token_endpoint", "revocation_endpoint"):
         url = str(meta.get(name, ""))
         if _origin(url) != _origin(str(client.base_url)):
-            raise LoomError(f"{client.base_url} signs in at {url}; use that as the server")
+            raise LoomError(f"{shown} signs in at {server_shown(url)}; use that as the server")
         endpoints[name] = url
     return endpoints
 
@@ -564,6 +576,7 @@ def org_server(server: str, org: str, *, wait_s: float = ORG_LOOKUP_WAIT_S) -> s
     hold the org."""
     _check_wait(wait_s)
     deadline = _monotonic() + wait_s
+    shown = server_shown(server)
     with _server(server) as client:
         while True:
             r = client.get("/cells/lookup", params={"org": org})
@@ -578,7 +591,7 @@ def org_server(server: str, org: str, *, wait_s: float = ORG_LOOKUP_WAIT_S) -> s
                 left = deadline - _monotonic()
                 if wait > left:
                     limited = RateLimited(
-                        f"the router at {server} rate-limits the lookup of org {org!r}: it "
+                        f"the router at {shown} rate-limits the lookup of org {org!r}: it "
                         f"asks for {wait:g}s and {max(left, 0):g}s of the wait is left",
                         retry_after_s=wait,
                     )
@@ -587,7 +600,7 @@ def org_server(server: str, org: str, *, wait_s: float = ORG_LOOKUP_WAIT_S) -> s
                 time.sleep(wait)
                 continue
             refused = (
-                f"the router at {server} could not look up org {org!r} "
+                f"the router at {shown} could not look up org {org!r} "
                 f"(HTTP {r.status_code}); no sign-in was started"
             )
             err = _busy(refused, r.status_code) if r.status_code >= 500 else LoomError(refused)
@@ -598,6 +611,21 @@ def org_server(server: str, org: str, *, wait_s: float = ORG_LOOKUP_WAIT_S) -> s
 def _check_wait(wait_s: float) -> None:
     if not math.isfinite(wait_s) or wait_s < 0:
         raise LoomError(f"wait_s is a number of seconds, 0 or more, not {wait_s!r}")
+
+
+def _check_address(server: str) -> None:
+    """Refuse to sign in at an address that a text would not show as given: the
+    address a session is stored under is then the one every text names. The refusal
+    names the address to give, or none when its parts cannot be told apart."""
+    shown = server_shown(server)
+    if shown == server:
+        return
+    named = "" if shown == SERVER_PLACEHOLDER else f": {shown}"
+    refused = LoomError(
+        f"sign in at the server's address alone, without user:password@, query or fragment{named}"
+    )
+    _set_sdk_class(refused, "input", False)
+    raise refused
 
 
 def _lookup_body(r: httpx.Response) -> dict[str, Any]:
@@ -613,7 +641,8 @@ def _cell_url(server: str, org: str, host: Any) -> str:
     `name[:port]` the sign-in can reach refuses, naming the router, as the router's
     fault (`INVALID_RESPONSE`). Always https: the router's own URL may be a local
     port-forward, and the cell is reached in the open."""
-    refused = LoomError(f"the router at {server} named no usable host for org {org!r}: {host!r}")
+    shown = server_shown(server)
+    refused = LoomError(f"the router at {shown} named no usable host for org {org!r}: {host!r}")
     refused.code = INVALID_RESPONSE_CODE
     refused.status = 200  # the router answered; its answer is what is wrong
     if not isinstance(host, str) or not host or any(c.isspace() for c in host):
@@ -651,8 +680,13 @@ def login(
     """Sign in to `server` (default `LOOM_BASE_URL`, else localhost) and store
     the tokens under `profile`. With `org`, sign in at that org's cell instead, as
     the router's lookup names it (`org_server`). Blocks until the sign-in is
-    approved, denied or expires (ten minutes). Returns what `whoami()` returns."""
+    approved, denied or expires (ten minutes). Returns what `whoami()` returns.
+
+    `server` is the server's address alone: scheme, host, port and path. One that
+    holds a `user:password@`, a query or a fragment is refused before any request is
+    sent, and the refusal names the address to give."""
     server = (server or os.environ.get("LOOM_BASE_URL") or DEFAULT_SERVER).rstrip("/")
+    _check_address(server)
     _check_wait(wait_s)
     if org is not None:
         if not org:
@@ -662,6 +696,7 @@ def login(
             echo(f"Org {org} is at {cell}.")
         server = cell
     profile = profile or default_profile()
+    shown = server_shown(server)
     with _server(server) as client:
         meta = _endpoints(client)
         r = client.post(meta["device_authorization_endpoint"], data={"client_id": CLIENT_ID})
@@ -670,7 +705,7 @@ def login(
         grant = _json(r)
         missing = {"device_code", "user_code", "verification_uri", "verification_uri_complete"}
         if missing - grant.keys():
-            raise LoomError(f"{server} answered a sign-in without {sorted(missing - grant.keys())}")
+            raise LoomError(f"{shown} answered a sign-in without {sorted(missing - grant.keys())}")
         echo(
             f"To sign in, open {grant['verification_uri']} and enter the code "
             f"{grant['user_code']}\n(or open {grant['verification_uri_complete']})"
@@ -693,7 +728,7 @@ def login(
         _end_session(replaced)
     info = whoami(profile=profile)
     # Said every time: a code someone else approved signs you in as them.
-    echo(f"Signed in to {server} as {info.get('subject')} ({info.get('org')}).")
+    echo(f"Signed in to {shown} as {info.get('subject')} ({info.get('org')}).")
     return info
 
 
@@ -756,6 +791,7 @@ def _refresh(profile: str, refused: str, server: str | None) -> dict[str, Any]:
     entry = _entry_for(profile, server)  # read again: another process may have changed it
     if _usable(entry, refused):
         return dict(entry)  # another process refreshed it while we waited
+    shown = server_shown(entry["server"])
     if not entry.get("refresh_token"):
         raise AuthInvalid(f"the session for profile {profile!r} ended; run `loom login`")
     form = {
@@ -771,8 +807,7 @@ def _refresh(profile: str, refused: str, server: str | None) -> dict[str, Any]:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise BackendUnavailable(
-                f"refreshing the session at {entry['server']} took over "
-                f"{_REFRESH_DEADLINE_S:.0f} s; retry"
+                f"refreshing the session at {shown} took over {_REFRESH_DEADLINE_S:.0f} s; retry"
             )
         return min(usual, remaining)
 
@@ -790,7 +825,7 @@ def _refresh(profile: str, refused: str, server: str | None) -> dict[str, Any]:
     marked = bool(entry.get("marked"))
     if marked and 400 <= r.status_code < 500 and _SESSIONS_HEADER not in r.headers:
         raise BackendUnavailable(
-            f"{entry['server']} answered from a build that predates this session; retry, "
+            f"{shown} answered from a build that predates this session; retry, "
             "or run `loom login` if it persists"
         )
     if r.status_code == 400 and _oauth_error(r) == "invalid_grant":
@@ -804,7 +839,7 @@ def _refresh(profile: str, refused: str, server: str | None) -> dict[str, Any]:
         )
     if r.status_code != 200:
         # A 503 spent nothing (the identity provider could not be asked): retry later.
-        raise _failed(r, f"refreshing the session at {entry['server']}")
+        raise _failed(r, f"refreshing the session at {shown}")
     _save(
         profile,
         entry["server"],
@@ -825,7 +860,8 @@ def _entry_for(profile: str, server: str | None) -> dict[str, Any]:
         raise AuthInvalid(f"not signed in (profile {profile!r}); run `loom login`")
     if server is not None and entry["server"] != server:
         raise AuthInvalid(
-            f"profile {profile!r} is now signed in to {entry['server']}, not {server}"
+            f"profile {profile!r} is now signed in to {server_shown(entry['server'])}, "
+            f"not {server_shown(server)}"
         )
     return dict(entry)
 
@@ -889,7 +925,9 @@ def _end_session(entry: dict[str, Any]) -> bool:
 
 
 def whoami(profile: str | None = None) -> dict[str, Any]:
-    """Who the profile's token says you are, as the server verifies it."""
+    """Who the profile's token says you are, as the server verifies it. `server` is
+    the address the profile signed in to, without any `user:password@`, query or
+    fragment."""
     profile = profile or default_profile()
     server = _entry_for(profile, None)["server"]
     token = access_token(profile, server=server)  # this server's token, or none
@@ -898,7 +936,7 @@ def whoami(profile: str | None = None) -> dict[str, Any]:
     if r.status_code != 200:
         raise _failed(r, "asking the server who you are")
     info = _json(r)
-    return {"profile": profile, "server": server, **info}
+    return {"profile": profile, "server": server_shown(server), **info}
 
 
 def stored_login(server: str, profile: str | None = None) -> StoredLogin | None:
@@ -926,7 +964,8 @@ class StoredLogin(httpx.Auth):
 
     def _token(self, request: httpx.Request, refused: str = "") -> str:
         if _origin(str(request.url)) != _origin(self.server):
-            raise AuthInvalid(f"refusing to send {self.server}'s session to {request.url.host}")
+            mine = server_shown(self.server)
+            raise AuthInvalid(f"refusing to send {mine}'s session to {request.url.host}")
         return access_token(self.profile, refused=refused, server=self.server)
 
     def sync_auth_flow(

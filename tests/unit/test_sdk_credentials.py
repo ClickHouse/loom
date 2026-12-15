@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import errno
 import json
+import logging
 import os
 import stat
 import time
@@ -13,7 +14,7 @@ from typing import Any
 import httpx
 import pytest
 from loom import cli, credentials
-from loom.errors import AuthInvalid
+from loom.errors import AuthInvalid, BackendUnavailable, LoomError
 
 from tests.unit.clock_fake import ManualClock
 
@@ -1238,3 +1239,328 @@ def test_an_org_host_that_hands_sign_in_off_names_the_host_to_sign_in_at() -> No
         }
     with _org_host({"detail": "Not Found"}) as c, pytest.raises(LoomError, match="has no sign-in"):
         credentials._endpoints(c)
+
+
+# ---- the server address in a text ----------------------------------------
+
+# A server address with a `user:password@`, a query and a fragment, and what a text
+# shows of it. With a query in the address every request goes to the path before it, so
+# the cases that need a sign-in route to answer store the address without the query.
+_ADDRESS = "https://ci:made-up@loom.example/base?key=word#frag"
+_SHOWN = "https://loom.example/base"
+_ROUTED = "https://ci:made-up@loom.example/base#frag"
+_DISCOVERY = "/base/.well-known/oauth-authorization-server"
+_REFUSAL = "sign in at the server's address alone, without user:password@, query or fragment"
+_TOKENS = {"access_token": "a1", "refresh_token": "r1", "expires_in": 3600}
+_EXPIRED = {**_TOKENS, "expires_in": -60}
+
+
+def _shows_the_address_alone(text: str) -> bool:
+    """Whether `text` names the server as `_SHOWN` and holds nothing else of `_ADDRESS`."""
+    marks = ("ci:", "made-up", "@", "key=word", "frag")
+    return _SHOWN in text and not any(mark in text for mark in marks)
+
+
+def _refused_login(server: Any, *given: str, **options: Any) -> LoomError:
+    """The refusal of a `login` that sent no request, classed as the caller's to fix."""
+    with pytest.raises(LoomError) as refused:
+        credentials.login(*given, open_browser=False, echo=lambda _: None, **options)
+    assert server.sent == []
+    assert (refused.value.category, refused.value.retryable) == ("input", False)
+    return refused.value
+
+
+@pytest.mark.parametrize(
+    ("given", "named"),
+    [
+        (_ADDRESS, f": {_SHOWN}"),
+        ("https://ci:made-up@loom.example", ": https://loom.example"),
+        ("https://loom.example/?key=word", ": https://loom.example/"),
+        ("https://loom.example#frag", ": https://loom.example"),
+        # Its parts cannot be told apart: the refusal names no address.
+        ("https://ci:made-up@loom.example:port", ""),
+        ("ci:made-up@loom.example", ""),
+        ("https://ci:8443/made-up@loom.example", ""),
+    ],
+)
+def test_login_takes_the_server_s_address_alone(server, given: str, named: str) -> None:
+    """Fails when `login`, given an address that holds a `user:password@`, a query or a
+    fragment, sends a request (the lookup of `org` included), stores a session, or
+    refuses with a text that holds more of the address than scheme, host, port and
+    path."""
+    assert str(_refused_login(server, given)) == f"{_REFUSAL}{named}"
+    assert str(_refused_login(server, given, org="acme")) == f"{_REFUSAL}{named}"
+    assert not credentials.CREDENTIALS_FILE.exists()
+
+
+def test_login_refuses_such_an_address_read_from_the_environment(server, monkeypatch) -> None:
+    """Fails when `LOOM_BASE_URL` is signed in at as given where the argument is refused."""
+    monkeypatch.setenv("LOOM_BASE_URL", _ADDRESS)
+    assert str(_refused_login(server)) == f"{_REFUSAL}: {_SHOWN}"
+    assert not credentials.CREDENTIALS_FILE.exists()
+
+
+def test_a_refused_login_leaves_the_profile_s_session_as_it_is(server) -> None:
+    """Fails when the refusal replaces, ends or rewrites the session the profile holds."""
+    credentials._save("default", _SERVER, _TOKENS, session="s0")
+    before = credentials.CREDENTIALS_FILE.read_bytes()
+    assert str(_refused_login(server, _ADDRESS)) == f"{_REFUSAL}: {_SHOWN}"
+    assert credentials.CREDENTIALS_FILE.read_bytes() == before
+
+
+def test_loom_login_prints_the_refusal_on_standard_error_and_exits_1(server, capsys) -> None:
+    """Fails when `loom login --server` with such an address exits 0, prints on standard
+    output, or prints more than the one line."""
+    assert cli.main(["login", "--server", _ADDRESS, "--no-browser"]) == 1
+    printed = capsys.readouterr()
+    assert (printed.out, printed.err) == ("", f"loom login: {_REFUSAL}: {_SHOWN}\n")
+    assert server.sent == [] and not credentials.CREDENTIALS_FILE.exists()
+
+
+def test_whoami_answers_the_server_address_alone(server, capsys) -> None:
+    """Fails when `whoami()` or `loom whoami` answers the stored address with its
+    `user:password@`, query or fragment, or when the stored entry is rewritten."""
+    credentials._save("default", _ADDRESS, _TOKENS, session="s")
+    server.answer = lambda request: httpx.Response(200, json={"subject": "alice", "org": "acme"})
+    assert credentials.whoami()["server"] == _SHOWN
+    assert cli.main(["whoami"]) == 0
+    printed = capsys.readouterr().out
+    assert json.loads(printed)["server"] == _SHOWN and _shows_the_address_alone(printed)
+    assert credentials.signed_in_server() == _ADDRESS
+    assert _stored()["profiles"]["default"]["server"] == _ADDRESS
+
+
+def test_a_session_asked_for_another_server_names_both_addresses_alone(server) -> None:
+    """Fails when the refusal holds a `user:password@`, a query or a fragment of the
+    stored address or of the address asked for."""
+    credentials._save("default", _ADDRESS, _TOKENS, session="s")
+    with pytest.raises(AuthInvalid) as refused:
+        credentials.access_token(server="https://ci:made-up@other.example")
+    assert str(refused.value) == (
+        f"profile 'default' is now signed in to {_SHOWN}, not https://other.example"
+    )
+    assert _stored()["profiles"]["default"]["server"] == _ADDRESS
+
+
+def test_a_session_refused_to_another_host_names_its_server_address_alone(server) -> None:
+    """Fails when the refusal to send a session to another host holds more of the
+    session's address than scheme, host, port and path."""
+    credentials._save("default", _ADDRESS, _TOKENS, session="s")
+    auth = credentials.StoredLogin("default", _ADDRESS)
+    with pytest.raises(AuthInvalid) as refused:
+        auth._token(httpx.Request("GET", "https://other.example/v1/ping"))
+    assert str(refused.value) == f"refusing to send {_SHOWN}'s session to other.example"
+    assert server.sent == []
+
+
+def test_a_refresh_past_its_deadline_names_the_server_address_alone(server, monkeypatch) -> None:
+    """Fails when the deadline's message holds the stored address's `user:password@`,
+    query or fragment."""
+    credentials._save("default", _ADDRESS, _EXPIRED, session="s")
+    monkeypatch.setattr(credentials, "_REFRESH_DEADLINE_S", 0.0)
+    with pytest.raises(BackendUnavailable) as late:
+        credentials.access_token()
+    assert str(late.value) == f"refreshing the session at {_SHOWN} took over 0 s; retry"
+    assert server.sent == [] and _stored()["profiles"]["default"]["server"] == _ADDRESS
+
+
+def test_a_server_that_cannot_be_reached_is_named_by_its_address_alone(server) -> None:
+    """Fails when the message for a sign-in server that cannot be reached holds the
+    address's `user:password@`, query or fragment."""
+    credentials._save("default", _ADDRESS, _TOKENS, session="s")
+
+    def unreachable(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    server.answer = unreachable
+    with pytest.raises(BackendUnavailable) as lost:
+        credentials.whoami()
+    assert str(lost.value) == f"cannot reach {_SHOWN}: ConnectError"
+    assert _stored()["profiles"]["default"]["server"] == _ADDRESS
+
+
+@pytest.mark.parametrize(
+    ("answer", "said"),
+    [
+        (httpx.Response(200, text="<html>proxy</html>"), "something that is not JSON"),
+        (httpx.Response(200, json=[1]), "something that is not a JSON object"),
+    ],
+    ids=["a page", "a list"],
+)
+def test_an_answer_that_is_not_json_names_the_address_asked_alone(
+    server, answer: httpx.Response, said: str
+) -> None:
+    """Fails when the message for an answer that is no JSON object holds the
+    `user:password@`, the query or the fragment of the address the request went to."""
+    credentials._save("default", _ADDRESS, _TOKENS, session="s")
+    server.answer = lambda request: answer
+    with pytest.raises(BackendUnavailable) as unread:
+        credentials.whoami()
+    assert str(unread.value) == f"{_SHOWN} answered {said}"
+    assert _stored()["profiles"]["default"]["server"] == _ADDRESS
+
+
+@pytest.mark.parametrize(
+    ("discovery", "token", "marked", "said"),
+    [
+        (
+            httpx.Response(404),
+            None,
+            False,
+            f"{_SHOWN}/ answered from a build without `loom login`; retry "
+            "(if it no longer signs in, run `loom logout`)",
+        ),
+        (
+            httpx.Response(200, json=_META),
+            httpx.Response(503),
+            False,
+            f"refreshing the session at {_SHOWN}: HTTP 503; retry",
+        ),
+        (
+            httpx.Response(200, json=_META),
+            _previous_build(400, json={"detail": {"error": "invalid_grant"}}),
+            True,
+            f"{_SHOWN} answered from a build that predates this session; retry, "
+            "or run `loom login` if it persists",
+        ),
+    ],
+    ids=["no device endpoint", "a 503", "a previous build's refusal"],
+)
+def test_a_refresh_that_fails_names_the_server_address_alone(
+    server, discovery: httpx.Response, token: httpx.Response | None, marked: bool, said: str
+) -> None:
+    """Fails when the message of a refresh the server could not serve holds the stored
+    address's `user:password@` or fragment, or when the stored entry is rewritten."""
+    credentials._save("default", _ROUTED, _EXPIRED, session="s", marked=marked)
+    server.queued[_DISCOVERY] = [discovery]
+    if token is not None:
+        server.queued["/oauth/token"] = [token]
+    with pytest.raises(BackendUnavailable) as failed:
+        credentials.access_token()
+    assert str(failed.value) == said
+    assert _stored()["profiles"]["default"]["server"] == _ROUTED
+
+
+async def test_a_retry_warning_names_the_server_address_alone(server, monkeypatch, caplog) -> None:
+    """Fails when the warning logged for a call whose session could not get a token, or
+    the error the call ends with, holds the stored address's `user:password@`."""
+    import loom.transport as tmod
+
+    stored = "https://ci:made-up@loom.example/base"
+    credentials._save("default", stored, _EXPIRED, session="s")
+
+    def unreachable(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    async def no_sleep(_: float) -> None:
+        return None
+
+    server.answer = unreachable
+    monkeypatch.setattr(tmod.asyncio, "sleep", no_sleep)
+    auth = credentials.StoredLogin("default", stored)
+    t = tmod.Transport(stored, auth=auth, retry={"max_attempts": 2})
+    ops: list[httpx.Request] = []
+
+    def op(request: httpx.Request) -> httpx.Response:
+        ops.append(request)
+        return httpx.Response(200, json={})
+
+    await t.close()
+    t._client = httpx.AsyncClient(base_url=stored, auth=auth, transport=httpx.MockTransport(op))
+    with caplog.at_level(logging.WARNING, logger="loom"), pytest.raises(BackendUnavailable) as lost:
+        await t.post("/v1/memory.get", {})
+    await t.close()
+    assert str(lost.value) == f"cannot reach {_SHOWN}: ConnectError"
+    warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warned) == 1 and "attempt 1/2" in warned[0]
+    assert _shows_the_address_alone(warned[0])
+    assert ops == []
+
+
+def _signs_in_at(answer: httpx.Response) -> httpx.Client:
+    """A client on an address that holds a `user:password@`, whose server answers the
+    sign-in metadata with `answer`."""
+    return httpx.Client(
+        base_url="https://ci:made-up@loom.example/base",
+        transport=httpx.MockTransport(lambda request: answer),
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "said"),
+    [
+        (
+            httpx.Response(404, json={"authorization_server": "https://ci:made-up@id.example"}),
+            f"sign in at https://id.example: {_SHOWN}/ hands sign-in to it",
+        ),
+        (
+            httpx.Response(404, json={"detail": "Not Found"}),
+            f"{_SHOWN}/ has no sign-in: it runs without auth (no login needed) "
+            "or predates `loom login`",
+        ),
+        (
+            httpx.Response(
+                200,
+                json={
+                    "device_authorization_endpoint": "https://ci:made-up@id.example/oauth/device_authorization"
+                },
+            ),
+            f"{_SHOWN}/ signs in at https://id.example/oauth/device_authorization; "
+            "use that as the server",
+        ),
+    ],
+    ids=["handed to another host", "no sign-in", "endpoints on another host"],
+)
+def test_a_sign_in_refusal_names_each_address_alone(answer: httpx.Response, said: str) -> None:
+    """Fails when a refusal of the sign-in metadata holds the `user:password@` of the
+    server's address, or of the address the server named."""
+    with _signs_in_at(answer) as client, pytest.raises(LoomError) as refused:
+        credentials._endpoints(client)
+    assert str(refused.value) == said
+
+
+@pytest.mark.parametrize(
+    ("answer", "said"),
+    [
+        (
+            httpx.Response(429, headers={"Retry-After": "7"}),
+            f"the router at {_SHOWN} rate-limits the lookup of org 'acme': "
+            "it asks for 7s and 0s of the wait is left",
+        ),
+        (
+            httpx.Response(500),
+            f"the router at {_SHOWN} could not look up org 'acme' (HTTP 500); "
+            "no sign-in was started",
+        ),
+        (
+            httpx.Response(200, json={"org": "acme", "cell": "eu-2", "host": "a b"}),
+            f"the router at {_SHOWN} named no usable host for org 'acme': 'a b'",
+        ),
+    ],
+    ids=["rate-limited", "a 500", "no usable host"],
+)
+def test_a_lookup_refusal_names_the_router_s_address_alone(
+    server, answer: httpx.Response, said: str
+) -> None:
+    """Fails when a refusal of the org lookup holds the router address's
+    `user:password@`."""
+    server.queued["/base/cells/lookup"] = [answer]
+    with pytest.raises(LoomError) as refused:
+        credentials.org_server("https://ci:made-up@loom.example/base", "acme", wait_s=0)
+    assert str(refused.value) == said
+
+
+@pytest.mark.parametrize(
+    "other", [{"base_url": "https://other.example"}, {"api_key": "a-key"}], ids=["server", "key"]
+)
+def test_an_agent_given_a_profile_and_more_names_the_session_s_address_alone(
+    server, other: dict[str, str]
+) -> None:
+    """Fails when the refusal of a profile given with another server or a key holds the
+    `user:password@`, the query or the fragment of the profile's stored address."""
+    from loom import Agent
+
+    credentials._save("work", _ADDRESS, _TOKENS, session="s")
+    with pytest.raises(ValueError) as refused:
+        Agent("acme", "team", "a", profile="work", **other)
+    assert str(refused.value) == f"profile 'work' is a session for {_SHOWN}; pass one or the other"

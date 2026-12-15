@@ -43,7 +43,10 @@ accounts, MCP client setup, the default namespace, the sharing summary) and
 `agent.deployment` (health, workers, model settings, claim release); see
 [use Loom without the dashboard](../guides/without-the-dashboard.md). A blank `LOOM_API_KEY` counts as unset. The key never appears in a
 `repr` or a log line: credential headers are redacted to their scheme and last
-four characters.
+four characters. A server address in a `repr`, an error message, the lines
+`loom.login()` prints and the `server` of `loom.whoami()` is written without any
+`user:password@`, query or fragment, and `loom.login()` refuses an address that
+holds one before it sends a request.
 
 ## Quick example
 

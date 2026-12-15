@@ -4,6 +4,7 @@ hands back response metadata. Server-free: httpx.MockTransport."""
 
 from __future__ import annotations
 
+import ast
 import re
 import sys
 import uuid
@@ -30,6 +31,7 @@ from loom.transport import (
     Transport,
     parse_retry_after,
     retry_after_from,
+    unreachable_error,
 )
 
 SDK_ROOT = Path(__file__).resolve().parents[2] / "sdk" / "python"
@@ -113,6 +115,126 @@ async def test_an_unreachable_error_never_shows_url_userinfo() -> None:
     await t.close()
     assert str(info.value).startswith("cannot reach https://loom.example: ConnectError")
     assert "hunter2pass" not in str(info.value)
+
+
+# ---- the server address in a text ----------------------------------------
+
+# A server address with a `user:password@`, a query and a fragment, and what a text
+# shows of it.
+_ADDRESS = "https://ci:made-up@loom.example/base?key=word#frag"
+_SHOWN = "https://loom.example/base"
+
+# The names the SDK reads a server address under.
+_ADDRESS_NAMES = frozenset({"server", "base_url", "_base_url"})
+
+
+def _shows_the_address_alone(text: str) -> bool:
+    """Whether `text` names the server as `_SHOWN` and holds nothing else of `_ADDRESS`."""
+    marks = ("ci:", "made-up", "@", "key=word", "frag")
+    return _SHOWN in text and not any(mark in text for mark in marks)
+
+
+def _reads_an_address(value: ast.expr) -> bool:
+    """A bare name, an attribute or a string key that is one of `_ADDRESS_NAMES`."""
+    if isinstance(value, ast.Name):
+        return value.id in _ADDRESS_NAMES
+    if isinstance(value, ast.Attribute):
+        return value.attr in _ADDRESS_NAMES
+    if isinstance(value, ast.Subscript) and isinstance(value.slice, ast.Constant):
+        return value.slice.value in _ADDRESS_NAMES
+    return False
+
+
+def _builds_an_address(parts: list[ast.expr], at: int) -> bool:
+    """The part at `at` opens the f-string and `/` follows it: the address of a route."""
+    after = parts[1] if len(parts) > 1 else None
+    return at == 0 and isinstance(after, ast.Constant) and str(after.value).startswith("/")
+
+
+def test_every_text_of_the_sdk_shows_a_server_address_through_the_one_rule() -> None:
+    """An f-string of the SDK that formats a value read under the name `server`,
+    `base_url` or `_base_url` builds the address of a route: the value opens the
+    f-string and `/` follows. A text shows the address through `server_shown`.
+
+    Fails when a message, a repr or a printed line formats a server address as given,
+    and names its `module:line`. Not seen here, and held by the cases of each text: an
+    address read under another name, one passed through a call, and a text joined
+    without an f-string."""
+    texts = []
+    for module in sorted((SDK_ROOT / "loom").rglob("*.py")):
+        for node in ast.walk(ast.parse(module.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.JoinedStr):
+                continue
+            texts += [
+                f"{module.relative_to(SDK_ROOT / 'loom')}:{part.value.lineno}"
+                for at, part in enumerate(node.values)
+                if isinstance(part, ast.FormattedValue)
+                and _reads_an_address(part.value)
+                and not _builds_an_address(node.values, at)
+            ]
+    assert texts == []
+
+
+def test_a_repr_shows_the_server_address_without_credential_query_or_fragment() -> None:
+    """Fails when the repr holds a part of the address beyond scheme, host, port and path,
+    or when `base_url` is no longer the address as given."""
+    t = Transport(_ADDRESS)
+    assert f"base_url={_SHOWN!r}" in repr(t) and _shows_the_address_alone(repr(t))
+    assert t.base_url == _ADDRESS
+
+
+async def test_a_route_that_is_no_path_is_refused_naming_the_server_address_alone() -> None:
+    """Fails when the refusal of a route that is not a path on the server holds the
+    address's `user:password@`, query or fragment, or when a request is sent."""
+    sent: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        sent.append(req)
+        return httpx.Response(200, json={})
+
+    t = Transport(_ADDRESS)
+    _mock(t, handler)
+    with pytest.raises(ValueError) as asked:
+        await t.request("GET", "//elsewhere.example/x")
+    assert str(asked.value) == f"not a path on {_SHOWN}: '//elsewhere.example/x'"
+    with pytest.raises(ValueError) as streamed:
+        async with t.stream("v1/x", json={}):
+            pass
+    assert str(streamed.value) == f"not a path on {_SHOWN}: 'v1/x'"
+    await t.close()
+    assert sent == []
+
+
+@pytest.mark.parametrize(
+    ("exc", "said"),
+    [
+        (httpx.ConnectError("refused"), f"cannot reach {_SHOWN}: ConnectError: refused"),
+        (httpx.ReadTimeout("slow"), f"no response from {_SHOWN}: ReadTimeout: slow"),
+        (httpx.ReadError("reset"), f"response from {_SHOWN} cut off: ReadError: reset"),
+    ],
+    ids=["never sent", "no response", "cut off"],
+)
+def test_an_unreachable_error_names_the_server_address_alone(
+    exc: httpx.RequestError, said: str
+) -> None:
+    """Fails when a request that got no complete response is reported with the address's
+    `user:password@`, query or fragment."""
+    assert str(unreachable_error(_ADDRESS, exc)) == said
+
+
+async def test_a_request_goes_to_the_base_address_as_given() -> None:
+    """Fails when the transport sends to another address than the one it was built on."""
+    sent: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        sent.append(str(req.url))
+        return httpx.Response(200, json={})
+
+    t = Transport("https://ci:made-up@loom.example")
+    _mock(t, handler)
+    await t.post("/v1/memory.get", {})
+    await t.close()
+    assert sent == ["https://ci:made-up@loom.example/v1/memory.get"]
 
 
 def test_retry_after_from_caps_and_defaults() -> None:
