@@ -188,7 +188,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return w.heads.get(memory_id)
 
     async def settle(
-        org: str, *, namespace: str, tombstone: list[str], activate: list[str], **_: Any
+        org: str, *, namespace: str, retire: list[str], activate: list[str], **_: Any
     ) -> list[dict[str, Any]]:
         for memory_id in activate:
             w.heads[memory_id] = w.heads[memory_id].model_copy(update={"status": "active"})
