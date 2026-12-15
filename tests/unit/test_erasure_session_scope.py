@@ -557,16 +557,38 @@ async def test_a_carried_session_saga_completes_with_no_step_after_its_receipt(
     assert receipt["carried"] is True
 
 
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
 async def test_recovery_after_a_carried_receipt_writes_the_completed_row_and_runs_no_step(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, authority: str
 ) -> None:
     """The apply's receipt lands and its completed row does not: the copy keeps the
     backup's checkpoint, and a census there counts the turns written since the receipt's.
     The recovery worker's run finds the receipt, runs no step and writes neither a start
     nor a second receipt: the completed row, with the receipt's census time, so the turns
-    stay. A run of another saga of the session, with no such receipt, runs its steps."""
+    stay, and under the Postgres authority, as after `loom authority migrate` of such a
+    copy, the Postgres ledger row recorded and completed. A run of another saga of the
+    session, with no such receipt, runs its steps."""
+    from server.core import pg
+    from server.erasure.store import pg_ledger
+
     saga_runner(monkeypatch)
     ran = _recorded_steps(monkeypatch)
+    pg_rows: list[tuple[str, str]] = []
+    if authority == "postgres":
+
+        async def verified() -> None:
+            return None
+
+        async def record(row: Any) -> None:
+            pg_rows.append(("record", str(row["id"])))
+
+        async def complete(org: str, erasure_id: str, completed_at: datetime) -> None:
+            pg_rows.append(("complete", erasure_id))
+
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        monkeypatch.setattr(pg, "verify_deployment", verified)
+        monkeypatch.setattr(pg_ledger, "record", record)
+        monkeypatch.setattr(pg_ledger, "complete", complete)
     rows: list[dict[str, Any]] = []
     events: list[str] = []
     log: list[tuple[str, str, dict[str, Any]]] = []  # the audit log: namespace, id, receipt
@@ -621,6 +643,9 @@ async def test_recovery_after_a_carried_receipt_writes_the_completed_row_and_run
     assert done["status"] == "completed" and done["verified_at"] == verified
     assert done["steps_completed"] == sorted([*STEP_NAMES, "verify.residue"])
     assert done["residue_count"] == 0 and done["current_step"] == 99
+    if authority == "postgres":
+        assert pg_rows == [("record", erasure_id), ("complete", erasure_id)]
+        return
     rows.clear()
     other = {**backup, "id": "00000000-0000-0000-0000-000000000004"}
     await recovery._resume_one(row=other, cfg=recovery.RecoveryConfig(), result=result)

@@ -568,7 +568,8 @@ def _handed_off(run: _Run) -> ErasureRequestOutput:
 
 async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exception | None:
     """`run_saga`'s steps, and the census after a step that failed: what a hand-off stops.
-    Returns the failure that stopped the steps, None when they all ran."""
+    Returns the failure that stopped the steps, None when they all ran, or when a receipt
+    the apply marked stands for them (`run.carried`)."""
     input, row, erasure_id = run.input, run.row, run.erasure_id
     await pg.verify_deployment()  # a resumed saga too: refused before any step writes
     if pg.enabled():

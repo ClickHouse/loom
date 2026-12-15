@@ -521,7 +521,9 @@ class _Copy:
             # The author the row is stamped with.
             self.issued.append(("blacklist.author", writer_actor(fallback=input_obj.created_by)))
 
-        erased = SimpleNamespace(status="completed", residue_count=0, failure_reason="")
+        erased = SimpleNamespace(
+            status="completed", residue_count=0, failure_reason="", steps=["verify.residue"]
+        )
         monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
         monkeypatch.setattr(handlers, "carry_tombstone", issuer("memory.delete", 99))
         ch.on("(scope_kind, scope_value, agent, user_id, session_id, kind", held_fingerprints)
@@ -2356,6 +2358,26 @@ def test_a_session_erasure_whose_last_census_is_before_the_point_runs_no_step(
     late = _erasure(AFTER) | _SESSION | {"verified_at": _iso(skewed)}
     assert _run(_record(tmp_path, late), apply=True, ch=copy.ch) == 0
     assert [name for name, _ in copy.issued] == ["erasure"] and len(unrun) == 1
+
+
+def test_a_rerun_after_an_earlier_apply_s_receipt_says_no_step_ran(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An earlier apply completed the session erasure with no step and its completed row
+    was not written: the saga's run writes that row and returns no step, and the line
+    says so rather than naming a residue."""
+    from server.erasure.app import saga
+
+    copy = _Copy(monkeypatch, _copy())
+
+    async def run_saga(**_: Any) -> Any:
+        return SimpleNamespace(status="completed", residue_count=0, failure_reason="", steps=[])
+
+    monkeypatch.setattr(saga, "run_saga", run_saga)
+    entry = _erasure(AFTER) | _SESSION
+    assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 0
+    out = capsys.readouterr().out
+    assert f"at {_iso(AFTER)}: issued, {restore_carry._CARRIED}\n" in out, out
 
 
 def test_a_session_erasure_runs_every_step_unless_the_copy_holds_its_checkpoint(

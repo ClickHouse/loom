@@ -735,7 +735,8 @@ async def test_a_backup_between_a_session_census_and_its_receipt_keeps_the_turn_
         result = recovery.RecoveryResult()
         async with saga.saga_session():
             await recovery._resume_one(row=backed_up, cfg=recovery.RecoveryConfig(), result=result)
-        # A run of the steps fails on the kept turn its census counts; the next deletes it.
+        # With no step: a run of them would fail on the kept turn its census counts, and the
+        # next would delete it.
         assert result.completed == 1 and not result.errors, result
     else:
         assert rc == 0, applied
