@@ -144,12 +144,10 @@ def test_the_printer_quotes_and_escapes_as_the_sdk_printer_does(words: list[str]
         words, session, after
     )
     assert _client.printed_command(words) == cli_output.printed_command(words, ())
-    assert _client.typed_command(words, session, after) == cli_output.typed_command(
-        words, session, after
-    )
+    assert _client.typed_command(words) == cli_output.typed_command(words, ())
     assert _client.session_tail(words) == cli_output.session_tail(words)
     # A command printed back as typed is the exact text a shell splits into its words.
-    assert shlex.split(_client.typed_command(words, session)) == [*words, *session]
+    assert shlex.split(_client.typed_command([*words, *session])) == [*words, *session]
 
 
 def test_an_option_value_that_begins_with_a_dash_is_one_word() -> None:
@@ -169,6 +167,7 @@ ADDRESSES = [
     "https://loom.example/@team",
     "http://[::1]:7777",
     "https://loom.example/prefix",
+    "HTTPS://Loom.Example:443/prefix?key=s3cret",
 ]
 
 
@@ -184,7 +183,7 @@ def test_a_printed_server_address_holds_no_credential(address: str) -> None:
     assert _client.session_words(args) == ["--server-url", sdk[1]]
     assert "s3cret" not in " ".join(own)
     assert _client.SERVER_PLACEHOLDER == cli_output.SERVER_PLACEHOLDER
-    if "@" not in address:
+    if not set("@?#") & set(address):
         assert own[1] == address
 
 

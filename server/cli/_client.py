@@ -568,7 +568,7 @@ def server_shown(server: str) -> str:
         return SERVER_PLACEHOLDER
     if parsed.scheme not in ("http", "https") or not parsed.host:
         return SERVER_PLACEHOLDER
-    shown = str(parsed.copy_with(userinfo=b""))
+    shown = str(parsed.copy_with(userinfo=b"")) if "@" in server else server
     return SERVER_PLACEHOLDER if "@" in shown else re.split("[?#]", shown, maxsplit=1)[0]
 
 
@@ -603,14 +603,11 @@ def session_tail(session: Sequence[str]) -> str:
     return "".join(f" {_shown(shlex.quote(word))}" for word in session)
 
 
-def typed_command(
-    words: Sequence[str], session: Sequence[str] = (), answered: Sequence[str] = ()
-) -> str:
-    """The command a run was given, printed for the person to run again. `words` and the
-    session options are the exact text a shell splits back: an escape there would reach
-    the next run as other text than the person typed. `answered` is the server's text:
-    quoted and escaped, word by word."""
-    return shlex.join([*words, *session]) + session_tail(answered)
+def typed_command(words: Sequence[str]) -> str:
+    """The command a run was given, printed for the person to run again: the exact
+    text a shell splits back, since an escape would reach the next run as other text
+    than the person typed."""
+    return shlex.join(words)
 
 
 def not_signed_in(args: object) -> str:

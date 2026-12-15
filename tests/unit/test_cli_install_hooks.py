@@ -524,24 +524,25 @@ def test_the_printed_removal_names_the_entry_the_run_wrote(
 def test_a_printed_install_command_writes_the_entry_of_the_run_that_printed_it(
     home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when the command a run prints to add the code hook leaves out the server or
-    the entry name that run was given, or lets a shell run it with another token: run
-    as printed it would write an entry `loom` for the default server with the saved
-    token. Fails too when the line prints the token."""
+    """Fails when the command a run prints to add the code hook leaves out the server,
+    the entry name or the toolset that run was given, or lets a shell run it with
+    another token: run as printed it would write an entry `loom` for the default server
+    with the saved token. Fails too when the line prints the token."""
     settings = home / ".gemini" / "settings.json"
     settings.parent.mkdir()
     settings.write_text("{}\n")
     (home / ".loom").mkdir()
     (home / ".loom" / "token").write_text("another-token\n")
-    assert _install("--name", "loom-staging") == 0
+    assert _install("--name", "loom-staging", "--toolset", "core") == 0
     line = _hook_line(capsys.readouterr().out)
     assert line.endswith(" --token <token>") and TOKEN not in line
     words = shlex.split(line.removesuffix(" --token <token>"))
     again = _parsed(*words[2:])
-    assert (again.client, again.server_url, again.name) == (
+    assert (again.client, again.server_url, again.name, again.toolset) == (
         ["gemini"],
         "https://loom.test",
         "loom-staging",
+        "core",
     )
     # The person puts the token in place of the placeholder.
     assert cli._cmd_install(_parsed(*words[2:], "--token", TOKEN)) == 0
