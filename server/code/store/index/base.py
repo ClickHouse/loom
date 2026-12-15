@@ -9,7 +9,6 @@ import contextlib
 import logging
 import math
 from collections.abc import Callable, Iterator
-from contextlib import AbstractAsyncContextManager
 from contextvars import ContextVar
 from datetime import datetime
 from typing import Any
@@ -59,7 +58,7 @@ class FileRowsHeld(BackendUnavailableError):
 
 def file_rows_fence(
     namespaces: list[tuple[str, str]], *, ch: Any = None
-) -> AbstractAsyncContextManager[Callable[[bool], None]]:
+) -> contextlib.AbstractAsyncContextManager[Callable[[bool], None]]:
     """The file-rows fence of each `(org, namespace)`: a `lease_writes` fence, so of the
     fast tier's insert of a live file row, a watermark's move taking it before it reads
     the rows to mark (`settle_file_rows`), and a Go upload's batch between its
@@ -156,13 +155,18 @@ class CodeRepoBase:
         admitted insert that fails as a later one may not (`_passes`: a deadline, no
         answer, a server state that clears) is held as well, so the round that sent it
         writes nothing more and a bootstrap slice keeps its cursor; ClickHouse refusing the
-        rows raises as it is."""
+        rows raises as it is. The entry lease of a pass (`write_fence`) is checked before
+        the fence is taken and before each attempt the insert sends: a lost lease raises
+        `EntryLockLost` as it is, and an attempt it cut off still leaves the fence to
+        expire."""
         from server.core import rmt_carry
         from server.core.lease_writes import FenceUnavailableError
         from server.core.leases import LeaseUnavailable
 
         fenced = sorted({(str(r["org"]), str(r["namespace"])) for r in rows if _is_fenced(r)})
         names = ", ".join(f"{org}/{ns}" for org, ns in fenced)
+        if (check := write_fence.get()) is not None:
+            check()  # a pass that lost its entry lease takes no fence: it writes nothing
         try:
             async with file_rows_fence(fenced, ch=self._ch) as uncertain:
                 now = _now()

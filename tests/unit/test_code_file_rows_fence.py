@@ -15,6 +15,8 @@ from typing import Any
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
+import server.core.ch as ch_mod
+from server.code.app.index import entry_lock
 from server.code.store.index import CodeRepo
 from server.code.store.index import base as store_base
 from server.code.store.index.rows import build_row
@@ -22,6 +24,7 @@ from server.core import rmt_carry
 from server.core.errors import BackendTimeoutError, BackendUnavailableError
 from server.core.lease_writes import FenceUnavailableError
 from server.core.leases import LeaseUnavailable
+from tests.unit.claims_fake import HeldLease
 
 BUILT, NOW = datetime(2026, 12, 1, 11, 0, 0), datetime(2026, 12, 1, 12, 0, 0)
 
@@ -141,6 +144,32 @@ async def test_a_failed_insert_leaves_the_fence_uncertain_only_while_its_send_ma
     with pytest.raises(store_base.FileRowsHeld):
         await CodeRepo(ch).insert_rows("code_files", [_row("a/x.go")])  # type: ignore[arg-type]
     assert ch.uncertain is uncertain
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cut_off", [False, True], ids=["before-the-insert", "in-flight"])
+async def test_a_lost_entry_lease_raises_as_it_is_and_takes_no_fence_it_need_not(
+    ch: _CH, cut_off: bool
+) -> None:
+    """A pass that lost its entry lease writes nothing more (`entry_lock.fenced`): lost
+    before the insert, it takes no file-rows fence and sends nothing; lost while an attempt
+    the server did not answer was out, the client's retry is refused and the fence is left
+    to expire. Either is the lease's error, not a held write."""
+    lease = HeldLease("code_refresh:o/n")
+
+    async def refused_retry(table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+        rmt_carry.note_send("q1")  # the server has not answered it
+        lease.lost = True
+        ch_mod._check_attempt()  # what the client runs before its retry
+
+    if cut_off:
+        ch.insert = refused_retry  # type: ignore[method-assign]
+    else:
+        lease.lost = True
+    with entry_lock.fenced(lease), pytest.raises(entry_lock.EntryLockLost):
+        await CodeRepo(ch).insert_rows("code_files", [_row("a/x.go")])  # type: ignore[arg-type]
+    assert (ch.fences, ch.inserts) == (([[("o", "n")]], []) if cut_off else ([], []))
+    assert ch.uncertain is cut_off
 
 
 @pytest.mark.asyncio
