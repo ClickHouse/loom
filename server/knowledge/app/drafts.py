@@ -32,6 +32,8 @@ from server.auth.fail_closed import note_answered_unverified
 from server.auth.service_accounts import read_sa_creator
 from server.auth.sharing import is_collection
 from server.auth.single_user import single_user_person
+from server.code.app import repo_scope
+from server.code.domain.index.repos import RegistryUnread
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import (
@@ -98,6 +100,27 @@ def live_of(prior: DocumentRow | None) -> Live:
     if prior is None or prior.superseded_at is not None:
         return Live(False, 0)
     return Live(True, prior.revision)
+
+
+@dataclass(frozen=True)
+class LiveHead:
+    """A live document as its drafts' writer compares it: its head, its metadata and the
+    hash of its title and text."""
+
+    live: Live
+    metadata: dict[str, Any]
+    content_sha256: str
+
+
+async def live_heads(org: str, namespace: str, source_uris: Sequence[str]) -> dict[str, LiveHead]:
+    """The live document at each of `source_uris` that holds one, read as the draft review
+    reads it: the newer of the committed head and ClickHouse's row, the caller's own write
+    included."""
+    rows = await documents_repo.get_many_by_uris(org, namespace, list(source_uris), own_write=True)
+    return {
+        r.source_uri: LiveHead(live_of(r), json.loads(r.metadata or "{}"), r.content_sha256)
+        for r in rows
+    }
 
 
 # ---- Storing a draft ----
@@ -676,6 +699,8 @@ def draft_out(row: DraftRow, live: Live, *, content: bool = False) -> DraftOut:
         created_at=row.created_at,
         updated_at=row.updated_at,
         content=row.content if content else None,
+        creates=drafts.creates(row),
+        drafted_from=drafts.drafted_from(row),
     )
 
 
@@ -718,7 +743,7 @@ def stored_note(source_uri: str, d: DraftStored) -> str:
             ns=row.namespace,
             link=review_link(row.namespace, source_uri, row.draft_id),
         )
-        if drafts.creates(row):
+        if drafts.creates(row) and row.replaces:
             note += mark_notes.refusal_text(
                 "draft_stored_replaces", uri=source_uri, old_uri=", ".join(row.replaces)
             )
@@ -775,7 +800,8 @@ class GetReads:
     """What knowledge.get reads of a document's drafts, beside the document's own read:
     the drafts of the keep window without their text, the one asked for with its text,
     the caller's drafts stored open with their text when it asks for its own (`mine`),
-    and whether the caller writes the namespace."""
+    whether the caller writes the namespace, and whether the namespace is a repository's
+    trunk (read only to decide another author's code draft for a reader)."""
 
     actor: str
     writer: bool
@@ -783,6 +809,20 @@ class GetReads:
     asked: DraftRow | None
     own_texts: list[DraftRow]
     now: datetime
+    trunk: bool = False
+
+    def reads(self, row: DraftRow) -> bool:
+        """Whether the caller reads `row` by its id: a writer of the namespace, its author,
+        or, on a repository's trunk, any of its readers when the code drafter wrote it. A
+        code draft's text holds only the repository's index facts and its team-scoped,
+        decided, not sensitive trunk decisions, which every reader of the trunk reads;
+        another draft may hold what an agent read elsewhere, and readers keep the
+        published revision until a person publishes it."""
+        return (
+            self.writer
+            or row.actor == self.actor
+            or (self.trunk and drafts.drafted_from(row) == "code")
+        )
 
     def cleared(self, live: Live, marks: Sequence[Mark]) -> frozenset[str]:
         """The ids of the open `marks` an effective-open draft of the document clears, for
@@ -801,8 +841,9 @@ class GetReads:
         (`draft_id`: a writer of the namespace or its author; `mine`: that open one), and
         for a writer every draft of the document within the window, open first. A writer's
         `draft_id` draft carries what publishing it does (`reviewed`; `synced_from` the
-        source the document syncs from). A draft the caller may not read is served as an
-        unknown id is: null."""
+        source the document syncs from). A draft the caller may not read (`reads`) is
+        served as an unknown id is: null; a reader of a repository's trunk reads its code
+        drafts."""
         live = live_of(prior)
         mine = drafts.open_of(self.rows, actor=self.actor, live=live)
         own_open = mine[0] if mine else None
@@ -810,7 +851,7 @@ class GetReads:
             self.rows, actor=self.actor, live=live, now=self.now
         )
         asked = self.asked
-        if asked is not None and not (self.writer or asked.actor == self.actor):
+        if asked is not None and not self.reads(asked):
             asked = None
         if asked is None and own_open is not None:
             asked = next((r for r in self.own_texts if r.draft_id == own_open.draft_id), None)
@@ -838,7 +879,10 @@ async def get_reads(
     address answers as one that holds none. A writer check that could not be read leaves
     out what a writer alone reads of the drafts: the other authors' drafts, the marks an
     open draft clears and what publishing the named draft does. It marks the request the
-    server's where it alone withholds the draft `draft_id` names."""
+    server's where it alone withholds the draft `draft_id` names. Another author's code
+    draft named to a caller who does not write the namespace reads the repository
+    registry: on its trunk a reader reads it, and a registry not read yet withholds it
+    (closed), the server's too."""
     now = naive_utc_now_ms()
     actor = document_rules.review_actor()
     if await copy_freshness.hidden(org, namespace, source_uri):
@@ -852,9 +896,17 @@ async def get_reads(
         )
         own = [r for r in rows if r.actor == actor and r.state == "open"] if mine else []
         texts = await store.full_rows(org, [(r.namespace, r.source_uri, r.draft_id) for r in own])
-    if writer is None and asked is not None and asked.actor != actor:
-        note_answered_unverified()  # the named draft answers as an unknown id
-    return GetReads(actor, bool(writer), rows, asked, texts, now)
+    trunk = False
+    if asked is not None and asked.actor != actor and not writer:
+        unread = False
+        if drafts.drafted_from(asked) == "code":
+            try:
+                trunk = repo_scope.trunk_namespace_of(org, namespace) == namespace
+            except RegistryUnread:
+                unread = True
+        if (writer is None and not trunk) or unread:
+            note_answered_unverified()  # the named draft answers as an unknown id
+    return GetReads(actor, bool(writer), rows, asked, texts, now, trunk=trunk)
 
 
 async def _none() -> None:
@@ -1047,6 +1099,7 @@ def open_draft_out(d: OpenDraft) -> OpenDraftOut:
         draft_id=d.draft_id,
         author=d.author,
         author_kind=author_kind(d.author),
+        drafted_from=d.drafted_from,
         age_s=d.age_s,
         clears_marks=[address for _mark_id, address in d.clears],
         change_note=d.change_note,

@@ -932,3 +932,136 @@ async def test_only_a_draft_that_changes_the_text_or_its_class_writes_a_revision
         update={"revision": 3, "source_class": head_class or row.source_class}
     )
     assert await app._writes_revision(row, head) is writes
+
+
+# ---- Drafts from code ----
+
+CODE = {"agent": drafts.CODE_DRAFT_AGENT, "base_revision": 0, "source_uri": "code-doc:src"}
+
+
+def test_a_code_draft_of_a_new_address_holds_while_nothing_is_live() -> None:
+    """The first version of a document drafted from code is open while nothing is live at
+    its address, and its publish creates the document; fails when it reads outdated, as a
+    base-0 draft without `replaces` did, so it would be neither listed nor publishable."""
+    row = _row(**CODE)
+    assert drafts.creates(row)
+    assert drafts.effective_state(row, Live(False, 0)) == "open"
+    assert drafts.effective_state(row, Live(False, 3)) == "open"  # a deleted document there
+    assert drafts.publish_guard(row) == 0
+    assert drafts.lands_at(row, 4)
+
+
+@pytest.mark.parametrize("live", [Live(True, 0), Live(True, 1)])
+def test_a_code_draft_of_a_new_address_is_outdated_once_a_document_is_live(live: Live) -> None:
+    assert drafts.effective_state(_row(**CODE), live) == "outdated"
+
+
+def test_another_agents_base_zero_draft_keeps_the_revision_zero_rule() -> None:
+    row = _row(agent="claude-code", base_revision=0)
+    assert not drafts.creates(row)
+    assert drafts.effective_state(row, Live(True, 0)) == "open"
+    assert drafts.effective_state(row, Live(False, 0)) == "outdated"
+    assert drafts.publish_guard(row) is None
+
+
+def test_drafted_from_names_only_the_code_drafter() -> None:
+    assert drafts.drafted_from(_row(**CODE)) == "code"
+    assert drafts.drafted_from(_row()) == ""
+
+
+def test_a_code_drafts_note_names_no_replaced_document() -> None:
+    from server.knowledge.app import drafts as app
+    from server.knowledge.domain.write_outcome import Live as Head
+
+    nothing = Head(False, 0, "", "", None, "")
+    note = app.stored_note("code-doc:src", app.DraftStored("draft", _row(**CODE), nothing, None))
+    assert note.startswith("Held as a draft for review; readers find no document at code-doc:src")
+    assert "marks" not in note and "replaced" not in note
+
+
+def test_a_code_draft_is_served_as_a_new_document_from_code() -> None:
+    from server.knowledge.app import drafts as app
+
+    out = app.draft_out(_row(**CODE), Live(False, 0))
+    assert (out.state, out.creates, out.drafted_from) == ("open", True, "code")
+    other = app.draft_out(_row(), Live(True, 3))
+    assert (other.creates, other.drafted_from) == (False, "")
+
+
+async def _served(
+    monkeypatch: pytest.MonkeyPatch,
+    named: DraftRow,
+    *,
+    writer: bool | None,
+    trunk: str | Exception,
+) -> Any:
+    """knowledge.get with `draft_id` naming `named`, for another author (AGENT) whose
+    writer check answers `writer`, in a namespace whose repository trunk is `trunk` (or
+    the registry raises it)."""
+    from unittest.mock import AsyncMock
+
+    from server.core import request_work
+    from server.knowledge.app import drafts as app
+    from server.knowledge.store import document_drafts as store
+
+    def trunk_of(_org: str, _namespace: str) -> str:
+        if isinstance(trunk, Exception):
+            raise trunk
+        return trunk
+
+    monkeypatch.setattr(store, "of_document", AsyncMock(return_value=[named]))
+    monkeypatch.setattr(store, "get", AsyncMock(return_value=named))
+    monkeypatch.setattr(store, "full_rows", AsyncMock(return_value=[]))
+    monkeypatch.setattr(app.authz, "row_reach", AsyncMock(return_value=writer))
+    monkeypatch.setattr(app.repo_scope, "trunk_namespace_of", trunk_of)
+    monkeypatch.setattr(app.document_rules, "review_actor", lambda: AGENT)
+    request_work.begin()
+    reads = await app.get_reads("o", "ns", named.source_uri, mine=False, draft_id=named.draft_id)
+    return await reads.served("o", None)
+
+
+@pytest.mark.parametrize(
+    ("trunk", "agent", "served"),
+    [
+        ("ns", drafts.CODE_DRAFT_AGENT, True),  # a code draft on the trunk
+        ("ns", "claude-code", False),  # another draft on the trunk
+        ("", drafts.CODE_DRAFT_AGENT, False),  # a code draft in a memory namespace
+        ("code-shop", drafts.CODE_DRAFT_AGENT, False),  # in a branch of the repository
+    ],
+)
+async def test_a_trunk_reader_reads_a_code_draft_and_no_other(
+    monkeypatch: pytest.MonkeyPatch, trunk: str, agent: str, served: bool
+) -> None:
+    """A reader of a repository's trunk opens a code draft's review by its id, with its
+    text and without what publishing it does; any other draft, and a code draft anywhere
+    else, answers as an unknown id. No reader is listed any draft."""
+    named = _row(**(CODE | {"agent": agent}), actor=PERSON, content="# src\n")
+    got = await _served(monkeypatch, named, writer=False, trunk=trunk)
+    assert got.drafts is None
+    if not served:
+        assert got.draft is None
+        return
+    assert got.draft is not None
+    assert (got.draft.content, got.draft.drafted_from, got.draft.review) == (
+        "# src\n",
+        "code",
+        None,
+    )
+
+
+async def test_a_trunk_code_draft_under_an_unread_writer_check_is_not_the_servers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unread writer check no longer withholds a trunk's code draft from its reader, so
+    that request is the caller's; a registry not read yet withholds it (closed), and that
+    one is the server's. Fails when a served draft counts as an outage, or a withheld one
+    as answered."""
+    from server.auth import fail_closed
+    from server.code.domain.index.repos import RegistryUnread
+
+    named = _row(**CODE, actor=PERSON, content="# src\n")
+    got = await _served(monkeypatch, named, writer=None, trunk="ns")
+    assert got.draft is not None and fail_closed.answered_unverified() is False
+    for writer in (None, False):
+        unread = await _served(monkeypatch, named, writer=writer, trunk=RegistryUnread("o"))
+        assert unread.draft is None and fail_closed.answered_unverified() is True

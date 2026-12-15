@@ -1328,6 +1328,7 @@ async def handle_knowledge_upsert(
     review_route: str = "",
     hidden: hidden_text.HiddenMarks | None = None,
     turn_map: TurnMap | None = None,
+    drafted_by: str = "",
 ) -> KnowledgeUpsertOutput:
     """Insert new chunks for `source_uri`; soft-supersede prior chunks.
 
@@ -1375,9 +1376,15 @@ async def handle_knowledge_upsert(
     `turn_map`: the turn map of a meeting or chat item the source sync writes
     (`discussion_writes.write_item`), stored after the row at the revision it lands as;
     None carries the head's when the text is the same. Never a field of the op.
+
+    `drafted_by`: the agent an in-process drafter stamps on what it writes
+    (`drafts.CODE_DRAFT_AGENT` for code.draft_doc), whatever the token's agent; the actor
+    stays the caller's. Never a field of the op, so no request sets it.
     """
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     stamp = authorship(input)
+    if drafted_by:
+        stamp["agent"] = drafted_by
     if author:
         stamp["actor"] = SYNC_WORKER_ACTOR
         input = input.model_copy(

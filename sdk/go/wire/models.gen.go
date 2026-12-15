@@ -6401,6 +6401,8 @@ type DraftOut struct {
 	UpdatedAt         string                   `json:"updated_at"`
 	Content           Optional[string]         `json:"content,omitempty"`
 	Review            Optional[DraftReviewOut] `json:"review,omitempty"`
+	Creates           *bool                    `json:"creates,omitempty"`
+	DraftedFrom       *string                  `json:"drafted_from,omitempty"`
 }
 
 // DraftReviewOut is a model used by Loom operations.
@@ -15755,6 +15757,7 @@ type OpenDraftOut struct {
 	ChangeNote   *string   `json:"change_note,omitempty"`
 	BaseRevision *int64    `json:"base_revision,omitempty"`
 	BytesDelta   *int64    `json:"bytes_delta,omitempty"`
+	DraftedFrom  *string   `json:"drafted_from,omitempty"`
 }
 
 // OpsCapabilitiesInput is the request to ops.capabilities.

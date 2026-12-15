@@ -126,6 +126,7 @@ describe("DraftReview", () => {
         draft({
           source_uri: "docs/runbook-v2.md",
           base_revision: 0,
+          creates: true,
           replaces: ["docs/runbook.md", "knowledge:ops/old.md"],
           review: review({
             live_revision: 0,
@@ -228,6 +229,46 @@ describe("DraftReview", () => {
     view();
     expect(await screen.findByText(/builds on revision 4/)).toBeInTheDocument();
     expect(screen.queryByText(/Publishing creates/)).not.toBeInTheDocument();
+  });
+
+  // Fails if a document Loom drafted from code does not name Loom as drafter and the person
+  // who asked for it, or reads as building on a revision.
+  it("shows the code byline of a new document", async () => {
+    vi.mocked(draftsApi.getDraft).mockResolvedValue({
+      ...read(
+        draft({
+          source_uri: "code-doc:src",
+          author: "human:alice",
+          author_kind: "person",
+          base_revision: 0,
+          creates: true,
+          drafted_from: "code",
+          replaces: [],
+          review: review({ live_revision: 0, published_author: "", published_author_kind: "", published_at: null }),
+        }),
+        "",
+      ),
+      found: false,
+      revision: 0,
+    });
+    const { container } = view();
+    const byline = "Drafted from code by Loom at alice's request, 2 h ago; a new document";
+    expect(await screen.findByText(byline)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Not published" })).toBeInTheDocument();
+    expect(screen.getByText("Publishing creates code-doc:src")).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails if a redraft from code of a published document does not name Loom and the
+  // requester, or the revision it builds on.
+  it("shows the redraft byline", async () => {
+    vi.mocked(draftsApi.getDraft).mockResolvedValue(
+      read(draft({ author: "human:alice", author_kind: "person", drafted_from: "code", creates: false })),
+    );
+    view();
+    const byline = "Redrafted from code by Loom at alice's request, 2 h ago, builds on revision 4";
+    expect(await screen.findByText(new RegExp(`^${byline}`))).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Published revision 4" })).toBeInTheDocument();
   });
 
   // Fails if a character that renders as nothing is drawn raw or as plain text in the draft

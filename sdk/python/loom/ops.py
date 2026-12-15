@@ -16946,7 +16946,7 @@ class KnowledgeDraftDecideOutput(TypedDict, total=False):
 
 
 class DraftOut(TypedDict, total=False):
-    "A draft of a document: an agent's edit held for a person under Agent drafts."
+    "A draft of a document: an agent's edit held for a person under Agent drafts, or a"
 
     draft_id: Required[str]
     namespace: Required[str]
@@ -16970,6 +16970,8 @@ class DraftOut(TypedDict, total=False):
     updated_at: Required[str]  # date-time as ISO-8601 text
     content: NotRequired[Optional[str]]
     review: NotRequired[Optional["DraftReviewOut"]]
+    creates: NotRequired[bool]
+    drafted_from: NotRequired[Literal["", "code"]]
 
 
 class DraftReviewOut(TypedDict, total=False):
@@ -17012,6 +17014,7 @@ class OpenDraftOut(TypedDict, total=False):
     change_note: NotRequired[str]
     base_revision: NotRequired[int]
     bytes_delta: NotRequired[int]
+    drafted_from: NotRequired[Literal["", "code"]]
 
 
 class KnowledgeFormatsInput(TypedDict, total=False):
