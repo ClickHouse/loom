@@ -1810,3 +1810,35 @@ async def test_a_step_cannot_overwrite_a_later_running_phase(
     with pytest.raises(seed_state.SeedMoved):
         await seed._heal_phase(repo, _cfg(), "c" * 40, {"base": "code-main"}, None, None)
     assert _doc()["phase"] == "edges", "a stale heal record does not write over edges"
+
+
+async def test_a_refresh_keeps_a_seed_remembered_while_it_awaited(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    from server.code.app.index import id_seed
+
+    id_seed.reset()
+    reached, release = asyncio.Event(), asyncio.Event()
+
+    async def load_earlier(repo: Any) -> None:
+        reached.set()
+        await release.wait()
+
+    async def read_all() -> dict[tuple[str, str], dict[str, Any]]:
+        return {}
+
+    class _Repo:
+        async def state_values_for_keys(self, keys: list[str]) -> Any:
+            return {"git_head": {}}
+
+    monkeypatch.setattr(seed_state, "load_earlier", load_earlier)
+    monkeypatch.setattr(seed_state, "read_all", read_all)
+    task = asyncio.create_task(id_seed.refresh(_Repo()))
+    await reached.wait()
+    id_seed.remember(_ORG, "code-feat", "code-main")
+    release.set()
+    await task
+    assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
+    id_seed.reset()
