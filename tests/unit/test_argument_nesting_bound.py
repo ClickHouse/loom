@@ -180,3 +180,81 @@ def test_a_deep_argument_whose_name_cannot_be_echoed_is_not_named(
     assert over_mcp["isError"] is True
     assert over_mcp["structuredContent"] == {**detail, "op": op.name}
     assert env["ran"] == []
+
+
+def _dotted(parts: int) -> dict[str, Any]:
+    """An object with one key of `parts` parts."""
+    return {".".join("a" for _ in range(parts)): 1}
+
+
+@pytest.mark.parametrize("real", ["memory.set", "knowledge.add"])
+def test_each_dot_of_an_object_key_counts_as_a_level_of_the_argument(
+    env: dict[str, Any], real: str
+) -> None:
+    """Fails when an object key is not read: an argument whose key has `MAX_NESTING`
+    parts is served, and one more part is refused by name on both transports."""
+    argument, rest, _nested = _FAMILIES[real]
+    op, wired = env["ops"][real], env["wired"]
+    over_http, over_mcp = _both(wired, op, {**rest, argument: _dotted(MAX_NESTING)}, "at")
+    assert over_http.status_code == 200, over_http.text
+    assert over_mcp["isError"] is False, over_mcp
+    assert env["ran"] == [real, real]
+    over_http, over_mcp = _both(wired, op, {**rest, argument: _dotted(MAX_NESTING + 1)}, "past")
+    assert over_http.status_code == 422
+    assert over_http.json() == {"detail": _refusal(op, argument)}
+    assert over_mcp["structuredContent"] == {**_refusal(op, argument), "op": op.name}
+    assert env["ran"] == [real, real] and len(wired.hashed) == 2
+
+
+@pytest.mark.parametrize("name", ["_idempotency_key", "idempotency_key"])
+@pytest.mark.parametrize("batch", [False, True], ids=["frame", "batch"])
+def test_a_deep_idempotency_key_argument_is_refused_by_name_over_mcp(
+    env: dict[str, Any], name: str, batch: bool
+) -> None:
+    """Fails when the key is taken out of the arguments before the bound reads them: a
+    key nested past the bound is refused as any argument is, and one within it is the
+    call's key as before."""
+    op, wired = env["ops"]["memory.set"], env["wired"]
+    call = {**IDENT, "memory_key": "k", "value": "v"}
+    response = wired.frames(op, {**call, name: arrays(MAX_NESTING + 1)}, batch=batch)
+    assert response.status_code == 200, response.text
+    frames = response.json() if batch else [response.json()]
+    (frame,) = [f for f in frames if f["id"] == 1]
+    assert frame["result"]["isError"] is True
+    told = frame["result"]["structuredContent"]
+    assert {field: told[field] for field in ("code", "message", "field")} == _refusal(op, name)
+    assert env["ran"] == [] and wired.hashed == []
+
+    first = wired.call(op, {**call, name: arrays(MAX_NESTING)})
+    again = wired.call(op, {**call, name: arrays(MAX_NESTING)})
+    assert first["isError"] is False and again["_meta"]["idempotentReplay"] is True
+    assert env["ran"] == ["memory.set"]
+
+
+@pytest.mark.asyncio
+async def test_the_write_of_a_memory_refuses_a_value_built_past_the_bound() -> None:
+    """Fails when a value a handler builds around an argument is stored nested deeper
+    than a restore accepts: the phase every `memory.set` passes refuses it with a 422,
+    as an HTTPException, before the value is serialized."""
+    from fastapi import HTTPException
+
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import write
+    from server.memory.app.set_commit import _SetWrite
+
+    for value in ({"metadata": objects(MAX_NESTING)}, _dotted(MAX_NESTING + 1)):
+        w = _SetWrite(
+            input=MemorySetInput(**IDENT, memory_key="k", value=value),
+            version=1,
+            retyped_from="",
+            existing=None,
+            expires_at=None,
+        )
+        with pytest.raises(HTTPException) as refused:
+            await write._set_prepare_value(w)
+        assert refused.value.status_code == 422
+        assert refused.value.detail == {
+            "code": "VALIDATION_FAILED",
+            "message": "the value to store nests arrays and objects more than 100 deep",
+        }
+        assert w.serialized_value == ""

@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import types
 import typing
+from datetime import UTC, datetime
 from typing import Annotated, Any, Union, get_args, get_origin
 
 import pytest
@@ -17,7 +18,7 @@ from server.core.nesting import MAX_NESTING
 from server.observability import degradations
 from server.operations.registry import ALL_OPERATIONS
 from server.transport import arg_check
-from tests.unit.nesting_transports import IDENT, arrays, depth_of, mixed, probe, wire
+from tests.unit.nesting_transports import IDENT, arrays, depth_of, mixed, objects, probe, wire
 
 _REAL = {op.name: op for op in ALL_OPERATIONS}
 _NOTE = "answer: nesting_cut"
@@ -186,6 +187,158 @@ def test_a_replay_answers_the_cut_body_and_its_note(env: dict[str, Any]) -> None
     assert env["ran"] == [real]
 
 
+# Values whose cut leaves a null as the only member of an object.
+_OBJECTS_ONLY = {
+    "objects": objects(300),
+    "one-deep-member": {"title": "x", "wrap": objects(300)},
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_OBJECTS_ONLY))
+@pytest.mark.parametrize("real", ["memory.get", "memory.list", "task.get"])
+def test_a_cut_value_is_served_over_mcp_as_it_is_over_http_and_a_write_refuses_it(
+    env: dict[str, Any], real: str, shape: str
+) -> None:
+    """Fails when the MCP result leaves out a null of the cut, or an object it leaves
+    empty: in a frame, in a batch and in a replay the value is the one HTTP serves,
+    nested deeper than a write accepts, beside the note."""
+    env["held"][real] = _answer(real, _OBJECTS_ONLY[shape])
+    op, wired = env["ops"][real], env["wired"]
+
+    def _value(body: dict[str, Any]) -> Any:
+        for name in _PATHS[real].split("."):
+            held = body[name]
+            body = held[0] if isinstance(held, list) else held
+        return body
+
+    over_http = wired.post(op, IDENT).json()
+    kept = _value(over_http)
+    assert depth_of(kept) > MAX_NESTING
+    first = wired.call(op, IDENT, "k")
+    replayed = wired.call(op, IDENT, "k")
+    assert first.get("_meta") is None and replayed["_meta"]["idempotentReplay"] is True
+    for body in (
+        _frame(wired.frames(op, IDENT, batch=False), batch=False),
+        _frame(wired.frames(op, IDENT, batch=True), batch=True),
+        first["structuredContent"],
+        replayed["structuredContent"],
+    ):
+        assert body["degraded"] == [_NOTE]
+        assert _value(body) == kept
+        refused = arg_check.nesting_refusal(_REAL["memory.set"], {**IDENT, "value": _value(body)})
+        assert refused is not None and refused["field"] == "value"
+
+
+def _task_row(brief: Any) -> dict[str, Any]:
+    """A task row as the store returns it, its brief the stored text of `brief`."""
+    at = datetime(2030, 1, 1, tzinfo=UTC)
+    return {
+        "task_id": "00000000-0000-0000-0000-000000000001",
+        "org": "o",
+        "inbox": "i",
+        "namespace": "n",
+        "kind": "k",
+        "priority": 2,
+        "disclosure": "internal",
+        "status": "todo",
+        "title": "t",
+        "brief": json.dumps(brief),
+        "from_agent": "a",
+        "outcome": json.dumps({"done": True}),
+        "created_at": at,
+        "updated_at": at,
+        "version": 3,
+    }
+
+
+def test_a_task_list_holding_a_brief_too_deep_to_encode_is_served_cut(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the handler dumps its rows in JSON mode itself: the answer is built by
+    the real handler from a stored row, and is served cut and noted on both transports,
+    its brief nested deeper than a write accepts. A brief the encoder writes is listed
+    as the JSON-mode dump of its task."""
+    from server.tasks.api.models_task import TaskListInput
+    from server.tasks.app import common, reads
+
+    row = _task_row({"title": "x", "wrap": objects(300)})
+
+    async def _rows(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return [row]
+
+    async def _inbox(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(reads.repo, "list_tasks", _rows)
+    monkeypatch.setattr(reads, "_load_readable_inbox", _inbox)
+    listing = probe(
+        "test.cut_task_list",
+        _Read,
+        _REAL["task.list"].output_model,
+        lambda _inp: reads.handle_task_list(TaskListInput(**IDENT, inbox="i")),
+        writes=False,
+    )
+    wired = wire(monkeypatch, [listing])
+    over_http = wired.post(listing, IDENT)
+    assert over_http.status_code == 200, over_http.text
+    for body in (
+        over_http.json(),
+        _frame(wired.frames(listing, IDENT, batch=False), batch=False),
+        _frame(wired.frames(listing, IDENT, batch=True), batch=True),
+    ):
+        assert body["degraded"] == [_NOTE] and depth_of(body) == _CUT_AT
+        (task,) = body["tasks"]
+        assert task["brief"]["title"] == "x" and depth_of(task["brief"]) > MAX_NESTING
+        assert task["outcome"] == {"done": True} and task["version"] == 3
+
+    row["brief"] = json.dumps({"a": [1, {"b": "text"}]})
+    whole = wired.post(listing, IDENT).json()
+    assert "degraded" not in whole
+    assert json.dumps(whole["tasks"]) == json.dumps([common._payload(row).model_dump(mode="json")])
+
+
+def test_a_stale_task_update_answers_its_409_with_the_current_task_cut(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the 409 of an edit made on a stale version cannot be encoded: it holds
+    the current task from a copy cut as an answer is, its brief nested deeper than a
+    write accepts, and a brief the encoder writes whole."""
+    from server.tasks.api.models_task import TaskUpdateInput
+    from server.tasks.app import common, transitions
+
+    row = _task_row({"title": "x", "wrap": objects(300)})
+
+    async def _task(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return row
+
+    async def _owner_side(*_a: Any, **_k: Any) -> tuple[bool, bool]:
+        return True, False
+
+    monkeypatch.setattr(transitions, "_load_task", _task)
+    monkeypatch.setattr(transitions, "_owner_check", _owner_side)
+    stale = TaskUpdateInput(**IDENT, task_id=row["task_id"], if_match_version=2, title="new")
+    update = probe(
+        "test.cut_task_update",
+        _Read,
+        _REAL["task.update"].output_model,
+        lambda _inp: transitions.handle_task_update(stale),
+    )
+    wired = wire(monkeypatch, [update])
+    refused = wired.post(update, IDENT)
+    assert refused.status_code == 409, refused.text
+    detail = refused.json()["detail"]
+    assert detail["code"] == "PRECONDITION_FAILED" and detail["current_version"] == 3
+    brief = detail["current"]["brief"]
+    assert brief["title"] == "x" and MAX_NESTING < depth_of(brief) == _CUT_AT - 1
+    over_mcp = wired.call(update, IDENT)
+    assert over_mcp["isError"] is True
+    assert over_mcp["structuredContent"]["current"]["brief"] == brief
+
+    row["brief"] = json.dumps({"a": [1, {"b": "text"}]})
+    whole = wired.post(update, IDENT).json()["detail"]["current"]
+    assert json.dumps(whole) == json.dumps(common._payload(row).model_dump(mode="json"))
+
+
 def test_a_write_refuses_what_a_cut_answer_kept_of_a_value(env: dict[str, Any]) -> None:
     """Fails when the kept part of a cut value is one a write accepts: writing back what
     was read would store the cut value over the whole one."""
@@ -217,7 +370,8 @@ def _levels_above_free_form(
     annotation: Any, level: int, on_path: frozenset[type], found: list[int], unwalked: list[Any]
 ) -> None:
     """Records, for each free-form field under `annotation`, how many arrays and objects
-    of the answer enclose it, and each tuple or set that holds one."""
+    of the answer enclose it, and each tuple or set that holds one and each model that
+    allows extra fields."""
     origin = get_origin(annotation)
     if annotation is Any or annotation is object or isinstance(annotation, typing.TypeAliasType):
         found.append(level)
@@ -227,6 +381,8 @@ def _levels_above_free_form(
         for inner in get_args(annotation):
             _levels_above_free_form(inner, level, on_path, found, unwalked)
     elif isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        if annotation.model_config.get("extra") == "allow":
+            unwalked.append(annotation)  # its extra fields are held outside its instance dict
         if annotation not in on_path:
             for info in annotation.model_fields.values():
                 _levels_above_free_form(
@@ -256,7 +412,8 @@ def test_every_answer_holds_its_free_form_fields_within_the_wrap_and_in_what_a_c
 ):
     """Fails when an op's answer puts more arrays and objects above a free-form field
     than the wrap stands for (less the three of an MCP batch frame), or holds one inside
-    a tuple or a set, which a cut does not descend."""
+    a tuple or a set, or in a model that allows extra fields, which a cut does not
+    descend."""
     deepest, unwalked = 0, []
     for op in ALL_OPERATIONS:
         found: list[int] = []

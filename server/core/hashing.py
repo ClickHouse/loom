@@ -91,8 +91,8 @@ def served_row_value(row: Mapping[str, Any]) -> Any:
         return None
     try:
         value = json.loads(raw)
-    except (json.JSONDecodeError, ValueError, TypeError):
-        return raw
+    except (json.JSONDecodeError, ValueError, TypeError, RecursionError):
+        return raw  # no JSON, or nested deeper than the parser reads: served as the text
     if column and isinstance(text, str) and text != raw:
         return _spell_as_written(value, text, raw)
     return value

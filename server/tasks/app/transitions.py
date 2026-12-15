@@ -16,6 +16,7 @@ from typing import Any, cast
 from server.core import leases, readiness
 from server.core.datetimes import utc_now as _now
 from server.core.errors import PreconditionFailedError
+from server.core.nesting import ANSWER_CUT, cut_copy
 from server.tasks.api.models_task import (
     TaskAcceptInput,
     TaskBlockInput,
@@ -788,7 +789,8 @@ async def handle_task_update(input: TaskUpdateInput) -> TaskUpdateOutput:
             "PRECONDITION_FAILED",
             "task changed since it was read",
             current_version=int(task["version"]),
-            current=_payload(task).model_dump(mode="json"),
+            # Cut as an answer is: a brief the encoder cannot write still answers the 409.
+            current=cut_copy(_payload(task), ANSWER_CUT)[0].model_dump(mode="json"),
         )
     changes: dict[str, Any] = {}
     patch: dict[str, Any] = {}

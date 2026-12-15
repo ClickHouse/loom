@@ -41,7 +41,8 @@ from pydantic import BaseModel, TypeAdapter
 
 from server.core.errors import ValidationError
 from server.core.hashing import valid_unicode
-from server.core.nesting import MAX_NESTING, cut_copy, nests_past
+from server.core.nesting import ANSWER_CUT, MAX_NESTING, cut_copy, nests_past
+from server.core.nesting import ANSWER_WRAP as _ANSWER_WRAP
 from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
 
 
@@ -296,10 +297,10 @@ def past_time_refusal(op: Any, args: Any) -> dict[str, Any] | None:
 
 def nesting_refusal(op: Any, args: Any) -> dict[str, Any] | None:
     """The 422 detail for a call with an argument that nests arrays and objects more than
-    `MAX_NESTING` deep, else None. Every op, read or write, and an argument the op has no
-    field for alike: an answer cannot carry a deeper value. It names the first such
-    argument in sorted order and never its value. A name that cannot be echoed
-    (`names_fit`) is not named."""
+    `MAX_NESTING` deep, each dot in an object's key counted as a level (`nests_past`),
+    else None. Every op, read or write, and an argument the op has no field for alike. It
+    names the first such argument in sorted order and never its value. A name that cannot
+    be echoed (`names_fit`) is not named."""
     if not isinstance(args, dict):
         return None
     for name in sorted(args):
@@ -344,10 +345,9 @@ def _note(op: Any, keys: list[str]) -> None:
     )
 
 
-# The arrays an answer is dumped inside: the levels its route's encode adds to it, and
-# the frame of an MCP batch.
-_ANSWER_WRAP = 16
 _ANY = TypeAdapter[Any](Any)
+# The note of an answer served cut, as `degraded` lists it.
+_NESTING_CUT = "answer: nesting_cut"
 
 
 def _json_dump(result: Any) -> Any:
@@ -366,7 +366,7 @@ def _json_dump(result: Any) -> Any:
 def served(result: Any) -> tuple[Any, Any]:
     """The result an answer is built from and its JSON-mode dump. An answer nested deeper
     than the encoder writes is served from a copy in which every array and object below
-    level `MAX_NESTING + _ANSWER_WRAP` is null (the answer object is level 1), noted
+    level `ANSWER_CUT` is null (the answer object is level 1), noted
     `answer: nesting_cut`: an argument nests at most `MAX_NESTING`, so only a value stored
     without that bound is cut, and what is left of it is deeper than a write accepts. The
     handler's result is not changed. Any other encode error is raised as it is. A result
@@ -378,11 +378,17 @@ def served(result: Any) -> tuple[Any, Any]:
     try:
         return result, _json_dump(result)
     except ValueError:
-        kept, cut = cut_copy(result, MAX_NESTING + _ANSWER_WRAP)
+        kept, cut = cut_copy(result, ANSWER_CUT)
         if not cut:
             raise
         degradations.partial("answer", "nesting_cut")
         return kept, _json_dump(kept)
+
+
+def served_cut(body: Any) -> bool:
+    """Whether `body` is the dump of an answer `served` cut, by its note: a replay knows
+    the answer by its stored body alone."""
+    return isinstance(body, dict) and _NESTING_CUT in (body.get("degraded") or ())
 
 
 def response_body(op: Any, args: Any, result: Any) -> Any:

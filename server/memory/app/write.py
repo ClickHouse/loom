@@ -18,6 +18,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
 from server.core.hashing import served_content_sha256
 from server.core.hashing import sha256_value as _content_sha256
+from server.core.nesting import MAX_NESTING, nests_past
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
@@ -379,12 +380,24 @@ async def _set_prepare_value(w: _SetWrite) -> None:
 
     Sets serialized_value, new_sha, the reinforcement fields, the sensitivity
     tier, the sensitive retention (expires_at, on_expire) and the label tags
-    on `w.input`. Raises 422 CHAR_LIMIT_EXCEEDED / BLACKLISTED.
+    on `w.input`. Raises 422 VALIDATION_FAILED for a value nested past `MAX_NESTING`,
+    CHAR_LIMIT_EXCEEDED / BLACKLISTED.
     """
     from server.observability.otel import traced
 
     input, existing, expires_at, restated = w.input, w.existing, w.expires_at, w.restated
 
+    # Every write of a memory value passes here, a handler's that builds its value around
+    # an argument too, so no stored value nests past what a restore accepts. An
+    # HTTPException, as the refusals below: `handle_memory_set` counts any other exception
+    # as a failure of the store.
+    if nests_past(input.value, MAX_NESTING):
+        raise HTTPException(
+            status_code=422,
+            detail=ValidationError(
+                f"the value to store nests arrays and objects more than {MAX_NESTING} deep"
+            ).to_detail(),
+        )
     serialized_value = json.dumps(input.value)
     new_sha = _content_sha256(input.value)
 

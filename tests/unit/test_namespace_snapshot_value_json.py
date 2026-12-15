@@ -432,6 +432,11 @@ def _objects(depth: int) -> str:
     return '{"a":' * (depth - 1) + "{}" + "}" * (depth - 1)
 
 
+def _dotted(parts: int) -> str:
+    """The text of an object with one key of `parts` parts."""
+    return json.dumps({".".join("a" for _ in range(parts)): 1})
+
+
 # Row columns nested one level past what an argument of a write may nest.
 _PAST_THE_BOUND: dict[str, tuple[dict[str, str], str]] = {
     "value-arrays": (
@@ -445,13 +450,34 @@ _PAST_THE_BOUND: dict[str, tuple[dict[str, str], str]] = {
         "than Loom reads",
     ),
     # An object value as a snapshot holds it, the JSON column being the same text: the
-    # value is judged first, so the refusal names the memory.
+    # value is judged first.
     "value-objects-in-both-columns": (
         {"value": _objects(101), "value_json": _objects(101)},
         "memory 33333333-3333-3333-3333-333333333333 ('k'): its value is nested deeper "
         "than Loom reads",
     ),
-    "value_json": ({"value_json": _objects(101)}, "value_json is nested deeper than Loom reads"),
+    # A dot in an object key is a level: the JSON column holds the key as a path.
+    "value-dotted-key": (
+        {"value": _dotted(101), "value_json": _dotted(101)},
+        "memory 33333333-3333-3333-3333-333333333333 ('k'): its value is nested deeper "
+        "than Loom reads",
+    ),
+    "value_json": (
+        {"value_json": _objects(101)},
+        "memory 33333333-3333-3333-3333-333333333333 ('k'): its value_json is nested "
+        "deeper than Loom reads",
+    ),
+    "value_json-dotted-key": (
+        {"value_json": _dotted(101)},
+        "memory 33333333-3333-3333-3333-333333333333 ('k'): its value_json is nested "
+        "deeper than Loom reads",
+    ),
+    # Past what the parser reads: the same refusal, by the same name.
+    "value_json-past-the-parser": (
+        {"value_json": '{"a":' * 20_000},
+        "memory 33333333-3333-3333-3333-333333333333 ('k'): its value_json is nested "
+        "deeper than Loom reads",
+    ),
 }
 
 
@@ -471,9 +497,10 @@ def test_a_restore_refuses_a_value_nested_deeper_than_a_write_accepts(
     with pytest.raises(ValidationError) as refused:
         snapshot_rows.checked_rows([_restored(**over)])
     assert str(refused.value) == message
-    at_the_bound = {"value": _objects(100), "value_json": _objects(100)}
-    (row,) = snapshot_rows.checked_rows([_restored(**at_the_bound)])
-    assert {name: row[name] for name in at_the_bound} == at_the_bound
+    for text in (_objects(100), _dotted(100)):
+        at_the_bound = {"value": text, "value_json": text}
+        (row,) = snapshot_rows.checked_rows([_restored(**at_the_bound)])
+        assert {name: row[name] for name in at_the_bound} == at_the_bound
 
 
 def test_the_depth_check_passes_an_empty_text() -> None:

@@ -106,14 +106,30 @@ async def caller(control_plane_url: str, mint_test_token: Any) -> Any:
 def _plant(ch_client: Any, caller: _Caller, key: str, text: str) -> None:
     """Store `text` as the newest version of `key`'s row, as a writer without the bound
     left it: a copy of the stored row at the next version, with the text's hash (the
-    compact dump of an array of strings is its text)."""
+    compact dump of an array of strings is its text). The text of an object is stored
+    in the JSON column too, as a write stores it."""
+    column = "CAST({text:String}, 'JSON')" if text.startswith("{") else "value_json"
     ch_client.command(
         "INSERT INTO loom.memory SELECT * REPLACE ({text:String} AS value, "
+        f"{column} AS value_json, "
         "lower(hex(SHA256({text:String}))) AS content_sha256, version + 1 AS version) "
         "FROM (SELECT * FROM loom.memory FINAL WHERE org = {org:String} "
         "AND namespace = {ns:String} AND memory_key = {key:String})",
         parameters={"text": text, "org": caller.org, "ns": caller.namespace, "key": key},
     )
+
+
+def _dotted(parts: int, part: str = "a") -> dict[str, Any]:
+    """An object with one key of `parts` parts."""
+    return {".".join(part for _ in range(parts)): 1}
+
+
+def _rendered(parts: int, part: str = "a") -> Any:
+    """`_dotted(parts, part)` as the JSON column holds it: one object per part."""
+    value: Any = 1
+    for _ in range(parts):
+        value = {part: value}
+    return value
 
 
 def _rows(ch_client: Any, org: str, namespace: str) -> int:
@@ -254,3 +270,213 @@ async def test_a_restore_refuses_a_snapshot_holding_a_value_nested_past_the_boun
         f"memory {written['memory_id']} ('kept'): its value is nested deeper than Loom reads"
     )
     assert _rows(ch_client, caller.org, refused_into) == 0
+
+
+@pytest.mark.parametrize("field", ["memory_key", "namespace", "agent", "user_id", "session_id"])
+async def test_a_deep_key_or_identity_argument_is_refused_by_name(
+    caller: _Caller, field: str
+) -> None:
+    """Fails when the refusal of a nested `memory_key` or identity argument is not the
+    422 that names it, at any depth, over HTTP or MCP: the refusal's ledger row is
+    written from the same arguments."""
+    for depth in (101, 1_000, 5_000):
+        body = {**caller.ident, "memory_key": "k", "value": "v", field: _arrays(depth)}
+        refused = await caller.post("memory.set", body)
+        assert refused.status_code == 422, (depth, refused.status_code, refused.text[:300])
+        detail = refused.json()["detail"]
+        assert detail["code"] == "VALIDATION_FAILED" and detail["field"] == field, (depth, detail)
+        over_mcp = await caller.tool("loom_memory_set", body)
+        assert over_mcp["isError"] is True, (depth, over_mcp)
+        told = over_mcp["structuredContent"]
+        assert told["code"] == "VALIDATION_FAILED" and told["field"] == field, (depth, told)
+
+
+async def _restored(caller: _Caller, suffix: str) -> str:
+    """The namespace a snapshot of the caller's namespace is restored into."""
+    snapshot = await caller.ok(
+        "namespace.snapshot",
+        {"org": caller.org, "namespace": caller.namespace, "include_audit_tail_n": 0},
+    )
+    target = f"{caller.namespace}-{suffix}"
+    await caller.ok(
+        "namespace.restore", {"org": caller.org, "target_namespace": target, "payload": snapshot}
+    )
+    return target
+
+
+async def test_each_dot_of_an_object_key_is_a_level_of_a_value(caller: _Caller) -> None:
+    """Fails when a key is not counted: a value whose key has 101 parts is refused on both
+    transports, and one of 100 parts is written, read back, moved, and restored from its
+    snapshot, on each read the value the store holds for it and no note."""
+    past = {**caller.ident, "memory_key": "past", "value": _dotted(101)}
+    refused = await caller.post("memory.set", past)
+    assert refused.status_code == 422, refused.text[:300]
+    detail = refused.json()["detail"]
+    assert {name: detail[name] for name in ("code", "message", "field")} == {
+        "code": "VALIDATION_FAILED",
+        "message": "memory.set: argument 'value' nests arrays and objects more than 100 deep",
+        "field": "value",
+    }
+    over_mcp = await caller.tool("loom_memory_set", past)
+    assert over_mcp["isError"] is True
+    assert over_mcp["structuredContent"]["code"] == "VALIDATION_FAILED"
+    assert over_mcp["structuredContent"]["field"] == "value"
+    assert (await caller.ok("memory.get", {**caller.ident, "memory_key": "past"}))["found"] is False
+
+    # ClickHouse serves the object as its JSON column holds it, one object per part.
+    under_postgres = (await caller.health()).get("storage_authority") == "postgres"
+    held = _dotted(100) if under_postgres else _rendered(100)
+    await caller.ok("memory.set", {**caller.ident, "memory_key": "at", "value": _dotted(100)})
+    # Another key's parts, so the write is no restatement of the first.
+    written = await caller.tool(
+        "loom_memory_set", {**caller.ident, "memory_key": "at-mcp", "value": _dotted(100, "mcp")}
+    )
+    assert written["isError"] is False and written["structuredContent"]["noop"] is False
+    read = await caller.ok("memory.get", {**caller.ident, "memory_key": "at"})
+    assert read["value"] == held and "degraded" not in read
+    held_mcp = _dotted(100, "mcp") if under_postgres else _rendered(100, "mcp")
+    read = await caller.ok("memory.get", {**caller.ident, "memory_key": "at-mcp"})
+    assert read["value"] == held_mcp and "degraded" not in read
+
+    moved = await caller.ok("memory.move", {**caller.ident, "from_key": "at", "to_key": "moved"})
+    assert moved["to_key"] == "moved", moved
+    read = await caller.ok("memory.get", {**caller.ident, "memory_key": "moved"})
+    assert read["value"] == held and "degraded" not in read
+
+    target = await _restored(caller, "dotted")
+    read = await caller.ok(
+        "memory.get", {**caller.ident, "namespace": target, "memory_key": "moved"}
+    )
+    assert read["found"] is True and read["value"] == held and "degraded" not in read
+    read = await caller.ok(
+        "memory.get", {**caller.ident, "namespace": target, "memory_key": "at-mcp"}
+    )
+    assert read["found"] is True and read["value"] == held_mcp and "degraded" not in read
+
+
+# Stored texts no write stores: nested deeper than the parser reads, as arrays and as
+# the object of one dotted key, and a key of more parts than the JSON column parses
+# objects inside one another.
+_STORED_DEEPER = {
+    "arrays-20000": _text(20_000),
+    "key-of-10000-parts": json.dumps(_dotted(10_000)),
+    "key-of-1500-parts": json.dumps(_dotted(1_500)),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_STORED_DEEPER))
+async def test_a_row_stored_deeper_than_the_parser_reads_is_served_and_deleted(
+    caller: _Caller, ch_client: Any, shape: str
+) -> None:
+    """Fails when a read of such a row does not answer, cut with the note or with the
+    text; when the value an MCP read keeps is not the one HTTP serves; when a write or a
+    move stores what a read kept; or when the row cannot be deleted."""
+    if (await caller.health()).get("storage_authority") == "postgres":
+        pytest.skip("the row is planted in ClickHouse, which serves it under that authority")
+    scope, text = dict(caller.ident), _STORED_DEEPER[shape]
+    first = {"s": "shallow"} if text.startswith("{") else ["shallow"]
+    written = await caller.ok("memory.set", {**scope, "memory_key": "deep", "value": first})
+    _plant(ch_client, caller, "deep", text)
+
+    got = await caller.ok("memory.get", {**scope, "memory_key": "deep"})
+    by_id = await caller.ok(
+        "memory.get_by_id", {"org": caller.org, "memory_id": written["memory_id"]}
+    )
+    over_mcp = await caller.tool("loom_memory_get", {**scope, "memory_key": "deep"})
+    assert over_mcp["isError"] is False, over_mcp
+    for name, answer in (
+        ("memory.get", got),
+        ("memory.get_by_id", by_id),
+        ("mcp", over_mcp["structuredContent"]),
+    ):
+        assert answer["found"] is True, name
+        assert answer["value"] == got["value"], name
+        if shape == "key-of-1500-parts":  # the parser reads it: cut, with the note
+            assert _NOTE in answer["degraded"], name
+            assert _depth(answer["value"]) == _CUT_AT - 1, name
+        else:  # served as the text
+            assert isinstance(answer["value"], str) and "degraded" not in answer, name
+    if shape == "arrays-20000":
+        assert got["value"] == text
+    for op, body in (
+        ("memory.list", scope),
+        ("memory.bulk_get", {**scope, "memory_keys": ["deep"]}),
+        ("memory.history", {**scope, "memory_key": "deep"}),
+        ("memory.search", {**scope, "query": "shallow"}),
+        (
+            "namespace.snapshot",
+            {"org": caller.org, "namespace": caller.namespace, "include_audit_tail_n": 0},
+        ),
+    ):
+        await caller.ok(op, body)
+
+    if shape == "key-of-1500-parts":
+        # What a read kept is refused when it is written back, and a move, which
+        # writes the served value at its new key, is refused too.
+        back = {**scope, "memory_key": "deep", "value": over_mcp["structuredContent"]["value"]}
+        assert (await caller.post("memory.set", back)).status_code == 422
+        assert (await caller.tool("loom_memory_set", back))["isError"] is True
+        moved = await caller.post("memory.move", {**scope, "from_key": "deep", "to_key": "moved"})
+        assert moved.status_code == 422, moved.text[:300]
+        assert moved.json()["detail"]["message"] == (
+            "the value to store nests arrays and objects more than 100 deep"
+        )
+        absent = await caller.ok("memory.get", {**scope, "memory_key": "moved"})
+        assert absent["found"] is False
+
+    deleted = await caller.ok("memory.delete", {**scope, "memory_key": "deep"})
+    assert deleted["found"] is True and deleted["tombstoned"] is True
+    assert (await caller.ok("memory.get", {**scope, "memory_key": "deep"}))["found"] is False
+
+
+def _objects(depth: int) -> Any:
+    value: Any = "leaf"
+    for _ in range(depth):
+        value = {"a": value}
+    return value
+
+
+async def test_a_handler_that_wraps_an_argument_stores_no_value_past_the_bound(
+    caller: _Caller,
+) -> None:
+    """Fails when `procedure.add` stores its metadata one object deeper than a restore
+    accepts: metadata nested 100 is refused on both transports and stores nothing, and
+    metadata nested 99 is stored and restored from its snapshot."""
+    procedure = {**caller.ident, "situation": "a deploy", "steps": ["one", "two"]}
+    past = {**procedure, "name": "past the bound", "metadata": _objects(100)}
+    refused = await caller.post("procedure.add", past)
+    assert refused.status_code == 422, refused.text[:300]
+    detail = refused.json()["detail"]
+    assert detail["code"] == "VALIDATION_FAILED"
+    assert detail["message"] == "the value to store nests arrays and objects more than 100 deep"
+    over_mcp = await caller.tool("loom_procedure_add", past)
+    assert over_mcp["isError"] is True
+    assert over_mcp["structuredContent"]["code"] == "VALIDATION_FAILED"
+    listed = await caller.ok("memory.list", caller.ident)
+    assert listed["entries"] == []
+
+    added = await caller.ok(
+        "procedure.add", {**procedure, "name": "at the bound", "metadata": _objects(99)}
+    )
+    target = await _restored(caller, "procedure")
+    read = await caller.ok(
+        "memory.get", {**caller.ident, "namespace": target, "memory_key": added["memory_key"]}
+    )
+    assert read["found"] is True and "degraded" not in read
+    assert read["value"]["metadata"] == _objects(99) and _depth(read["value"]) == 100
+
+
+async def test_a_string_of_nested_brackets_is_written_and_read_as_a_string(
+    caller: _Caller,
+) -> None:
+    """Fails when a write of such a string answers anything but its receipt, on either
+    transport, or a read does not serve the string."""
+    arrays, objects = "[" * 20_000, '{"a":' * 20_000
+    await caller.ok("memory.set", {**caller.ident, "memory_key": "arrays", "value": arrays})
+    over_mcp = await caller.tool(
+        "loom_memory_set", {**caller.ident, "memory_key": "objects", "value": objects}
+    )
+    assert over_mcp["isError"] is False and over_mcp["structuredContent"]["noop"] is False
+    for key, text in (("arrays", arrays), ("objects", objects)):
+        read = await caller.ok("memory.get", {**caller.ident, "memory_key": key})
+        assert read["value"] == text and "degraded" not in read, key

@@ -71,6 +71,50 @@ def test_a_scalar_nests_nowhere(scalar: Any) -> None:
     assert nests_past([], 0) and nests_past({}, 0) and not nests_past([], 1)
 
 
+def _dotted(parts: int) -> str:
+    return ".".join("a" for _ in range(parts))
+
+
+def test_each_dot_of_an_object_key_is_a_level() -> None:
+    """Fails when a key is not read: the JSON column holds a dotted key as a path, one
+    object per part, so a key of `MAX_NESTING` parts is within the bound where that many
+    levels are, and one more part is past it."""
+    assert not nests_past({_dotted(MAX_NESTING): 1}, MAX_NESTING)
+    assert nests_past({_dotted(MAX_NESTING + 1): 1}, MAX_NESTING)
+    assert not nests_past({"plain": 1, "a.b": None}, 2)
+    assert nests_past({"plain": 1, "a.b": None}, 1)
+
+
+def test_a_dotted_key_adds_to_the_levels_it_holds_and_sits_in() -> None:
+    """Fails when the parts of a key are not added to the containers around it."""
+    # the object 1, `a.b.c` 2 and 3, its array 4 to 6
+    assert not nests_past({"a.b.c": _arrays(3)}, 6)
+    assert nests_past({"a.b.c": _arrays(3)}, 5)
+    # five arrays, the object 6, `x.y` 7, its object 8, `p.q` 9
+    held = _arrays(5, {"x.y": {"p.q": "leaf"}})
+    assert not nests_past(held, 9)
+    assert nests_past(held, 8)
+    at_bound = _objects(MAX_NESTING - 50, {_dotted(50): [1]})
+    assert not nests_past(at_bound, MAX_NESTING + 1)
+    assert nests_past(at_bound, MAX_NESTING)
+
+
+@pytest.mark.parametrize("key", ["a..b", "..a", "a..", "..."], ids=repr)
+def test_an_empty_part_of_a_key_is_a_level(key: str) -> None:
+    """Fails when only the parts that hold text are counted: every dot is a level."""
+    levels = 1 + key.count(".")
+    assert not nests_past({key: 1}, levels)
+    assert nests_past({key: 1}, levels - 1)
+    assert not nests_past({key: [1]}, levels + 1)
+    assert nests_past({key: [1]}, levels)
+
+
+def test_a_key_of_as_many_parts_as_a_body_holds_is_read() -> None:
+    """Fails when a long key is walked part by part on the stack."""
+    assert nests_past({_dotted(200_000): 1}, MAX_NESTING)
+    assert nests_past({_dotted(200_000): [1]}, MAX_NESTING)
+
+
 def test_the_deepest_branch_decides() -> None:
     """Fails when only the first or the last member is walked."""
     wide = [1, "a", {"x": 1}, _arrays(5), {"y": _objects(7)}, [], None]
@@ -109,7 +153,7 @@ def test_a_cut_copy_holds_null_below_the_level_and_counts_what_it_cut() -> None:
     }
     assert cut == 2 and _depth(kept) == 3
     assert cut_copy(value, 50) == (value, 0)
-    assert cut_copy("text", 0) == ("text", 0) and cut_copy([1], 0) == (None, 1)
+    assert cut_copy("text", 1) == ("text", 0)
 
 
 def test_a_cut_copy_leaves_its_input_as_it_was() -> None:

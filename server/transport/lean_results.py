@@ -331,13 +331,15 @@ def mcp_op_result(
     hint: tuple[str, str] | None,
     *,
     toolset: str | None = None,
+    trim: bool = True,
 ) -> Any:
     """The structured result an MCP `tools/call` returns for a registry op:
     the lean shape, a context.pack cut to its bundle, a memory.for_file without
     the rows its `rendered` already prints, and the mentor hint as a key —
     unless the payload already carries it (a pack renders the same line in its
-    `<mentor>` section)."""
-    out = lean_result(result, arguments)
+    `<mentor>` section). `trim` false keeps the empty values `lean` drops: an answer
+    cut for its depth holds a null where each array or object was."""
+    out = lean_result(result, arguments) if trim else result
     if op_name == "context.pack":
         out = lean_pack(out)
     if op_name == "memory.for_file" and isinstance(out, dict):

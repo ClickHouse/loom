@@ -119,3 +119,52 @@ def test_a_text_nested_to_the_parser_s_depth_is_compared_without_raising() -> No
         text = _nested(depth)
         # The dump of the text's object is the text; past the depth, the text as a string.
         assert rows.compared_value(_projected(text, '{"a":1}')) in (text, json.dumps(text))
+
+
+def test_a_read_serves_a_text_nested_past_the_parser_as_the_text() -> None:
+    """Fails when a read of such a row raises: the parser's check still raises, and a
+    read serves the text, as it serves a text that is not JSON."""
+    from server.core.hashing import served_row_value
+
+    text = "[" * 20_000 + "]" * 20_000
+    with pytest.raises(RecursionError):
+        rows.parse_memory_value(text)
+    assert rows.read_memory_value(text) == text == rows.read_memory_value(text.encode())
+    assert rows.read_memory_value('{"a": [1]}') == {"a": [1]}
+    assert _selected(text).value == text
+    rendered = '{"a":' * 20_000 + "1" + "}" * 20_000
+    key = json.dumps({".".join("a" for _ in range(20_000)): 1})
+    assert _projected(key, rendered).value == rendered
+    assert served_row_value({"value": key, "value_json": rendered}) == rendered
+
+
+def _rendered(parts: int) -> str:
+    return '{"a":' * parts + "1" + "}" * parts
+
+
+@pytest.mark.parametrize("parts", [1_000, 1_500, 20_000])
+def test_a_version_row_carries_a_json_column_the_store_parses(parts: int) -> None:
+    """Fails when a copy of a row carries a rendering nested deeper than the JSON column
+    parses, which the insert refuses: it carries the stored text of the object, which
+    the column read when the row was written."""
+    stored = json.dumps({".".join("a" for _ in range(parts)): 1})
+    head = _projected(stored, _rendered(parts))
+    copy = rows.build_memory_version_row(head, version=head.version + 1)
+    assert copy["value"] == stored and copy["value_json"] == stored
+
+
+def test_a_version_row_carries_the_json_column_as_read_where_the_store_parses_it() -> None:
+    """Fails when the column of a copy is rewritten for a row the store parses: one
+    nested as deep as the column parses, one of many objects nested nowhere deep, and
+    one beside a text that is no object."""
+    at_the_limit = _rendered(999)
+    wide = json.dumps({"rows": [{"n": i} for i in range(2_000)]})
+    beside_a_string = _rendered(1_500)
+    for text, column in (
+        (json.dumps({".".join("a" for _ in range(999)): 1}), at_the_limit),
+        (wide, wide),
+        ('"a string"', beside_a_string),
+    ):
+        head = _projected(text, column)
+        copy = rows.build_memory_version_row(head, version=head.version + 1)
+        assert copy["value"] == text and copy["value_json"] == column

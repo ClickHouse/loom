@@ -5720,18 +5720,21 @@ full stop covers it.
      checks the answer of a run with no live-state row; the mixed-version gate does not
      check this rule.
 
-295. **An argument nests at most 100 arrays and objects** (no migration; no stored form,
-     wire field or statement changes): N refuses a call with a deeper argument before
-     validation with 422 `VALIDATION_FAILED` naming the argument, and refuses a
-     `namespace.restore` or an instance import of a memory whose value nests deeper,
-     naming the memory. N-1 accepts both and stores the value. N serves every row N-1
-     stored: an answer that holds a value nested deeper than the encoder writes is
-     served with the arrays and objects below level 116 as `null` and
-     `answer: nesting_cut` in `degraded`, and the stored row is unchanged
-     ([degraded answers](../reference/http-api.md#degraded-answers)). No client of
-     either build needs a change: the 422 carries a message a client already shows. A
-     rollback leaves nothing behind, and N-1 accepts a deeper argument again. The
-     mixed-version gate does not check this rule.
+295. **An argument nests at most 100 arrays and objects, each dot of an object key
+     counted as one** (no migration; no stored form, wire field or statement changes): N
+     refuses a call with a deeper argument before validation with 422 `VALIDATION_FAILED`
+     naming the argument, refuses with the same code a write whose handler builds a
+     memory value nested deeper, and refuses a `namespace.restore` or an instance import
+     of a memory whose value nests deeper, naming the memory. N-1 accepts each and stores
+     the value. Where an answer of N holds a value nested deeper than the encoder writes,
+     it is served with the arrays and objects below level 116 as `null` and
+     `answer: nesting_cut` in `degraded`, trimmed by neither transport; a memory whose
+     stored text nests deeper than the parser reads is served as that text and deleted
+     as any other. The stored row is unchanged
+     ([degraded answers](../reference/http-api.md#degraded-answers)). No client of either
+     build needs a change: the 422 carries a message a client already shows. A rollback
+     leaves nothing behind, and N-1 accepts a deeper argument again. The mixed-version
+     gate does not check this rule.
 
 ## What checks them
 
