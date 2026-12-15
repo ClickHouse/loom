@@ -586,7 +586,7 @@ What its members can then count on:
 - **A member's sessions start with its guide and its pinned rows,** in whichever of the
   member's namespaces the session runs, once the member has taken the namespace up
   ([below](#what-a-session-is-given-from-other-namespaces)). Pinning a row
-  (`memory.pin`) is what puts it in front of every member.
+  (`memory.set` with `pinned: true`) is what puts it in front of every member.
 - **A file rule reaches a member before the edit.** A rule for the files it covers is a
   `memory.set` with `files` and the `constraint` tag: `files=["src/payments/charge.py"]`,
   `tags=["constraint"]`. A member who took the namespace up is given it by

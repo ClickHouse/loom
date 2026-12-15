@@ -139,8 +139,8 @@ policy, a row is retired only behind a row whose source stands at least as high
 
 ### Pinned facts
 
-`memory.pin` writes a fact and marks it pinned. A pin is a write-time rule, not a
-ranking hint:
+`memory.set` with `pinned: true` (or `memory.pin`, the same write) writes a fact and marks it
+pinned. A pin is a write-time rule, not a ranking hint:
 
 - A close write against a pinned peer of its own scope is refused with 409
   `PINNED_CONFLICT` (a `decision` or `definition` excepted, see above);
