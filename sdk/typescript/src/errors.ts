@@ -326,7 +326,7 @@ interface ErrorLike {
 }
 
 // How deep connectFailed follows `cause` and `errors` before giving up.
-const CAUSE_DEPTH = 4;
+export const CAUSE_DEPTH = 4;
 
 /**
  * Whether `e`, or an error it wraps, is a failure to connect: the request never left, so

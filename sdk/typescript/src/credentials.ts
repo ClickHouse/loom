@@ -33,6 +33,7 @@ import {
   AuthError,
   BackendUnavailable,
   busy,
+  CAUSE_DEPTH,
   classed,
   connectFailed,
   LoomError,
@@ -594,30 +595,48 @@ function userInfoIn(url: string): boolean {
   }
 }
 
-// How many errors down `cause` a code is read from: the ones `connectFailed` reads below the SDK's own error.
-const CODE_DEPTH = 4;
+interface Coded {
+  code?: unknown;
+  syscall?: unknown;
+  cause?: unknown;
+  errors?: unknown;
+}
+
+/**
+ * The first error `wanted` takes among those `connectFailed` reads below the SDK's own
+ * error: `e`, its causes and each entry of an `AggregateError`.
+ */
+function below(e: unknown, wanted: (x: Coded) => boolean, depth = 1): Coded | undefined {
+  if (!e || typeof e !== "object" || depth > CAUSE_DEPTH) return undefined;
+  const x = e as Coded;
+  if (wanted(x)) return x;
+  for (const entry of Array.isArray(x.errors) ? x.errors : []) {
+    const found = below(entry, wanted, depth + 1);
+    if (found) return found;
+  }
+  return below(x.cause, wanted, depth + 1);
+}
 
 /**
  * The name of a runtime error and its code, on an error of its own with no message.
- * The code is the first one on the error or down its causes, where `connectFailed`
- * reads it.
+ * `connectFailed` answers for it as for the runtime's error: the code is the one that
+ * tells a failed connect, with `syscall` where that is `connect`, else the first code
+ * there is.
  */
 function nameAndCode(e: unknown): Error {
   const bare = new Error();
   bare.name = String((e as { name?: unknown } | null)?.name ?? "Error");
-  let at = e as { code?: unknown; cause?: unknown } | null | undefined;
-  for (let depth = 0; at && typeof at === "object" && depth < CODE_DEPTH; depth++) {
-    if (typeof at.code === "string") return Object.assign(bare, { code: at.code });
-    at = at.cause as typeof at;
-  }
-  return bare;
+  const unsent = below(e, (x) => connectFailed({ code: x.code, syscall: x.syscall }));
+  const at = unsent ?? below(e, (x) => typeof x.code === "string");
+  if (!at) return bare;
+  return Object.assign(bare, { code: at.code }, unsent && at.syscall === "connect" ? { syscall: "connect" } : {});
 }
 
 /**
  * One request to the server; a failure to reach it is BackendUnavailable carrying the
  * cause. For an address `URL` does not read, or reads a user name or a password in, the
- * cause is the name and code of the runtime's error alone, so the error names the
- * address as its message shows it.
+ * cause is the name and code of the runtime's error alone (`nameAndCode`), so the error
+ * names the address as its message shows it.
  */
 async function exchange(
   f: FetchFn | undefined,

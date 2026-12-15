@@ -1447,6 +1447,41 @@ describe("a server address in the sign-in's texts", () => {
     expect(srv.sent.filter((c) => c.path === "/oauth/token")).toHaveLength(2);
   });
 
+  /** An error of a caller's `fetch` for `url`, with `fields` where a runtime puts them. */
+  const failure = (url: string, fields: object): Error => Object.assign(new Error(`request to ${url} failed`), fields);
+  const coded = (code: string, fields: object = {}): Error => Object.assign(new Error("failed"), { code, ...fields });
+  /** `leaf` under `depth` errors, each the cause of the one above. */
+  const under = (depth: number, leaf: unknown): unknown =>
+    depth === 0 ? leaf : Object.assign(new Error("failed"), { cause: under(depth - 1, leaf) });
+
+  it.each([
+    ["a connect timeout", { code: "ETIMEDOUT", syscall: "connect" }, true],
+    ["a read timeout", { code: "ETIMEDOUT", syscall: "read" }, false],
+    ["a refusal on each address of the host", { cause: new AggregateError([coded("ECONNREFUSED")]) }, true],
+    ["a refusal below a cause that has another code", { code: "ERR_FAILED", cause: coded("ECONNREFUSED") }, true],
+    ["a lost answer", { cause: coded("ECONNRESET") }, false],
+    ["a refusal on the deepest error read", { cause: under(2, coded("ECONNREFUSED")) }, true],
+    ["a refusal one error deeper", { cause: under(3, coded("ECONNREFUSED")) }, false],
+  ])(
+    "tells %s for an address with user:password@ as for one without, in an error that holds no part of it",
+    async (_, fields, unsent) => {
+      const told: boolean[] = [];
+      for (const server of [S, HELD]) {
+        store("p", { server });
+        const down = async (url: string) => {
+          throw failure(url, fields);
+        };
+        const err = (await whoami("p", { fetch: down }).catch((e: unknown) => e)) as Error;
+        expect(err).toBeInstanceOf(BackendUnavailable);
+        told.push(connectFailed(err));
+        if (server !== HELD) continue;
+        const printed = inspect(err, { depth: 5, showHidden: true }).replace(/^\s+at .*$/gm, "");
+        for (const part of ["ci:", "made", "@"]) expect(printed).not.toContain(part);
+      }
+      expect(told).toEqual([unsent, unsent]);
+    },
+  );
+
   it("keeps the runtime's error as the cause for an address without user:password@", async () => {
     const refused = Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
     store("p", { server: S });
