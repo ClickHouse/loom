@@ -250,7 +250,9 @@ async def _build_step(
     if phase in (EDGES, DEPENDENTS, FINISH) and str(detail.get("head") or "") != head:
         # The branch moved after its heal: it is healed again at the head it is published at.
         # A resume at `finish` is covered too: its detail names the head the heal reconciled.
-        phase, detail = HEAL, {"base": base_ns}
+        # The rewind is persisted from the phase observed before the heal writes from it.
+        await seed_state.advance(org, ns, HEAL, expect=(phase,), head=head, base=base_ns)
+        phase, detail = HEAL, {"base": base_ns, "head": head}
     if phase == COPY:
         copied = await _copy_phase(repo, cfg, base_ns)
         if copied is not None:
@@ -432,9 +434,14 @@ async def _copy_phase(repo: Any, cfg: Any, base_ns: str) -> dict[str, Any] | Non
         return _GAVE_UP
     from server.code.store.index.rows import version_now
 
-    # Taken after the copy's last table, so every copied row is at or below it; written
-    # with the phase that follows the copy.
-    await seed_state.advance(cfg.org, cfg.namespace, HEAL, expect=(COPY,), copy_mark=version_now())
+    # The greatest of the clock and the target's copied row versions, so a replica clock
+    # step between the last copy table and here cannot leave a copied row above the
+    # ceiling; written with the phase that follows the copy.
+    mark = version_now()
+    written = await repo.seed_write_mark(cfg.org, cfg.namespace)
+    await seed_state.advance(
+        cfg.org, cfg.namespace, HEAL, expect=(COPY,), copy_mark=max([mark, *written])
+    )
     return None
 
 
@@ -653,6 +660,8 @@ async def _retire_payload(repo: Any, cfg: Any, paths: list[str], *, keep_row: bo
     from server.code.app.index.ingest import tombstone_file
     from server.embedding.embedder import get_embedder
 
+    if not paths:
+        return
     model = get_embedder().model_name
     await repo.seed_retire_chunks(cfg.org, cfg.namespace, paths)
     for path in paths:
@@ -714,10 +723,17 @@ async def _heal_batch(
     healed_ok = [s.path for s in healed.file_stats if not getattr(s, "error", "")]
     if healed_ok:
         # A changed file re-embeds the served model only; the copy's rows in every other
-        # model's chunk table are still live with the old content. Retire them (and the
-        # copy's replaced served rows) by the copy's mark, keeping the heal's fresh rows.
+        # model's chunk table are still live with the old content. Retire those other
+        # tables' rows by the copy's mark; the served table is the reconcile's to own
+        # (unchanged content-addressed chunks keep their ids and rows at the copied
+        # version). No mark means the document moved on (cleared/settled): stop as moved
+        # rather than retiring without a ceiling.
         mark = int((await seed_state.body(cfg.org, cfg.namespace)).get("copy_mark") or 0)
-        await repo.seed_retire_chunks(cfg.org, cfg.namespace, healed_ok, max_version=mark or None)
+        if mark <= 0:
+            raise seed_state.SeedMoved(f"{cfg.namespace}: the copy mark is gone")
+        await repo.seed_retire_chunks(
+            cfg.org, cfg.namespace, healed_ok, max_version=mark, include_served=False
+        )
     left = budget - healed.attempted
     await reconcile.owe_dependents(repo, cfg, owed, list(missing)[: max(0, left)])
     backfilled, refused = await reconcile.backfill_missing(

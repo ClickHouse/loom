@@ -126,6 +126,12 @@ async def offer(org: str, ns: str, candidates: list[str]) -> None:
 
     async def decide(cur: cs.Versioned | None) -> cs.Change[None]:
         have = cur.body if cur else {}
+        if cur is not None:
+            phase = str(have.get("phase") or "")
+            if phase == CHOOSE and have.get("candidates") == candidates:
+                return cs.keep(None)
+            if phase in UNPUBLISHED:
+                return cs.keep(None)
         epoch = str(have.get("epoch") or "") or _new_epoch()
         return cs.write(
             {
@@ -145,12 +151,35 @@ async def advance(org: str, ns: str, phase: str, *, expect: tuple[str, ...], **d
     (`_STABLE`) and dropping the rest, when the document is in a phase of `expect`. Returns
     the new `rev`; raises `SeedMoved` otherwise."""
 
+    def _merged(have: dict[str, Any]) -> dict[str, Any]:
+        out = dict(detail)
+        for k in ("tries", "unindexable", "retired"):
+            if k not in out or k not in have:
+                continue
+            old, new = have[k], out[k]
+            if k == "tries" and isinstance(old, dict) and isinstance(new, dict):
+                out[k] = {
+                    p: max(int(old.get(p, 0)), int(new.get(p, 0))) for p in set(old) | set(new)
+                }
+            elif k == "unindexable" and isinstance(old, dict) and isinstance(new, dict):
+                out[k] = {**new, **old}
+            elif k == "retired" and isinstance(old, list) and isinstance(new, list):
+                out[k] = sorted(set(old) | set(new))
+        return out
+
     async def decide(cur: cs.Versioned | None) -> cs.Change[bool]:
         have = cur.body if cur else {}
-        if have.get("phase", "") not in expect:
+        have_phase = str(have.get("phase") or "")
+        merged = _merged(have) if have_phase == phase else dict(detail)
+        if have_phase == phase:
+            if all(have.get(k) == v for k, v in merged.items()):
+                return cs.keep(True)
+            if phase not in expect:
+                return cs.keep(False)
+        elif have_phase not in expect:
             return cs.keep(False)
         kept = {k: have[k] for k in _STABLE if k in have}
-        return cs.write({**kept, "phase": phase, **detail, "at": int(time.time())}, True)
+        return cs.write({**kept, "phase": phase, **merged, "at": int(time.time())}, True)
 
     done = await cs.mutate(cs.control_state(), key_for(org, ns), decide)
     if not done.result:
@@ -163,6 +192,10 @@ async def note(org: str, ns: str, **fields: Any) -> None:
 
     async def decide(cur: cs.Versioned | None) -> cs.Change[None]:
         have = cur.body if cur else {}
+        if cur is not None and all(have.get(k) == v for k, v in fields.items()):
+            return cs.keep(None)
+        if have.get("phase") == DONE and ("phase" in fields or "carried_from" in fields):
+            return cs.keep(None)
         body = {**have, **fields, "at": int(time.time())}
         if cur is None:
             body["epoch"] = _new_epoch()
@@ -196,10 +229,15 @@ async def complete(org: str, ns: str, **fields: Any) -> None:
     seed and the base kept."""
 
     async def decide(cur: cs.Versioned | None) -> cs.Change[bool]:
-        if cur is None or cur.body.get("phase") not in RUNNING:
+        if cur is None:
+            return cs.keep(False)
+        have = cur.body
+        if have.get("phase") == DONE and all(have.get(k) == v for k, v in fields.items()):
+            return cs.keep(True)
+        if have.get("phase") not in RUNNING:
             return cs.keep(False)
         keep: dict[str, Any] = {
-            k: cur.body[k] for k in ("epoch", "base", "differing", "chunk_id_seed") if k in cur.body
+            k: have[k] for k in ("epoch", "base", "differing", "chunk_id_seed") if k in have
         }
         return cs.write({**keep, "phase": DONE, **fields, "at": int(time.time())}, True)
 
@@ -211,14 +249,20 @@ async def _delete_verified(state: cs.ControlStore, key: str, rev: int, gen: str)
     """Delete `key` at its revision and incarnation, re-reading and retrying a lost race;
     raise when it is still there after the retries, so the erasure step fails and is run
     again."""
-    cur_rev, cur_gen = rev, gen
+    cur_rev = rev
     for _ in range(3):
-        if await state.delete_if(key, cur_rev, cur_gen):
+        if await state.delete_if(key, cur_rev, gen):
             return
         cur = await state.read(key)
         if cur is None:
             return
-        cur_rev, cur_gen = cur.rev, cur.gen
+        if cur.gen != gen:
+            from server.core.errors import OverloadedError
+
+            raise OverloadedError(
+                f"seed document {key} is another incarnation; retry", retry_after_s=5
+            )
+        cur_rev = cur.rev
     if await state.read(key) is not None:
         from server.core.errors import OverloadedError
 
@@ -306,6 +350,7 @@ async def load_earlier(repo: Any) -> None:
     global _loaded_earlier
     if _loaded_earlier:
         return
+    snapshot_s = int(time.time())
     keys = ["chunk_id_seed", "seed_cursor", "seed_from", "seed_carried_from", "git_head"]
     rows = await repo.state_values_for_keys(keys)
     state = cs.control_state()
@@ -328,9 +373,11 @@ async def load_earlier(repo: Any) -> None:
             doc = {**base, "phase": GIVING_UP, "carried_from": carried, "full": "an earlier build"}
         else:
             continue
-        if await erasing.being_erased(org, ns):
+        if await erasing.erased_since(org, ns, snapshot_s):
             continue
-        if await state.create(key_for(org, ns), doc) and await erasing.being_erased(org, ns):
+        if await state.create(key_for(org, ns), doc) and await erasing.erased_since(
+            org, ns, snapshot_s
+        ):
             await forget(org, ns)
     _loaded_earlier = True
 

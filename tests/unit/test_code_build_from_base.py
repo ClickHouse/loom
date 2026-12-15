@@ -100,6 +100,18 @@ class _Repo:
     async def seed_error_payloads(self, org: str, ns: str, mark: int) -> list[str]:
         return []
 
+    async def seed_retire_chunks(self, org: str, ns: str, paths: list[str], **kw: Any) -> int:
+        return 0
+
+    async def seed_write_mark(self, org: str, ns: str) -> tuple[int, ...]:
+        return (0,)
+
+    async def file_identities(self, org: str, ns: str) -> dict[str, Any]:
+        return {}
+
+    async def file_versions(self, org: str, ns: str) -> dict[str, int]:
+        return {}
+
 
 async def test_a_base_between_its_commits_slices_is_refused() -> None:
     """`pass_stream` holds `commit_slice` from a commit's first slice write to its
@@ -1722,17 +1734,27 @@ async def test_a_changed_file_heal_retires_copied_other_model_rows_and_keeps_fre
     class _Repo:
         def __init__(self) -> None:
             self.rows = {
-                ("code_chunks", "src/a.py"): (50, False),
-                ("code_chunks_prefix", "src/a.py"): (50, False),
+                ("code_chunks", "src/a.py", 50, "unchanged"): False,
+                ("code_chunks", "src/a.py", 200, "changed"): False,
+                ("code_chunks_prefix", "src/a.py", 50, "unchanged"): False,
             }
 
         async def seed_retire_chunks(
-            self, org: str, ns: str, paths: list[str], *, max_version: int | None = None
+            self,
+            org: str,
+            ns: str,
+            paths: list[str],
+            *,
+            max_version: int | None = None,
+            include_served: bool = True,
         ) -> int:
-            events.append(("retire", list(paths), max_version))
-            for k, (v, _t) in list(self.rows.items()):
-                if k[1] in paths and (max_version is None or v <= max_version):
-                    self.rows[k] = (v, True)
+            events.append(("retire", list(paths), max_version, include_served))
+            for k, _tombstoned in list(self.rows.items()):
+                table, path, v, _chunk = k
+                if include_served is False and table == "code_chunks":
+                    continue
+                if path in paths and (max_version is None or v <= max_version):
+                    self.rows[k] = True
             return 1
 
     repo = _Repo()
@@ -1740,7 +1762,7 @@ async def test_a_changed_file_heal_retires_copied_other_model_rows_and_keeps_fre
     async def heal(repo_: Any, cfg: Any, head: str, paths: list[str], **kw: Any) -> Any:
         events.append(("heal", list(paths)))
         for p in paths:
-            repo.rows[("code_chunks", p)] = (200, False)
+            repo.rows[("code_chunks", p, 200, "changed")] = False
         stats = [type("S", (), {"path": p, "error": ""})() for p in paths]
         return reconcile.HealResult(attempted=len(paths), file_stats=stats)
 
@@ -1760,9 +1782,14 @@ async def test_a_changed_file_heal_retires_copied_other_model_rows_and_keeps_fre
     monkeypatch.setattr(embedder, "get_embedder", lambda: type("E", (), {"model_name": "m"})())
     _hold(seed.HEAL, base="code-main", copy_mark=100)
     await seed._heal_batch(repo, _cfg(), "c" * 40, (["src/a.py"], {}, []), {}, None, None)
-    assert events[0][0] == "heal" and events[1] == ("retire", ["src/a.py"], 100)
-    assert repo.rows[("code_chunks", "src/a.py")] == (200, False), "the fresh served row stays"
-    assert repo.rows[("code_chunks_prefix", "src/a.py")][1] is True, "the stale copy is gone"
+    assert events[0][0] == "heal" and events[1] == ("retire", ["src/a.py"], 100, False)
+    assert repo.rows[("code_chunks", "src/a.py", 200, "changed")] is False, "fresh served stays"
+    assert repo.rows[("code_chunks", "src/a.py", 50, "unchanged")] is False, (
+        "the unchanged reused served chunk stays"
+    )
+    assert repo.rows[("code_chunks_prefix", "src/a.py", 50, "unchanged")] is True, (
+        "the stale copy is gone"
+    )
 
 
 async def test_the_retire_can_be_bounded_to_the_copy_mark(
@@ -1840,5 +1867,211 @@ async def test_a_refresh_keeps_a_seed_remembered_while_it_awaited(
     id_seed.remember(_ORG, "code-feat", "code-main")
     release.set()
     await task
+    assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
+    id_seed.reset()
+
+
+async def test_a_moved_head_rewinds_the_stored_phase_before_healing(
+    seed_control: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A branch that moved while stored in edges/dependents/finish rewinds the document to
+    heal from the phase it is in; the phase-exact steps then run on real control state."""
+    import importlib
+    from types import SimpleNamespace
+
+    reconcile = importlib.import_module("server.code.app.index.reconcile")
+    bootstrap = importlib.import_module("server.code.app.index.bootstrap")
+    embedder = importlib.import_module("server.embedding.embedder")
+    repos = importlib.import_module("server.code.domain.index.repos")
+    from server.code.app.index import seed
+
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
+
+    calls = {"stale": 0}
+
+    async def find_stale(repo_: Any, git_dir: str, org: str, ns: str, head: str, **_kw: Any) -> Any:
+        calls["stale"] += 1
+        stale = ["src/a.py"] if calls["stale"] == 1 else []
+        return reconcile.ReconcileResult(head=head, stale=stale, missing={}, gone=[])
+
+    async def heal(repo_: Any, cfg: Any, head: str, paths: list[str], **_kw: Any) -> Any:
+        return reconcile.HealResult(attempted=len(paths), file_stats=[])
+
+    async def owe(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    async def resolved(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    async def drain(*_a: Any, **_kw: Any) -> Any:
+        return SimpleNamespace(remaining=0, files=0)
+
+    async def finish_first(*_a: Any, **_kw: Any) -> str:
+        return "ready"
+
+    async def scope(cfg: Any, head: str) -> Any:
+        return lambda path: True
+
+    async def no_owed(repo_: Any, cfg: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(reconcile, "find_stale_paths", find_stale)
+    monkeypatch.setattr(reconcile, "heal", heal)
+    monkeypatch.setattr(reconcile, "owe_dependents", owe)
+    monkeypatch.setattr(reconcile, "resolve_owed_dependents", resolved)
+    monkeypatch.setattr(reconcile, "drain_dependents_pending", drain)
+    monkeypatch.setattr(bootstrap, "finish_first_index", finish_first)
+    monkeypatch.setattr(embedder, "get_embedder", lambda: type("E", (), {"model_name": "m"})())
+    monkeypatch.setattr(seed, "_scope", scope)
+    monkeypatch.setattr(seed, "_owed_record", no_owed)
+
+    for stored in (seed.EDGES, seed.DEPENDENTS, seed.FINISH):
+        calls["stale"] = 0
+        _hold(stored, base="code-main", head="a" * 40)
+        repo = _Repo()
+        result = await seed.build_step(_cfg(), repo, "b" * 40, result=None)
+        assert result is not None, (stored, _doc())
+        assert _doc()["phase"] == "done" and _doc().get("built_from") == "code-main", (
+            stored,
+            _doc(),
+        )
+
+
+async def test_a_changed_file_heal_without_a_copy_mark_does_not_retire_all_models(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cleared document (no copy_mark) must not fall back to max_version=None, which would
+    tombstone rows with no ceiling; the step stops as moved instead."""
+    import importlib
+
+    reconcile = importlib.import_module("server.code.app.index.reconcile")
+    embedder = importlib.import_module("server.embedding.embedder")
+    calls: list[Any] = []
+
+    class _Repo:
+        async def seed_retire_chunks(self, *a: Any, **kw: Any) -> int:
+            calls.append((a, kw))
+            return 0
+
+    async def heal(repo_: Any, cfg: Any, head: str, paths: list[str], **_kw: Any) -> Any:
+        stats = [type("S", (), {"path": p, "error": ""})() for p in paths]
+        return reconcile.HealResult(attempted=len(paths), file_stats=stats)
+
+    async def owe(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    async def resolved(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(reconcile, "heal", heal)
+    monkeypatch.setattr(reconcile, "owe_dependents", owe)
+    monkeypatch.setattr(reconcile, "resolve_owed_dependents", resolved)
+    monkeypatch.setattr(embedder, "get_embedder", lambda: type("E", (), {"model_name": "m"})())
+    _hold(seed.HEAL, base="code-main")
+    with pytest.raises(seed_state.SeedMoved):
+        await seed._heal_batch(_Repo(), _cfg(), "c" * 40, (["src/a.py"], {}, []), {}, None, None)
+    assert calls == [], "no retirement ran without a copy mark"
+
+
+async def test_the_copy_mark_covers_the_copied_rows_on_the_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The mark is the greatest of the clock and the target's copied versions, so a replica
+    clock step cannot leave copied rows above the ceiling."""
+    import importlib
+
+    repos = importlib.import_module("server.code.domain.index.repos")
+    rows_mod = importlib.import_module("server.code.store.index.rows")
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
+
+    async def copy(repo: Any, cfg: Any, base: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(seed, "copy", copy)
+    monkeypatch.setattr(rows_mod, "version_now", lambda: 100)
+
+    class _Target(_Repo):
+        async def seed_write_mark(self, org: str, ns: str) -> tuple[int, ...]:
+            return (123, 99)
+
+    _hold(seed.COPY, base="code-main")
+    await seed._copy_phase(_Target(), _cfg(), "code-main")
+    assert _doc()["phase"] == "heal" and _doc()["copy_mark"] >= 123
+
+
+async def test_the_retire_payload_short_circuits_on_no_paths(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[Any] = []
+
+    class _Repo:
+        async def seed_retire_chunks(self, *a: Any, **kw: Any) -> int:
+            calls.append(("chunks", a, kw))
+            return 0
+
+    await seed._retire_payload(_Repo(), _cfg(), [])
+    assert calls == []
+
+
+async def test_a_restart_with_unread_seeds_keeps_the_rotated_commits_cursor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import id_seed, ingest_pass
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.workers import pass_context
+    from tests.unit.test_code_ingest_pass_budget import _cfg as entry
+    from tests.unit.test_code_ingest_pass_budget import _Clock, _wire_run
+
+    id_seed.reset()
+    _Seeds.down = True
+    monkeypatch.setattr(pass_context, "resume_cursor", lambda: "o/code-b:commits@abc")
+    order = _wire_run(monkeypatch, [entry("code-a"), entry("code-b")], {}, _Clock())
+    result = ingest_budget.CodeIngestResult()
+    await ingest_pass._run(result)
+    assert order == [] and result.partial
+    assert result.resume == "o/code-b:commits"
+    id_seed.reset()
+    _Seeds.down = False
+
+
+async def test_overlapping_refreshes_keep_a_seed_remembered_between_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    from server.code.app.index import id_seed
+
+    id_seed.reset()
+    entered = [asyncio.Event(), asyncio.Event()]
+    release = [asyncio.Event(), asyncio.Event()]
+    calls = 0
+
+    async def load_earlier(repo: Any) -> None:
+        nonlocal calls
+        n = calls
+        calls += 1
+        if n < 2:
+            entered[n].set()
+            await release[n].wait()
+
+    async def read_all() -> dict[tuple[str, str], dict[str, Any]]:
+        return {}
+
+    class _Repo:
+        async def state_values_for_keys(self, keys: list[str]) -> Any:
+            return {"git_head": {}}
+
+    monkeypatch.setattr(seed_state, "load_earlier", load_earlier)
+    monkeypatch.setattr(seed_state, "read_all", read_all)
+    first = asyncio.create_task(id_seed.refresh(_Repo()))
+    await entered[0].wait()
+    second = asyncio.create_task(id_seed.refresh(_Repo()))
+    await asyncio.sleep(0)
+    id_seed.remember(_ORG, "code-feat", "code-main")
+    release[0].set()
+    await asyncio.wait_for(first, 2)
+    await asyncio.sleep(0)
+    release[1].set()
+    await asyncio.wait_for(second, 2)
     assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
     id_seed.reset()

@@ -168,10 +168,10 @@ async def test_the_rows_an_earlier_build_kept_become_documents_once(
 
     from server.code.app.index import erasing
 
-    async def _not_erasing(org: str, ns: str) -> bool:
+    async def _not_erasing(org: str, ns: str, since_s: int) -> bool:
         return False
 
-    monkeypatch.setattr(erasing, "being_erased", _not_erasing)
+    monkeypatch.setattr(erasing, "erased_since", _not_erasing, raising=False)
     monkeypatch.setattr(seed_state, "_loaded_earlier", False)
     await seed_state.load_earlier(_Repo())
     assert seed_control.doc(ORG, "code-pub")["phase"] == "done"
@@ -258,7 +258,7 @@ async def test_load_earlier_refuses_and_removes_documents_against_a_recorded_era
 
     seen: dict[str, int] = {}
 
-    async def being_erased(org: str, ns: str) -> bool:
+    async def erased_since(org: str, ns: str, since_s: int) -> bool:
         if ns == "code-erased":
             return True
         if ns == "code-raced":
@@ -266,7 +266,7 @@ async def test_load_earlier_refuses_and_removes_documents_against_a_recorded_era
             return seen[ns] > 1  # false before the create, true after it
         return False
 
-    monkeypatch.setattr(erasing, "being_erased", being_erased)
+    monkeypatch.setattr(erasing, "erased_since", erased_since, raising=False)
     monkeypatch.setattr(seed_state, "_loaded_earlier", False)
     await seed_state.load_earlier(_Repo())
     for ns in ("code-erased", "code-raced"):
@@ -325,3 +325,161 @@ async def test_the_sweep_caches_live_heads_and_bounds_head_reads(
     fresh = calls[before:]
     assert "code-live" not in fresh
     assert 0 < len(fresh) <= seed_state._HEAD_QUERY_BUDGET
+
+
+async def test_offer_does_not_move_a_running_build_back_to_choose(seed_control: Any) -> None:
+    await seed_state.offer(ORG, "code-feat", ["code-main"])
+    await seed_state.advance(
+        ORG, "code-feat", seed_state.COPY, expect=(seed_state.CHOOSE,), base="code-main"
+    )
+    rev = seed_control.rev(ORG, "code-feat")
+    await seed_state.offer(ORG, "code-feat", ["code-main"])
+    assert _body(seed_control)["phase"] == seed_state.COPY
+    assert seed_control.rev(ORG, "code-feat") == rev
+    await seed_state.forget(ORG, "code-feat")
+
+
+async def test_offer_replayed_on_choose_writes_nothing(seed_control: Any) -> None:
+    await seed_state.offer(ORG, "code-feat", ["code-main"])
+    rev = seed_control.rev(ORG, "code-feat")
+    await seed_state.offer(ORG, "code-feat", ["code-main"])
+    assert seed_control.rev(ORG, "code-feat") == rev
+    await seed_state.forget(ORG, "code-feat")
+
+
+async def test_note_does_not_resurrect_a_done_document(seed_control: Any) -> None:
+    seed_control.seed(ORG, "code-feat", phase="done", base="code-main")
+    rev = seed_control.rev(ORG, "code-feat")
+    await seed_state.note(ORG, "code-feat", phase=seed_state.GIVING_UP, full="why")
+    assert _body(seed_control)["phase"] == "done" and "full" not in _body(seed_control)
+    assert seed_control.rev(ORG, "code-feat") == rev
+
+
+async def test_note_replayed_with_the_same_fields_writes_nothing(seed_control: Any) -> None:
+    seed_control.seed(ORG, "code-feat", phase="heal", base="code-main")
+    await seed_state.note(ORG, "code-feat", carried_from="code-main")
+    rev = seed_control.rev(ORG, "code-feat")
+    await seed_state.note(ORG, "code-feat", carried_from="code-main")
+    assert seed_control.rev(ORG, "code-feat") == rev
+
+
+async def test_advance_replayed_with_the_same_phase_and_detail_writes_nothing(
+    seed_control: Any,
+) -> None:
+    seed_control.seed(ORG, "code-feat", phase="heal", base="code-main")
+    await seed_state.advance(
+        ORG, "code-feat", "edges", expect=(seed_state.HEAL, seed_state.EDGES), through="a"
+    )
+    rev = seed_control.rev(ORG, "code-feat")
+    await seed_state.advance(
+        ORG, "code-feat", "edges", expect=(seed_state.HEAL, seed_state.EDGES), through="a"
+    )
+    assert seed_control.rev(ORG, "code-feat") == rev
+
+
+async def test_advance_keeps_the_newer_tries_of_a_superseding_writer(
+    seed_control: Any,
+) -> None:
+    seed_control.seed(
+        ORG, "code-feat", phase="heal", base="code-main", head="c" * 40, tries={"a": 2}
+    )
+    await seed_state.advance(
+        ORG,
+        "code-feat",
+        seed_state.HEAL,
+        expect=(seed_state.HEAL,),
+        head="c" * 40,
+        tries={"a": 1},
+    )
+    assert _body(seed_control)["tries"] == {"a": 2}
+
+
+async def test_complete_replayed_on_the_done_document_it_wrote_writes_nothing(
+    seed_control: Any,
+) -> None:
+    seed_control.seed(ORG, "code-feat", phase="finish", base="code-main", chunk_id_seed="code-main")
+    await seed_state.complete(ORG, "code-feat", built_from="code-main")
+    rev = seed_control.rev(ORG, "code-feat")
+    await seed_state.complete(ORG, "code-feat", built_from="code-main")
+    assert _body(seed_control)["phase"] == "done"
+    assert seed_control.rev(ORG, "code-feat") == rev
+
+
+async def test_delete_verified_never_follows_a_changed_incarnation(
+    seed_control: Any,
+) -> None:
+    from server.code.app.index import seed_state as state
+    from server.core.errors import OverloadedError
+
+    await state.offer(ORG, "code-feat", ["code-main"])
+    doc = await state.read(ORG, "code-feat")
+    assert doc is not None
+    key = doc.key
+    original = seed_control.delete_if
+    first = True
+
+    async def replaced(key_: str, rev: int, gen: str) -> bool:
+        nonlocal first
+        if first:
+            first = False
+            seed_control.docs[key_] = (1, "new-incarnation", {"phase": "done"})
+            return False
+        return await original(key_, rev, gen)
+
+    seed_control.delete_if = replaced
+    with pytest.raises(OverloadedError):
+        await state._delete_verified(seed_control, key, doc.rev, doc.gen)
+    assert key in seed_control.docs
+    assert seed_control.docs[key][1] == "new-incarnation", "the replacement document survives"
+    seed_control.docs.pop(key)
+
+
+async def test_load_earlier_binds_the_erasure_fence_to_the_snapshot(
+    seed_control: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app.index import erasing
+
+    rows = {
+        "chunk_id_seed": {(ORG, "code-closed"): "code-main"},
+        "seed_cursor": {},
+        "seed_from": {},
+        "git_head": {(ORG, "code-closed"): "a" * 40},
+    }
+    clock = {"t": 1000}
+
+    class _Repo:
+        async def state_values_for_keys(self, keys: list[str]) -> Any:
+            clock["t"] = 2000  # the snapshot read happens after the fence's instant
+            return {k: rows.get(k, {}) for k in keys}
+
+    seen: list[int] = []
+
+    async def erased_since(org: str, ns: str, since_s: int) -> bool:
+        seen.append(since_s)
+        return True
+
+    monkeypatch.setattr(erasing, "erased_since", erased_since, raising=False)
+    monkeypatch.setattr("server.code.app.index.seed_state.time.time", lambda: clock["t"])
+    monkeypatch.setattr(seed_state, "_loaded_earlier", False)
+    await seed_state.load_earlier(_Repo())
+    assert seen and seen[0] == 1000, "the fence is bound to the snapshot instant, not now"
+    assert seed_control.doc(ORG, "code-closed") == {}
+    monkeypatch.setattr("server.code.app.index.seed_state.time.time", __import__("time").time)
+
+
+async def test_the_import_fence_reads_the_org_deletion_ledger(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import erasing
+    from server.erasure.app import ledger_reads
+    from server.erasure.store import org_deletions
+
+    async def unfinished(*_a: Any, **_k: Any) -> list[Any]:
+        return []
+
+    async def retired(orgs: list[str]) -> list[str]:
+        return list(orgs)
+
+    monkeypatch.setattr(ledger_reads, "unfinished_reaching", unfinished)
+    monkeypatch.setattr(org_deletions, "retired_orgs", retired)
+    assert await erasing.erased_since(ORG, "code-feat", 1000)

@@ -325,7 +325,7 @@ async def _publication(
         read = list(dict.fromkeys([*open_, *legacy]))
         keys = ["git_head"]
         if legacy:
-            keys += ["seed_cursor", "chunk_id_seed", "seed_from"]
+            keys += ["seed_cursor"]
         states = await CodeRepo().state_versions(read, keys)
     held: set[tuple[str, str]] = set()
     for pair in open_:
@@ -334,8 +334,11 @@ async def _publication(
     for pair in legacy:
         values = states.get(pair, {})
         cursor, cursor_version = values.get("seed_cursor", ("", 0))
+        cursor_row = values.get("seed_cursor")
         head = values.get("git_head", ("", 0))[0]
-        generations[pair] = ("legacy", cursor_version) if cursor else ("", 0)
+        # The row's version moves on the clear too: a legacy seed that started and finished
+        # inside one read is a different generation even though its cursor reads '' again.
+        generations[pair] = ("legacy", cursor_version) if cursor_row is not None else ("", 0)
         if cursor and cursor != seed_state.CHOOSE and not head:
             held.add(pair)
     return [pair for pair in unique if pair in held], generations

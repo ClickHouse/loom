@@ -147,15 +147,29 @@ class SeedCopyMixin(CodeRepoBase):
         return total
 
     async def seed_retire_chunks(
-        self, org: str, ns: str, paths: list[str], *, max_version: int | None = None
+        self,
+        org: str,
+        ns: str,
+        paths: list[str],
+        *,
+        max_version: int | None = None,
+        include_served: bool = True,
     ) -> int:
         """Tombstone every live chunk row of `paths` in every chunk table, whatever its
         model: the copy brought each table's rows, and `ingest.tombstone_file` retires
         the served model's rows of the default table alone. With `max_version`, only rows
         at or below it (the copy's mark): the heal's fresh rows of the same paths stay.
+        With `include_served` False the served model's table is left to the reconcile.
         Returns the rows tombstoned."""
+        if not paths:
+            return 0
+        tables = chunk_tables()
+        if not include_served:
+            from server.core.vectors.code_tables import DEFAULT_TABLE
+
+            tables = [t for t in tables if t != DEFAULT_TABLE]
         total = 0
-        for table in chunk_tables():
+        for table in tables:
             params = {"org": org, "ns": ns, "paths": paths, "v": version_now()}
             ceiling = ""
             if max_version is not None:

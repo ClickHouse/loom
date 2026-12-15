@@ -23,6 +23,7 @@ class _Repo:
     def __init__(self, state: dict[str, Any], by_ns: dict[str, dict[str, Any]] | None) -> None:
         self.state, self.by_ns = state, by_ns
         self.reads: list[str] = []
+        self.version_keys: list[list[str]] = []
 
     def _of(self, ns: str) -> dict[str, Any]:
         return self.state if self.by_ns is None else self.by_ns.get(ns, {})
@@ -39,6 +40,7 @@ class _Repo:
         self, pairs: list[tuple[str, str]], keys: list[str]
     ) -> dict[Any, dict[str, tuple[str, int]]]:
         self.reads.append("state_versions")
+        self.version_keys.append(list(keys))
         return {
             (o, n): {
                 k: (str(self._of(n)[k].get("value") or ""), int(self._of(n)[k].get("version", 0)))
@@ -896,3 +898,40 @@ async def test_the_publication_bound_check_holds_a_legacy_seed_that_starts_durin
 
     with pytest.raises(BackendUnavailableError):
         await common.bound_to_publication(read)
+
+
+async def test_the_publication_check_sees_a_legacy_seed_that_starts_and_clears_during_the_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import seed_state
+
+    repo = _world(monkeypatch, {})
+
+    async def no_docs(pairs: list[tuple[str, str]]) -> list[None]:
+        return [None for _ in pairs]
+
+    monkeypatch.setattr(seed_state, "read_many", no_docs)
+
+    async def read() -> str:
+        await common.seeding_each([("o", "code-feat")])
+        # a legacy seed starts and finishes, leaving the cursor row cleared at a new version
+        repo.state["seed_cursor"] = {"value": "", "version": 7}
+        return "answer"
+
+    with pytest.raises(BackendUnavailableError):
+        await common.bound_to_publication(read)
+
+
+async def test_the_legacy_publication_read_asks_only_for_the_rows_it_uses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import seed_state
+
+    repo = _world(monkeypatch, {"git_head": {"value": "a" * 40}})
+
+    async def no_docs(pairs: list[tuple[str, str]]) -> list[None]:
+        return [None for _ in pairs]
+
+    monkeypatch.setattr(seed_state, "read_many", no_docs)
+    await common._publication([("o", "code-feat")])
+    assert repo.version_keys == [["git_head", "seed_cursor"]]

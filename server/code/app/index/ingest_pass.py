@@ -171,14 +171,15 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     await sync_restricted_page_branches(repos, exhausted=budget.exhausted)
     repos = await _without_indexed_elsewhere(repos)
     repos = _without_unsandboxed(repos, result)
-    repos = _without_unread_seeds(repos, result)
     # Each phase starts at the entry the previous pass cut it
     # at (the cursor that pass left), so the entries after the cut are served
     # before the ones already served; the commit phase leaves the walk its
     # share of the budget instead of every release tree's commits taking all
-    # of it, pass after pass.
+    # of it, pass after pass. Rotation runs before the unread-seed cut so a
+    # restart cut leaves the cursor at the rotated first entry.
     starts = cut_points(pass_context.resume_cursor())
     repos = rotate_to(repos, starts.get("commits", ""), key=cut_key)
+    repos = _without_unread_seeds(repos, result)
     if not pg.enabled() or (org and namespace):
         await _serve(result, budget, repos, starts, None)
         return
