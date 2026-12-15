@@ -702,9 +702,9 @@ arguments."` followed by each field error, every unknown key with the field
   `outcome_unknown: true` and asks the caller to verify what was saved before retrying.
   The server logs the traceback under the request ID. A request's `id` is a string of
   at most 4,096 bytes as JSON that is valid UTF-8, or an integer of at most 128 bits
-  written without a fraction or an exponent. A request with any other `id` answers
-  invalid request `-32600` under the id `loom-transport`, as a body that is not JSON
-  does, and runs nothing. An error names a method, tool, op, prompt, resource or
+  written without a fraction or an exponent. A request with any other `id` runs
+  nothing and answers invalid request `-32600` under the id `loom-transport`, the id a
+  parse error also carries. An error names a method, tool, op, prompt, resource or
   protocol version the caller sent only when the name is not empty, is valid UTF-8 and
   is at most 2,046 bytes (the bound of
   [unknown fields](./http-api.md#unknown-and-removed-fields)), and says
