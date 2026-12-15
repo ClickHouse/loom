@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shlex
+import socket
 import subprocess
 import sys
 import time
@@ -2841,6 +2842,56 @@ def _session_send(sender: str, base: str, headers: dict[str, str]) -> tuple[int,
     return _ingest_http.post_turn(
         base, headers, {"content": "hi"}, use_import=True, thread_id="t", index=0, written=0
     )
+
+
+def test_a_call_that_fails_names_the_server_without_a_credential(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the line of a call that got no answer, or of a server that lacks an
+    op, holds the `user:password@`, the query or the fragment of the server's address."""
+    base = "https://robot:s3cret@loom.example/base?key=word#frag"
+    headers = {"Content-Type": "application/json"}
+
+    def urlopen(req: Any, timeout: float = 0) -> Any:
+        if not req.full_url.endswith("/ops.capabilities"):
+            raise TimeoutError("timed out")
+        reply = io.BytesIO(b'{"ops": []}')
+        reply.status = 200  # type: ignore[attr-defined]
+        return reply
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    reply = _ingest_http.post_op(base, headers, "run.list", {}, timeout=1)
+    assert reply.error == "no answer from https://loom.example/base within 1 s (TimeoutError)"
+    assert _session_send("post_turn", base, headers) == (1, {})
+    assert _ingest_http.checked_ops(base, headers, "run.list", "listing runs") == (4, {})
+    assert capsys.readouterr().err.splitlines() == [
+        "ERROR: thread t turn 0: no answer from https://loom.example/base "
+        "(TimeoutError: timed out); 0 turn(s) were written before it",
+        "ERROR: server at https://loom.example/base does not support run.list; upgrade the "
+        "server before listing runs",
+    ]
+
+
+def test_a_call_no_request_is_built_for_names_its_reason_by_class_alone(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a call to an address the standard library builds no request from ends
+    in its exception, or in a line that holds the exception's text, which quotes part
+    of the address. The call goes through the real transport, which opens no
+    connection for such an address."""
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the call opened a connection")
+
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    base = "https://robot:s3cret@loom.example"
+    headers = {"Content-Type": "application/json"}
+    reason = "no request can be sent to this address (InvalidURL)"
+    reply = _ingest_http.post_op(base, headers, "run.list", {}, timeout=1)
+    assert (reply.status, reply.body, reply.error, reply.rc) == (0, {}, reason, 7)
+    assert _session_send("post_turn", base, headers) == (7, {})
+    assert capsys.readouterr().err == f"ERROR: thread t turn 0: {reason}\n"
 
 
 @pytest.mark.parametrize("sender", ["post_op", "post_turn"])

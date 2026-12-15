@@ -977,6 +977,27 @@ _elsewhere = pytest.mark.parametrize(
 )
 
 
+def test_the_startup_recall_gets_no_call_hint_and_uses_none_up() -> None:
+    """The recall keeps only its rendered pack: a hint on it would be marked shown and
+    never reach the agent, so it gets none and leaves the session's and the agent's
+    shown hints as they were."""
+    import contextvars
+
+    from server.observability.consumer import mark_startup_recall
+
+    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
+
+    def recall() -> tuple[str, str] | None:
+        mark_startup_recall()
+        return _call("context.pack", {}, {}, session="recall")
+
+    assert contextvars.copy_context().run(recall) is None
+    kept = m._kept("o", "ns", "a")
+    assert kept is not None and kept.shown == set()
+    hint = _call("context.pack", {}, {}, session="recall")
+    assert hint is not None and hint[0] == "code_index_unused"
+
+
 def test_the_dashboard_and_the_assistant_get_no_call_hint() -> None:
     miss = {"found": False}
     for consumer in ("loom-ui", "loom-assistant"):

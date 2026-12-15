@@ -1290,7 +1290,8 @@ def test_a_queue_retried_with_its_key_reads_source_access_again(
     async def keep(*, idempotency_key: str, response_body: Any, **_: Any) -> None:
         replays[idempotency_key] = response_body
 
-    async def admit(*_a: Any, **_k: Any) -> gates.Target:
+    async def admit(_op: Any, _response: Any, call: Any, _payload: Any) -> gates.Target:
+        call.identity.update(org=ORG, namespace=NS)  # as `http._authorize` fills them
         return gates.Target(org=ORG, namespace=NS, named_namespace=NS, register_namespace=NS)
 
     async def nothing(*_a: Any, **_k: Any) -> None:

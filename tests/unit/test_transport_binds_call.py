@@ -142,7 +142,8 @@ def over_http(monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, list[str]]:
     async def _noop(*_a: Any, **_k: Any) -> None:
         return None
 
-    async def _admit(*_a: Any, **_k: Any) -> gates.Target:
+    async def _admit(_op: Any, _response: Any, call: Any, _payload: Any) -> gates.Target:
+        call.identity.update(org="o", namespace="n")  # as `http._authorize` fills them
         return gates.Target(org="o", namespace="n", named_namespace="n", register_namespace="n")
 
     principal = AuthInfo(

@@ -227,7 +227,8 @@ builds and retries. Self-hosted reports measure activity after installation.
 `latency_ms`, `success`, `error_code`, the token counts, `upstream_cost_usd`, `model`,
 `llm_calls`, `consumer`, `traffic_class`, `subject`, `build_commit`, `instance`,
 `instance_label`, and an `args` map of bounded, redacted request and output fields. Worker
-passes write rows with `kind='worker'`. [Cost and usage](./cost-and-usage.md) is built on
+passes write rows with `kind='worker'`. The startup recall an MCP `initialize` runs writes
+none ([MCP](../../reference/mcp.md)). [Cost and usage](./cost-and-usage.md) is built on
 this table.
 
 A string in a row that UTF-8 cannot encode is stored with `?` in place of what cannot be
@@ -316,17 +317,28 @@ A `budget.violated` row carries the request's end-to-end `elapsed_ms`, its Loom 
 end of the one before it. A refusal before the handler is recorded at 0 ms. The wait before
 the outermost layer, while the event loop is busy, is `loom.event_loop.lag_ms`.
 
-A call that names no org or namespace is recorded under the ones the gate admitted it
-against (a code op's default is the deployment's code namespace), so the row is that
-tenant's: its SLIs, the cost rollup, `subject_last_seen` and the history policy's counts
-all see it there. A call that names no org and is refused before the gate is recorded
-under the token's org (`-` for an org-wide token or with auth off), so `cost.summary`,
-the connected-agents view and `subject_last_seen` count it in that org too. A refused call
-in a deleting or deleted org names no org, so its deletion finds no row of it ([deleting an
-org](../../architecture/cells.md#deleting-an-org)). The row of a call that did not succeed
-takes an identity field or `memory_key` only as a string within the field's bound, and a row
-that does not take an identity field the call sent holds no `memory_key` and no argument of
-the call ([after the handler](../../architecture/system-overview.md#http)).
+A call is recorded under the org and namespace the gate admitted it against, so the row is
+that tenant's: its SLIs, the cost rollup and `subject_last_seen` see it there, and so do the
+history policy's counts and the namespace's cost cap. A call that names no namespace is
+admitted against `-`, or against the deployment's code namespace when it is a code op, and
+so is every call to an op whose input has no `namespace` field. The history policy and a
+namespace's cost cap read no row filed under namespace `-`. An `org` or a `namespace` in the
+body of an op whose input has no such field names nothing on the row. A call that names no
+org and is refused before the gate is recorded under the token's org, or with no token under
+the install's own org on a single-user server, so `cost.summary`, the connected-agents view
+and `subject_last_seen` count it in that org too. A call that is still in no org (one by an
+org-wide token that names none off an org host, or with no token on a server that is not a
+single-user one) is recorded under org `-`. No org's erasure of a user selects a row under
+org `-`, so that row shows the op, the outcome, the subject and the timing, and holds no
+`agent`, `user_id` or `session_id` the call sent, no `memory_key` and no argument of the
+call. A refused call in a deleting or deleted org names no org, so its deletion finds no
+row of it ([deleting an org](../../architecture/cells.md#deleting-an-org)). The row of a
+call that did not succeed takes an identity field or `memory_key` only as a string within
+the field's bound, and every row takes that way an `agent`, `user_id` or `session_id` the
+op's input has no field for. A served call's row keeps its `memory_key` and its arguments
+beside such a field it does not take. The row of a call that did not succeed, when it does
+not take an identity field the call sent, holds no `memory_key` and no argument of the call
+([after the handler](../../architecture/system-overview.md#http)).
 
 What counts against the server:
 
@@ -350,7 +362,10 @@ Refusals before a call is admitted:
   org the call named, when the token may act in it), subject and consumer, `-` for the
   rest and no arguments.
 - On either transport, a refusal naming an org the token may not act in is recorded in
-  the token's org, never the named one.
+  the token's org with namespace `-`, never under the named org or the namespace sent with
+  it. That holds for an org the call sent and for one the connection's code scope or the
+  code plane filled into it. An org-wide token has no org of its own, so its row is under
+  org `-`.
 - A refusal recorded before the call is classified carries the token's `traffic_class`
   claim, or '' without one.
 - Within one MCP batch, a caller's refusal before a handler runs is recorded once per
@@ -722,6 +737,7 @@ A level is expected to be non-zero and to drain.
 | `loom.worker.consecutive_failures`                                                          | gauge     | current failure streak per worker; `LoomWorkerFailing` fires at 3                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `loom.worker.partial_failures`                                                              | gauge     | failures the last pass survived                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `loom.repair.walk_age_seconds`                                                              | gauge     | seconds since the current [repair walk](../../architecture/memory-architecture.md#repair-walks) over `loom.memory` began, per `worker`; grows past a walk's usual length when it stalls                                                                                                                                                                                                                                                                                                                                                           |
+| `loom.erasure.compaction_overdue_seconds`                                                   | gauge     | seconds past `LOOM_ERASURE_COMPACTION_INTERVAL_HOURS` since the start of the last [compaction pass](../memory/retention-and-erasure.md#the-compaction-pass) in which no table's mask failed, 0 while on time, from the lease holder; `LoomErasureCompactionBehind` fires past two hours                                                                                                                                                                                                                                                           |
 
 ### Postgres publication pipeline
 

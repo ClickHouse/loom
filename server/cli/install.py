@@ -16,14 +16,15 @@ from typing import Any, cast
 from server.cli import install_hooks
 from server.cli._client import (
     DEFAULT_BASE_URL,
-    SERVER_PLACEHOLDER,
     TOKEN_PLACEHOLDER,
     agent_mode,
     default_base_url,
     option,
+    placeholder_left,
     resolve_server_url,
     resolve_token,
     server_shown,
+    server_stored,
 )
 from server.cli._install_common import (
     INSTALL_CLIENTS,
@@ -718,7 +719,7 @@ def printed_server(
     server = server_url.rstrip("/")
     if server == resolve_server_url(None, home, env)[0]:
         return []
-    return option("--server-url", server if server_shown(server) == server else SERVER_PLACEHOLDER)
+    return option("--server-url", server_stored(server))
 
 
 def printed_token(
@@ -745,34 +746,12 @@ def _carried(args: argparse.Namespace, token: str) -> list[str]:
     return [*words, *printed_token(token)]
 
 
-# The options a printed `loom install` holds a placeholder for, with the name each has
-# on the parsed arguments, the placeholder and what the person writes in its place.
-_PLACEHOLDERS = (
-    ("--server-url", "server_url", SERVER_PLACEHOLDER, "the server's address"),
-    ("--token", "token", TOKEN_PLACEHOLDER, "your Loom token"),
-)
-
-
-def _placeholder_left(args: argparse.Namespace) -> bool:
-    """Whether `--server-url` or `--token` is the placeholder a printed command holds in
-    its place, with the line that says so on standard error. The comparison is with the
-    two words exactly; no other value is judged here."""
-    left = [
-        f"{flag} is the placeholder {word}: write {what} in its place"
-        for flag, name, word, what in _PLACEHOLDERS
-        if getattr(args, name, None) == word
-    ]
-    if left:
-        print(f"ERROR: {'; '.join(left)}. Nothing was written.", file=sys.stderr)
-    return bool(left)
-
-
 def _cmd_install(args: argparse.Namespace) -> int:
     """Wire Loom into one, several, or all detected AI clients. With no
     --client, auto-detects every supported editor present and wires them in a
     single pass; a per-client failure is reported and does not abort the rest.
     """
-    if _placeholder_left(args):
+    if placeholder_left(args):
         return 2
     if getattr(args, "remove", False):
         return _cmd_remove(args)
