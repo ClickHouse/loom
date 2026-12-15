@@ -9,7 +9,7 @@ import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { sharedCodeRepos } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
-import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import { Recent } from "./Recent";
 
 vi.mock("../lib/sharedReads", async (importOriginal) => ({
@@ -162,6 +162,28 @@ describe("Memories on a trunk", () => {
     history.forward();
     await waitFor(() => expect(status()).toHaveTextContent("Undecided"));
     expect(screen.getByLabelText("Search memories")).toHaveValue(`tag:${TAG}`);
+  });
+
+  // Fails if the page follows its own address writes: the second of two quick toggles would
+  // read the `stage` the first one left, and Status would flip back and forth.
+  it("two quick toggles of the undecided chip end on Undecided, with stage=proposed", async () => {
+    listed = [ROW];
+    history.replaceState(null, "", `/memories?namespace=${NS}&stage=proposed`);
+    seed("viewer");
+    render(<Recent />);
+    await screen.findByRole("button", { name: "Filter by Undecided" }, WAIT);
+    await waitFor(() => expect(lists().length).toBeGreaterThan(0), WAIT);
+    // The page at rest, then no render between the two: the read for Live has not answered.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 100));
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Filter by Undecided" }));
+    fireEvent.click(screen.getByRole("button", { name: "Filter by Undecided" }));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 300));
+    });
+    expect(within(toolbar()).getByRole("button", { name: "Status" })).toHaveTextContent("Undecided");
+    expect(new URLSearchParams(location.search).get("stage")).toBe("proposed");
   });
 
   it("header names the repository on a trunk", async () => {

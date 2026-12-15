@@ -1658,11 +1658,9 @@ export function Documents() {
   const previewNs = previewEntry ? placeOf(previewEntry).namespace : identity.namespace;
   // The repositories' link templates for View change, and who may confirm a mark.
   const templateOf = useLinkTemplates(identity.org, checked);
-  // A section's namespace's writer, as the stale list's group confirms ask it: on a trunk
-  // its maintainer.
+  // A namespace's writer, as Still accurate, the document's panels and the stale list's group
+  // confirms ask it: on a trunk its maintainer.
   const writerReason = useTrunkWriterReason(repository ? picked.namespace : "", repository);
-  // Still accurate and the document's panels: on a trunk they need its maintainer.
-  const documentReason = repository ? writeReason : writerReason(previewNs);
   const previewCollection = byName.get(previewNs);
   const previewIn = previewCollection ? collectionTitle(previewCollection) : previewNs;
   const previewLink = displayLink(previewEntry?.source_link);
@@ -3319,7 +3317,7 @@ export function Documents() {
                 revision: previewDoc.revision ?? 0,
               }}
               owner={previewDoc.text_owner}
-              writeReason={documentReason}
+              writeReason={writerReason(previewNs)}
               onUpload={repository ? undefined : () => replaceFromPreview(previewEntry)}
               onReplace={repository ? undefined : () => replaceFromPreview(previewEntry, previewDoc.content ?? "")}
               onOpenSource={openPassage}
@@ -3344,7 +3342,9 @@ export function Documents() {
               text={previewDoc.content ?? ""}
             />
           )}
-          {previewEntry && previewDoc?.found && (
+          {/* A schema check binds, runs and reports through stewardship, which a trunk's
+              review leaves out. */}
+          {!repository && previewEntry && previewDoc?.found && (
             // Keyed by the document, as the quote check is: another one opened reads its own.
             <SchemaCheckSection
               key={`schema-check:${placeOf(previewEntry).namespace}/${previewEntry.source_uri}`}
@@ -3391,7 +3391,7 @@ export function Documents() {
                 place={placeOf(previewEntry)}
                 sourceUri={previewEntry.source_uri}
                 revision={previewDoc.revision ?? 0}
-                writeReason={documentReason}
+                writeReason={writerReason(previewNs)}
                 onReload={reopenPreview}
                 derivedFrom={previewDoc.derived_from}
                 properties={previewDoc.properties}

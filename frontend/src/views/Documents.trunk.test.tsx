@@ -184,6 +184,7 @@ describe("The Library on a trunk", () => {
     for (const name of [
       "Edit content",
       "Report a problem…",
+      "Schema check",
       docsText("ui.links.replaces"),
       docsText("ui.checks.leave_out"),
     ])

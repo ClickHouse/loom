@@ -381,7 +381,9 @@ function MemoryList({
   // A link followed (a navigation, a second Review click) or an entry reached by Back or
   // Forward sets Status and the tag filter from the address: Undecided with `stage=proposed`
   // and Live in its place without it; the link's `tag:` token, the last link's leaving once
-  // the address names it no more. The page's own writes to the address are no move.
+  // the address names it no more. The page's own address writes (setViewParam) are not
+  // navigations and are not followed: an effect keyed on the address's values would see each
+  // one a render late and, after two quick toggles, flip Status back and forth.
   const linkedTag = useRef(urlParam("tag"));
   const navSeq = useStore((s) => s.navSeq);
   useEffect(() => {

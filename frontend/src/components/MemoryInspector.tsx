@@ -740,9 +740,13 @@ export function MemoryInspector({
   const conflictsReadable = canCall("conflicts.list", role, whoami);
   // A repository's trunk, by its `owner/name` ("" elsewhere): the drawer offers its review
   // alone there (decide, edit or delete), and every reason names its maintainer, the one
-  // role a repository grants that its writes need.
+  // role a repository grants that its writes need. Until code.repos answers the drawer
+  // cannot tell which actions are its own, so it shows its loading state: App opens it from
+  // a link at boot, outside the page's own wait.
   const myNamespaces = useStore((s) => s.myNamespaces);
-  const { repository } = useTrunkRepository(identity.org, identity.namespace, myNamespaces, true);
+  const trunk = useTrunkRepository(identity.org, identity.namespace, myNamespaces, true);
+  const repository = trunk.repository;
+  const reading = loading || trunk.loading;
   // Each role-gated action stays in view for a role that cannot call it, unavailable with
   // the role it needs (`callReason`), so nobody is sent a request the server would refuse.
   const why = (op: Parameters<typeof callReason>[0]) =>
@@ -1745,17 +1749,17 @@ export function MemoryInspector({
 
           {/* Body */}
           <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5 space-y-6">
-            {loading && (
+            {reading && (
               <LoadingSkeleton label="Loading memory">
                 <SkeletonText lines={5} />
               </LoadingSkeleton>
             )}
 
-            {!loading && detail && !detail.found && (
+            {!reading && detail && !detail.found && (
               <div className="text-sm text-text-muted">Memory not found. It may have been deleted.</div>
             )}
 
-            {!loading && detail && detail.found && (
+            {!reading && detail && detail.found && (
               <>
                 <TrustPanel detail={detail} conflictCount={conflictCount} />
                 <CodeLinks links={detail.code ?? []} />
@@ -2576,7 +2580,7 @@ export function MemoryInspector({
 
           {/* The actions are the drawer's last row, below the scrolling body, never over it:
               they wrap to two rows on a narrow drawer. */}
-          {detail && detail.found && (
+          {!reading && detail && detail.found && (
             <footer className="px-5 py-3 border-t border-border bg-surface flex flex-wrap items-center gap-2 shrink-0">
               {!editing && !renaming && !valueLocked && (
                 <Unavailable reason={setReason}>

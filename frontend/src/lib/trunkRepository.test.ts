@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry } from "../api";
 import type { CodeRepoSummary } from "../api/code";
 import { cleanup, renderHook, waitFor } from "../test/rtl";
@@ -25,7 +25,18 @@ const ROWS = [
   },
 ] as CodeRepoSummary[];
 
+const TOOLS = {
+  org: "acme",
+  namespace: "code-tools",
+  repo: "github.com/acme/tools",
+  branch: "main",
+  primary_namespace: "code-tools",
+} as CodeRepoSummary;
+const WITH_TOOLS = [...MINE, entry("code-tools", "code")];
+
 describe("useTrunkRepository", () => {
+  // A failed read forgets the shared answer: no case starts with one unless it says so.
+  beforeEach(() => vi.mocked(knownCodeRepos).mockReturnValue(undefined));
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
@@ -71,5 +82,30 @@ describe("useTrunkRepository", () => {
     vi.mocked(sharedCodeRepos).mockRejectedValue(new Error("down"));
     const { result } = renderHook(() => useTrunkRepository("acme", "code-shop", MINE, true));
     await waitFor(() => expect(result.current).toEqual({ loading: false, repository: "" }));
+  });
+
+  // Fails if a page that stays mounted across a namespace switch keeps its first answer: a
+  // trunk indexed since reads as an index until the person leaves the page.
+  it("asks the shared read again at another code namespace", async () => {
+    vi.mocked(sharedCodeRepos)
+      .mockResolvedValueOnce(ROWS)
+      .mockResolvedValueOnce([...ROWS, TOOLS]);
+    const { result, rerender } = renderHook(({ ns }) => useTrunkRepository("acme", ns, WITH_TOOLS, true), {
+      initialProps: { ns: "code-shop" },
+    });
+    await waitFor(() => expect(result.current).toEqual({ loading: false, repository: "acme/shop" }));
+    rerender({ ns: "code-tools" });
+    await waitFor(() => expect(result.current).toEqual({ loading: false, repository: "acme/tools" }));
+    expect(sharedCodeRepos).toHaveBeenCalledTimes(2);
+  });
+
+  // Fails if the hook's own first answer outlives a newer one another reader cached.
+  it("the shared read's answer comes before the hook's own", async () => {
+    vi.mocked(sharedCodeRepos).mockResolvedValue(ROWS);
+    const { result, rerender } = renderHook(() => useTrunkRepository("acme", "code-tools", WITH_TOOLS, true));
+    await waitFor(() => expect(result.current).toEqual({ loading: false, repository: "" }));
+    vi.mocked(knownCodeRepos).mockReturnValue([...ROWS, TOOLS]);
+    rerender();
+    expect(result.current).toEqual({ loading: false, repository: "acme/tools" });
   });
 });

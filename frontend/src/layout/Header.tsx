@@ -26,6 +26,7 @@ import { Unavailable } from "../components/ui";
 import { Tip } from "../components/ui/Tooltip";
 import { useMedia } from "../lib/useMedia";
 import { NO_NAMESPACE_PICKED, canWrite, needsRole, useNamespaceRole } from "../lib/namespaceRole";
+import { isMemoryNamespace } from "../lib/namespace";
 import { MenuTrigger } from "../components/ui/Menu";
 import { forgetAssistantConversations } from "../lib/assistantStorage";
 import { openNewDialog, useNewDialogs } from "../lib/newDialogs";
@@ -47,7 +48,8 @@ import { AssistantLauncher } from "./AssistantLauncher";
  * (layout/AssistantLauncher.tsx). "New" shows its word from lg and below it its icon with a
  * tooltip; below md it is in the More sheet instead (layout/MobileMore.tsx), whose dialogs
  * the header still mounts. It is disabled with a tooltip when the caller's role on the
- * namespace is viewer, or when no namespace is picked.
+ * namespace is viewer, or when no namespace is picked, and not drawn on a code or tracker
+ * namespace.
  */
 export function Header() {
   const whoami = useStore((s) => s.whoami);
@@ -65,11 +67,15 @@ export function Header() {
   useEffect(() => {
     if (libraryElsewhere) useNewDialogs.setState({ document: false });
   }, [libraryElsewhere]);
-  // Both dialogs add to the picked namespace: a Back to no pick closes them.
+  // Both dialogs add to the picked namespace, and only a memory namespace takes them: a code
+  // or tracker namespace is written by its index and its agents, and a repository's trunk
+  // shows its review alone. New is not drawn on one; a Back to one, or to no pick, closes them.
+  const myNamespaces = useStore((s) => s.myNamespaces);
   const namespace = identity?.namespace;
+  const takesNew = isMemoryNamespace(namespace ?? "", myNamespaces);
   useEffect(() => {
-    if (!namespace) useNewDialogs.setState({ memory: false, document: false });
-  }, [namespace]);
+    if (!takesNew) useNewDialogs.setState({ memory: false, document: false });
+  }, [takesNew]);
   const [mobileSearch, setMobileSearch] = useState(false);
   const role = useNamespaceRole(identity?.namespace);
   // New adds to the picked namespace: with none picked there is nowhere to add.
@@ -137,6 +143,7 @@ export function Header() {
 
         {identity &&
           newShown &&
+          (takesNew || !namespace) &&
           (newReason ? (
             <DisabledNew reason={newReason} />
           ) : (

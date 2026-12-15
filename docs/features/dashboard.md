@@ -829,8 +829,9 @@ settings, its budget cap, a repository's Access tab and Refresh now; its other c
 follow the role, and the server refuses a token that gate does not admit. The header's New
 menu (below 768 px the **New** group at the top of the phone's **More** sheet, so the top
 bar stays one row) follows the role the dashboard knows, and the server decides the rest;
-with no namespace selected it is unavailable, with the reason. On a repository's
-namespace, a member's memory writes (add, and edit or delete a row) stay available
+with no namespace selected it is unavailable, with the reason, and on a code or tracker
+namespace it is not shown, since neither takes a memory or a document from the dashboard.
+On a repository's namespace, a member's edit or delete of a row it wrote stays available
 whatever its role, and the server checks that the row is the member's. Only what is for
 the org or the platform rather than a namespace is left out: the platform pages, Health's
 Workers, Operation mix and Projection failures tabs, Settings › Models & keys and the
@@ -882,13 +883,14 @@ state until then. On a repository a reader is a member (viewer on the trunk) and
 maintainer is its admin.
 
 Memories on a trunk is titled with the repository (**Memories in acme/shop**) and keeps
-search, the **Status** and **Agent** selects, the tag filter and the drawer. For a reader
-and a maintainer alike it leaves out **Add memory**, **Expire by filter**, **Insights**,
-the namespace guide, the getting-started checklist, row selection, **Restore** under
-recently deleted rows, and the **Recall** and **Copy rules** tabs. A trunk with no memory
-says "No memories in acme/shop yet" and that its rows are the file rules and team
-decisions agents save for the repository and, with **Read decisions from merged PR
-descriptions** on, the decisions those pull requests state.
+search, the **Status** and **Agent** selects, the tag filter and the drawer. For a
+reader and a maintainer alike it leaves out **Add memory**, **Expire by filter**,
+**Insights**, the namespace guide, the getting-started checklist, row selection,
+**Restore** under recently deleted rows, the **Recall** and **Copy rules** tabs, and the
+top bar's **New**. A trunk with no memory says "No memories in acme/shop yet" and that
+its rows are the file rules and team decisions agents save for the repository and, with
+**Read decisions from merged PR descriptions** on, the decisions those pull requests
+state.
 
 In the drawer a reader reads the value, provenance, evidence, links and history, the
 upstream changes of the rows it rests on (with **Open upstream** and **Compare**), and
@@ -919,11 +921,12 @@ without the link's `tag` its token leaves the search.
 The Library on a trunk is titled **Documents in acme/shop** and lists the trunk's
 documents with Preview, **Copy URI**, download, the document view with its callouts and
 panels, and the [draft review](#draft-review). For a reader and a maintainer alike it
-leaves out **Add document**, file drop and upload, **Sources**, **New collection**, row
-selection and every row write (**Replace content**, **Edit details**, **Move to…**,
-**Add to collection…**, **Stewardship…**, **Place legal hold…**, **Delete**), and in the
-preview **Edit content**, **Re-upload**, the replaced documents, **Leave out of checks**
-and **Report a problem…**. All documents keeps to memory namespaces and collections.
+leaves out **Add document** and the top bar's **New**, file drop and upload,
+**Sources**, **New collection**, row selection and every row write (**Replace
+content**, **Edit details**, **Move to…**, **Add to collection…**, **Stewardship…**,
+**Place legal hold…**, **Delete**), and in the preview **Edit content**, **Re-upload**,
+the replaced documents, **Leave out of checks**, **Schema check** and **Report a
+problem…**. All documents keeps to memory namespaces and collections.
 **Publish**, **Reject** and the review's note, and **Still accurate** on a callout and
 the Possibly stale list's group confirms (also in the repository card's documents), need
 the maintainer: a reader reads "Needs maintainer on acme/shop. A maintainer of it can

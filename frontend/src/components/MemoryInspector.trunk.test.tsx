@@ -12,7 +12,7 @@ import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { invalidateShared, shared, sharedCodeRepos } from "../lib/sharedReads";
 import * as U from "../lib/upstream";
 import { useStore } from "../lib/state";
-import { cleanup, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import { MemoryInspector } from "./MemoryInspector";
 import { toast } from "./Toast";
 
@@ -196,6 +196,29 @@ describe("MemoryInspector on a trunk", () => {
     const items = await menu();
     await within(items).findByRole("menuitem", { name: "Copy" });
     expect(within(items).queryByRole("menuitem", { name: "Stewardship…" })).toBeNull();
+  });
+
+  // Fails if a drawer a link opens at boot, whose memory.get answers before code.repos does,
+  // draws the writes a trunk leaves out, or Edit on another member's row, in the meantime.
+  it("a drawer opened while code.repos is read waits for it before drawing any action", async () => {
+    seed("viewer");
+    let answer: (rows: CodeRepoSummary[]) => void = () => {};
+    vi.mocked(sharedCodeRepos).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    draw();
+    await waitFor(() => expect(getMemory).toHaveBeenCalled());
+    await act(async () => {});
+    expect(screen.getByRole("status", { name: "Loading memory" })).toBeInTheDocument();
+    expect(screen.queryByText("Retries stay under the client's budget.")).toBeNull();
+    for (const name of ["More actions", "Edit", "Delete", "Still true"])
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    act(() => answer(trunkRows()));
+    await screen.findByRole("button", { name: "More actions" }, { timeout: 5000 });
+    const edit = within(footer()).getByRole("button", { name: "Edit" });
+    expect(edit).toHaveAttribute("aria-disabled", "true");
+    expect(edit).toHaveAccessibleDescription(MAINTAINER);
+    const items = await menu();
+    await within(items).findByRole("menuitem", { name: "Copy" });
+    for (const name of ["Verify", "Stewardship…"]) expect(within(items).queryByRole("menuitem", { name })).toBeNull();
   });
 
   // Fails if a trunk's drawer hides that a row this one rests on changed, or offers the
