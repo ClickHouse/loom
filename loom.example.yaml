@@ -810,6 +810,16 @@ settings:
   # [restart]
   # oidc_jit_org_mode: "fixed"
 
+  # Under `personal`, when the deployment's IdP is trusted for an email's domain, so a
+  # first sign-in joins the org that verified that domain (org.domain.verify): `hd` when
+  # the ID token's `hd` claim is the email's domain; `issuer` always (the IdP signs only
+  # addresses of domains it administers); `off` never. [restart]
+  # oidc_domain_authority: "hd"
+
+  # Comma-separated mail domains that no org may verify, beside the built-in public ones
+  # (gmail.com and the like): domains whose addresses unrelated people hold. [live]
+  # platform_public_email_domains: ""
+
   # Seconds the identity_index_reconcile worker waits, instead of its day, after a pass
   # that stopped at its budget with orgs of the round left (1 to 3600). [restart]
   # identity_index_reconcile_behind_interval_seconds: 60
@@ -5279,8 +5289,9 @@ settings:
   # [live]
   # memory_search_floor_mode: "readmit"
 
-  # Per-attempt bound (seconds) on every embed a search makes. After the retries the
-  # query embed answers 503 EMBED_TIMEOUT, a side leg's embed (sub-query, set-expansion
+  # Per-attempt bound (seconds) on every embed a memory search makes and on a knowledge
+  # search's query embed. After the retries a query embed answers 503 EMBED_TIMEOUT
+  # (memory.ask drops its knowledge read), a side leg's embed (sub-query, set-expansion
   # phrase, date-difference operand) drops its leg, and an entity's embed drops that
   # entity's boost. 0 = unbounded. [live]
   # memory_search_embed_bound_s: 2.5

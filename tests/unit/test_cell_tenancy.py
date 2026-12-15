@@ -2591,6 +2591,7 @@ def test_jit_writes_no_account_in_an_org_the_cell_does_not_hold(
                 tags=[jit.JIT_TAG],
                 connection_org="",
                 platform_org="",
+                hd="",
             )
         )
     assert written == []

@@ -407,7 +407,8 @@ async def test_cli_applies_captured_row_by_key(
     assert code == 0
     assert capsys.readouterr().out == (
         f"Applies everywhere now: {key} (was session only). "
-        f"Undo: loom memory apply-everywhere --undo {key} --namespace {me['namespace']}\n"
+        f"Undo: loom memory apply-everywhere --undo {key} --namespace {me['namespace']} "
+        f"--org {me['org']}\n"
     )
     assert (await _get(client, me, key, "sess-cli"))["tags"] == []
 

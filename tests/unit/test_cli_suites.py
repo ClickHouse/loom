@@ -48,6 +48,7 @@ from server.knowledge.api.models_suites import (
     SuiteDraft,
 )
 from server.knowledge.domain import suites
+from tests.unit.cli_commands import parsed
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_cli_curator import _wired
 
@@ -415,6 +416,31 @@ def test_show_of_a_missing_suite_exits_1(
             code, out, err = _run(capsys, *argv, *flags)
             assert (code, out) == (1, "")
             assert err == f"loom suites show: {said}{revision}\n"
+
+
+def test_the_publish_command_of_show_out_carries_the_session_options(
+    server: _Server, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the publish command `show --out` prints leaves out the `--server` the
+    suite was read from: copied, it publishes the file on the default session's server.
+    Fails too when a file path that holds a space reaches the next run as two words."""
+    folder = tmp_path / "my suites"
+    folder.mkdir()
+    path = folder / "suite.json"
+    flags = ("show", "finance", "--out", str(path), "--server", "https://loom.example")
+    code, out, err = _run(capsys, *flags)
+    assert (code, err) == (0, "")
+    command = out.split("\n")[1].removeprefix("publish it with: ")
+    again = parsed(command)
+    assert (again.action, again.file, again.namespace) == ("publish", str(path), "team")
+    assert (again.org, again.server, again.profile) == ("acme", "https://loom.example", None)
+    assert command.endswith(" --namespace team --org acme --server https://loom.example")
+    # A run given no session option prints none.
+    plain = tmp_path / "suite.json"
+    _, out, _ = _run(capsys, "show", "finance", "--out", str(plain), org=False)
+    assert out.split("\n")[1] == (
+        f"publish it with: python -m loom suites publish {plain} --namespace team"
+    )
 
 
 def test_show_out_writes_the_file_publish_takes(

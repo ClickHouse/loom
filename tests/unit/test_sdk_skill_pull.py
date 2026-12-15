@@ -33,6 +33,7 @@ from server.identity.api.models_skills import (
     SkillRow,
 )
 from server.identity.domain import skill_format as sf
+from tests.unit.cli_commands import parsed, session_of
 from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.tracked_files import ROOT
 
@@ -514,6 +515,40 @@ def test_pull_refusals(
     # An answer for another skill than the one asked for.
     server.revisions[("team", "asked")] = _answer(name="answered")
     refused(says="the server answered another skill", skill="team/asked")
+
+
+def test_the_pull_commands_carry_the_session_options(
+    server: _Server, to: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the command a refused pull names, or the `pull` line of a copy that is
+    behind, in the text or in `pull` of its `--json` row, leaves out the `--org` and
+    `--server` the run was given: copied, it pulls from the server and org of the default
+    session."""
+    session = ["--org", "acme", "--server", "https://loom.example"]
+    tail = " --org acme --server https://loom.example"
+    unpublished = SkillGetOutput(
+        found=True, namespace="team", name="new", kind="team", state="unpublished"
+    )
+    server.revisions[("team", "new")] = unpublished.model_dump(mode="json")
+    assert _pull(to, *session, skill="team/new") == 1
+    line = capsys.readouterr().err.splitlines()[-1].strip()
+    assert line == f"loom skill pull team/new --to {to} --revision N{tail}"
+    # `N` stands for the number the reader picks.
+    by_number = parsed(line.replace("--revision N", "--revision 1"))
+    assert (by_number.skill, by_number.to, by_number.revision) == ("team/new", str(to), 1)
+    assert (by_number.org, by_number.server) == ("acme", "https://loom.example")
+
+    server.serve(_answer(name="behind"))
+    assert _pull(to, *session, skill="team/behind") == 0
+    server.listed["team"] = [_row(_answer(FILES[:2], name="behind", revision=2))]
+    capsys.readouterr()
+    assert cli.main(["skill", "status", str(to), *session]) == 1
+    pull = f"loom skill pull team/behind --to {to}{tail}"
+    assert f"\n  {pull}\n" in capsys.readouterr().out
+    assert session_of(pull) == ("acme", "https://loom.example", None)
+    assert cli.main(["skill", "status", str(to), "--json", *session]) == 1
+    (report,) = json.loads(capsys.readouterr().out)
+    assert report["pull"] == pull
 
 
 BAD_PATHS = [

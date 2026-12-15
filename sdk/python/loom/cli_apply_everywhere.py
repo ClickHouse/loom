@@ -27,7 +27,7 @@ import uuid
 from typing import Any
 
 from loom.cli_curator import _line, _session, _session_options
-from loom.cli_output import print_notes
+from loom.cli_output import print_notes, printed_command, session_words
 from loom.errors import Locked, NotFound, PreconditionFailed
 
 OP = "memory.apply_everywhere"
@@ -176,17 +176,19 @@ def _refused(e: PreconditionFailed | Locked, key: str) -> tuple[int, list[str]]:
 
 def _answered(answer: dict[str, Any], args: argparse.Namespace, key: str) -> list[str]:
     """The line the op's answer prints."""
-    key = _line(answer.get("memory_key") or key)
-    namespace = answer.get("namespace") or args.namespace
+    stored = str(answer.get("memory_key") or key)
+    key = _line(stored)
+    namespace = str(answer.get("namespace") or args.namespace)
     reason = answer.get("reason")
     branch = answer.get("fact_branch") or ""
     if answer.get("applied") and args.undo:
         return [f"Back to {_scope_words(answer.get('scope_after'), branch)}: {key}."]
     if answer.get("applied"):
         was = _scope_words(answer.get("scope_before"), branch)
+        undo = ["loom", "memory", "apply-everywhere", "--undo", stored, "--namespace", namespace]
         return [
             f"Applies everywhere now: {key} (was {was}). "
-            f"Undo: loom memory apply-everywhere --undo {key} --namespace {namespace}"
+            f"Undo: {printed_command(undo, session_words(args))}"
         ]
     if reason == "not_scoped":
         return [f"{key} already applies everywhere."]
