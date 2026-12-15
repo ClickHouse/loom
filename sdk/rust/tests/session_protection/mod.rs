@@ -438,9 +438,18 @@ fn nested(levels: usize) -> String {
     response(200, body, "")
 }
 
+/// The arrays and objects the client's decoder reads inside one another.
+pub(super) const DECODER_DEPTH: usize = 127;
+
 #[tokio::test]
-async fn an_answer_nested_to_the_bound_is_returned_and_a_deeper_one_withheld() {
-    let server = Server::new(vec![nested(512), nested(513), nested(512), nested(513)]);
+async fn an_answer_nested_to_the_decoders_bound_is_returned_and_a_deeper_one_withheld() {
+    let (read, deeper) = (DECODER_DEPTH, DECODER_DEPTH + 1);
+    let server = Server::new(vec![
+        nested(read),
+        nested(deeper),
+        nested(read),
+        nested(deeper),
+    ]);
     let store = TestStore::clean();
     let client = protected_client(&server, &store, true);
     let memory = client.get("key").await.unwrap();
@@ -699,14 +708,14 @@ async fn route_bodies_are_observed() {
     assert_eq!(value, marked);
     assert!(store.is_protected());
 
-    // It is decoded to the depth the check reads.
-    let deep = format!("{{\"value\": {}{}}}", "[".repeat(511), "]".repeat(511));
-    let (_server, store, client) = over(response(200, deep, ""));
+    // It is decoded as the check reads it: half of a surrogate pair is U+FFFD.
+    let unpaired = r#"{"value": "x \ud800 y"}"#;
+    let (_server, store, client) = over(response(200, unpaired, ""));
     let value: Value = client
         .request_json(RouteRequest::get("/v1/whoami"))
         .await
         .unwrap();
-    assert!(value["value"].is_array());
+    assert_eq!(value["value"], json!("x \u{fffd} y"));
     assert_eq!((store.marks(), store.reads()), (0, 0));
 
     let (_server, store, client) = over(response(200, &marked, json_type));

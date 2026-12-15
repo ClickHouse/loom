@@ -321,7 +321,7 @@ built with both:
 - withholds an answer or a stream event it cannot check, marks the store and
   does not retry: a body that is not one JSON object, a body that is not UTF-8
   or starts with a byte order mark, one whose arrays and objects nest more than
-  512 deep, a body that did not arrive whole and a flagged answer whose mark the
+  127 deep, a body that did not arrive whole and a flagged answer whose mark the
   store did not confirm. On the assistant's route these are also an answer that
   is not an event stream, a stream whose body fails while it is read (a read
   timeout, a transport failure, the body limit, a byte that is not UTF-8), a
@@ -337,10 +337,13 @@ built with both:
   server's error event, or where the body ends before `[DONE]`, which returns
   `AssistantStreamError::Incomplete`.
 
-With or without a store, the client reads an answer whose arrays and objects
-nest up to 512 deep. Decoding one that deep takes up to 1.3 MiB of the calling
-thread's stack in an unoptimised build; a thread Rust spawns and a Tokio worker
-have 2 MiB by default.
+With or without a store, the client decodes an answer whose arrays and objects
+nest up to 127 deep, the bound of its JSON decoder, where the other Loom clients
+read 512 deep. The depth is bounded while the answer is parsed, so every value
+of a key written twice counts. With a store a deeper answer is withheld; without
+one, decoding it into a type that keeps the nested value fails with
+`Error::Protocol`. An escape for half of a surrogate pair is read as U+FFFD, and
+a number of any length keeps its digits as written.
 
 `client.with_automatic_capture()` returns a client for what the application
 sends on its own: a hook, a callback, a background flush. Once the store reads

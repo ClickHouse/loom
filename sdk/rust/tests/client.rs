@@ -934,13 +934,10 @@ async fn client_raises_when_coverage_missing() {
         other => panic!("{other}"),
     }
 
-    // The same answer with a value nested 200 deep is read for its coverage block.
-    let deep = format!(
-        "{{\"found\": true, \"value\": {}{}, \"ignored_args\": [\"known_as_of\"]}}",
-        "[".repeat(200),
-        "]".repeat(200)
-    );
-    let server = Server::new(vec![response(200, deep, "")]);
+    // The same answer with half of a surrogate pair in its value is read for its
+    // coverage block, as the decode of the answer reads it.
+    let unpaired = r#"{"found": true, "value": "x \ud800 y", "ignored_args": ["known_as_of"]}"#;
+    let server = Server::new(vec![response(200, unpaired, "")]);
     let failure = server
         .client()
         .call::<Value>("memory.get", &asked, CallOptions::default())

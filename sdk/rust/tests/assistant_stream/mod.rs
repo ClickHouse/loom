@@ -1022,8 +1022,8 @@ async fn a_stream_event_that_is_not_a_json_object_is_withheld_and_protects() {
 }
 
 #[tokio::test]
-async fn an_event_nested_to_the_bound_is_released_and_a_deeper_one_withheld() {
-    use session_protection::{protected_client, TestStore};
+async fn an_event_nested_to_the_decoders_bound_is_released_and_a_deeper_one_withheld() {
+    use session_protection::{protected_client, TestStore, DECODER_DEPTH};
 
     // A text event with one more key: the event's object, then arrays in `extra`.
     let nested = |levels: usize| {
@@ -1035,7 +1035,7 @@ async fn an_event_nested_to_the_bound_is_released_and_a_deeper_one_withheld() {
             "]".repeat(arrays)
         ))
     };
-    let server = Server::new(vec![nested(512), nested(513)]);
+    let server = Server::new(vec![nested(DECODER_DEPTH), nested(DECODER_DEPTH + 1)]);
     let store = TestStore::clean();
     let client = protected_client(&server, &store, true);
     let mut stream = client.assistant().stream("q").await.unwrap();
@@ -1050,7 +1050,12 @@ async fn an_event_nested_to_the_bound_is_released_and_a_deeper_one_withheld() {
     assert_eq!(store.marks(), 0);
 
     let mut stream = client.assistant().stream("q").await.unwrap();
-    refused(&mut stream, &store, "an event nested past the bound").await;
+    refused(
+        &mut stream,
+        &store,
+        "an event nested past the decoder's bound",
+    )
+    .await;
 }
 
 #[tokio::test]

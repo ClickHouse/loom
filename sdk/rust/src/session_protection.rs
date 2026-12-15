@@ -63,45 +63,28 @@ impl<T: SessionProtectionStore + ?Sized> SessionProtectionStore for Arc<T> {
 const WALK_NODES: usize = 10_000;
 /// The bytes of text blocks one answer's walk reads.
 const WALK_TEXT_BYTES: usize = 4 * 1024 * 1024;
-/// The arrays and objects one answer, event or text block object may hold inside one another.
-const DEPTH: usize = 512;
 
-/// One answer, event or text block object as JSON, decoded as `T`: no more than
-/// `DEPTH` arrays and objects inside one another, and an escape for half of a
-/// surrogate pair read as U+FFFD. The decoder refuses bytes that are not UTF-8, a
-/// byte order mark and anything after the value, and keeps a number of any length.
+/// One answer, event or text block object as JSON, decoded as `T`, with an escape for
+/// half of a surrogate pair read as U+FFFD. The decoder refuses bytes that are not
+/// UTF-8, a byte order mark, anything after the value and arrays and objects nested
+/// past its own bound, and keeps a number of any length.
 pub(crate) fn decode_answer<T: DeserializeOwned>(raw: &[u8]) -> serde_json::Result<T> {
-    let text = bounded(raw)?;
-    let mut decoder = serde_json::Deserializer::from_slice(&text);
-    // `bounded` counted the nesting; the decoder's own count stops at 128.
-    decoder.disable_recursion_limit();
-    let value = T::deserialize(&mut decoder)?;
-    decoder.end()?;
-    Ok(value)
+    serde_json::from_slice(&without_lone_surrogates(raw))
 }
 
 /// The bytes of one answer as the decoder is given them, after one pass that tracks
-/// whether it is inside a string. Outside a string it counts the arrays and objects
-/// open at once and fails past `DEPTH`. Inside a string it overwrites the four digits
-/// of an escape for half of a surrogate pair with `fffd`, in a copy taken at the first
-/// such escape: the escape for U+FFFD is as long as the one it replaces, so no byte
-/// moves. Everything else is left to the decoder.
-fn bounded(raw: &[u8]) -> serde_json::Result<Cow<'_, [u8]>> {
+/// whether it is inside a string. Inside a string it overwrites the four digits of an
+/// escape for half of a surrogate pair with `fffd`, in a copy taken at the first such
+/// escape: the escape for U+FFFD is as long as the one it replaces, so no byte moves.
+/// Everything else is left to the decoder.
+fn without_lone_surrogates(raw: &[u8]) -> Cow<'_, [u8]> {
     let mut text = Cow::Borrowed(raw);
-    let mut depth = 0_usize;
     let mut in_string = false;
     let mut at = 0;
     while let Some(&byte) = raw.get(at) {
         at += 1;
         match (in_string, byte) {
             (_, b'"') => in_string = !in_string,
-            (false, b'[' | b'{') => {
-                depth += 1;
-                if depth > DEPTH {
-                    return Err(serde::de::Error::custom("nested too deep"));
-                }
-            }
-            (false, b']' | b'}') => depth = depth.saturating_sub(1),
             (true, b'\\') => {
                 // A backslash takes the byte after it with it.
                 let digits = at + 1;
@@ -119,7 +102,7 @@ fn bounded(raw: &[u8]) -> serde_json::Result<Cow<'_, [u8]>> {
             _ => {}
         }
     }
-    Ok(text)
+    text
 }
 
 /// The value of the four hex digits, of either case, that an escape holds at `at`.
@@ -199,9 +182,9 @@ impl SessionProtection {
     /// Check one answer for the mirrored mark before any of its bytes reach the
     /// caller. A marked answer is released only after the store confirms the
     /// protected state. An answer that cannot be checked (a body that is not one JSON
-    /// object, one whose arrays and objects nest more than 512 deep, a mark that is
-    /// not a Boolean) marks the store and is withheld. An escape for half of a
-    /// surrogate pair is read, as U+FFFD.
+    /// object, one whose arrays and objects nest past the decoder's bound, a mark
+    /// that is not a Boolean) marks the store and is withheld. An escape for half of
+    /// a surrogate pair is read, as U+FFFD.
     pub(crate) async fn observe(&self, status: u16, body: &[u8]) -> Result<(), Error> {
         if body.is_empty() {
             return match status {
@@ -469,8 +452,23 @@ mod tests {
         }
     }
 
-    /// Every vector has the outcome every Loom client gives it. The file is read at
-    /// run time from the repository, and a missing or empty file fails.
+    /// The arrays and objects the decoder reads inside one another. It refuses an
+    /// answer that holds one more.
+    const DECODER_DEPTH: usize = 127;
+
+    /// The shared rows this client withholds and the other clients read, each with
+    /// the reason.
+    const WITHHELD_BY_THIS_CLIENT: [(&str, &str); 2] = [
+        ("body-nested-512", "nested past the decoder's bound"),
+        (
+            "body-text-nested-512",
+            "its text block's object is nested past the decoder's bound",
+        ),
+    ];
+
+    /// Every vector has the outcome every Loom client gives it, but for the rows of
+    /// `WITHHELD_BY_THIS_CLIENT`, each withheld with one mark. The file is read at run
+    /// time from the repository, and a missing or empty file fails.
     #[tokio::test]
     async fn the_shared_vectors_give_each_outcome() {
         let path = concat!(
@@ -495,15 +493,27 @@ mod tests {
                 vector.name,
                 vector.expect
             );
+            let withheld = WITHHELD_BY_THIS_CLIENT
+                .iter()
+                .any(|(name, _)| *name == vector.name);
+            assert!(
+                !withheld || vector.expect != "refused",
+                "{}: every client withholds it",
+                vector.name
+            );
+            let expect = if withheld { "refused" } else { &vector.expect };
             let outcome = vector.outcome().await;
-            if outcome != vector.expect {
-                differing.push(format!(
-                    "{}: {outcome}, want {}",
-                    vector.name, vector.expect
-                ));
+            if outcome != expect {
+                differing.push(format!("{}: {outcome}, want {expect}", vector.name));
             }
         }
         assert!(differing.is_empty(), "{differing:#?}");
+        for (name, reason) in WITHHELD_BY_THIS_CLIENT {
+            assert!(
+                names.contains(name),
+                "{name} ({reason}) is not a shared row"
+            );
+        }
     }
 
     /// A store of atomics for the cases that call the latch directly.
@@ -535,9 +545,10 @@ mod tests {
     }
 
     /// What is this client's own in how `serde_json`, built as this crate builds it,
-    /// reads a body: a mark written twice in one object is read as its last value, and
-    /// an object whose first key is the decoder's number key is a number. Each row
-    /// that is not one JSON object is withheld and marks.
+    /// reads a body: a mark written twice in one object is read as its last value, the
+    /// depth is bounded while the body is parsed, so every value of a key written
+    /// twice counts, and an object whose first key is the decoder's number key is a
+    /// number. Each row that cannot be checked is withheld and marks.
     #[tokio::test]
     async fn a_repeated_mark_and_the_decoders_number_key_are_read_as_pinned() {
         let number = "$serde_json::private::Number";
@@ -551,6 +562,16 @@ mod tests {
                 "a repeated mark reads as its last value",
                 br#"{"mirrored": false, "mirrored": true}"#.to_vec(),
                 Some(true),
+            ),
+            (
+                "a key written twice whose first value nests past the decoder's bound",
+                format!(
+                    r#"{{"a": {}{}, "a": 0}}"#,
+                    "[".repeat(DECODER_DEPTH),
+                    "]".repeat(DECODER_DEPTH)
+                )
+                .into_bytes(),
+                None,
             ),
             // The decoder reads an object whose first key is its number key as a
             // number, which is not an object, and refuses a second key after it.
@@ -595,28 +616,92 @@ mod tests {
         }
     }
 
-    /// The decoder recurses once for each array or object, to the `DEPTH` the pass
-    /// before it allows. A decode that needs more stack than a thread Rust spawns has
-    /// by default kills the test process.
+    /// One JSON object whose arrays and objects nest exactly `levels` deep: under the
+    /// outermost object come arrays, objects, or the two in turn.
+    fn nested(shape: &str, levels: usize) -> String {
+        let (mut open, mut close) = (String::new(), Vec::new());
+        for level in 0..levels {
+            let object = match shape {
+                "arrays" => level == 0,
+                "objects" => true,
+                _ => level % 2 == 0,
+            };
+            open.push_str(if object { r#"{"a":"# } else { "[" });
+            close.push(if object { '}' } else { ']' });
+        }
+        format!("{open}0{}", close.iter().rev().collect::<String>())
+    }
+
+    /// The decoder reads `DECODER_DEPTH` arrays and objects inside one another and
+    /// refuses one more, in a body, in a stream event and in the object a text block
+    /// holds. The refusal is the client's withheld error after one mark.
+    #[tokio::test]
+    async fn an_answer_is_read_to_the_decoders_bound_and_withheld_past_it() {
+        let in_a_text_block =
+            |object: String| json!({"content": [{"type": "text", "text": object}]});
+        for shape in ["arrays", "objects", "arrays and objects in turn"] {
+            for (levels, read) in [(DECODER_DEPTH, true), (DECODER_DEPTH + 1, false)] {
+                let answer = nested(shape, levels);
+                let decoded = decode_answer::<Value>(answer.as_bytes());
+                assert_eq!(decoded.is_ok(), read, "{shape} nested {levels}");
+                for route in ["a body", "a stream event", "a text block's object"] {
+                    let (store, protection) = latch();
+                    let observed = match route {
+                        "a body" => protection.observe(200, answer.as_bytes()).await,
+                        "a stream event" => protection.observe_event(&answer).await,
+                        _ => {
+                            let body = in_a_text_block(answer.clone()).to_string();
+                            protection.observe(200, body.as_bytes()).await
+                        }
+                    };
+                    let marks = store.marks.load(Ordering::SeqCst);
+                    let case = format!("{shape} nested {levels} in {route}");
+                    if read {
+                        assert!(observed.is_ok(), "{case}");
+                        assert_eq!(marks, 0, "{case}");
+                    } else {
+                        assert!(
+                            matches!(observed, Err(Error::SessionProtectionUnavailable)),
+                            "{case}"
+                        );
+                        assert_eq!(marks, 1, "{case}");
+                        assert!(store.protected.load(Ordering::SeqCst), "{case}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The decoder recurses once for each array or object, to its own bound. The
+    /// deepest answer it reads decodes on a thread of 512 KiB, and a deeper one is an
+    /// error there: a decode that needs more stack kills the test process.
     #[test]
-    fn the_deepest_answer_decodes_on_a_two_mebibyte_stack() {
-        let nested = |open: &str, innermost: &str, close: &str| {
-            let levels = DEPTH - 1;
-            format!("{}{innermost}{}", open.repeat(levels), close.repeat(levels))
+    fn the_deepest_answer_decodes_on_a_stack_of_512_kib() {
+        let nested = |open: &str, innermost: &str, close: &str, levels: usize| {
+            let around = levels - 1;
+            format!("{}{innermost}{}", open.repeat(around), close.repeat(around))
         };
-        let bodies = [
-            nested("[", "[]", "]"),
-            nested(r#"{"a":"#, "{}", "}"),
-            nested(r#"{"a":0,"b":"#, "{}", "}"),
+        let shapes = [
+            ("[", "[]", "]"),
+            (r#"{"a":"#, "{}", "}"),
+            (r#"{"a":0,"b":"#, "{}", "}"),
         ];
         let decode = std::thread::Builder::new()
-            .stack_size(2 * 1024 * 1024)
+            .stack_size(512 * 1024)
             .spawn(move || {
-                for body in bodies {
+                for (open, innermost, close) in shapes {
+                    let deepest = nested(open, innermost, close, DECODER_DEPTH);
                     let value: Value =
-                        decode_answer(body.as_bytes()).expect("an answer at the bound");
+                        decode_answer(deepest.as_bytes()).expect("an answer at the bound");
                     assert!(value.is_array() || value.is_object());
                     drop(value);
+                    for levels in [DECODER_DEPTH + 1, 100_000] {
+                        let deeper = nested(open, innermost, close, levels);
+                        assert!(
+                            decode_answer::<Value>(deeper.as_bytes()).is_err(),
+                            "{open} nested {levels}"
+                        );
+                    }
                 }
             })
             .expect("a thread");
@@ -624,16 +709,15 @@ mod tests {
     }
 
     #[test]
-    fn the_pass_before_the_parse_bounds_depth_and_rewrites_unpaired_escapes() {
-        // Brackets and an escaped quote inside a string: one object, and nothing more.
-        let brackets_in_a_string = r#"{"a]}[{":"[[[\"]"}"#;
-        // A pair, an escaped backslash before text, and that string: the caller's bytes.
+    fn the_pass_before_the_parse_rewrites_unpaired_escapes() {
+        // A pair, an escaped backslash before text, and brackets and an escaped quote
+        // inside a string: the caller's bytes.
         for kept in [
             r#"["\ud83d\ude00"]"#,
             r#"["\\ud800"]"#,
-            brackets_in_a_string,
+            r#"{"a]}[{":"[[[\"]"}"#,
         ] {
-            let passed = bounded(kept.as_bytes()).unwrap();
+            let passed = without_lone_surrogates(kept.as_bytes());
             assert!(matches!(passed, Cow::Borrowed(_)), "{kept}");
             assert_eq!(&*passed, kept.as_bytes(), "{kept}");
         }
@@ -644,19 +728,8 @@ mod tests {
             (r#"["\ud800x\udc00"]"#, r#"["\ufffdx\ufffd"]"#),
             (r#"["\ud83d\ud83d\ude00"]"#, r#"["\ufffd\ud83d\ude00"]"#),
         ] {
-            let passed = bounded(unpaired.as_bytes()).unwrap();
+            let passed = without_lone_surrogates(unpaired.as_bytes());
             assert_eq!(&*passed, rewritten.as_bytes(), "{unpaired}");
-        }
-        for (open, innermost, close) in [
-            ("[", "[]", "]"),
-            (r#"{"a":"#, "{}", "}"),
-            ("[", brackets_in_a_string, "]"),
-        ] {
-            let nested = |levels: usize| {
-                format!("{}{innermost}{}", open.repeat(levels), close.repeat(levels))
-            };
-            assert!(bounded(nested(DEPTH - 1).as_bytes()).is_ok(), "{open}");
-            assert!(bounded(nested(DEPTH).as_bytes()).is_err(), "{open}");
         }
     }
 
