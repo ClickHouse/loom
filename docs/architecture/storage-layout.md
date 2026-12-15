@@ -609,13 +609,13 @@ read-your-writes alike.
 
 ### Leases
 
-`leases (name)` takes the lease and claim keys of `loom._migration_lock`: in Postgres mode
-every lease and claim `server/core/leases.py` takes but `keeper_holding`'s is a row, the
-provider configuration lock (`server/insights/store/provider_lock.py`) among them. Other
-keys stay in the KeeperMap: the boot migrator's and the workers supervisor's
-(`server/core/schema/migrate_lease.py`), the storage authority's first-boot claim, which a
-replica configured for either authority contends for (`leases.keeper_holding`), the key a
-request writes to prove `knowledge_mirror_latch` absent
+`leases (name)` holds, in Postgres mode, every lease and claim `server/core/leases.py` takes
+but `keeper_holding`'s, the provider configuration lock
+(`server/insights/store/provider_lock.py`) among them. The other keys of
+`loom._migration_lock` stay in the KeeperMap: the boot migrator's and the workers
+supervisor's (`server/core/schema/migrate_lease.py`), the storage authority's first-boot
+claim, which a replica configured for either authority contends for
+(`leases.keeper_holding`), a knowledge mirror latch proof's own key
 (`server/knowledge/store/mirror_latch.py`), and the cell probe's nonce key `cell-probe`
 ([how a table moves](#how-a-table-moves)). The KeeperMap `task_leases` and
 `agent_run_claims` become columns and keys of the rows they guard ([merges and
@@ -954,7 +954,7 @@ deletion names its table here too (`tests/unit/test_storage_layout_rows.py`).
 | `namespace_write_keys` (KeeperMap), `namespace_write_marks`                                                                    | Postgres `write_marks (org, namespace, surface)`                                                                                                                                                                                                                              | none                                                                                                                                                                                                                                                                                                       |
 | `graph_projections` (KeeperMap)                                                                                                | Postgres `graph_inflight`, `graph_writes`                                                                                                                                                                                                                                     | none; moved ahead of the waves ([rolling upgrades](rolling-upgrades.md), rule 246)                                                                                                                                                                                                                         |
 | KeeperMap `task_leases`, `agent_run_claims`                                                                                    | columns and keys of the rows they guard                                                                                                                                                                                                                                       | none                                                                                                                                                                                                                                                                                                       |
-| the keys of `_migration_lock` but those that stay in the KeeperMap ([leases](#leases))                                         | Postgres `leases`                                                                                                                                                                                                                                                             | none; moved ahead of the waves                                                                                                                                                                                                                                                                             |
+| the keys of `_migration_lock`                                                                                                  | where [leases](#leases) places them                                                                                                                                                                                                                                           | none                                                                                                                                                                                                                                                                                                       |
 | `knowledge_ingest_cancels`                                                                                                     | deleted: replaced by `knowledge_jobs.cancel_requested_at`                                                                                                                                                                                                                     | retires by rolling-upgrades rule 8                                                                                                                                                                                                                                                                         |
 
 Checked and kept: `memory` against `memory_embeddings` (`memory` is about 91 B per row
