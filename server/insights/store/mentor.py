@@ -32,7 +32,8 @@ _SCOPE = "org = {org:String} AND namespace = {ns:String}"
 _WIN = "ts >= now() - INTERVAL {win:UInt32} SECOND"
 # The inspectors' calls (`INSPECTOR_CONSUMERS`) look at a namespace on a person's
 # behalf; they are not the agent's own use of Loom. Nor is the
-# memories-only pack an MCP `initialize` runs for it (`STARTUP_RECALL_CONSUMER`).
+# memories-only pack an MCP `initialize` runs for it (`STARTUP_RECALL_CONSUMER`), except
+# for a token whose consumer claim its row carries instead.
 _NOT_AGENT_CONSUMERS = [*INSPECTOR_CONSUMERS, STARTUP_RECALL_CONSUMER]
 _AGENT_CALL = "consumer NOT IN {inspectors:Array(String)}"
 _LEDGER_AGENT = (

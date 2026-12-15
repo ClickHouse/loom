@@ -741,6 +741,8 @@ def test_a_raising_or_slow_recall_leaves_the_handshake_as_it_was(
     answer, _ = _recall("core", call=raising if how == "raising" else slow)
     assert answer["result"]["instructions"] == "RULES"
     assert cancelled == ([True] if how == "slow" else [])
+    # Neither holds the key: the next handshake runs its own recall.
+    assert len(_recall("core")[1]) == 1
 
 
 def test_only_an_answered_recall_holds_its_key() -> None:

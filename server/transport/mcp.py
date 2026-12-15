@@ -36,7 +36,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
-from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import ExitStack
 from functools import partial
 from typing import Any
@@ -655,7 +655,7 @@ async def _with_startup_recall(
     auth: Any,
     toolset: str | None,
     client_name: str | None,
-    call: Callable[[dict[str, Any]], Coroutine[Any, Any, dict[str, Any] | None]],
+    call: Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]],
 ) -> dict[str, Any] | None:
     """Every answer but a `tools/call`'s passes here. `initialize`'s ``answer`` gains the
     default workspace's pinned and newest memories after its instructions, so a connection
@@ -678,12 +678,13 @@ async def _with_startup_recall(
     if "coding" in parts or not parts & _RECALL_TOOLSETS:
         return answer
 
-    async def recall() -> dict[str, Any] | None:
+    async def recall() -> str:
+        """The rendered pack, or "" when there is none to add."""
         request_work.restart_request_clock()  # its row times the recall, not the primer
-        mark_startup_recall()  # opens no session run and bills no request
+        mark_startup_recall()  # opens no session run, bills no request, gets no hint
         namespace = str(((await _caller_defaults(auth)) or {}).get("namespace") or "")
         key = (
-            str(auth.org),
+            str(caller_org(auth) or ""),
             str(auth.subject),
             str(auth.token_id or ""),
             str(client_name),
@@ -691,29 +692,29 @@ async def _with_startup_recall(
         )
         # With no default namespace the pack would be refused for naming none.
         if not namespace or _RECALLED.get(key):
-            return None
+            return ""
         _RECALLED.put(key, True)
         answered = False
         try:
             reply = await call(copy.deepcopy(_STARTUP_RECALL_CALL))
-            result = (reply or {}).get("result")
-            answered = isinstance(result, dict) and not result.get("isError")
-            return reply
+            got = (reply or {}).get("result")
+            if not isinstance(got, dict) or got.get("isError"):
+                return ""
+            answered = True
+            content = got.get("structuredContent")
+            return str(content.get("rendered") or "") if isinstance(content, dict) else ""
         finally:
             if not answered:
                 _RECALLED.pop(key)
 
     try:
-        reply = await asyncio.wait_for(asyncio.create_task(recall()), _RECALL_WAIT_S)
+        rendered = await asyncio.wait_for(asyncio.create_task(recall()), _RECALL_WAIT_S)
     except TimeoutError:
         log.info("startup recall left out: still running after %ss", _RECALL_WAIT_S)
         return answer
     except Exception as e:  # noqa: BLE001 — the handshake never fails on its recall
         log.warning("startup recall left out: %s: %s", type(e).__name__, e)
         return answer
-    recalled = (reply or {}).get("result") or {}
-    content = {} if recalled.get("isError") else recalled.get("structuredContent") or {}
-    rendered = content.get("rendered") if isinstance(content, dict) else None
     if rendered:
         result["instructions"] += (
             "\n\n**Recalled at session start** (this workspace's pinned and newest memories, "

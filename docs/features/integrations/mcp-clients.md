@@ -35,8 +35,9 @@ returns it on demand. The primer is the Loom rules and the caller's profile. On 
 `core`, `atomic`, `readonly` and `all` toolsets, the `initialize` instructions then list up
 to five of the default namespace's pinned and newest memories that the token may read, so
 the first turn can start from them; `loom_activate` does not repeat them. A second
-connection of the same token and client within five minutes of one that got them, which
-a client that opens a session for every tool call makes, gets none. The primer holds
+connection of the same token and client to the same server process within five minutes of
+one that got them, which a client that opens a session for every tool call makes, gets
+none. The primer holds
 no [namespace guide](../namespaces-and-sharing.md#a-namespaces-guide), which a session reads
 in a pack (`loom_context_pack`, its `namespace_guide` section) or with
 `namespace.guide_get`. Loom still records an implicit run per MCP session and names the
