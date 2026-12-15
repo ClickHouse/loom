@@ -300,8 +300,8 @@ def admitted_scope() -> tuple[str, str] | None:
 def note_row_namespace(org: str, namespace: str) -> None:
     """Note the (org, namespace) a handler's check just admitted the caller on as the
     namespace of the row this call acts on. Called only where that check passed
-    (`authz.row_in_scope`, `id_namespace.namespace_for_id`); a later note replaces an
-    earlier one."""
+    (`authz.row_in_scope`, `id_namespace.namespace_for_id` and the past-time lookup of
+    `memory.get_by_id`); a later note replaces an earlier one."""
     bag = _current.get()
     if bag is not None:
         bag.row_namespace = (org, namespace)
