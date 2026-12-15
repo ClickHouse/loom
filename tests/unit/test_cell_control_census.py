@@ -225,7 +225,7 @@ GENERIC_SQL_EXCLUSIONS = {
         ("redeclare_statements", "ALTER TABLE", "loom.{table}"): 2
     },
     "server/core/vectors/index/state.py": {
-        ("sql", "INSERT INTO", "{t}"): 5,
+        ("sql", "INSERT INTO", "{t}"): 6,
         ("write_layered_sql", "INSERT INTO", "{t}"): 1,
     },
     # Each namespace's Postgres write stamp, only ever raised.
@@ -264,10 +264,6 @@ GENERIC_SQL_EXCLUSIONS = {
         ("backfill_step", "UPDATE", "{set_clause}"): 1
     },
     "server/erasure/workers/retention_restamp.py": {("_submit", "UPDATE", "{set_clause}"): 1},
-    # The Postgres regression-suite tables, a fixed list (`suites.PG_TABLES`, knowledge domain).
-    "server/erasure/store/steps_ledgers.py": {
-        ("_erase_suites_locked", "DELETE FROM", "{pg_table}"): 1
-    },
     "server/knowledge/store/pg_suites.py": {
         ("_insert_sql", "INSERT INTO", "{table}"): 1,
     },
@@ -279,10 +275,27 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     "server/core/authority_copy.py": {("_forget", "DELETE FROM", "loom.{table}"): 1},
     # Worker metadata erasure binds the scope and iterates a fixed list of worker metadata
-    # tables; an erasure page deletes its memories' rows of a fixed list of memory tables.
+    # tables; the suites step, the Postgres regression-suite tables (`suites.PG_TABLES`).
     "server/erasure/store/steps_pg.py": {
         ("_delete_worker_metadata", "DELETE FROM", "{table}"): 1,
-        ("_delete_followers", "DELETE FROM", "loom.{t}"): 1,
+        ("delete_pg_suites_by_namespace", "DELETE FROM", "{table}"): 1,
+    },
+    # An erasure page's or a decision purge's memories, in a fixed list of memory tables
+    # (`FOLLOWERS`).
+    "server/memory/domain/pg_followers.py": {
+        ("delete_followers_sql", "DELETE FROM", "loom.{t}"): 1,
+    },
+    # The privacy purges over their fixed lists of tables (`PURGED_TABLES`,
+    # `DECISION_PURGE_TABLES`), and the removal records' own table by key.
+    "server/knowledge/store/document_purge.py": {("_purge_slice", "DELETE FROM", "{table}"): 2},
+    "server/knowledge/store/document_removals.py": {
+        ("delete_finished", "DELETE FROM", "{TABLE}"): 1
+    },
+    "server/memory/store/decision_purge.py": {
+        ("delete_rows", "DELETE FROM", "{table}"): 1,
+        ("delete_graph", "DELETE FROM", "{table}"): 1,
+        ("delete_links", "DELETE FROM", "{table}"): 1,
+        ("delete_after_graph", "DELETE FROM", "{table}"): 1,
     },
     # A user erasure's alias map rows: a mention whose canonical name the erasure removes
     # is mapped as itself first (`_KEEP_MEMBERS`, a module constant).

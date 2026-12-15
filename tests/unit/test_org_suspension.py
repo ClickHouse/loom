@@ -302,7 +302,8 @@ async def test_a_held_refusal_is_dropped_when_it_no_longer_fits(
     clock = ManualClock(t=time.monotonic())
     monkeypatch.setattr(ttl_cache, "time", clock)  # not time.monotonic: asyncio reads that
     # Before the cache's TTL, as a grant's exp (its last mint plus 30 days) usually is.
-    exp = int(time.time()) + 600
+    start = time.time()
+    exp = int(start) + 600
     counted = await _saved(session, monkeypatch, exp=exp)
     with pytest.raises(oauth.OrgSuspendedGrantError):
         await oauth._refresh_token_grant(FORM)
@@ -310,7 +311,9 @@ async def test_a_held_refusal_is_dropped_when_it_no_longer_fits(
     if change == "client":
         form["client_id"] = "another-client"
     elif change == "expired":  # the held entry lives until the grant's exp, not the cache's TTL
-        clock.advance(exp - time.time() + 1)
+        # The put reads the wall clock after `start`, so this passes its expiry however
+        # long the refusal took.
+        clock.advance(exp - start + 1)
         monkeypatch.setattr(time, "time", lambda: exp + 1)
     else:  # the org_delete job erases the org's grant rows while the org is deleting
         cell_states["acme"] = org_names.DELETING

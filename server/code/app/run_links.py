@@ -22,6 +22,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
 from server.auth.authz import row_reach
+from server.code.api.models_common import CodeDecisionRef
 from server.code.app.repo_scope import (
     namespace_repo_tag,
     readable_repo_namespace,
@@ -57,7 +58,7 @@ from server.memory.domain.provenance import source_class_for
 from server.observability import degradations, metrics
 from server.operations.base import Role
 from server.settings import settings
-from server.tasks.api.models_run import RunCode, RunCommit, RunPending, RunPr
+from server.tasks.api.models_run import LinkedRun, RunCode, RunCommit, RunPending, RunPr
 from server.tasks.app.linked_runs import LinkedViews, views_for_links
 from server.tasks.app.run import run_sessions
 from server.workers import pass_context
@@ -555,6 +556,33 @@ async def linked_runs_in(
             return LinkedViews({}, 0, ())
         span_attrs(sp, results=sum(map(len, views.by_pr.values())))
     return views
+
+
+def run_decision_refs(
+    runs: Iterable[LinkedRun], seen: set[tuple[str, str]], limit: int
+) -> list[dict[str, Any]]:
+    """The decisions `runs` recorded as `CodeDecisionRef` dumps (`via: run`, in the run's
+    namespace), runs in their order and each run's newest first, at most `limit`. A
+    (namespace, key) in `seen` is left out; each one listed is added to it."""
+    out: list[dict[str, Any]] = []
+    for run in runs:
+        for d in run.decisions or ():
+            key = (run.namespace, d.memory_key)
+            if key in seen:
+                continue
+            if len(out) >= limit:
+                return out
+            seen.add(key)
+            line = f"{d.scenario} -> {d.outcome}" if d.outcome else d.scenario
+            ref = CodeDecisionRef(
+                memory_key=d.memory_key,
+                namespace=run.namespace,
+                line=line[:300],
+                via="run",
+                run_id=run.run_id,
+            )
+            out.append(ref.model_dump())
+    return out
 
 
 # ------------------------------------------------------------------ worker

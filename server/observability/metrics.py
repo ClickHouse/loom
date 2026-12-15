@@ -78,6 +78,7 @@ _hidden_reads: Any = None
 _hidden_spans_stale: Any = None
 _person_only_refusals: Any = None
 _hidden_recheck: Any = None
+_document_purge: Any = None
 _turn_map_writes: Any = None
 _enumeration_shaped: Any = None
 _attribute_tagged: Any = None
@@ -157,6 +158,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_memory_instruments(meter)
         _init_anchor_instruments(meter)
         _init_hidden_text_instruments(meter)
+        _init_document_purge_instruments(meter)
         _init_discussion_instruments(meter)
         _init_procedure_instruments(meter)
         _init_run_instruments(meter)
@@ -380,6 +382,18 @@ def _init_anchor_instruments(meter: Any) -> None:
     _anchor_marks_cleared = meter.create_counter(
         name="loom.knowledge.anchor_marks_cleared",
         description="Parts of document section marks closed, by how",
+        unit="1",
+    )
+
+
+def _init_document_purge_instruments(meter: Any) -> None:
+    """The instrument of the purge of documents removed for privacy."""
+    global _document_purge
+    _document_purge = meter.create_counter(
+        name="loom.knowledge.purge",
+        description="Documents removed for privacy that a knowledge_document_purge pass "
+        "handled, by outcome: purged (every version and copy gone), left (rows still "
+        "readable, purged again at a later pass)",
         unit="1",
     )
 
@@ -1258,6 +1272,18 @@ def record_hidden_marked(reasons: Mapping[tuple[str, bool], int]) -> None:
         pass
 
 
+def record_document_purge(*, purged: int, left: int) -> None:
+    """Count one purge batch's documents by outcome."""
+    if _document_purge is None:
+        return
+    try:
+        for outcome, n in (("purged", purged), ("left", left)):
+            if n:
+                _document_purge.add(n, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def record_hidden_read(*, op: str, stale: bool) -> None:
     """One read of hidden text: a person's opted-in read, or (`stale`) a document whose
     stored spans did not verify."""
@@ -1408,8 +1434,8 @@ def record_run_progress(*, part: str, accepted: bool) -> None:
 
 @public_only
 def record_run_active_rows(states: Mapping[str, int], *, tier: str) -> None:
-    """Count the runs of one `tier` that one run.active call answers, `states` by their
-    state."""
+    """Count the runs of one `tier` (`full`, `presence`) that one run.active call
+    answers, `states` by their state."""
     if _run_active_rows is None:
         return
     try:
@@ -1422,7 +1448,7 @@ def record_run_active_rows(states: Mapping[str, int], *, tier: str) -> None:
 @public_only
 def record_run_intent_overlap(*, kind: str, tier: str) -> None:
     """Count one overlap run.intent answered, by kind (`same_path`, `same_symbol`,
-    `radius`) and tier (`full`)."""
+    `radius`) and the other run's tier (`full`, `presence`, `hidden`)."""
     if _run_intent_overlaps is None:
         return
     try:

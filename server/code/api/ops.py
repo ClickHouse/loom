@@ -5,6 +5,7 @@ The only module here that imports handlers; the model modules stay free of them.
 
 from __future__ import annotations
 
+from server.code.api.models_branch import CodeBranchDiffInput, CodeBranchDiffOutput
 from server.code.api.models_context import (
     CodeContextPackInput,
     CodeContextPackOutput,
@@ -34,6 +35,8 @@ from server.code.api.models_history import (
     CodeBisectCandidatesOutput,
     CodeBlameRangeInput,
     CodeBlameRangeOutput,
+    CodeCatchUpInput,
+    CodeCatchUpOutput,
     CodeFirstBuildInput,
     CodeFirstBuildOutput,
     CodeHistoryInput,
@@ -143,6 +146,8 @@ from server.code.app.backport import handle_code_backport_gap
 from server.code.app.backport_gaps import handle_code_backport_gaps
 from server.code.app.bisect import handle_code_bisect_candidates
 from server.code.app.blame import handle_code_blame_range
+from server.code.app.branch_diff import handle_code_branch_diff
+from server.code.app.catch_up import handle_code_catch_up
 from server.code.app.changed_paths import handle_code_changed_paths
 from server.code.app.citations import handle_code_verify_citations
 from server.code.app.context import (
@@ -339,6 +344,28 @@ OPERATIONS: list[Operation] = [
         required_role=Role.VIEWER,
         skip_namespace_authz=True,
         row_scoped=True,
+    ),
+    # Gated in the handler, as code.why. A read; with `remember` it keeps the caller's
+    # position as a read receipt, the kind of row a memory read writes too.
+    Operation(
+        name="code.catch_up",
+        maturity="experimental",
+        input_model=CodeCatchUpInput,
+        output_model=CodeCatchUpOutput,
+        handler=handle_code_catch_up,
+        idempotent=True,
+        required_role=Role.VIEWER,
+        skip_namespace_authz=True,
+        row_scoped=True,
+    ),
+    Operation(
+        name="code.branch.diff",
+        maturity="experimental",
+        input_model=CodeBranchDiffInput,
+        output_model=CodeBranchDiffOutput,
+        handler=handle_code_branch_diff,
+        idempotent=True,
+        required_role=Role.VIEWER,
     ),
     Operation(
         name="code.setting_facts",

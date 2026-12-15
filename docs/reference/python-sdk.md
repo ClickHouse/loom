@@ -367,6 +367,16 @@ What an agent framework holds between turns:
   and `namespace` are sent only when given, so the server reads the deployment's code
   namespace by default. Read `verdict` and `causes`
   ([why a line exists](../features/code-index/history-and-prs.md#why-a-line-exists)).
+- `await bot.code.catch_up(prefix=..., since="last", remember=False)` asks
+  [`code.catch_up`](operations/code.md#codecatch_up) what merged in an area since your
+  last catch-up there: the merged pull requests that changed the folder (`prefix`, `/`
+  for the whole repository), the file (`path`) or the files that define a `symbol`, by
+  module, each with the runs you can read linked to it. Name exactly one scope
+  (`ValueError` otherwise). `since` is `last`, a date, a date and time, an answer's
+  `next_since` or a commit; `remember=True` keeps the newest pull request listed as your
+  position, so pass it only when the person asks to mark the area as read. `repo`,
+  `until` and `namespace` are sent only when given
+  ([catch up on an area](../features/code-index/history-and-prs.md#catch-up-on-an-area)).
 - `bot.run_scope(goal=...)` is an `async with` block that begins a run, stamps
   its `run_id` on the writes inside and labels every call inside with it (the
   `X-Loom-Run-Id` header, not a filter, so a call to an op whose input has no `run_id`
@@ -407,7 +417,10 @@ What an agent framework holds between turns:
   of the agent's namespace and of the `namespaces` named, each with its `state`,
   `reason` and checks, the caller's own first; `mine`, `repos`, `actors`, `clients`,
   `task_id` and `closed_within_seconds` narrow it, and each is sent only when set
-  ([active runs](../features/runs.md#active-runs)).
+  ([active runs](../features/runs.md#active-runs)). `my_repos=True` adds the presence of
+  other namespaces' runs in the repositories of the caller's own runs, which `repos`
+  adds for the ones it names ([who sees a run](../features/runs.md#who-sees-a-run)), and
+  `with_intents=True` each run's files and overlaps.
 - `q = await scope.ask(question, options, recommended=...)` asks a person on the scope's
   run (`question.ask`) and returns a `Question`; `await q.wait(timeout_s=None)` polls,
   each poll sending the question's `inbox`, until the question is answered, settled by a

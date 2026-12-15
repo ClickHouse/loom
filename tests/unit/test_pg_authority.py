@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import itertools
 import json
+import logging
 import math
 import re
 import time
@@ -889,6 +890,42 @@ def test_the_knowledge_erasure_locks_heads_in_the_commits_order() -> None:
     assert steps_pg._KNOWLEDGE_KEY_ORDER == pg_documents._KEY_ORDER
 
 
+def test_both_deletions_of_memories_share_their_followers_and_content_keys() -> None:
+    """The erasure page and the decision purge delete the same follower tables, the
+    revisions' unconfirmed markers and the content keys with a memory's last row: one
+    statement text, kept once, and every table it names in the purge's coverage map
+    (tests/integration/test_decision_purge.py shows the purge deletes the markers)."""
+    from server.erasure.store import steps_pg
+    from server.memory.domain import pg_followers
+    from server.memory.store import decision_purge
+
+    assert pg_followers.FOLLOWERS == ("memory_journal", "memory_vector_stage", "memory_redactions")
+    assert steps_pg.delete_followers_sql is pg_followers.delete_followers_sql
+    assert steps_pg.DELETE_CONTENT_KEYS_SQL is pg_followers.DELETE_CONTENT_KEYS_SQL
+    assert steps_pg.evidence_cte is pg_followers.evidence_cte
+    assert steps_pg.UNMARKED_CTE is pg_followers.UNMARKED_CTE
+    for table in (*pg_followers.FOLLOWERS, "content_keys", "memory_unconfirmed"):
+        assert f"pg:loom.{table}" in decision_purge.DECISION_PURGE_TABLES
+
+
+def test_the_decision_purge_locks_heads_in_the_commits_order() -> None:
+    import inspect
+
+    source = inspect.getsource(pg_memory.delete_pg_memory_keys)
+    assert "{_KEY_ORDER}" in source
+    # heads, then generations, then deliveries: a commit's order
+    assert source.index("memory_current c WHERE") < source.index("scope_generations")
+    assert source.index("scope_generations") < source.index("FOR UPDATE OF d")
+
+
+def test_the_document_purge_locks_heads_in_the_commits_order() -> None:
+    import inspect
+
+    from server.knowledge.store import pg_documents
+
+    assert "{_KEY_ORDER} FOR UPDATE" in inspect.getsource(pg_documents._purge_by_uris)
+
+
 def test_the_exports_times_are_times_the_authority_stores() -> None:
     from server.erasure.store import exports
 
@@ -1316,6 +1353,30 @@ async def test_boot_refuses_by_the_configured_durability(monkeypatch: pytest.Mon
         await pg_profile.check_durability()
     monkeypatch.setattr(settings, "pg_durability", "local")
     assert (await pg_profile.check_durability()).warnings
+
+
+@pytest.mark.parametrize("granted", [True, False])
+@pytest.mark.asyncio
+async def test_boot_warns_when_the_role_cannot_read_another_roles_transactions(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, granted: bool
+) -> None:
+    """Without `pg_read_all_stats` Postgres hides another role's `xact_start`, so the
+    snapshot gauge would read a held snapshot as none: boot says so and goes on."""
+    from server.core import pg_profile
+
+    asked: list[str] = []
+
+    async def _fetchval(sql: str, *args: object) -> bool:
+        asked.append(sql)
+        return granted
+
+    monkeypatch.setattr(pg_profile.pg, "fetchval", _fetchval)
+    with caplog.at_level(logging.WARNING, logger=pg_profile.log.name):
+        assert await pg_profile.check_stats_grant() is granted
+    assert "'pg_read_all_stats'" in asked[0]
+    warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert bool(warned) is not granted
+    assert all("GRANT pg_read_all_stats" in w for w in warned)
 
 
 def test_a_lease_ends_its_margin_early(monkeypatch: pytest.MonkeyPatch) -> None:

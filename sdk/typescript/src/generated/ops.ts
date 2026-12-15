@@ -601,6 +601,81 @@ export interface CodeBlameRangeOutput {
   trace_run_id?: string;
 }
 
+export interface CodeBranchDiffInput {
+  org?: string;
+  namespace?: string;
+  agent?: string;
+  user_id?: string;
+  consumer?: string;
+  /** The namespace to compare `namespace` against, usually the trunk's. */
+  against: string;
+  /** Compare only the paths under this prefix; '' compares every indexed path. */
+  path_prefix?: string;
+  /** Also name the other readable namespaces of this repository that change the same definitions against the same base. */
+  overlaps?: boolean;
+  /** At most this many rows in each list of the answer (1..500). */
+  limit?: number;
+}
+
+export interface BranchDiffSide {
+  namespace: string;
+  git_branch?: string;
+  git_head: string;
+}
+
+export interface BranchDiffDivergence {
+  state?: string;
+  merge_base?: string;
+  ahead?: number;
+  behind?: number;
+  reason?: string;
+}
+
+export interface BranchDiffDefinition {
+  path: string;
+  qualified_name: string;
+  kind: string;
+  change: string;
+  reasons?: string[];
+  start_line?: number;
+  end_line?: number;
+  signature?: string;
+  base_start_line?: number;
+  base_end_line?: number;
+  base_signature?: string;
+}
+
+export interface BranchDiffOverlap {
+  namespace: string;
+  git_branch?: string;
+  git_head: string;
+  definitions?: Array<Record<string, unknown>>;
+  definitions_total?: number;
+}
+
+export interface CodeBranchDiffOutput {
+  compares?: string;
+  head?: BranchDiffSide | null;
+  base?: BranchDiffSide | null;
+  divergence?: BranchDiffDivergence | null;
+  heads_stable?: boolean;
+  files_added?: string[];
+  files_removed?: string[];
+  files_changed?: string[];
+  files_added_total?: number;
+  files_removed_total?: number;
+  files_changed_total?: number;
+  definitions?: BranchDiffDefinition[];
+  definitions_total?: number;
+  definitions_moved?: number;
+  definitions_complete?: boolean;
+  truncated?: boolean;
+  overlaps?: BranchDiffOverlap[];
+  overlaps_skipped?: Array<Record<string, string>>;
+  as_of?: Record<string, unknown>;
+  against_as_of?: Record<string, unknown>;
+}
+
 export interface CodeCalibrateInput {
   org?: string;
   namespace?: string;
@@ -791,6 +866,153 @@ export interface CodeCallersOutput {
   by_hop_counts?: Record<string, number>;
   candidate_sites?: CodeCandidateSitesWire | null;
   cross_repo?: CrossRepoBlock | null;
+  trace_run_id?: string;
+}
+
+export interface CodeCatchUpInput {
+  org?: string;
+  namespace?: string;
+  agent?: string;
+  user_id?: string;
+  consumer?: string;
+  /** owner/name, host/owner/name, a remote URL or a code namespace; '' reads `namespace` */
+  repo?: string;
+  /** a file, from the repository's root */
+  path?: string;
+  /** a folder; '/' is the whole repository */
+  prefix?: string;
+  /** a symbol; the files that define it are read */
+  symbol?: string;
+  /** last | YYYY-MM-DD[THH:MM[:SS]][Z] | a next_since token | a 7-40 hex commit */
+  since?: string;
+  /** '' = the indexed head; a date, a date and time, or a commit */
+  until?: string;
+  /** true only when the person asks to mark the area as read */
+  remember?: boolean;
+  limit?: number;
+}
+
+export interface CatchUpCoverage {
+  pr_history?: "on" | "off";
+  indexed?: boolean;
+  pr_history_from?: string;
+  receipts?: "on" | "off";
+}
+
+export interface CatchUpGroup {
+  module: string;
+  prs: CatchUpPr[];
+}
+
+export interface CatchUpPr {
+  pr_number: number;
+  title?: string;
+  author?: string;
+  merged_at?: string;
+  url?: string;
+  headline?: string;
+  brief_stored?: boolean;
+  callers_changed?: CatchUpCaller[];
+  runs?: LinkedRun[];
+  runs_left_out?: number;
+  decisions?: CodeDecisionRef[];
+  checks?: CatchUpChecks;
+}
+
+export interface CatchUpCaller {
+  symbol: string;
+  path: string;
+  fan_in?: number;
+}
+
+export interface LinkedRun {
+  run_id: string;
+  namespace: string;
+  pr_number?: number;
+  agent?: string;
+  client?: string;
+  started_by?: string;
+  started_at?: string;
+  outcome?: string;
+  presence_only?: boolean;
+  link_source?: string;
+  goal?: string | null;
+  summary?: RunSummary | null;
+  requirements?: LinkedRequirement[] | null;
+  checks?: CheckSummaryView[] | null;
+  decisions?: DecisionRow[] | null;
+}
+
+export interface RunSummary {
+  done?: string;
+  dropped?: string[];
+}
+
+export interface LinkedRequirement {
+  id: string;
+  covered: boolean;
+  text?: string | null;
+}
+
+export interface CheckSummaryView {
+  name: string;
+  latest: string;
+  streak: number;
+  failures?: number | null;
+  last_ran_at?: string | null;
+  requirements?: string[] | null;
+}
+
+export interface DecisionRow {
+  memory_key: string;
+  namespace?: string;
+  category?: string;
+  scenario?: string;
+  reasoning?: string;
+  outcome?: string;
+  alternatives?: string[];
+  confidence?: number | null;
+  decision_maker?: string;
+  run_id?: string;
+  realized_outcome?: string;
+  success?: boolean | null;
+  made_at?: string;
+  stage?: "decided" | "proposed";
+  similarity?: number;
+  answered_via?: string;
+  addressed_to?: string;
+  question_id?: string;
+  record_id?: string;
+}
+
+export interface CodeDecisionRef {
+  memory_key: string;
+  namespace: string;
+  kind?: "decision" | "constraint";
+  line?: string;
+  via?: "path" | "run";
+  run_id?: string;
+}
+
+export interface CatchUpChecks {
+  passed?: number;
+  failed?: number;
+  names?: string[];
+}
+
+export interface CodeCatchUpOutput {
+  since_resolved?: "receipt" | "date" | "commit" | "default";
+  since_at?: string;
+  until_at?: string;
+  coverage?: CatchUpCoverage;
+  groups?: CatchUpGroup[];
+  truncated?: boolean;
+  next_since?: string;
+  remembered?: boolean;
+  remember_cause?: "" | "not_requested" | "receipts_off" | "replicas_behind" | "nothing_returned" | "already_past" | "write_failed";
+  causes?: string[];
+  repo?: string;
+  namespace?: string;
   trace_run_id?: string;
 }
 
@@ -2346,66 +2568,6 @@ export interface CodeReviewBriefInput {
   order?: "stored" | "reading";
 }
 
-export interface LinkedRun {
-  run_id: string;
-  namespace: string;
-  pr_number?: number;
-  agent?: string;
-  client?: string;
-  started_by?: string;
-  started_at?: string;
-  outcome?: string;
-  presence_only?: boolean;
-  link_source?: string;
-  goal?: string | null;
-  summary?: RunSummary | null;
-  requirements?: LinkedRequirement[] | null;
-  checks?: CheckSummaryView[] | null;
-  decisions?: DecisionRow[] | null;
-}
-
-export interface RunSummary {
-  done?: string;
-  dropped?: string[];
-}
-
-export interface LinkedRequirement {
-  id: string;
-  covered: boolean;
-  text?: string | null;
-}
-
-export interface CheckSummaryView {
-  name: string;
-  latest: string;
-  streak: number;
-  failures?: number | null;
-  last_ran_at?: string | null;
-  requirements?: string[] | null;
-}
-
-export interface DecisionRow {
-  memory_key: string;
-  namespace?: string;
-  category?: string;
-  scenario?: string;
-  reasoning?: string;
-  outcome?: string;
-  alternatives?: string[];
-  confidence?: number | null;
-  decision_maker?: string;
-  run_id?: string;
-  realized_outcome?: string;
-  success?: boolean | null;
-  made_at?: string;
-  stage?: "decided" | "proposed";
-  similarity?: number;
-  answered_via?: string;
-  addressed_to?: string;
-  question_id?: string;
-  record_id?: string;
-}
-
 export interface CodeReviewBriefOutput {
   verdict?: "" | "gaps" | "no_source_change" | "nothing_to_check" | "covered_no_gaps" | "unsettled";
   verdict_causes?: string[];
@@ -2947,15 +3109,6 @@ export interface WhyPr {
   url?: string;
   lines_blamed?: number;
   merge_sha?: string;
-}
-
-export interface CodeDecisionRef {
-  memory_key: string;
-  namespace: string;
-  kind?: "decision" | "constraint";
-  line?: string;
-  via?: "path" | "run";
-  run_id?: string;
 }
 
 export interface CodeWhyOutput {
@@ -6543,6 +6696,7 @@ export interface DraftOut {
   decided_channel?: string;
   decided_at?: string | null;
   published_revision?: number;
+  replaces?: string[];
   bytes?: number;
   created_at: string; // date-time
   updated_at: string; // date-time
@@ -6553,12 +6707,26 @@ export interface DraftOut {
 export interface DraftReviewOut {
   clears_marks?: MarkRef[];
   after_draft_marks?: MarkRef[];
+  replaces?: ReplacedByOut[];
+  derived_from?: DerivedFromOut[];
+  ends_replaces?: ReplacesOut[];
+  ends_derived_from?: DerivedFromOut[];
   outdates?: OpenDraftOut[];
+  writes_revision?: boolean;
   synced_from?: string;
   live_revision?: number;
   published_author?: string;
   published_author_kind?: "person" | "agent" | "worker" | "";
   published_at?: string | null;
+}
+
+export interface ReplacesOut {
+  readable: boolean;
+  declared_by: "field" | "frontmatter";
+  namespace?: string;
+  source_uri?: string;
+  title?: string;
+  live?: boolean;
 }
 
 export interface OpenDraftOut {
@@ -6653,15 +6821,6 @@ export interface KnowledgeGetInput {
   turns_cursor?: string | null;
   draft?: "mine" | null;
   draft_id?: string | null;
-}
-
-export interface ReplacesOut {
-  readable: boolean;
-  declared_by: "field" | "frontmatter";
-  namespace?: string;
-  source_uri?: string;
-  title?: string;
-  live?: boolean;
 }
 
 export interface DocumentPassage {
@@ -8000,7 +8159,9 @@ export interface KnowledgeRestoreInput {
 
 export interface KnowledgeRestoreOutput {
   restored: boolean;
-  reason?: "" | "not_found" | "live" | "revision_mismatch" | "not_restorable" | "expired";
+  reason?: "" | "not_found" | "live" | "revision_mismatch" | "not_restorable" | "expired" | "purged";
+  purge_cause?: "" | "retention" | "store_deleted" | "rule" | "channel_change" | "optout" | "erasure";
+  purged_at?: string | null;
   doc_id?: string;
   revision?: number | null;
   chunks_restored?: number;
@@ -16351,6 +16512,8 @@ export interface RunActiveInput {
   namespace: string;
   namespaces?: string[];
   repos?: string[];
+  my_repos?: boolean;
+  with_intents?: boolean;
   states?: Array<"working" | "waiting_on_person" | "stuck" | "unknown" | "completed" | "failed" | "cancelled">;
   mine?: boolean;
   actors?: string[];
@@ -16377,6 +16540,9 @@ export interface ActiveRun {
   last_activity_at: string;
   started_at: string;
   checks: CheckSummaryView[];
+  presence_only?: boolean;
+  intents?: IntentSummary | null;
+  open_questions?: number;
   user_id?: string | null;
   session_id?: string | null;
   head_sha?: string | null;
@@ -16388,12 +16554,59 @@ export interface ActiveRun {
   own?: boolean | null;
   cwd?: string | null;
   pr_numbers?: number[] | null;
+  visible_to?: VisibleTo[] | null;
+  oldest_question?: QuestionRef | null;
+}
+
+export interface IntentSummary {
+  paths?: number;
+  sample?: string[];
+  overlaps?: Overlap[];
+}
+
+export interface Overlap {
+  kind: "same_path" | "same_symbol" | "radius";
+  direction?: "" | "calls" | "called_by";
+  path?: string;
+  symbol?: string;
+  hidden?: boolean;
+  presence_only?: boolean;
+  run_id?: string | null;
+  namespace?: string | null;
+  agent?: string | null;
+  client?: string | null;
+  actor?: string | null;
+  branch?: string | null;
+  last_activity_at?: string | null;
+  their_paths?: string[] | null;
+  summary?: string | null;
+  own?: boolean | null;
+}
+
+export interface VisibleTo {
+  kind: "you" | "namespace_readers" | "repo_maintainers" | "repo_readers";
+  name?: string;
+}
+
+export interface QuestionRef {
+  question_id: string;
+  inbox: string;
+  namespace: string;
+}
+
+export interface RepoRead {
+  repo: string;
+  repo_id: string;
+  audience?: "maintainer" | "reader" | "none";
+  cause?: "" | "scope_off" | "registry_unread" | "not_maintainer" | "no_access" | "task_filter" | "pr_filter";
 }
 
 export interface RunActiveOutput {
   runs?: ActiveRun[];
   truncated?: boolean;
   namespaces_read?: string[];
+  repos_read?: RepoRead[];
+  presence_scope?: string;
   generated_at?: string;
 }
 
@@ -16774,6 +16987,8 @@ export interface RunGetOutput {
   intents_expired?: boolean;
   code?: RunCode;
   questions?: QuestionSummary[];
+  visible_to?: VisibleTo[] | null;
+  cwd?: string | null;
 }
 
 export interface RunGradeInput {
@@ -16818,25 +17033,6 @@ export interface RunIntentInput {
   summary?: string;
   source?: "edited" | "declared";
   subagent?: string;
-}
-
-export interface Overlap {
-  kind: "same_path" | "same_symbol" | "radius";
-  direction?: "" | "calls" | "called_by";
-  path?: string;
-  symbol?: string;
-  hidden?: boolean;
-  presence_only?: boolean;
-  run_id?: string | null;
-  namespace?: string | null;
-  agent?: string | null;
-  client?: string | null;
-  actor?: string | null;
-  branch?: string | null;
-  last_activity_at?: string | null;
-  their_paths?: string[] | null;
-  summary?: string | null;
-  own?: boolean | null;
 }
 
 export interface TrunkChange {
@@ -18711,9 +18907,11 @@ export type OpName =
   | "code.backport_gaps"
   | "code.bisect_candidates"
   | "code.blame_range"
+  | "code.branch.diff"
   | "code.calibrate"
   | "code.callees"
   | "code.callers"
+  | "code.catch_up"
   | "code.changed_paths"
   | "code.context_pack"
   | "code.context_packs"
@@ -19238,9 +19436,11 @@ export interface OpMap {
   "code.backport_gaps": { input: CodeBackportGapsInput; output: CodeBackportGapsOutput };
   "code.bisect_candidates": { input: CodeBisectCandidatesInput; output: CodeBisectCandidatesOutput };
   "code.blame_range": { input: CodeBlameRangeInput; output: CodeBlameRangeOutput };
+  "code.branch.diff": { input: CodeBranchDiffInput; output: CodeBranchDiffOutput };
   "code.calibrate": { input: CodeCalibrateInput; output: CodeCalibrateOutput };
   "code.callees": { input: CodeCallersInput; output: CodeCallersOutput };
   "code.callers": { input: CodeCallersInput; output: CodeCallersOutput };
+  "code.catch_up": { input: CodeCatchUpInput; output: CodeCatchUpOutput };
   "code.changed_paths": { input: CodeChangedPathsInput; output: CodeChangedPathsOutput };
   "code.context_pack": { input: CodeContextPackInput; output: CodeContextPackOutput };
   "code.context_packs": { input: CodeContextPacksInput; output: CodeContextPacksOutput };
@@ -19765,9 +19965,11 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.backport_gaps", group: "code", method: "backportGaps", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "code.bisect_candidates", group: "code", method: "bisectCandidates", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "code.blame_range", group: "code", method: "blameRange", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 6000, audit: false, readOnly: true },
+  { name: "code.branch.diff", group: "code", method: "branchDiff", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true },
   { name: "code.calibrate", group: "code", method: "calibrate", idempotent: false, role: "admin", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "code.callees", group: "code", method: "callees", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "code.callers", group: "code", method: "callers", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true },
+  { name: "code.catch_up", group: "code", method: "catchUp", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true },
   { name: "code.changed_paths", group: "code", method: "changedPaths", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "code.context_pack", group: "code", method: "contextPack", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: true },
   { name: "code.context_packs", group: "code", method: "contextPacks", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: true },
@@ -20193,7 +20395,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "profile_schema.set", group: "profile_schema", method: "set", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "question.answer", group: "question", method: "answer", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 2500, audit: true, readOnly: false },
   { name: "question.ask", group: "question", method: "ask", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
-  { name: "run.active", group: "run", method: "active", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"pr_number": ""} },
+  { name: "run.active", group: "run", method: "active", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"my_repos": "", "pr_number": ""} },
   { name: "run.begin", group: "run", method: "begin", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false },
   { name: "run.compare_revisions", group: "run", method: "compareRevisions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "run.complete", group: "run", method: "complete", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 800, audit: true, readOnly: false },

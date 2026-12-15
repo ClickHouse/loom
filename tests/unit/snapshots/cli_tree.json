@@ -28317,6 +28317,30 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "catch-up": {
+     "prog": "loom catch-up",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -28426,7 +28450,8 @@
     "git-hook": "loom git-hook",
     "runs": "loom runs",
     "guardrails": "loom guardrails",
-    "why": "loom why"
+    "why": "loom why",
+    "catch-up": "loom catch-up"
    },
    "choices_help": [
     {
@@ -28963,6 +28988,11 @@
      "dest": "why",
      "help": "Print why lines of a file exist: the merged pull requests that last changed them, the runs behind each and the decisions linked to the file (`loom why --help`).",
      "metavar": "why"
+    },
+    {
+     "dest": "catch-up",
+     "help": "Print what merged in a folder, a file or a symbol since your last catch-up there, with the runs behind each pull request (`loom catch-up --help`).",
+     "metavar": "catch-up"
     }
    ]
   }

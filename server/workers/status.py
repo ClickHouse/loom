@@ -133,6 +133,7 @@ def shown_worker_row(row: dict[str, Any]) -> dict[str, Any]:
 PUBLIC_COUNTS: dict[str, frozenset[str]] = {
     "knowledge_source_retire": frozenset({"expired_silent", "expired_waiting", "silent_over_day"}),
     "decision_cascade": frozenset({"retired", "deleted", "kept", "backfilled", "namespaces"}),
+    "knowledge_document_purge": frozenset({"purged", "deferred", "left", "records_cleared"}),
     "audit_verifier": frozenset({"lag_seconds", "pending_windows", "windows_closed"}),
     "oauth_signin_state_sweep": frozenset(
         {"expired_seen", "batches_deleted", "batches_voided", "reads", "stopped_short"}

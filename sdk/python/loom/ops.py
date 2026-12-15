@@ -60,9 +60,11 @@ OpName = Literal[
     "code.backport_gaps",
     "code.bisect_candidates",
     "code.blame_range",
+    "code.branch.diff",
     "code.calibrate",
     "code.callees",
     "code.callers",
+    "code.catch_up",
     "code.changed_paths",
     "code.context_pack",
     "code.context_packs",
@@ -587,9 +589,11 @@ OP_NAMES: tuple[str, ...] = (
     "code.backport_gaps",
     "code.bisect_candidates",
     "code.blame_range",
+    "code.branch.diff",
     "code.calibrate",
     "code.callees",
     "code.callers",
+    "code.catch_up",
     "code.changed_paths",
     "code.context_pack",
     "code.context_packs",
@@ -1290,6 +1294,18 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "code.branch.diff": OpSpec(
+        "code.branch.diff",
+        "CodeBranchDiffInput",
+        "CodeBranchDiffBody",
+        "CodeBranchDiffOutput",
+        True,
+        "viewer",
+        "experimental",
+        3000,
+        False,
+        True,
+    ),
     "code.calibrate": OpSpec(
         "code.calibrate",
         "CodeCalibrateInput",
@@ -1323,6 +1339,18 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "stable",
         400,
+        False,
+        True,
+    ),
+    "code.catch_up": OpSpec(
+        "code.catch_up",
+        "CodeCatchUpInput",
+        "CodeCatchUpBody",
+        "CodeCatchUpOutput",
+        True,
+        "viewer",
+        "experimental",
+        3000,
         False,
         True,
     ),
@@ -7568,7 +7596,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.link": {"reaffirm": "", "successor_key": ""},
     "memory.set_from_messages": {"source_class": ""},
     "namespace.worklist": {"upstream_key": ""},
-    "run.active": {"pr_number": ""},
+    "run.active": {"my_repos": "", "pr_number": ""},
     "search.query": {"include_turns": ""},
     "task.counts": {"question_namespaces": ""},
     "task.list": {"for_me": ""},
@@ -8328,6 +8356,97 @@ class CodeBlameRangeOutput(TypedDict, total=False):
     trace_run_id: NotRequired[str]
 
 
+class CodeBranchDiffInput(TypedDict, total=False):
+    "The files, then the definitions, that `namespace` has and `against` lacks or holds"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    against: Required[str]
+    path_prefix: NotRequired[str]
+    overlaps: NotRequired[bool]
+    limit: NotRequired[int]
+
+
+class CodeBranchDiffBody(TypedDict, total=False):
+    "The files, then the definitions, that `namespace` has and `against` lacks or holds"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    against: Required[str]
+    path_prefix: NotRequired[str]
+    overlaps: NotRequired[bool]
+    limit: NotRequired[int]
+
+
+class CodeBranchDiffOutput(TypedDict, total=False):
+    compares: NotRequired[str]
+    head: NotRequired[Optional["BranchDiffSide"]]
+    base: NotRequired[Optional["BranchDiffSide"]]
+    divergence: NotRequired[Optional["BranchDiffDivergence"]]
+    heads_stable: NotRequired[bool]
+    files_added: NotRequired[list[str]]
+    files_removed: NotRequired[list[str]]
+    files_changed: NotRequired[list[str]]
+    files_added_total: NotRequired[int]
+    files_removed_total: NotRequired[int]
+    files_changed_total: NotRequired[int]
+    definitions: NotRequired[list["BranchDiffDefinition"]]
+    definitions_total: NotRequired[int]
+    definitions_moved: NotRequired[int]
+    definitions_complete: NotRequired[bool]
+    truncated: NotRequired[bool]
+    overlaps: NotRequired[list["BranchDiffOverlap"]]
+    overlaps_skipped: NotRequired[list[dict[str, str]]]
+    as_of: NotRequired[dict[str, Any]]
+    against_as_of: NotRequired[dict[str, Any]]
+
+
+class BranchDiffSide(TypedDict, total=False):
+    namespace: Required[str]
+    git_branch: NotRequired[str]
+    git_head: Required[str]
+
+
+class BranchDiffDivergence(TypedDict, total=False):
+    "Where the two indexed heads stand in the repository's git mirror."
+
+    state: NotRequired[str]
+    merge_base: NotRequired[str]
+    ahead: NotRequired[int]
+    behind: NotRequired[int]
+    reason: NotRequired[str]
+
+
+class BranchDiffDefinition(TypedDict, total=False):
+    path: Required[str]
+    qualified_name: Required[str]
+    kind: Required[str]
+    change: Required[str]
+    reasons: NotRequired[list[str]]
+    start_line: NotRequired[int]
+    end_line: NotRequired[int]
+    signature: NotRequired[str]
+    base_start_line: NotRequired[int]
+    base_end_line: NotRequired[int]
+    base_signature: NotRequired[str]
+
+
+class BranchDiffOverlap(TypedDict, total=False):
+    "One other namespace of the repository that changes some of the same definitions."
+
+    namespace: Required[str]
+    git_branch: NotRequired[str]
+    git_head: Required[str]
+    definitions: NotRequired[list[dict[str, Any]]]
+    definitions_total: NotRequired[int]
+
+
 class CodeCalibrateInput(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -8612,6 +8731,194 @@ class CrossRepoRow(TypedDict, total=False):
     match: Required[Literal["http_route", "idl", "package_export"]]
     key: Required[str]
     hint: Required[str]
+
+
+class CodeCatchUpInput(TypedDict, total=False):
+    "What merged in an area since you last caught up there: the merged pull requests,"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    repo: NotRequired[str]
+    path: NotRequired[str]
+    prefix: NotRequired[str]
+    symbol: NotRequired[str]
+    since: NotRequired[str]
+    until: NotRequired[str]
+    remember: NotRequired[bool]
+    limit: NotRequired[int]
+
+
+class CodeCatchUpBody(TypedDict, total=False):
+    "What merged in an area since you last caught up there: the merged pull requests,"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    repo: NotRequired[str]
+    path: NotRequired[str]
+    prefix: NotRequired[str]
+    symbol: NotRequired[str]
+    since: NotRequired[str]
+    until: NotRequired[str]
+    remember: NotRequired[bool]
+    limit: NotRequired[int]
+
+
+class CodeCatchUpOutput(TypedDict, total=False):
+    since_resolved: NotRequired[Literal["receipt", "date", "commit", "default"]]
+    since_at: NotRequired[str]
+    until_at: NotRequired[str]
+    coverage: NotRequired["CatchUpCoverage"]
+    groups: NotRequired[list["CatchUpGroup"]]
+    truncated: NotRequired[bool]
+    next_since: NotRequired[str]
+    remembered: NotRequired[bool]
+    remember_cause: NotRequired[
+        Literal[
+            "",
+            "not_requested",
+            "receipts_off",
+            "replicas_behind",
+            "nothing_returned",
+            "already_past",
+            "write_failed",
+        ]
+    ]
+    causes: NotRequired[list[str]]
+    repo: NotRequired[str]
+    namespace: NotRequired[str]
+    trace_run_id: NotRequired[str]
+
+
+class CatchUpCoverage(TypedDict, total=False):
+    "What the answer could cover."
+
+    pr_history: NotRequired[Literal["on", "off"]]
+    indexed: NotRequired[bool]
+    pr_history_from: NotRequired[str]
+    receipts: NotRequired[Literal["on", "off"]]
+
+
+class CatchUpGroup(TypedDict, total=False):
+    "The pull requests of one module, oldest first."
+
+    module: Required[str]
+    prs: Required[list["CatchUpPr"]]
+
+
+class CatchUpPr(TypedDict, total=False):
+    "A merged pull request that changed the area."
+
+    pr_number: Required[int]
+    title: NotRequired[str]
+    author: NotRequired[str]
+    merged_at: NotRequired[str]
+    url: NotRequired[str]
+    headline: NotRequired[str]
+    brief_stored: NotRequired[bool]
+    callers_changed: NotRequired[list["CatchUpCaller"]]
+    runs: NotRequired[list["LinkedRun"]]
+    runs_left_out: NotRequired[int]
+    decisions: NotRequired[list["CodeDecisionRef"]]
+    checks: NotRequired["CatchUpChecks"]
+
+
+class CatchUpCaller(TypedDict, total=False):
+    "A definition the pull request changed, with its call sites."
+
+    symbol: Required[str]
+    path: Required[str]
+    fan_in: NotRequired[int]
+
+
+class LinkedRun(TypedDict, total=False):
+    "A run linked to a pull request or a direct push, as a code answer lists it."
+
+    run_id: Required[str]
+    namespace: Required[str]
+    pr_number: NotRequired[int]
+    agent: NotRequired[str]
+    client: NotRequired[str]
+    started_by: NotRequired[str]
+    started_at: NotRequired[str]
+    outcome: NotRequired[str]
+    presence_only: NotRequired[bool]
+    link_source: NotRequired[str]
+    goal: NotRequired[Optional[str]]
+    summary: NotRequired[Optional["RunSummary"]]
+    requirements: NotRequired[Optional[list["LinkedRequirement"]]]
+    checks: NotRequired[Optional[list["CheckSummaryView"]]]
+    decisions: NotRequired[Optional[list["DecisionRow"]]]
+
+
+class RunSummary(TypedDict, total=False):
+    done: NotRequired[str]
+    dropped: NotRequired[list[str]]
+
+
+class LinkedRequirement(TypedDict, total=False):
+    "A requirement of a linked run and whether it is covered."
+
+    id: Required[str]
+    covered: Required[bool]
+    text: NotRequired[Optional[str]]
+
+
+class CheckSummaryView(TypedDict, total=False):
+    "One check name of a run: its newest result and how many in a row ended the same."
+
+    name: Required[str]
+    latest: Required[str]
+    streak: Required[int]
+    failures: NotRequired[Optional[int]]
+    last_ran_at: NotRequired[Optional[str]]
+    requirements: NotRequired[Optional[list[str]]]
+
+
+class DecisionRow(TypedDict, total=False):
+    memory_key: Required[str]
+    namespace: NotRequired[str]
+    category: NotRequired[str]
+    scenario: NotRequired[str]
+    reasoning: NotRequired[str]
+    outcome: NotRequired[str]
+    alternatives: NotRequired[list[str]]
+    confidence: NotRequired[Optional[float]]
+    decision_maker: NotRequired[str]
+    run_id: NotRequired[str]
+    realized_outcome: NotRequired[str]
+    success: NotRequired[Optional[bool]]
+    made_at: NotRequired[str]
+    stage: NotRequired[Literal["decided", "proposed"]]
+    similarity: NotRequired[float]
+    answered_via: NotRequired[str]
+    addressed_to: NotRequired[str]
+    question_id: NotRequired[str]
+    record_id: NotRequired[str]
+
+
+class CodeDecisionRef(TypedDict, total=False):
+    "One decision or constraint a code answer cites: a row `memory.for_file` lists for a"
+
+    memory_key: Required[str]
+    namespace: Required[str]
+    kind: NotRequired[Literal["decision", "constraint"]]
+    line: NotRequired[str]
+    via: NotRequired[Literal["path", "run"]]
+    run_id: NotRequired[str]
+
+
+class CatchUpChecks(TypedDict, total=False):
+    "The checks of the runs you can read linked to a pull request."
+
+    passed: NotRequired[int]
+    failed: NotRequired[int]
+    names: NotRequired[list[str]]
 
 
 class CodeChangedPathsInput(TypedDict, total=False):
@@ -10849,72 +11156,6 @@ class CodeReviewBriefOutput(TypedDict, total=False):
     runs: NotRequired[list["LinkedRun"]]
 
 
-class LinkedRun(TypedDict, total=False):
-    "A run linked to a pull request or a direct push, as a code answer lists it."
-
-    run_id: Required[str]
-    namespace: Required[str]
-    pr_number: NotRequired[int]
-    agent: NotRequired[str]
-    client: NotRequired[str]
-    started_by: NotRequired[str]
-    started_at: NotRequired[str]
-    outcome: NotRequired[str]
-    presence_only: NotRequired[bool]
-    link_source: NotRequired[str]
-    goal: NotRequired[Optional[str]]
-    summary: NotRequired[Optional["RunSummary"]]
-    requirements: NotRequired[Optional[list["LinkedRequirement"]]]
-    checks: NotRequired[Optional[list["CheckSummaryView"]]]
-    decisions: NotRequired[Optional[list["DecisionRow"]]]
-
-
-class RunSummary(TypedDict, total=False):
-    done: NotRequired[str]
-    dropped: NotRequired[list[str]]
-
-
-class LinkedRequirement(TypedDict, total=False):
-    "A requirement of a linked run and whether it is covered."
-
-    id: Required[str]
-    covered: Required[bool]
-    text: NotRequired[Optional[str]]
-
-
-class CheckSummaryView(TypedDict, total=False):
-    "One check name of a run: its newest result and how many in a row ended the same."
-
-    name: Required[str]
-    latest: Required[str]
-    streak: Required[int]
-    failures: NotRequired[Optional[int]]
-    last_ran_at: NotRequired[Optional[str]]
-    requirements: NotRequired[Optional[list[str]]]
-
-
-class DecisionRow(TypedDict, total=False):
-    memory_key: Required[str]
-    namespace: NotRequired[str]
-    category: NotRequired[str]
-    scenario: NotRequired[str]
-    reasoning: NotRequired[str]
-    outcome: NotRequired[str]
-    alternatives: NotRequired[list[str]]
-    confidence: NotRequired[Optional[float]]
-    decision_maker: NotRequired[str]
-    run_id: NotRequired[str]
-    realized_outcome: NotRequired[str]
-    success: NotRequired[Optional[bool]]
-    made_at: NotRequired[str]
-    stage: NotRequired[Literal["decided", "proposed"]]
-    similarity: NotRequired[float]
-    answered_via: NotRequired[str]
-    addressed_to: NotRequired[str]
-    question_id: NotRequired[str]
-    record_id: NotRequired[str]
-
-
 class CodeScipIngestInput(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -11663,17 +11904,6 @@ class WhyPr(TypedDict, total=False):
     url: NotRequired[str]
     lines_blamed: NotRequired[int]
     merge_sha: NotRequired[str]
-
-
-class CodeDecisionRef(TypedDict, total=False):
-    "One decision or constraint a code answer cites: a row `memory.for_file` lists for a"
-
-    memory_key: Required[str]
-    namespace: Required[str]
-    kind: NotRequired[Literal["decision", "constraint"]]
-    line: NotRequired[str]
-    via: NotRequired[Literal["path", "run"]]
-    run_id: NotRequired[str]
 
 
 class CollectionBudgetSetInput(TypedDict, total=False):
@@ -16665,6 +16895,7 @@ class DraftOut(TypedDict, total=False):
     decided_channel: NotRequired[str]
     decided_at: NotRequired[Optional[str]]
     published_revision: NotRequired[int]
+    replaces: NotRequired[list[str]]
     bytes: NotRequired[int]
     created_at: Required[str]  # date-time as ISO-8601 text
     updated_at: Required[str]  # date-time as ISO-8601 text
@@ -16677,12 +16908,28 @@ class DraftReviewOut(TypedDict, total=False):
 
     clears_marks: NotRequired[list["MarkRef"]]
     after_draft_marks: NotRequired[list["MarkRef"]]
+    replaces: NotRequired[list["ReplacedByOut"]]
+    derived_from: NotRequired[list["DerivedFromOut"]]
+    ends_replaces: NotRequired[list["ReplacesOut"]]
+    ends_derived_from: NotRequired[list["DerivedFromOut"]]
     outdates: NotRequired[list["OpenDraftOut"]]
+    writes_revision: NotRequired[bool]
     synced_from: NotRequired[str]
     live_revision: NotRequired[int]
     published_author: NotRequired[str]
     published_author_kind: NotRequired[Literal["person", "agent", "worker", ""]]
     published_at: NotRequired[Optional[str]]
+
+
+class ReplacesOut(TypedDict, total=False):
+    "One document this one replaces, as you may know of it."
+
+    readable: Required[bool]
+    declared_by: Required[Literal["field", "frontmatter"]]
+    namespace: NotRequired[str]
+    source_uri: NotRequired[str]
+    title: NotRequired[str]
+    live: NotRequired[bool]
 
 
 class OpenDraftOut(TypedDict, total=False):
@@ -16868,17 +17115,6 @@ class KnowledgeGetOutput(TypedDict, total=False):
     discussion: NotRequired[Optional["DiscussionDocument"]]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
-
-
-class ReplacesOut(TypedDict, total=False):
-    "One document this one replaces, as you may know of it."
-
-    readable: Required[bool]
-    declared_by: Required[Literal["field", "frontmatter"]]
-    namespace: NotRequired[str]
-    source_uri: NotRequired[str]
-    title: NotRequired[str]
-    live: NotRequired[bool]
 
 
 class DocumentPassage(TypedDict, total=False):
@@ -18583,8 +18819,12 @@ class KnowledgeRestoreBody(TypedDict, total=False):
 class KnowledgeRestoreOutput(TypedDict, total=False):
     restored: Required[bool]
     reason: NotRequired[
-        Literal["", "not_found", "live", "revision_mismatch", "not_restorable", "expired"]
+        Literal["", "not_found", "live", "revision_mismatch", "not_restorable", "expired", "purged"]
     ]
+    purge_cause: NotRequired[
+        Literal["", "retention", "store_deleted", "rule", "channel_change", "optout", "erasure"]
+    ]
+    purged_at: NotRequired[Optional[str]]
     doc_id: NotRequired[str]
     revision: NotRequired[Optional[int]]
     chunks_restored: NotRequired[int]
@@ -30161,6 +30401,8 @@ class RunActiveInput(TypedDict, total=False):
     namespace: Required[str]
     namespaces: NotRequired[list[str]]
     repos: NotRequired[list[str]]
+    my_repos: NotRequired[bool]
+    with_intents: NotRequired[bool]
     states: NotRequired[
         list[
             Literal[
@@ -30189,6 +30431,8 @@ class RunActiveBody(TypedDict, total=False):
     namespace: NotRequired[str]
     namespaces: NotRequired[list[str]]
     repos: NotRequired[list[str]]
+    my_repos: NotRequired[bool]
+    with_intents: NotRequired[bool]
     states: NotRequired[
         list[
             Literal[
@@ -30216,6 +30460,8 @@ class RunActiveOutput(TypedDict, total=False):
     runs: NotRequired[list["ActiveRun"]]
     truncated: NotRequired[bool]
     namespaces_read: NotRequired[list[str]]
+    repos_read: NotRequired[list["RepoRead"]]
+    presence_scope: NotRequired[str]
     generated_at: NotRequired[str]
 
 
@@ -30240,6 +30486,9 @@ class ActiveRun(TypedDict, total=False):
     last_activity_at: Required[str]
     started_at: Required[str]
     checks: Required[list["CheckSummaryView"]]
+    presence_only: NotRequired[bool]
+    intents: NotRequired[Optional["IntentSummary"]]
+    open_questions: NotRequired[int]
     user_id: NotRequired[Optional[str]]
     session_id: NotRequired[Optional[str]]
     head_sha: NotRequired[Optional[str]]
@@ -30251,6 +30500,67 @@ class ActiveRun(TypedDict, total=False):
     own: NotRequired[Optional[bool]]
     cwd: NotRequired[Optional[str]]
     pr_numbers: NotRequired[Optional[list[int]]]
+    visible_to: NotRequired[Optional[list["VisibleTo"]]]
+    oldest_question: NotRequired[Optional["QuestionRef"]]
+
+
+class IntentSummary(TypedDict, total=False):
+    "What a run listed by `run.active` reports changing."
+
+    paths: NotRequired[int]
+    sample: NotRequired[list[str]]
+    overlaps: NotRequired[list["Overlap"]]
+
+
+class Overlap(TypedDict, total=False):
+    "Another active run working on the same code."
+
+    kind: Required[Literal["same_path", "same_symbol", "radius"]]
+    direction: NotRequired[Literal["", "calls", "called_by"]]
+    path: NotRequired[str]
+    symbol: NotRequired[str]
+    hidden: NotRequired[bool]
+    presence_only: NotRequired[bool]
+    run_id: NotRequired[Optional[str]]
+    namespace: NotRequired[Optional[str]]
+    agent: NotRequired[Optional[str]]
+    client: NotRequired[Optional[str]]
+    actor: NotRequired[Optional[str]]
+    branch: NotRequired[Optional[str]]
+    last_activity_at: NotRequired[Optional[str]]
+    their_paths: NotRequired[Optional[list[str]]]
+    summary: NotRequired[Optional[str]]
+    own: NotRequired[Optional[bool]]
+
+
+class VisibleTo(TypedDict, total=False):
+    kind: Required[Literal["you", "namespace_readers", "repo_maintainers", "repo_readers"]]
+    name: NotRequired[str]
+
+
+class QuestionRef(TypedDict, total=False):
+    "An open question, by what `question.answer` needs to answer it."
+
+    question_id: Required[str]
+    inbox: Required[str]
+    namespace: Required[str]
+
+
+class RepoRead(TypedDict, total=False):
+    repo: Required[str]
+    repo_id: Required[str]
+    audience: NotRequired[Literal["maintainer", "reader", "none"]]
+    cause: NotRequired[
+        Literal[
+            "",
+            "scope_off",
+            "registry_unread",
+            "not_maintainer",
+            "no_access",
+            "task_filter",
+            "pr_filter",
+        ]
+    ]
 
 
 class RunBeginInput(TypedDict, total=False):
@@ -30580,6 +30890,8 @@ class RunGetOutput(TypedDict, total=False):
     intents_expired: NotRequired[bool]
     code: NotRequired["RunCode"]
     questions: NotRequired[list["QuestionSummary"]]
+    visible_to: NotRequired[Optional[list["VisibleTo"]]]
+    cwd: NotRequired[Optional[str]]
 
 
 class RunRow(TypedDict, total=False):
@@ -30809,27 +31121,6 @@ class RunIntentOutput(TypedDict, total=False):
         Literal["", "repo_not_indexed", "no_repository", "run_not_active", "off_record"]
     ]
     truncated: NotRequired[bool]
-
-
-class Overlap(TypedDict, total=False):
-    "Another active run working on the same code."
-
-    kind: Required[Literal["same_path", "same_symbol", "radius"]]
-    direction: NotRequired[Literal["", "calls", "called_by"]]
-    path: NotRequired[str]
-    symbol: NotRequired[str]
-    hidden: NotRequired[bool]
-    presence_only: NotRequired[bool]
-    run_id: NotRequired[Optional[str]]
-    namespace: NotRequired[Optional[str]]
-    agent: NotRequired[Optional[str]]
-    client: NotRequired[Optional[str]]
-    actor: NotRequired[Optional[str]]
-    branch: NotRequired[Optional[str]]
-    last_activity_at: NotRequired[Optional[str]]
-    their_paths: NotRequired[Optional[list[str]]]
-    summary: NotRequired[Optional[str]]
-    own: NotRequired[Optional[bool]]
 
 
 class TrunkChange(TypedDict, total=False):

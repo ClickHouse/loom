@@ -6559,6 +6559,40 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::CodeWhyOutput>, crate::CallFailure> {
         self.call("code.why", &request, options)
     }
+    /// Call `code.catch_up`.
+    pub fn code_catch_up(
+        &self,
+        request: crate::CodeCatchUpInput,
+    ) -> Result<crate::CodeCatchUpOutput, crate::Error> {
+        self.code_catch_up_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.catch_up` with per-request options and metadata.
+    pub fn code_catch_up_with_options(
+        &self,
+        request: crate::CodeCatchUpInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeCatchUpOutput>, crate::CallFailure> {
+        self.call("code.catch_up", &request, options)
+    }
+    /// Call `code.branch.diff`.
+    pub fn code_branch_diff(
+        &self,
+        request: crate::CodeBranchDiffInput,
+    ) -> Result<crate::CodeBranchDiffOutput, crate::Error> {
+        self.code_branch_diff_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.branch.diff` with per-request options and metadata.
+    pub fn code_branch_diff_with_options(
+        &self,
+        request: crate::CodeBranchDiffInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeBranchDiffOutput>, crate::CallFailure> {
+        self.call("code.branch.diff", &request, options)
+    }
     /// Call `code.setting_facts`.
     pub fn code_setting_facts(
         &self,

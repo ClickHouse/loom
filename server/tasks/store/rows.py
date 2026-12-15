@@ -197,6 +197,26 @@ class OpenQuestionRow(TypedDict):
     created_at: datetime
 
 
+class OpenCountRow(TypedDict):
+    """The open questions one run asked that wait in one namespace: how many, when the
+    oldest was asked, and that question's id and inbox."""
+
+    run_ns: str
+    rid: str
+    namespace: str
+    n: int
+    oldest: datetime
+    oldest_q: tuple[str, str]
+
+
+class TaskWaitRow(TypedDict):
+    """A task blocked on a person, and when it last changed."""
+
+    inbox: str
+    tid: str
+    updated_at: datetime
+
+
 class ServiceAccountRow(TypedDict):
     name: str
     sa_subject: str

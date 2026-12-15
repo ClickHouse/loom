@@ -158,6 +158,18 @@ type BlacklistSweepInput = wire.BlacklistSweepInput
 // BlacklistSweepOutput is the response from blacklist.sweep.
 type BlacklistSweepOutput = wire.BlacklistSweepOutput
 
+// BranchDiffDefinition is a model used by Loom operations.
+type BranchDiffDefinition = wire.BranchDiffDefinition
+
+// BranchDiffDivergence is a model used by Loom operations.
+type BranchDiffDivergence = wire.BranchDiffDivergence
+
+// BranchDiffOverlap is a model used by Loom operations.
+type BranchDiffOverlap = wire.BranchDiffOverlap
+
+// BranchDiffSide is a model used by Loom operations.
+type BranchDiffSide = wire.BranchDiffSide
+
 // BriefCheckout is a model used by Loom operations.
 type BriefCheckout = wire.BriefCheckout
 
@@ -229,6 +241,21 @@ type CatalogColumn = wire.CatalogColumn
 
 // CatalogTable is a model used by Loom operations.
 type CatalogTable = wire.CatalogTable
+
+// CatchUpCaller is a model used by Loom operations.
+type CatchUpCaller = wire.CatchUpCaller
+
+// CatchUpChecks is a model used by Loom operations.
+type CatchUpChecks = wire.CatchUpChecks
+
+// CatchUpCoverage is a model used by Loom operations.
+type CatchUpCoverage = wire.CatchUpCoverage
+
+// CatchUpGroup is a model used by Loom operations.
+type CatchUpGroup = wire.CatchUpGroup
+
+// CatchUpPr is a model used by Loom operations.
+type CatchUpPr = wire.CatchUpPr
 
 // CategoryEntry is a model used by Loom operations.
 type CategoryEntry = wire.CategoryEntry
@@ -356,6 +383,12 @@ type CodeBlameRangeInput = wire.CodeBlameRangeInput
 // CodeBlameRangeOutput is the response from code.blame_range.
 type CodeBlameRangeOutput = wire.CodeBlameRangeOutput
 
+// CodeBranchDiffInput is the request to code.branch.diff.
+type CodeBranchDiffInput = wire.CodeBranchDiffInput
+
+// CodeBranchDiffOutput is the response from code.branch.diff.
+type CodeBranchDiffOutput = wire.CodeBranchDiffOutput
+
 // CodeCalibrateInput is the request to code.calibrate.
 type CodeCalibrateInput = wire.CodeCalibrateInput
 
@@ -382,6 +415,12 @@ type CodeCandidateSiteWire = wire.CodeCandidateSiteWire
 
 // CodeCandidateSitesWire is a model used by Loom operations.
 type CodeCandidateSitesWire = wire.CodeCandidateSitesWire
+
+// CodeCatchUpInput is the request to code.catch_up.
+type CodeCatchUpInput = wire.CodeCatchUpInput
+
+// CodeCatchUpOutput is the response from code.catch_up.
+type CodeCatchUpOutput = wire.CodeCatchUpOutput
 
 // CodeChangedPathsInput is the request to code.changed_paths.
 type CodeChangedPathsInput = wire.CodeChangedPathsInput
@@ -1912,6 +1951,9 @@ type InstructionsSyncInput = wire.InstructionsSyncInput
 
 // InstructionsSyncOutput is a model used by Loom operations.
 type InstructionsSyncOutput = wire.InstructionsSyncOutput
+
+// IntentSummary is a model used by Loom operations.
+type IntentSummary = wire.IntentSummary
 
 // IntentView is a model used by Loom operations.
 type IntentView = wire.IntentView
@@ -4256,6 +4298,9 @@ type QuestionOption = wire.QuestionOption
 // QuestionPrecedent is a model used by Loom operations.
 type QuestionPrecedent = wire.QuestionPrecedent
 
+// QuestionRef is a model used by Loom operations.
+type QuestionRef = wire.QuestionRef
+
 // QuestionSummary is a model used by Loom operations.
 type QuestionSummary = wire.QuestionSummary
 
@@ -4321,6 +4366,9 @@ type RepoGroup = wire.RepoGroup
 
 // RepoPrecision is a model used by Loom operations.
 type RepoPrecision = wire.RepoPrecision
+
+// RepoRead is a model used by Loom operations.
+type RepoRead = wire.RepoRead
 
 // ReportCoverage is a model used by Loom operations.
 type ReportCoverage = wire.ReportCoverage
@@ -5261,6 +5309,9 @@ type VectorSearchStatusInput = wire.VectorSearchStatusInput
 // VectorSearchStatusOutput is a model used by Loom operations.
 type VectorSearchStatusOutput = wire.VectorSearchStatusOutput
 
+// VisibleTo is a model used by Loom operations.
+type VisibleTo = wire.VisibleTo
+
 // WebhookDeliveriesInput is the request to webhook.deliveries.
 type WebhookDeliveriesInput = wire.WebhookDeliveriesInput
 
@@ -5913,6 +5964,23 @@ func (s CodeService) BlameRange(ctx context.Context, in CodeBlameRangeInput) (*C
 	return callOperation[CodeBlameRangeOutput](s.client, ctx, "code.blame_range", in)
 }
 
+// BranchDiff calls code.branch.diff.
+// Use WithInput to supply additional request fields.
+func (s CodeService) BranchDiff(ctx context.Context, against string, opts ...Option[CodeBranchDiffInput]) (*CodeBranchDiffOutput, error) {
+	in := applyOptions(opts)
+	in.Against = against
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeBranchDiffOutput](s.client, ctx, "code.branch.diff", in)
+}
+
 // Calibrate calls code.calibrate.
 // Use WithInput to supply additional request fields.
 func (s CodeService) Calibrate(ctx context.Context, opts ...Option[CodeCalibrateInput]) (*CodeCalibrateOutput, error) {
@@ -5959,6 +6027,22 @@ func (s CodeService) Callers(ctx context.Context, opts ...Option[CodeCallersInpu
 		in.Org = Ptr(s.client.identity.Org)
 	}
 	return callOperation[CodeCallersOutput](s.client, ctx, "code.callers", in)
+}
+
+// CatchUp calls code.catch_up.
+// Use WithInput to supply additional request fields.
+func (s CodeService) CatchUp(ctx context.Context, opts ...Option[CodeCatchUpInput]) (*CodeCatchUpOutput, error) {
+	in := applyOptions(opts)
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeCatchUpOutput](s.client, ctx, "code.catch_up", in)
 }
 
 // ChangedPaths calls code.changed_paths.
@@ -12811,9 +12895,11 @@ var operationPolicies = map[string]operationPolicy{
 	"code.backport_gaps":                     {idempotent: true, readOnly: true},
 	"code.bisect_candidates":                 {idempotent: true, readOnly: true},
 	"code.blame_range":                       {idempotent: true, readOnly: true},
+	"code.branch.diff":                       {idempotent: true, readOnly: true},
 	"code.calibrate":                         {idempotent: false, readOnly: false},
 	"code.callees":                           {idempotent: true, readOnly: true},
 	"code.callers":                           {idempotent: true, readOnly: true},
+	"code.catch_up":                          {idempotent: true, readOnly: true},
 	"code.changed_paths":                     {idempotent: true, readOnly: true},
 	"code.context_pack":                      {idempotent: true, readOnly: true},
 	"code.context_packs":                     {idempotent: true, readOnly: true},

@@ -930,6 +930,11 @@ module ClickHouse
       CODE = "PROJECTION_BEHIND"
     end
 
+    # `PROVIDER_UNAVAILABLE`: HTTP 503. 503 — a model or embedding provider did not answer after the client's own retries.
+    class ProviderUnavailable < Error
+      CODE = "PROVIDER_UNAVAILABLE"
+    end
+
     # `PUBLICATION_PENDING`: HTTP 503. 503: the write is committed and the delivery worker publishes its rows; it is not to be made again.
     class PublicationPending < Error
       CODE = "PUBLICATION_PENDING"
@@ -1517,6 +1522,7 @@ module ClickHouse
       "PROBE_UNREACHABLE" => ProbeUnreachable,
       "PROCESS_STOPPING" => ProcessStopping,
       "PROJECTION_BEHIND" => ProjectionBehind,
+      "PROVIDER_UNAVAILABLE" => ProviderUnavailable,
       "PUBLICATION_PENDING" => PublicationPending,
       "QUESTION_ANSWERED" => QuestionAnswered,
       "QUESTION_DISMISSED" => QuestionDismissed,
