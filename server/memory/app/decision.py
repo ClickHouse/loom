@@ -282,7 +282,7 @@ class AtKey(NamedTuple):
 async def decisions_at_keys(org: str, namespace: str, keys: Sequence[str]) -> dict[str, AtKey]:
     """The current decision at each of `keys` in the namespace (its active record) with the
     identity that wrote it, from one record read; a key with none has no entry. No writer
-    head and no trust field is read, as `decisions_for_runs` reads them."""
+    head and no trust field is read (`decisions_for_runs` reads both)."""
     records = await _decision_records(get_client(), org, namespace, sorted(set(keys)))
     return {
         key: AtKey(_row(key, rec, namespace=namespace), rec["_identity"])

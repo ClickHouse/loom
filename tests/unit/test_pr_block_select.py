@@ -3,6 +3,7 @@ belong to another PR of their run. CH-free."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 
@@ -12,8 +13,9 @@ from server.memory.domain.pr_block_select import (
     Departed,
     KeyRowFacts,
     Selection,
-    assign,
+    index_paths,
     meets,
+    owners,
     private_reason,
     select,
     served_privacy,
@@ -59,19 +61,35 @@ def _sent(*cands: Candidate, run_ids: tuple[str, ...] = ()) -> pb.Found:
     return found
 
 
-def _select(cands: list[Candidate], **over: object) -> Selection:
+def _select(
+    cands: list[Candidate],
+    *,
+    pr: int = A,
+    paths: Mapping[int, Sequence[str]] | None = None,
+    complete: frozenset[int] = frozenset(),
+    run_prs: Mapping[str, Sequence[tuple[int, datetime]]] | None = None,
+    **over: object,
+) -> Selection:
+    owner = owners(cands, pr, run_prs or {}, paths or {}, complete)
     args: dict[str, object] = {
         "departed": {},
         "found": None,
         "unresolved": frozenset(),
-        "pr": A,
-        "paths": {},
-        "complete": frozenset(),
-        "run_prs": {},
         "run_order": ["r1"],
     }
     args |= over
-    return select(cands, **args)  # type: ignore[arg-type]
+    return select(cands, pr=pr, owner=owner, **args)  # type: ignore[arg-type]
+
+
+def _assign(
+    c: Candidate,
+    pr: int,
+    run: Sequence[tuple[int, datetime]],
+    paths: Mapping[int, Sequence[str]],
+    complete: frozenset[int],
+) -> int:
+    """`pr_block_select.assign` as `owners` calls it, each PR's paths indexed."""
+    return owners([c], pr, {c.run_id: run}, paths, complete)[c.key]
 
 
 def test_private_reason() -> None:
@@ -95,7 +113,7 @@ def test_served_privacy_judges_the_record_writers_row() -> None:
 
 
 def test_meets() -> None:
-    paths = ["services/upload/retry.py", "README.md"]
+    paths = index_paths(["services/upload/retry.py", "README.md"])
     assert meets(["services/upload/retry.py"], paths)
     assert meets(["services/upload/*"], paths)
     assert meets(["services/upload/**"], paths)
@@ -106,7 +124,8 @@ def test_meets() -> None:
     assert meets(["/home/me/shop/services/upload/retry.py"], paths)
     assert not meets(["services/uploader/*"], paths)
     assert not meets(["services/billing/retry.py"], paths)
-    assert not meets(["/home/me/README.md"], ["README.md"])  # a root file has no directory
+    assert not meets(["/home/me/README.md"], paths)  # a root file has no directory
+    assert not meets([], paths) and not meets(["services/upload/retry.py"], index_paths([]))
 
 
 def test_assign_rules() -> None:
@@ -114,18 +133,18 @@ def test_assign_rules() -> None:
     paths = {A: ["services/upload/retry.py"]}
     # 1. Files meet the asked PR's paths.
     hit = _cand(1, minutes=30, files=("services/upload/retry.py",))
-    assert assign(hit, A, run, paths, frozenset({A})) == A
+    assert _assign(hit, A, run, paths, frozenset({A})) == A
     # 4. No files: the first PR linked after the decision, else the latest.
-    assert assign(_cand(2, minutes=15), A, run, paths, frozenset({A})) == B
-    assert assign(_cand(3, minutes=5), A, run, paths, frozenset({A})) == A
-    assert assign(_cand(4, minutes=30), A, run, paths, frozenset({A})) == B
+    assert _assign(_cand(2, minutes=15), A, run, paths, frozenset({A})) == B
+    assert _assign(_cand(3, minutes=5), A, run, paths, frozenset({A})) == A
+    assert _assign(_cand(4, minutes=30), A, run, paths, frozenset({A})) == B
     # 2. The run reported no PR, or no PR but the asked one.
-    assert assign(_cand(5, minutes=30), A, [], {}, frozenset()) == A
-    assert assign(_cand(6, minutes=30), A, [(A, T0)], {}, frozenset()) == A
+    assert _assign(_cand(5, minutes=30), A, [], {}, frozenset()) == A
+    assert _assign(_cand(6, minutes=30), A, [(A, T0)], {}, frozenset()) == A
     # pr = 0: a decision of a run that reported a PR goes to that PR.
-    assert assign(_cand(7), 0, run, {}, frozenset()) == A
+    assert _assign(_cand(7), 0, run, {}, frozenset()) == A
     # The asked PR's paths unknown: link order, files or not.
-    assert assign(_cand(8, minutes=15, files=("x.py",)), A, run, {}, frozenset()) == B
+    assert _assign(_cand(8, minutes=15, files=("x.py",)), A, run, {}, frozenset()) == B
 
 
 def test_assign_with_a_partial_path_list() -> None:
@@ -133,42 +152,42 @@ def test_assign_with_a_partial_path_list() -> None:
     run = [(A, T0), (B, T0 + timedelta(minutes=10))]
     late = _cand(1, minutes=20, files=("src/f120.py",))
     paths = {A: sent}
-    assert assign(late, A, run, paths, frozenset()) == B  # rule 4, link order
-    assert assign(late, A, run, paths, frozenset({A})) == B  # rule 3: B, the other PR
+    assert _assign(late, A, run, paths, frozenset()) == B  # rule 4, link order
+    assert _assign(late, A, run, paths, frozenset({A})) == B  # rule 3: B, the other PR
     early = _cand(2, minutes=5, files=("src/f120.py",))
-    assert assign(early, A, run, paths, frozenset()) == B  # link order: B is after it
-    assert assign(early, A, [*run, (C, T0 + timedelta(minutes=30))], paths, frozenset()) == B
+    assert _assign(early, A, run, paths, frozenset()) == B  # link order: B is after it
+    assert _assign(early, A, [*run, (C, T0 + timedelta(minutes=30))], paths, frozenset()) == B
     inside = _cand(3, minutes=20, files=("src/f50.py",))
-    assert assign(inside, A, run, paths, frozenset()) == A
-    assert assign(inside, A, run, paths, frozenset({A})) == A
+    assert _assign(inside, A, run, paths, frozenset()) == A
+    assert _assign(inside, A, run, paths, frozenset({A})) == A
     # Recorded before A was linked: on the partial list the miss proves nothing and link
     # order gives it A, the first PR linked after it; on the whole list it goes to B.
     before = _cand(4, minutes=-5, files=("src/f120.py",))
-    assert assign(before, A, run, paths, frozenset()) == A  # rule 4
-    assert assign(before, A, run, paths, frozenset({A})) == B  # rule 3
+    assert _assign(before, A, run, paths, frozenset()) == A  # rule 4
+    assert _assign(before, A, run, paths, frozenset({A})) == B  # rule 3
 
 
 def test_decision_on_a_after_b_opened_stays_in_a_only() -> None:
     t1, t2 = T0, T0 + timedelta(minutes=10)
     run = [(A, t1), (B, t2)]
     d3 = _cand(3, minutes=20, files=("services/upload/retry.py",))
-    assert assign(d3, A, run, {A: ["services/upload/retry.py"]}, frozenset({A})) == A
+    assert _assign(d3, A, run, {A: ["services/upload/retry.py"]}, frozenset({A})) == A
     # B's call: A is open and its paths unknown; B's are whole, and D3 misses them.
-    assert assign(d3, B, run, {B: ["services/billing/charge.py"]}, frozenset({B})) == A
+    assert _assign(d3, B, run, {B: ["services/billing/charge.py"]}, frozenset({B})) == A
 
 
 def test_files_missing_the_asked_pr_go_to_the_other_pr_they_meet() -> None:
     run = [(A, T0), (B, T0 + timedelta(minutes=10)), (C, T0 + timedelta(minutes=20))]
     paths = {A: ["lib/x.py"], C: ["docs/guide.md"]}
-    assert assign(_cand(1, minutes=30, files=("lib/x.py",)), C, run, paths, frozenset({C})) == A
+    assert _assign(_cand(1, minutes=30, files=("lib/x.py",)), C, run, paths, frozenset({C})) == A
     # Meeting no PR: link order among A and B, after the decision, else the latest.
-    assert assign(_cand(2, minutes=5, files=("src/y.py",)), C, run, paths, frozenset({C})) == B
-    assert assign(_cand(3, minutes=30, files=("src/y.py",)), C, run, paths, frozenset({C})) == B
+    assert _assign(_cand(2, minutes=5, files=("src/y.py",)), C, run, paths, frozenset({C})) == B
+    assert _assign(_cand(3, minutes=30, files=("src/y.py",)), C, run, paths, frozenset({C})) == B
 
 
 def test_files_missing_with_no_other_pr_stay() -> None:
     d = _cand(1, files=("elsewhere/z.py",))
-    assert assign(d, A, [(A, T0)], {A: ["src/a.py"]}, frozenset({A})) == A
+    assert _assign(d, A, [(A, T0)], {A: ["src/a.py"]}, frozenset({A})) == A
 
 
 def test_cap_and_order() -> None:
@@ -218,7 +237,7 @@ def test_removed_reasons() -> None:
         (three.key, "retired", ""),
         (four.key, "expired", ""),
     ]
-    assert sel.withheld_sensitive == 1 and sel.shown == ()
+    assert [c.privacy for c in sel.withheld] == ["sensitive"] and sel.shown == ()
 
 
 def test_run_ids_keep_sent_runs_first() -> None:
@@ -253,3 +272,23 @@ def test_elsewhere_counts_other_prs() -> None:
     # pr = 0 before the PR exists: every decision of a run that reported a PR is elsewhere.
     sel = _select(cands, pr=0, run_prs={"r1": run})
     assert sel.shown == () and sel.elsewhere_count == 4
+
+
+def test_a_private_decision_counts_in_the_block_of_its_pr_only() -> None:
+    """A private decision on A's files is kept private in A's block; B's call counts it in
+    `elsewhere`, as a public one there, never in its own `withheld`."""
+    run = [(A, T0), (B, T0 + timedelta(minutes=10))]
+    paths = {A: ["services/upload/retry.py"], B: ["services/billing/charge.py"]}
+    mine = _cand(1, minutes=20, files=("services/upload/retry.py",), privacy="private")
+    public = _cand(2, minutes=21, files=("services/upload/retry.py",))
+    args = {"paths": paths, "complete": frozenset({A, B}), "run_prs": {"r1": run}}
+    a = _select([mine, public], pr=A, **args)  # type: ignore[arg-type]
+    assert [c.key for c in a.withheld] == [mine.key] and [c.key for c in a.shown] == [public.key]
+    b = _select([mine, public], pr=B, **args)  # type: ignore[arg-type]
+    assert b.withheld == () and b.shown == ()
+    assert b.elsewhere_count == 2 and b.elsewhere_prs == (A,)
+    # In B's sent block it stays B's to remove, wherever it belongs.
+    found = _sent(mine)
+    b = _select([replace(mine, in_block=True)], pr=B, found=found, **args)  # type: ignore[arg-type]
+    assert [d.why for d in b.removed] == ["private"] and len(b.withheld) == 1
+    assert b.elsewhere_count == 0

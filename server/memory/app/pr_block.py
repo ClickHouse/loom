@@ -44,7 +44,7 @@ from server.memory.api.models_pr_block import (
     PrBlockWithheld,
 )
 from server.memory.app.decision import AtKey, decisions_at_keys
-from server.memory.app.decision_targets import KeyState, key_states
+from server.memory.app.decision_targets import Departure, KeyState, key_states
 from server.memory.domain import pr_block, pr_block_select
 from server.memory.domain.decision_statement import states_reason
 from server.memory.domain.pr_block import BlockEntry, Found
@@ -87,6 +87,7 @@ class _NsRead:
     run_of: dict[str, str]  # key -> its run id; "" for a sent key read by key
     facts: dict[str, list[KeyRowFacts]]  # key -> its rows in the caller's read scope
     states: dict[str, KeyState]  # sent keys with rows, none of them live
+    departed: list[str]  # keys the runs recorded that no active record of theirs holds
 
 
 class _Places(NamedTuple):
@@ -128,7 +129,11 @@ async def handle_decision_pr_block(inp: DecisionPrBlockInput) -> DecisionPrBlock
             _places(org, ref.repo_id, trunk, inp, runs, degraded),
         ),
     )
-    cands, departed, unresolved = await _assemble(org, reads, marker, scope)
+    cands, departed, unresolved, unread = await _assemble(org, reads, marker, scope)
+    failed += unread
+    owner = pr_block_select.owners(
+        cands, inp.pr_number, places.run_prs, places.paths, places.complete
+    )
 
     # Select, render and splice; while the body is too long, one new entry fewer.
     room = pr_block.MAX_SHOWN
@@ -139,9 +144,7 @@ async def handle_decision_pr_block(inp: DecisionPrBlockInput) -> DecisionPrBlock
             sent,
             unresolved,
             pr=inp.pr_number,
-            paths=places.paths,
-            complete=places.complete,
-            run_prs=places.run_prs,
+            owner=owner,
             run_order=run_ids,
             room=room,
         )
@@ -152,12 +155,15 @@ async def handle_decision_pr_block(inp: DecisionPrBlockInput) -> DecisionPrBlock
         if all(c.in_block for c in sel.shown):
             break  # only sent entries left, and they never drop
         room = len(sel.kept_raw) + len(sel.shown) - 1
-        if room == 0:
-            break  # the one entry left does not fit: body_too_long, never an empty block
+        if room == 0 and not sel.removed:
+            # With nothing to remove, an emptied block would change nothing and only hide
+            # the entry that does not fit: body_too_long. Otherwise the emptied block
+            # applies the removals, and `more` counts the entry.
+            break
 
     not_current = PrBlockNotCurrent()
     if not sel.shown and not sel.kept_raw and runs:
-        not_current, unread = await _not_current(org, reads, run_ids)
+        not_current, unread = await _not_current(org, reads)
         failed += unread
     if failed:
         degraded.append(f"decisions_unread:{failed}")
@@ -174,14 +180,19 @@ async def handle_decision_pr_block(inp: DecisionPrBlockInput) -> DecisionPrBlock
         len(runs),
         len(sel.shown),
         sel.more,
-        sel.withheld_private + sel.withheld_sensitive,
+        len(sel.withheld),
         ",".join(degraded),
     )
+    withheld = Counter(c.privacy for c in sel.withheld)
     return DecisionPrBlockOutput(
         block=rendered.text,
         hash=rendered.hash,
-        offer_hash=_offer_hash(cands, runs, inp.pr_number, places),
-        preview=_preview(sel, footer) if rendered.text else "",
+        offer_hash=_offer_hash(cands, runs, inp.pr_number, owner),
+        preview=(
+            pr_block.preview([c.entry for c in sel.shown], sel.kept_raw, footer)
+            if rendered.text
+            else ""
+        ),
         body=body,
         changed=changed,
         body_chars=body_chars,
@@ -191,11 +202,11 @@ async def handle_decision_pr_block(inp: DecisionPrBlockInput) -> DecisionPrBlock
         more=sel.more,
         elsewhere=PrBlockElsewhere(count=sel.elsewhere_count, prs=list(sel.elsewhere_prs)),
         withheld=PrBlockWithheld(
-            private=sel.withheld_private,
-            sensitive=sel.withheld_sensitive,
+            private=withheld["private"],
+            sensitive=withheld["sensitive"],
             private_keys=[
                 PrBlockKey(key=c.key, namespace=c.namespace)
-                for c in cands
+                for c in sel.withheld
                 if c.privacy == "private"
             ][:PRIVATE_KEYS_MAX],
         ),
@@ -287,11 +298,9 @@ async def _read_ns(
 ) -> _NsRead:
     """The runs' current decisions in `ns` (an earlier run claims a key first) and the
     sent keys no run names while a row of theirs is live, each with its rows in the
-    caller's scope and its record's writer; and the states of the sent keys whose rows
-    are all gone."""
-    pairs = (
-        await records.decision_keys_for_runs(org, ns, run_ids, per_run=PER_RUN) if run_ids else []
-    )
+    caller's scope and its record's writer; the states of the sent keys whose rows are all
+    gone; and the keys the runs recorded that no active record of theirs holds."""
+    pairs, left = await records.run_decision_keys(org, ns, run_ids, per_run=PER_RUN)
     at, facts = await _at_keys(org, ns, sorted({k for _, k in pairs} | set(marker)), scope)
     order = {rid: i for i, rid in enumerate(run_ids)}
     run_of: dict[str, str] = {}
@@ -308,6 +317,7 @@ async def _read_ns(
         run_of=run_of,
         facts=facts,
         states=await key_states(org, ns, gone) if gone else {},
+        departed=[k for _, k in left],
     )
 
 
@@ -404,9 +414,10 @@ async def _pr_paths(
 
 async def _assemble(
     org: str, reads: list[_NsRead], marker: list[str], scope: ReadFilters
-) -> tuple[list[Candidate], dict[str, Departed], set[str]]:
+) -> tuple[list[Candidate], dict[str, Departed], set[str], int]:
     """One candidate per key, from the first namespace (read order) holding it live; the
-    departures of the sent keys no namespace holds live; the sent keys no read resolved."""
+    departures of the sent keys no namespace holds live; the sent keys no read resolved;
+    and how many namespaces' successor reads failed."""
     cands: list[Candidate] = []
     seen: set[str] = set()
     for r in reads:
@@ -427,22 +438,20 @@ async def _assemble(
                     in_block=k in marker,
                 )
             )
-    left: dict[str, tuple[str, KeyState]] = {}
+    left: dict[str, tuple[str, str, Departure]] = {}  # key -> namespace, successor, why
     for k in marker:
         if k in seen:
             continue
-        held = next(
-            ((r.namespace, s) for r in reads if (s := r.states.get(k)) and s.departure), None
-        )
-        if held is not None:
-            left[k] = held
-    lines = await _successor_lines(org, left.values(), scope)
+        for r in reads:
+            if (s := r.states.get(k)) is not None and s.departure:
+                left[k] = (r.namespace, s.successor_key, s.departure)
+                break
+    lines, unread = await _successor_lines(org, left.values(), scope)
     departed = {
-        k: Departed(k, s.departure, lines.get((ns, s.successor_key), ""))
-        for k, (ns, s) in left.items()
-        if s.departure is not None
+        k: Departed(k, why, lines.get((ns, succ), "")) for k, (ns, succ, why) in left.items()
     }
-    return cands, departed, {k for k in marker if k not in seen and k not in departed}
+    unresolved = {k for k in marker if k not in seen and k not in departed}
+    return cands, departed, unresolved, unread
 
 
 def _entry(key: str, d: DecisionRow) -> BlockEntry:
@@ -461,15 +470,16 @@ def _entry(key: str, d: DecisionRow) -> BlockEntry:
 
 
 async def _successor_lines(
-    org: str, left: Iterable[tuple[str, KeyState]], scope: ReadFilters
-) -> dict[tuple[str, str], str]:
+    org: str, left: Iterable[tuple[str, str, Departure]], scope: ReadFilters
+) -> tuple[dict[tuple[str, str], str], int]:
     """The line of each decision that superseded a sent one, by (namespace, key), when the
-    block may show it. The successors are read once a namespace, so a long sent marker
-    costs no more reads."""
+    block may show it, and how many namespaces' reads failed: their sent keys stay
+    removed, with no successor line. The successors are read once a namespace, so a long
+    sent marker costs no more reads."""
     succs: dict[str, set[str]] = {}
-    for ns, s in left:
-        if s.departure == "superseded" and s.successor_key:
-            succs.setdefault(ns, set()).add(s.successor_key)
+    for ns, succ, why in left:
+        if why == "superseded" and succ:
+            succs.setdefault(ns, set()).add(succ)
 
     async def lines(ns: str, keys: list[str]) -> dict[tuple[str, str], str]:
         at, facts = await _at_keys(org, ns, keys, scope)
@@ -479,16 +489,16 @@ async def _successor_lines(
             if pr_block_select.served_privacy(a.writer, facts.get(k, ())) is None
         }
 
-    per_ns = await bounded_gather(
-        NAMESPACE_READS, (lines(ns, sorted(keys)) for ns, keys in succs.items())
+    per_ns = await _each_namespace(
+        list(succs), (lines(ns, sorted(keys)) for ns, keys in succs.items())
     )
-    return {k: line for part in per_ns for k, line in part.items()}
+    return {k: line for part in per_ns for k, line in (part or {}).items()}, per_ns.count(None)
 
 
 def _render(sel: Selection, sent: Found | None) -> tuple[pr_block.Rendered, str]:
     """The block and its last line. With nothing to show, a sent block keeps its markers
     around the empty-state line, and a body without one gets nothing."""
-    private = sel.withheld_private + sel.withheld_sensitive
+    private = len(sel.withheld)
     if sel.shown or sel.kept_raw:
         rendered = pr_block.render(
             [c.entry for c in sel.shown],
@@ -503,11 +513,7 @@ def _render(sel: Selection, sent: Found | None) -> tuple[pr_block.Rendered, str]
     return pr_block.Rendered("", "", 0), ""
 
 
-def _preview(sel: Selection, footer: str) -> str:
-    return pr_block.preview([c.entry for c in sel.shown], sel.kept_raw, footer)
-
-
-def _offer_hash(cands: list[Candidate], runs: list[_Run], pr: int, places: _Places) -> str:
+def _offer_hash(cands: list[Candidate], runs: list[_Run], pr: int, owner: dict[str, int]) -> str:
     """The hash of the block a call without `body` answers from the runs every client
     sends alike, the PR's linked runs and the call's run: an offer and an apply then
     compare equal for the same decisions, whatever branch or sent block the apply read."""
@@ -518,29 +524,22 @@ def _offer_hash(cands: list[Candidate], runs: list[_Run], pr: int, places: _Plac
         None,
         frozenset(),
         pr=pr,
-        paths=places.paths,
-        complete=places.complete,
-        run_prs=places.run_prs,
+        owner=owner,
         run_order=base,
     )
     return _render(sel, None)[0].hash
 
 
-async def _not_current(
-    org: str, reads: list[_NsRead], run_ids: list[str]
-) -> tuple[PrBlockNotCurrent, int]:
+async def _not_current(org: str, reads: list[_NsRead]) -> tuple[PrBlockNotCurrent, int]:
     """How the runs' decisions left, each key counted once, in the first namespace (read
     order) where it left: the keys the runs recorded that no active record of theirs holds
     any more, and their current keys with no live row; and how many namespaces failed."""
 
     async def left(r: _NsRead) -> dict[str, str]:
-        departed = await records.departed_decision_keys_for_runs(
-            org, r.namespace, run_ids, per_run=PER_RUN
-        )
         dead = [
             k for k, rid in r.run_of.items() if rid and not any(f.live for f in r.facts.get(k, ()))
         ]
-        keys = list(dict.fromkeys([*(k for _, k in departed), *dead]))
+        keys = list(dict.fromkeys([*r.departed, *dead]))
         states = await key_states(org, r.namespace, keys) if keys else {}
         return {k: s.departure for k, s in states.items() if not s.live and s.departure}
 

@@ -1,6 +1,6 @@
 """`decision.pr_block`'s handler over stubbed reads: the repository, the runs, the
-namespaces read, the record's writer, degraded parts, the length trim and the logs.
-CH-free."""
+namespaces read, the record's writer, degraded parts, the length trim and the logs; and
+the bound of its row facts read. CH-free."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import pytest
 
 from server.code.app import history, run_links
 from server.core.errors import NotFoundError
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_decision import DecisionRow
 from server.memory.api.models_pr_block import DecisionPrBlockInput, DecisionPrBlockOutput
 from server.memory.app import decision as decision_app
@@ -28,6 +29,7 @@ from server.tasks.app import branch_runs, linked_runs, repo_ref
 from server.tasks.app.branch_runs import BranchRun
 from server.tasks.domain.repo_ref import NO_REPO, RepoRef
 from server.tasks.domain.run_visibility import Tier
+from tests.unit.ch_fake import RecordingCH
 
 RID = "0123456789"
 NS = "coding"
@@ -49,6 +51,7 @@ class World:
     linked: list[tuple[str, str]] = field(default_factory=list)  # (ns, run) read whole
     branch: list[BranchRun] = field(default_factory=list)
     keys: dict[str, list[tuple[str, str]]] = field(default_factory=dict)  # ns -> (run, key)
+    left: dict[str, list[tuple[str, str]]] = field(default_factory=dict)  # ns -> departed
     at: dict[str, dict[str, AtKey]] = field(default_factory=dict)  # ns -> key -> AtKey
     facts: dict[str, list[KeyRowFacts]] = field(default_factory=dict)  # ns -> rows
     failing: set[str] = field(default_factory=set)  # namespaces whose read raises
@@ -134,13 +137,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.note("merged_prs_files", list(prs))
         return {}
 
-    async def keys_for_runs(org: str, ns: str, run_ids: Any, **_: Any) -> list[tuple[str, str]]:
+    async def run_decision_keys(org: str, ns: str, run_ids: Any, **_: Any) -> Any:
         if ns in w.failing:
             raise RuntimeError("timeout")
-        return [p for p in w.keys.get(ns, []) if p[0] in run_ids]
-
-    async def departed(org: str, ns: str, run_ids: Any, **_: Any) -> list[tuple[str, str]]:
-        return []
+        return (
+            [p for p in w.keys.get(ns, []) if p[0] in run_ids],
+            [p for p in w.left.get(ns, []) if p[0] in run_ids],
+        )
 
     async def key_row_facts(org: str, ns: str, keys: Any, *, scope: Any) -> list[KeyRowFacts]:
         w.note("key_row_facts", (ns, scope))
@@ -164,8 +167,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(linked_runs, "link_tiers", link_tiers)
     monkeypatch.setattr(branch_runs, "runs_on_branch", runs_on_branch)
     monkeypatch.setattr(history, "merged_prs_files", merged_prs_files)
-    monkeypatch.setattr(records, "decision_keys_for_runs", keys_for_runs)
-    monkeypatch.setattr(records, "departed_decision_keys_for_runs", departed)
+    monkeypatch.setattr(records, "run_decision_keys", run_decision_keys)
     monkeypatch.setattr(records, "key_row_facts", key_row_facts)
     return w
 
@@ -314,13 +316,14 @@ def test_namespace_failure_keeps_sent_entries(world: World) -> None:
 
 
 def test_unread_decisions_are_counted_once(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The team namespace's read fails, then the departed keys of the namespace read: one
-    `decisions_unread` entry counts both."""
+    """The team namespace's read fails, then the states of the departed keys of the
+    namespace read: one `decisions_unread` entry counts both."""
 
     async def fails(*_: Any, **__: Any) -> Any:
         raise RuntimeError("timeout")
 
-    monkeypatch.setattr(records, "departed_decision_keys_for_runs", fails)
+    monkeypatch.setattr(app, "key_states", fails)
+    world.left[NS] = [("r1", _key(9))]
     world.failing = {"team"}
     out = _call(run_id="r1", namespaces=["team"])
     assert out.decisions == [] and out.degraded == ["decisions_unread:2"]
@@ -354,6 +357,71 @@ def test_successors_are_read_once_a_namespace(
     ]
 
 
+def test_a_failed_successor_read_degrades_and_still_removes(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read of a superseded sent decision's successor fails: the answer names it in
+    `decisions_unread`, and the sent key is still removed, with no successor line."""
+    k1 = world.decide(1)
+    sent = _call(run_id="r1", body="Intro.\n").body or ""
+    world.facts[NS] = [f._replace(live=False) for f in world.facts[NS]]
+    s1 = world.decide(2, run="")
+
+    async def key_states(org: str, ns: str, keys: Any, **_: Any) -> dict[str, Any]:
+        return {
+            k: SimpleNamespace(departure="superseded", successor_key=s1, live=False) for k in keys
+        }
+
+    async def decisions_at_keys(org: str, ns: str, keys: Any) -> dict[str, AtKey]:
+        if s1 in keys:
+            raise RuntimeError("timeout")
+        return {k: a for k, a in world.at.get(ns, {}).items() if k in keys}
+
+    monkeypatch.setattr(app, "key_states", key_states)
+    monkeypatch.setattr(app, "decisions_at_keys", decisions_at_keys)
+    out = _call(run_id="r1", body=sent)
+    assert out.degraded == ["decisions_unread:1"]
+    assert [(r.key, r.why, r.successor_line) for r in out.removed] == [(k1, "superseded", "")]
+
+
+def test_a_cut_row_read_leaves_the_namespace_unread(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slice of row facts that reaches its bound may miss a writer's row: the namespace
+    is read as unread, so its sent entries are kept word for word and nothing of it is
+    judged on part of its rows."""
+    world.decide(1, ns="team")
+    sent = _call(run_id="r1", namespaces=["team"], body="Intro.\n").body or ""
+
+    async def cut(org: str, ns: str, keys: Any, *, scope: Any) -> list[KeyRowFacts]:
+        raise records.RowsCutError("cut")
+
+    monkeypatch.setattr(records, "key_row_facts", cut)
+    out = _call(run_id="r1", namespaces=["team"], body=sent)
+    assert out.degraded == ["decisions_unread:2"] and out.removed == [] and not out.changed
+    assert out.decisions == [] and out.body == sent
+
+
+def test_key_row_facts_refuses_a_slice_at_its_bound() -> None:
+    row = {
+        "memory_key": _key(1),
+        "agent": "claude",
+        "user_id": "-",
+        "session_id": "-",
+        "tags": [],
+        "sensitivity": "low",
+        "files": [],
+        "live": 1,
+    }
+    keys = [_key(1)]
+    under = RecordingCH().on("SELECT memory_key, agent", [row] * (records.KEY_ROW_FACTS_LIMIT - 1))
+    read = records.key_row_facts("o", NS, keys, scope=WHOLE_NAMESPACE, ch=under)
+    assert len(asyncio.run(read)) == records.KEY_ROW_FACTS_LIMIT - 1
+    full = RecordingCH().on("SELECT memory_key, agent", [row] * records.KEY_ROW_FACTS_LIMIT)
+    with pytest.raises(records.RowsCutError):
+        asyncio.run(records.key_row_facts("o", NS, keys, scope=WHOLE_NAMESPACE, ch=full))
+
+
 def test_length_trim_drops_new_entries_then_refuses(world: World) -> None:
     for n in range(1, 4):
         world.decide(n, minutes=n)
@@ -380,6 +448,21 @@ def test_length_trim_refuses_rather_than_drop_the_last_entry(world: World) -> No
     out = _call(run_id="r1", body=body)
     assert out.degraded == ["body_too_long"] and out.body == body and not out.changed
     assert [d.key for d in out.decisions] == [_key(1)] and out.more == 0
+
+
+def test_length_trim_empties_the_block_to_remove_a_private_entry(world: World) -> None:
+    """The sent block's one entry turned private, and the new entry does not fit: the
+    emptied block, which does, removes the private one and counts the new one in `more`."""
+    world.decide(1)
+    one = len(_call(run_id="r1").block)
+    applied = _call(run_id="r1", body="x" * (pb.MAX_BODY_CHARS - one - 3)).body or ""
+    assert len(applied) <= pb.MAX_BODY_CHARS
+    world.facts[NS] = [f._replace(sensitivity="high") for f in world.facts[NS]]
+    world.decide(2, minutes=1, outcome="Outcome 2 " + "longer " * 40)
+    out = _call(run_id="r1", body=applied)
+    assert out.degraded == [] and out.changed and out.more == 1 and out.decisions == []
+    assert [(r.key, r.why) for r in out.removed] == [(_key(1), "private")]
+    assert pb.empty_line(["r1"]) in out.block and len(out.body or "") <= pb.MAX_BODY_CHARS
 
 
 def test_broken_markers(world: World) -> None:

@@ -12,6 +12,7 @@ from typing import Any, NamedTuple
 
 from server.core import pg
 from server.core.ch import late_send, start_guard, write_limit_s
+from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
@@ -221,8 +222,9 @@ WHERE org = {{org:String}}
 _DECISION_ROWS_IN_SCOPE = f"""
 SELECT memory_key, user_id, session_id, actor, version,{_SCOPED_DECISION_ROWS}"""
 
-# A slice's rows at most: a PR block reads its runs' keys (50 a run, about 550 in all) and
-# the few its sent block names, with a row for each identity that wrote one.
+# A slice's rows at most: a PR block reads its runs' keys (50 a run) and those its sent
+# block names, with a row for each identity that wrote one. A slice that reaches it is
+# refused whole (`RowsCutError`), so which rows the bound would keep does not matter.
 KEY_ROW_FACTS_LIMIT = 2_000  # not a setting: the scale bound of one slice's read
 
 # What keeps each row from a public text (its identity, scope tags and sensitivity), and
@@ -502,20 +504,23 @@ async def decision_keys_for_runs(
     return _keys_by_run(fields, states, current=True, per_run=per_run)
 
 
-async def departed_decision_keys_for_runs(
+async def run_decision_keys(
     org: str,
     namespace: str,
     run_ids: Sequence[str],
     *,
     per_run: int,
     ch: _CHClient | None = None,
-) -> list[tuple[str, str]]:
-    """`(run_id, memory_key)` of the decisions each of `run_ids` recorded in the namespace
-    that no active record of that run holds any more (retired, superseded, or revised
-    under another run), newest made first, at most `per_run` a run. Bound a slice at a
-    time, as `decision_keys_for_runs`."""
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """From one read, `decision_keys_for_runs`'s current keys, then the `(run_id,
+    memory_key)` of the decisions each of `run_ids` recorded in the namespace that no
+    active record of that run holds any more (retired, superseded, or revised under
+    another run); each newest made first, at most `per_run` a run."""
     fields, states = await _run_records(org, namespace, run_ids, ch or _default_client())
-    return _keys_by_run(fields, states, current=False, per_run=per_run)
+    return (
+        _keys_by_run(fields, states, current=True, per_run=per_run),
+        _keys_by_run(fields, states, current=False, per_run=per_run),
+    )
 
 
 async def _run_records(
@@ -635,8 +640,9 @@ async def decision_rows_in_scope(
     """key -> each decision row at it inside `scope`, deleted ones included, the keys
     bound a slice at a time. A withdrawn or superseded decision stays known to whoever
     could read its row; an erased one is gone. A key with no row in scope is absent."""
+    sql, params = _in_scope(_DECISION_ROWS_IN_SCOPE, org, namespace, keys, scope)
     out: dict[str, list[ScopedRow]] = {}
-    for r in await _rows_in_scope(_DECISION_ROWS_IN_SCOPE, org, namespace, keys, scope, ch):
+    for r in await query_all_sliced(ch or _default_client(), sql, params, "keys"):
         out.setdefault(str(r["memory_key"]), []).append(
             ScopedRow(
                 str(r["user_id"]),
@@ -647,6 +653,10 @@ async def decision_rows_in_scope(
             )
         )
     return out
+
+
+class RowsCutError(Exception):
+    """A read reached its row bound, so its rows may miss some."""
 
 
 async def key_row_facts(
@@ -661,7 +671,16 @@ async def key_row_facts(
     every status, with its writer identity: what decides whether a decision is current and
     whether a public text may show it (`pr_block_select.served_privacy`). `scope` is
     required, as for every store reader of memory rows. ClickHouse's projection under
-    either authority."""
+    either authority. Raises `RowsCutError` when a slice of the keys reaches
+    `KEY_ROW_FACTS_LIMIT` rows: a missing row could show a private text or drop a key."""
+    sql, params = _in_scope(_KEY_ROW_FACTS, org, namespace, keys, scope)
+    client = ch or _default_client()
+    rows: list[dict[str, Any]] = []
+    for part in chunks(params["keys"]):
+        got = await client.query_all(sql, params | {"keys": part})
+        if len(got) >= KEY_ROW_FACTS_LIMIT:
+            raise RowsCutError(f"{len(part)} keys hold {KEY_ROW_FACTS_LIMIT} rows or more")
+        rows += got
     return [
         KeyRowFacts(
             str(r["memory_key"]),
@@ -673,18 +692,14 @@ async def key_row_facts(
             tuple(map(str, r["files"])),
             bool(r["live"]),
         )
-        for r in await _rows_in_scope(_KEY_ROW_FACTS, org, namespace, keys, scope, ch)
+        for r in rows
     ]
 
 
-async def _rows_in_scope(
-    sql: str,
-    org: str,
-    namespace: str,
-    keys: Sequence[str],
-    scope: ReadFilters,
-    ch: _CHClient | None,
-) -> list[dict[str, Any]]:
+def _in_scope(
+    sql: str, org: str, namespace: str, keys: Sequence[str], scope: ReadFilters
+) -> tuple[str, dict[str, Any]]:
+    """A read of the decision rows at `keys` inside `scope`, and its parameters."""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -693,8 +708,7 @@ async def _rows_in_scope(
         "anon_sha": ANONYMIZED_SHA,
         "anon_reason": ANONYMIZED_REASON,
     }
-    sql = sql.replace("/*scope*/", scope_and(scope, params))
-    return await query_all_sliced(ch or _default_client(), sql, params, "keys")
+    return sql.replace("/*scope*/", scope_and(scope, params)), params
 
 
 async def namespaces_holding(

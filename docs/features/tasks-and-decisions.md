@@ -896,11 +896,13 @@ after a blank line, and `changed`; the client writes that to the forge. Without 
   lists them oldest first, and `more` counts the rest. A run that reported several PRs gives each decision to one of
   them: the PR whose changed paths its `files` name, else the first PR the run linked after the decision was recorded,
   else the run's latest. `elsewhere` counts the decisions that belong to another PR and names up to 10 of those PRs.
-- **What stays private.** The block is judged on the row whose writer wrote the decision's current record. A row
-  written for a user or a session, or tagged with a scope, counts in `withheld.private`; a `medium` or `high`
-  sensitivity row counts in `withheld.sensitive`. Neither is shown, and the block's last line says only how many are
-  private, never why. The block names no namespace and no host. A namespace the caller cannot read is not read, so its
-  decisions are counted nowhere.
+- **What stays private.** The block is judged on the row whose writer wrote the decision's current record. Of the
+  decisions that belong to the PR or that the sent block shows, one whose row was written for a user or a session, or
+  tagged with a scope, counts in `withheld.private`, and one whose row has `medium` or `high` sensitivity counts in
+  `withheld.sensitive`. Neither is shown, and the block's last line says only how many are private, never why. A
+  private decision that belongs to another PR of its run counts in `elsewhere`, so it is counted in one block only. The
+  block names no namespace and no host. A namespace the caller cannot read is not read, so its decisions are counted
+  nowhere.
 - **Later calls.** A decision the sent block shows is never cut, wherever it belongs. One that left is listed in
   `removed` with `why`: `superseded` (with its successor's line in `successor_line`, when the block may show it),
   `retired`, `expired`, or `private` once its row turns private. `added` lists the entries new to the block. The start
@@ -908,9 +910,10 @@ after a blank line, and `changed`; the client writes that to the forge. Without 
   answer renders the block again from the decisions, and an entry no read resolves is kept word for word. Text outside
   the markers is kept byte for byte, and a block already current answers `changed: false`.
 - **Length.** While the description with the block is over 65,536 characters, the block shows one new entry fewer
-  (`more` counts it). When only the sent entries are left, or a single new entry with none sent, and the description is
-  still too long, `degraded` holds `body_too_long` and `body` is the sent description. Markers that do not make one
-  block answer `block_markers_broken` with the description unchanged.
+  (`more` counts it), down to an empty block when the sent block has entries to remove, so the removals still apply.
+  When only the sent entries are left, or the one new entry left does not fit and the sent block has nothing to remove,
+  and the description is still too long, `degraded` holds `body_too_long` and `body` is the sent description. Markers
+  that do not make one block answer `block_markers_broken` with the description unchanged.
 - **Empty state.** With no decision to show, a description that holds a block keeps its markers around the line
   `No current decisions to show here.` and the runs it names; a description without one gets none. `not_current`
   counts how the runs' decisions left (`superseded`, `retired`, `expired`).
@@ -920,8 +923,9 @@ would answer, from the linked runs and the call's run only, so a client compares
 reference that names no repository answers 404. A repository the caller cannot read answers as one Loom does not index:
 no trunk is read, and only the PRs a run reported itself count as its PRs, the asked one and the others. A part that
 could not be read names itself in `degraded` (`runs_unread`, `decisions_unread:<count>` with the number of namespace
-reads that failed, `links_unread`, `files_unread`, `registry_unread`) and the block still renders. A token narrowed to a
-read scope is refused.
+reads that failed, `links_unread`, `files_unread`, `registry_unread`) and the block still renders. A namespace read
+that reaches its bound of 2,000 decision rows for one slice of keys counts as failed, so no decision is judged on part
+of its rows. A token narrowed to a read scope is refused.
 
 ## Questions
 

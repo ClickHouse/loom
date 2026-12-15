@@ -273,6 +273,7 @@ async def test_kept_private(space: dict[str, str]) -> None:
     assert [d.key for d in out.decisions] == [d1, d2]
     assert (out.withheld.private, out.withheld.sensitive) == (1, 1)
     assert len(out.withheld.private_keys) == 1
+    assert "Not shown here: 2 kept private." in out.block
     for word in (mine, pin, "4471", space["ns"], "github.com", "sensitive"):
         assert word not in out.block, word
         assert word not in out.preview, word
@@ -334,6 +335,7 @@ async def test_twelve_decisions(space: dict[str, str]) -> None:
     await _link(space, run, PR)
     out = await _block(space)
     assert len(out.decisions) == 10 and out.more == 2
+    assert "Not shown here: 2 more decisions." in out.block
 
 
 async def test_two_prs_of_one_session(space: dict[str, str]) -> None:
