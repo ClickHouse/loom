@@ -114,10 +114,15 @@ vi.mock("../../api/tasks", async (importOriginal) => {
       ev(7, "lease_expired", "process:task_lease_sweep", 1, { reason: "lease of 'reporter' expired" }),
     ]),
     listPolicies: vi.fn(async () => []),
-    listTasks: vi.fn(async () => ({ tasks: [], truncated: false })),
+    listTasks: vi.fn(async () => ({ tasks: [], truncated: false, ignoredArgs: [] })),
   };
 });
 import { getTask, listPolicies, listTasks, taskHistory } from "../../api/tasks";
+// A question's panel reads its precedents and its decision.
+vi.mock("../../api/decisions", () => ({
+  listPrecedents: vi.fn(async () => ({ precedents: [], ignoredArgs: [] })),
+  readDecision: vi.fn(async () => null),
+}));
 
 const identity = { org: "dev", namespace: "team" };
 const noop = () => undefined;
@@ -136,6 +141,7 @@ function mount(status: TaskStatus, extra: Partial<TaskRow> = {}, props: Partial<
       onAction={onAction}
       onOpenTask={noop}
       writeReason={null}
+      answerReason={null}
       {...props}
     />,
   );
@@ -147,6 +153,80 @@ describe("TaskPanel", () => {
     vi.clearAllMocks();
   });
   afterEach(cleanup);
+
+  it("an http(s) origin is a link that opens in a new tab; another origin is text", async () => {
+    mount("todo", { origin: "https://github.com/ClickHouse/loom/issues/12" });
+    const panel = await screen.findByRole("complementary", { name: "Task detail" });
+    const link = await within(panel).findByRole("link", {
+      name: "https://github.com/ClickHouse/loom/issues/12 (opens in a new tab)",
+    });
+    expect(link).toHaveAttribute("href", "https://github.com/ClickHouse/loom/issues/12");
+    expect(link).toHaveAttribute("target", "_blank");
+    cleanup();
+    mount("todo", { origin: "jira:ABC-1" });
+    const again = await screen.findByRole("complementary", { name: "Task detail" });
+    expect(await within(again).findByText(/jira:ABC-1/)).toBeInTheDocument();
+    expect(within(again).queryByRole("link", { name: /jira:ABC-1/ })).toBeNull();
+  });
+
+  it("a question's bar answers and dismisses, gated by question.answer's role, and its title is the arrival's", async () => {
+    const question = {
+      kind: "question",
+      status: "blocked" as const,
+      brief: {
+        v: 1,
+        question: "Which retry policy?",
+        options: [
+          { id: "a", label: "Three tries" },
+          { id: "b", label: "Five tries" },
+        ],
+        recommended: "a",
+      },
+    };
+    const onAction = mount("blocked", question, { answerReason: "Needs the writer role in team." });
+    const panel = await screen.findByRole("complementary", { name: "Task detail" });
+    await within(panel).findByText("Which retry policy?");
+    expect(within(panel).getByRole("heading", { name: /UB in JSONObjectReader/ })).toHaveAttribute(
+      "data-focus-key",
+      "task-panel:0123456789abcdef",
+    );
+    // No Objective: the question is the body.
+    expect(within(panel).queryByRole("heading", { name: "Objective" })).toBeNull();
+    const answer = within(panel).getByRole("button", { name: "Answer" });
+    const dismiss = within(panel).getByRole("button", { name: "Dismiss…" });
+    expect(answer).toHaveAttribute("aria-disabled", "true");
+    expect(dismiss).toHaveAttribute("aria-disabled", "true");
+    await userEvent.setup().click(answer);
+    expect(onAction).not.toHaveBeenCalled();
+  });
+
+  it("a question offers Answer only once its brief reads; Dismiss… is there from the start", async () => {
+    let answer!: (t: TaskRow) => void;
+    vi.mocked(getTask).mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    const question = { kind: "question", status: "blocked" as const };
+    render(
+      <TaskPanel
+        identity={identity}
+        row={listRow("blocked", question)}
+        inboxes={[INBOX]}
+        now={NOW}
+        reloadKey={0}
+        onClose={noop}
+        onAction={vi.fn()}
+        onOpenTask={noop}
+        writeReason={null}
+        answerReason={null}
+      />,
+    );
+    const panel = await screen.findByRole("complementary", { name: "Task detail" });
+    // The options come with task.get.
+    expect(within(panel).queryByRole("button", { name: "Answer" })).toBeNull();
+    expect(within(panel).getByRole("button", { name: "Dismiss…" })).toBeInTheDocument();
+    await act(async () => answer(fullRow("blocked", { ...question, brief: { v: 2 } })));
+    await within(panel).findByText("This question's details can't be read.");
+    expect(within(panel).queryByRole("button", { name: "Answer" })).toBeNull();
+    expect(within(panel).getByRole("button", { name: "Dismiss…" })).toBeInTheDocument();
+  });
 
   it("renders the brief as sections with links and mono where the value asks for it, and the header names the handoff", async () => {
     mount("todo");
@@ -221,6 +301,7 @@ describe("TaskPanel", () => {
     vi.mocked(listTasks).mockResolvedValueOnce({
       tasks: [listRow("done"), listRow("done"), listRow("wont_do"), listRow("triage")],
       truncated: false,
+      ignoredArgs: [],
     });
     mount("triage");
     const panel = await screen.findByRole("complementary", { name: "Task detail" });
@@ -353,6 +434,7 @@ describe("TaskPanel", () => {
         now={NOW}
         reloadKey={0}
         writeReason={null}
+        answerReason={null}
         onClose={noop}
         onAction={noop}
         onOpenTask={noop}
@@ -380,6 +462,7 @@ describe("TaskPanel", () => {
         now={NOW}
         reloadKey={0}
         writeReason={null}
+        answerReason={null}
         onClose={noop}
         onAction={noop}
         onOpenTask={noop}
@@ -394,6 +477,7 @@ describe("TaskPanel", () => {
         now={NOW}
         reloadKey={1}
         writeReason={null}
+        answerReason={null}
         onClose={noop}
         onAction={noop}
         onOpenTask={noop}
@@ -647,6 +731,7 @@ describe("TaskPanel", () => {
                   now={NOW}
                   reloadKey={0}
                   writeReason={null}
+                  answerReason={null}
                   onClose={() => setOpen(false)}
                   onAction={noop}
                   onOpenTask={noop}

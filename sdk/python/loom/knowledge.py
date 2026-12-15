@@ -137,6 +137,17 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
 INGEST_DONE = frozenset({"ready", "partial", "failed", "cancelled"})
 
 
+# The name of a transcript upload in Loom's JSON form, whose file carries its own title.
+_TRANSCRIPT_JSON = ".transcript.json"
+
+
+def _default_title(name: str) -> str:
+    """The title `ingest_file` gives a file when its caller gives none: its name less the
+    extension; '' for a `.transcript.json` file, which the server titles by the file's
+    own `title`, else by its name."""
+    return "" if name.casefold().endswith(_TRANSCRIPT_JSON) else Path(name).stem
+
+
 def _source_fields(source_link: str | None, source_modified_at: str | None) -> dict[str, str]:
     """The source link and source date of a write, each sent only when given."""
     given = {"source_link": source_link, "source_modified_at": source_modified_at}
@@ -635,14 +646,15 @@ class KnowledgeClient:
     ) -> dict[str, Any]:
         """Upload a local file and ingest it, named as the ingest CLI names it:
         `source_uri` defaults to its `file://` path and `title` to its name less
-        the extension. With `wait`, returns the job's final `ingest_status`;
+        the extension, or for a `.transcript.json` file to the file's own `title`,
+        else its name. With `wait`, returns the job's final `ingest_status`;
         without, the `ingest` answer. `ingest_args` are `ingest`'s keywords,
         `source_link`, `source_modified_at` and `source_class` among them."""
         file = Path(path)
         # Read off the event loop: a large file must not stall the agent's other calls.
         data = await asyncio.to_thread(file.read_bytes)
         source_uri = source_uri or f"file://{await asyncio.to_thread(file.resolve)}"
-        ingest_args.setdefault("title", file.stem)
+        ingest_args.setdefault("title", _default_title(file.name))
         up = await self.upload(data, file.name)
         job = await self.ingest(up["upload_id"], source_uri=source_uri, **ingest_args)
         if not wait:

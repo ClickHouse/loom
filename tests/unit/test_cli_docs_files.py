@@ -714,6 +714,28 @@ def test_cat_turns_of_a_chat_links_each_message(
     )
 
 
+def test_cat_turns_lists_the_low_confidence_words_under_each_turn(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = "Ben: we ship Rusk, eighteen.\n\nAna: fine."
+    turns = [_turn(1, 0, 28, 754_000), _turn(2, 30, 40, 760_000, speaker="Ana")]
+    spans = [
+        {"char_start": 13, "char_end": 17, "asr_confidence": 0.42, "offset_ms": 755_000},
+        {"char_start": 19, "char_end": 27, "asr_confidence": 0.31, "offset_ms": -1},
+    ]
+    page = {**_got(text), "discussion": _discussion(turns, low_confidence_spans=spans)}
+    wired(ScriptedServer(knowledge_get=[page]))
+    assert _docs(capsys, "cat", "a.md", "--turns") == (
+        0,
+        "Ben · 12:34 into the recording\n"
+        "  Ben: we ship Rusk, eighteen.\n"
+        "  low confidence: Rusk (0.42), eighteen (0.31)\n"
+        "Ana · 12:40 into the recording\n"
+        "  Ana: fine.\n",
+        "",
+    )
+
+
 def test_cat_turns_exit_codes(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
     assert _docs(capsys, "cat", "a.md", "--turns", "--lines", "1:2") == (
         2,

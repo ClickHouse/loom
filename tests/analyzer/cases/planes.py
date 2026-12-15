@@ -1543,8 +1543,9 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _run_story_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The run reads no handler drive here reaches: a run's row with its version (the
     summary fill of a session brief), the heads of several runs in one read, in full and
-    as run.active reads them, of a namespace and of a pull request, and the keys of the
-    decisions each of several runs recorded."""
+    as run.active reads them, of a namespace and of a pull request, as a linked run shown
+    only as presence is read, and the keys of the decisions each of several runs
+    recorded."""
     from server.memory.store import records
     from server.tasks.store import runs
 
@@ -1552,6 +1553,9 @@ async def _run_story_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await runs.run_heads(ch, ORG, [(NS, "r1"), ("team", "r2")])
     await runs.run_heads(ch, ORG, [(NS, "r1"), ("team", "r2")], columns=runs.ACTIVE_HEAD_COLUMNS)
     await runs.run_heads(ch, ORG, [(NS, "r1"), ("team", "r2")], columns=runs.LINKED_HEAD_COLUMNS)
+    await runs.run_heads(
+        ch, ORG, [(NS, "r1"), ("team", "r2")], columns=runs.LINKED_PRESENCE_HEAD_COLUMNS
+    )
     await records.decision_keys_for_runs(ORG, NS, ["r1", "r2"], per_run=50, ch=ch)
 
 
@@ -2180,8 +2184,9 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The statements of the lineage edge store (`server.memory.store.decision_sources`)
-    and the document head read the lineage takes (`documents.head_facts`)."""
+    """The statements of the lineage edge store (`server.memory.store.decision_sources`),
+    the document head read the lineage takes (`documents.head_facts`) and the head's
+    labels a decision's quote links from (`documents.head_labels`)."""
     from server.knowledge.store import documents
     from server.memory.domain.lineage import LineageEdge
     from server.memory.store import decision_sources as store
@@ -2227,6 +2232,7 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.unbacked_keys(ORG, NS, 500, doc=(NS, "a.md"), ch=ch)
     await store.content_authors(ORG, NS, [("k1", "a" * 64)], ch=ch)
     await documents.head_facts(ORG, NS, ["a.md"], ch=ch)
+    await documents.head_labels(ORG, NS, ["a.md"], ch=ch)
 
 
 async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2247,7 +2253,8 @@ async def _discussion_turn_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The turn-map reads by key: the maps of several revisions with their turns and with
     the header columns only (`knowledge.get` without include_turns), a search page's 50
     cited revisions across namespaces, then whether any version of a map is stored at one
-    key (`knowledge.move`'s whole-copy branch)."""
+    key (`knowledge.move`'s whole-copy branch), then the newest map's item columns of each
+    document a decision's quote cites."""
     from server.knowledge.store import discussion_turns as store
 
     keys = [(NS, "doc://a", 3), (NS, "doc://b", 1)]
@@ -2256,6 +2263,7 @@ async def _discussion_turn_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.turn_maps_many(ORG, page, ch=ch)
     await store.turn_maps_many(ORG, keys, with_turns=False, ch=ch)
     await store.has_turn_map(ORG, NS, "doc://a", 3, ch=ch)
+    await store.item_rows(ORG, NS, ["doc://a", "doc://b"], ch=ch)
 
 
 async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:

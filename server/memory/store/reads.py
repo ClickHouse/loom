@@ -1460,8 +1460,9 @@ async def find_related_by_entities(
     Returns:
       - source_entities: the entity list on the source row (may be []
         if the extractor hasn't processed it or is disabled).
-      - related_rows: list of {memory_key, memory_type, content_excerpt,
-        overlap_count, shared_entities} for matches. Self is excluded.
+      - related_rows: list of {memory_id, memory_key, memory_type, version, agent,
+        user_id, session_id, content_excerpt, overlap_count, shared_entities} for
+        matches. Self is excluded.
 
     If source_entities is empty, related_rows is also empty (no query).
     Both statements stay inside `scope`. The scan and the excerpt fetch are not one
@@ -1525,6 +1526,9 @@ async def find_related_by_entities(
             memory_key,
             memory_type,
             version,
+            agent,
+            user_id,
+            session_id,
             arrayIntersect(entities, {{ents:Array(String)}}) AS shared_entities,
             arrayCount(g -> hasAny(entities, g), {{groups:Array(Array(String))}}) AS overlap_count
         FROM loom.memory FINAL

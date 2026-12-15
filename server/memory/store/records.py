@@ -115,6 +115,7 @@ LIMIT 1"""
 # `AS rid`, never `AS record_id`: the alias would shadow the column.
 _ACTIVE_DECISION_RECORDS = f"""
 SELECT memory_key, toString(record_id) AS rid, record_json, created_at,
+  identity_agent, user_id, session_id,
   (memory_key, identity_agent, user_id, session_id) IN ({_PROPOSED_WRITERS}) AS proposed
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE}
@@ -126,7 +127,8 @@ WHERE {_ACTIVE}
 # gone. A key read on the sort key (org, namespace, schema_name, memory_key, record_id).
 # `AS rid`, never `AS record_id`: the alias would shadow the column.
 _DECISION_RECORD_VERSIONS = """
-SELECT toString(record_id) AS rid, memory_key, record_json, created_at
+SELECT toString(record_id) AS rid, memory_key, record_json, created_at,
+  identity_agent, user_id, session_id
 FROM loom.memory_records FINAL
 WHERE org = {org:String}
   AND namespace = {ns:String}
@@ -169,6 +171,7 @@ class DecisionRecord(NamedTuple):
     created_at: datetime
     proposed: bool
     record_id: str
+    identity: tuple[str, str, str]  # the writer's (agent, user_id, session_id)
 
 
 class WriterRecord(NamedTuple):
@@ -301,7 +304,12 @@ async def active_decision_records(
     rows = await query_all_sliced(ch, _ACTIVE_DECISION_RECORDS, params, "keys")
     return [
         DecisionRecord(
-            r["memory_key"], r["record_json"], r["created_at"], bool(r["proposed"]), r["rid"]
+            r["memory_key"],
+            r["record_json"],
+            r["created_at"],
+            bool(r["proposed"]),
+            r["rid"],
+            (str(r["identity_agent"]), str(r["user_id"]), str(r["session_id"])),
         )
         for r in rows
     ]
@@ -334,7 +342,14 @@ async def decision_record_versions(
         },
     )
     return [
-        DecisionRecord(r["memory_key"], r["record_json"], r["created_at"], False, given)
+        DecisionRecord(
+            r["memory_key"],
+            r["record_json"],
+            r["created_at"],
+            False,
+            given,
+            (str(r["identity_agent"]), str(r["user_id"]), str(r["session_id"])),
+        )
         for r in rows
         if (given := pairs.get((r["memory_key"], r["rid"]))) is not None
     ]

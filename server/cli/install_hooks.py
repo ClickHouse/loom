@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from server.cli._client import jwt_claims
+from server.cli._client import jwt_claims, option, printed_command
 from server.cli._install_common import (
     RecordSessions,
     has_json_comments,
@@ -577,9 +577,11 @@ class _Install:
         dry_run: bool,
         record_sessions: RecordSessions,
         config: bool | None,
+        name: str = "loom",
     ) -> None:
         self.server_url = server_url
         self.token = token
+        self.name = name  # the MCP entry's, which the printed removal names
         self.dry_run = dry_run
         self.record_sessions = record_sessions
         self._node = ""
@@ -669,7 +671,15 @@ class _Install:
             print(not_verified_line(client))
         elif not self.dry_run:
             assert bundle is not None  # every verified client's bundle is installed above
-            _report(client, path, node, bundle, before=before, changed=fresh or after != before)
+            _report(
+                client,
+                path,
+                node,
+                bundle,
+                before=before,
+                changed=fresh or after != before,
+                name=self.name,
+            )
 
     def _capture_without_hook(self, path: Path) -> None:
         """Cursor's transcript capture when the code hook step failed. Capture installs with
@@ -805,8 +815,35 @@ def _cursor_self_test(node: str, bundle: Path) -> None:
         )
 
 
+def install_line(words: Sequence[str], carried: Sequence[str] = ()) -> str:
+    """`loom install <words>` as a run prints it for the person to run next, then
+    `carried`: the words of what the printing run was given, so the pasted command
+    writes that run's entry (`install._carried`)."""
+    return printed_command(["loom", "install", *words], carried)
+
+
+def cursor_capture_line(record_sessions: bool, carried: Sequence[str]) -> str:
+    """What a run that left Cursor's code hook alone says of the transcript capture it
+    was asked for: the command that installs it, or the one that takes it out."""
+    if record_sessions:
+        command = install_line(["--client", "cursor", "--record-sessions"], carried)
+        return f"cursor: transcript capture installs with Cursor's code hook: {command}"
+    command = install_line(["--client", "cursor", "--no-record-sessions"], carried)
+    return (
+        "cursor: transcript capture stays on; a run that installs Cursor's code hook "
+        f"takes it out: {command}"
+    )
+
+
 def _report(
-    client: str, path: Path, node: str, bundle: Path, *, before: str, changed: bool
+    client: str,
+    path: Path,
+    node: str,
+    bundle: Path,
+    *,
+    before: str,
+    changed: bool,
+    name: str = "loom",
 ) -> None:
     version = bundle.name
     if not changed:
@@ -825,6 +862,9 @@ def _report(
         if client == "opencode"
         else f"{node} {tilde(bundle / _SHUNT)}"
     )
+    # `--remove` reads `--name` alone: the entry it deletes.
+    named = [] if name == "loom" else option("--name", name)
+    remove = printed_command(["loom", "install", "--remove", "--client", client], named)
     for line in (
         f"runs {runs}",
         checked_clause(client),
@@ -834,20 +874,25 @@ def _report(
         "Hook off everywhere: LOOM_CODE_SHUNT=off (reads are still recorded)",
         f"Stop recording: LOOM_SHUNT_REPORT=off (in the environment {hook.label} starts in)",
         "Check: loom doctor --client",
-        f"Remove: loom install --remove --client {client}",
+        f"Remove: {remove}",
     ):
         print(f"  {line}")
 
 
 def chosen_clients(
-    clients: Sequence[str], *, named: bool, hook: bool | None, dry_run: bool
+    clients: Sequence[str],
+    *,
+    named: bool,
+    hook: bool | None,
+    dry_run: bool,
+    carried: Sequence[str] = (),
 ) -> list[str]:
     """The clients whose code hook this run installs. A client named with --client gets it
     unless --no-hook. Auto-detect writes MCP entries only: `--hook` installs every detected
     client's hook without asking; otherwise, for each detected client whose configuration
     names no code hook (`hook_state`; Cursor's capture wrapper is not one), it asks on a
-    terminal and else prints the command that adds it. On Windows, none: the entries are
-    shell command lines."""
+    terminal and else prints the command that adds it, with `carried` after its words
+    (`install_line`). On Windows, none: the entries are shell command lines."""
     if sys.platform == "win32":
         if hook is not False:
             for client in clients:
@@ -879,7 +924,7 @@ def chosen_clients(
     new = [c for c in offered if hook_state(c).bundle is None]
     if dry_run or not sys.stdin.isatty():
         for client in new:
-            print(f"To add the code hook: loom install --client {client}")
+            print(f"To add the code hook: {install_line(['--client', client], carried)}")
         return []
     return [c for c in new if _ask(c)]
 
@@ -908,15 +953,22 @@ def install_hooks(
     dry_run: bool,
     record_sessions: RecordSessions,
     config: bool | None = None,
+    name: str = "loom",
 ) -> list[str]:
     """Install the code hook of each `chosen` client, printing what each got; the clients
     that failed. One failing client does not stop the others. Another of `clients` whose
     hook an earlier run installed reads this run's server and token from ~/.loom/config.json
     too, so the file is written for it as well. `config` is the result of this run's
     earlier write of that file (Codex's capture), which is then neither written nor
-    reported again; None when there was none."""
+    reported again; None when there was none. `name` is the MCP entry's, which the
+    removal a client's report prints names."""
     run = _Install(
-        server_url, token, dry_run=dry_run, record_sessions=record_sessions, config=config
+        server_url,
+        token,
+        dry_run=dry_run,
+        record_sessions=record_sessions,
+        config=config,
+        name=name,
     )
     failed = []
     kept = [c for c in clients if c in HOOK_INSTALL_CLIENTS and c not in chosen and _installed(c)]
@@ -1098,14 +1150,15 @@ def _written_by_install(entry: object, client: str) -> bool:
     return isinstance(headers, dict) and headers.get("X-Loom-Client") == client
 
 
-def wrote_mcp_entry(client: str) -> bool:
-    """Whether `client`'s MCP configuration holds an entry `loom install` wrote."""
+def written_entries(client: str) -> list[str]:
+    """The names of the entries of `client`'s MCP configuration that `loom install`
+    wrote, in the file's order; none for a file that cannot be read."""
     try:
         servers: object = load_object(resolve_install_path(client).read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, JsoncEditError):
-        return False
+        return []
     for key in config_path_keys(client):
         servers = servers.get(key) if isinstance(servers, dict) else None
-    return isinstance(servers, dict) and any(
-        _written_by_install(entry, client) for entry in servers.values()
-    )
+    if not isinstance(servers, dict):
+        return []
+    return [str(name) for name, entry in servers.items() if _written_by_install(entry, client)]

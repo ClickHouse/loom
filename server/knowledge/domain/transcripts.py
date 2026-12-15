@@ -84,9 +84,15 @@ def parse_vtt(text: str) -> list[Entry]:
     """The cues of a WebVTT file, in order. A cue's speaker is its `<v Name>` span,
     or a leading `Name: ` when most of the file's cues start that way (so a line
     like `Note: ...` in a file without speakers stays text). A cue whose timing
-    cannot be read is skipped."""
+    cannot be read is skipped, and so is one with no text."""
+    return vtt_entries(text)[0]
+
+
+def vtt_entries(text: str) -> tuple[list[Entry], int]:
+    """`parse_vtt`'s entries, and how many cues it dropped for having no text."""
     lines = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").split("\n")
     cues: list[tuple[float, float, str, str]] = []
+    blank = 0
     i = 0
     while i < len(lines):
         timing = _CUE_TIME.match(lines[i].strip())
@@ -107,6 +113,8 @@ def parse_vtt(text: str) -> list[Entry]:
         body = " ".join(html.unescape(_TAG.sub("", body[:cut]) + body[cut:]).split())
         if body:
             cues.append((_seconds(timing.group(1)), _seconds(timing.group(2)), speaker, body))
+        else:
+            blank += 1
     unnamed = [c for c in cues if not c[2]]
     prefixed = sum(1 for c in unnamed if _SPEAKER.match(c[3]))
     use_prefix = prefixed * 2 > len(unnamed)
@@ -116,7 +124,7 @@ def parse_vtt(text: str) -> list[Entry]:
         if named is not None:
             speaker, body = named.group(1).strip(), named.group(2)
         entries.append(Entry(start, end, speaker, body))
-    return entries
+    return entries, blank
 
 
 def parse_time(stamp: str) -> datetime | None:
@@ -228,7 +236,7 @@ def transcript_markdown(entries: list[Entry]) -> str:
     return layout_transcript(entries).text
 
 
-def _speaker_ref(speaker: str, participants: Sequence[Participant]) -> int:
+def speaker_ref(speaker: str, participants: Sequence[Participant]) -> int:
     """The index of the one participant whose name is the speaker's, -1 for none or
     several: a name never decides between two people."""
     key = normalize_name(speaker)
@@ -248,7 +256,7 @@ def _turns(
         Turn(
             turn_id=n,
             speaker=speaker,
-            speaker_ref=_speaker_ref(speaker, participants),
+            speaker_ref=speaker_ref(speaker, participants),
             offset_start_ms=start_ms,
             offset_end_ms=end_ms,
             said_at=(
@@ -379,7 +387,7 @@ def drive_export_turn_map(text: str, *, item_time: datetime | None = None) -> Tu
                 Turn(
                     turn_id=len(turns) + 1,
                     speaker=label,
-                    speaker_ref=_speaker_ref(label, people),
+                    speaker_ref=speaker_ref(label, people),
                     offset_start_ms=marker_ms,
                     offset_end_ms=None,
                     said_at=None,
@@ -416,6 +424,8 @@ __all__ = [
     "parse_time",
     "parse_vtt",
     "recording_turn_map",
+    "speaker_ref",
     "transcript_markdown",
     "transcript_markdown_with_turns",
+    "vtt_entries",
 ]

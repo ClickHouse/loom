@@ -43,6 +43,7 @@ from server.memory.api.models_graph import (
 )
 from server.memory.app import identity as identity_app
 from server.memory.app import webhooks
+from server.memory.app.decision_trust import apply_head_trust
 from server.memory.app.learning_access import candidate_visible
 from server.memory.domain import assistant_rules
 from server.memory.domain.definitions import DEFINITION_DRAFT_KINDS
@@ -517,6 +518,10 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
         )
         for r in rows
     ]
+    await apply_head_trust(
+        input.org,
+        [(h, {**r, "namespace": input.namespace}) for h, r in zip(hits, rows, strict=True)],
+    )
     matched = {n for h in hits for n in h.shared_entities}
     block = resolved[0].block(scope=scope, matched=matched) if resolved else []
     return MemoryRelatedOutput(

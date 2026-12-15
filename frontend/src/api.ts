@@ -707,9 +707,70 @@ export async function countMemories(id: Identity, opts: RequestOpts = {}): Promi
   return r.total ?? 0;
 }
 
+/** Where a decision came from: a meeting transcript, a Slack thread or channel-day, any
+ *  other document, or `decision.record` by an agent or a person. */
+export type DecisionOrigin = "meeting" | "chat" | "document" | "recorded";
+
+/** A mined decision's outcome quote as the document holds it, with the turn it was said in
+ *  (`QuoteOut`). Offsets count from the start of the turn's own recording file. */
+export interface DecisionQuote {
+  text: string;
+  /** null when the document has no turn map or the quote was not located. */
+  turn_id: number | null;
+  /** '' when unknown. */
+  speaker: string;
+  offset_start_ms: number | null;
+  offset_end_ms: number | null;
+  said_at: string | null;
+  /** The chat message's own link; '' for meetings. */
+  permalink: string;
+  /** 1-based; 0 for chat, a Meet export and a quote with no turn. */
+  recording_file: number;
+  /** 0 when not known. */
+  recording_files: number;
+  /** "12:34 into the recording", "0:05 into recording 2 of 2", "12:34 into the meeting";
+   *  '' with no offset. The one offset text a surface prints. */
+  offset_text: string;
+  /** The recording's share link (opens at its start), the transcript's own link, or the
+   *  chat message; '' when none is known or the document's namespace is not readable. */
+  link: string;
+  /** What `link` opens; '' with no link. A meeting whose recording link is not kept links
+   *  its transcript, where no offset applies. */
+  link_kind: "recording" | "transcript" | "chat" | "";
+  time_precision: "turn" | "marker" | "section";
+  /** "10:00–15:00" for a quote with no turn in a meeting with one recording file; else ''. */
+  section_window: string;
+}
+
+/** A word of a meeting decision to check against the recording. */
+export interface DecisionCheckFlag {
+  category: "number" | "name" | "term" | "term_near";
+  text: string;
+  field: "outcome" | "reasoning" | "scenario" | "alternatives" | "quote";
+  quote_index: number | null;
+  char_start: number;
+  char_end: number;
+  offset_ms: number | null;
+  said_at: string | null;
+  suggestion: string;
+  reviewed: boolean;
+}
+
+/** The fields a decision row carries on a read by key or by id; absent on every other row
+ *  and from a server a release behind. */
+export interface DecisionTrustFields {
+  origin?: DecisionOrigin;
+  check_flags?: DecisionCheckFlag[];
+  /** The outcome quote of a mined decision; null for a recorded one. */
+  quote?: DecisionQuote | null;
+  /** The document the decision was mined from was removed while a person kept the
+   *  decision. */
+  source_gone?: boolean;
+}
+
 /** Wire shape returned by /v1/memory.get. `found=false` means the row
  *  doesn't exist; gate on it before reading the other fields. */
-export interface MemoryDetail extends FactScopeFields {
+export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   found: boolean;
   memory_id?: string;
   value: unknown;
@@ -901,7 +962,7 @@ export interface EventRef {
 /** One memory by its org-wide id (`memory.get_by_id`), the shape a conflict's
  *  `conflict_with` names its peer by. `found` is false when no live row carries the id
  *  or the caller cannot read its namespace. */
-export interface MemoryById {
+export interface MemoryById extends DecisionTrustFields {
   found: boolean;
   content_sha256?: string;
   memory_id: string;

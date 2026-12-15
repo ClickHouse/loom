@@ -549,6 +549,12 @@ export interface AppState {
    *  they do not name (`reachedNamespaces`). null = not fetched / the fetch failed, which the
    *  role helpers treat as "unknown", not "no access". */
   myNamespaces: MyNamespaceEntry[] | null;
+  /** The boot's membership read has answered or failed. With `myNamespaces` still null, it
+   *  failed: a surface that reads every namespace of the person falls back to the selected
+   *  one (`fleetView`) rather than waiting for a list that never comes. */
+  membershipSettled: boolean;
+  /** Bumped after a task changes on the Tasks page: the counts it changed are read again. */
+  taskCountsSeq: number;
   /** Namespaces a platform admin opened by link or saved pick that no claim or active grant
    *  names (`server/auth/authz.py`'s platform reach). Every view and the picker read a
    *  namespace's kind from its row, so each is a token row with the kind `namespace.get` gave:
@@ -707,6 +713,8 @@ export const useStore = create<AppState>((set, get) => ({
   gateReason: null,
   sessionExpired: false,
   myNamespaces: null,
+  membershipSettled: false,
+  taskCountsSeq: 0,
   reachedNamespaces: [],
   deniedNamespace: null,
   reachRefused: null,

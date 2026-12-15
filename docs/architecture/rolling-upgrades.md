@@ -5836,7 +5836,23 @@ full stop covers it.
      in its scope written before the census. N-1's retired-version purge leaves the maps
      of retired revisions; N's purge deletes those whose chunks N-1 has not purged yet,
      and the rest stay, unserved, until the document is written again or erased. A
-     rollback leaves the table, which N-1 ignores.
+     rollback leaves the table, which N-1 ignores. N converts a transcript upload
+     (`.vtt`, `.transcript.json`) itself and queues its ingest job with
+     `format: transcript` in its options; N-1 knows no such format, so an ingest job of
+     a transcript format queued by N fails `unsupported_format` on an N-1 worker, and the
+     caller ingests the upload again once N serves. A `.vtt` job N-1 queued carries no
+     format: an N-1 worker stores the file as text, an N worker converts it by its name.
+     N leaves a transcript job's title empty when the ingest names none, for its worker
+     to take the file's own title, else its name; an N-1 worker fails that job before it
+     reads the title, and a job N-1 queued keeps the file name N-1 gave it as its title.
+     A published transcript's job waiting to write its map again (`turn_map_retrying`)
+     that an N-1 worker takes ends `ready` without the map, so its document reads
+     `section`, while a document row still names the job. N reads the published revision
+     from the job row, but N-1 reads it only from that document row: once a later write
+     of the source has landed and a merge has folded the row into it, N-1 runs the job
+     again. One N queued then fails `unsupported_format`, and a `.vtt` job N-1 queued
+     stores the file as text over the later write. N-1 omits a turn's `asr_confidence`,
+     which a client reads as none.
 
 302. **Linked runs on history and briefs come from N only** (`code.history`,
      `code.review_brief`, no migration): N-1 answers `code.history` rows with no `runs`
@@ -5906,7 +5922,13 @@ full stop covers it.
      naming the argument, refuses with the same code a write whose handler builds a
      memory value nested deeper, and refuses a `namespace.restore` or an instance import
      of a memory whose value nests deeper, naming the memory. N-1 accepts each and stores
-     the value. Where an answer of N holds a value nested deeper than the encoder writes,
+     the value. N also refuses, before validation and with the same code, a call
+     whose unread argument names cannot all be listed (one is empty or not valid
+     UTF-8, or together they pass 2,048 bytes). N-1 runs such a call, except on an
+     operation that retains no payload, where N-1 refuses names past 1,024 bytes and
+     N lists names up to 2,048. A retry that reaches N after N-1 ran the call is
+     refused, so the caller reads the state before it writes again. Where an answer
+     of N holds a value nested deeper than the encoder writes,
      it is served with the arrays and objects below level 116 as `null` and
      `answer: nesting_cut` in `degraded`, trimmed by neither transport; a memory whose
      stored text nests deeper than the parser reads is served as that text and deleted
@@ -6005,6 +6027,33 @@ full stop covers it.
      keys with the same statements N-1's erasure runs. A rollback leaves the records,
      which N-1 neither reads nor writes, stops the purge worker, and leaves `purge_due`
      rows for the next N build; the mixed-version gate does not check this rule.
+
+312. **Decision trust fields are served by N only** (no migration): N serves a decision
+     row's `origin`, `check_flags` (`[]`), and on `memory.get` and `memory.get_by_id` its
+     `quote` (with `recording_file`, `recording_files` and `link_kind`) and `source_gone`,
+     and on `decision.precedents`, `decision.chain`, `run.get` and the linked runs of
+     `code.why` and `code.review_brief` its `quote` and the row's `memory_id`,
+     `content_sha256` and `version`; N-1 serves none of them, which the
+     dashboard reads as no origin badge, no "Said by" line and no source-gone banner. A
+     stored quote without the `recording_file` key reads 0 and prints no file; only N writes
+     quotes located in turns, and fills it. N-1's extractor mines rows without `valid_at`,
+     and edges whose quotes have no turn; N's first run on the document rewrites such a
+     `live` edge's quotes, with no new version of the row. A row with no edge yet reads its
+     `origin` from its cited document's head, the read the edge backfill makes, so it reads
+     the same before and after the edge is written. N-1's `decision.outcome` drops the row's
+     `valid_at`; such a row is dated by its `created_at` until the extractor revises it.
+     Nothing new is stored, so a rollback leaves nothing behind and no erasure is affected.
+     The mixed-version gate does not check this rule.
+
+313. **Linked-run presence is served by N only** (`code.why`, `code.history`,
+     `code.review_brief`, `code.catch_up`, `run.active` with `pr_number`; no migration):
+     N-1 lists a linked run only to a reader of its namespace, so a maintainer who reads
+     an answer from N-1 sees no run with `presence_only` true, and the same `code.why`
+     answer reads `no_readable_run`. N lists such a run with its presence fields alone and
+     omits `agent` from it, which a client that reads `agent` sees as absent. Both builds
+     read the same link rows, and N reads no column N-1 does not write. Nothing is
+     written, so N-1's erasure misses nothing and a rollback leaves nothing behind. The
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -17,6 +17,7 @@ import warnings
 from typing import Any
 
 from server.cli._apply import add_apply_flags
+from server.cli._client import option, printed_command, session_words
 from server.cli.knowledge_source import _call, _common, _one_line, _principal
 
 _ADD = "knowledge.query_history.add"
@@ -232,12 +233,12 @@ def _cmd_add(args: argparse.Namespace) -> int:
         return code
     # The source is stored and its query log is read: the person decides, so the
     # command names the removal and sends none.
-    name = shlex.quote(args.name)
+    remove = ["loom", "knowledge", "query-history", "remove", args.name]
+    remove += [*option("--namespace", args.namespace), "--apply"]
     print(
-        f"The server stored {name} as a drafting source: it does not know sources for "
-        "schema checks only yet, so its query log is read to draft definitions. Remove "
-        f"it with: loom knowledge query-history remove {name} --namespace "
-        f"{shlex.quote(args.namespace)} --apply",
+        f"The server stored {shlex.quote(args.name)} as a drafting source: it does not know "
+        "sources for schema checks only yet, so its query log is read to draft definitions. "
+        f"Remove it with: {printed_command(remove, session_words(args))}",
         file=sys.stderr,
     )
     return 1

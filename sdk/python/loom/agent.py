@@ -16,6 +16,7 @@ from collections.abc import Mapping
 from types import TracebackType
 from typing import Any, Literal
 
+from loom._address import server_shown
 from loom._logging import logger
 from loom.account import AccountClient
 from loom.assistant import AssistantClient
@@ -94,7 +95,8 @@ def _credentials(
             raise AuthInvalid(f"not signed in (profile {profile!r}); run `loom login`")
         if api_key or (base_url and not same_server(base_url, server)):
             raise ValueError(
-                f"profile {profile!r} is a session for {server}; pass one or the other"
+                f"profile {profile!r} is a session for {server_shown(server)}; "
+                "pass one or the other"
             )
         return server, None, StoredLogin(profile, server)
     base_url = base_url or os.environ.get("LOOM_BASE_URL") or DEFAULT_SERVER

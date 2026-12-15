@@ -755,6 +755,9 @@ export interface DiscussionTurn {
   permalink: string;
   char_start: number;
   char_end: number;
+  /** The vendor's confidence for the turn, 0 to 1; null when the format has none (absent from
+   *  an older server). */
+  asr_confidence?: number | null;
 }
 
 export interface DiscussionParticipant {
@@ -1468,7 +1471,8 @@ export interface IngestCancelResult {
 }
 
 /** POST /v1/knowledge.ingest_cancel: a pending job stops at once, a running one before
- *  it publishes; one that already ended answers `cancelled: false` with its state. */
+ *  it publishes; one that already ended answers `cancelled: false` with its state, and a
+ *  published transcript whose job waits to write its turns answers `pending`. */
 export async function cancelIngestion(
   id: Pick<Identity, "org" | "namespace">,
   ingestionId: string,

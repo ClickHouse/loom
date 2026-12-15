@@ -198,13 +198,14 @@ leaves the run. A `namespace` erasure deletes both
 
 ## Before you start
 
-| Capability                                                                   | Needs                                                                                                                                                                                                                                                 | Without it                                                                                                                                                                                     |
-| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Live state of a run                                                          | A Loom token and a client that calls `run.progress`: the Claude Code and Codex plugins, the Python SDK's `run.scope`, or your own calls                                                                                                               | A run that reports none reads `unknown` (`no_live_signal`) whatever its age                                                                                                                    |
-| Radius overlaps and `changed_on_trunk`                                       | The repository in the code index, and a token that reads its code namespace                                                                                                                                                                           | `run.intent` answers same-path and same-symbol overlaps in namespaces you read, none placed by the code index, with `cause: repo_not_indexed`; `run.get` lists no intent the code index placed |
-| Commits and PRs linked to merged pull requests                               | A client that reports `commits` or `pr_number` (the Claude Code and Codex plugins, the Python SDK, a CI job or your own calls) for a run with a repository, and the `code_pr_history` worker (`LOOM_CODE_PR_HISTORY_ENABLED`) syncing that repository | The commits stay `pending` in `run.get`'s `code`, with the cause                                                                                                                               |
-| Runs of a PR by number                                                       | A run that reported the pull request itself, or links the `code_pr_history` worker resolved in a repository whose code index you read                                                                                                                 | `run.active` with `pr_number` does not list the run                                                                                                                                            |
-| Across people: overlaps with a teammate's run in a namespace you do not read | The other run begun with `presence: on`, its repository in the code index, a token that reads the repository's code namespace (admin on it to see who), and `LOOM_RUN_PRESENCE_SCOPE` not `off`                                                       | Only the runs of namespaces you read are answered; any other run is left out and not counted                                                                                                   |
+| Capability                                                                   | Needs                                                                                                                                                                                                                                                 | Without it                                                                                                                                                                                                                                                                                                  |
+| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Live state of a run                                                          | A Loom token and a client that calls `run.progress`: the Claude Code and Codex plugins, the Python SDK's `run.scope`, or your own calls                                                                                                               | A run that reports none reads `unknown` (`no_live_signal`) whatever its age                                                                                                                                                                                                                                 |
+| Radius overlaps and `changed_on_trunk`                                       | The repository in the code index, and a token that reads its code namespace                                                                                                                                                                           | `run.intent` answers same-path and same-symbol overlaps in namespaces you read, none placed by the code index, with `cause: repo_not_indexed`; `run.get` lists no intent the code index placed                                                                                                              |
+| Commits and PRs linked to merged pull requests                               | A client that reports `commits` or `pr_number` (the Claude Code and Codex plugins, the Python SDK, a CI job or your own calls) for a run with a repository, and the `code_pr_history` worker (`LOOM_CODE_PR_HISTORY_ENABLED`) syncing that repository | The commits stay `pending` in `run.get`'s `code`, with the cause                                                                                                                                                                                                                                            |
+| Runs of a PR by number                                                       | A run that reported the pull request itself, or links the `code_pr_history` worker resolved in a repository whose code index you read                                                                                                                 | `run.active` with `pr_number` does not list the run                                                                                                                                                                                                                                                         |
+| Across people: overlaps with a teammate's run in a namespace you do not read | The other run begun with `presence: on`, its repository in the code index, a token that reads the repository's code namespace (admin on it to see who), and `LOOM_RUN_PRESENCE_SCOPE` not `off`                                                       | Only the runs of namespaces you read are answered; any other run is left out and not counted                                                                                                                                                                                                                |
+| Across people: a teammate's run in full (goal, summary, decisions, commands) | Read on the namespace the run was recorded in: a shared team namespace (the plugin's namespace setting) or a grant                                                                                                                                    | A maintainer of the repository sees a run linked to its pull requests as presence: its person, client, checks and requirement coverage, with "Details hidden" ([linked-run presence](#linked-run-presence)). Anyone else reads "No run you can read is linked.", the same sentence as when no run is linked |
 
 ## Live state
 
@@ -510,7 +511,7 @@ The answer also carries `namespaces_read` (the namespace and each named one read
 `generated_at`. `repos_read` lists each repository presence was asked for, with your
 `audience` on it (`maintainer`, `reader` or `none`) and the `cause` when no presence was
 read. A cause that holds for the whole call (`scope_off`, `task_filter`, `pr_filter`)
-asks no grant, so its `audience` is `none`:
+reports no audience, so its `audience` is `none`:
 
 | `cause`           | When                                                                                                      |
 | ----------------- | --------------------------------------------------------------------------------------------------------- |
@@ -520,7 +521,7 @@ asks no grant, so its `audience` is `none`:
 | `no_access`       | you cannot read the repository's code index, or the code index does not hold it                           |
 | `registry_unread` | the code registry could not be read, so no repository's presence was read                                 |
 | `task_filter`     | the call filters by `task_id`, which presence does not show, so no run of another namespace is listed     |
-| `pr_filter`       | the call names `pr_number`, which lists the runs linked to that pull request alone                        |
+| `pr_filter`       | the call names `pr_number`: no other run's presence is read, and the pull request's runs are tiered alone |
 
 The Python SDK calls it as `agent.run.active(...)`; a server that predates the op
 answers 404, and the SDK raises `NotAppliedError` when a server that predates presence
@@ -541,13 +542,21 @@ runs = await agent.run.active(
   `ONE_REPO_REQUIRED`. A reference that names no repository id lists no run.
 - **Every namespace you read.** The runs come from every namespace the caller reads,
   whichever `namespaces` names; `namespaces_read` still lists the namespace and the named
-  ones read. A run in a namespace the caller cannot read is left out and not counted, so
-  an empty list says nothing about it. No presence of another namespace's run is read:
-  `repos_read` names the repository with the cause `pr_filter`.
+  ones read. `repos_read` names the repository with the cause `pr_filter` and the
+  audience `none`: no other run of the repository is read as presence.
+- **Presence of the others.** An active run in a namespace the caller cannot read is
+  listed with `presence_only` true when the caller may see its presence on the pull
+  request ([linked-run presence](#linked-run-presence)), with the presence fields of
+  [who sees a run](#who-sees-a-run). A closed one is not listed: its presence is in the
+  code answers, which show no branch, state or intents of it. Nor is one begun again
+  since with `presence: off` or off the record, which the repository's presence does not
+  show either. Any other is left out and not counted, so an empty list says nothing
+  about it. A call with `task_id` lists no
+  presence row: presence does not show a run's task.
 - **Closed runs.** The runs are filtered as any `run.active` call is: active runs only by
-  default, and with `closed_within_seconds` those closed in up to 30 days, which needs no
-  `task_id` here. `states`, `mine`, `actors`, `clients` and `task_id` keep the runs that
-  match.
+  default, and with `closed_within_seconds` also the runs you read that closed in up to
+  30 days, which needs no `task_id` here. `states`, `mine`, `actors`, `clients` and
+  `task_id` keep the runs that match.
 - **Links you may see.** In a repository whose code index the caller reads, every link
   counts, those the `code_pr_history` worker resolved included. In any other, only a run
   that reported the pull request itself (`pr_number` on `run.progress` or
@@ -758,6 +767,41 @@ A run shows nothing outside its namespace when its person begins it with
 `presence: off` (`presence="off"` in the Python SDK) or off the record, which forces
 `off`. Teammates who want each other's whole runs, goals and summaries included, share
 a team namespace: its readers see every run in it in full.
+
+### Linked-run presence
+
+A run linked to a pull request ([commits and pull requests](#commits-and-pull-requests))
+shows its presence to the same people as an active run, under the same scope: a
+maintainer of the pull request's repository, and under `readers` every reader of its code
+index. The code answers that list a pull request's runs (`code.why`, `code.history`,
+`code.review_brief` and `code.catch_up`) list such a run with `presence_only` true and
+only:
+
+- its id, namespace, client, person (`started_by`), start, outcome, pull request and how
+  it was linked (`link_source`);
+- its checks, each with its name, latest result and streak;
+- its requirements' ids, each with whether a check naming it passed (`covered`).
+
+Never its agent, goal, summary, requirement text, decisions or commands. `loom why`
+and `loom catch-up` print its checks and "Details hidden" with whom to ask for read.
+`run.active` with `pr_number` lists the run while it is active, with the presence fields
+of an active run ([runs of a pull request](#runs-of-a-pull-request)).
+
+A run shows its presence on a pull request only when its link carries it: the run was
+begun with `presence: on`, and it reported the pull request itself or the
+`code_pr_history` worker linked it from the run's commits or branch. A run that only a
+`Loom-Run` trailer links shows nothing outside its namespace: whoever writes a pull
+request's body or a commit message can name any run in a trailer. A run linked to two
+pull requests takes each link's presence. A restricted namespace's runs show nothing
+outside it.
+
+Anyone else, and everyone when the scope is `off`, reads the answer as if the run were
+not linked: the run is not counted, and a `code.why` answer with no other run reads
+`no_readable_run`, which the surfaces print as "No run you can read is linked. Runs are
+shared through a team namespace or a grant." A grant that cannot be verified counts as
+no, and names `identity: run_visibility_unverified` under `degraded`: the run is never
+shown in full, a maintainer sees it as presence when its link carries presence, and
+anyone else sees nothing.
 
 ## Commits and pull requests
 

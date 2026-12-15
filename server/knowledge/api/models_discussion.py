@@ -49,6 +49,10 @@ class Turn(BaseModel):
         "hit's content on a search hit, else the document's text; clipped to the served text."
     )
     char_end: int = Field(description="Where the turn ends (exclusive), counted as char_start is.")
+    asr_confidence: float | None = Field(
+        default=None,
+        description="The vendor's confidence for the turn, 0 to 1; null when the format has none.",
+    )
 
 
 class LowConfidenceSpan(BaseModel):

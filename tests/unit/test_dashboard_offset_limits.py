@@ -13,8 +13,8 @@ knowledge.reports.submit takes, its passage search's folder is one `uri_prefix` 
 knowledge.search takes, its add dialog sends a document date only inside the range a write
 stores, its Curator tab asks for the most findings curator.status lists a section, its
 confirms keep to the note and entry bounds of knowledge.update_metadata, a skill's note
-and cited entries are within what skill.save takes, and its Fetches windows are days
-skill.usage reports.
+and cited entries are within what skill.save takes, its Fetches windows are days
+skill.usage reports, and a question's own answer and note are what question.answer takes.
 Each constant in frontend/src/api, the session id pattern in frontend/src/lib/sessionId.ts,
 the folder's length in frontend/src/views/LibraryPassageFilters.tsx and the date range in
 frontend/src/flows/AddDocumentDialog.tsx must equal the server's bound, or the request is
@@ -50,6 +50,7 @@ from server.knowledge.api.models_reports import (
 from server.knowledge.domain.source_fields import stored_date
 from server.memory.api.models_apply import ApplyLabel
 from server.memory.api.models_curator import CuratorStatusInput
+from server.tasks.api.models_question import QuestionAnswerInput
 from server.tasks.api.models_revision import RunRevisionRunsInput
 from server.tasks.api.models_run import RunListInput, RunRelianceInput
 
@@ -97,6 +98,15 @@ def test_a_request_id_and_a_served_key_are_within_the_ops_bounds() -> None:
 def test_the_served_revisions_limit_is_run_revision_runs_limit_le() -> None:
     assert _constant("runs.ts", "REVISION_RUNS_MAX_LIMIT") == _bound(
         RunRevisionRunsInput, "limit", "le"
+    )
+
+
+def test_an_answers_words_and_note_are_question_answer_bounds() -> None:
+    assert _constant("tasks.ts", "QUESTION_TEXT_MAX") == _bound(
+        QuestionAnswerInput, "text", "max_length"
+    )
+    assert _constant("tasks.ts", "QUESTION_NOTE_MAX") == _bound(
+        QuestionAnswerInput, "note", "max_length"
     )
 
 

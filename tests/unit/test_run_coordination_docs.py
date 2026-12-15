@@ -77,6 +77,8 @@ ACTIONS: dict[str, list[str]] = {
 }
 BEFORE = {"runs": "## Before you start", "history": "## Before you start"}
 BEFORE_COLUMNS = ["Capability", "Needs", "Without it"]
+# The row both pages hold for reading another person's run in full.
+FULL_RUN_ROW = "Across people: a teammate's run in full (goal, summary, decisions, commands)"
 BEFORE_ROWS: dict[str, list[str]] = {
     "runs": [
         "Live state of a run",
@@ -84,8 +86,14 @@ BEFORE_ROWS: dict[str, list[str]] = {
         "Commits and PRs linked to merged pull requests",
         "Runs of a PR by number",
         "Across people: overlaps with a teammate's run in a namespace you do not read",
+        FULL_RUN_ROW,
     ],
-    "history": ["Reading order of a review brief", "Why a line exists", "Catch up on an area"],
+    "history": [
+        "Reading order of a review brief",
+        "Why a line exists",
+        "Catch up on an area",
+        FULL_RUN_ROW,
+    ],
 }
 # The hand-written Python SDK classes a cell may name, by module.
 PY_CLASSES = {

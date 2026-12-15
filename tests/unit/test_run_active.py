@@ -25,7 +25,7 @@ from server.observability.budget_shape import current_budget_shape
 from server.operations.base import Role
 from server.settings import settings
 from server.tasks.api.models_run import RunActiveInput, RunActiveOutput
-from server.tasks.app import linked_runs, repo_ref, run_active, run_visibility
+from server.tasks.app import repo_ref, run_active, run_visibility
 from server.tasks.domain.repo_ref import NO_REPO, RepoRef
 from server.tasks.domain.run_visibility import ACTIVE_PRESENCE_KEYS
 from server.tasks.store import run_intents as intent_store
@@ -673,8 +673,9 @@ def _link(row: dict[str, Any], source: str = "explicit", **over: Any) -> dict[st
 def _linked(
     monkeypatch: pytest.MonkeyPatch, links: list[dict[str, Any]], *, code_ns: str = "code-api"
 ) -> list[tuple[str, str, list[int]]]:
-    """PR 851 of `acme/api` holds `links`; the caller reads every namespace but `secret`,
-    and the repository's code namespace when `code_ns` is set. Answers the link reads."""
+    """PR 851 of `acme/api` holds `links`; the caller reads every namespace but `secret`
+    and `other` (`grants`), and the repository's code namespace when `code_ns` is set.
+    Answers the link reads."""
     read: list[tuple[str, str, list[int]]] = []
 
     async def resolve(org: str, ref: str) -> RepoRef:
@@ -687,14 +688,9 @@ def _linked(
     async def readable_code(org: str, repo_id: str, *, noted_as: str) -> str:
         return code_ns
 
-    async def in_scope(org: str, namespace: str, role: Role = Role.VIEWER) -> bool:
-        assert role is Role.VIEWER
-        return namespace != "secret"
-
     monkeypatch.setattr(repo_ref, "resolve", resolve)
     monkeypatch.setattr(repo_ref, "readable_code_namespace", readable_code)
     monkeypatch.setattr(run_links, "for_prs", for_prs)
-    monkeypatch.setattr(linked_runs, "row_in_scope", in_scope)
     return read
 
 
@@ -884,12 +880,13 @@ async def test_a_pull_request_no_readable_run_is_linked_to_answers_empty(
 
 
 @pytest.mark.asyncio
-async def test_a_pull_request_reads_no_presence_and_asks_no_grant_for_it(
+async def test_a_pull_request_reads_no_other_runs_presence(
     monkeypatch: pytest.MonkeyPatch, grants: _Grants
 ) -> None:
     """`repos_read` names the pull request's repository with `pr_filter`, though the
-    caller maintains it, and no grant on it is asked. The intents of a linked run with no
-    live state are counted from its run row's start, not from the epoch."""
+    caller maintains it: no presence read runs, and with every linked run readable no
+    grant on the repository is asked. The intents of a linked run with no live state are
+    counted from its run row's start, not from the epoch."""
     grants.admin = {CODE_NS}
     gone = _state("gone")
     _linked(monkeypatch, [_link(gone)])
@@ -905,9 +902,113 @@ async def test_a_pull_request_reads_no_presence_and_asks_no_grant_for_it(
     assert [r.model_dump() for r in out.repos_read] == [
         {"repo": "acme/api", "repo_id": REPO_ID, "audience": "none", "cause": "pr_filter"}
     ]
-    assert not ch.statements("presence = 'on'") and grants.asked == []
+    assert not ch.statements("presence = 'on'") and grants.asked == [("n", Role.VIEWER)]
     (counted,) = ch.statements("uniqExact(path) AS n")
     assert counted.params["since"] == NOW - timedelta(hours=2)
+
+
+@pytest.mark.asyncio
+async def test_a_maintainer_sees_the_presence_of_a_pull_requests_run_it_cannot_read(
+    monkeypatch: pytest.MonkeyPatch, grants: _Grants
+) -> None:
+    """Admin on the repository's code namespace lists Ben's active run in `other`, linked
+    with presence, as presence: the allow-listed keys alone, its live state kept without
+    free text as soon as it is tiered and its run row read without free text. A run with
+    no live state left is built from its links as presence. A closed run shown as
+    presence is not listed, whatever the closed window: an active run's presence fields
+    are not a closed one's. A run whose link carries no presence (a trailer's) and a run
+    of a restricted namespace are left out and not counted."""
+    grants.admin = {CODE_NS}
+    grants.unread |= {"vault"}
+    grants.restricted = {"vault"}
+    theirs = _theirs(doing="a plan", last_action="ran the tests")
+    gone = _theirs("gone-run", namespace="other")
+    done = _theirs("done-run", branch="feature/done")
+    trailed = _theirs("trailed")
+    sealed = _theirs("sealed", namespace="vault")
+    links = [_link(theirs), _link(gone), _link(done)]
+    links += [_link(trailed, "trailer", link_presence="off"), _link(sealed)]
+    _linked(monkeypatch, links)
+    heads = [_head(r) for r in (theirs, gone, trailed, sealed)]
+    heads.append(_head(done, "completed", completed_at=NOW))
+    ch = _install(monkeypatch, [theirs, done, trailed, sealed], heads=heads)
+    built: list[dict[str, Any]] = []
+    build = run_active._build
+
+    def spy(input: Any, plan: Any, rows: Any, *rest: Any) -> Any:
+        built.extend(rows)
+        return build(input, plan, rows, *rest)
+
+    monkeypatch.setattr(run_active, "_build", spy)
+    out = await _active(repos=["acme/api"], pr_number=PR, closed_within_seconds=86_400)
+    by_id = {r.run_id: r.model_dump() for r in out.runs}
+    assert set(by_id) == {"ben-run", "gone-run"}
+    for row in by_id.values():
+        assert row["presence_only"] is True and set(row) <= ACTIVE_PRESENCE_KEYS
+        assert (row["actor"], row["pr_numbers"]) == (BEN, [PR])
+    assert by_id["gone-run"]["state"] == "unknown"  # no live state
+    text = out.model_dump_json()
+    for kept_out in (
+        "a plan",
+        "ran the tests",
+        "goal of",
+        "trailed",
+        "sealed",
+        "vault",
+        "done-run",
+    ):
+        assert kept_out not in text
+    stored = {r["run_id"]: r for r in built}
+    assert set(stored["ben-run"]) <= set(state_store.PRESENCE_STATE_COLUMNS)
+    assert stored["gone-run"]["client"] == "claude-code"  # from its link
+    (states,) = ch.statements("FROM loom.run_state FINAL")
+    assert {tuple(p) for p in states.params["pairs"]} == {
+        ("other", "ben-run"),
+        ("other", "gone-run"),
+        ("other", "done-run"),
+    }
+    (heads_read,) = ch.statements("FROM loom.agent_runs FINAL")
+    assert "goal" not in heads_read.sql and "cwd" not in heads_read.sql
+    # A reader of the code index who does not maintain it sees nothing of them.
+    grants.admin = set()
+    assert (
+        await _active(repos=["acme/api"], pr_number=PR, closed_within_seconds=86_400)
+    ).runs == []
+
+
+@pytest.mark.asyncio
+async def test_a_pull_request_filtered_by_task_lists_no_presence(
+    monkeypatch: pytest.MonkeyPatch, grants: _Grants
+) -> None:
+    """Presence does not show a run's task, so a call that filters by `task_id` lists a
+    run shown as presence under no task, and only the runs the caller reads."""
+    grants.admin = {CODE_NS}
+    theirs, mine = _theirs(task_id="t-1"), _state("mine", task_id="t-1")
+    _linked(monkeypatch, [_link(theirs), _link(mine)])
+    _install(monkeypatch, [theirs, mine])
+    out = await _active(repos=["acme/api"], pr_number=PR, task_id="t-1")
+    assert [(r.run_id, r.presence_only) for r in out.runs] == [("mine", False)]
+    out = await _active(repos=["acme/api"], pr_number=PR)
+    assert {(r.run_id, r.presence_only) for r in out.runs} == {("mine", False), ("ben-run", True)}
+
+
+@pytest.mark.asyncio
+async def test_a_pull_requests_run_begun_again_without_presence_shows_none(
+    monkeypatch: pytest.MonkeyPatch, grants: _Grants
+) -> None:
+    """Ben's run reported the pull request with presence on and was begun again with it
+    off: its link still says `on`, its live state `off`. A maintainer who cannot read it
+    gets no row and reads no run row of it, as the repository's presence read, which
+    selects `presence = 'on'`, shows it nothing. A reader of its namespace lists it whole."""
+    grants.admin = {CODE_NS}
+    hushed = _theirs(presence="off")
+    _linked(monkeypatch, [_link(hushed)])
+    ch = _install(monkeypatch, [hushed])
+    out = await _active(repos=["acme/api"], pr_number=PR)
+    assert out.runs == [] and not ch.statements("FROM loom.agent_runs FINAL")
+    grants.unread.discard("other")
+    out = await _active(repos=["acme/api"], pr_number=PR)
+    assert [(r.run_id, r.presence_only) for r in out.runs] == [("ben-run", False)]
 
 
 @pytest.mark.asyncio

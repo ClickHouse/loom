@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, model_validator
 from server.core.past_time import Coverage
 from server.memory.api.models_common import IdentityName, MemoryType, _Identity
 from server.memory.api.models_identity import IdentityEntry, OmitsEmptyIdentity
+from server.memory.api.models_trust import DecisionTrustOptional
 from server.memory.domain.past_time import ChangeKind, StartBasis
 from server.operations.base import MCP_HIDDEN
 
@@ -393,7 +394,7 @@ class MemoryTimelineInput(_Identity):
     order: Literal["desc", "asc"] = "desc"
 
 
-class _MemoryTimelineEntry(BaseModel):
+class _MemoryTimelineEntry(DecisionTrustOptional):
     memory_key: str
     memory_type: MemoryType
     content_excerpt: str
