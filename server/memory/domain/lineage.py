@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Protocol
 
+from server.knowledge.domain.discussion import discussion_kind
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.domain import trust
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG
@@ -132,11 +133,7 @@ class LineageEdge:
 
 def origin_of(md: Mapping[str, Any]) -> str:
     """Where a document's words were said: a meeting transcript, a chat, or a document."""
-    if md.get("ingested_format") == "transcript":
-        return "meeting"
-    if md.get("source_kind") == "slack":
-        return "chat"
-    return "document"
+    return discussion_kind(md) or "document"
 
 
 def item_type_of(md: Mapping[str, Any]) -> str:
@@ -168,8 +165,9 @@ def quote_sha256(text: str) -> str:
 
 
 def cut_quote(text: str) -> str:
-    """A quote as it is stored: whitespace collapsed, at most QUOTE_CHARS characters."""
-    return " ".join(text.split())[:QUOTE_CHARS]
+    """A quote as it is stored: whitespace collapsed, at most QUOTE_CHARS characters, no
+    space left at the cut, so a stored quote cuts to itself."""
+    return " ".join(text.split())[:QUOTE_CHARS].rstrip()
 
 
 def source_name_of(tags: Sequence[str]) -> str:

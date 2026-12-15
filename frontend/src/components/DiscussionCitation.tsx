@@ -1,12 +1,15 @@
 import type { DiscussionHit } from "../api";
-import { citedLink, citedSpanText, speakerText } from "../lib/discussion";
+import { citedLink, citedSpanText, excerptPieces, lowConfidenceLine, spanPieces, speakerText } from "../lib/discussion";
 import { listTimeTitle } from "../lib/format";
+import { MarkedPieces } from "./SpanMark";
 import { ExternalLink } from "./ui/ExternalLink";
 import { ListTime } from "./ui/ListTime";
 
 // Who said a passage of a meeting or chat and when, on a Library search row: the names the
 // agent's `speaker=` label lists, then where the passage plays in the recording, or when a
 // chat's first cited message was sent. A section-precision transcript names nothing more.
+// An uploaded transcript's passage marks the words its vendor scored low in the excerpt and
+// lists them on a line of their own.
 
 /** The chat time of a passage: its first cited message's. */
 function chatTime(d: DiscussionHit): string | null {
@@ -73,4 +76,26 @@ export function DiscussionCitationLink({
       )}
     </span>
   );
+}
+
+/** The row's excerpt of a passage, `max` UTF-16 units of its whitespace-collapsed text, with
+ *  each low-confidence span's words marked. */
+export function DiscussionExcerpt({
+  content,
+  discussion,
+  max,
+}: {
+  content: string;
+  discussion: DiscussionHit;
+  max: number;
+}) {
+  const pieces = spanPieces(content, 0, Array.from(content).length, discussion.low_confidence_spans);
+  return <MarkedPieces pieces={excerptPieces(pieces, max)} />;
+}
+
+/** The visible line that lists a passage's low-confidence words, since a mark takes no
+ *  keyboard focus; nothing for a passage with none. */
+export function LowConfidenceLine({ content, discussion }: { content: string; discussion: DiscussionHit }) {
+  const line = lowConfidenceLine(content, discussion.low_confidence_spans, discussion.turns, discussion);
+  return line ? <span>{line}</span> : null;
 }

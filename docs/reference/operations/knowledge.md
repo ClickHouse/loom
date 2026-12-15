@@ -573,7 +573,7 @@ Every line of the namespace's documents that matches a pattern, in path and line
 
 ## `knowledge.ingest`
 
-Extract an uploaded file (the extractor service parses it, the server checks what it returns) and publish it as a document revision, asynchronously: the answer names the job, and…
+Extract an uploaded file (the extractor service parses it, the server checks what it returns; the server converts a transcript upload, `.vtt` or `.transcript.json`, itself) and publish it as a…
 
 `POST /v1/knowledge.ingest` · MCP `loom_knowledge_ingest` · role `writer` · write · not listed under the MCP `all` toolset
 
@@ -583,7 +583,7 @@ Extract an uploaded file (the extractor service parses it, the server checks wha
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `upload_id` | `str` | `''` | The `upload_id` POST /v1/knowledge.upload returned for the file; '' with `recheck_hidden`. |
 | `source_uri` | `str` | required | The document's stable identifier in the namespace; a later ingest of the same source_uri publishes its next revision. |
-| `title` | `str` | `''` | Document title; empty takes the upload's file name. |
+| `title` | `str` | `''` | Document title; empty takes the upload's file name, or for a `.transcript.json` upload the file's own `title` when it has one. |
 | `description` | `str` | `''` | Prepended with the title to each chunk before embedding. |
 | `tags` | `list[str]` | *(computed)* | Labels stored on the document and every chunk. |
 | `metadata` | `dict[str, Any]` | *(computed)* | Free-form JSON stored with the document and every chunk. |
@@ -606,7 +606,7 @@ Extract an uploaded file (the extractor service parses it, the server checks wha
 
 ## `knowledge.ingest_cancel`
 
-A pending job is cancelled at once; a running one stops before it publishes; a finished one stays as it ended.
+A pending job is cancelled at once; a running one stops before it publishes; a finished one, or one that published and waits only to write its turn map, stays as it is.
 
 `POST /v1/knowledge.ingest_cancel` · MCP `loom_knowledge_ingest_cancel` · role `writer` · idempotent · not listed under the MCP `all` toolset
 
@@ -619,7 +619,7 @@ A pending job is cancelled at once; a running one stops before it publishes; a f
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `found` | `bool` | False when no job of this id is in the namespace. |
-| `state` | `str` | The job's state after the call: `cancelled` for a job that had not started, its running state when the worker will stop it before publishing, or where it already ended (a published revision stays published). |
+| `state` | `str` | The job's state after the call: `cancelled` for a job that had not started, its running state when the worker will stop it, `pending` for a published transcript still writing its turns, or the state it ended in. |
 | `cancelled` | `bool` | True when this call stopped the job, or asked the worker to. |
 
 ## `knowledge.ingest_status`
@@ -642,7 +642,7 @@ A knowledge.ingest job's state, stage, coverage, failure and published revision.
 | `state` | `str` | pending, processing, ready, partial, failed or cancelled. |
 | `stage` | `str` | Where a processing job is, or where it last ran: parse, embed or publish; empty once it published. |
 | `attempts` | `int` | Runs of the job so far, a retry after a transient failure included. |
-| `error_code` | `str` | Why it failed (`format_unavailable`, `encoding`, `incomplete_extraction`, `revision_conflict`, `too_large`, `no_text`, `quota_exceeded`, `retries_exhausted`, ...), or `retrying` while it waits for its next attempt; empty otherwise. |
+| `error_code` | `str` | Why it failed (`no_text`, `transcript_invalid`, `retries_exhausted`, ...), `retrying` while it waits for its next attempt, or `turn_map_retrying` while a published transcript waits to write its turns; empty otherwise. |
 | `error_message` | `str` | The failure in words, for a person; empty when it did not fail. |
 | `format` | `str` | The format the file was extracted as, empty before extraction. |
 | `coverage` | `dict[str, Any] \| None` | What the extraction covered (unit, total, extracted, failed, lost). |

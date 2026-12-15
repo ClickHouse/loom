@@ -7,6 +7,7 @@ import pytest
 
 from server.cli._proposed import KEYS_NAMED, stored_as_proposal, waiting_lines
 from server.memory.domain.review_policy import SET_ADVISORY
+from tests.unit.cli_commands import parsed, session_of
 
 _ONE = (
     "1 write is stored as a proposal and is served after an admin accepts it "
@@ -49,3 +50,18 @@ def test_waiting_lines_name_twenty_keys_then_count_the_rest() -> None:
         "  and 3 more",
     ]
     assert waiting_lines(["a\x1b[2J\nb"], "team")[1] == "  a [2J b"
+
+
+def test_the_listing_command_carries_the_options_of_the_import() -> None:
+    """Fails when the command that lists the waiting proposals leaves out the org, the
+    server or the profile the import was given, so it lists another namespace's, or
+    when a namespace with a space is more than one word."""
+    session = ["--org", "acme", "--server", "https://staging.example", "--profile", "work"]
+    header = waiting_lines(["deploy_window"], "team docs", session)[0]
+    listing = header.split("(")[1].removesuffix("):")
+    assert listing == (
+        "loom proposals list --namespace 'team docs' --org acme "
+        "--server https://staging.example --profile work"
+    )
+    assert session_of(listing) == ("acme", "https://staging.example", "work")
+    assert parsed(listing).namespace == "team docs"

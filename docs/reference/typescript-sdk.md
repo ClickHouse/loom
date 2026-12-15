@@ -224,7 +224,8 @@ fields an answer names in `ignored_args`.
   abort through `signal` stops it. It polls on real timers, not a `Transport`'s injected
   `sleep`.
 - `ingestFile(...)` does both around `knowledge.ingest`, titling the document by the file
-  name less its extension unless `title` says otherwise. `waitTimeoutMs` bounds the wait;
+  name less its extension unless `title` says otherwise; a `.transcript.json` file is
+  titled by its own `title`, else its name. `waitTimeoutMs` bounds the wait;
   `call` holds the upload's and the ingest's own request options (`timeoutMs` for a large
   file over a slow link), and `call.signal` also stops the wait.
 

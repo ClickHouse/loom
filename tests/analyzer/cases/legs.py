@@ -255,6 +255,36 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _related_by_entities(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.related past its source row: the namespace scan of the rows sharing an
+    entity, then the excerpts of the matches."""
+    from server.memory import store as M
+    from server.memory.store import Identity
+
+    ident = Identity(org=ORG, namespace=NS, agent=AGENT, user_id="-", session_id="-")
+    await M.find_related_by_entities(ident, "k1", ch=ch, scope=WHOLE_NAMESPACE)
+
+
+_RELATED_ROWS = rows_by_substring(
+    {
+        "SELECT entities, sensitivity": [{"entities": ["alice"], "sensitivity": "low"}],
+        "AS overlap_count": [
+            {
+                "memory_id": "00000000-0000-0000-0000-000000000001",
+                "memory_key": "k2",
+                "memory_type": "decision",
+                "version": 1,
+                "agent": AGENT,
+                "user_id": "-",
+                "session_id": "-",
+                "shared_entities": ["alice"],
+                "overlap_count": 1,
+            }
+        ],
+    }
+)
+
+
 async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory import store as M
     from server.memory.store import Identity
@@ -1143,6 +1173,7 @@ def cases() -> list[Case]:
                 "order_by": ("created_at_desc", "created_at_asc"),
             },
         ),
+        Case("memory_repo.related", MR, _related_by_entities, {}, rows=_RELATED_ROWS),
         Case("memory_repo.past_time", MR, _past_time_reads, {"narrowed": (False, True)}),
         Case("memory_repo.upstream", MR, _upstream_reads, {"narrowed": (False, True)}),
         Case(

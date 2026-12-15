@@ -340,7 +340,9 @@ _INGEST_CHECKS: dict[str, tuple[RuleContract, str, str, list[str]]] = {
         "retrying), or running again after any outage (it keeps the last attempt's error "
         "code until the run ends). A waiting job with a cancel requested is cancelled, not "
         "counted. Search serves the source's earlier revision, or nothing for a first "
-        "ingestion, until it publishes.",
+        "ingestion, until it publishes; a published transcript's job waiting out a store "
+        "outage to write its turn map (retrying) has its document served already, and a "
+        "cancel does not stop it.",
         "Wait for the worker: it runs while document ingestion is turned on (this report "
         "says whether it is on the server that answered), and it retries a store or "
         "embedder outage up to the attempt limit." + _STATUS + " Cancel a job that is not wanted.",

@@ -1280,6 +1280,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # namespaces and the decisions of their answers: `identity: question_precedents_unverified`
         # and `identity: question_reads_unverified`)
         ("server/tasks/app/questions.py", "_reads", never),
+        # (the link and recording file count of a document in another namespace that a
+        # decision's quote cites: `identity: decision_source_unverified`)
+        ("server/memory/app/decision_trust.py", "_reads", never),
         # (the session start's out-of-date slot: none, and every memory stays in the pack)
         ("server/memory/app/event_ref_reads.py", "out_of_date_slot", never),
         # The memory is readable without guidance about its supporting source.

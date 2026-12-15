@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
+from server.cli._client import option, printed_command
+
 # Waiting keys named one to a line; the rest are counted.
 KEYS_NAMED = 20
 
@@ -23,14 +25,16 @@ def stored_as_proposal(answer: object) -> bool:
     )
 
 
-def waiting_lines(keys: Sequence[str], namespace: str) -> list[str]:
+def waiting_lines(keys: Sequence[str], namespace: str, session: Sequence[str] = ()) -> list[str]:
     """The lines an importer prints for the writes stored as proposals, [] for none: a
     header with the command that lists them, the first `KEYS_NAMED` keys in write order
-    and a count of the rest. A character of a key that is not printable prints as a
-    space, so a stored key cannot start a line or move the cursor."""
+    and a count of the rest. `session` is the `--org`, `--server` and `--profile` the
+    import was given, as `loom proposals` takes them. A character of a key that is not
+    printable prints as a space, so a stored key cannot start a line or move the cursor."""
     if not keys:
         return []
-    listing = f"(loom proposals list --namespace {namespace})"
+    words = ["loom", "proposals", "list", *option("--namespace", namespace)]
+    listing = f"({printed_command(words, session)})"
     if len(keys) == 1:
         header = "1 write is stored as a proposal and is served after an admin accepts it"
     else:

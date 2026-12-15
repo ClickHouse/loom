@@ -2878,6 +2878,9 @@ class KnowledgeSettings(BaseModel):
     # Most chunks one source may publish; a larger extraction fails with
     # `too_large` rather than flood the embedder.
     knowledge_ingest_max_chunks: Annotated[int, LIVE] = Field(default=20_000, ge=1)
+    # Confidence (0 to 1) below which an uploaded transcript's words or turns are reported as
+    # low confidence beside the text; marks are made when the transcript is stored.
+    knowledge_transcript_low_confidence: Annotated[float, LIVE] = Field(default=0.6, ge=0.0, le=1.0)
 
     # ---- timeouts, budgets and caches ----
     # Seconds the repository-docs read for a brief may take.
@@ -7272,10 +7275,17 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.callers": 400,
     # The caller's position (one key range of read_receipts) beside the scope's files,
     # then one ledger read of at most 201 PRs; then at once, cut at the budget: the stored
-    # briefs (one statement), the linked runs with their checks and decisions (one link
-    # read, one statement per run slice and one decision read per namespace), one
+    # briefs (one statement), the linked runs with their checks and decisions, one
     # `memory.for_file` read per file for at most 20 files, and the ledger horizon (cached
-    # 10 min). With `remember`, one waited receipt insert.
+    # 10 min). With `remember`, one waited receipt insert. The runs are one link read and
+    # one statement per run slice, then per namespace, side by side, three reads in turn:
+    # the keys and the records of at most 200 decisions, and their writers' rows (under
+    # FINAL, or the Postgres heads). A decision under the extractor's identity adds the
+    # trust read: its edges beside its cited documents' reach and facts. The answer keeps
+    # a run decision's key, scenario and outcome. The extractor records no run, so 40 PRs,
+    # each with one run of 5 decisions under its identity with a located meeting quote, in
+    # one namespace, is the worst case: timed in process on a local server, p95 340 ms;
+    # the runs 152 ms, of which the writers' rows 48 ms and the trust read 31 ms.
     "code.catch_up": 3000,
     # one cat-file and one diff --name-only on this host's mirror; cached per commit pair
     "code.changed_paths": 1500,
@@ -8403,8 +8413,15 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "definition": the namespace's claim around a definition's strong read and writes.
     "memory.demote": {"definition": 150},
     "memory.evidence": {"audited": 200},
-    "memory.get": {"audited": 75},
-    "memory.get_by_id": {"audited": 100},
+    # "decision": the row is a decision the extractor mined and its trust fields were
+    # read: the row's edges, and the cited document's facts (two statements) beside them.
+    # 200 calls against a local server, timed over HTTP after 20 warm-up calls, on a
+    # namespace of 1,000 decisions (500 mined from 50 transcripts, each with an edge
+    # holding a located quote) measured p99 53 ms for memory.get and 71 ms for
+    # memory.get_by_id. "audited_decision": both, the audit-row wait and the trust read:
+    # the "audited" figure plus what "decision" adds to the base budget. Not measured.
+    "memory.get": {"audited": 75, "decision": 60, "audited_decision": 110},
+    "memory.get_by_id": {"audited": 100, "decision": 90, "audited_decision": 140},
     "memory.history": {"audited": 130},
     # "past_time": a page at another time, read from the version history (measured by
     # tests/integration/test_past_time_list_scale.py).

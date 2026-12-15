@@ -1960,7 +1960,7 @@ class KnowledgeDedupResolveOutput(BaseModel):
 
 class KnowledgeIngestOptions(BaseModel):
     # The file's format when its name does not say (`markdown`, `html`, `text`, `sql`,
-    # `toml`, ...); it never overrides what the bytes are.
+    # `toml`, `transcript`, ...); it never overrides what the bytes are.
     format: str = ""
     # The text encoding when it is not UTF-8 and the file has no byte-order mark.
     encoding: str = ""
@@ -1970,7 +1970,8 @@ class KnowledgeIngestOptions(BaseModel):
 
 class KnowledgeIngestInput(BaseModel):
     """Extract an uploaded file (the extractor service parses it, the server
-    checks what it returns) and publish it as a document revision,
+    checks what it returns; the server converts a transcript upload, `.vtt` or
+    `.transcript.json`, itself) and publish it as a document revision,
     asynchronously: the answer names the job, and `knowledge.ingest_status`
     follows it."""
 
@@ -1982,7 +1983,8 @@ class KnowledgeIngestInput(BaseModel):
     # The document's stable identifier in the namespace; a later ingest of the same
     # source_uri publishes its next revision.
     source_uri: str
-    # Document title; empty takes the upload's file name.
+    # Document title; empty takes the upload's file name, or for a `.transcript.json`
+    # upload the file's own `title` when it has one.
     title: str = ""
     # Prepended with the title to each chunk before embedding.
     description: str = ""
@@ -2048,9 +2050,9 @@ class KnowledgeIngestStatusOutput(BaseModel):
     stage: str = ""
     # Runs of the job so far, a retry after a transient failure included.
     attempts: int = 0
-    # Why it failed (`format_unavailable`, `encoding`, `incomplete_extraction`,
-    # `revision_conflict`, `too_large`, `no_text`, `quota_exceeded`, `retries_exhausted`,
-    # ...), or `retrying` while it waits for its next attempt; empty otherwise.
+    # Why it failed (`no_text`, `transcript_invalid`, `retries_exhausted`, ...), `retrying`
+    # while it waits for its next attempt, or `turn_map_retrying` while a published
+    # transcript waits to write its turns; empty otherwise.
     error_code: str = ""
     # The failure in words, for a person; empty when it did not fail.
     error_message: str = ""
@@ -2087,9 +2089,9 @@ class KnowledgeIngestCancelInput(BaseModel):
 class KnowledgeIngestCancelOutput(BaseModel):
     # False when no job of this id is in the namespace.
     found: bool
-    # The job's state after the call: `cancelled` for a job that had not started,
-    # its running state when the worker will stop it before publishing, or where it
-    # already ended (a published revision stays published).
+    # The job's state after the call: `cancelled` for a job that had not started, its
+    # running state when the worker will stop it, `pending` for a published transcript
+    # still writing its turns, or the state it ended in.
     state: str = ""
     # True when this call stopped the job, or asked the worker to.
     cancelled: bool = False

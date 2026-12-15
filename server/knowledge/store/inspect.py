@@ -23,7 +23,7 @@ from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain import hidden_text
-from server.knowledge.domain.ingest_states import OPEN_STATES
+from server.knowledge.domain.ingest_states import OPEN_STATES, TURN_MAP_RETRYING
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.store.ingestions import CANCELS, INGESTIONS, UNEXPIRED
 
@@ -426,7 +426,8 @@ REFUSED_CREDENTIAL_RE = "^the extractor(.s capabilities)? answered (401|403|407)
 # Why a job's last attempt failed (FailureClass in the wire model), read from its
 # error_code and, for an outage, the class of its message. An outage that is neither the
 # extractor's nor a refused credential is `retrying` while it waits and `retries_exhausted`
-# once it failed (a store or embedder outage, or runs cut off before they finished). An
+# once it failed (a store or embedder outage, or runs cut off before they finished), and so
+# is a published transcript's job waiting out a store outage to write its turn map. An
 # artifact that breaks the contract (`invalid_artifact`, the server's own check) is the
 # extractor's, not the file's. Every code not named is the source's: the extractor's own
 # refusals (format_mismatch, encoding, corrupt, resource_limit when it passes its own memory
@@ -441,7 +442,7 @@ FAILURE_CLASS_SQL = (
     f"({_OUTAGE} AND match(error_message, "
     f"'{EXTRACTOR_MESSAGE_RE}')), 'extractor_unavailable', "
     "job_code IN ('retrying', 'retries_exhausted', 'revision_conflict', 'cancelled', "
-    "'internal'), job_code, "
+    f"'internal'), job_code, job_code = '{TURN_MAP_RETRYING}', 'retrying', "
     "'bad_content')"
 )
 # A job's fields as the report returns them, each read off the newest job of a source
@@ -471,14 +472,15 @@ _STATES = ("pending", "processing", "ready", "partial", "failed", "cancelled")
 def _jobs(where: str) -> str:
     """The namespace's job rows, with the state knowledge.ingest_status answers: a pending
     job with a cancel requested (a loom.knowledge_ingest_cancels row, which no worker has
-    acted on yet) is cancelled; its other fields are its row's. The columns the report
+    acted on yet) is cancelled, unless it published and waits to write its turn map, which
+    a cancel does not undo; its other fields are its row's. The columns the report
     derives are renamed (`job_state`, `job_code`, `job_updated_at`), so none shadows a
     stored one. A row past the table's TTL, which a merge drops only later, is left out,
     as the queue leaves it out (`ingestions.UNEXPIRED`)."""
     return f"""
         SELECT source_uri, ingestion_id, created_at, next_attempt_at, attempts,
                toString(stage) AS stage, error_message, filename, content_type, options,
-               state = 'pending' AND ingestion_id IN (
+               state = 'pending' AND error_code != '{TURN_MAP_RETRYING}' AND ingestion_id IN (
                    SELECT ingestion_id FROM {CANCELS}
                    WHERE org = {{org:String}} AND namespace = {{ns:String}}
                ) AS cancel_pending,
