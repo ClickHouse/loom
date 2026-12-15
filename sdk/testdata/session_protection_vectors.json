@@ -1,5 +1,5 @@
 {
-  "description": "Session protection walk vectors: the walk of every client over a decoded answer gives each vector's expect outcome, and an array built by fill holds separate copies of its value. A vector with body holds the bytes of one answer in place of an envelope: its parts join in order, a string as its UTF-8 bytes, an integer from 0 to 255 as one byte, and an object of unit and count as the unit's UTF-8 bytes count times; a client bound to a clean store that is sent those bytes as one answer gives the vector's expect outcome.",
+  "description": "Session protection walk vectors: the walk of every client over a decoded answer gives each vector's expect outcome, and an array built by fill holds separate copies of its value. A vector with body holds the bytes of one answer in place of an envelope: its parts join in order, a string as its UTF-8 bytes, an integer from 0 to 255 as one byte, and an object of unit and count as the unit's UTF-8 bytes count times; a client bound to a clean store that is sent those bytes as one answer gives the vector's expect outcome. A client whose JSON decoder bounds nesting below 512 withholds a body nested past its bound, in the body or in a text block's object, and its reader names those rows.",
   "vectors": [
     { "name": "top-level-true", "envelope": { "mirrored": true }, "expect": "mirrored" },
     {

@@ -477,6 +477,16 @@ async def test_an_error_body_led_by_a_byte_order_mark_is_withheld(
         await transport.close()
 
 
+def _bound(family: SessionProtection, content: bytes) -> Transport:
+    transport = Transport("http://inert.invalid", session_protection=family, pacing=False)
+    transport._client._transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200, content=content, headers={"content-type": "application/json"}
+        )
+    )
+    return transport
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "content",
@@ -488,12 +498,7 @@ async def test_the_refusal_of_a_body_that_failed_to_decode_carries_no_parser_err
 ) -> None:
     """A parser's error holds the text or the bytes it was given. The refusal for a body
     that failed to decode has no cause and no context, and the capsule is protected."""
-    transport = Transport("http://inert.invalid", session_protection=family, pacing=False)
-    transport._client._transport = httpx.MockTransport(
-        lambda request: httpx.Response(
-            200, content=content, headers={"content-type": "application/json"}
-        )
-    )
+    transport = _bound(family, content)
     try:
         with pytest.raises(SessionProtectionUnavailable) as refused:
             await transport.post("/v1/knowledge.get", {})
@@ -501,16 +506,6 @@ async def test_the_refusal_of_a_body_that_failed_to_decode_carries_no_parser_err
         assert family.protected
     finally:
         await transport.close()
-
-
-def _bound(family: SessionProtection, content: bytes) -> Transport:
-    transport = Transport("http://inert.invalid", session_protection=family, pacing=False)
-    transport._client._transport = httpx.MockTransport(
-        lambda request: httpx.Response(
-            200, content=content, headers={"content-type": "application/json"}
-        )
-    )
-    return transport
 
 
 @pytest.mark.asyncio
