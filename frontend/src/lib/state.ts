@@ -131,9 +131,11 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // `?mode=patterns&component=…&severity=…&issue=N`; path mode links `?path=a->b`;
   // `?seed=<entity>&panel=identity` opens the seed's Identity section (Open identity).
   graph: ["seed", "mode", "component", "severity", "issue", "path", "panel"],
-  // Repositories carries the open repository and its tab (`?tab=`), and a session's timeline
-  // (`?session=`, the session it is compared with and the hours it reads).
-  code: ["repo", "tab", "session", "compare", "hours"],
+  // Repositories carries the open repository and its tab (`?tab=`), the Catch up tab's area
+  // and starting point (`?scope=`, `?since=`), the PR whose review brief is open (`?pr=`),
+  // and a session's timeline (`?session=`, the session it is compared with and the hours it
+  // reads).
+  code: ["repo", "tab", "scope", "since", "pr", "session", "compare", "hours"],
   // The Tasks view links an inbox with `?inbox=` and an open task with `?task=` (the bell
   // deep-links a triage queue).
   tasks: ["inbox", "task"],
@@ -204,7 +206,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // (`?served_key=`, with `?served_kind=` for the last two), and shows what one request
   // served (`?request=`). `?runs_tab=history` opens the list rather than the board of active
   // runs: other pages own `tab`, and a navigation keeps the keys its destination owns.
-  runs: ["run", "run_namespace", "agent", "served_key", "served_kind", "request", "runs_tab"],
+  // `?pr=` with `?pr_repo=` opens a pull request's review brief over the page.
+  runs: ["run", "run_namespace", "agent", "served_key", "served_kind", "request", "runs_tab", "pr", "pr_repo"],
   // The skill whose page is open (`?skill=builtin/<name>`, or `?skill=<namespace>/<name>`
   // with the revision shown), and the tab open on it.
   skills: ["skill", "tab", "revision"],

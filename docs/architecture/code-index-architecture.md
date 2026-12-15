@@ -442,6 +442,15 @@ count leaves out. Constructor calls (`T x(...)`, `new T`, `make_unique<T>`) are 
 `code.callers` and `code.impact` expand a method to its base declarations through
 indexed `overrides` edges or a bounded `inherits` walk from its class. A matching
 method name or signature on an unrelated class does not establish virtual dispatch.
+A Java row spells a member after a `.` (`Type.member`, as in
+`src.main.java.com.acme.Impl::Impl.run`), so for a `.java` path the readers that split a
+method from its class, and the member fold of `code.callers` on a class, split at the
+last `.` after the `::`. The fold takes only the file's types and methods: the tables,
+columns and SQL functions that a Java file's SQL strings create are named under the same
+scope (`Analytics.events`) and are never members of a class. The walk from a JVM class
+reads the class by qualified name in both tiers and follows both tiers' `inherits` edges,
+and reads a base method under both member spellings, because Java and Kotlin classes
+extend each other's.
 Missing relationships leave the graph answer a lower bound, with the missing-dispatch
 cause disclosed when the compiler tier cannot rule it out.
 
@@ -471,6 +480,12 @@ side of an HTTP contract is the `http_route` test facet, which stays in
 from it: `code.tests_for` and the closest-test scoring read that table, as a build one
 release behind does, and none of them sees a contract kind
 ([rolling upgrades](rolling-upgrades.md), rule 214).
+
+A Java file's routes come from `java_routes.py`, which gives none from a file whose tree
+has a syntax error: each of its skips proves that something is absent, and a partly read
+tree cannot show an absence. Every Java file that names a route framework's package or has
+such an error takes the rule that lets the test facets ride the symbol stage, so a re-read
+that gives its routes up tombstones the routes of the earlier read.
 
 Extraction is `contract_facets(pf, path)` in `code/domain/extract/contract_facets.py`,
 regexes over the source with the import bindings read once per file:

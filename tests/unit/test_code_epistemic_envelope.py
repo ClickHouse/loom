@@ -392,6 +392,26 @@ async def test_dispatch_cap_applies_to_method_seeds_only(
     assert await dispatch._dispatch_missing(None, "o", "n", seeds, [], attempted=True) is capped
 
 
+@pytest.mark.parametrize(
+    ("qualified_name", "path"),
+    [
+        # a Java method names its type after its one `::`, so it may override a base
+        ("src.main.java.a.Impl::Impl.run", "src/main/java/a/Impl.java"),
+        ("src.main.java.a.Outer::Outer.Inner.run", "src/main/java/a/Outer.java"),
+        ("k.Impl::Impl::run", "k/Impl.kt"),
+    ],
+)
+async def test_dispatch_cap_reads_the_dot_member_spelling(
+    monkeypatch, qualified_name: str, path: str
+) -> None:
+    async def no_overrides(*a, **k):
+        return False
+
+    monkeypatch.setattr(dispatch, "_namespace_has_override_edges", no_overrides)
+    seeds = [{"qualified_name": qualified_name, "kind": "function", "path": path}]
+    assert await dispatch._dispatch_missing(None, "o", "n", seeds, [], attempted=True) is True
+
+
 DIFF = """\
 diff --git a/src/A.cpp b/src/A.cpp
 --- a/src/A.cpp

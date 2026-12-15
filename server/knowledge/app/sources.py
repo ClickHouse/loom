@@ -62,6 +62,7 @@ from server.core.errors import (
 from server.core.hashing import sha256_text
 from server.core.secrets_at_rest import seal, unseal
 from server.identity.app.request_scope import request_narrowed
+from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAccessRule,
     KnowledgeSourceAddInput,
@@ -92,6 +93,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
     KnowledgeSourceUpdateOutput,
     KnowledgeSourceWorker,
+    SourceDecisions,
 )
 from server.knowledge.app import (
     copy_bounds,
@@ -129,6 +131,8 @@ from server.knowledge.store import source_exclusions as exclusion_store
 from server.knowledge.store import source_requests as request_markers
 from server.knowledge.store import sources as store
 from server.knowledge.store.source_retirements import REMOVED
+from server.memory.app import decision_lineage
+from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
 from server.settings import settings
@@ -920,7 +924,9 @@ async def handle_knowledge_source_list(
 
     ch.set_query_tag("knowledge.source.list")
     found = await store.list_sources(input.org, input.namespace)
-    states = await store.read_states(input.org, input.namespace, [s.name for s in found])
+    states = await store.read_states(
+        input.org, input.namespace, {s.name: s.source_id for s in found}
+    )
     lists = await exclusion_store.read(input.org, input.namespace, [s.name for s in found])
     entries = []
     caller = _Caller()
@@ -996,7 +1002,7 @@ async def handle_knowledge_source_inspect(
         assigned, assignment = _assignment(src)
         # A worker source's state is read for its `sync` or its `worker` block.
         states = (
-            await store.read_states(src.org, src.namespace, [src.name])
+            await store.read_states(src.org, src.namespace, {src.name: src.source_id})
             if details or domain.is_worker_source(src)
             else {}
         )
@@ -1082,7 +1088,22 @@ async def handle_knowledge_source_inspect(
             # A source no person owns: its state says whether the collection's copies are
             # current, which its administrators read. After the titles, as an owner's.
             output.permission_evidence = _permission_evidence(plan, src)
+        await _fill_decisions(src, output)
         return output
+
+
+async def _fill_decisions(src: KnowledgeSource, output: KnowledgeSourceInspectOutput) -> None:
+    """The decisions mined from the source's documents: what the cascade did after a
+    removal (`cascade`) and what a removal would do now (`decisions`). A failed read leaves
+    the zero counts."""
+    try:
+        done = await decision_lineage.cascade_by_source(src.org, src.namespace, src.name)
+        live = await decision_lineage.source_decisions(src.org, src.namespace, src.name)
+    except Exception as e:  # noqa: BLE001 — the counts must not fail the source's inspect
+        degradations.partial("knowledge.source.inspect", "decision_counts_unread", e)
+        return
+    output.cascade = CascadeCounts(retired=done.retired, deleted=done.deleted, kept=done.kept)
+    output.decisions = SourceDecisions(unfrozen=live.unfrozen, frozen=live.frozen)
 
 
 async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> KnowledgeSourceAddOutput:
@@ -1174,7 +1195,14 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         # A new source starts with a full listing, never on the stamp an earlier
         # source of this name left; reset before the row goes active. A slack source's
         # starts with its channels' entries and the copy of its config.
-        await store.write_state(input.org, input.namespace, name, state_value="", detail=initial)
+        await store.write_state(
+            input.org,
+            input.namespace,
+            name,
+            source_id=src.source_id,
+            state_value="",
+            detail=initial,
+        )
         await store.insert_source(src)
     return out
 
@@ -1205,13 +1233,16 @@ async def sources_lease(
             yield
 
 
+# The sources lease's TTL: it outlives the few reads and inserts of one write with room to
+# spare (a holder that dies is taken over after it).
+SOURCES_LEASE_TTL_S = 60.0  # not a setting: a bound on one write, not a knob
+
+
 @contextlib.asynccontextmanager
 async def _held_sources_lease(org: str, namespace: str, end: float, ch: Any) -> AsyncIterator[None]:
-    # The TTL outlives the few reads and inserts of one write with room to spare (a
-    # holder that dies is taken over after it).
     async with leases.holding(
         _sources_lease_name(org, namespace),
-        ttl_s=60.0,
+        ttl_s=SOURCES_LEASE_TTL_S,
         wait_s=max(0.0, end - time.monotonic()),
         ch=ch,
         settle_writes=True,
@@ -2234,7 +2265,12 @@ async def request_full_turn(src: KnowledgeSource) -> None:
         if accepted:
             detail["accept_absent"] = detail["requested_at"]
     await store.write_state(
-        src.org, src.namespace, src.name, state_value=state.get("state_value", ""), detail=detail
+        src.org,
+        src.namespace,
+        src.name,
+        source_id=src.source_id,
+        state_value=state.get("state_value", ""),
+        detail=detail,
     )
 
 
@@ -2245,9 +2281,12 @@ def _full_request_waiting(state: dict[str, str]) -> bool:
 
 
 async def _read_state(src: KnowledgeSource) -> dict[str, str]:
-    """The source's stored sync state, {} when it has none."""
+    """The source's stored sync state, {} when it has none, with its maps: every caller
+    writes it back."""
     with sequential_reads():
-        states = await store.read_states(src.org, src.namespace, [src.name])
+        states = await store.read_states(
+            src.org, src.namespace, {src.name: src.source_id}, maps=True
+        )
     return states.get(src.name) or {}
 
 
@@ -2262,6 +2301,7 @@ async def _update_state(
         src.org,
         src.namespace,
         src.name,
+        source_id=src.source_id,
         state_value=state.get("state_value", ""),
         detail=detail,
     )
@@ -2310,7 +2350,12 @@ async def retire_owner_inactive(src: KnowledgeSource) -> None:
     await retire(src)
     await store.insert_source(_retired(src, pending or src.pending_delete))
     await store.write_state(
-        src.org, src.namespace, src.name, state_value="", detail={"status": "owner_inactive"}
+        src.org,
+        src.namespace,
+        src.name,
+        source_id=src.source_id,
+        state_value="",
+        detail={"status": "owner_inactive"},
     )
 
 

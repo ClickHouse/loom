@@ -408,6 +408,10 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, ["s1"], rows=[{"symbol_id": "s1", "path": "src/a.py", "start_line": 3}]
     )
     await repo.symbol_ids_for_names(ORG, NS, ["f"])
+    # The member fold's direct members (`::` and Java's `.` arm) and dispatch's read of a
+    # JVM base method under both member spellings
+    await repo.members_of(ORG, NS, ["m::A"])
+    await repo.parser_definitions(ORG, NS, qualified_names=["m::A.run", "m::A::run"])
     await repo.symbols_fuzzy(ORG, NS, "quo")
     await repo.symbols_by_ids(ORG, NS, ["s1"])
     # The commit refresh's reached set, path-only

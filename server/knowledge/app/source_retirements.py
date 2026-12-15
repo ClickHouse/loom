@@ -213,7 +213,9 @@ async def _expire_unverified(
         for (org, namespace), group in itertools.groupby(page, key=lambda r: (r.org, r.namespace)):
             pass_context.check_stop()
             rows = list(group)
-            states = await store.read_states(org, namespace, [row.name for row in rows])
+            states = await store.read_states(
+                org, namespace, {row.name: row.source_id for row in rows}
+            )
             for row in rows:
                 await _judge(row, states.get(row.name) or {}, found)
             at = (rows[-1].org_cursor, namespace, rows[-1].name)

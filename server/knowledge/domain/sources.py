@@ -128,8 +128,20 @@ SOURCE_METADATA_OWNERS = {
     REPO_DOCUMENTS_ACTOR: "the code index, from a repository's Markdown file",
 }
 
-# The sync state of a source lives in loom.code_index_state under this key.
+# The sync state of a source lives in loom.code_index_state under this key, and in
+# Postgres mode in loom.cursors (`server/core/pg_cursors.py`) under this consumer.
 STATE_KEY_PREFIX = "knowledge_source:"
+SYNC_STATE_CONSUMER = "knowledge_source"
+# The record of the copy of the ClickHouse sync rows into loom.cursors, which in Postgres
+# mode every read, write and erasure of the state waits for
+# (`server/knowledge/app/source_states_boot.py`).
+SYNC_STATE_COPY = "knowledge_source_copy"
+# The maps of a sync state keyed by document, which grow with the source: in Postgres mode
+# each entry is a row of loom.cursor_entries, so a write changes only the entries that
+# changed. The other fields stay in the head's `detail`.
+DOCUMENT_MAPS = frozenset(
+    {"mined", "extract_waits", "file_waits", "pictures_checked", "child_pages", "worker_copies"}
+)
 
 
 # `KnowledgeSource.access`: who a source's documents are shown to.
@@ -1009,6 +1021,7 @@ __all__ = [
     "CUT_REASONS",
     "CUT_TIME",
     "DEFAULT_BACKFILL_DAYS",
+    "DOCUMENT_MAPS",
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_MIME_TYPES",
     "ITEM_FIELDS",
@@ -1043,6 +1056,8 @@ __all__ = [
     "SLACK_SOURCE_MIGRATION",
     "STATE_KEY_PREFIX",
     "SYNC_FIELDS",
+    "SYNC_STATE_CONSUMER",
+    "SYNC_STATE_COPY",
     "SYNC_WORKER_ACTOR",
     "AccessRule",
     "KnowledgeSource",

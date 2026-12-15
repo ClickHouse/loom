@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { assertMode, hostEnv } from "./host-env.mjs";
 import { durablePath, writeDurable } from "../lib/durable-state.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
+import { runIdEnvLine } from "../lib/session-env.mjs";
 import { waitedScripts } from "../hooks/loom-record.mjs";
 import {
   digest,
@@ -751,8 +752,11 @@ test("a session's start adds the option to the session's shell once, and creates
   // A resume and a compaction start the hook again.
   assert.deepEqual(await startSession(box, { CLAUDE_ENV_FILE: envFile }, { source: "compact" }), quiet);
   assert.deepEqual(loomLines(envFile), [envLine(box.report)]);
-  // What the file held stays, on a line of its own.
-  assert.equal(fs.readFileSync(envFile, "utf8"), `export OTHER=1\n${envLine(box.report)}\n`);
+  // What the file held stays, on a line of its own; the session's run id follows (lib/session-env.mjs).
+  assert.equal(
+    fs.readFileSync(envFile, "utf8"),
+    `export OTHER=1\n${envLine(box.report)}\n${runIdEnvLine(`cc-${SESSION}`)}\n`,
+  );
   assert.equal(fs.readFileSync(box.report, "utf8"), "");
   assertMode(box.report, 0o600);
   // The empty report is the one the session has seen: a command that ran no pytest prints nothing.

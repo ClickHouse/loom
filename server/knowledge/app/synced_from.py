@@ -26,9 +26,9 @@ from server.core.datetimes import utc_now
 from server.knowledge.api.models_knowledge import _SearchHit, _SyncedFrom
 from server.knowledge.app.search import ChunkHit
 from server.knowledge.domain import source_worker_schedule as schedule
-from server.knowledge.domain.assigned_source import is_copy_address
+from server.knowledge.domain.assigned_source import copy_source_id, is_copy_address
 from server.knowledge.domain.mcp_identity import resource_address
-from server.knowledge.domain.mcp_worker_source import copied_at
+from server.knowledge.domain.mcp_worker_source import WORKER_COPIES, copied_at
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, json_object
 from server.knowledge.store import sources as store
 from server.knowledge.store.documents import PageDocument
@@ -59,6 +59,11 @@ class _Copy[H: Hit]:
         source's id in its mirror, an assigned source's name in its namespace."""
         return self.resource[0] if self.resource else _text(meta.get("source_name"))
 
+    def source_id(self) -> str:
+        """The id of the source the copy's address names, which its sync state was
+        written for."""
+        return self.resource[0] if self.resource else copy_source_id(self.uri)
+
     def synced_at(self, detail: dict[str, Any] | None) -> str:
         """When the copy was last checked, from its source's sync state `detail`: for an
         MCP worker copy when its text last matched the worker's, for an assigned
@@ -84,19 +89,24 @@ def _copy_of[H: Hit](hit: H) -> _Copy[H] | None:
     return _Copy(hit, hit.namespace, hit.source_uri) if is_copy_address(hit.source_uri) else None
 
 
-async def _states(org: str, names: dict[str, set[str]]) -> dict[tuple[str, str], dict[str, Any]]:
-    """The sync state detail of each `(namespace, name)` that has one. A state that
-    cannot be read leaves its sources out, so their copies read as never checked."""
-    found: dict[tuple[str, str], dict[str, Any]] = {}
+async def _states(
+    org: str, names: dict[str, set[tuple[str, str]]], digests: dict[str, dict[str, set[str]]]
+) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """The sync state detail of each `(namespace, name, source id)` that has one, `names`
+    being each namespace's (name, source id) pairs; of an MCP worker source's copies map,
+    only the entries of `digests` ({namespace: {name: digests}}). A state that cannot be
+    read leaves its sources out, so their copies read as never checked."""
+    found: dict[tuple[str, str, str], dict[str, Any]] = {}
     for namespace, wanted in names.items():
+        entries = {name: {WORKER_COPIES: held} for name, held in digests.get(namespace, {}).items()}
         try:
-            states = await store.read_states(org, namespace, sorted(wanted))
+            states = await store.read_states_by_id(org, namespace, wanted, entries=entries)
         except Exception as e:  # noqa: BLE001 — the hit is the answer; its age is left empty
             degradations.partial("knowledge", "synced_at_unread", e)
             log.warning("sync state unread: %s", type(e).__name__)
             continue
-        for name, state in states.items():
-            found[namespace, name] = json_object(state["detail"])
+        for (name, source_id), state in states.items():
+            found[namespace, name, source_id] = json_object(state["detail"])
     return found
 
 
@@ -107,7 +117,8 @@ async def _named[H: Hit](
     its source's sync state detail (None when the state has no row or was not read): a
     live document of `documents` at the copy's address that the sync wrote and whose
     metadata names the host's document id. The states are read once per namespace that
-    stores such a copy, and not at all when there is none."""
+    stores such a copy (in Postgres mode once more for each further source id a name
+    there has, `store.read_states_by_id`), and not at all when there is none."""
     named = [
         (c, meta)
         for h in hits
@@ -118,12 +129,17 @@ async def _named[H: Hit](
     ]
     if not named:
         return []
-    names: dict[str, set[str]] = {}
+    names: dict[str, set[tuple[str, str]]] = {}
+    digests: dict[str, dict[str, set[str]]] = {}
     for c, meta in named:
         if name := c.state_name(meta):
-            names.setdefault(c.namespace, set()).add(name)
-    states = await _states(org, names)
-    return [(c, meta, states.get((c.namespace, c.state_name(meta)))) for c, meta in named]
+            names.setdefault(c.namespace, set()).add((name, c.source_id()))
+            if c.resource:
+                digests.setdefault(c.namespace, {}).setdefault(name, set()).add(c.resource[1])
+    states = await _states(org, names, digests)
+    return [
+        (c, meta, states.get((c.namespace, c.state_name(meta), c.source_id()))) for c, meta in named
+    ]
 
 
 def _freshness(copy: _Copy[Any], detail: dict[str, Any] | None, now: datetime) -> str:

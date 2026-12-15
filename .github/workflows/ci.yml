@@ -1618,6 +1618,7 @@ jobs:
           tests/integration/test_knowledge_guarded_writes.py::test_fifty_guarded_upserts_store_one_under_postgres
           tests/integration/test_decision_lineage.py
           tests/integration/test_decision_lineage_survivors.py
+          tests/integration/test_decision_cascade.py
           tests/integration/test_decision_purge.py
           tests/integration/test_decision_origin.py
           tests/integration/test_decision_time.py
@@ -1705,6 +1706,7 @@ jobs:
           tests/integration/test_graph_walk_support.py
           tests/integration/test_graph_marks_postgres.py
           tests/integration/test_suites_postgres.py
+          tests/integration/test_source_states_postgres.py
           tests/integration/test_erasure.py
           tests/integration/test_erasure_mirror_mark.py
           tests/integration/test_erasure_ledger_fences_pg.py

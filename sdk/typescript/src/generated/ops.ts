@@ -7126,6 +7126,7 @@ export interface KnowledgeInspectInput {
   document_budget_bytes?: number;
   section_budget_bytes?: number;
   check_texts?: CheckTextIn[];
+  decisions_of?: string[];
 }
 
 export interface DocumentTotals {
@@ -7526,6 +7527,18 @@ export interface CheckTextLink {
   target_path?: string;
 }
 
+export interface RemovalEffect {
+  source_uri: string;
+  decisions_unfrozen: number;
+  decisions_frozen: number;
+}
+
+export interface CascadeCounts {
+  retired?: number;
+  deleted?: number;
+  kept?: number;
+}
+
 export interface KnowledgeInspectOutput {
   org: string;
   namespace: string;
@@ -7546,6 +7559,8 @@ export interface KnowledgeInspectOutput {
   anchors?: AnchorTotals;
   repositories?: RepoAnchorTotals[];
   check_results?: CheckTextResult[];
+  removal_effects?: RemovalEffect[];
+  cascade?: CascadeCounts | null;
   skipped?: string[];
 }
 
@@ -7721,6 +7736,7 @@ export interface KnowledgeListInput {
   mine?: boolean;
   holds_hidden_text?: boolean;
   hidden_not_checked?: boolean;
+  deleted_only?: boolean;
 }
 
 export interface KnowledgeListEntry {
@@ -7758,6 +7774,14 @@ export interface KnowledgeListEntry {
   replaced_by?: ReplacedByOut | null;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
+  deleted_at?: string | null;
+  deleted_reason?: "" | "person" | "moved" | "excluded" | "source_retired" | "store_retired" | "copy_expired";
+  deleted_source?: string;
+  deleted_by?: string;
+  decisions_retired?: number;
+  decisions_restorable?: number;
+  decisions_restorable_until?: string | null;
+  decisions_restorable_ids?: string[];
 }
 
 export interface DirectoryPrefix {
@@ -8240,6 +8264,11 @@ export interface KnowledgeRestoreInput {
   if_revision?: number | null;
 }
 
+export interface DecisionsNotRestored {
+  replaced?: number;
+  expired?: number;
+}
+
 export interface KnowledgeRestoreOutput {
   restored: boolean;
   reason?: "" | "not_found" | "live" | "revision_mismatch" | "not_restorable" | "expired" | "purged";
@@ -8249,6 +8278,8 @@ export interface KnowledgeRestoreOutput {
   revision?: number | null;
   chunks_restored?: number;
   original?: "kept" | "gone" | "none";
+  decisions_restored?: number;
+  decisions_not_restored?: DecisionsNotRestored;
 }
 
 export interface KnowledgeSchemaChecksGetInput {
@@ -8795,6 +8826,11 @@ export interface KnowledgeSourceExclusion {
   title?: string;
 }
 
+export interface SourceDecisions {
+  unfrozen?: number;
+  frozen?: number;
+}
+
 export interface KnowledgeSourceInspectOutput {
   name: string;
   kind: string;
@@ -8830,6 +8866,8 @@ export interface KnowledgeSourceInspectOutput {
   hold_ids?: string[] | null;
   documents_on_hold?: number | null;
   deferred_deletions?: Record<string, number> | null;
+  cascade?: CascadeCounts;
+  decisions?: SourceDecisions;
 }
 
 export interface KnowledgeSourceListInput {
@@ -12740,6 +12778,7 @@ export interface MemoryListEntry {
   redaction_reason?: string | null;
   withheld?: "refused" | null;
   memory_key: string;
+  memory_id?: string;
   memory_type: string;
   confidence: number;
   version: number;
@@ -20368,13 +20407,13 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.ingest", group: "knowledge", method: "ingest", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false, appliedFields: {"recheck_hidden": ""} },
   { name: "knowledge.ingest_cancel", group: "knowledge", method: "ingestCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },
   { name: "knowledge.ingest_status", group: "knowledge", method: "ingestStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true },
-  { name: "knowledge.inspect", group: "knowledge", method: "inspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true, appliedFields: {"check_texts": "", "document_budget_bytes": "", "finding": "", "sample_cursor": "", "section_budget_bytes": ""} },
+  { name: "knowledge.inspect", group: "knowledge", method: "inspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true, appliedFields: {"check_texts": "", "decisions_of": "", "document_budget_bytes": "", "finding": "", "sample_cursor": "", "section_budget_bytes": ""} },
   { name: "knowledge.legal_hold.get", group: "knowledge", method: "legalHoldGet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false },
   { name: "knowledge.legal_hold.list", group: "knowledge", method: "legalHoldList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "knowledge.legal_hold.place", group: "knowledge", method: "legalHoldPlace", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "knowledge.legal_hold.release", group: "knowledge", method: "legalHoldRelease", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "knowledge.legal_hold.update", group: "knowledge", method: "legalHoldUpdate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
-  { name: "knowledge.list", group: "knowledge", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"delimiter": "", "exclude_replaced": "", "has_open_draft": "", "hidden_not_checked": "", "holds_hidden_text": "", "mine": "", "my_drafts": "", "property_equals": "", "protected": "", "repo": "", "stale": ""} },
+  { name: "knowledge.list", group: "knowledge", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"deleted_only": "", "delimiter": "", "exclude_replaced": "", "has_open_draft": "", "hidden_not_checked": "", "holds_hidden_text": "", "mine": "", "my_drafts": "", "property_equals": "", "protected": "", "repo": "", "stale": ""} },
   { name: "knowledge.move", group: "knowledge", method: "move", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 8000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "knowledge.outline", group: "knowledge", method: "outline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"include_hidden": ""} },
   { name: "knowledge.query", group: "knowledge", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },

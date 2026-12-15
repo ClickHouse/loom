@@ -160,6 +160,7 @@ import {
 import { listBody, listsCollections, renderCollectionsLine } from "../lib/collections-line.mjs";
 import { briefPrimerEnabled, primerLine } from "../lib/session-brief.mjs";
 import { startFlags } from "../lib/command-flags.mjs";
+import { exportRunId } from "../lib/session-env.mjs";
 import { startReport } from "../lib/test-report.mjs";
 import { readJsonFile, sweepStaleStateFiles, tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import {
@@ -226,6 +227,9 @@ async function main() {
   // An invalid endpoint has stopped the hook at saveInstall, so neither this
   // nor loom-record's digest and end runs: nothing is left half set up.
   startReport(payload);
+  // The session's run id in its shell, which the commit trailer hook reads
+  // (lib/session-env.mjs); none for a session that starts off the record.
+  exportRunId(payload, { view });
   // A session is counted for the repository's command conventions only from
   // the state this writes (lib/command-flags.mjs): for a new session whose
   // shell commands are noted, and not for a resumed one, which knows what its

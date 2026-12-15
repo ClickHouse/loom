@@ -1452,6 +1452,53 @@ def test_a_window_carries_the_plugins_project_and_repo_tags(
     }
 
 
+def test_the_import_reads_a_checkouts_remote_without_the_user_info_of_its_url(
+    tmp_path: Path,
+) -> None:
+    """Fails when the URL the import takes a checkout's `repo:<id>` from holds the user
+    info of a URL with a scheme (a user name that holds `@`, a URL behind a remote-helper
+    prefix), read from `LOOM_REPO_REMOTE` or from the checkout's remote, or when a remote
+    with none is not returned as git prints it."""
+    from server.cli import native_memory
+
+    named = "https://git.example/acme/api.git"
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True)
+    for url, read in (
+        ("https://ci@corp.example:made-up@git.example/acme/api.git", named),
+        (
+            "helper::https://ci:made-up@git.example/acme/api",
+            "helper::https://git.example/acme/api",
+        ),
+        (named, named),
+        ("git@git.example:acme/api.git", "git@git.example:acme/api.git"),
+    ):
+        assert native_memory.checkout_remote(tmp_path, {"LOOM_REPO_REMOTE": url}) == read
+        for argv in (["remote", "remove", "origin"], ["remote", "add", "origin", url]):
+            subprocess.run(["git", *argv], cwd=tmp_path, check=False, capture_output=True)
+        assert native_memory.checkout_remote(tmp_path, {}) == read
+
+
+def test_a_window_from_a_checkout_whose_remote_holds_user_info_carries_the_repositorys_tag(
+    home: Path, srv: Server, tmp_path: Path
+) -> None:
+    """Fails when an imported window's `repo:<id>` is derived from the checkout's remote
+    with its user info: for a user name that holds `@` that is another id than the one
+    the plugins stamp on a capture from the same checkout
+    (integrations/claude-code-plugin/tests/repo-identity.test.mjs holds the same id)."""
+    from server.code.domain.index.remote import repo_tag
+
+    checkout = tmp_path / "api"
+    checkout.mkdir()
+    remote = "https://ci@corp.example:made-up@git.example/acme/api.git"
+    for argv in (["init", "-q"], ["remote", "add", "origin", remote]):
+        subprocess.run(["git", *argv], cwd=checkout, check=True, capture_output=True)
+    write_claude_session(home, "s1", _said(4), cwd=str(checkout))
+    assert _run("--discover", *EXTRACT) == 0
+    tags = {b["session_id"]: b["extra_tags"][1:3] for b in _queued(srv)}
+    assert repo_tag("https://git.example/acme/api.git") == "repo:f838eeb29e"
+    assert tags == {"s1": ["project:api", "repo:f838eeb29e"]}
+
+
 def test_the_shells_project_name_and_repo_remote_name_the_checkout_the_run_started_in_alone(
     home: Path, srv: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

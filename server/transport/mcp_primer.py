@@ -23,6 +23,7 @@ from server.core import request_work
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import resolve_toolset, toolset_parts
 from server.transport._common import begin_call, bind_request
+from server.transport.arg_check import quoted_name
 from server.transport.mcp_config import (
     _LOOM_PRIMER_RESOURCE_URI,
     _LOOM_PROMPT_NAME,
@@ -130,7 +131,7 @@ async def _read_resource(
     `loom_activate` — single source of truth in `_loom_primer_text`."""
     uri = params.get("uri")
     if uri != _LOOM_PRIMER_RESOURCE_URI:
-        return _err(req_id, INVALID_PARAMS, f"Unknown resource: {uri!r}")
+        return _err(req_id, INVALID_PARAMS, f"Unknown resource: {quoted_name(uri)}")
     primer = await _loom_primer_text(auth, toolset=toolset, schema_profile=schema_profile)
     return _ok(
         req_id,
@@ -206,7 +207,7 @@ async def _get_prompt(
     conversation as if the user typed it."""
     name = params.get("name")
     if name != _LOOM_PROMPT_NAME:
-        return _err(req_id, INVALID_PARAMS, f"Unknown prompt: {name!r}")
+        return _err(req_id, INVALID_PARAMS, f"Unknown prompt: {quoted_name(name)}")
 
     if assistant_connection(toolset):
         # The assistant's primer inlines no profile: rendering it is no profile read.

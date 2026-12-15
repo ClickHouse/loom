@@ -15,7 +15,9 @@ knowledge.search takes, its add dialog sends a document date only inside the ran
 stores, its Curator tab asks for the most findings curator.status lists a section, its
 confirms keep to the note and entry bounds of knowledge.update_metadata, a skill's note
 and cited entries are within what skill.save takes, its Fetches windows are days
-skill.usage reports, and a question's own answer and note are what question.answer takes.
+skill.usage reports, a question's own answer and note are what question.answer takes, its
+Catch up tab asks for the most PRs code.catch_up lists, and its Why panel asks about no more
+lines than code.why reads.
 Each constant in frontend/src/api, the fleet's limit in frontend/src/lib/fleet.ts,
 the session id pattern in frontend/src/lib/sessionId.ts,
 the folder's length in frontend/src/views/LibraryPassageFilters.tsx and the date range in
@@ -36,7 +38,9 @@ from server.code.api.models_agent_use import (
     CodeAgentUseInput,
     CodeSessionTimelineInput,
 )
+from server.code.api.models_history import CodeCatchUpInput
 from server.code.domain.clients import ID_RE
+from server.code.domain.index.blame_range import MAX_LINES as BLAME_MAX_LINES
 from server.identity.api.models_findings_history import NamespaceFindingsHistoryInput
 from server.identity.api.models_skills import SkillEvidence, SkillSaveInput, SkillUsageInput
 from server.identity.api.models_worklist import NamespaceWorklistInput
@@ -272,3 +276,10 @@ def test_the_curator_tab_asks_for_the_most_findings_curator_status_lists() -> No
     assert _constant("curator.ts", "CURATOR_FINDINGS_MAX") == _bound(
         CuratorStatusInput, "limit", "le"
     )
+
+
+def test_catch_up_and_why_ask_within_their_ops_bounds() -> None:
+    assert _constant("code.ts", "CATCH_UP_MAX_LIMIT") == _bound(CodeCatchUpInput, "limit", "le")
+    # code.why cuts a longer range to these lines from its first: asking for more would
+    # show a range the answer does not cover.
+    assert _constant("code.ts", "CODE_WHY_MAX_LINES") == BLAME_MAX_LINES

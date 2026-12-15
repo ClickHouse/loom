@@ -3,8 +3,11 @@ and what a turn's outcome leaves in the source's sync state. Pure: no I/O.
 
 A worker beside an account host asks for work (`knowledge.source.worker.claim`) and closes
 each turn itself (`knowledge.source.worker.commit`). The state row those two ops read and
-write is the source's sync state (`knowledge_source:<name>`), under the keys of
-`TurnState`; a request (`knowledge.source.sync_now`) sets `requested_at` beside them.
+write is the source's sync state (`server/knowledge/store/sources.py`: a
+`knowledge_source:<name>` row on ClickHouse, a `loom.cursors` row in Postgres mode), under
+the keys of `TurnState`; a request (`knowledge.source.sync_now`) sets `requested_at` beside
+them. Every key `TurnState` reads is in the row's `detail`, so the claims' offers read no
+map entry.
 """
 
 from __future__ import annotations

@@ -419,6 +419,13 @@ What an agent framework holds between turns:
   (or `since=`, `until=` for the caller's own labels in a window, `dry_run=True` to only
   count) cancels credit already posted. See [Runs](../features/runs.md) and
   [taking back a run's credit](../features/runs.md#taking-back-a-runs-credit).
+- `await bot.briefs.save(brief_key, sections=..., events=...)` revises a
+  [session brief](../features/conversations-and-sessions.md#session-briefs) and
+  `await bot.briefs.get(brief_key)` reads it, with `rendered` the text to load. `save`
+  sends the `run_id` you pass, else the run of the `run_scope` it is called in; outside
+  a scope it sends none. The done items and dead ends the save adds join that run's
+  change summary, unless `run.complete` sent one
+  ([a summary from a session brief](../features/runs.md#change-summary-and-requirements)).
 - `await bot.run.active(states=["waiting_on_person", "stuck"])` lists the active runs
   of the agent's namespace and of the `namespaces` named, each with its `state`,
   `reason` and checks, the caller's own first; `mine`, `repos`, `actors`, `clients`,
