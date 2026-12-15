@@ -74,8 +74,8 @@ def test_extends_and_implements_in_one_file_bind_at_1() -> None:
 def test_interface_extends_lists() -> None:
     pf = _pf("package com.acme.a;\ninterface J extends I, K {}")
     assert heritage_sites(pf).sites == [
-        (2, "I", "heritage", 0, "I"),
-        (2, "K", "heritage", 0, "K"),
+        (2, "I", "heritage", 0, "I", 0),
+        (2, "K", "heritage", 0, "K", 0),
     ]
 
 
@@ -193,13 +193,20 @@ def test_truncated_source_still_yields_sites_before_the_break() -> None:
     assert _chains(pf) == [("Base", "Base"), ("Helper", "Helper")]
     # the tree has an error, so F1 allows no file: only the same-file base binds
     assert _edges(pf, (helper,), present) == {_inherits(f"{T}::A", f"{T}::Base", 1.0)}
-    # a type node without a name owns no site; the types nested in it still do
-    pf = _pf("package com.acme.a;\nclass Outer extends Base { static class Inner extends Base {} }")
-    assert pf.tree is not None
-    root = pf.tree.root_node
-    children = [_Nameless(c) if c.type == "class_declaration" else c for c in root.named_children]
-    pf.tree = SimpleNamespace(root_node=SimpleNamespace(named_children=children, type=root.type))
-    assert _owners(pf) == [f"{T}::Outer.Inner"]
+
+    # a type node without a name owns no site; the types nested in it still do, unless it
+    # has a base: no qualified name tells which types are declared inside it
+    def nameless(src: str) -> list[str]:
+        pf = _pf(src)
+        assert pf.tree is not None
+        root = pf.tree.root_node
+        kids = [_Nameless(c) if c.type == "class_declaration" else c for c in root.named_children]
+        pf.tree = SimpleNamespace(root_node=SimpleNamespace(named_children=kids, type=root.type))
+        return _owners(pf)
+
+    inner = "{ static class Inner extends Base {} }"
+    assert nameless(f"package com.acme.a;\nclass Outer {inner}") == [f"{T}::Outer.Inner"]
+    assert nameless(f"package com.acme.a;\nclass Outer extends Base {inner}") == []
 
 
 def _tree_row(src: str) -> ParsedFile:
@@ -409,6 +416,17 @@ def test_an_unqualified_base_binds_a_same_file_type_only_in_scope() -> None:
         "class Outer { static class Listener {} void f() { class Listener {} }\n"
         "  static class Impl implements Listener {} }"
     ) == {_inherits(f"{T}::Outer.Impl", f"{T}::Outer.Listener", 1.0)}
+    # of another kind they are two symbols: the edge lands on the member's id, also when
+    # the local class comes first
+    pf = _pf(
+        "package com.acme.a;\nclass Outer { void f() { class Listener {} } interface Listener {}\n"
+        "  static class Impl implements Listener {} }"
+    )
+    member = next(s for s in pf.symbols if s.name == "Listener" and s.kind == "interface")
+    edges = heritage_edges(pf, heritage_sites(pf), gate_name_table(name_table(pf), "java"), set())
+    assert [(e.from_qualified_name, e.to_symbol_id, e.confidence) for e in edges] == [
+        (f"{T}::Outer.Impl", member.id, 1.0)
+    ]
     # a member of an enum constant's body is in no scope of the enum's own members
     assert (
         _edges(_pf("package com.acme.a;\nenum E { A { class X {} }; static class Y extends X {} }"))
@@ -426,4 +444,42 @@ def test_local_types_are_the_types_off_the_member_path() -> None:
         "  record Rec(int a) { Rec { class U {} } } interface I { class V {} } }\n"
     )
     local = {"E.X", "S.L", "S.M", "S.N", "S.N.O", "S.P", "S.Q", "S.R", "S.Rec.U"}
-    assert heritage_sites(pf).local_types == {f"{T}::{q}" for q in local}
+    assert heritage_sites(pf).local_types == {(f"{T}::{q}", "class") for q in local}
+
+
+def test_under_a_type_with_a_base_a_base_binds_only_inside_that_type() -> None:
+    # the enclosing `Tree` may inherit a member `Node` from `AbstractTree`, which Java
+    # binds before the `Node` of `Graph`
+    pf = _pf(
+        "package com.acme.a;\nclass Graph { static class Node {}\n"
+        "  static class Tree extends AbstractTree { static class Leaf extends Node {} } }"
+    )
+    assert _edges(pf) == set()
+    # `Entry` is the `Map.Entry` that `LruMap` inherits through `AbstractMap`, not the
+    # own package's
+    cache = "src/main/java/com/acme/cache/"
+    entry = _cand("src.main.java.com.acme.cache.Entry::Entry", "interface")
+    pf = _pf(
+        "package com.acme.cache;\nimport java.util.AbstractMap;\n"
+        "class LruMap<K, V> extends AbstractMap<K, V> {\n"
+        "  static class Node<K, V> implements Entry<K, V> {} }",
+        path=f"{cache}LruMap.java",
+    )
+    assert _edges(pf, (entry,), (f"{cache}Entry.java",)) == set()
+    # a type declared inside the innermost such type hides what it inherits
+    pf = _pf(
+        "package com.acme.a;\nclass Graph extends Base { static class Node {}\n"
+        "  static class Mid { static class Leaf extends Node {} }\n"
+        "  void f() { class Local extends Node {} } }"
+    )
+    assert _edges(pf) == {
+        _inherits(f"{T}::Graph.Mid.Leaf", f"{T}::Graph.Node", 1.0),
+        _inherits(f"{T}::Graph.Local", f"{T}::Graph.Node", 1.0),
+    }
+    # an anonymous class inherits its supertype's member types and has no qualified name
+    pf = _pf(
+        "package com.acme.a;\nclass X {}\n"
+        "class C { Object o = new Object() { void g() { class L extends X {} } }; }\n"
+        "enum E { A { class M extends X {} } }"
+    )
+    assert heritage_sites(pf).sites == []

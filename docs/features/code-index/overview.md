@@ -211,9 +211,9 @@ named after the function. A Kotlin extension function is a member of its receive
 (`String::slug`), a companion object's members are members of its class, and code outside
 every definition, such as a Gradle script's top level, calls from no unit.
 
-A Java class's `extends` and `implements` names are `inherits` edges. A base binds only to
-a type in a file its name can come from: the file its import names, or a file named after
-it in the class's own package or in a package the file imports with `*`. A name a library
+A Java class's `extends` and `implements` names are `inherits` edges. A base binds only to a
+type in a file its name can come from: the file its import names, or a file named after it
+in the class's own package or in a package the file imports with `*`. A name a library
 import, a library `*` import or `java.lang` gives (`extends RuntimeException`,
 `implements CrudRepository` from Spring Data) is no edge, even where the repository has a
 type of that name in another package or another language. A base named like a `java.lang`
@@ -222,16 +222,21 @@ declares it, also when the class's own package declares a type of that name. A b
 with its outer types (`extends RecyclerView.ViewHolder`) binds only to a type of that chain,
 never to a nested `ViewHolder` of the class's own file, and a type the file itself declares
 is a base only where Java's scope reaches it (a top-level type, or a member of a type
-enclosing the class). A class declared inside a method, an initializer or an anonymous class
-is no base outside that block, and its own base named like such a class is no edge. A base
-written with its package (`extends org.lib.Base`), a base declared in a file not named after
-it, and a base from another build module are no edge. In a file holding syntax the parser
-does not read, such as an `import module` declaration, a statement before `super(…)`, or a
-template's `${…}` placeholders or `<#…>` directives, a base binds only to a type the file
-declares: an import the parser could not place is invisible, so the index cannot tell which
-package the base comes from. `code.index_errors` does not list such a file: its parse
-succeeds, and its symbols and calls are read. `code.callers` on a Java class
-includes its methods' callers, and on an override the callers of the base method it
+enclosing the class). A class nested in a type that extends or implements another binds a
+base only to a type declared inside the nearest such type, because a member type that type
+inherits can be the one Java binds: in `class LruMap<K, V> extends AbstractMap<K, V>`, a
+nested class's `implements Entry<K, V>` is no edge, since `Entry` may be the `Map.Entry`
+that `LruMap` inherits. A class declared inside an anonymous class or an enum constant's
+body gets no `inherits` edge to its bases. A class declared inside a method, an initializer
+or an anonymous class is no base outside that block, and its own base named like such a
+class is no edge. A base written with its package (`extends org.lib.Base`), a base declared
+in a file not named after it, and a base from another build module are no edge. In a file
+holding syntax the parser does not read, such as an `import module` declaration, a statement
+before `super(…)`, or a template's `${…}` placeholders or `<#…>` directives, a base binds
+only to a type the file declares: an import the parser could not place is invisible, so the
+index cannot tell which package the base comes from. `code.index_errors` does not list such
+a file: its parse succeeds, and its symbols and calls are read. `code.callers` on a Java
+class includes its methods' callers, and on an override the callers of the base method it
 overrides. Java calls have no receiver types: a call through a variable typed as the base
 (`void go(Base b) { b.run(); }` in another file) binds only when the method's name is unique
 in the repository, so with an override present it is listed as a candidate site
@@ -326,9 +331,9 @@ namespace (an operator command,
 [code index operations](../../operations/code-index-operations.md)), for C#
 `--languages csharp`, for Kotlin `--languages kotlin`, for Swift `--languages swift` and for
 PHP `--languages php`; `code.coverage` names each language not re-read yet. After upgrading
-to a build that resolves JVM imports or reads Java routes or inheritance, re-read the Java
-and Kotlin files once per namespace with `loom code backfill --paths-file` at the indexed
-commit (an operator command,
+to a build that resolves JVM imports, reads Java inheritance or reads Java routes, re-read
+the Java and Kotlin files once per namespace with `loom code backfill --paths-file` at the
+indexed commit (an operator command,
 [code index operations](../../operations/code-index-operations.md#repairs)); one run after
 the newest such build covers the earlier ones. `code.coverage` and the Health
 tab do not show whether this step ran, and no other answer does; when unsure, run it again,

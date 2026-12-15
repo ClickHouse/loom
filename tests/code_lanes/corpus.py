@@ -157,10 +157,12 @@ LANES: tuple[Lane, ...] = (
         "with `*`; a library or `java.lang` base and a base qualified by a package are no "
         "edge (F1); a base named like a `java.lang` type (`Record`, `Module`, `Process`) is "
         "no edge unless the file imports it by name or declares it, also when the class's "
-        "own package declares a type of that name; a class declared in a block or an "
-        "anonymous class is no base outside it, and its own base named like such a class "
-        "is no edge; a file whose tree has a syntax error binds a base only to a type it "
-        "declares",
+        "own package declares a type of that name; a nested class's base binds only to a "
+        "type declared inside the nearest enclosing type that has a base of its own, which "
+        "may inherit a member type of that name, and a class in an anonymous class or an "
+        "enum constant's body gets no edge to its bases; a class declared in a block or an anonymous "
+        "class is no base outside it, and its own base named like such a class is no edge; "
+        "a file whose tree has a syntax error binds a base only to a type it declares",
     ),
     Lane(
         "js/", "javascript", "CommonJS exports, prototype methods, an IIFE and function expressions"
