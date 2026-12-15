@@ -115,13 +115,13 @@ async def test_the_dead_keys_of_a_feature_are_swept_at_the_revision_read(
         seen.append(doc.key)
         return bool(doc.body["dead"])
 
+    # Only this feature's hook: the features other modules registered at import (the store's
+    # reads) would be handed this scripted row for their own prefix.
+    monkeypatch.setattr(cs, "_DEAD", {})
     cs.register_dead("f:", is_dead)
-    try:
-        ch.row = None  # the read after the delete finds the key gone
-        monkeypatch.setattr(state, "read_prefix", _prefix_of(_row(2, dead=True)))
-        assert await cs.sweep_dead() == 1
-    finally:
-        cs._DEAD.pop("f:", None)
+    ch.row = None  # the read after the delete finds the key gone
+    monkeypatch.setattr(state, "read_prefix", _prefix_of(_row(2, dead=True)))
+    assert await cs.sweep_dead() == 1
     assert seen == ["f:k"]
     sql, params = ch.sent[-1]
     assert sql.startswith("ALTER TABLE loom.control_state DELETE") and params["rev"] == 2
