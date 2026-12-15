@@ -150,12 +150,14 @@ On the `core`, `atomic`, `readonly` and `all` toolsets, the `initialize` instruc
 a verified caller with a default namespace end with up to five of that namespace's
 pinned and newest memories. They come from a `loom_context_pack` call made as the
 caller's own: it takes the caller's rate charge, tenant slot, read scope and history
-policy, and its ledger row carries the consumer `loom-startup-recall`, or the token's
-consumer claim when it has one. It opens no session run and bills no request. The
+policy, and its read receipts record what it served. It is not a call the client made,
+so it writes no row to the request ledger, which bills it, counts it toward a policy
+rule or grades it as the agent's use of Loom; it opens no session run either. The
 section is left out when the call is refused or fails, or has not finished 1.5 seconds
-after it started, and when the same server process answered a recall for the same token,
-client and default namespace in the last five minutes, so a client that opens a session
-for each tool call pays one pack. A coding plugin's connection (`X-Loom-Client:
+after it started. It is also left out while the same server process holds a recall for
+the same token, client and default namespace from the last five minutes: one still
+running, or one that answered, with memories or without. So a client that opens a
+session for each tool call pays one pack. A coding plugin's connection (`X-Loom-Client:
 claude-code` or `codex`) gets no section, since the plugin's session-start hook prints
 its own; `server/discover` runs no recall.
 

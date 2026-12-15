@@ -2240,20 +2240,14 @@ def test_brief_for_an_anonymous_caller_is_about_the_top_writer(
         "agent NOT IN {anon:Array(String)}" in writers_sql
         and "consumer NOT IN {inspectors:Array(String)}" in writers_sql
     )
-    # Every ledger read the brief makes leaves the inspectors and the startup recall out,
-    # by a bound parameter.
+    # Every ledger read the brief makes leaves the inspectors out, by a bound parameter.
     ledger = [
         (sql, p) for sql, p in zip(ch.sqls, ch.params, strict=True) if "loom.agent_events" in sql
     ]
     assert ledger
     for sql, p in ledger:
         assert "consumer NOT IN {inspectors:Array(String)}" in sql, sql
-        assert p["inspectors"] == [
-            "loom-ui",
-            "loom-assistant",
-            "loom-cli-inspect",
-            "loom-startup-recall",
-        ]
+        assert p["inspectors"] == ["loom-ui", "loom-assistant", "loom-cli-inspect"]
 
 
 # --- a public tracker namespace's brief -----------------------------
@@ -2526,12 +2520,7 @@ def test_every_profile_ledger_read_leaves_the_inspectors_out() -> None:
     assert len(ch.sqls) == 2
     for sql, params in zip(ch.sqls, ch.params, strict=True):
         assert "consumer NOT IN {inspectors:Array(String)}" in sql
-        assert params["inspectors"] == [
-            "loom-ui",
-            "loom-assistant",
-            "loom-cli-inspect",
-            "loom-startup-recall",
-        ]
+        assert params["inspectors"] == ["loom-ui", "loom-assistant", "loom-cli-inspect"]
 
 
 def test_mentor_conflict_backlog_is_namespace_scoped_and_labels_rows() -> None:

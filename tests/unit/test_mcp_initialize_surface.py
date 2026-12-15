@@ -767,8 +767,9 @@ def test_only_an_answered_recall_holds_its_key() -> None:
 def _recall_world(monkeypatch: pytest.MonkeyPatch, settings_override: Any) -> dict[str, Any]:
     """POST /mcp with a verified bearer, `loom_context_pack` answering RECALLED from a
     stub handler. The charge, the slots, routing, validation and the read-scope and policy
-    gates are real; the screen, `authorize_op`, the caller defaults, the run register
-    (`mcp_runs.ensure`) and the ledger writer are stubs that record what reached them."""
+    gates and the ledger's `emit_agent_event` are real; the screen, `authorize_op`, the
+    caller defaults, the run register (`mcp_runs.ensure`) and the ledger's sink
+    (`_dispatch_event`) are stubs that record what reached them."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -802,8 +803,10 @@ def _recall_world(monkeypatch: pytest.MonkeyPatch, settings_override: Any) -> di
     async def instructions(*_a: Any, **_k: Any) -> str:
         return "RULES"
 
-    def row(name: str, args: dict[str, Any], *_a: Any, **k: Any) -> None:
-        seen["rows"].append((name, dict(args), k.get("error_code", "")))
+    def row(event: Any) -> bool:
+        if event.operation.startswith("context."):  # the handshake writes its own row
+            seen["rows"].append((event.operation, event.consumer, event.error_code))
+        return False
 
     async def verify(token: str) -> AuthInfo:
         return dataclasses.replace(CALLER, subject=token)
@@ -824,8 +827,7 @@ def _recall_world(monkeypatch: pytest.MonkeyPatch, settings_override: Any) -> di
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(bearer_mod, "authenticate_token", mock.AsyncMock(side_effect=verify))
     monkeypatch.setattr("server.auth.jwt.authenticate_token", mock.AsyncMock(side_effect=verify))
-    for mod in (mcp_call, mcp_outcome):
-        monkeypatch.setattr(mod, "_emit_mcp_event", row)
+    monkeypatch.setattr("server.observability.ledger._dispatch_event", row)
     app = FastAPI()
     mcp.attach(app)
     return {"seen": seen, "client": TestClient(app)}
@@ -844,16 +846,14 @@ def _initialize(world: dict[str, Any], who: str, **headers: str) -> str:
 
 def test_the_recall_runs_as_the_callers_own_pack_call(_recall_world: dict[str, Any]) -> None:
     """Through the real call path: the arguments validate, the caller's pack answers the
-    section, its ledger row carries the recall's consumer, and no session run opens."""
+    section, and it writes no ledger row and opens no session run."""
     seen = _recall_world["seen"]
     assert _initialize(_recall_world, "sa:bot").endswith(f"```\n{RECALLED}\n```")
     (inp,) = seen["ran"]
     assert (inp.mode, inp.namespace, inp.only_sections) == ("startup", "n", ["memories"])
-    ((name, args, error),) = seen["rows"]
-    assert (name, args["consumer"], error) == ("context.pack", "loom-startup-recall", "")
-    assert seen["runs"] == []
-    # The control: the same pack from the client, naming the recall's consumer, opens the
-    # session's run.
+    assert seen["rows"] == [] and seen["runs"] == []
+    # The control: the same pack from the client, naming the recall's consumer, writes its
+    # row and opens the session's run.
     args = {"mode": "startup", "consumer": "loom-startup-recall"}
     _recall_world["client"].post(
         "/mcp?toolset=core",
@@ -866,6 +866,7 @@ def test_the_recall_runs_as_the_callers_own_pack_call(_recall_world: dict[str, A
         headers={"Authorization": "Bearer sa:bot", "Mcp-Session-Id": "s-1"},
     )
     assert len(seen["ran"]) == 2 and len(seen["runs"]) == 1
+    assert seen["rows"] == [("context.pack", "loom-startup-recall", "")]
 
 
 def test_discover_runs_no_recall(_recall_world: dict[str, Any]) -> None:
@@ -892,7 +893,7 @@ def test_a_refused_recall_or_a_plugin_connection_gets_no_section(
 ) -> None:
     seen = _recall_world["seen"]
     assert _initialize(_recall_world, "intruder") == "RULES"
-    assert seen["ran"] == [] and [r[2] for r in seen["rows"]] == ["AUTH_INSUFFICIENT"]
-    seen["rows"].clear()
+    # Refused, it writes no refusal row either.
+    assert seen["ran"] == [] and seen["rows"] == []
     assert _initialize(_recall_world, "sa:bot", **{"X-Loom-Client": "claude-code"}) == "RULES"
     assert seen["ran"] == [] and seen["rows"] == []

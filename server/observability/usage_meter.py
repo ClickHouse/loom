@@ -78,8 +78,7 @@ NO_ADMISSION = "no_admission"
 ORG_MISMATCH = "org_mismatch"
 ANSWER_TOKEN = "answer_token"
 REPLAY = "replay"
-STARTUP_RECALL = "startup_recall"
-UNMETERED_REASONS = (NO_ADMISSION, ORG_MISMATCH, OTHER_ORG, ANSWER_TOKEN, REPLAY, STARTUP_RECALL)
+UNMETERED_REASONS = (NO_ADMISSION, ORG_MISMATCH, OTHER_ORG, ANSWER_TOKEN, REPLAY)
 
 
 @dataclass
@@ -146,22 +145,18 @@ def count_request(event: Any) -> None:
 
     Billed: a row answered `ok` with an SLO class, admitted (`request_work.admitted`)
     for the org it names, in the caller's own org, by a token that is not an assistant
-    answer's, and not an idempotent replay or the startup recall an MCP `initialize` runs,
-    which the caller never sent. Any other `ok` row with an SLO class counts
+    answer's, and not an idempotent replay. Any other `ok` row with an SLO class counts
     in `loom.meter.unmetered_requests` by reason; refused and failed rows bill nothing."""
     if event.kind != "request" or event.status_class != "ok" or not event.slo_class:
         return
     from server.auth.answer_tokens import is_answer_token
     from server.auth.context import caller_org, current_auth
     from server.core import request_work
-    from server.observability.consumer import startup_recall
 
     admitted = request_work.admitted_scope()
     auth = current_auth()
     if request_work.replayed():
         reason = REPLAY
-    elif startup_recall():
-        reason = STARTUP_RECALL
     elif admitted is None:
         reason = NO_ADMISSION
     elif event.org != admitted[0]:

@@ -34,7 +34,6 @@ one-directional modules (none import back into this one):
 from __future__ import annotations
 
 import asyncio
-import copy
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import ExitStack
@@ -613,26 +612,30 @@ async def _charged_call(
         return await routed()
 
 
-# The `tools/call` an `initialize` runs for its startup recall: the default workspace's
-# pinned and newest memories, as a pack the caller could have asked for itself.
-_STARTUP_RECALL_CALL: dict[str, Any] = {
-    "jsonrpc": "2.0",
-    "id": STARTUP_RECALL_CONSUMER,
-    "method": "tools/call",
-    "params": {
-        "name": "loom_context_pack",
-        "arguments": {
-            "mode": "startup",
-            "top_k": 5,
-            "token_budget": 800,
-            "only_sections": ["memories"],
-            # From the pack's start: still listing at three quarters of a second, it
-            # renders what it has.
-            "deadline_ms": 1000,
-            "consumer": STARTUP_RECALL_CONSUMER,
+def _startup_recall_call() -> dict[str, Any]:
+    """The `tools/call` an `initialize` runs for its startup recall: the default
+    workspace's pinned and newest memories, as a pack the caller could have asked for
+    itself. A new dict each time: the call fills its arguments in place."""
+    return {
+        "jsonrpc": "2.0",
+        "id": STARTUP_RECALL_CONSUMER,
+        "method": "tools/call",
+        "params": {
+            "name": "loom_context_pack",
+            "arguments": {
+                "mode": "startup",
+                "top_k": 5,
+                "token_budget": 800,
+                "only_sections": ["memories"],
+                # From the pack's start: still listing at three quarters of a second, it
+                # renders what it has.
+                "deadline_ms": 1000,
+                "consumer": STARTUP_RECALL_CONSUMER,
+            },
         },
-    },
-}
+    }
+
+
 # The toolsets that list the memory loop. A coding connection keeps its fixed-wording
 # instructions and a plugin's hook prints its own recall; a tracker or task inbox entry,
 # often registered beside a coding one, reads no memory.
@@ -660,7 +663,7 @@ async def _with_startup_recall(
     """Every answer but a `tools/call`'s passes here. `initialize`'s ``answer`` gains the
     default workspace's pinned and newest memories after its instructions, so a connection
     with no session-start hook starts its first turn from what earlier sessions saved.
-    ``call`` runs `_STARTUP_RECALL_CALL` through the charge, gates and ledger of the
+    ``call`` runs `_startup_recall_call()` through the charge and gates of the
     client's own `tools/call`, in a copy of this context so nothing it binds outlives it:
     the token reads only what it may. A refusal, an error or a recall still running after
     `_RECALL_WAIT_S` leaves the instructions as they were."""
@@ -681,7 +684,7 @@ async def _with_startup_recall(
     async def recall() -> str:
         """The rendered pack, or "" when there is none to add."""
         request_work.restart_request_clock()  # its row times the recall, not the primer
-        mark_startup_recall()  # opens no session run, bills no request, gets no hint
+        mark_startup_recall()  # opens no session run, writes no ledger row, gets no hint
         namespace = str(((await _caller_defaults(auth)) or {}).get("namespace") or "")
         key = (
             str(caller_org(auth) or ""),
@@ -696,7 +699,7 @@ async def _with_startup_recall(
         _RECALLED.put(key, True)
         answered = False
         try:
-            reply = await call(copy.deepcopy(_STARTUP_RECALL_CALL))
+            reply = await call(_startup_recall_call())
             got = (reply or {}).get("result")
             if not isinstance(got, dict) or got.get("isError"):
                 return ""

@@ -20,9 +20,9 @@ fails, so neither is invoiced from.
 A request is billed once, under the org its token belongs to, when it was admitted and
 answered `ok`. A refusal, a failure, an idempotent replay (the same `Idempotency-Key`
 answered again from its stored result), a call by a token acting outside its own org (a
-platform admin acting in another org), an assistant answer's own tool calls and the
-startup recall an MCP `initialize` runs for the caller bill no request. Each `ok`
-request that is not billed counts in `loom.meter.unmetered_requests` by reason.
+platform admin acting in another org) and an assistant answer's own tool calls bill no
+request. Each `ok` request that is not billed counts in `loom.meter.unmetered_requests` by
+reason.
 
 Model spend is billed at the call, whatever request, background job or `loom` command made
 it, under the org the call was made for: the org of the rows a job works on, a command's

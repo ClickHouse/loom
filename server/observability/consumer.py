@@ -57,6 +57,7 @@ CLI_AGENT_CONSUMER = "loom-cli-agent"
 STARTUP_RECALL_CONSUMER = "loom-startup-recall"
 # True inside that pack's own task, which sets it: a property of the call, never the
 # self-reported `consumer` argument, so a client's call naming that consumer is not it.
+# The recall opens no session run, writes no ledger row and gets no mentor hint.
 _startup_recall: ContextVar[bool] = ContextVar("loom_startup_recall", default=False)
 
 
