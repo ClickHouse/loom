@@ -44,7 +44,7 @@ VIEW, COMMAND, SDK = COLUMNS = [
 # that view it names.
 VIEW_COMMANDS = {
     "docs/features/regression-suites.md": ("loom suites",),
-    "docs/features/runs.md": ("loom runs",),
+    "docs/features/runs.md": ("loom runs list", "loom runs grade", "loom runs retract-credit"),
     "docs/features/tasks-and-decisions.md": ("loom tasks",),
     "docs/features/memory/conflicts-and-refusal.md": (
         "loom definitions",
@@ -442,6 +442,13 @@ def _table(rows: list[tuple[str, str, str]]) -> str:
     """A page that holds the table of views with `rows`."""
     lines = [COLUMNS, ["---"] * 3, *rows]
     return f"\n{HEADING}\n\n" + "".join(f"| {' | '.join(cells)} |\n" for cells in lines)
+
+
+def test_a_table_span_names_each_flag_its_command_lacks(tmp_path: Path) -> None:
+    page = tmp_path / "page.md"
+    cell = "`loom history versions <key>`, `--dif --dff`"
+    page.write_text(_table([("Memories", cell, "")]), encoding="utf-8")
+    assert len(flag_faults(page)) == 2
 
 
 def _all_labels_but_one() -> str:
