@@ -418,11 +418,11 @@ listing of code tools alone ([Endpoint](#endpoint)), where they stay callable by
 A `plugin` connection on a toolset with a `coding` part leaves `loom_activate` out
 of every listing, callable by name:
 
-| Tool            | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom_search`   | One call searches memory, profile, knowledge and conversations in parallel and returns all four sections. `explain: true` adds why each memory hit ranked. `known_as_of` or `as_of` searches what memory had recorded at another time, in one namespace, and the text starts with what the answer covers ([past-time reads](../features/memory/past-time-reads.md#search-and-ask)).                                                                                                                                                                                                                                                            |
-| `loom_activate` | Returns the session primer (profile, preferences, default workspace), the same text as the `loom` prompt.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `loom_op`       | `{op, arguments}` runs any op the roster does not list, through the same path as a listed tool; `{op: "help", query}` lists up to 15 matching ops (`_CATALOG_LIMIT`), each with its required and optional arguments. A key either form does not read that holds a value (`args`, an op argument beside `arguments`, `query` beside an op) is refused with `UNKNOWN_ARGUMENT`, and an op's `arguments` that is neither an object nor empty (a JSON string) with `VALIDATION_FAILED` and a `hint`; neither runs anything. An empty `arguments` (`null`, `""`, `[]`, `0`, `false`) is none, and another key sent as `null`, `""` or `{}` is none. |
+| Tool            | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom_search`   | One call searches memory, profile, knowledge and conversations in parallel and returns all four sections. `explain: true` adds why each memory hit ranked. `known_as_of` or `as_of` searches what memory had recorded at another time, in one namespace, and the text starts with what the answer covers ([past-time reads](../features/memory/past-time-reads.md#search-and-ask)).                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `loom_activate` | Returns the session primer (profile, preferences, default workspace), the same text as the `loom` prompt.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `loom_op`       | `{op, arguments}` runs any op the roster does not list, through the same path as a listed tool; `{op: "help", query}` lists up to 15 matching ops (`_CATALOG_LIMIT`), each with its required and optional arguments; a `query` that is not valid UTF-8 or is past the bound of a name an error repeats ([Errors](#errors)) is refused with `VALIDATION_FAILED` and matched against nothing. A key either form does not read that holds a value (`args`, an op argument beside `arguments`, `query` beside an op) is refused with `UNKNOWN_ARGUMENT`, and an op's `arguments` that is neither an object nor empty (a JSON string) with `VALIDATION_FAILED` and a `hint`; neither runs anything. An empty `arguments` (`null`, `""`, `[]`, `0`, `false`) is none, and another key sent as `null`, `""` or `{}` is none. |
 
 `loom_search` is the registry's `search.query` operation (`POST /v1/search.query`
 over HTTP, the same sections without the text summary). Over MCP it runs the same
@@ -585,7 +585,9 @@ that serves it, and give it a `viewer` token in any case. On it:
   client's token with the `viewer` role to make the same limit hold on every other
   surface.
 - **Its calls are ledgered as consumer `loom-assistant`**, whatever the call sends, a
-  refused call to a registry tool included (an unknown tool name writes no row).
+  refused call to a registry tool included (an unknown tool name writes no row for its
+  `UNKNOWN_OP` refusal; a call to one that is refused at its early charge is filed under
+  `tools/call`).
   `namespace.audit`, `namespace.summary`, `mentor.brief` and
   `knowledge.reads` leave that consumer's and the dashboard's (`loom-ui`) reads out of
   their usage counts, so looking at a namespace does not change its grade (a change to a
@@ -672,7 +674,8 @@ arguments."` followed by each field error, every unknown key with the field
   ```
 
   `structuredContent` carries the same parts: `errors`, `op`, `required`,
-  `optional`, `unknown` (key → suggestion) and `example`. An op that changes
+  `optional`, `unknown` (key → suggestion) and `example`. The example is left
+  out when it cannot be written as UTF-8. An op that changes
   state (any op that is not read-only) given a near-miss key is refused before
   validation (`UNKNOWN_ARGUMENT`, nothing written) with `did_you_mean` and the
   op's arguments. Any op given an argument that nests more than 100 arrays and
@@ -706,7 +709,21 @@ arguments."` followed by each field error, every unknown key with the field
   carries `INTERNAL_ERROR` and a `next` step to share the request ID with a
   Loom administrator. For an operation that can change state, it also sets
   `outcome_unknown: true` and asks the caller to verify what was saved before retrying.
-  The server logs the traceback under the request ID.
+  The server logs the traceback under the request ID. A request's `id` is a string of
+  valid UTF-8 and at most 4,096 bytes as JSON with every non-ASCII character escaped, or
+  an integer of at most 128 bits written without a fraction or an exponent. The string
+  `loom-transport` is the transport's own id: a request must not use it. A request whose
+  `id` is outside this rule runs nothing and answers invalid request `-32600` under the
+  id `loom-transport`, the id a parse error also carries. A batch's answers keep request
+  order, so a refusal under that id is paired with its request by its position. An error
+  names a method, tool, op, prompt, resource or protocol version the caller sent only
+  when the name is not empty, is valid UTF-8 and is at most 2,046 bytes (the bound of
+  [unknown fields](./http-api.md#unknown-and-removed-fields)). A name that cannot be
+  listed is given as `(name not shown)`, or its field is left out: an unknown tool's
+  refusal then has no `tool` field and an unsupported protocol version's error no
+  `requested` field. Two messages hold fixed words where the method stands:
+  `The request 'params' must be an object` and
+  `missing bearer token (the request requires auth …)`.
 
 Every refusal body with a `code` and every fault's `error.data` also carries `category`
 and `retryable`, as the HTTP envelope does. A tool's refusal text ends with the same class

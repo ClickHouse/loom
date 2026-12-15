@@ -397,8 +397,8 @@ before uninstalling: `loom sql-access revoke --user acme_sql`, run the same way.
 
 ## Restoring a service
 
-A restore of either service is followed by `loom reconcile`, run in a Job made from the
-web pod's spec while the release is stopped ([restoring one
+A restore of either service is followed by `loom migrate` and `loom reconcile`, each run
+in a Job made from the web pod's spec while the release is stopped ([restoring one
 store](backup-and-recovery.md#restoring-one-store)).
 
 ## Related

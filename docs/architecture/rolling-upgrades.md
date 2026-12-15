@@ -6198,7 +6198,80 @@ full stop covers it.
      `draft: null`. The stored draft row is one N-1 reads, and nothing new is stored.
      The mixed-version gate does not check this rule.
 
-320. **A recheck time on a memory** (migration `252_memory_recheck.sql`: `recheck_at` and
+320. **The decision cascade, the deleted list and the decisions a restore brings back**
+     (no migration): N's `decision_cascade` worker retires, purges, keeps and revives
+     mined decisions whose document left every read, whichever build wrote the
+     tombstone: a document N-1 deleted is read through its tombstone, and one N-1
+     restored brings its decisions back at N's next pass (R3). A retire is a memory
+     tombstone with no content refusal, which N-1 reads and restores as any tombstone; a
+     decision N-1 restores on its own while its document is gone is kept (`restored`).
+     The phase-1 tombstone of a privacy removal carries the reserved trace
+     `decision_cascade:privacy:<cause>`, which N's dashboard offers no restore for; a row
+     either build restores anyway keeps its edges' stamped cause, so N's next pass
+     tombstones and purges it again. N-1 neither refuses a caller's `decision_cascade:`
+     trace nor drops the prefix when a version carries a row's trace, so a decision N-1
+     restores keeps the cascade's trace while live, and a tombstone N-1 writes over it
+     carries the trace too. N tolerates both: it reads the trace only on a tombstoned
+     extractor row, a revive goes through `memory.restore`, which a person's delete
+     refuses (its content refusal), so such a row stays tombstoned, and a caller's own
+     row under another identity has no edges. `knowledge.list` `deleted_only` and
+     `knowledge.inspect` `decisions_of` are new fields: N-1 serves the ordinary listing
+     and report and names the field in `ignored_args`, which the SDKs raise as
+     `NotAppliedError`, the CLI refuses with exit 2 and the dashboard reads as the
+     feature missing. An N-1 `memory.list` row carries no `memory_id`, so the dashboard
+     offers a retired decision's own restore only. `knowledge.restore`'s
+     `decisions_restored` reads 0 from N-1, whose restore brings no decision back until
+     N's next pass revives them. `decision_cascade_enabled` off stops the cascade; a
+     rollback leaves the retired edges, which N-1 neither reads nor writes, and the
+     tombstoned decisions restorable for 14 days. The mixed-version gate does not check
+     this rule.
+321. **An MCP request's `id` is bounded by N only** (`POST /mcp`; no migration, no stored
+     form): N answers invalid request `-32600` under the id `loom-transport`, and runs
+     nothing, for a request whose `id` is not a string of valid UTF-8 and at most 4,096
+     bytes as JSON with every non-ASCII character escaped or an integer of at most 128
+     bits, or is the string `loom-transport`, the transport's own id; N-1 serves such a
+     request under that id. A retry that reaches N after N-1 applied such a write is
+     refused, so the caller reads the state before it writes again. N refuses with
+     `VALIDATION_FAILED` a `loom_op` help `query` that is not valid UTF-8 or is past the
+     bound of a name an error repeats, which N-1 answers with its catalog. N files the
+     early refusal of a call to a tool no op answers to under `tools/call`, which N-1
+     reads as any row whose op the registry does not have. A rollback leaves nothing
+     behind. The mixed-version gate does not check this rule.
+
+322. **Document source sync state in Postgres** (`loom.cursors` and
+     `loom.cursor_entries`, Postgres migration `052_cursors.sql`): in Postgres mode N
+     reads and writes each document source's sync state in Postgres alone, a head of
+     `loom.cursors` with its maps keyed by document in `loom.cursor_entries`, and no
+     `knowledge_source:<name>` row of `loom.code_index_state`. Before a process of N
+     serves in Postgres mode, one copy carries the ClickHouse sync rows to Postgres
+     (`server/knowledge/app/source_states_boot.py`): at the boot of the first process,
+     under a lock every other booting process waits on, or in `loom migrate`, which runs
+     it once its files applied. Run `loom migrate` before starting the servers: a
+     deployment whose sources hold large maps copies for minutes, which add to the full
+     stop's outage, and a boot the startup probe kills goes on where it stopped. This
+     ClickHouse query sizes it:
+
+     ```sql
+     SELECT count(), sum(length(detail)) FROM loom.code_index_state FINAL
+     WHERE startsWith(state_key, 'knowledge_source:')
+     ```
+
+     Until the copy has ended, every read, write and erasure of a sync state refuses
+     (`pg_cursors.NotCopied`, which names `loom migrate`), so a `loom knowledge sync` run
+     before it writes nothing and exits 1. The copy deletes nothing from ClickHouse: the
+     rows stay there, frozen, read only by the copy, which runs again after a Postgres
+     restore to before it ended (in the restore's `loom migrate`, or in
+     `loom reconcile --restored postgres --apply`), and `code.index_status` and
+     `code.repos` leave them out. N-1 reads and writes ClickHouse alone, so neither build
+     would serve the other's writes: N is the first release after 1.4, whose upgrade is a
+     full stop, so no N-1 process serves beside it. Under ClickHouse-only N reads and writes
+     `loom.code_index_state` as N-1 does. A rollback is the full stop's restore: the sync
+     state N wrote is in Postgres alone. `tests/unit/test_source_states_pg.py` checks the
+     reads, writes and erasure, `tests/unit/test_source_states_boot.py` the copy, and
+     `tests/integration/test_source_states_postgres.py` all of them on a live ClickHouse and
+     Postgres; the mixed-version gate does not check this rule.
+
+323. **A recheck time on a memory** (migration `252_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
@@ -6274,7 +6347,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
 - a recheck time this build set survives a tags write by a base build without the
-  recheck columns (rule 320);
+  recheck columns (rule 323);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);

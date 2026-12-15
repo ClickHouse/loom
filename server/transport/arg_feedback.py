@@ -21,6 +21,7 @@ from typing import Annotated, Any, Union, get_args, get_origin
 from pydantic import BaseModel, ValidationError
 
 from server.core.errors import ValidationError as LoomValidationError
+from server.core.hashing import valid_unicode
 from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
 from server.transport.arg_check import asks_namespace, did_you_mean, names_fit, unknown_args
 
@@ -234,7 +235,7 @@ def _retry_example(
     if call is None:
         return None
     shown = json.dumps(call, ensure_ascii=False, default=str)
-    if len(shown) > _MAX_EXAMPLE_CHARS:
+    if len(shown) > _MAX_EXAMPLE_CHARS or not valid_unicode(shown):
         return None
     if has_correction:
         identity = {k: v for k, v in arguments.items() if k in IDENTITY_KEYS}

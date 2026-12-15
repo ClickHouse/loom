@@ -262,6 +262,8 @@ export interface FactScopeFields {
 export interface MemoryListEntry extends FactScopeFields {
   version_text?: string;
   memory_key: string;
+  /** The row's id; absent from a server a release behind. */
+  memory_id?: string;
   memory_type: string; // semantic/episodic/procedural/preference + custom types
   confidence: number;
   version: number;

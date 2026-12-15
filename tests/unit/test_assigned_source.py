@@ -198,7 +198,9 @@ class _Registry:
             if actor == domain.SYNC_WORKER_ACTOR and tag in tags
         )
 
-    async def read_states(self, org: str, namespace: str, names: list[str]) -> dict[str, Any]:
+    async def read_states(
+        self, org: str, namespace: str, names: dict[str, str], **_: Any
+    ) -> dict[str, Any]:
         return {}
 
     async def write_state(self, *args: Any, **kwargs: Any) -> None:

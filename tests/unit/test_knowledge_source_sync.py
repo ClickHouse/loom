@@ -147,10 +147,14 @@ class _World:
     async def inactive_namespaces(self, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
         return {p for p in pairs if p in self.inactive}
 
-    async def read_states(self, org: str, ns: str, names: list[str]) -> dict[str, Any]:
+    async def read_states(
+        self, org: str, ns: str, names: dict[str, str], **_: Any
+    ) -> dict[str, Any]:
         return {n: self.states[n] for n in names if n in self.states}
 
-    async def write_state(self, org: str, ns: str, name: str, *, state_value: str, detail: Any):
+    async def write_state(
+        self, org: str, ns: str, name: str, *, source_id: str, state_value: str, detail: Any
+    ):
         self.states[name] = {"state_value": state_value, "detail": json.dumps(detail)}
 
     async def get_source(self, org: str, ns: str, name: str) -> KnowledgeSource | None:

@@ -1329,7 +1329,13 @@ async def _assigned_sources(org: str, verified: dict[str, timedelta]) -> dict[st
         at = stamps[namespace].isoformat()
         detail = {"status": "ok", "verified_at": at, "turn_ended_at": at}
         await sources_store.write_state(
-            org, namespace, source.name, state_value="", detail=detail, ch=rows
+            org,
+            namespace,
+            source.name,
+            source_id=source.source_id,
+            state_value="",
+            detail=detail,
+            ch=rows,
         )
         await sources_store.insert_assigned_source(source, ch=rows)
     for table in (sources_store.STATE_TABLE, sources_store.TABLE):

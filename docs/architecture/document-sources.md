@@ -69,11 +69,16 @@ marker it carries, and withhold its `owner_subject`, `created_by`, `items`, `con
 to a worker subject shows its items, its `sync` and who syncs and manages it, and
 accepts `sync_now` ([assigned sources](#a-source-a-worker-syncs-for-an-agent)).
 
-A source's sync state is keyed by its namespace and name, as today, and a mirrored
-source's by its mirror and source id, so the namespace's erasure covers it and a later
-source of the same name resumes none of an earlier one's listing. It lives where
-[storage layout](storage-layout.md#cursors) places it (`loom.code_index_state` today,
-Postgres `cursors` from wave 3).
+A source's sync state is keyed by its namespace and name, and a mirrored source's by its
+mirror and source id, so the namespace's erasure covers it and a later source of the same
+name resumes none of an earlier one's listing. It lives where
+[storage layout](storage-layout.md#cursors) places it: a `knowledge_source:<name>` row
+of `loom.code_index_state` under ClickHouse-only, and in Postgres mode a row of
+`loom.cursors`, with its maps keyed by document in `loom.cursor_entries`, beside the
+document heads it feeds. There the row also names the registry source id it was written
+for, and a read passes the id of the source it reads, so a state an earlier source of the
+name left, which a restore of either store can bring back, reads as none and the source
+lists in full.
 
 A sync pass reads every source's state once, to order the turns, and no turn runs on
 that read. A turn takes the source's turn lease and then, under the namespace's sources

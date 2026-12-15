@@ -39174,6 +39174,25 @@ pub struct CheckTextResult {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct RemovalEffect {
+    pub source_uri: String,
+    pub decisions_unfrozen: Integer,
+    pub decisions_frozen: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CascadeCounts {
+    #[serde(default = "default_cascade_counts_retired")]
+    pub retired: Integer,
+    #[serde(default = "default_cascade_counts_deleted")]
+    pub deleted: Integer,
+    #[serde(default = "default_cascade_counts_kept")]
+    pub kept: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeInspectOutput {
     pub org: String,
     pub namespace: String,
@@ -39204,6 +39223,10 @@ pub struct KnowledgeInspectOutput {
     pub repositories: Vec<RepoAnchorTotals>,
     #[serde(default = "default_knowledge_inspect_output_check_results")]
     pub check_results: Vec<CheckTextResult>,
+    #[serde(default = "default_knowledge_inspect_output_removal_effects")]
+    pub removal_effects: Vec<RemovalEffect>,
+    #[serde(default = "default_knowledge_inspect_output_cascade")]
+    pub cascade: Option<CascadeCounts>,
     #[serde(default = "default_knowledge_inspect_output_skipped")]
     pub skipped: Vec<String>,
 }
@@ -39286,6 +39309,12 @@ pub struct KnowledgeInspectInput {
         deserialize_with = "present_value"
     )]
     pub check_texts: Option<Vec<CheckTextIn>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub decisions_of: Option<Vec<String>>,
 }
 impl Default for KnowledgeInspectInput {
     fn default() -> Self {
@@ -39304,6 +39333,7 @@ impl KnowledgeInspectInput {
             document_budget_bytes: None,
             section_budget_bytes: None,
             check_texts: None,
+            decisions_of: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -39344,6 +39374,13 @@ impl KnowledgeInspectInput {
     }
     pub fn check_texts(mut self, check_texts: Vec<CheckTextIn>) -> Self {
         self.check_texts = Some(check_texts);
+        self
+    }
+    pub fn decisions_of(
+        mut self,
+        decisions_of: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.decisions_of = Some(decisions_of.into_iter().map(Into::into).collect());
         self
     }
     pub async fn send(
@@ -40041,6 +40078,25 @@ pub struct KnowledgeListOutputOpenDraftOut {
     pub drafted_from: KnowledgeListOutputOpenDraftOutDraftedFrom,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeListEntryDeletedReason {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "person")]
+    Person,
+    #[serde(rename = "moved")]
+    Moved,
+    #[serde(rename = "excluded")]
+    Excluded,
+    #[serde(rename = "source_retired")]
+    SourceRetired,
+    #[serde(rename = "store_retired")]
+    StoreRetired,
+    #[serde(rename = "copy_expired")]
+    CopyExpired,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeListEntry {
@@ -40248,6 +40304,54 @@ pub struct KnowledgeListEntry {
         deserialize_with = "present_nullable"
     )]
     pub hold_ids: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub deleted_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub deleted_reason: Option<KnowledgeListEntryDeletedReason>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub deleted_source: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub deleted_by: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub decisions_retired: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub decisions_restorable: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub decisions_restorable_until: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub decisions_restorable_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40445,6 +40549,12 @@ pub struct KnowledgeListInput {
         deserialize_with = "present_value"
     )]
     pub hidden_not_checked: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub deleted_only: Option<bool>,
 }
 impl Default for KnowledgeListInput {
     fn default() -> Self {
@@ -40479,6 +40589,7 @@ impl KnowledgeListInput {
             mine: None,
             holds_hidden_text: None,
             hidden_not_checked: None,
+            deleted_only: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -40602,6 +40713,10 @@ impl KnowledgeListInput {
     }
     pub fn hidden_not_checked(mut self, hidden_not_checked: bool) -> Self {
         self.hidden_not_checked = Some(hidden_not_checked);
+        self
+    }
+    pub fn deleted_only(mut self, deleted_only: bool) -> Self {
+        self.deleted_only = Some(deleted_only);
         self
     }
     pub async fn send(
@@ -43085,6 +43200,15 @@ pub enum KnowledgeRestoreOutputOriginal {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct DecisionsNotRestored {
+    #[serde(default = "default_decisions_not_restored_replaced")]
+    pub replaced: Integer,
+    #[serde(default = "default_decisions_not_restored_expired")]
+    pub expired: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeRestoreOutput {
     pub restored: bool,
     #[serde(default = "default_knowledge_restore_output_reason")]
@@ -43101,6 +43225,10 @@ pub struct KnowledgeRestoreOutput {
     pub chunks_restored: Integer,
     #[serde(default = "default_knowledge_restore_output_original")]
     pub original: KnowledgeRestoreOutputOriginal,
+    #[serde(default = "default_knowledge_restore_output_decisions_restored")]
+    pub decisions_restored: Integer,
+    #[serde(default = "default_knowledge_restore_output_decisions_not_restored")]
+    pub decisions_not_restored: DecisionsNotRestored,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44442,6 +44570,15 @@ pub struct KnowledgeSourceExclusion {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct SourceDecisions {
+    #[serde(default = "default_source_decisions_unfrozen")]
+    pub unfrozen: Integer,
+    #[serde(default = "default_source_decisions_frozen")]
+    pub frozen: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeSourceInspectOutput {
     pub name: String,
     pub kind: String,
@@ -44509,6 +44646,10 @@ pub struct KnowledgeSourceInspectOutput {
     pub documents_on_hold: Option<Integer>,
     #[serde(default = "default_knowledge_source_inspect_output_deferred_deletions")]
     pub deferred_deletions: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_knowledge_source_inspect_output_cascade")]
+    pub cascade: CascadeCounts,
+    #[serde(default = "default_knowledge_source_inspect_output_decisions")]
+    pub decisions: SourceDecisions,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -61569,6 +61710,12 @@ pub struct MemoryListEntry {
         deserialize_with = "present_value"
     )]
     pub memory_key: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub memory_id: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -102112,6 +102259,21 @@ fn default_check_text_result_links_broken() -> Vec<CheckTextLink> {
 fn default_knowledge_inspect_output_check_results() -> Vec<CheckTextResult> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_inspect_output_removal_effects() -> Vec<RemovalEffect> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_cascade_counts_retired() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_cascade_counts_deleted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_cascade_counts_kept() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_inspect_output_cascade() -> Option<CascadeCounts> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_inspect_output_skipped() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -102469,6 +102631,18 @@ fn default_knowledge_restore_output_chunks_restored() -> Integer {
 }
 fn default_knowledge_restore_output_original() -> KnowledgeRestoreOutputOriginal {
     serde_json::from_str("\"none\"").expect("schema default")
+}
+fn default_knowledge_restore_output_decisions_restored() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_decisions_not_restored_replaced() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_decisions_not_restored_expired() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_restore_output_decisions_not_restored() -> DecisionsNotRestored {
+    serde_json::from_str("{\"replaced\":0,\"expired\":0}").expect("schema default")
 }
 fn default_schema_check_item_agent() -> String {
     serde_json::from_str("\"-\"").expect("schema default")
@@ -102902,6 +103076,18 @@ fn default_knowledge_source_inspect_output_documents_on_hold() -> Option<Integer
 fn default_knowledge_source_inspect_output_deferred_deletions(
 ) -> Option<std::collections::HashMap<String, Integer>> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_cascade() -> CascadeCounts {
+    serde_json::from_str("{\"retired\":0,\"deleted\":0,\"kept\":0}").expect("schema default")
+}
+fn default_source_decisions_unfrozen() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_source_decisions_frozen() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_decisions() -> SourceDecisions {
+    serde_json::from_str("{\"unfrozen\":0,\"frozen\":0}").expect("schema default")
 }
 fn default_knowledge_source_entry_credential_mode() -> String {
     serde_json::from_str("\"shared\"").expect("schema default")

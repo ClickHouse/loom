@@ -720,7 +720,11 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     # A worker subject with no home of its own: the sources that name it in every
     # namespace of its org, then the sync state of each in one read.
     await sources.assigned_across(ORG, "sa:docs-sync", ch=ch)
-    await sources.read_states_of(ORG, [(NS, "decks"), ("team-ops", "runbooks")], ch=ch)
+    await sources.read_states_of(
+        ORG,
+        {(NS, "decks"): item.source_id, ("team-ops", "runbooks"): item.source_id},
+        ch=ch,
+    )
     # The advice of a changed copy bound: every org's active assigned sources whose
     # stored gap between verified turns is above the bound.
     await sources.sources_with_gap_above(3600, limit=20, ch=ch)

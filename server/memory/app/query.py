@@ -455,6 +455,7 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
         entries=[
             _MemoryListEntry(
                 memory_key=r.memory_key,
+                memory_id=str(r.memory_id),
                 memory_type=r.memory_type,
                 confidence=r.confidence,
                 version=r.version,
@@ -794,6 +795,7 @@ def _score_entry(r: dict[str, Any], refs: list[InstructionRef]) -> _MemoryListEn
     high = r.get("sensitivity") == "high"
     return _MemoryListEntry(
         memory_key=r["memory_key"],
+        memory_id=str(r.get("memory_id") or ""),
         memory_type=r["memory_type"],
         confidence=float(r.get("confidence") or 0.0),
         version=int(r.get("version") or 0),

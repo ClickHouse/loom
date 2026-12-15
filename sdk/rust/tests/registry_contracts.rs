@@ -4475,6 +4475,16 @@ fn knowledge_restore() {
         serde_json::from_str::<serde_json::Value>("\"none\"").unwrap(),
         "knowledge.restore:original"
     );
+    assert_eq!(
+        encoded["decisions_restored"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.restore:decisions_restored"
+    );
+    assert_eq!(
+        encoded["decisions_not_restored"],
+        serde_json::from_str::<serde_json::Value>("{\"replaced\":0,\"expired\":0}").unwrap(),
+        "knowledge.restore:decisions_not_restored"
+    );
 }
 #[test]
 fn knowledge_move() {
@@ -5016,6 +5026,16 @@ fn knowledge_inspect() {
         encoded["check_results"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.inspect:check_results"
+    );
+    assert_eq!(
+        encoded["removal_effects"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.inspect:removal_effects"
+    );
+    assert_eq!(
+        encoded["cascade"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.inspect:cascade"
     );
     assert_eq!(
         encoded["skipped"],
@@ -5719,6 +5739,17 @@ fn knowledge_source_inspect() {
         encoded["deferred_deletions"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:deferred_deletions"
+    );
+    assert_eq!(
+        encoded["cascade"],
+        serde_json::from_str::<serde_json::Value>("{\"retired\":0,\"deleted\":0,\"kept\":0}")
+            .unwrap(),
+        "knowledge.source.inspect:cascade"
+    );
+    assert_eq!(
+        encoded["decisions"],
+        serde_json::from_str::<serde_json::Value>("{\"unfrozen\":0,\"frozen\":0}").unwrap(),
+        "knowledge.source.inspect:decisions"
     );
 }
 #[test]

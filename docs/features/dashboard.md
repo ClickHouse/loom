@@ -1593,7 +1593,23 @@ The Library (`/library`) holds knowledge documents. There a person can:
   only the places **Move to…** lists take the drop;
 - delete documents: the notice a delete raises carries **Undo** (`knowledge.restore`),
   which restores the document's last deleted revision, whichever delete retired it; a
-  bulk delete's notice has none;
+  bulk delete's notice has none. The confirm of a delete, of **Move to…** and of
+  retiring a source's documents says how many decisions mined from them would be
+  retired or deleted for good and how many would stay because a person stood behind
+  them (`knowledge.inspect` `decisions_of`; `knowledge.source.inspect` `decisions`), and
+  a restore's notice counts the decisions it brought back;
+- list a namespace's or a collection's deleted documents with **Recently deleted**
+  beside the sort (`knowledge.list` `deleted_only`; on All documents it stays in view,
+  unavailable with its reason): newest first, each with why it was deleted, by whom for
+  a writer, and what a restore brings back of its decisions, with a search over the
+  rows read and **Load more**. **Restore** brings one back; **Restore…** first says the
+  source may delete it again, and **Let back in…** removes an excluded copy from its
+  source's exclusion list ([restoring a deleted
+  document](knowledge.md#restoring-a-deleted-document)); under **Memories**, a mined
+  decision retired because its document was deleted offers **Restore its document…**,
+  which restores the document and the decisions retired with it, beside **Restore this
+  decision only…**, and one deleted for good after a privacy removal of its document
+  offers no restore;
 - review the typed tables a document's file became from its preview's **Tables** and
   approve their column types (`knowledge.dataset_get`, `knowledge.dataset_approve`);
 - find a passage inside the documents with **Find a passage** (`knowledge.search`): each
