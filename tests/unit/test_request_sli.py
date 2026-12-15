@@ -474,40 +474,70 @@ def test_a_wildcard_token_s_mcp_refusal_names_no_org_but_the_one_it_was_authoriz
 
 
 def test_an_http_refusal_naming_another_org_is_ledgered_in_the_token_s(monkeypatch) -> None:
+    """Fails when the row of an HTTP refusal before authorization, or the trace row of a
+    refused code call, names an org the token may not act in, or the namespace named with
+    it: the row is in the token's org with no namespace. A token of every org (`*`) has no
+    org of its own, and with no token the row names what the body declares."""
+    from server.auth import org_host
+    from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
+    from server.observability import ledger
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport import http
 
-    bodies: list[dict] = []
-    monkeypatch.setattr(http, "_emit_event", lambda op, rid, body, *a, **k: bodies.append(body))
+    rows: list = []
+    traced: list[dict] = []
+    monkeypatch.setattr(ledger, "_dispatch_event", rows.append)
+    monkeypatch.setattr(
+        http,
+        "schedule_code_trace_validation_failure",
+        lambda op, row_args, errors, filed: traced.append(filed),
+    )
     eve = AuthInfo(
         subject="eve", org="eve-org", namespaces=(), roles=(Role.WRITER,), is_service_account=False
     )
-    op = OPERATIONS_BY_NAME["memory.get"]
-    for org in ("acme", "eve-org"):
-        call = http._HttpCall("r", raw_body={"org": org, "namespace": "n"}, auth=eve)
-        http._refuse(op, call, 403, error_code="AUTH_INSUFFICIENT")
-    assert [(b["org"], b["namespace"]) for b in bodies] == [("eve-org", "-"), ("eve-org", "n")]
-    # A body the input model refuses (no memory_key) names another org too.
-    with pytest.raises(HTTPException):
-        http._validate_payload(op, "r", {"org": "acme", "namespace": "n"}, eve)
-    assert (bodies[-1]["org"], bodies[-1]["namespace"]) == ("eve-org", "-")
-
-    # A misspelled write argument, refused while the body is checked.
-    misspelled = {"org": "acme", "namespace": "n", "memory_key": "k", "valu": "v"}
-    with pytest.raises(HTTPException):
-        http._checked_body(OPERATIONS_BY_NAME["memory.set"], "r", misspelled, eve)
-    assert (bodies[-1]["org"], bodies[-1]["namespace"]) == ("eve-org", "-")
-    # A code.* 422 also leaves a code-trace row, recorded the same way.
-    traced: list[dict] = []
-    monkeypatch.setattr(
-        http, "schedule_code_trace_validation_failure", lambda op, body, errors: traced.append(body)
+    every_org = AuthInfo(
+        subject="ops", org="*", namespaces=(), roles=(Role.WRITER,), is_service_account=True
     )
-    with pytest.raises(HTTPException):
-        http._validate_payload(OPERATIONS_BY_NAME["code.search"], "r", {"org": "acme"}, eve)
-    assert (traced[-1]["org"], traced[-1]["namespace"]) == ("eve-org", "-")
-    # Open mode keeps the body.
-    assert http._refused_body({"org": "acme", "namespace": "n"}, None)["org"] == "acme"
+    op = OPERATIONS_BY_NAME["memory.get"]
+
+    def refused(auth: AuthInfo | None, org: str) -> tuple[str, str]:
+        call = http._HttpCall("r", raw_body={"org": org, "namespace": "n"}, auth=auth)
+        http._refuse(op, call, 403, error_code="AUTH_INSUFFICIENT")
+        return rows[-1].org, rows[-1].namespace
+
+    def as_eve() -> None:
+        set_current_auth(eve)
+        assert refused(eve, "acme") == ("eve-org", "-")
+        assert refused(eve, "eve-org") == ("eve-org", "n")
+        # A body the input model refuses (no memory_key) names another org too.
+        with pytest.raises(HTTPException):
+            http._validate_payload(op, "r", {"org": "acme", "namespace": "n"})
+        assert (rows[-1].org, rows[-1].namespace) == ("eve-org", "-")
+        # A misspelled write argument, refused while the body is checked.
+        misspelled = {"org": "acme", "namespace": "n", "memory_key": "k", "valu": "v"}
+        with pytest.raises(HTTPException):
+            http._checked_body(OPERATIONS_BY_NAME["memory.set"], "r", misspelled)
+        assert (rows[-1].org, rows[-1].namespace) == ("eve-org", "-")
+        # A code.* 422 also leaves a code-trace row, recorded the same way.
+        with pytest.raises(HTTPException):
+            http._validate_payload(OPERATIONS_BY_NAME["code.search"], "r", {"org": "acme"})
+        assert (traced[-1]["org"], traced[-1]["namespace"]) == ("eve-org", "-")
+
+    def on_the_host_of(org: str) -> None:
+        org_host.bind(org)
+        set_current_auth(every_org)
+        # On an org host the token acts in that org alone.
+        assert refused(every_org, "other") == ("-", "-")
+        assert refused(every_org, org) == (org, "n")
+
+    def with_no_token() -> None:
+        set_current_auth(None)
+        assert refused(None, "acme") == ("acme", "n")
+
+    for request in (as_eve, lambda: on_the_host_of("acme"), with_no_token):
+        contextvars.copy_context().run(request)
+    assert len(rows) == 8 and not [row for row in rows if row.success or row.org == "*"]
 
 
 class _Meter:
@@ -823,6 +853,7 @@ def test_a_5xx_from_the_gate_is_ledgered_on_both_transports(monkeypatch) -> None
 
     from fastapi import Response
 
+    from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
     from server.core.errors import BackendUnavailableError
     from server.observability import events
@@ -853,8 +884,13 @@ def test_a_5xx_from_the_gate_is_ledgered_on_both_transports(monkeypatch) -> None
     # HTTP's call names another org: the row is still the token's.
     payload = SimpleNamespace(org="acme", namespace="n")
     call = http._HttpCall(request_id="r", raw_body={"org": "acme", "namespace": "n"}, auth=eve)
-    with pytest.raises(BackendUnavailableError):
-        asyncio.run(http._authorize(op, Response(), call, payload))
+
+    def over_http() -> None:
+        set_current_auth(eve)  # as the endpoint binds the token before the body is read
+        with pytest.raises(BackendUnavailableError):
+            asyncio.run(http._authorize(op, Response(), call, payload))
+
+    contextvars.copy_context().run(over_http)
     with pytest.raises(BackendUnavailableError):
         asyncio.run(mcp_call._authorize_call(1, op, payload, {}, eve, "r"))
     screened = {"name": "loom_memory_get", "arguments": {"org": "eve-org", "namespace": "n"}}
@@ -1945,7 +1981,7 @@ def test_the_ledger_reads_an_absent_org_or_namespace_as_the_gates_do() -> None:
     def _identity(auth: Any, admitted: tuple[str, str] | None) -> tuple[str, str]:
         set_current_auth(auth)
         request_work.begin().admitted = admitted
-        out = ledger_identity(blank)
+        out = ledger_identity("memory.set", blank)
         return out["org"], out["namespace"]
 
     def run(auth: Any, admitted: tuple[str, str] | None = None) -> tuple[str, str]:

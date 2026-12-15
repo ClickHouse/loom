@@ -1004,36 +1004,41 @@ _VALIDATION_ARG_KEYS = (
 
 
 def schedule_code_trace_validation_failure(
-    op_name: str, raw_body: dict[str, Any], errors: list[dict[str, Any]]
+    op_name: str, row_args: dict[str, Any], errors: list[dict[str, Any]], filed: dict[str, str]
 ) -> None:
     """The 422 path's trace row: a code.* request pydantic refused leaves a row with
     `error_code = VALIDATION_FAILED`, the failing field in `error_text`, and the knobs it
     sent in `args_json`, so a request retried unchanged is diagnosable from the ledger.
-    The query is stored as its digest (the request was never authorized). Never raises."""
-    if not str(op_name).startswith("code.") or not isinstance(raw_body, dict):
+    The query is stored as its digest (the request was never authorized). `filed` is the
+    identity the refusal's ledger row is filed under and `row_args` the arguments that
+    row is built from (the transport's `ledger_arguments`), never the call's own body:
+    the trace names the org, namespace, agent and user the ledger row names, whole, and
+    holds no argument of a call that row holds none of. Never raises."""
+    if not str(op_name).startswith("code.") or not isinstance(row_args, dict):
         return
     from server.auth import tenancy
 
     # Refused before the org was checked: on a cell, no row for an org it does not hold.
-    if not tenancy.attributable(str(raw_body.get("org") or "-")):
+    if not tenancy.attributable(filed["org"]):
         return
     try:
         from server.identity.app.restricted_access import digest_text
+        from server.observability.consumer import explicit_consumer
         from server.observability.event_args import validation_error_text
 
         query = str(
-            raw_body.get("query")
-            or raw_body.get("pattern")
-            or raw_body.get("name")
-            or raw_body.get("symbol_id")
-            or raw_body.get("subject")
+            row_args.get("query")
+            or row_args.get("pattern")
+            or row_args.get("name")
+            or row_args.get("symbol_id")
+            or row_args.get("subject")
             or ""
         )
-        diff = raw_body.get("diff")
+        diff = row_args.get("diff")
         extra = {"diff_bytes": len(diff)} if isinstance(diff, str) and diff else {}
         schedule_code_trace(
-            org=str(raw_body.get("org") or "-")[:200],
-            ns=str(raw_body.get("namespace") or "-")[:200],
+            org=filed["org"],
+            ns=filed["namespace"],
             op=str(op_name),
             query=digest_text(query) if query else "",
             route="validation_failed",
@@ -1047,10 +1052,10 @@ def schedule_code_trace_validation_failure(
             embedding_model="",
             started_monotonic=time.monotonic(),
             trace_run_id=new_trace_run_id(),
-            consumer=str(raw_body.get("consumer") or ""),
-            agent=str(raw_body.get("agent") or "-"),
-            user_id=str(raw_body.get("user_id") or "-"),
-            args=answer_args(raw_body, *_VALIDATION_ARG_KEYS, **extra),
+            consumer=explicit_consumer(row_args),
+            agent=filed["agent"],
+            user_id=filed["user_id"],
+            args=answer_args(row_args, *_VALIDATION_ARG_KEYS, **extra),
             error_code="VALIDATION_FAILED",
             error_text=validation_error_text(errors),
             as_of={},

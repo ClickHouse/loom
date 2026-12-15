@@ -242,7 +242,7 @@ def remote_parts(remote: str) -> list[str]:
     return [p for p in u.split("/") if p]
 
 
-def _host_owner_name(remote: str) -> str:
+def host_owner_name(remote: str) -> str:
     """`host/owner/name` of a remote (`remote_parts`; the plugins' `repoIdentity`); ''
     when it has no owner/name."""
     parts = remote_parts(remote)
@@ -252,7 +252,7 @@ def _host_owner_name(remote: str) -> str:
 def repo_tag(remote: str) -> str:
     """The `repo:<id>` tag the coding plugins stamp on session memories for this remote:
     10 hex of sha256 over its `host/owner/name`. '' when the remote has no owner/name."""
-    path = _host_owner_name(remote)
+    path = host_owner_name(remote)
     return "repo:" + hashlib.sha256(path.encode()).hexdigest()[:10] if path else ""
 
 

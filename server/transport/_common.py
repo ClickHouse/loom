@@ -20,6 +20,8 @@ from server.core.ttl_cache import TtlCache
 from server.identity.domain.read_scope import ReadFilters, request_read_filters
 
 if TYPE_CHECKING:
+    from collections.abc import Container
+
     from server.auth.jwt import AuthInfo
     from server.core.request_work import RequestWork
 
@@ -41,15 +43,17 @@ def op_audit_actor(auth: AuthInfo | None) -> str:
 
 IDENTITY_FIELDS: tuple[str, ...] = ("org", "namespace", "agent", "user_id", "session_id")
 
-# The most characters of an `agent`, `user_id`, `session_id` or `memory_key` that the ledger
-# row of a call that did not succeed holds: no op's input that bounds one admits a longer one.
+# The most characters of an `agent`, `user_id`, `session_id` or `memory_key` that a ledger
+# row holds where no model validated the value or the call did not succeed: no op's input
+# that bounds one admits a longer one.
 ROW_NAME_CHARS = 1024
 
 
 def row_takes(field: str, value: Any) -> bool:
-    """Whether the ledger row of a call that did not succeed takes `value` as `field`, an
-    identity field or `memory_key`: a string within the field's bound, which is an org
-    name's bytes, a namespace name's characters and `ROW_NAME_CHARS` for the rest."""
+    """Whether a ledger row takes `value` as `field`, an identity field or `memory_key`,
+    where the value is bounded (`ledger_identity`, `ledger_arguments`): a string within
+    the field's bound, which is an org name's bytes, a namespace name's characters and
+    `ROW_NAME_CHARS` for the rest."""
     from server.core.cell import ORG_MAX_BYTES
     from server.core.naming import NAMESPACE_MAX_LEN
 
@@ -62,48 +66,93 @@ def row_takes(field: str, value: Any) -> bool:
     return len(value) <= (NAMESPACE_MAX_LEN if field == "namespace" else ROW_NAME_CHARS)
 
 
-def request_identity(args: dict[str, Any]) -> dict[str, str]:
-    """The identity tuple as a request's raw arguments state it, for the
-    ledger row and (HTTP) the authorization target: an absent or null field
-    is the "-" sentinel — never the text "None" — and anything else its
-    string form. Both transports read raw arguments through this."""
+_LABELS: tuple[str, ...] = ("agent", "user_id", "session_id")
+
+
+def _declared(op_name: str) -> Container[str]:
+    """The fields the input of the op named `op_name` declares; none for a name no op has."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME.get(op_name)
+    return op.input_model.model_fields if op is not None else ()
+
+
+def _bounded(field: str, declared: Container[str], failed: bool) -> bool:
+    """Whether a row takes `field` only as `row_takes` it: every field on the row of a
+    call that `failed`, and on every row an `agent`, `user_id` or `session_id` the op's
+    input does not declare, which no model validated."""
+    return failed or (field in _LABELS and field not in declared)
+
+
+def _named(args: dict[str, Any], declared: Container[str], *, failed: bool) -> dict[str, str]:
+    """The identity fields a row takes from `args`, each in its string form. A null field
+    is one the call did not send. An `org` or `namespace` the op's input does not declare
+    names nothing, and a field `_bounded` to `row_takes` is taken only as it takes it: no
+    text of a list, an object or a number, and no string past the field's bound. A
+    namespace is one of the org it was sent with, so it names nothing beside an org the
+    row does not take."""
     out: dict[str, str] = {}
     for k in IDENTITY_FIELDS:
         v = args.get(k)
-        out[k] = "-" if v is None else str(v)
+        if v is None or (k not in declared and k not in _LABELS):
+            continue
+        if _bounded(k, declared, failed) and not row_takes(k, v):
+            continue
+        out[k] = str(v)
+    if "org" in declared and args.get("org") is not None and "org" not in out:
+        out.pop("namespace", None)
     return out
 
 
-def ledger_identity(args: dict[str, Any], *, failed: bool = False) -> dict[str, str]:
-    """`request_identity` with the identity a narrowed token acts as: the user (and
-    session) its read scope pins, and always its `read_user_id` pin, so a refused
-    call naming another user is logged as the caller, never as that user. A history
-    rule keyed on the user counts the caller's own calls, whatever its body names.
-    An org or namespace the body left out (absent to the gates: missing, blank
-    or "-") is the one the gate admitted the call against, so a call served on
-    a default is the tenant's row; one refused before that names the token's
-    own org, unless the token is org-wide (`*`). Whatever stays absent is "-";
-    a padded name is stripped. On the row of a call that `failed` (it did not succeed:
-    it was refused, it ran and failed, or it was interrupted), a field the call sent is
-    absent unless `row_takes` it: the row holds no text of a list, an object or a number
-    the call sent in its place, and no `agent`, `user_id` or `session_id` the call sent
-    past the field's bound. An org or namespace absent that way is filled as one the body
-    left out, under the tenant the gate admitted the call in, so the bound on those two
-    holds for a call refused before admission. `ledger_arguments` gives what else that
-    row holds of the call."""
-    from server.core import request_work
+def _untaken(args: dict[str, Any], declared: Container[str], *, failed: bool) -> list[str]:
+    """The identity fields the call sent that its row does not take (`_named`): each is
+    `_bounded` to `row_takes`, which refuses it."""
+    return [
+        k
+        for k in IDENTITY_FIELDS
+        if args.get(k) is not None and _bounded(k, declared, failed) and not row_takes(k, args[k])
+    ]
+
+
+def _tenant(named: dict[str, str], admitted: tuple[str, str] | None) -> tuple[str, str]:
+    """The org and namespace a row is filed under, from the fields it takes (`_named`).
+    The ones the gate `admitted` the call in, whatever `named` holds. With none, the ones
+    `named` holds, stripped, but for an org the token may not act in
+    (`authz.may_act_in_org`), which names nothing and the namespace sent with it neither.
+    An org that stays absent is the token's own, unless the token is org-wide (`*`), and
+    with no token the install's own on a single-user server (`caller_org`). What stays
+    absent after that is "-": the one place that decides a row is under no org."""
+    from server.auth.authz import may_act_in_org
+    from server.auth.context import caller_org
     from server.core.naming import SENTINEL, present
 
-    if failed:
-        args = {k: args[k] for k in IDENTITY_FIELDS if row_takes(k, args.get(k))}
-    out = request_identity(args)
-    admitted = request_work.admitted_scope()
     auth = current_auth()
-    token_org = present(auth.org) if auth is not None else None
-    for k, fill in zip(("org", "namespace"), admitted or (SENTINEL, SENTINEL), strict=True):
-        out[k] = present(out[k]) or fill
-    if present(out["org"]) is None and token_org not in (None, "*"):
-        out["org"] = token_org
+    if admitted is not None:
+        org, namespace = admitted
+    else:
+        org = present(named.get("org")) or SENTINEL
+        namespace = present(named.get("namespace")) or SENTINEL
+        if auth is not None and org != SENTINEL and not may_act_in_org(auth, org):
+            org = namespace = SENTINEL
+    if present(org) is None:
+        own = present(auth.org if auth is not None else caller_org(None))
+        org = own if own is not None and own != "*" else SENTINEL
+    return org, namespace
+
+
+def _filed(named: dict[str, str], admitted: tuple[str, str] | None) -> dict[str, str]:
+    """The identity a row is filed under, from the fields it takes (`_named`): the org and
+    namespace `_tenant` gives, and the agent, user and session `named` holds, none of
+    them on a row under no org. Then the identity a narrowed token acts as: the user (and
+    session) its read scope pins, and always its `read_user_id` pin. Whatever stays
+    absent is "-"."""
+    from server.core.naming import SENTINEL
+
+    out = dict.fromkeys(IDENTITY_FIELDS, SENTINEL)
+    out["org"], out["namespace"] = _tenant(named, admitted)
+    if out["org"] != SENTINEL:
+        out.update({k: named[k] for k in _LABELS if k in named})
+    auth = current_auth()
     if auth is None:
         return out
     try:
@@ -118,28 +167,80 @@ def ledger_identity(args: dict[str, Any], *, failed: bool = False) -> dict[str, 
     return out
 
 
-def ledger_arguments(args: dict[str, Any], *, failed: bool) -> dict[str, Any]:
-    """The arguments a call's ledger row is built from beside its identity
-    (`ledger_identity`): its `memory_key` column, its run and its `args` map. A
-    `memory_key` the column does not take is left out: a value that is not a string on
-    every row, and on the row of a call that `failed` a string `row_takes` refuses. The
-    row of a call that `failed` and does not take an identity field the call sent is
-    built from no argument, as the refusal of an identity UTF-8 cannot encode is. That
-    holds one invariant: a row the erasure of a user cannot find by the id the call sent
-    holds nothing of the call. The erasure selects a row by its `user_id` and clears
-    its `memory_key` and the identifier entries of its `args`
-    (`server.erasure.store.steps_memory.scrub_events_by_user`). A null field is one the
-    call did not send."""
-    if failed and any(
-        args.get(k) is not None and not row_takes(k, args[k]) for k in IDENTITY_FIELDS
-    ):
+def ledger_identity(op_name: str, args: dict[str, Any], *, failed: bool = False) -> dict[str, str]:
+    """The identity tuple the ledger row of a call of the op named `op_name` is filed
+    under, which both transports read off the call's raw arguments: an absent or null
+    field is the "-" sentinel, never the text "None".
+
+    The org and namespace are the ones the gate admitted the call in, and `args` is not
+    read for them: a call served on a default is the tenant's row. Before admission the
+    row takes an `org` or a `namespace` only where the op's input declares the field
+    (a name no op has declares none), a padded name stripped, and never an org the token
+    may not act in, nor the namespace sent with it. An org that stays absent is the
+    token's own, unless the token is org-wide (`*`), and with no token the install's own
+    on a single-user server.
+
+    An `agent`, `user_id` or `session_id` the op's input declares is what the call sent,
+    in its string form. One the input does not declare was validated by no model and is
+    taken only as `row_takes` it, on every row. On the row of a call that `failed` (it
+    did not succeed: it was refused, it ran and failed, or it was interrupted), every
+    field the call sent is absent unless `row_takes` it: the row holds no text of a list,
+    an object or a number the call sent in its place, and no string past the field's
+    bound. A row whose org stays absent takes none of the three: no org's erasure of a
+    user selects it. `ledger_arguments` gives what else the row holds of the call.
+
+    Then the identity a narrowed token acts as: the user (and session) its read scope
+    pins, and always its `read_user_id` pin, so a refused call naming another user is
+    logged as the caller, never as that user. A history rule keyed on the user counts
+    the caller's own calls, whatever its body names."""
+    from server.core import request_work
+
+    named = _named(args, _declared(op_name), failed=failed)
+    return _filed(named, request_work.admitted_scope())
+
+
+def connection_identity(defaults: dict[str, Any]) -> dict[str, str]:
+    """The identity of a row the MCP transport files for a connection and not for a call
+    to an op: the org, namespace and agent the connection's `defaults` resolved to, each
+    only as `row_takes` it, then the token's org and pins as `ledger_identity` fills
+    them. No gate admitted a connection, so no admitted scope is read for its row."""
+    return _filed(_named(defaults, IDENTITY_FIELDS, failed=True), None)
+
+
+def ledger_arguments(op_name: str, args: dict[str, Any], *, failed: bool) -> dict[str, Any]:
+    """The arguments the ledger row of a call of the op named `op_name` is built from
+    beside its identity (`ledger_identity`): its `memory_key` column, its run and its
+    `args` map. A null field is one the call did not send.
+
+    The erasure of a user selects a row by its org and its `user_id` and clears its
+    `memory_key` and the identifier entries of its `args`
+    (`server.erasure.store.steps_memory.scrub_events_by_user`). So a row it cannot find
+    is built from no argument. That is a row filed under no org (`_tenant`), and the row
+    of a call that `failed` when `row_takes` refuses an identity field the call sent, as
+    the refusal of an identity UTF-8 cannot encode is.
+
+    The row of a call that was served is the one enforcement reads (a history policy's
+    argument leaf, the per-key rollups), so it keeps its `memory_key` and its arguments.
+    An `agent`, `user_id` or `session_id` the op's input does not declare, which
+    `row_takes` refuses, is a label the call did not send: that key alone is left out.
+    An `org` or `namespace` the op's input does not declare, within its bound, names
+    nothing on the row and keeps its arguments: the SDKs send both on every call.
+
+    A `memory_key` the column does not take is left out: a value that is not a string on
+    every row, and on the row of a call that `failed` a string `row_takes` refuses."""
+    from server.core import request_work
+    from server.core.naming import SENTINEL
+
+    declared = _declared(op_name)
+    left_out = _untaken(args, declared, failed=failed)
+    named = _named(args, declared, failed=failed)
+    if (failed and left_out) or _tenant(named, request_work.admitted_scope())[0] == SENTINEL:
         return {}
-    if "memory_key" not in args:
-        return args
-    key = args["memory_key"]
-    if row_takes("memory_key", key) if failed else isinstance(key, str):
-        return args
-    return {k: v for k, v in args.items() if k != "memory_key"}
+    if "memory_key" in args:
+        key = args["memory_key"]
+        if not (row_takes("memory_key", key) if failed else isinstance(key, str)):
+            left_out.append("memory_key")
+    return {k: v for k, v in args.items() if k not in left_out} if left_out else args
 
 
 # The request id is the second word of the query tag, so a caller's id is used only

@@ -6258,6 +6258,51 @@ full stop covers it.
      reads as any row whose op the registry does not have. A rollback leaves nothing
      behind. The mixed-version gate does not check this rule.
 
+322. **Document source sync state in Postgres** (`loom.cursors` and
+     `loom.cursor_entries`, Postgres migration `052_cursors.sql`): in Postgres mode N
+     reads and writes each document source's sync state in Postgres alone, a head of
+     `loom.cursors` with its maps keyed by document in `loom.cursor_entries`, and no
+     `knowledge_source:<name>` row of `loom.code_index_state`. Before a process of N
+     serves in Postgres mode, one copy carries the ClickHouse sync rows to Postgres
+     (`server/knowledge/app/source_states_boot.py`): at the boot of the first process,
+     under a lock every other booting process waits on, or in `loom migrate`, which runs
+     it once its files applied. Run `loom migrate` before starting the servers: a
+     deployment whose sources hold large maps copies for minutes, which add to the full
+     stop's outage, and a boot the startup probe kills goes on where it stopped. This
+     ClickHouse query sizes it:
+
+     ```sql
+     SELECT count(), sum(length(detail)) FROM loom.code_index_state FINAL
+     WHERE startsWith(state_key, 'knowledge_source:')
+     ```
+
+     Until the copy has ended, every read, write and erasure of a sync state refuses
+     (`pg_cursors.NotCopied`, which names `loom migrate`), so a `loom knowledge sync` run
+     before it writes nothing and exits 1. The copy deletes nothing from ClickHouse: the
+     rows stay there, frozen, read only by the copy, which runs again after a Postgres
+     restore to before it ended (in the restore's `loom migrate`, or in
+     `loom reconcile --restored postgres --apply`), and `code.index_status` and
+     `code.repos` leave them out. N-1 reads and writes ClickHouse alone, so neither build
+     would serve the other's writes: N is the first release after 1.4, whose upgrade is a
+     full stop, so no N-1 process serves beside it. Under ClickHouse-only N reads and writes
+     `loom.code_index_state` as N-1 does. A rollback is the full stop's restore: the sync
+     state N wrote is in Postgres alone. `tests/unit/test_source_states_pg.py` checks the
+     reads, writes and erasure, `tests/unit/test_source_states_boot.py` the copy, and
+     `tests/integration/test_source_states_postgres.py` all of them on a live ClickHouse and
+     Postgres; the mixed-version gate does not check this rule.
+
+323. **A delete's owed check is a Postgres job** (Postgres migration
+     `053_jobs_delete_checks_open.sql`, the index `jobs_delete_checks_open`): under the
+     Postgres authority N records the check a memory.delete_version owes after its tombstone
+     as a `loom.jobs` row of kind `delete_version_check` that the tombstone's commit
+     inserts, and its delete and worker neither write nor read `loom.delete_version_checks`,
+     where erasure still deletes rows an earlier build left; N-1 records and reads every
+     check there. Neither build would run the other's checks. N is the first release after
+     1.4, whose upgrade is a full stop, so no N-1 process serves beside N and the full stop
+     covers the move. Under the ClickHouse authority nothing changes. A rollback is the full
+     stop's restore: the checks N left owed are in Postgres jobs alone, which N-1 does not
+     read. The mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

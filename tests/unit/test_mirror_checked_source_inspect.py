@@ -69,7 +69,7 @@ def world(monkeypatch):
         return src
 
     async def states(*args):
-        assert args == ("acme", "team", ["notes"])
+        assert args == ("acme", "team", {"notes": SID})
         events.append("states")
         return {}
 

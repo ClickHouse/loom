@@ -855,7 +855,37 @@ async def test_mutate_keeps_a_confirmed_create_when_a_followup_read_would_fail()
     assert await cs.mutate(keys, "f:k", revive) == cs.Done("revived", 4)
 
 
-async def test_a_refused_insert_is_not_read_back_or_revived() -> None:
+async def test_a_retried_insert_refused_after_sending_reads_back_its_own_write() -> None:
+    """`RequestDeadlineError` can come from the retry after a first attempt was sent and its
+    answer lost: `create` reads back and a key at this call's `gen` answers revision 1."""
+    from server.core.errors import RequestDeadlineError
+
+    sent: dict[str, Any] = {}
+    reads = 0
+
+    class _Retried:
+        async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+            assert sql == cs.INSERT
+            sent.update(params or {})
+            raise RequestDeadlineError("a ClickHouse insert was not started")
+
+        async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+            nonlocal reads
+            reads += 1
+            return {
+                "key": "f:k",
+                "rev": 1,
+                "gen": sent["gen"],
+                "by": sent["by"],
+                "body": sent["body"],
+            }
+
+    state = cs.KeeperControlState(_Retried())
+    assert await state.create("f:k", {"n": 1}) == 1
+    assert reads == 1, "a refused retry still reads back: the first attempt may have landed"
+
+
+async def test_a_refused_insert_with_no_row_is_raised_after_read_back() -> None:
     from server.core.errors import RequestDeadlineError
 
     reads = 0
@@ -867,6 +897,31 @@ async def test_a_refused_insert_is_not_read_back_or_revived() -> None:
         async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
             nonlocal reads
             reads += 1
+            return None
+
+    state = cs.KeeperControlState(_Refused())
+    with pytest.raises(RequestDeadlineError):
+        await state.create("f:k", {"n": 1})
+    assert reads == 1, "the refusal reads back; only a missing row raises it"
+
+
+async def test_a_retried_insert_refused_on_a_tombstone_is_refused_before_the_alter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import write_deadline
+    from server.core.errors import RequestDeadlineError
+
+    class _Tombstone:
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+            self.reads = 0
+
+        async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+            self.sent.append(sql)
+            raise RequestDeadlineError("a ClickHouse insert was not started")
+
+        async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+            self.reads += 1
             return {
                 "key": "f:k",
                 "rev": 4,
@@ -875,10 +930,15 @@ async def test_a_refused_insert_is_not_read_back_or_revived() -> None:
                 "body": cs.TOMBSTONE_JSON,
             }
 
-    state = cs.KeeperControlState(_Refused())
+    ch = _Tombstone()
+    state = cs.KeeperControlState(ch)
+    monkeypatch.setattr(write_deadline, "left_s", lambda: -1.0)
     with pytest.raises(RequestDeadlineError):
         await state.create("f:k", {"n": 1})
-    assert reads == 0, "a refused insert could not have landed; no read-back, no revive"
+    assert ch.reads == 1
+    assert ch.sent == [cs.INSERT], (
+        "read-back reaches _revive, whose deadline check refuses the ALTER"
+    )
 
 
 async def test_a_revive_after_the_write_deadline_passes_is_refused(

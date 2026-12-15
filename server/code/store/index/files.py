@@ -170,6 +170,99 @@ class FilesMixin(CodeRepoBase):
         )
         return [str(r["path"]) for r in rows]
 
+    async def live_paths_at_depth(
+        self, org: str, ns: str, prefix: str, *, depth: int, limit: int
+    ) -> list[str]:
+        """The distinct live paths under a directory prefix cut to their first `depth`
+        segments (a directory, or a file that ends sooner), sorted, at most `limit`:
+        every name once, however many files sort ahead of it. One range of the (org,
+        namespace, path) key."""
+        rows = await self._ch.query_all(
+            """
+            SELECT DISTINCT
+                   arrayStringConcat(arraySlice(splitByChar('/', path), 1, {depth:UInt32}), '/')
+                       AS head
+            FROM loom.code_files FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND startsWith(path, {prefix:String}) AND tombstoned_at IS NULL
+            ORDER BY head
+            LIMIT {limit:UInt32}
+            """,
+            {"org": org, "ns": ns, "prefix": prefix, "depth": int(depth), "limit": int(limit)},
+        )
+        return [str(r["head"]) for r in rows]
+
+    async def files_in_scope(
+        self, org: str, ns: str, *, prefix: str, exact: str, limit: int
+    ) -> list[dict[str, Any]]:
+        """The live files of a draft's scope (`draft_doc.Scope`: the file at `exact`, or
+        the files under `prefix`) by path, at most `limit`, with their language, module,
+        blob sha and line count. One range of the (org, namespace, path) key, where FINAL
+        merges one row per file."""
+        rows = await self._ch.query_all(
+            """
+            SELECT path, lang, module, blob_sha, loc
+            FROM loom.code_files FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND (path = {exact:String} OR startsWith(path, {prefix:String}))
+              AND tombstoned_at IS NULL
+            ORDER BY path
+            LIMIT {limit:UInt32}
+            """,
+            {"org": org, "ns": ns, "exact": exact, "prefix": prefix, "limit": int(limit)},
+        )
+        return [
+            {
+                "path": str(r["path"]),
+                "lang": str(r.get("lang") or ""),
+                "module": str(r.get("module") or ""),
+                "blob_sha": _hex(r.get("blob_sha")),
+                "loc": int(r.get("loc") or 0),
+            }
+            for r in rows
+        ]
+
+    async def scope_groups(
+        self,
+        org: str,
+        ns: str,
+        *,
+        prefix: str,
+        root_group: str,
+        non_code: list[str],
+        after: str,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """A tree draft's documents under `prefix`, in path order after `after`, at most
+        `limit`: each live file's `module` when it lies under the prefix, else
+        `root_group` (the tree's own path), with its file count; a group holding no file
+        of a code language (`non_code` lists the others) is left out. One range of the
+        (org, namespace, path) key, grouped."""
+        return await self._ch.query_all(
+            """
+            SELECT if(startsWith(module, {prefix:String}) AND module != '', module,
+                      {root_group:String}) AS group_path,
+                   count() AS files,
+                   countIf(lang NOT IN {non_code:Array(String)}) AS code_files
+            FROM loom.code_files FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND startsWith(path, {prefix:String}) AND tombstoned_at IS NULL
+            GROUP BY group_path
+            HAVING code_files > 0 AND group_path > {after:String}
+            ORDER BY group_path
+            LIMIT {limit:UInt32}
+            """,
+            {
+                "org": org,
+                "ns": ns,
+                "prefix": prefix,
+                "root_group": root_group,
+                "non_code": non_code,
+                "after": after,
+                "limit": int(limit),
+            },
+        )
+
     async def live_paths_for_lang(self, org: str, ns: str, lang: str) -> list[str]:
         """The live file paths of one language."""
         rows = await self._ch.query_all(

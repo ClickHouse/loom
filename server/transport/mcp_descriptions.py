@@ -2086,7 +2086,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "number, title, author, labels, and what reviewers said about that "
         "file — up to `reviews_per_pr` (default 3, 0 = none) human review "
         "comments per PR plus `review_count` — who knows this code and why "
-        "it last changed."
+        "it last changed; code.why answers why given lines exist, with the runs "
+        "and decisions behind them."
     ),
     "code.bisect_candidates": (
         "What introduced this? For a crash or wrong result with a known good and "

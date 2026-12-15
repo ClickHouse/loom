@@ -169,6 +169,8 @@ export function RepointNotice({
  * The memory drawer's Upstream changes section: one line per changed upstream the row rests
  * on, with Open upstream and Compare, then per edge (under its newest line) the settles of
  * that edge alone; then the re-point checkboxes and Still true, which settles them all.
+ * `readOnly` (a repository's trunk, whose review changes no link) keeps the lines, Open
+ * upstream and Compare, and draws no settle.
  */
 export function UpstreamChangesSection({
   scope,
@@ -179,6 +181,7 @@ export function UpstreamChangesSection({
   linkReason,
   repointBoxes,
   stillTrue,
+  readOnly,
   onOpen,
   onSettled,
 }: {
@@ -190,6 +193,7 @@ export function UpstreamChangesSection({
   linkReason: string | null;
   repointBoxes: ReactNode;
   stillTrue: ReactNode;
+  readOnly: boolean;
   onOpen: OpenRow;
   onSettled: () => void;
 }) {
@@ -230,13 +234,20 @@ export function UpstreamChangesSection({
     }
   };
 
-  const act = (label: string, name: string, kind: U.SettleKind, c: UpstreamChange, tip?: string) => (
-    <Unavailable reason={linkReason} tip={tip}>
-      <Button type="secondary" htmlType="button" disabled={busy} aria-label={name} onClick={() => void settle(kind, c)}>
-        {label}
-      </Button>
-    </Unavailable>
-  );
+  const act = (label: string, name: string, kind: U.SettleKind, c: UpstreamChange, tip?: string) =>
+    readOnly ? null : (
+      <Unavailable reason={linkReason} tip={tip}>
+        <Button
+          type="secondary"
+          htmlType="button"
+          disabled={busy}
+          aria-label={name}
+          onClick={() => void settle(kind, c)}
+        >
+          {label}
+        </Button>
+      </Unavailable>
+    );
 
   return (
     <section aria-labelledby="upstream-changes" className="space-y-3 rounded-xl border border-border px-4 py-3">
@@ -335,7 +346,7 @@ export function UpstreamChangesSection({
               {notice.line}
             </RepointNotice>
           )}
-          {changes.length > 0 && (
+          {changes.length > 0 && !readOnly && (
             <>
               {repointBoxes}
               <div className="flex flex-wrap items-center gap-2">{stillTrue}</div>

@@ -19,6 +19,7 @@ import { deleteKnowledge, knowledgeReads, listKnowledge, type KnowledgeEntry } f
 import { ApiError } from "../lib/errors";
 import { committedAnyway, humanizeError } from "../lib/errorWords";
 import { useAbortableEffect } from "../lib/hooks";
+import { repoLabel } from "../lib/trunkRepository";
 import { confirmAction } from "../components/ConfirmDialog";
 import { Skeleton } from "../components/Skeleton";
 import { toast } from "../components/Toast";
@@ -210,7 +211,7 @@ export function RepoDocsList({
       {state.kind === "ready" && state.more && <p className="text-xs text-text-muted">Showing the first {LIMIT}.</p>}
       {filesAreDocuments && state.kind !== "refused" && (
         <Suspense fallback={null}>
-          <RepoDocumentsPanel org={org} namespace={docsNamespace} />
+          <RepoDocumentsPanel org={org} namespace={docsNamespace} repository={repoLabel(repo)} />
         </Suspense>
       )}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">

@@ -158,7 +158,8 @@ def test_a_validation_failure_row_carries_the_identity(rows) -> None:
     errors = [{"loc": ["top_k"], "msg": "must be positive", "type": "value_error"}]
 
     def refuse() -> None:
-        cc.schedule_code_trace_validation_failure("code.search", body, errors)
+        filed = {"org": ORG, "namespace": PUB, "agent": "-", "user_id": "-", "session_id": "-"}
+        cc.schedule_code_trace_validation_failure("code.search", body, errors, filed)
 
     (row,) = _flushed(rows, lambda: _as_caller(refuse, HOOK, _auth()))
     assert row["route"] == "validation_failed" and row["error_code"] == "VALIDATION_FAILED"

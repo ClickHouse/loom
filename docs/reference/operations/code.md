@@ -1227,7 +1227,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `org_readable` | `bool` | Deployment-level read rule (LOOM_CODE_ORG_READABLE / per-entry): when true every org principal reads this entry regardless of visibility. |
 | `path_prefixes` | `list[str]` | The path prefixes the entry indexes; `[""]` = the whole tree. |
 | `counts` | `dict[str, int]` | Live row counts per code table (`code_files`, `code_chunks`, `code_symbols`, …); empty in the brief answer. |
-| `state` | `dict[str, dict[str, str]]` | Every code_index_state row: {key: {value, detail, updated_at}}. |
+| `state` | `dict[str, dict[str, str]]` | Every code_index_state row: {key: {value, detail, updated_at}}; in Postgres mode without the document sources' sync rows, which `knowledge.source.*` serve. |
 | `workers` | `dict[str, CodeWorkerStatus]` | Per `code_*` worker, its enabled flag, interval and last pass; empty in the brief answer. |
 | `build_commit` | `str` | Capability catalogue: the build this server runs and every served code.* operation with the request fields its input model accepts, so a client checks for a route or a field instead of probing for a 404 or a 422. |
 | `ops` | `list[str]` | Every served `code.*` operation, sorted; empty in the brief answer. |

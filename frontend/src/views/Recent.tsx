@@ -15,7 +15,8 @@ import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { MemoryReadScope } from "../components/MemoryReadScope";
 import { Select } from "@clickhouse/click-ui/Select";
 import { getMemory, pinMemory, isAuthDisabled, storedToken, type Identity, type MemoryListEntry } from "../api";
-import { useStore, useIdentity } from "../lib/state";
+import { pathnameView, setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
+import { useTrunkRepository } from "../lib/trunkRepository";
 import { loadDockRuntime, useDock } from "../lib/assistantDock";
 import { STARTERS_WAIT } from "./assistant/startersWait";
 import { MemoryCard } from "../components/MemoryCard";
@@ -23,7 +24,8 @@ import { DisputeChip } from "../components/DisputeChip";
 import { SearchScores, SearchWhy } from "../components/SearchWhy";
 import { UpstreamBadge } from "../components/UpstreamBadge";
 import { IconButton } from "../components/IconButton";
-import { Alert, ListRow, LoadingSkeleton, PageHeader, SectionHeading } from "../components/ui";
+import { Alert, ListRow, Loading, LoadingSkeleton, PageHeader, SectionHeading } from "../components/ui";
+import { MemoryScopeMissing } from "../components/MemoryScopeMissing";
 import { ListPager, usePageSize } from "../components/ui/ListPager";
 import { DegradedNotes } from "../components/ui/DegradedNotes";
 import { ListState } from "../components/ui/ListState";
@@ -46,9 +48,17 @@ import { Unavailable } from "../components/ui";
 import { cascadeKind } from "../lib/deletedDocuments";
 import { DeletedMemoryFooter, useDocumentsOfDecisions } from "./recent/DeletedMemoryFooter";
 import { roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
+import { isMemoryNamespace } from "../lib/namespace";
 import { type GatedNamespaceOp, callReason, codeMember, needsLine } from "../lib/callReason";
 import { canCall } from "../lib/canCall";
-import { parseSearchQuery, type SearchQuery, namesWriter, rowIdOf, toggleQueryToken } from "../lib/memoriesSearch";
+import {
+  parseSearchQuery,
+  type SearchQuery,
+  namesWriter,
+  removeQueryToken,
+  rowIdOf,
+  toggleQueryToken,
+} from "../lib/memoriesSearch";
 import { inFile } from "../lib/instructionRefs";
 import { factScopeOf } from "../lib/factScope";
 import { narrowedToken } from "../lib/readScope";
@@ -147,12 +157,20 @@ function filterOf({ tags, agent }: SearchQuery): TagAgentFilter {
 /** Memories: the list. What the namespace's usage says, read as a whole (the audit, the
  *  mentor, the inventory), is the assistant's starters: the page's Insights button. */
 export function Recent() {
+  const identity = useIdentity();
+  const mine = useStore((s) => s.myNamespaces);
+  // App mounts the page on a code namespace too: a repository's trunk shows its review (list,
+  // open and decide), known once code.repos answers, so until then the page says it is
+  // loading. Any other code namespace keeps the page that says it is a repository index.
+  const trunk = useTrunkRepository(identity.org, identity.namespace, mine, true);
   // A time in the address (`?known_as_of=`, `?as_of=`) shows the list as recorded then,
   // whichever control wrote it: Show under a memory's History switches the list behind it.
   // The live list is not mounted beside it, so its 8-second refresh does not run.
   const [time, setTime] = usePastTime();
   // `?changed_since=` shows what changed after that record time in place of a list.
   const changedSince = useUrlParam(CHANGED_SINCE);
+  if (trunk.loading) return <Loading label="Loading memories" />;
+  if (!trunk.repository && !isMemoryNamespace(identity.namespace, mine)) return <MemoryScopeMissing view="memories" />;
   return (
     <MemoryReadScope active="memories">
       {(listIdentity, fields) => {
@@ -168,7 +186,7 @@ export function Recent() {
             {fields}
           </MemoriesAtTime>
         ) : (
-          <MemoryList listIdentity={listIdentity} onTime={setTime}>
+          <MemoryList listIdentity={listIdentity} repository={trunk.repository} onTime={setTime}>
             {fields}
           </MemoryList>
         );
@@ -203,10 +221,14 @@ function InsightsButton() {
 
 function MemoryList({
   listIdentity,
+  repository,
   onTime,
   children,
 }: {
   listIdentity: Identity;
+  /** The repository whose trunk the page shows, as `owner/name`; "" on a memory namespace.
+   *  Every write of the page but the review's is not drawn on a trunk. */
+  repository: string;
   onTime: (next: PastTime) => void;
   children?: ReactNode;
 }) {
@@ -242,7 +264,7 @@ function MemoryList({
   // The review of a change, an expiry or a delete of the ticked rows, as they were when it
   // opened.
   const [review, setReview] = useState<{ action: ApplyAction; rows: ReviewRow[] } | null>(null);
-  const selectable = !pinReason && !expireReason;
+  const selectable = !repository && !pinReason && !expireReason;
   const inspectedKey = useStore((s) => s.inspectedMemoryKey);
   const inspect = useStore((s) => s.inspect);
   const inspectedAgent = useStore((s) => s.inspectedAgent);
@@ -272,7 +294,10 @@ function MemoryList({
   // FIRST_SCREEN_CARDS).
   const [firstScreenOnly, setFirstScreenOnly] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState<Status>("live");
+  // A link opens on Undecided with `stage=proposed`, and the address names Undecided while it
+  // is picked, so a reload keeps what the page shows.
+  const [status, setStatus] = useState<Status>(() => (urlParam("stage") === "proposed" ? "undecided" : "live"));
+  useEffect(() => setViewParam("stage", status === "undecided" ? "proposed" : null), [status]);
   // Surfaces tombstoned rows + a Restore action in the 14-day grace window.
   const showDeleted = status === "deleted";
   // Only the server's search applies this rule, before it cuts the page: a listed row
@@ -295,7 +320,11 @@ function MemoryList({
     if (addReason) setAddOpen(false);
   }, [addReason]);
   const [membersOpen, setMembersOpen] = useState(false);
-  const [query, setQuery] = useState("");
+  // A link's tag filter (`tag`) is the search's `tag:` token from the first read.
+  const [query, setQuery] = useState(() => {
+    const tag = urlParam("tag");
+    return tag ? `tag:${tag}` : "";
+  });
   // Another namespace's agents are not this one's: they go during render,
   // before the new namespace's first read or paint can use them (useMemorySearch drops its
   // results the same way). An open bulk expire closes with them: its preview was of the
@@ -359,6 +388,44 @@ function MemoryList({
     if (typedNow.tags.some((t) => t.toLowerCase() === memoryTagFilter.toLowerCase())) return;
     applyQuery(`${query} tag:${memoryTagFilter}`.trim());
   }, [memoryTagFilter, setMemoryTagFilter, query, typedNow, applyQuery]);
+  // A link followed (a navigation, a second Review click) or an entry reached by Back or
+  // Forward sets Status and the tag filter from the address: Undecided with `stage=proposed`
+  // and Live in its place without it; the link's `tag:` token, the last link's leaving once
+  // the address names it no more. The page's own address writes (setViewParam) are not
+  // navigations and are not followed: an effect keyed on the address's values would see each
+  // one a render late and, after two quick toggles, flip Status back and forth.
+  const linkedTag = useRef(urlParam("tag"));
+  const navSeq = useStore((s) => s.navSeq);
+  useEffect(() => {
+    const follow = () => {
+      // Back to another page's entry is that page's to read.
+      if (pathnameView() !== "memories") return;
+      const proposed = urlParam("stage") === "proposed";
+      setStatus((s) => (proposed ? "undecided" : s === "undecided" ? "live" : s));
+      const tag = urlParam("tag");
+      const left = linkedTag.current;
+      linkedTag.current = tag;
+      if (left && left.toLowerCase() !== tag?.toLowerCase()) {
+        const kept = removeQueryToken(queryRef.current, `tag:${left}`);
+        if (kept !== queryRef.current) applyQuery(kept);
+      }
+      if (tag) setMemoryTagFilter(tag);
+    };
+    follow();
+    window.addEventListener("popstate", follow);
+    return () => window.removeEventListener("popstate", follow);
+  }, [navSeq, applyQuery, setMemoryTagFilter]);
+  // The link's tag leaves the address with its token, so a reload keeps what the page shows.
+  const tagsText = typedNow.tags.map((t) => t.toLowerCase()).join(" ");
+  const searchedTags = useRef(tagsText);
+  useEffect(() => {
+    const before = searchedTags.current.split(" ");
+    searchedTags.current = tagsText;
+    const tag = urlParam("tag")?.toLowerCase();
+    if (!tag || !before.includes(tag) || tagsText.split(" ").includes(tag)) return;
+    setViewParam("tag", null);
+    linkedTag.current = null;
+  }, [tagsText]);
   // A search another surface opened the page with (an assistant card's agent) replaces it.
   const pendingSearch = useStore((s) => s.pendingMemoriesSearch);
   useEffect(() => {
@@ -450,6 +517,7 @@ function MemoryList({
     if (isNew) start();
   }, [isNew, start]);
   const checklist =
+    !repository &&
     !addReason &&
     entries !== null &&
     listedIn === namespaceKey &&
@@ -726,7 +794,10 @@ function MemoryList({
   const decisionDocs = useDocumentsOfDecisions(
     identity.org,
     identity.namespace,
-    showDeleted && restoreReason === null && pageList.some((e) => cascadeKind(e.source_trace) === "retired"),
+    showDeleted &&
+      !repository &&
+      restoreReason === null &&
+      pageList.some((e) => cascadeKind(e.source_trace) === "retired"),
     memoriesVersion,
   );
   // A checkbox names a row by its whole identity, not its key: two rows of a key are two boxes.
@@ -943,33 +1014,35 @@ function MemoryList({
   return (
     <PageContainer className="pb-24">
       <PageHeader
-        title="Memories"
+        title={repository ? `Memories in ${repository}` : "Memories"}
         description="Find the decisions, preferences, and lessons your agents use across sessions."
         actions={
-          <>
-            {/* Not on a phone, where the title row keeps the first memory inside the first
-                screen: there the top bar's Ask AI opens the panel, which shows the starters
-                on an empty conversation (New chat starts one). */}
-            {!phone && <InsightsButton />}
-            <NamespaceGuideButton identity={identity} compact={phone} />
-            {/* Not on a phone, for the same reason; an empty namespace keeps it, and its
-                preview says that nothing matches. */}
-            {!phone && (
-              <Unavailable reason={expireReason}>
-                <Button type="secondary" htmlType="button" onClick={() => setExpireOpen(true)}>
-                  Expire by filter
-                </Button>
-              </Unavailable>
-            )}
-            {/* The empty state's own Add is the one primary while it shows. */}
-            {!emptyNamespace && (
-              <Unavailable reason={addReason}>
-                <Button type="primary" htmlType="button" iconLeft="plus" onClick={() => setAddOpen(true)}>
-                  Add memory
-                </Button>
-              </Unavailable>
-            )}
-          </>
+          !repository && (
+            <>
+              {/* Not on a phone, where the title row keeps the first memory inside the first
+                  screen: there the top bar's Ask AI opens the panel, which shows the starters
+                  on an empty conversation (New chat starts one). */}
+              {!phone && <InsightsButton />}
+              <NamespaceGuideButton identity={identity} compact={phone} />
+              {/* Not on a phone, for the same reason; an empty namespace keeps it, and its
+                  preview says that nothing matches. */}
+              {!phone && (
+                <Unavailable reason={expireReason}>
+                  <Button type="secondary" htmlType="button" onClick={() => setExpireOpen(true)}>
+                    Expire by filter
+                  </Button>
+                </Unavailable>
+              )}
+              {/* The empty state's own Add is the one primary while it shows. */}
+              {!emptyNamespace && (
+                <Unavailable reason={addReason}>
+                  <Button type="primary" htmlType="button" iconLeft="plus" onClick={() => setAddOpen(true)}>
+                    Add memory
+                  </Button>
+                </Unavailable>
+              )}
+            </>
+          )
         }
       >
         {/* The phone's top bar names the namespace; the title row keeps its actions beside it. */}
@@ -1223,7 +1296,17 @@ function MemoryList({
             </p>
           )}
 
-          {emptyNamespace && !checklist && (
+          {/* A repository grants no writer and nobody adds a trunk row here: its empty state says
+              where the rows come from, the same for a reader and a maintainer. */}
+          {emptyNamespace && repository && (
+            <ListState
+              kind="empty"
+              icon="clock"
+              title={`No memories in ${repository} yet`}
+              description="File rules and team decisions that agents save for this repository appear here, and, when a maintainer turns on Read decisions from merged PR descriptions, the decisions those PRs state."
+            />
+          )}
+          {emptyNamespace && !repository && !checklist && (
             <ListState
               kind="empty"
               icon="clock"
@@ -1436,6 +1519,7 @@ function MemoryList({
                             entry={e}
                             place={identity}
                             restoreReason={restoreReason}
+                            restores={!repository}
                             docs={decisionDocs}
                             onRestored={bumpMemoriesVersion}
                           />

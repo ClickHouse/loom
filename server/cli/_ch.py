@@ -489,6 +489,35 @@ def run_postgres_migrations() -> int:
     return run_interruptible(_go())
 
 
+def run_source_states_copy() -> int:
+    """In Postgres mode, `loom migrate`'s last step: the copy of the document sources' sync
+    rows into Postgres that a booting server runs (`source_states_boot`), here with no
+    startup probe to outlast and before any server starts."""
+    from server.core import pg_profile
+    from server.core.ch import get_client
+    from server.knowledge.app import source_states_boot
+
+    async def _go() -> int:
+        ch = get_client()
+        try:
+            await ch.connect()
+        except Exception as e:  # noqa: BLE001 — any connect failure exits with a message
+            print(f"  ✗ could not connect to ClickHouse: {e}", file=sys.stderr)
+            return 1
+        try:
+            await pg_profile.check_recorded_deployment(ch)
+            copied = await source_states_boot.copy_at_boot(ch)
+        except Exception as e:  # noqa: BLE001 — any failure exits with a message
+            print(f"  ✗ the copy of the document source sync states failed: {e}", file=sys.stderr)
+            return 1
+        finally:
+            await disconnect(ch)
+        print(f"  ✓ Postgres: {copied} document source sync state(s) copied")
+        return 0
+
+    return run_interruptible(_go())
+
+
 def run_fenced_migrations(
     apply: Callable[[], int], *, wait_s: float, discard_failed: bool = False
 ) -> int:

@@ -79,6 +79,7 @@ export function DeletedMemoryFooter({
   entry,
   place,
   restoreReason,
+  restores = true,
   docs,
   onRestored,
 }: {
@@ -86,6 +87,8 @@ export function DeletedMemoryFooter({
   place: Place;
   /** Why the person may not restore here; null when they may. */
   restoreReason: string | null;
+  /** False on a repository's trunk, whose review restores nothing: the line alone. */
+  restores?: boolean;
   /** The deleted document of each restorable decision id; null while unread. */
   docs: Map<string, KnowledgeEntry> | null;
   onRestored: () => void;
@@ -154,36 +157,38 @@ export function DeletedMemoryFooter({
           </>
         )}
       </span>
-      <span className="flex shrink-0 items-center gap-1">
-        {doc && (
+      {restores && (
+        <span className="flex shrink-0 items-center gap-1">
+          {doc && (
+            <Unavailable reason={restoreReason}>
+              <Button
+                type="secondary"
+                htmlType="button"
+                className="list-row-control"
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  void restoreDocument(doc);
+                }}
+              >
+                Restore its document…
+              </Button>
+            </Unavailable>
+          )}
           <Unavailable reason={restoreReason}>
             <Button
-              type="secondary"
+              type="empty"
               htmlType="button"
               className="list-row-control"
               onClick={(ev) => {
                 ev.stopPropagation();
-                void restoreDocument(doc);
+                void restoreDecision(kind === "retired");
               }}
             >
-              Restore its document…
+              {doc ? "Restore this decision only…" : kind === "retired" ? "Restore…" : "Restore"}
             </Button>
           </Unavailable>
-        )}
-        <Unavailable reason={restoreReason}>
-          <Button
-            type="empty"
-            htmlType="button"
-            className="list-row-control"
-            onClick={(ev) => {
-              ev.stopPropagation();
-              void restoreDecision(kind === "retired");
-            }}
-          >
-            {doc ? "Restore this decision only…" : kind === "retired" ? "Restore…" : "Restore"}
-          </Button>
-        </Unavailable>
-      </span>
+        </span>
+      )}
     </div>
   );
 }

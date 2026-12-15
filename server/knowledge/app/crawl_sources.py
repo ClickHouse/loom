@@ -183,7 +183,12 @@ async def _commit(source: KnowledgeSource, draft: _Draft) -> None:
         # Recheck the approval under the publication lease.
         await crawl_authority.validate_indexed(source)
         await store.write_state(
-            source.org, source.namespace, source.name, state_value="", detail={}
+            source.org,
+            source.namespace,
+            source.name,
+            source_id=source.source_id,
+            state_value="",
+            detail={},
         )
         await store.insert_source(source)
         await draft.permit.validate(source.org, fresh=False)
