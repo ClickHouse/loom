@@ -28,6 +28,7 @@ from server.memory.domain.webhook_events import memory_change
 from server.memory.store import decision_purge as store
 from server.memory.store import decision_sources, memory_rows_by_identity_keys, pg_memory, refusals
 from server.memory.store.lifecycle import downgrade_consolidated_dependents
+from server.memory.store.rows import IdentityKey
 
 log = logging.getLogger(__name__)
 
@@ -156,7 +157,7 @@ async def _purge_group(
         await webhooks.announce(
             [("memory.tombstoned", memory_change(r, int(r.version))) for r in live]
         )
-    return await _confirm(org, namespace, parts, ids, cause=cause, pass_id=pass_id)
+    return await _confirm(org, namespace, parts, ids, identities, cause=cause, pass_id=pass_id)
 
 
 def _ids_of(part: Sequence[str], ids: Mapping[str, Collection[str]]) -> dict[str, Collection[str]]:
@@ -205,6 +206,7 @@ async def _confirm(
     namespace: str,
     parts: Sequence[list[str]],
     ids: Mapping[str, Collection[str]],
+    identities: Sequence[IdentityKey],
     *,
     cause: str,
     pass_id: str,
@@ -213,18 +215,12 @@ async def _confirm(
     the keys with nothing left written `deleted`: no edge reads `deleted` while a row of
     its key is readable. Under Postgres a head the authority still holds counts too.
     Answers the keys confirmed."""
-    left: dict[str, int] = {}
+    left: set[str] = set()
     for part in parts:
-        left |= await store.residue(org, namespace, part, _ids_of(part, ids))
+        left.update(await store.residue(org, namespace, part, _ids_of(part, ids)))
     if pg.enabled():
-        # A delivery's send holds no stripe, so one the purge did not remove (a key
-        # committed again, an id step 1 missed) can land between the deletes. Its head
-        # keeps the key unconfirmed, and the next call purges it from both stores.
-        identities = [
-            (org, namespace, EXTRACTOR_AGENT, "-", "-", k) for part in parts for k in part
-        ]
-        for ident in await pg_memory.heads_by_keys(identities, include_tombstoned=True):
-            left[ident[5]] = left.get(ident[5], 0) + 1
+        heads = await pg_memory.heads_by_keys(identities, include_tombstoned=True)
+        left.update(ident[5] for ident in heads)
     clean = [
         (namespace, EXTRACTOR_AGENT, "-", "-", k) for part in parts for k in part if k not in left
     ]
