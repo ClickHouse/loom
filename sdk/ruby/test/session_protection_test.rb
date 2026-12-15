@@ -465,6 +465,25 @@ class SessionProtectionTest < LoomTest
     assert_empty @server.requests
   end
 
+  # The argument is refused before the store is asked whether the call may be sent.
+  def test_an_automatic_call_with_an_argument_past_the_depth_bound_is_refused_before_the_store_is_read
+    deep = []
+    256.times { deep = [deep] }
+
+    %i[protected clean].each do |state|
+      store = Store.new(state)
+      c = client(session_protection: store)
+
+      error = assert_raises(ArgumentError, state.inspect) do
+        c.memory.set(memory_key: "k", value: deep, request_options: AUTOMATIC)
+      end
+
+      assert_equal "memory.set: an argument nests arrays and objects more than 256 deep", error.message
+      assert_equal [0, 0], [store.reads, store.marks], state.inspect
+    end
+    assert_empty @server.requests
+  end
+
   def test_a_mark_between_attempts_stops_the_resend
     store = Store.new
     respond_json(503, { mirrored: true, detail: BUSY })
