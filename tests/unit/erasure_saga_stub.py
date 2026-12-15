@@ -26,8 +26,8 @@ class _AnyRow(dict[str, Any]):
 
     def __missing__(self, key: str) -> str | int:
         # h is a cityHash64; version an int the summary read parses; n a count;
-        # target_key the hash of a link target's address
-        return 1 if key in ("h", "version", "n", "target_key", "top") else "x"
+        # target_key the hash of a link target's address; revision a turn map's key
+        return 1 if key in ("h", "version", "n", "target_key", "top", "revision") else "x"
 
 
 class _TraceCH:

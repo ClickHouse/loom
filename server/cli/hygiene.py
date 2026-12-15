@@ -584,11 +584,11 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
     after it finished. Five things are counted (and with `resume`, deleted): the row links
     an older build's erasure did not know, whose memory has no live row and no row written
     since the census, the read receipts that landed after the census, the rows of the
-    history of shared copies and the parse records, anchors, marks and drafts of documents
-    written before the census, the lineage edges written before it, and for a user the
-    documents that name them as their publisher, protector or hidden-passage reviewer
-    since before it (`PERSON_COLUMNS`), which an older build's erasure did not know either.
-    1 while any are left or a user saga's directory cannot be read, else 0."""
+    history of shared copies and the parse records, anchors, marks, drafts and turn maps
+    of documents written before the census, the lineage edges written before it, and for a
+    user the documents that name them as their publisher, protector or hidden-passage
+    reviewer since before it (`PERSON_COLUMNS`), which an older build's erasure did not
+    know either. 1 while any are left or a user saga's directory cannot be read, else 0."""
     from server.erasure.app.saga_steps import erased_scope
     from server.erasure.store import mutations as erasure_mutations
 
@@ -625,7 +625,10 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
             )
             people = await _document_people_left(ch, row, scope_type, spellings, cut, resume=resume)
             lineage = await _decision_sources_left(ch, row, scope_type, scope, cut, resume=resume)
-    return 1 if links or receipts or history or living or drafts or people or lineage else 0
+            turns = await _discussion_turns_left(
+                ch, row, scope_type, scope, spellings, cut, resume=resume
+            )
+    return int(any((links, receipts, history, living, drafts, people, lineage, turns)))
 
 
 async def _living_documents_left(
@@ -722,6 +725,52 @@ async def _decision_sources_left(
             deleted = await steps_lineage.scrub_user_edges(org, str(scope), before=cut, ch=ch)
     left = await count()
     print(f"    decision lineage edges before the census: deleted {deleted}; left {left}")
+    return left
+
+
+async def _discussion_turns_left(
+    ch: Any,
+    row: Mapping[str, Any],
+    scope_type: str,
+    scope: str | Sequence[str],
+    spellings: Sequence[str],
+    cut: datetime,
+    *,
+    resume: bool,
+) -> int:
+    """The turn maps in the saga's scope written before its census, which an erasure run
+    by a build with no step for them leaves: counted, and with `resume` deleted up to the
+    census, so a map written since keeps its own versions. How many are left."""
+    from server.erasure.store import mutations as erasure_mutations
+    from server.erasure.store import steps_discussion_turns
+
+    org = str(row["org"])
+
+    async def count() -> int:
+        return await steps_discussion_turns.count_before(
+            org, scope_type, scope, spellings=spellings, verified_at=cut, ch=ch
+        )
+
+    found = await count()
+    if not found or not resume:
+        print(f"    turn maps before the census: {found}")
+        return found
+    with (
+        erasure_mutations.saga_scope(str(row["id"])),
+        erasure_mutations.step_scope(
+            "discussion_turns.delete"
+            if scope_type == "namespace"
+            else "discussion_turns.delete_by_user"
+        ),
+    ):
+        if scope_type == "namespace":
+            deleted = await steps_discussion_turns.delete_by_namespace(
+                org, scope, before=cut, ch=ch
+            )
+        else:
+            deleted = await steps_discussion_turns.delete_by_user(org, spellings, before=cut, ch=ch)
+    left = await count()
+    print(f"    turn maps before the census: deleted {deleted}; left {left}")
     return left
 
 
@@ -1238,9 +1287,9 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         "the census (a namespace's stamped before the second the census finished in, a "
         "user's stamped up to the second the erasure was recorded in), the "
         "shared_versions rows of the scope stamped before that second, and the "
-        "document_parses, document_anchors, document_open_marks, document_marks and "
-        "document_mark_events rows of the scope written before the census, which a build "
-        "without those tables left; --resume deletes them",
+        "document_parses, document_anchors, document_open_marks, document_marks, "
+        "document_mark_events and discussion_turns rows of the scope written before the "
+        "census, which a build without those tables left; --resume deletes them",
     )
     p_erv.add_argument(
         "--purge",

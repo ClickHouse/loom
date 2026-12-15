@@ -1315,23 +1315,21 @@ bucket is empty) and `LOOM_LOAD_SOURCES=5000 LOOM_LOAD_DOCUMENTS=2` on the first
 
 A source's items are its things to read, of mixed types:
 
-| Kind     | Item `type`        | Fields                                                                                        | Reads                                                                                                                                               |
-| -------- | ------------------ | --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `gdrive` | `folder`           | `id`, `recursive` (default `false`)                                                           | the folder's files; with `recursive`, every subfolder's too, to a depth of 8 and at most 500 subfolders per source (both not settings)              |
-| `gdrive` | `file`             | `id`                                                                                          | one file of a kind `include` names                                                                                                                  |
-| `gdrive` | `shared_drive`     | `id`                                                                                          | every file of a shared drive                                                                                                                        |
-| `gdrive` | `filter`           | any of `name_contains`, `kinds`, `modified_after` (a date), and optionally `in` (a folder id) | the files that match, as a query the server builds                                                                                                  |
-| `gdrive` | `meet_recordings`  | none                                                                                          | the meeting store's recordings folder of each account a `connected` or `crawl` source reads ([meetings](#meetings-through-the-shared-folder-store)) |
-| `notion` | `page`, `database` | `id`                                                                                          | as today's `page_ids` and `database_ids`                                                                                                            |
-| `linear` | `project`          | `id` or `slug_id`                                                                             | the project's documents, as today's `project_ids`                                                                                                   |
+| Kind     | Item `type`        | Fields                                                                                        | Reads                                                                                                                                  |
+| -------- | ------------------ | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `gdrive` | `folder`           | `id`, `recursive` (default `false`)                                                           | the folder's files; with `recursive`, every subfolder's too, to a depth of 8 and at most 500 subfolders per source (both not settings) |
+| `gdrive` | `file`             | `id`                                                                                          | one file of a kind `include` names                                                                                                     |
+| `gdrive` | `shared_drive`     | `id`                                                                                          | every file of a shared drive                                                                                                           |
+| `gdrive` | `filter`           | any of `name_contains`, `kinds`, `modified_after` (a date), and optionally `in` (a folder id) | the files that match, as a query the server builds                                                                                     |
+| `notion` | `page`, `database` | `id`                                                                                          | as today's `page_ids` and `database_ids`                                                                                               |
+| `linear` | `project`          | `id` or `slug_id`                                                                             | the project's documents, as today's `project_ids`                                                                                      |
 
 Every id keeps today's alphabet check, since an id goes into a store query or a request
 path. A `filter` never takes a raw query string: each field has a pattern (a name
 fragment of printable characters, an ISO date, `kinds` from the `include` table), quotes
 and backslashes are escaped, and `server/clients/gdrive.py` builds the query, so a
 caller cannot widen a listing past what the fields say. `include` stays the source-wide
-file-kind filter. `meet_recordings` is refused on a `shared` source, whose service
-account has no recordings folder of its own.
+file-kind filter.
 
 A source holds at most 300 items (a wire contract, not a setting; a `linear` or `notion`
 source keeps its 20 until its turn bounds what it lists), and at most
@@ -1370,7 +1368,7 @@ can read:
   source-level codes, whether the credential and its scopes work and `owner_inactive`,
   and depend only on source-level conditions, so a held-back code reads as a clean sync.
   `rate_limited`, which grows with how much a source lists, an item refusal, a per-file
-  or per-item code (`item <n>: http_404`, `meet_recordings: not found`, `too_large`,
+  or per-item code (`item <n>: http_404`, `too_large`,
   `extraction_failed:<code>`), the oldest listing start and every last-sync time go only
   to the owner and a platform admin.
 - A refused item of the sample refuses `add` or `update` only on a `namespace` source
@@ -1646,9 +1644,9 @@ reads impersonate) and `subjects`: people (emails) and groups (group emails), wh
 members the directory read lists at each turn, at most 2000 people, and at most 2000
 member rows of any type in one group (neither a setting). For each person the sync
 exchanges the key for a token that impersonates them (the JWT bearer grant with `sub`) and
-lists the source's items as them. A typical config is one `meet_recordings` item and a
-`filter` with `kinds: [docs]`, over a group: every member's meeting notes, without anyone
-connecting. Each turn's expansion leaves out every person SCIM has deactivated or deleted
+lists the source's items as them. A typical config is a `filter` with `kinds: [docs]`
+and `name_contains` over a group: every member's matching Docs, meeting notes among them,
+without anyone connecting. Each turn's expansion leaves out every person SCIM has deactivated or deleted
 ([erasure](#erasure-and-audit)).
 
 The probe checks that the delegation grants no write on what the crawl reads: it asks
@@ -2596,20 +2594,20 @@ list.
 ## Meetings through the shared-folder store
 
 Meet transcripts and notes are documents in Drive. A `gdrive` source reads them as
-files: a `meet_recordings` item finds the recordings folder in an account's own
-Drive, and a `folder` item reads a supplied folder. Folder discovery uses the fixed
-table of localized names. When no folder is found, the turn reports
-`meet_recordings: not found` without naming an account; a `folder` item with the
-folder's link reads it instead. Individual document links use the same source.
+files: a `folder` item with the meeting folder's link reads it, and individual
+document links use the same source.
 
 A transcript Doc in the recognized English export layout is tagged
-`ingested_format: transcript`. Its elapsed-time headings and speaker paragraphs
-are retained unchanged; the document chunker uses those headings for timed
+`ingested_format: transcript` and written as a meeting item
+(`discussion_writes.write_item`), dated by its last change, with a `marker` turn map
+([discussion contract](discussion-contract.md)): a turn per speaker paragraph at the
+time heading above it, with no end time. Its elapsed-time headings and speaker
+paragraphs are retained unchanged; the document chunker uses those headings for timed
 sections and citation context. The export supplies coarse elapsed points, rather
 than a start and end time for each speaker turn. Loom does not infer missing
 intervals or use the meeting-ended footer as an utterance endpoint. Edited,
 untimed or unrecognized layouts, including meeting notes, remain ordinary Docs
-with their content preserved.
+with their content preserved and no turn map.
 
 The source keeps its existing connected-account and mirrored-access checks. A
 folder name, transcript shape or attendee paragraph does not grant access.
@@ -3186,7 +3184,7 @@ Each implementing pull request lists its own; these pin the model:
     the mirror holds.
   - A crawl `update` probe by any caller answering the same code whether or not the
     file exists.
-  - A crawl's status carrying no `item <n>` code and no `meet_recordings: not found`.
+  - A crawl's status carrying no `item <n>` code.
   - A non-owner admin's `remove` of mirrored sources of 10 and 10,000 documents
     leaving the same request-side figures.
   - `add` of a removed mirrored source's name answering as for a fresh name.

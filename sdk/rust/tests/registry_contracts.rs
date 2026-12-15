@@ -4793,6 +4793,11 @@ fn knowledge_get() {
         "knowledge.get:hidden_passages"
     );
     assert_eq!(
+        encoded["discussion"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:discussion"
+    );
+    assert_eq!(
         encoded["on_hold"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:on_hold"
@@ -14355,6 +14360,11 @@ fn code_review_brief() {
         encoded["order"],
         serde_json::from_str::<serde_json::Value>("\"stored\"").unwrap(),
         "code.review_brief:order"
+    );
+    assert_eq!(
+        encoded["runs"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.review_brief:runs"
     );
 }
 #[test]

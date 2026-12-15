@@ -53,10 +53,14 @@ _PER_ORG = "per-org: one entry per org this process served"
 _PER_MIRROR = "per-mirror: keyed by a mirror directory on this host"
 _OWED = "owed: an entry is work still to do, and leaves when its flush does it"
 _PRUNED = "in-flight: a wait, refusal or scan of the leader's pass, pruned at each pass once over"
-TAGS = ("in-flight:", "owed:", "code-keyed:", "per-org:", "per-mirror:")
+_REPLACED = (
+    "replaced: a worker's last good read, replaced whole by the next, never larger than one read"
+)
+TAGS = ("in-flight:", "owed:", "code-keyed:", "per-org:", "per-mirror:", "replaced:")
 
 # Census 2. A map keyed by a namespace, subject, consumer, session, agent, query or
-# commit fits no tag, so it is a TtlCache instead.
+# commit fits no tag, so it is a TtlCache instead, unless it holds a worker's last good
+# read whole (`replaced:`), which is no larger than that read.
 UNBOUNDED: dict[str, str] = {
     "server/assistant/app/runtime.py::_running": _IN_FLIGHT,
     "server/auth/aliases.py::_GENERATION": "per-org: a change count, never dropped (a lower one could equal an in-flight read's)",
@@ -162,6 +166,7 @@ UNBOUNDED: dict[str, str] = {
     "server/memory/app/blacklist_guard.py::_org_slots": _PER_ORG,
     "server/memory/app/blacklist_guard.py::_pending_hits": _OWED,
     "server/memory/app/code_grounding.py::_WARNED": _CODE_KEYED,
+    "server/memory/app/decision_cascade.py::_DISCOVERED": _REPLACED,
     "server/memory/app/definition_disputes.py::_locating": _IN_FLIGHT,
     "server/memory/app/graph_settle.py::_owed": _OWED,
     "server/memory/app/graph_settle.py::_settling": _IN_FLIGHT,
@@ -212,6 +217,10 @@ HAND_WRITTEN_LRU: dict[str, str] = {
     "server/router/app.py::self._placed": "per-org: one placement per org the router routes",
     "server/core/org_quota.py::_hints": "per-org: the orgs seen at a limit; a dropped one is refused at its commit instead",
     "server/code/app/anchor_reads.py::self": "a parsed-file map built per follow pass",
+    "server/memory/app/decision_cascade.py::_SEEN": (
+        "the lineage worker's last backfill of each namespace, at most SEEN_MAX: a dropped"
+        " one costs one extra backfill"
+    ),
 }
 
 

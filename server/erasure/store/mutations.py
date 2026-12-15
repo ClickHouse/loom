@@ -329,6 +329,7 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.document_marks",
         "loom.document_mark_events",
         "loom.document_rules",
+        "loom.discussion_turns",
         "loom.memory",
         "loom.documents",
         "loom.context_blobs",

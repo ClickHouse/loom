@@ -845,6 +845,10 @@ HTTP 503, raised as `server.auth.keyring.NoSigningKey`. Kid `default` is retired
 
 Raised in `server/router/app.py`. Category `input`, retryable: no.
 
+#### `ONE_REPO_REQUIRED`
+
+HTTP 422, raised as `server.core.errors.OneRepoRequiredError`. 422 — `run.active` was sent `pr_number` with no entry in `repos`, or with several: name exactly the one repository the pull request belongs to. Category `input`, retryable: no.
+
 #### `OP_NOT_ON_MCP`
 
 Raised in `server/transport/mcp_call.py`, `server/transport/mcp_op.py`.

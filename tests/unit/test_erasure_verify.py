@@ -140,9 +140,9 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     out = asyncio.run(erasure_census.residue_census("o", "namespace", "ns", ch=ch))
     assert set(out) == set(erasure_census.census_tables("namespace"))
     # every namespace-scoped substrate, entity, identity, cache, chunk-link and code table,
-    # the spelling counts, the org's instance transfers, and the lineage edges of mined
-    # decisions
-    assert len(out) == 139 and sum(out.values()) == 0
+    # the spelling counts, the org's instance transfers, the lineage edges of mined
+    # decisions, and the turn maps of meeting and chat documents
+    assert len(out) == 140 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
@@ -238,6 +238,8 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
         "loom.document_drafts",
         # the lineage edges quoting the user's documents
         "loom.decision_sources",
+        # the turn maps of the documents the user wrote, by whole key
+        "loom.discussion_turns",
     } <= set(out)
     assert "loom.memory_answers" not in out
     # the spelling counts of the namespaces that still hold a live search row of the user
@@ -252,7 +254,7 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
         "loom.run_intents",
         "loom.code_run_links",
     } <= set(out)
-    assert len(out) == 89
+    assert len(out) == 90
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter
