@@ -62,6 +62,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "lines": "",
         "turns_cursor": "",
     },
+    "knowledge.citations.check": {"include_turns": ""},
     "knowledge.grep": {"include_hidden": ""},
     "knowledge.inspect": {
         "check_texts": "",
@@ -86,8 +87,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A recheck answers a job like an upload's ingest.
     "knowledge.ingest": {"recheck_hidden": ""},
     "knowledge.outline": {"include_hidden": ""},
-    "knowledge.search": {"include_hidden": ""},
-    "knowledge.synthesize": {"include_hidden": ""},
+    # A meeting's or chat's hit answers its first and last cited turns with or without
+    # `include_turns`: `ignored_args` alone tells.
+    "knowledge.search": {"include_hidden": "", "include_turns": ""},
+    "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     # A server that confirms answers `confirm_results`; one that protects, `protected`.
     "knowledge.update_metadata": {
         "auto_anchors": "",
@@ -119,6 +122,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind lists every run of the namespaces read, as though each
     # were the pull request's, and names `pr_number` in `ignored_args`.
     "run.active": {"pr_number": ""},
+    "search.query": {"include_turns": ""},
     # A server a release behind lists every question, another person's too, and counts no
     # fleet's questions; `ignored_args` alone tells.
     "task.counts": {"question_namespaces": ""},

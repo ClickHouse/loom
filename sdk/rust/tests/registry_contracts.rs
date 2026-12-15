@@ -7430,6 +7430,11 @@ fn context_pack() {
         "context.pack:use_guidance"
     );
     assert_eq!(
+        encoded["discussion"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "context.pack:discussion"
+    );
+    assert_eq!(
         encoded["section_meta"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "context.pack:section_meta"

@@ -998,10 +998,11 @@ type Citation struct {
 
 // CitationAnswer is a model used by Loom operations.
 type CitationAnswer struct {
-	Verdict    string  `json:"verdict"`
-	Reason     *string `json:"reason,omitempty"`
-	Recheck    *string `json:"recheck,omitempty"`
-	TextSHA256 *string `json:"text_sha256,omitempty"`
+	Verdict    string                  `json:"verdict"`
+	Reason     *string                 `json:"reason,omitempty"`
+	Recheck    *string                 `json:"recheck,omitempty"`
+	TextSHA256 *string                 `json:"text_sha256,omitempty"`
+	Discussion Optional[DiscussionHit] `json:"discussion,omitempty"`
 }
 
 // CitationRef is a model used by Loom operations.
@@ -1015,11 +1016,12 @@ type CitationRef struct {
 
 // CitedChunk is a model used by Loom operations.
 type CitedChunk struct {
-	SourceURI string                               `json:"source_uri"`
-	ChunkIdx  int64                                `json:"chunk_idx"`
-	Revision  *int64                               `json:"revision,omitempty"`
-	Locator   Optional[map[string]json.RawMessage] `json:"locator,omitempty"`
-	CodeState *string                              `json:"code_state,omitempty"`
+	SourceURI  string                               `json:"source_uri"`
+	ChunkIdx   int64                                `json:"chunk_idx"`
+	Revision   *int64                               `json:"revision,omitempty"`
+	Locator    Optional[map[string]json.RawMessage] `json:"locator,omitempty"`
+	CodeState  *string                              `json:"code_state,omitempty"`
+	Discussion Optional[DiscussionHit]              `json:"discussion,omitempty"`
 }
 
 // CitedDocument is a model used by Loom operations.
@@ -4195,6 +4197,14 @@ type ContextBlock struct {
 	SourceCount    *int64    `json:"source_count,omitempty"`
 }
 
+// ContextDiscussion is a model used by Loom operations.
+type ContextDiscussion struct {
+	Section    string        `json:"section"`
+	Citation   string        `json:"citation"`
+	ItemIndex  int64         `json:"item_index"`
+	Discussion DiscussionHit `json:"discussion"`
+}
+
 // ContextFetchInput is the request to context.fetch.
 type ContextFetchInput struct {
 	Org          string  `json:"org"`
@@ -4303,6 +4313,7 @@ type ContextPackOutput struct {
 	Sections              map[string]string                      `json:"sections"`
 	Blocks                *[]ContextBlock                        `json:"blocks,omitempty"`
 	UseGuidance           *[]ContextUseGuidance                  `json:"use_guidance,omitempty"`
+	Discussion            *[]ContextDiscussion                   `json:"discussion,omitempty"`
 	SectionMeta           *map[string]map[string]json.RawMessage `json:"section_meta,omitempty"`
 	SectionCount          int64                                  `json:"section_count"`
 	Truncated             *bool                                  `json:"truncated,omitempty"`
@@ -6005,6 +6016,24 @@ type DiscussionDocument struct {
 	Participants        *[]DiscussionParticipant `json:"participants,omitempty"`
 	Turns               *[]Turn                  `json:"turns,omitempty"`
 	NextTurnsCursor     Optional[string]         `json:"next_turns_cursor,omitempty"`
+}
+
+// DiscussionHit is a model used by Loom operations.
+type DiscussionHit struct {
+	Kind                string               `json:"kind"`
+	Title               *string              `json:"title,omitempty"`
+	Topic               *string              `json:"topic,omitempty"`
+	ItemTime            Optional[string]     `json:"item_time,omitempty"`
+	RecordingLink       Optional[string]     `json:"recording_link,omitempty"`
+	RecordingFiles      *int64               `json:"recording_files,omitempty"`
+	TimePrecision       string               `json:"time_precision"`
+	ConfidenceAvailable *bool                `json:"confidence_available,omitempty"`
+	LowConfidenceSpans  *[]LowConfidenceSpan `json:"low_confidence_spans,omitempty"`
+	OffsetText          *string              `json:"offset_text,omitempty"`
+	Turns               *[]Turn              `json:"turns,omitempty"`
+	TurnCount           *int64               `json:"turn_count,omitempty"`
+	Speakers            *[]string            `json:"speakers,omitempty"`
+	TurnsTruncated      *bool                `json:"turns_truncated,omitempty"`
 }
 
 // DiscussionParticipant is a model used by Loom operations.
@@ -8077,9 +8106,10 @@ type KnowledgeChunkCluster struct {
 
 // KnowledgeCitationsCheckInput is the request to knowledge.citations.check.
 type KnowledgeCitationsCheckInput struct {
-	Org       string     `json:"org"`
-	Namespace string     `json:"namespace"`
-	Citations []Citation `json:"citations"`
+	Org          string     `json:"org"`
+	Namespace    string     `json:"namespace"`
+	Citations    []Citation `json:"citations"`
+	IncludeTurns *bool      `json:"include_turns,omitempty"`
 }
 
 // KnowledgeCitationsCheckOutput is the response from knowledge.citations.check.
@@ -9327,6 +9357,7 @@ type KnowledgeSearchInput struct {
 	Contains           Optional[string] `json:"contains,omitempty"`
 	LexicalWeight      *float64         `json:"lexical_weight,omitempty"`
 	NarrowSpans        *bool            `json:"narrow_spans,omitempty"`
+	IncludeTurns       *bool            `json:"include_turns,omitempty"`
 	CollapseSections   *bool            `json:"collapse_sections,omitempty"`
 	URIPrefix          *[]string        `json:"uri_prefix,omitempty"`
 	SessionIds         *[]string        `json:"session_ids,omitempty"`
@@ -10321,6 +10352,7 @@ type KnowledgeSynthesizeInput struct {
 	WindowChars    *int64          `json:"window_chars,omitempty"`
 	MaxAnswerChars *int64          `json:"max_answer_chars,omitempty"`
 	MaxWindows     *int64          `json:"max_windows,omitempty"`
+	IncludeTurns   *bool           `json:"include_turns,omitempty"`
 	IncludeHidden  *bool           `json:"include_hidden,omitempty"`
 }
 
@@ -18416,6 +18448,7 @@ type SearchHit struct {
 	Title              *string                              `json:"title,omitempty"`
 	SourceLink         Optional[string]                     `json:"source_link,omitempty"`
 	SourceModifiedAt   Optional[string]                     `json:"source_modified_at,omitempty"`
+	Discussion         Optional[DiscussionHit]              `json:"discussion,omitempty"`
 	SectionPath        *[]string                            `json:"section_path,omitempty"`
 	Section            *string                              `json:"section,omitempty"`
 	LexicalScore       *float64                             `json:"lexical_score,omitempty"`
@@ -18474,6 +18507,7 @@ type SearchInput struct {
 	ReviewedOnly   *bool            `json:"reviewed_only,omitempty"`
 	IncludeScoped  *bool            `json:"include_scoped,omitempty"`
 	Page           *string          `json:"page,omitempty"`
+	IncludeTurns   *bool            `json:"include_turns,omitempty"`
 }
 
 // SearchOutput is a model used by Loom operations.

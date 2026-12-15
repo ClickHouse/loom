@@ -19,6 +19,8 @@ from server.code.domain.scope import current_code_scope
 from server.code.domain.units import LARGE_REPLY_TOOLS, RESULT_SIZE_HINT_CHARS
 from server.core.datetimes import utc_now as _now
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
+from server.knowledge.api.models_discussion import DiscussionHit
+from server.knowledge.app.discussion_hits import evidence_labels
 from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.session_refs import (
     CONVERSATIONS_HEADER,
@@ -36,6 +38,7 @@ from server.memory.domain.context_layout import (
     DISPUTE_UNSHOWN,
     author_label,
     dispute_item_line,
+    label_part,
     place_dispute_items,
     unshown_note,
     unshown_notes,
@@ -1194,9 +1197,22 @@ def _conversation_lines(
     return []
 
 
-def _knowledge_hit_lines(h: dict[str, Any], *, show_body: bool) -> list[str]:
+def _discussion_labels(h: dict[str, Any]) -> str:
+    """The bracket labels of a knowledge hit of a meeting or chat (`evidence_labels`),
+    without the `link=` of the source link `document_part` already prints; '' for any
+    other hit."""
+    if not (said := h.get("discussion")):
+        return ""
+    link = str(h.get("source_link") or "")
+    labels = evidence_labels(DiscussionHit.model_validate(said), source_link=link)
+    return labels.replace(f" link={label_part(link)}", "") if link else labels
+
+
+def _knowledge_hit_lines(h: dict[str, Any], labels: str, *, show_body: bool) -> list[str]:
     """One knowledge hit of `loom_search`'s text: its line, then the label of a passage
-    the original hid and the age of an imported copy."""
+    the original hid and the age of an imported copy. `labels` follow the address in the
+    bracket: who speaks in a meeting's or chat's hit, when and where
+    (`_discussion_labels`)."""
     uri = h.get("source_uri") or "-"
     excerpt = " ".join((h.get("content") or "").split())[:200] if show_body else ""
     guidance = f" [use: {step}]" if (step := _next_step(h)) else ""
@@ -1204,7 +1220,7 @@ def _knowledge_hit_lines(h: dict[str, Any], *, show_body: bool) -> list[str]:
     shown = " ".join(part for part in (document_part(h), excerpt) if part)
     # what changed in the code its section describes, before the guidance
     note = str(h.get("stale_note") or "")
-    lines = [f"  - [{uri}] {shown}".rstrip() + note + guidance]
+    lines = [f"  - [{uri}{labels}] {shown}".rstrip() + note + guidance]
     if h.get("hidden"):
         # The passage was hidden in the original (a hidden slide or sheet).
         lines.append(f"    {hidden_text.label(str(h['hidden']))}")
@@ -1263,11 +1279,16 @@ def search_answer(
         lines.extend(memory_lines)
     if know_hits:
         lines.append("\n" + HITS_HEADER)
+        shown_hits = know_hits[:top_k]
+        labels = [_discussion_labels(h) for h in shown_hits]
+        # The labels a meeting's or chat's hit prints are explained once, under the header.
+        if legend := served_label.legend(labels):
+            lines.append(legend)
         # A knowledge hit carries its whole chunk as `content`; bodies="none" keeps the
         # line to its source, as the structured result drops the chunk.
         show_body = arguments.get("bodies") != "none"
-        for h in know_hits[:top_k]:
-            lines.extend(_knowledge_hit_lines(h, show_body=show_body))
+        for h, hit_labels in zip(shown_hits, labels, strict=True):
+            lines.extend(_knowledge_hit_lines(h, hit_labels, show_body=show_body))
         once = mark_notes.once_per_reply(know_hits[:top_k])
         if indexed_said:  # said once per reply: the memory section printed it
             once = once.replace(code_change.INDEXED + ".", "").strip()

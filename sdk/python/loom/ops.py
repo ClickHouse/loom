@@ -7522,6 +7522,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "lines": "",
         "turns_cursor": "",
     },
+    "knowledge.citations.check": {"include_turns": ""},
     "knowledge.grep": {"include_hidden": ""},
     "knowledge.inspect": {
         "check_texts": "",
@@ -7545,8 +7546,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "knowledge.ingest": {"recheck_hidden": ""},
     "knowledge.outline": {"include_hidden": ""},
-    "knowledge.search": {"include_hidden": ""},
-    "knowledge.synthesize": {"include_hidden": ""},
+    "knowledge.search": {"include_hidden": "", "include_turns": ""},
+    "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     "knowledge.update_metadata": {
         "auto_anchors": "",
         "check": "",
@@ -7568,6 +7569,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.set_from_messages": {"source_class": ""},
     "namespace.worklist": {"upstream_key": ""},
     "run.active": {"pr_number": ""},
+    "search.query": {"include_turns": ""},
     "task.counts": {"question_namespaces": ""},
     "task.list": {"for_me": ""},
 }
@@ -12363,6 +12365,7 @@ class ContextPackOutput(TypedDict, total=False):
     sections: Required[dict[str, str]]
     blocks: NotRequired[list["ContextBlock"]]
     use_guidance: NotRequired[list["ContextUseGuidance"]]
+    discussion: NotRequired[list["ContextDiscussion"]]
     section_meta: NotRequired[dict[str, dict[str, Any]]]
     section_count: Required[int]
     truncated: NotRequired[bool]
@@ -12398,6 +12401,55 @@ class ContextUseGuidance(TypedDict, total=False):
     item_index: Required[int]
     use_guidance: Required["UseGuidance"]
     upstream_changed: NotRequired[Optional[bool]]
+
+
+class ContextDiscussion(TypedDict, total=False):
+    section: Required[str]
+    citation: Required[str]
+    item_index: Required[int]
+    discussion: Required["DiscussionHit"]
+
+
+class DiscussionHit(TypedDict, total=False):
+    "Who said the text a read cites from a meeting or chat, and when."
+
+    kind: Required[Literal["meeting", "chat"]]
+    title: NotRequired[str]
+    topic: NotRequired[str]
+    item_time: NotRequired[Optional[str]]
+    recording_link: NotRequired[Optional[str]]
+    recording_files: NotRequired[int]
+    time_precision: Required[Literal["turn", "marker", "section"]]
+    confidence_available: NotRequired[bool]
+    low_confidence_spans: NotRequired[list["LowConfidenceSpan"]]
+    offset_text: NotRequired[str]
+    turns: NotRequired[list["Turn"]]
+    turn_count: NotRequired[int]
+    speakers: NotRequired[list[str]]
+    turns_truncated: NotRequired[bool]
+
+
+class LowConfidenceSpan(TypedDict, total=False):
+    "Words a transcript's vendor heard with low confidence."
+
+    char_start: Required[int]
+    char_end: Required[int]
+    asr_confidence: Required[float]
+    offset_ms: NotRequired[int]
+
+
+class Turn(TypedDict, total=False):
+    "One turn of a meeting or chat: one speaker's contiguous speech, or one message."
+
+    turn_id: Required[int]
+    speaker: NotRequired[str]
+    offset_start_ms: NotRequired[Optional[int]]
+    offset_end_ms: NotRequired[Optional[int]]
+    recording_file: NotRequired[int]
+    said_at: NotRequired[Optional[str]]
+    permalink: NotRequired[str]
+    char_start: Required[int]
+    char_end: Required[int]
 
 
 class ScopedEnded(TypedDict, total=False):
@@ -15649,6 +15701,7 @@ class KnowledgeCitationsCheckInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     citations: Required[list["Citation"]]
+    include_turns: NotRequired[bool]
 
 
 class Citation(TypedDict, total=False):
@@ -15675,6 +15728,7 @@ class KnowledgeCitationsCheckBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     citations: Required[list["Citation"]]
+    include_turns: NotRequired[bool]
 
 
 class KnowledgeCitationsCheckOutput(TypedDict, total=False):
@@ -15689,6 +15743,7 @@ class CitationAnswer(TypedDict, total=False):
     reason: NotRequired[str]
     recheck: NotRequired[str]
     text_sha256: NotRequired[str]
+    discussion: NotRequired[Optional["DiscussionHit"]]
 
 
 class KnowledgeCorrectionsApplyInput(TypedDict, total=False):
@@ -16864,34 +16919,11 @@ class DiscussionDocument(TypedDict, total=False):
     next_turns_cursor: NotRequired[Optional[str]]
 
 
-class LowConfidenceSpan(TypedDict, total=False):
-    "Words a transcript's vendor heard with low confidence."
-
-    char_start: Required[int]
-    char_end: Required[int]
-    asr_confidence: Required[float]
-    offset_ms: NotRequired[int]
-
-
 class DiscussionParticipant(TypedDict, total=False):
     "A person who took part in a meeting or chat."
 
     name: Required[str]
     email: NotRequired[Optional[str]]
-
-
-class Turn(TypedDict, total=False):
-    "One turn of a meeting or chat: one speaker's contiguous speech, or one message."
-
-    turn_id: Required[int]
-    speaker: NotRequired[str]
-    offset_start_ms: NotRequired[Optional[int]]
-    offset_end_ms: NotRequired[Optional[int]]
-    recording_file: NotRequired[int]
-    said_at: NotRequired[Optional[str]]
-    permalink: NotRequired[str]
-    char_start: Required[int]
-    char_end: Required[int]
 
 
 class KnowledgeGrepInput(TypedDict, total=False):
@@ -18793,6 +18825,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     contains: NotRequired[Optional[str]]
     lexical_weight: NotRequired[float]
     narrow_spans: NotRequired[bool]
+    include_turns: NotRequired[bool]
     collapse_sections: NotRequired[bool]
     uri_prefix: NotRequired[list[str]]
     session_ids: NotRequired[list[str]]
@@ -18834,6 +18867,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     contains: NotRequired[Optional[str]]
     lexical_weight: NotRequired[float]
     narrow_spans: NotRequired[bool]
+    include_turns: NotRequired[bool]
     collapse_sections: NotRequired[bool]
     uri_prefix: NotRequired[list[str]]
     session_ids: NotRequired[list[str]]
@@ -18879,6 +18913,7 @@ class SearchHit(TypedDict, total=False):
     title: NotRequired[str]
     source_link: NotRequired[Optional[str]]
     source_modified_at: NotRequired[Optional[str]]
+    discussion: NotRequired[Optional["DiscussionHit"]]
     section_path: NotRequired[list[str]]
     section: NotRequired[str]
     lexical_score: NotRequired[float]
@@ -20568,6 +20603,7 @@ class KnowledgeSynthesizeInput(TypedDict, total=False):
     window_chars: NotRequired[int]
     max_answer_chars: NotRequired[int]
     max_windows: NotRequired[int]
+    include_turns: NotRequired[bool]
     include_hidden: NotRequired[bool]
 
 
@@ -20583,6 +20619,7 @@ class KnowledgeSynthesizeBody(TypedDict, total=False):
     window_chars: NotRequired[int]
     max_answer_chars: NotRequired[int]
     max_windows: NotRequired[int]
+    include_turns: NotRequired[bool]
     include_hidden: NotRequired[bool]
 
 
@@ -20612,6 +20649,7 @@ class CitedChunk(TypedDict, total=False):
     code_state: NotRequired[
         Literal["", "fresh", "moved", "changed", "unresolved", "missing", "unknown"]
     ]
+    discussion: NotRequired[Optional["DiscussionHit"]]
 
 
 class SynthesizeCalculation(TypedDict, total=False):
@@ -31146,6 +31184,7 @@ class SearchQueryInput(TypedDict, total=False):
     reviewed_only: NotRequired[bool]
     include_scoped: NotRequired[bool]
     page: NotRequired[str]
+    include_turns: NotRequired[bool]
 
 
 class SearchQueryBody(TypedDict, total=False):
@@ -31171,6 +31210,7 @@ class SearchQueryBody(TypedDict, total=False):
     reviewed_only: NotRequired[bool]
     include_scoped: NotRequired[bool]
     page: NotRequired[str]
+    include_turns: NotRequired[bool]
 
 
 class SearchQueryOutput(TypedDict, total=False):

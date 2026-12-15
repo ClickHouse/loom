@@ -471,3 +471,39 @@ async def test_a_short_page_adds_a_note_and_stays_out_of_provider_health(
     full = await _answer(["n"], top_k=2)
     assert [hit.source_uri for hit in full.results] == ["kb://a.md"]
     assert degradations.current() == []
+
+
+async def test_include_turns_reaches_the_discussion_attach(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a page's hits are not given their `discussion` after their documents are
+    read, or when the attach does not list every cited turn for `include_turns` or the
+    sentence window's turns for `narrow_spans`."""
+    from server.knowledge.api.models_knowledge import _SearchHit
+    from server.knowledge.app import discussion_hits, hit_documents
+
+    order: list[str] = []
+    attached: list[tuple[str, bool, bool]] = []
+
+    async def fill(org: str, hits: list[_SearchHit]) -> dict[Any, Any]:
+        order.append("fill")
+        return {}
+
+    async def attach(org: str, hits: Any, *, include_turns: bool, narrow: bool = False) -> None:
+        order.append("attach")
+        attached.append((org, include_turns, narrow))
+
+    monkeypatch.setattr(hit_documents, "fill", fill)
+    monkeypatch.setattr(discussion_hits, "attach_discussion", attach)
+    asked = KnowledgeSearchInput(org="o", namespace="n", query="q", include_turns=True)
+    await knowledge_search._documented(asked, [])
+    narrowed = asked.model_copy(update={"include_turns": False, "narrow_spans": True})
+    await knowledge_search._documented(narrowed, [])
+    assert order == ["fill", "attach", "fill", "attach"]
+    assert attached == [("o", True, False), ("o", False, True)]
+
+
+def test_include_turns_leaves_a_cursor_valid() -> None:
+    """`include_turns` changes what each hit lists, not which hits a page holds: a cursor
+    of a request without it pages one with it."""
+    asked = KnowledgeSearchInput(org="o", namespace="n", query="q")
+    turns = asked.model_copy(update={"include_turns": True})
+    assert knowledge_search._cursor_digest(asked) == knowledge_search._cursor_digest(turns)

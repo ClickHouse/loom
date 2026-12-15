@@ -641,3 +641,94 @@ def test_a_recalled_fact_carries_only_what_its_reader_acts_on(
     ]
     # 75 characters of label around the reader's own 630-character record
     assert len(lines[1]) == 75 + 630
+
+
+def _said(kind: str = "meeting", **fields: Any) -> Any:
+    from datetime import UTC, datetime
+
+    from server.knowledge.api.models_discussion import DiscussionHit, Turn
+
+    ben = Turn(
+        turn_id=1,
+        speaker="Ben",
+        offset_start_ms=754_000,
+        offset_end_ms=771_000,
+        said_at=datetime(2026, 11, 3, 14, 12, 5, tzinfo=UTC),
+        char_start=0,
+        char_end=30,
+    )
+    return DiscussionHit(
+        kind=kind,
+        title="Weekly sync",
+        item_time=datetime(2026, 11, 3, 14, 0, tzinfo=UTC),
+        time_precision="turn",
+        turns=[ben],
+        turn_count=2,
+        speakers=["Ben", "Ana"],
+        **fields,
+    )
+
+
+def _passage(uri: str, content: str, discussion: Any = None, **fields: Any) -> _SearchHit:
+    hit = _SearchHit(
+        namespace="ns",
+        chunk_idx=0,
+        tags=[],
+        distance=0.1,
+        similarity=0.9,
+        source_uri=uri,
+        content=content,
+        score=0.9,
+        **fields,
+    )
+    hit.discussion = discussion
+    return hit
+
+
+def test_a_meeting_passage_names_who_said_it_and_when() -> None:
+    """Fails when a pack line cited from a meeting leaves out the day it was said, its
+    speakers, the time and offset of its first turn or its link, or when the output's
+    `discussion` list does not match the line it describes."""
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import _PackState, _put_knowledge, _render_checked_pack
+
+    meeting = _said(recording_link="https://zoom.us/rec/share/xyz")
+    st = _PackState(ContextPackInput(org="o", namespace="ns", agent="a"), {})
+    _put_knowledge(
+        st,
+        [
+            _passage(
+                "https://api.zoom.us/v2/meetings/abc/recordings", "Ben: drop the cache", meeting
+            ),
+            _passage("kb://handbook", "deploy on tuesdays"),
+        ],
+    )
+    out = _render_checked_pack(st, None, None)
+    lines = st.sections["knowledge"].splitlines()
+    assert lines[0].startswith("speaker=: who speaks in the cited text")
+    assert lines[1] == (
+        "- [knowledge:ns/https://api.zoom.us/v2/meetings/abc/recordings source=knowledge "
+        "date=2026-11-03 speaker=Ben,Ana at=14:12Z offset=12:34 "
+        "link=https://zoom.us/rec/share/xyz] Ben: drop the cache"
+    )
+    assert lines[2] == "- [knowledge:ns/kb://handbook source=knowledge] deploy on tuesdays"
+    [entry] = out.discussion
+    assert (entry.section, entry.item_index) == ("knowledge", 0)
+    assert entry.citation == "knowledge:ns/https://api.zoom.us/v2/meetings/abc/recordings"
+    assert entry.discussion == meeting
+
+
+def test_a_meet_export_passage_links_its_drive_file() -> None:
+    """A Meet export has no recording link: its line links the Drive file the passage was
+    read from, and its entry names the document's title and the meeting's time."""
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import _PackState, _put_knowledge, _render_checked_pack
+
+    drive = "https://docs.google.com/document/d/1abc/edit"
+    export = _said().model_copy(update={"time_precision": "marker"})
+    st = _PackState(ContextPackInput(org="o", namespace="ns", agent="a"), {})
+    _put_knowledge(st, [_passage("gdrive://1abc", "Ben: ship it", export, source_link=drive)])
+    out = _render_checked_pack(st, None, None)
+    assert f" link={drive}] Ben: ship it" in st.sections["knowledge"]
+    [entry] = out.discussion
+    assert entry.discussion.title == "Weekly sync" and entry.discussion.item_time is not None

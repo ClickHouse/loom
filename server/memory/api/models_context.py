@@ -21,6 +21,7 @@ from pydantic import (
 
 from server.code.domain.event_coverage import EventCoverage, OutOfDateGap
 from server.core.naming import SENTINEL
+from server.knowledge.api.models_discussion import DiscussionHit
 from server.memory.api.models_common import IdentityName, _Identity
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.use_guidance import UseGuidance
@@ -232,6 +233,15 @@ class ContextUseGuidance(BaseModel):
     upstream_changed: bool | None = None
 
 
+class ContextDiscussion(BaseModel):
+    section: str
+    citation: str
+    item_index: int = Field(description="Zero-based item index within the rendered section.")
+    # Who said the passage the item cites and when: its meeting's or chat's fields and its
+    # first and last cited turns, their char ranges in the passage.
+    discussion: DiscussionHit
+
+
 class ContextPackOutput(BaseModel):
     # The (namespace, memory_key) of each stored row whose item line `rendered` still
     # holds, which the op records as served to the agent. Private, never on the wire.
@@ -254,6 +264,10 @@ class ContextPackOutput(BaseModel):
     use_guidance: list[ContextUseGuidance] = Field(
         default_factory=list,
         description="Guidance for the cited items retained in the rendered pack.",
+    )
+    discussion: list[ContextDiscussion] = Field(
+        default_factory=list,
+        description="Who said each retained item cited from a meeting or chat, and when.",
     )
     # Per-section details by name: source count, citations, whether it was cut, its
     # size, its token budget and fill ratio (above 1.0 means it was cut). The

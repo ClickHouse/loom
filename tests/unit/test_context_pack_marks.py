@@ -155,3 +155,23 @@ async def test_a_failed_marks_read_serves_the_pack_unknown(monkeypatch: pytest.M
     assert served[0].use_guidance.freshness.code == "unknown"
     # the note names the op that served the passages
     assert "context.pack: marks_unread (ConnectionError)" in degradations.current()
+
+
+async def test_a_pack_names_who_said_its_passages_from_the_rows_its_marks_read(
+    marked: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the pack's passages read their documents again for their speakers, or
+    when the marks' document read does not hand its rows to the attach: each pack path
+    (`current()`, `_fallback()`) marks its passages through `mark_passages`."""
+    from server.knowledge.app import discussion_hits
+
+    attached: list[tuple[list[str], list[tuple[str, str]], bool]] = []
+
+    async def attach(
+        org: str, hits: Any, *, include_turns: bool, narrow: bool = False, rows: Any = None
+    ) -> None:
+        attached.append(([h.source_uri for h in hits], sorted(rows), include_turns))
+
+    monkeypatch.setattr(discussion_hits, "attach_discussion", attach)
+    await _served(_passage("doc://a"), _passage("doc://b"))
+    assert attached == [(["doc://a", "doc://b"], [(NS, "doc://a"), (NS, "doc://b")], False)]

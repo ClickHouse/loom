@@ -956,6 +956,9 @@ type ConsolidationsListOutput = wire.ConsolidationsListOutput
 // ContextBlock is a model used by Loom operations.
 type ContextBlock = wire.ContextBlock
 
+// ContextDiscussion is a model used by Loom operations.
+type ContextDiscussion = wire.ContextDiscussion
+
 // ContextFetchInput is the request to context.fetch.
 type ContextFetchInput = wire.ContextFetchInput
 
@@ -1405,6 +1408,9 @@ type DirectoryPrefix = wire.DirectoryPrefix
 
 // DiscussionDocument is a model used by Loom operations.
 type DiscussionDocument = wire.DiscussionDocument
+
+// DiscussionHit is a model used by Loom operations.
+type DiscussionHit = wire.DiscussionHit
 
 // DiscussionParticipant is a model used by Loom operations.
 type DiscussionParticipant = wire.DiscussionParticipant

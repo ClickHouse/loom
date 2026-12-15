@@ -153,6 +153,11 @@ def holds(canonical: str, token: str) -> bool:
     )
 
 
+def token_start(token: str) -> int:
+    """Where in the canonical text the token's characters start."""
+    return int(token.split(":")[0])
+
+
 def token_length(token: str) -> int:
     """How many characters of canonical text the token names."""
     return int(token.split(":")[1])

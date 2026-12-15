@@ -1931,7 +1931,13 @@ def test_a_citation_from_own_namespace_into_namespace_a_is_unreadable(
     assert r.status_code == 200, r.text
     out = r.json()
     assert out["citations"] == [
-        {"verdict": "unchecked", "reason": "unreadable", "recheck": "", "text_sha256": ""}
+        {
+            "verdict": "unchecked",
+            "reason": "unreadable",
+            "recheck": "",
+            "text_sha256": "",
+            "discussion": None,
+        }
     ]
     assert out["reason_counts"] == {"unreadable": 1}
     assert not seed.leaked(r.text), f"{who}: {seed.leaked(r.text)}"

@@ -272,6 +272,11 @@ call. It is the same search with the identity explicit:
 | Repository docs and decisions | read under an `X-Loom-Code-Scope` connection          | not read: only an MCP connection sets a code scope                                                                                                                                                                        |
 | Kinds first                   | not in the tool's schema                              | `kinds_first` serves the first page's memory rows of the named kinds first, after the home fact that leads; the memory section's reader block reads it first, then rank order ([kinds](./memory/search-and-ask.md#kinds)) |
 
+A knowledge hit of a meeting or chat carries `discussion`: who said the passage and when
+([who said a passage](./knowledge.md#who-said-a-passage-of-a-meeting-or-chat)). `include_turns: true` lists every
+cited turn, up to 20, instead of the first and last; the MCP tool's schema does not name it, and its text prints the
+same `speaker=`, `at=`, `offset=` and `link=` labels in each hit's bracket, with one legend under the hits header.
+
 When the fan-out namespaces cannot be resolved, `all_mine` narrows to `namespace`; it never widens. Which namespaces
 count as the caller's, and the cap on how many are read, are in
 [Reading several namespaces](../concepts/identities-and-namespaces.md#reading-several-namespaces).
@@ -495,6 +500,10 @@ print(team.sections.get("taken_up_memories", ""))
 From the command line the same pack is `loom call context.pack query="can I deploy on Friday" namespace_scope=taken_up`.
 Over MCP the pack tool's listing leaves the field out, as it does `deadline_ms`; a call that sends it, to the tool or
 through `loom_op` with the operation's name, gets the section in `rendered`.
+
+A knowledge line cited from a meeting or chat is dated by the day its first cited turn was said and carries the
+same labels in its bracket; `discussion` lists, per such line, its `section`, `citation`, `item_index` and the hit's
+`discussion` ([who said a passage](./knowledge.md#who-said-a-passage-of-a-meeting-or-chat)).
 
 ### A pack of reviewed rows only
 

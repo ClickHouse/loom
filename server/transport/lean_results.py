@@ -469,6 +469,8 @@ def lean_knowledge_hits(section: Any, bodies: Any, home_ns: str = "") -> None:
             h.pop("noise", None)  # only a noise label reaches the model
         if not h.get("hidden"):
             h.pop("hidden", None)  # only a hidden-text label reaches the model
+        if h.get("discussion") is None:
+            h.pop("discussion", None)  # only a meeting's or chat's hit carries one
         if mode not in ("full", "unit"):
             h.pop("tags", None)
         if mode == "none":
