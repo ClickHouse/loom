@@ -7287,6 +7287,7 @@ type InboxCount struct {
 	Inbox     string           `json:"inbox"`
 	Status    string           `json:"status"`
 	BlockedOn *string          `json:"blocked_on,omitempty"`
+	ForMe     *bool            `json:"for_me,omitempty"`
 	N         int64            `json:"n"`
 	Oldest    Optional[string] `json:"oldest,omitempty"`
 }
@@ -17138,6 +17139,130 @@ type QuerySnapshot struct {
 	SchemaState  string `json:"schema_state"`
 }
 
+// QuestionAnswer is a model used by Loom operations.
+type QuestionAnswer struct {
+	Choice            *string          `json:"choice,omitempty"`
+	Label             *string          `json:"label,omitempty"`
+	Text              *string          `json:"text,omitempty"`
+	Note              *string          `json:"note,omitempty"`
+	AnsweredBy        *string          `json:"answered_by,omitempty"`
+	AnsweredVia       *string          `json:"answered_via,omitempty"`
+	AnsweredAt        Optional[string] `json:"answered_at,omitempty"`
+	DecisionKey       *string          `json:"decision_key,omitempty"`
+	DecisionNamespace *string          `json:"decision_namespace,omitempty"`
+	DecisionRecordID  *string          `json:"decision_record_id,omitempty"`
+}
+
+// QuestionAnswerInput is the request to question.answer.
+type QuestionAnswerInput struct {
+	Org        string  `json:"org"`
+	Namespace  string  `json:"namespace"`
+	Agent      *string `json:"agent,omitempty"`
+	QuestionID string  `json:"question_id"`
+	Choice     string  `json:"choice"`
+	Text       *string `json:"text,omitempty"`
+	Note       *string `json:"note,omitempty"`
+}
+
+// QuestionAnswerOutput is the response from question.answer.
+type QuestionAnswerOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	QuestionID  string             `json:"question_id"`
+	Status      string             `json:"status"`
+	Answer      QuestionAnswer     `json:"answer"`
+	Next        *string            `json:"next,omitempty"`
+}
+
+// QuestionAskInput is the request to question.ask.
+type QuestionAskInput struct {
+	Org               string            `json:"org"`
+	Namespace         string            `json:"namespace"`
+	Agent             *string           `json:"agent,omitempty"`
+	RunID             *string           `json:"run_id,omitempty"`
+	Question          *string           `json:"question,omitempty"`
+	Context           *string           `json:"context,omitempty"`
+	Options           *[]QuestionOption `json:"options,omitempty"`
+	Recommended       *string           `json:"recommended,omitempty"`
+	RecommendedReason *string           `json:"recommended_reason,omitempty"`
+	Links             *QuestionLinks    `json:"links,omitempty"`
+	To                *string           `json:"to,omitempty"`
+	Deadline          Optional[string]  `json:"deadline,omitempty"`
+	Force             *bool             `json:"force,omitempty"`
+	QuestionID        *string           `json:"question_id,omitempty"`
+	IdempotencyKey    *string           `json:"idempotency_key,omitempty"`
+	WaitSeconds       *int64            `json:"wait_seconds,omitempty"`
+}
+
+// QuestionAskOutput is the response from question.ask.
+type QuestionAskOutput struct {
+	IgnoredArgs *[]string                `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string       `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                    `json:"mirrored,omitempty"`
+	Degraded    *[]string                `json:"degraded,omitempty"`
+	QuestionID  string                   `json:"question_id"`
+	Inbox       *string                  `json:"inbox,omitempty"`
+	RunID       string                   `json:"run_id"`
+	AddressedTo *string                  `json:"addressed_to,omitempty"`
+	Status      string                   `json:"status"`
+	Precedents  *[]QuestionPrecedent     `json:"precedents,omitempty"`
+	Answer      Optional[QuestionAnswer] `json:"answer,omitempty"`
+	RunEnded    *bool                    `json:"run_ended,omitempty"`
+	Next        *string                  `json:"next,omitempty"`
+	WaitedMs    *int64                   `json:"waited_ms,omitempty"`
+}
+
+// QuestionCount is a model used by Loom operations.
+type QuestionCount struct {
+	Namespace string           `json:"namespace"`
+	Inbox     string           `json:"inbox"`
+	ForMe     bool             `json:"for_me"`
+	N         int64            `json:"n"`
+	Oldest    Optional[string] `json:"oldest,omitempty"`
+}
+
+// QuestionLinks is a model used by Loom operations.
+type QuestionLinks struct {
+	Files    *[]string `json:"files,omitempty"`
+	PrNumber *int64    `json:"pr_number,omitempty"`
+	Urls     *[]string `json:"urls,omitempty"`
+}
+
+// QuestionOption is a model used by Loom operations.
+type QuestionOption struct {
+	ID    string  `json:"id"`
+	Label string  `json:"label"`
+	Why   *string `json:"why,omitempty"`
+}
+
+// QuestionPrecedent is a model used by Loom operations.
+type QuestionPrecedent struct {
+	MemoryKey     string   `json:"memory_key"`
+	Namespace     string   `json:"namespace"`
+	Scenario      *string  `json:"scenario,omitempty"`
+	Outcome       *string  `json:"outcome,omitempty"`
+	Similarity    *float64 `json:"similarity,omitempty"`
+	DecisionMaker *string  `json:"decision_maker,omitempty"`
+	AnsweredVia   *string  `json:"answered_via,omitempty"`
+	AddressedTo   *string  `json:"addressed_to,omitempty"`
+	MadeAt        *string  `json:"made_at,omitempty"`
+}
+
+// QuestionSummary is a model used by Loom operations.
+type QuestionSummary struct {
+	QuestionID     string                   `json:"question_id"`
+	Title          string                   `json:"title"`
+	Status         string                   `json:"status"`
+	Inbox          string                   `json:"inbox"`
+	InboxNamespace string                   `json:"inbox_namespace"`
+	AddressedTo    *string                  `json:"addressed_to,omitempty"`
+	AskedAt        string                   `json:"asked_at"`
+	Deadline       *string                  `json:"deadline,omitempty"`
+	Answer         Optional[QuestionAnswer] `json:"answer,omitempty"`
+}
+
 // Ratio is a model used by Loom operations.
 type Ratio struct {
 	Num int64 `json:"num"`
@@ -17647,6 +17772,7 @@ type RunGetOutput struct {
 	Intents         *[]IntentView          `json:"intents,omitempty"`
 	IntentsExpired  *bool                  `json:"intents_expired,omitempty"`
 	Code            *RunCode               `json:"code,omitempty"`
+	Questions       *[]QuestionSummary     `json:"questions,omitempty"`
 }
 
 // RunGradeInput is the request to run.grade.
@@ -19502,19 +19628,22 @@ type TaskCompleteOutput = TaskOutput
 
 // TaskCountsInput is the request to task.counts.
 type TaskCountsInput struct {
-	Org       string           `json:"org"`
-	Namespace string           `json:"namespace"`
-	Agent     *string          `json:"agent,omitempty"`
-	Inbox     Optional[string] `json:"inbox,omitempty"`
+	Org                string           `json:"org"`
+	Namespace          string           `json:"namespace"`
+	Agent              *string          `json:"agent,omitempty"`
+	Inbox              Optional[string] `json:"inbox,omitempty"`
+	QuestionNamespaces *[]string        `json:"question_namespaces,omitempty"`
 }
 
 // TaskCountsOutput is the response from task.counts.
 type TaskCountsOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Counts      []InboxCount       `json:"counts"`
+	IgnoredArgs            *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean             *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored               *bool              `json:"mirrored,omitempty"`
+	Degraded               *[]string          `json:"degraded,omitempty"`
+	Counts                 []InboxCount       `json:"counts"`
+	Questions              *[]QuestionCount   `json:"questions,omitempty"`
+	QuestionNamespacesRead *[]string          `json:"question_namespaces_read,omitempty"`
 }
 
 // TaskCreateInput is the request to task.create.
@@ -19658,6 +19787,7 @@ type TaskListInput struct {
 	Limit       *int64           `json:"limit,omitempty"`
 	Fields      *[]string        `json:"fields,omitempty"`
 	NewestFirst *bool            `json:"newest_first,omitempty"`
+	ForMe       *bool            `json:"for_me,omitempty"`
 }
 
 // TaskListOutput is the response from task.list.

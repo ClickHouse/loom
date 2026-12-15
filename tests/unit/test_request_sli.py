@@ -1393,6 +1393,15 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A worker registration the op's gate admitted the caller to read: list and
         # inspect show it either way; this picks whether its binding is shown.
         ("server/knowledge/app/sources.py", "_role", never),
+        # A document is served either way; this picks what a writer reads of its drafts:
+        # the other authors' drafts, the marks an open draft clears and what publishing
+        # the named draft does. An unread writer check marks where it alone withholds the
+        # draft the caller named.
+        ("server/knowledge/app/drafts.py", "get_reads", cond),
+        # The namespaces of the other runs that touch a run's files, which Loom adds on its
+        # own: the intent is recorded either way, and an overlap in one the caller may not
+        # read is left out.
+        ("server/tasks/app/run_intent.py", "_readable", never),
         # The SQL users whose grant covers a namespace are listed either way; this picks
         # whether their names are shown.
         ("server/insights/app/sql_access.py", "handle_insights_sql_access", never),

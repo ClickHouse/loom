@@ -5852,6 +5852,51 @@ full stop covers it.
      blame it runs in process writes none), so a rollback leaves nothing behind. The
      mixed-version gate does not check this rule.
 
+304. **Instance transfers as jobs** (no migration; `loom.jobs`, kind `instance_transfer`):
+     under the Postgres authority N queues a transfer as a job, runs it under the job's
+     claim and fences each of its writes by the job's token, and writes no row of
+     `loom.instance_transfers`. Before a process of N serves, its boot moves each transfer
+     the ledger holds into a job of its id, as its latest version stood, and then deletes
+     its ledger rows (`server/identity/app/transfers_boot.py`), one boot at a time under a
+     Postgres lock; a job that exists is kept. N-1 queues and runs transfers in the ledger
+     under a KeeperMap lease and would neither see N's jobs nor be fenced by them: N is the
+     first release after 1.4, whose upgrade is a full stop, so no N-1 process serves beside
+     it, and the move ends before the first process of N serves. An erasure that N runs
+     before then, from the CLI during the stop, reads the ledger and refuses while it holds
+     a transfer the erasure drops: it would find no job to delete, and the boot would move
+     the transfer's map and result into a job no org row finds. A deployment moved from the
+     ClickHouse authority has its transfers moved at its first boot under the Postgres
+     authority. Under the ClickHouse authority nothing changes. A rollback is the full
+     stop's restore: N-1 reads the ledger the backup holds.
+     `tests/integration/test_instance_transfers_pg.py` and
+     `tests/integration/test_instance_transfers_ch.py` check the move, the erasure's
+     refusal before it, and that no other path of N reads the ledger; the mixed-version gate
+     does not check this rule.
+
+305. **Questions are served by N only** (the task kind `question`, `questions-` inboxes;
+     migration `248_tasks_question_columns.sql`): N-1 answers 404 to `question.ask` and
+     `question.answer`. ClickHouse computes the `q_run_namespace`, `q_run_id` and
+     `q_addressed_to` columns of `loom.tasks` on every insert, N-1's included, and neither
+     build names them in an insert. N-1 does not reserve the kind: its `task.create` posts
+     a task of kind `question`, which `question.answer` and a poll answer 404 unless its
+     brief is the version-1 brief `question.ask` writes, and N-1 lets an owner-side writer
+     edit, unblock, reopen or move a question, each of which N refuses. A question N-1
+     unblocked reads `open` and `question.answer` still answers it. N-1's `inbox.register`
+     does not reserve the `questions-` names, so an admin can register another
+     namespace's question inbox on N-1, and that namespace's questions asked without `to`
+     then answer 409 `QUESTION_INBOX_TAKEN`. N-1 names `task.list`
+     `for_me` and `task.counts` `question_namespaces` in `ignored_args`, so it lists every
+     question of an inbox and counts none per namespace; `APPLIED_FIELDS` names both, so the
+     SDKs raise `NotAppliedError`, and N-1's `task.counts` rows carry no `for_me`, which a
+     client reads as true. N-1's user erasure runs `tasks.reminder_delete`, which deletes
+     reminders and misses questions:
+     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes the
+     questions in each erased user's scope. A rollback leaves the question tasks, which
+     N-1 serves as ordinary tasks of their inbox, and the decisions their answers
+     recorded. `tests/unit/test_task_question_guards.py` and
+     `tests/unit/test_task_question_columns.py` check N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

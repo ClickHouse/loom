@@ -671,6 +671,7 @@ extraction that fails outright is not a drop: `set_from_messages` answers 502
 | `loom.run.intent.overlaps` | counter | the overlaps `run.intent` answered, by `kind` (`same_path`, `same_symbol`, `radius`) and `tier` (`full`: the other run shown in full); a run in a namespace the caller does not read is never counted                                                                                                               |
 | `loom.run.links.resolved`  | counter | the pending run commits the `code_pr_history` worker resolved, by `source` (`explicit`, `trailer`, `branch`, `sha`, `direct`); none while runs report commits means the resolver is failing                                                                                                                         |
 | `loom.code_why.verdict`    | counter | the `code.why` answers, by `verdict` (`found`, `no_readable_run`, `unknown`) and `hidden_linked` (`true` when a run linked to the lines was left out for the caller; never in the answer); a high share of `no_readable_run` with `hidden_linked` means runs sit in namespaces their readers' teammates cannot read |
+| `loom.question.events`     | counter | question events, by `event` (`asked`, `settled`, `answered`, `dismissed`, `expired_read`, `poll_inbox_miss`) and `answered_via` on `answered`; a rising `poll_inbox_miss` means clients poll without the `inbox` the ask answered, and each such poll reads every task of the org                                   |
 
 ### Backlogs and process state
 

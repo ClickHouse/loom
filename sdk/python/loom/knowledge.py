@@ -410,6 +410,8 @@ class KnowledgeClient:
         include_hidden: bool = False,
         include_turns: bool = False,
         turns_cursor: str | None = None,
+        draft: Literal["mine"] | None = None,
+        draft_id: str | None = None,
     ) -> dict[str, Any] | None:
         """Fetch a single document by source_uri. Returns None when missing, unless a
         live document replaces the address (a rename): then the answer, with
@@ -437,7 +439,15 @@ class KnowledgeClient:
         `known_as_of` or `revision` (`PAST_TIME_UNSUPPORTED`: turns are read as the
         document is now) and with `lines` (turn ranges count the whole text), and
         `turns_cursor` without `include_turns`. Raises `NotAppliedError` when the server
-        that answered does not know `include_turns`."""
+        that answered does not know `include_turns`.
+
+        `draft="mine"` also returns your open draft of the document with its text, in the
+        answer's `draft`. `draft_id` (36 characters, from the answer's `your_draft` or
+        `drafts`, or from `list`) returns that draft with its text to a writer of the
+        namespace or its author; an id that names no draft you may read answers
+        `draft: None`. A deleted document's draft comes in an answer with `found: False`.
+        A read with `known_as_of` or `revision` serves no draft. Raises `NotAppliedError`
+        when the server that answered knows neither field."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
@@ -455,9 +465,14 @@ class KnowledgeClient:
             payload["include_turns"] = True
         if turns_cursor is not None:
             payload["turns_cursor"] = turns_cursor
+        if draft is not None:
+            payload["draft"] = draft
+        if draft_id is not None:
+            payload["draft_id"] = draft_id
         result = await self._agent.transport.post("/v1/knowledge.get", payload)
         at_a_time = known_as_of is not None or revision is not None
-        if not result.get("found") and not at_a_time and not result.get("replaced_by"):
+        answers = at_a_time or result.get("replaced_by") or result.get("draft")
+        if not result.get("found") and not answers:
             return None
         return result
 

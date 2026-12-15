@@ -35,6 +35,7 @@ from server.memory.api.models_common import IdentityName, version_number
 from server.memory.api.models_decision import DecisionRow
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
+from server.tasks.api.models_question import QuestionSummary
 from server.tasks.domain.budgets import BudgetKind
 from server.tasks.domain.intents import (
     INTENT_DIFF_CHARS,
@@ -1054,6 +1055,10 @@ class RunGetOutput(BaseModel):
     # The commits and pull requests the run produced, and why each pending commit is
     # pending; empty when they cannot be read (`run_get: code_failed` in `degraded`).
     code: RunCode = Field(default_factory=RunCode)
+    # The questions the run asked a person (question.ask), newest first, at most 50; a
+    # question waiting in a namespace you cannot read is left out. Empty when they cannot
+    # be read (`run_get: questions_failed` in `degraded`).
+    questions: list[QuestionSummary] = Field(default_factory=list)
 
 
 class RunActiveInput(BaseModel):

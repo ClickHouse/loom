@@ -65,7 +65,7 @@ LINK_GROUP_COLUMNS = """pr_number, namespace, run_id,
        if(minIf(presence = 'on', source != 'trailer') = 1, 'on', 'off') AS link_presence"""
 # not a setting: a call's shas and the run's markers come first; the resolver links the rest
 RUN_LINKS_LIMIT = 1000
-# not a setting: the runs page tells clients run.get reads the run's oldest 500 links
+# not a setting: the runs docs tell clients `run.get` reads the run's oldest 500 links
 FOR_RUN_LIMIT = 500
 # not a setting: a page; the cursor carries the rest to the next pass
 PENDING_BATCH = 500
@@ -73,7 +73,7 @@ PENDING_BATCH = 500
 MARKERS_LIMIT = 5000
 # not a setting: a call's PR numbers, at most 50 a history page, have a handful of runs each
 PR_RUNS_LIMIT = 5000
-# not a setting: a blame passes a few hundred commits, and a run pushes several of them
+# not a setting: `code.why` passes at most `MAX_UNMAPPED_COMMITS` commits, a few runs each
 DIRECT_RUNS_LIMIT = 500
 # The pending scan's FINAL: every version of a key keeps its first `recorded_at`, so no key
 # spans two partitions.
