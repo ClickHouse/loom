@@ -802,7 +802,7 @@ def test_a_preview_writes_no_row_no_state_and_no_audit_entry(
     assert asked.status_code == 200, asked.text[:300]
 
     def audited() -> dict[str, list[tuple[Any, ...]]] | None:
-        # An op's audit row is inserted after its answer: both calls' rows land first.
+        # An op's audit row is written at the next async insert flush, after its answer.
         written = _written(ch_client, org)
         events = {event for event, _request in written["audit"]}
         return written if {ASSIGN, "knowledge.source.sync_now"} <= events else None
