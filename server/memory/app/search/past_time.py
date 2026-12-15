@@ -114,6 +114,9 @@ def asked(op: str, input: Any) -> Instants | None:
             "min_similarity": getattr(input, "min_similarity", None) is not None,
             "min_body_chars": getattr(input, "min_body_chars", 0),
             "source_span_chars": input.source_span_chars,
+            # A window dates today's rows; a search at another time reads versions.
+            "since": getattr(input, "since", None) is not None,
+            "until": getattr(input, "until", None) is not None,
         },
     )
 

@@ -4064,6 +4064,12 @@
           "type": "integer",
           "description": "Mirrored reads require a complete listing and group observation within this many seconds; missing or older evidence admits nobody."
         },
+        "knowledge_source_governance_behind_interval_seconds": {
+          "default": 30,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds the source governance worker waits after a pass that left work it could do at once (what a released legal hold let go beyond one pass's share); a pass with nothing left waits the worker's 900 s interval."
+        },
         "knowledge_source_max_documents": {
           "default": 50000,
           "maximum": 200000,

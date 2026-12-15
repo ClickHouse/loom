@@ -11,24 +11,26 @@ import {
   type MemoryListEntry,
   type MemoryListResponse,
   type SearchHit,
+  type WhoAmI,
 } from "../api";
-import { endUserToken, tokenReadScope } from "../views/assistant/tokenScope";
+import { memoryReadLimits } from "./readScope";
 import { SENTINEL_AGENTS } from "./format";
 
 /** Keyword matches a search shows ahead of the ranked hits (a viewer's list page is 100). */
 export const KEYWORD_PAGE = 100;
 
 /** Whether a row carries a stored writer tuple: a server that predates the fields, the `*`
- *  wildcard and a chunk without them do not. A `-` or `_shared` writer is stored, so a listed
- *  row and its search hit share one identity (`rowIdOf`) even though nothing acts as it. */
+ *  wildcard and a chunk without them do not. Even a namespace-wide or shared row
+ *  and its search hit share one identity (`rowIdOf`). */
 export function hasWriterTuple(r: { agent?: string; user_id?: string; session_id?: string }): boolean {
   return Boolean(r.agent && r.agent !== "*" && r.user_id && r.session_id);
 }
 
-/** Whether a row names a writer a viewer can inspect or act as: a tuple whose agent is neither
- *  a sentinel nor `_shared`. */
+/** A row under agent `-` may still belong to a particular user or session.
+ *  Only namespace-wide and shared rows open by key without a writer. */
 export function namesWriter(r: { agent?: string; user_id?: string; session_id?: string }): boolean {
-  return hasWriterTuple(r) && !SENTINEL_AGENTS.has(r.agent as string) && r.agent !== "_shared";
+  if (!hasWriterTuple(r) || r.agent === "_shared") return false;
+  return r.agent !== "-" || r.user_id !== "-" || r.session_id !== "-";
 }
 
 /** The pages of one list read, until the list ends or `MAX_PAGES` are read. The server may
@@ -60,6 +62,28 @@ export async function* listPages(
   }
 }
 
+/** memory.list treats a missing id as "-" unless the server fills in an end user's pin.
+ *  A wildcard spans one axis. An empty string means the caller must name that id first. */
+export function memoryListScope(
+  token: string | null,
+  known: Pick<Identity, "user_id" | "session_id">,
+  whoami: WhoAmI | null,
+) {
+  const { readScope, readUserId, pinned } = memoryReadLimits(token, whoami);
+  const named = (id?: string) => (id && id !== "*" && id !== "-" ? id : "");
+  const user_id = pinned ? (readUserId ?? undefined) : readScope ? named(known.user_id) : "*";
+  const session_id = readScope === "own_session" ? named(known.session_id) : "*";
+  return { user_id, session_id };
+}
+
+/** Ranked search already spans unnamed users and sessions. */
+export function searchReadIds({ user_id, session_id }: Identity) {
+  return {
+    ...(user_id && user_id !== "*" ? { user_id } : {}),
+    ...(session_id && session_id !== "*" ? { session_id } : {}),
+  };
+}
+
 export type SearchWriter = Pick<SearchHit, "namespace" | "agent" | "user_id" | "session_id">;
 
 /** Older search responses name the agent but may omit its user or session. */
@@ -69,19 +93,16 @@ export async function resolveSearchWriter(
   signal: AbortSignal,
 ): Promise<SearchWriter | undefined> {
   const { agent, user_id, session_id } = hit;
-  if (!agent || SENTINEL_AGENTS.has(agent) || agent === "_shared" || hit.memory_key.startsWith("chunk:")) return;
+  if (hit.memory_key.startsWith("chunk:")) return;
   if (namesWriter(hit)) return hit;
+  if (!agent || SENTINEL_AGENTS.has(agent) || agent === "_shared") return;
   // A hit that names no writer is told from a namesake only by its revision: without one, or
   // against a row at another revision, it stays a preview.
   if (!hit.version_text) return;
 
-  // A token that narrows reads is refused the `*` wildcard (`resolve_read_filters`): send the
-  // pinned user, and give up when no user (or, for an own-session token, no session) is known.
-  const scope = tokenReadScope(storedToken());
-  // An end-user token is pinned by its issuer, which its claims do not name: leave the user
-  // out and the server fills in the pinned one (it refuses `*`).
-  const uid = user_id || scope?.readUserId || (endUserToken(storedToken()) ? undefined : scope?.readScope ? "" : "*");
-  const sid = session_id || (scope?.readScope === "own_session" ? "" : "*");
+  const scope = memoryListScope(storedToken(), identity, useStore.getState().whoami);
+  const uid = user_id || scope.user_id;
+  const sid = session_id || scope.session_id;
   if (uid === "" || !sid) return;
 
   const namespace = hit.namespace || identity.namespace;

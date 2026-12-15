@@ -2,7 +2,7 @@
 // in that view's chunk and the shell evaluates only the functions it calls. Importers
 // still import from `api.ts`.
 import { post } from "../api";
-import type { Coverage, Identity } from "../api";
+import type { Coverage, DecisionOrigin, Identity } from "../api";
 
 // ---------------------------------------------------------------------------
 // Run ledger: one row per agent execution — goal → recalled → used → written → cost → outcome. Wire shapes mirror server/tasks/api/models_run.py.
@@ -174,7 +174,11 @@ export interface RunDecision {
   alternatives: string[];
   decision_maker: string;
   run_id?: string;
+  /** When the decision was made: a meeting or chat decision's said time (its `valid_at`),
+   *  else when it was recorded. */
   made_at: string;
+  /** Where the decision came from; absent from a server that predates it. */
+  origin?: DecisionOrigin;
   answered_via?: string;
   addressed_to?: string;
 }

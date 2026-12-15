@@ -3055,6 +3055,10 @@ class KnowledgeSettings(BaseModel):
     # at three quarters of it. At least 180: 90 for the sync, then 60 of read time for
     # one document's extraction and 30 for its writes before the deadline.
     knowledge_source_sync_max_pass_seconds: int = Field(default=600, ge=180)
+    # Seconds the source governance worker waits after a pass that left work it could do
+    # at once (what a released legal hold let go beyond one pass's share); a pass with
+    # nothing left waits the worker's 900 s interval.
+    knowledge_source_governance_behind_interval_seconds: int = Field(default=30, ge=1)
     # Documents one pass fetches, writes, retires or mines for decisions across the
     # namespace sources; the rest wait for the next pass. Also the documents the turns a
     # sync request starts may fetch, write or retire in one sync interval, all of them

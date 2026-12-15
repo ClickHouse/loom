@@ -274,6 +274,27 @@ describe("QuestionPanel", () => {
     expect(vi.mocked(listPrecedents).mock.calls[0][1].topK).toBe(4);
   });
 
+  it("dates a meeting precedent by when it was said and a recorded one by when it was decided", async () => {
+    vi.mocked(listPrecedents).mockResolvedValue({
+      precedents: [
+        {
+          ...DECISION,
+          memory_key: "decision/meeting",
+          outcome: "Ship the export on Friday",
+          origin: "meeting",
+          made_at: "2026-11-03T14:12:34Z",
+          similarity: 0.9,
+        },
+        { ...DECISION, memory_key: "decision/recorded", origin: "recorded", similarity: 0.8 },
+      ],
+      ignoredArgs: [],
+    });
+    mount(question());
+    const precedents = sectionOf("Precedents");
+    expect(await within(precedents).findByText("Said Nov 3, 2026")).toBeInTheDocument();
+    expect(within(precedents).getByText("Decided Sep 20, 2026")).toBeInTheDocument();
+  });
+
   it("an agent's answer names its maker once, and none when the decision can't be read", async () => {
     vi.mocked(readDecision).mockResolvedValue({ ...DECISION, decision_maker: "process:sa:factory-a1b2c3" });
     mount(answered({ answered_via: "mcp" }));

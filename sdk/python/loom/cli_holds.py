@@ -3,7 +3,7 @@
   loom holds place --namespace eng --reason "Matter 2026-14" --source weekly-planning [--document ADDRESS]... [--dry-run]
   loom holds update H-7 --namespace eng [--add-source N]... [--remove-source N]... [--add-document ADDRESS]... [--remove-document ADDRESS]... [--reason "..."] [--dry-run] [--confirm H-7 --preview-sha256 H]
   loom holds release H-7 --namespace eng [--dry-run] [--confirm H-7 --preview-sha256 H]
-  loom holds show H-7 --namespace eng [--documents] [--limit N] [--cursor C]
+  loom holds show H-7 --namespace eng [--documents] [--waiting] [--if-removed-source N]... [--if-removed-document ADDRESS]... [--limit N] [--cursor C]
   loom holds list --namespace eng [--all-namespaces] [--include-released] [--limit N] [--cursor C]
 
 A legal hold keeps a source's documents, or named documents, from being deleted or moved
@@ -11,7 +11,9 @@ until a namespace admin releases it. Releasing it, or removing a target, lets de
 erasures that waited start within 15 minutes, and they cannot be undone. When something
 waits, --dry-run prints what would run and the exact command that applies it, with the hold
 id and the preview's hash; at a terminal the command previews and asks for the hold id
-instead. When nothing waits, update and release apply at once.
+instead. When nothing waits, update and release apply at once. show --waiting lists the
+documents whose deletion waits on a hold, and with --if-removed-source or
+--if-removed-document, those that removing these targets lets go.
 The sources a hold can name, and adding one, are the server CLI's `loom knowledge source`
 (`loom knowledge source list --namespace eng`).
 --json prints the operation's answer on stdout and every other line (a preview, the
@@ -207,6 +209,26 @@ def add_parser(sub: Any) -> None:
     show.add_argument("hold_id", metavar="H-N", help="the hold")
     _common(show)
     _flag(show, "--documents", switch=True, help="list the documents the hold covers")
+    _flag(
+        show,
+        "--waiting",
+        switch=True,
+        help="only documents whose deletion waits on a legal hold (implies --documents)",
+    )
+    _flag(
+        show,
+        "--if-removed-source",
+        metavar="NAME",
+        default=[],
+        help="list what removing this source from the hold lets go (repeatable)",
+    )
+    _flag(
+        show,
+        "--if-removed-document",
+        metavar="ADDRESS",
+        default=[],
+        help="list what removing this document from the hold lets go (repeatable)",
+    )
     _flag(show, "--limit", type=int, metavar="N", default=100, help="documents per page (1-500)")
     _flag(show, "--cursor", metavar="C", help="the next page, as the last one printed it")
 
@@ -347,8 +369,18 @@ def render_hold(hold: Mapping[str, Any], namespace: str) -> list[str]:
     lines = [head]
     if targets:
         lines.append("Targets: " + "; ".join(targets))
-    lines.append(f"Covers {_plural(hold.get('documents', 0), 'document')}")
+    covers = f"Covers {_plural(hold.get('documents', 0), 'document')}"
+    if waiting := _waiting(hold.get("deferred_deletions")):
+        covers += f" · waiting deletions: {sum(waiting.values())} ({_counts(waiting)})"
+    lines.append(covers)
     return lines
+
+
+def _waiting(counts: object) -> dict[str, int]:
+    """A hold's waiting deletions by cause, without the causes at 0."""
+    if not isinstance(counts, Mapping):
+        return {}
+    return {str(c): int(n) for c, n in counts.items() if isinstance(n, int) and n > 0}
 
 
 def _kept_clause(would_run: Mapping[str, Any]) -> str:
@@ -464,10 +496,29 @@ def list_line(hold: Mapping[str, Any]) -> str:
 
 
 def document_line(doc: Mapping[str, Any]) -> str:
+    """One held document: address, title, item time, then why its deletion waits and
+    the other holds that keep it after this one is released."""
     cells = [_line(doc.get("source_uri")), _line(doc.get("title") or "-")]
     if doc.get("item_time"):
         cells.append(_when(doc["item_time"]))
+    if cause := doc.get("deferred_cause"):
+        cells.append(_line(cause_words(str(cause))))
+    if also := [_line(h) for h in doc.get("also_held_by") or []]:
+        cells.append(f"stays under {', '.join(also)}")
     return " · ".join(cells)
+
+
+def list_command(args: argparse.Namespace) -> str:
+    """The command that lists the documents a release or a removal lets go: `show
+    --documents --waiting`, with an `--if-removed-*` flag per removed target."""
+    words = ["loom", "holds", "show", hold_label(args)]
+    words += [*cli_output.option("--namespace", args.namespace), "--documents", "--waiting"]
+    if args.holds_cmd == "update":
+        for source in args.remove_source:
+            words += cli_output.option("--if-removed-source", source)
+        for document in args.remove_document:
+            words += cli_output.option("--if-removed-document", document)
+    return cli_output.printed_command(words, cli_output.session_words(args))
 
 
 # ---------------------------------------------------------------- requests
@@ -497,7 +548,13 @@ def _body(args: argparse.Namespace) -> dict[str, Any]:
         )
     body: dict[str, Any] = {"hold_id": args.hold_id}
     if cmd == "show":
-        return _paged(args, {**body, "documents": args.documents})
+        removed = _targets(args.if_removed_source, args.if_removed_document)
+        body["documents"] = bool(args.documents or args.waiting or removed)
+        if args.waiting:
+            body["waiting_only"] = True
+        if removed:
+            body["if_removed"] = removed
+        return _paged(args, body)
     if cmd == "update":
         body.update(
             add_targets=_targets(args.add_source, args.add_document),
@@ -539,6 +596,11 @@ def _print(args: argparse.Namespace, lines: Sequence[str]) -> None:
     print("\n".join(lines), file=_text_out(args))
 
 
+def _list_them(args: argparse.Namespace, would_run: Mapping[str, Any]) -> list[str]:
+    """`List them with:` and the command, when a preview lets something run."""
+    return [] if _empty(would_run) else [f"List them with: {list_command(args)}"]
+
+
 def _dry_run_tail(args: argparse.Namespace, would_run: Mapping[str, Any] | None) -> list[str]:
     verb = {"place": "Place", "update": "Apply", "release": "Release"}[args.holds_cmd]
     return [
@@ -560,7 +622,9 @@ def _render(args: argparse.Namespace, answer: Mapping[str, Any]) -> list[str]:
         return lines
     if cmd == "show":
         lines = render_hold(hold, namespace)
-        if not args.documents:
+        if not (
+            args.documents or args.waiting or args.if_removed_source or args.if_removed_document
+        ):
             read = ["loom", "holds", "show", hold_label(args)]
             read += [*cli_output.option("--namespace", args.namespace), "--documents"]
             session = cli_output.session_words(args)
@@ -584,7 +648,7 @@ def _render(args: argparse.Namespace, answer: Mapping[str, Any]) -> list[str]:
         if cmd == "update" and not (args.remove_source or args.remove_document):
             lines = [f"Would cover {_cover_line(hold)}"]
         else:
-            lines = preview_lines(args, hold, would_run)
+            lines = [*preview_lines(args, hold, would_run), *_list_them(args, would_run)]
         return [*lines, *_dry_run_tail(args, would_run)]
     if cmd == "update" and not answer.get("changed"):
         return [f"{hold_label(args)} in {namespace} already reads so; nothing was changed."]
@@ -602,7 +666,10 @@ def _confirm_at_terminal(
     """Preview the change, ask for the hold id, and apply it with the preview's hash."""
     preview = asyncio.run(_call(args, base_url, {**body, "dry_run": True}))
     would_run = preview.get("would_run") or {}
-    _print(args, preview_lines(args, preview.get("hold") or {}, would_run))
+    _print(
+        args,
+        [*preview_lines(args, preview.get("hold") or {}, would_run), *_list_them(args, would_run)],
+    )
     # The preview's notes (fields not applied, parts unread) come before the person confirms.
     cli_output.print_notes(preview)
     verb = "release" if args.holds_cmd == "release" else "apply"

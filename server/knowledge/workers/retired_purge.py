@@ -115,9 +115,10 @@ from server.core.ch import set_query_tag
 from server.core.datetimes import naive_utc_now
 from server.core.past_time import record_bound_ns
 from server.core.repo_base import _CHClient, _default_client
-from server.knowledge.app import drafts
+from server.knowledge.app import drafts, legal_holds
 from server.knowledge.app.restore import RESTORE_WINDOW
 from server.knowledge.domain.anchor_check import CURSOR_NS
+from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.store import discussion_turns, document_purge, documents
 from server.knowledge.store import document_drafts as drafts_store
 from server.knowledge.store import retired_purge as store
@@ -255,22 +256,33 @@ async def _purge_namespace(
     keys: list[Key],
     bounds: _Bounds,
     result: Purged,
+    *,
+    held: bool = False,
 ) -> bool:
     """Delete the namespace's versions of this batch that may go: their chunks, their
-    postings, then their retirement rows. False when the pass's delete statements ran
-    out before the last of them; `result.after` is then the last key whose deletes were
+    postings, then their retirement rows; with `held` (the namespace has an active legal
+    hold) none of a held document. False when the pass's delete statements ran out
+    before the last of them; `result.after` is then the last key whose deletes were
     sent."""
     uris = sorted({k[3] for k in keys})
     purgeable: dict[str, store.Purgeable] = {}
-    for addresses in ch_params.chunks(uris):
-        purgeable |= await store.purgeable_documents(
-            ch,
-            org,
-            namespace,
-            addresses,
-            deleted_before=bounds.deleted_before,
-            written_before=bounds.written_before,
-        )
+    try:
+        for addresses in ch_params.chunks(uris):
+            purgeable |= await store.purgeable_documents(
+                ch,
+                org,
+                namespace,
+                addresses,
+                deleted_before=bounds.deleted_before,
+                written_before=bounds.written_before,
+                held=held,
+            )
+    # With `held` the statement reads the holds: unread, the namespace's versions stay.
+    except Exception as e:
+        if not held:
+            raise
+        _held_unread(result, keys, e)
+        return True
     # Before the chunks: the walk reads these addresses again only while chunks are left.
     if purgeable and not await _retire_turn_maps(ch, org, namespace, purgeable, result):
         return False
@@ -360,13 +372,45 @@ async def purge(
             result.stopped = "mutation"  # the batch is read again by the next pass
             break
         result.read += len(rows)
+        held = await _held_namespaces(rows)
         for org, namespace, keys in _by_namespace(rows):
-            if not await _purge_namespace(ch, org, namespace, keys, bounds, result):
+            held_here = held.get(org)
+            if held_here is None:  # the org's holds could not be read
+                _held_unread(result, keys, None)
+                continue
+            if not await _purge_namespace(
+                ch, org, namespace, keys, bounds, result, held=namespace in held_here
+            ):
                 break
         result.swept = not result.stopped and len(rows) < _BATCH
         # After every batch, so a pass cut at its deadline resumes where it stopped.
         pass_context.set_cursor(cursor_text(result.after))
     return result
+
+
+async def _held_namespaces(rows: Sequence[dict[str, Any]]) -> dict[str, set[str] | None]:
+    """Per org of a batch, its namespaces in the batch with an active legal hold: one
+    keyed read an org. None for an org whose holds could not be read, noted on the pass."""
+    by_org: dict[str, set[str]] = {}
+    for org, namespace, _ in _by_namespace(rows):
+        by_org.setdefault(org, set()).add(namespace)
+    out: dict[str, set[str] | None] = {}
+    for org, names in by_org.items():
+        try:
+            out[org] = await legal_holds.namespaces_with_active_holds(org, sorted(names))
+        except HoldsUnreadable as e:
+            pass_context.note_failure(e, "legal holds")
+            out[org] = None
+    return out
+
+
+def _held_unread(result: Purged, keys: list[Key], e: Exception | None) -> None:
+    """A namespace whose holds could not be read purges nothing: its retirement rows stay,
+    so a later walk reads them again."""
+    if e is not None:
+        pass_context.note_failure(e, "legal holds")
+    result.kept += len(keys)
+    result.after = keys[-1]
 
 
 _tombstone_turns = itertools.count()  # each pass's tombstone purge starts one org further on
@@ -381,18 +425,36 @@ async def purge_document_tombstones(ch: _CHClient, *, until: float) -> int:
     """Purge each org's old tombstones of the document-derived tables, a page at a time
     from each table's cursor, until `until` (time.monotonic()), starting one org further
     on each pass, so a budget that covers few orgs still reaches every one; the keys
-    purged. A table whose page comes back short starts over at its next turn."""
+    purged. A table whose page comes back short starts over at its next turn. A held
+    document's keys stay; an org whose legal holds cannot be read is skipped, its
+    cursors unmoved."""
     purged = 0
     orgs = await documents.document_orgs(ch=ch)
     first = next(_tombstone_turns) % max(1, len(orgs))
     for org in orgs[first:] + orgs[:first]:
+        try:
+            held_ns = sorted(await legal_holds.namespaces_with_active_holds(org))
+        except HoldsUnreadable as e:  # the org's tombstones stay until its holds read
+            pass_context.note_failure(e, "legal holds")
+            continue
+        holds_read = True
         for table in document_purge.DOCUMENT_KEYS:
             cursor = _tombstone_cursor(table, org)
-            held = await cursor.read()
-            start = after = tuple(held["after"]) if held.get("after") else None
+            stored = await cursor.read()
+            start = after = tuple(stored["after"]) if stored.get("after") else None
             while time.monotonic() < until:
                 pass_context.check_stop()
-                after, n = await document_purge.purge_page(org, table, after, ch=ch)
+                try:
+                    after, n = await document_purge.purge_page(
+                        org, table, after, held_ns=held_ns, ch=ch
+                    )
+                # With held_ns the statement reads the holds: unread, the org's tombstones stay.
+                except Exception as e:
+                    if not held_ns:
+                        raise
+                    pass_context.note_failure(e, "legal holds")
+                    after, holds_read = start, False
+                    break
                 purged += n
                 if after is None:
                     break
@@ -400,6 +462,8 @@ async def purge_document_tombstones(ch: _CHClient, *, until: float) -> int:
                 await (cursor.write({"after": list(after)}) if after else cursor.clear())
             if time.monotonic() >= until:
                 return purged
+            if not holds_read:
+                break  # the org's other tables wait for its holds to read
     return purged
 
 

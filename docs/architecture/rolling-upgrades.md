@@ -6055,6 +6055,38 @@ full stop covers it.
      written, so N-1's erasure misses nothing and a rollback leaves nothing behind. The
      mixed-version gate does not check this rule.
 
+314. **Deferred removals and the release leg** (no migration): nothing is gated. Only N
+     writes `deferred` records in `loom.document_removals` for a document a hold keeps
+     from a background deletion, and only N runs the `knowledge_source_governance` worker,
+     which runs them after a release. No hold can be placed on either build (`placement`
+     `not_in_release`), so production holds no such record, and
+     `document_removals.privacy_remove` has no production caller: the release leg calls it
+     only for a privacy cause, and no build registers an evaluator for one yet, so the leg
+     keeps those records. N-1's sync and retirement queue keep a held document without a
+     record (the funnel refuses its tombstone), which N's release leg never sees: a later
+     listing retires it, as on N-1. N's retired-version purge, old-tombstone purge and
+     original-blob GC skip held rows; N-1's do not, which loses nothing while no hold
+     exists. N-1 names `get`'s `waiting_only` and `if_removed` in `ignored_args` and pages
+     every document the hold covers, each without a `deferred_cause`; it answers no
+     `deferred_deletions` on holds and sources, and no `documents_on_hold` on
+     `knowledge.source.remove`. A rollback leaves the records, which N-1 neither reads nor
+     writes, and stops the release leg; the mixed-version gate does not check this rule.
+
+315. **Decision time on reads** (no migration): N serves a decision's `made_at` as its
+     record's `valid_at`, else its `created_at`, on `decision.precedents`,
+     `decision.chain`, `run.get` and the linked runs of `code.why` and
+     `code.review_brief`, and `context.pack` prints that date on a recorded decision's
+     line; N-1 serves the `created_at`. The dashboard renders either answer the same way,
+     so behind N-1 a decision mined from a meeting reads as said on the day it was mined.
+     `memory.search` and `search.query` take `since` and `until` on N only, and N's
+     `memory.search_trace` refuses them: N-1 answers each unfiltered and names both in
+     `ignored_args`, on which the Python and TypeScript SDKs raise `NotAppliedError` and
+     `loom memory-search --since` prints no hit. A page parked by N records its window,
+     which N-1 neither reads nor writes; an N page call refuses a page whose window
+     differs from the call's, so a page parked by N-1 is refused to a call that sends a
+     window. Nothing new is stored, so a rollback leaves nothing behind and no erasure is
+     affected. The mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -2,7 +2,7 @@
 // decision an answer recorded. Mirrors DecisionRow, DecisionPrecedentsInput and
 // DecisionChainOutput in server/memory/api/models_decision.py; imported by path, so it rides
 // in the Tasks chunk.
-import { post } from "../api";
+import { post, type DecisionOrigin } from "../api";
 import type { Caller } from "./tasks";
 
 export interface DecisionRow {
@@ -12,7 +12,11 @@ export interface DecisionRow {
   outcome: string;
   reasoning: string;
   decision_maker: string;
+  /** When the decision was made: its valid_at (a meeting or chat decision's said time), else
+   *  when it was recorded; a server a release behind serves the recorded time. */
   made_at: string;
+  /** Where the decision came from; absent from a server a release behind. */
+  origin?: DecisionOrigin;
   run_id?: string;
   /** Cosine similarity to the query, on a precedent. */
   similarity?: number;

@@ -1686,6 +1686,18 @@ retirement is a `knowledge.delete` with its audit row, actor
 `worker:knowledge-source-sync`. Once a removed source has no documents left, its delete
 request is cleared.
 
+A document under a [legal hold](memory/retention-and-erasure.md#legal-holds) is not
+retired: it stays live and readable, and its deletion waits on the hold, counted on the
+hold by cause (`gone from the source`, `source retired`). A held document already waiting
+is not looked up in the store again. A file the listing names again at the same address
+stops waiting. A removed source's delete request is cleared once only held documents are
+left, and `knowledge.source.remove` with `delete_documents` answers `documents_on_hold`,
+the live documents a hold keeps. Within 15 minutes of the release the
+`knowledge_source_governance` worker starts retiring, up to 1,000 a namespace every 30
+seconds, each waiting document that is still the sync's unchanged copy, restorable for 89
+days; one a person rewrote during the hold, or whose source was added again, stays
+([the release leg](../architecture/legal-holds.md#the-release-leg)).
+
 The stamp moves only when every listed file was handled. A turn cut short (a rate limit,
 a failure, the pass bound) is listed again on the next pass, and the files it wrote are
 skipped by revision. One pass fetches, writes, retires and mines at most
