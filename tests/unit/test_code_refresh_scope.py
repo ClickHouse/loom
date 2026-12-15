@@ -263,6 +263,25 @@ async def test_in_postgres_mode_a_background_refresh_waits_at_most_a_pollers_pas
     assert out.triggered is True and ran == [] and poller.waits == [0.05]
 
 
+async def test_in_postgres_mode_a_lease_store_that_fails_while_a_refresh_waits_runs_no_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The store fails to answer a poll while the poller's pass may still hold the lease:
+    the refresh runs no pass beside it, as the poller runs no entry without its lease."""
+    from server.core import leases
+
+    _postgres_mode(monkeypatch)
+
+    async def unanswered(name: str, **_: Any) -> None:
+        raise leases.LeaseUnavailable("the lease store did not answer", operation=name)
+
+    monkeypatch.setattr(leases, "take", unanswered)
+    ran: list[str] = []
+    _passes(monkeypatch, ran)
+    out = await handle_code_refresh(CodeRefreshInput(namespace="code-clickhouse", wait=True))
+    assert out.triggered is True and ran == []
+
+
 async def test_the_refresh_lease_is_released_after_the_pass(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

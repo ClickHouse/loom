@@ -20,7 +20,7 @@ import bisect
 import contextlib
 import logging
 import time
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from server.auth.context import current_caller
@@ -175,12 +175,11 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     starts = cut_points(pass_context.resume_cursor())
     repos = rotate_to(repos, starts.get("commits", ""), key=cut_key)
     if not pg.enabled() or (org and namespace):
-        await _serve(result, budget, repos, starts, {})
+        await _serve(result, budget, repos, starts, None)
         return
     # In Postgres mode the leader's pass runs each entry under its refresh lease.
     async with _refresh_leases(repos, result) as leased:
-        served = [c for c in repos if (c.org, c.namespace) in leased]
-        await _serve(result, budget, served, starts, leased)
+        await _serve(result, budget, repos, starts, leased)
 
 
 @contextlib.asynccontextmanager
@@ -205,7 +204,7 @@ async def _refresh_leases(
                     renew=True,
                 )
             except leases.LeaseUnavailable as e:
-                result.errors.append(f"{cfg.label}: refresh lease: {e.__cause__ or e}")
+                result.errors.append(f"{cfg.label}: refresh lease: {caller_text(e)}")
                 logger.warning("code_ingest: %s: refresh lease: %s", cfg.label, e.__cause__ or e)
                 pass_context.note_failure(e, cfg.namespace)
                 result.tier_failed(cfg, "ingest", caller_text(e))
@@ -214,7 +213,10 @@ async def _refresh_leases(
                 logger.info("code_ingest: %s is being indexed elsewhere; skipped", cfg.label)
                 continue
             leased[(cfg.org, cfg.namespace)] = lease
-        yield dict(leased)  # the block may give some up early
+        # A copy: the block gives some up early, and this finally must still see those. It
+        # drops the ingest outcome of one whose lease was lost first, and releases every
+        # lease when the block is cancelled; a second release of one is a no-op.
+        yield dict(leased)
     finally:
         for (org, ns), lease in leased.items():
             if lease.lost:
@@ -226,19 +228,33 @@ async def _refresh_leases(
         )
 
 
+def _in_order(entries: list[Any], start: str, items: Mapping[str, Any]) -> list[Any]:
+    """The `items`, by their entry's `cut_key`, in the order of `entries` rotated to the
+    entry `start` names. The rotation runs over every entry, so a leg cut at one this pass
+    does not serve (another process holds it, it failed or owes nothing) still starts at
+    the entry after it."""
+    rotated = rotate_to(entries, start, key=cut_key)
+    return [items[k] for c in rotated if (k := cut_key(c)) in items]
+
+
 async def _serve(
     result: CodeIngestResult,
     budget: PassBudget,
-    repos: list[Any],
+    entries: list[Any],
     starts: Mapping[str, str],
-    leased: dict[tuple[str, str], leases.Lease],
+    leased: dict[tuple[str, str], leases.Lease] | None,
 ) -> None:
-    """The phases of `_run` over the entries it serves, each starting at the entry `starts`
-    names. An entry whose refresh lease the pass holds (`leased`) runs each of its units
-    fenced by it (`entry_fenced`): once the lease is lost, the entry's writes fail and the
-    pass goes on with the others. The lease of an entry left with no unit after the commit
-    phase is given up then, so a `code.refresh` of it waits no longer."""
-    with fencing(leased):
+    """The phases of `_run` over `entries`, given in the commit phase's order, each leg
+    starting at the entry `starts` names. With `leased` (the leader's pass in Postgres
+    mode), only the entries whose refresh lease the pass holds, each unit of one fenced by
+    it (`entry_fenced`): once the lease is lost, the entry's writes fail and the pass goes
+    on with the others. Such an entry's post-steps run as soon as its last unit ends, and
+    its lease is given up then, so a `code.refresh` of it waits for its own work alone.
+    Without `leased`, every entry's post-steps run after the last leg, outside the legs'
+    budget."""
+    held: dict[tuple[str, str], leases.Lease] = {} if leased is None else leased
+    repos = [c for c in entries if leased is None or (c.org, c.namespace) in leased]
+    with fencing(held):
         commit_budget = budget.phase(settings.code_ingest_walk_budget_share)
         await prefetch_mirrors(repos, result)  # One fetch per mirror
         plans: list[RepoPass] = []
@@ -281,29 +297,48 @@ async def _serve(
             if plan is not None:
                 plans.append(plan)
         planned = {(p.cfg.org, p.cfg.namespace) for p in plans}
-        for key in [k for k in leased if k not in planned]:
-            await leases.release_shielded(leased.pop(key))
+        for key in [k for k in held if k not in planned]:
+            await leases.release_shielded(held.pop(key))
         await ingest_round_robin(plans, result, commit_budget)
-        for leg, run, owing in (
+        legs = (
             ("bootstrap", _bootstrap_leg, [p for p in plans if p.bootstrap]),
             ("walk", _walk_leg, [p for p in plans if p.walk]),
             ("documents", _documents_leg, [p for p in plans if p.documents]),
-        ):
-            await _run_leg(
-                result,
-                budget,
-                rotate_to(owing, starts.get(leg, ""), key=lambda p: cut_key(p.cfg)),
-                leg,
-                run,
-            )
+        )
+        # The leg after which each entry has no unit left, '' for none after its commits.
+        last_leg = {(p.cfg.org, p.cfg.namespace): "" for p in plans}
+        for leg, _, owing in legs:
+            last_leg.update({(p.cfg.org, p.cfg.namespace): leg for p in owing})
+
+        async def finish_leased(plan: RepoPass, leg: str) -> None:
+            key = (plan.cfg.org, plan.cfg.namespace)
+            if key in held and last_leg[key] == leg:
+                await _finish(plan, result, held)
+
         for plan in plans:
-            pass_context.set_namespace(plan.cfg.namespace)
-            with entry_fenced(plan.cfg.org, plan.cfg.namespace):
-                await _post_steps(plan, result)
-            _ingest_served(plan.cfg, result)
+            await finish_leased(plan, "")
+        for leg, run, owing in legs:
+            ordered = _in_order(entries, starts.get(leg, ""), {cut_key(p.cfg): p for p in owing})
+            await _run_leg(result, budget, ordered, leg, run, finish_leased)
+        # The rest: every entry without a lease, and a leased one a budget cut left a leg.
+        for plan in plans:
+            if leased is None or (plan.cfg.org, plan.cfg.namespace) in held:
+                await _finish(plan, result, held)
     result.elapsed_s = round(budget.elapsed(), 1)
     if result.partial:
         pass_context.set_cursor(result.resume)
+
+
+async def _finish(
+    plan: RepoPass, result: CodeIngestResult, held: dict[tuple[str, str], leases.Lease]
+) -> None:
+    """The entry's post-steps, then its lease, when the pass holds one, given up."""
+    pass_context.set_namespace(plan.cfg.namespace)
+    with entry_fenced(plan.cfg.org, plan.cfg.namespace):
+        await _post_steps(plan, result)
+    _ingest_served(plan.cfg, result)
+    if (lease := held.pop((plan.cfg.org, plan.cfg.namespace), None)) is not None:
+        await leases.release_shielded(lease)
 
 
 async def _run_leg(
@@ -312,9 +347,11 @@ async def _run_leg(
     plans: list[RepoPass],
     leg: str,
     run: Any,
+    after: Callable[[RepoPass, str], Awaitable[None]] | None = None,
 ) -> None:
     """One leg over the entries that owe it, the budget checked before each;
-    an entry's failure is recorded, never fatal."""
+    an entry's failure is recorded, never fatal. `after(plan, leg)` follows each entry's
+    turn, whatever its outcome."""
     for i, plan in enumerate(plans):
         if budget.exhausted():
             for unserved in plans[i:]:
@@ -347,6 +384,8 @@ async def _run_leg(
             logger.exception("code_ingest: %s of %s failed", leg, plan.cfg.label)
             pass_context.note_failure(e, f"{plan.cfg.namespace}:{leg}")
             result.tier_failed(plan.cfg, "ingest", f"{leg}: {caller_text(e)}")
+        if after is not None:
+            await after(plan, leg)
 
 
 async def _bootstrap_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget) -> None:

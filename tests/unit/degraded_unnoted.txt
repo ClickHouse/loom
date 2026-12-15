@@ -96,8 +96,8 @@ server/code/app/index_status.py::_publish_status_snapshot::1                    
 server/code/app/index_status.py::_refresh_repo_status::1                               logged_only_nonanswer
 server/code/app/index_status.py::_table_summary_cached::2                              write
 server/code/app/index_status.py::published_status_snapshot::1                          cache_fallback
+server/code/app/ingest.py::_one_refresh::1                                            write
 server/code/app/ingest.py::_settled::1                                                write
-server/code/app/ingest.py::handle_code_refresh._one_pass::1                            write
 server/code/app/outcome.py::handle_code_outcome::1                                     write
 server/code/app/outcome.py::handle_code_outcome::2                                     write
 server/code/app/prose_candidates.py::discover_candidates::1                            logged_only_nonanswer

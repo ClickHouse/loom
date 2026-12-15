@@ -539,15 +539,16 @@ The per-language compiler-tier workers are in the next section.
 
 **Push-triggered refresh.** A CI job can call `POST /v1/code.refresh` (`WRITER`) right
 after a merge. It runs the same ingest pass immediately for that namespace on the replica
-that received it, under the namespace's lease (`code_refresh:<org>/<namespace>`), so
-triggers landing on different replicas coalesce into one pass. In Postgres mode the
-`code_ingest` pass takes the same lease for each entry it runs, skips an entry another
-process holds and writes nothing more for one whose lease it lost. It gives up the lease
-of an entry with no work left after the commit phase and the others when the pass ends.
-Its fetch may predate the push, so a trigger that finds the lease held waits for it and
-then runs its own pass: within `wait_timeout_seconds` with `wait=true`, or in the
-background for up to the `code_ingest` deadline. A trigger that finds a refresh already
-running or waiting on its replica answers `already_running`. It answers 404 for a
+that received it, under the namespace's lease (`code_refresh:<org>/<namespace>`). On a
+ClickHouse-only deployment, triggers landing on different replicas coalesce into one pass.
+In Postgres mode the `code_ingest` pass takes the same lease for each entry it runs, skips
+an entry another process holds and writes nothing more for one whose lease it lost. It
+gives up an entry's lease once the entry's own work in the pass has ended. Its fetch may
+predate the push, so a trigger waits for the lease, whoever holds it, and then runs its
+own pass: within `wait_timeout_seconds` with `wait=true`, or in the background for up to
+the `code_ingest` deadline. Only a trigger that finds a refresh already running or waiting
+on its replica answers `already_running`, and one whose wait the lease store cannot answer
+runs no pass (the next `code_ingest` pass indexes the push). It answers 404 for a
 namespace no entry configures, so the pusher never decides what gets indexed. It works
 with the poller disabled (`LOOM_CODE_INGEST_ENABLED=false`); a repository of such a
 deployment that no CI job has refreshed is the `code_repos_untriggered` health error
@@ -771,19 +772,19 @@ memory the workers process has. The full index of such a tree takes about an hou
   (ClickHouse or Keeper unreachable) fails instead of running on the host's file alone. A
   holder counts its key lost after half that without a renewal (a pause included),
   before another host can take it, and writes no further index row or watermark: every
-  such write checks the key first, and the pass ends with `EntryLockLost`. A write sent
-  just before that has the other half to land, one and a half times its timeout. In
-  Postgres mode the Python, TypeScript and Go passes take the entry's
-  `code_tier:<tier>:<org>/<namespace>` lease the same way, without a lock file, and skip
-  an entry another process holds ("entry lease held (another process runs it)");
-  ClickHouse-only deployments take none. A manual harness run goes under
+  such write checks the key before each attempt it sends, a retry's included, and the pass
+  ends with `EntryLockLost`. An attempt sent just before that has the other half to land,
+  one and a half times its timeout. In Postgres mode the Python, TypeScript and Go passes
+  take the entry's `code_tier:<tier>:<org>/<namespace>` lease the same way, without a lock
+  file, and skip an entry another process holds ("entry lease held (another process runs
+  it)"); ClickHouse-only deployments take none. A manual harness run goes under
   `loom code entry-lock --org ORG --namespace NS -- <command>`, which takes both locks,
-  exits 75 when another pass holds the entry, and kills the command (exit 3) if the key
-  is lost. It hands the command the key's holder (`LOOM_ENTRY_LEASE_HOLDER`), which the
+  exits 75 when another pass holds the entry, and kills the command (exit 3) if the key is
+  lost. It hands the command the key's holder (`LOOM_ENTRY_LEASE_HOLDER`), which the
   harness's uploads carry: `code.scip_ingest` refuses a part (409 `ENTRY_LEASE_NOT_HELD`)
-  once that holder no longer has the key, so a pass that lost its entry completes no
-  batch for `scip_apply`. With `--tier <producer>` it also records the command's exit as
-  that compiler tier's health on the entry (`tier_health` in `code.repos`), and relays the
+  once that holder no longer has the key, so a pass that lost its entry completes no batch
+  for `scip_apply`. With `--tier <producer>` it also records the command's exit as that
+  compiler tier's health on the entry (`tier_health` in `code.repos`), and relays the
   command's output, stderr included, to stdout.
 - **TypeScript dependencies are automatic.** Fresh checkouts install dependencies before
   compiler indexing, including development dependencies containing type definitions. Loom

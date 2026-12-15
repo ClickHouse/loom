@@ -13,7 +13,9 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
+import server.core.ch as ch_mod
 from server.code.app.index import compiler_tier, entry_lock
 from server.code.app.index import ingest_pass as ingest_worker
 from server.code.app.index import pass_budget as ingest_budget
@@ -30,6 +32,7 @@ from tests.unit.clock_fake import ManualClock
 from tests.unit.code_fixtures import repo_config
 from tests.unit.test_code_ingest_fair_fetch import _wire_streams
 from tests.unit.test_code_ingest_pass_budget import _cfg, _Clock, _wire_run
+from tests.unit.test_write_deadline import _Driver
 
 WORKER = "code_scip_py_delta"
 DEADLINE_S = 100.0
@@ -404,21 +407,68 @@ def test_a_commit_after_the_entrys_lease_is_lost_writes_nothing(
     assert ("o", "code-a", "ingest") not in result.tier_outcomes
 
 
+@pytest.mark.parametrize("phase", ["commits", "walk"])
 def test_a_pass_resumes_after_its_cut_entry_when_another_process_holds_it(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, phase: str
 ) -> None:
-    """The last pass was cut before code-b, which a refresh holds now: this pass starts at
-    code-c, the entry after it, not at the top."""
+    """The last pass was cut before code-b's commits or walk, and a refresh holds code-b
+    now: that phase starts at code-c, the entry after it, not at the top."""
     a, b, c = _cfg("code-a"), _cfg("code-b"), _cfg("code-c")
     order = _wire_run(monkeypatch, [a, b, c], _ingest_plans(a, b, c), _Clock())
     mode = _mode(monkeypatch, ingest_worker, postgres=True)
     mode.held.append("o/code-b")
-    pass_context.begin("code_ingest", resume_cursor="o/code-b:commits")
+    pass_context.begin("code_ingest", resume_cursor=f"o/code-b:{phase}")
     try:
         asyncio.run(ingest_worker.run_pass())
     finally:
         pass_context.clear()
-    assert [o for o in order if o.startswith("commits:")] == ["commits:code-c", "commits:code-a"]
+    assert [o for o in order if o.startswith(f"{phase}:")] == [f"{phase}:code-c", f"{phase}:code-a"]
+
+
+def test_a_walk_resumes_after_its_cut_entry_when_that_entry_owes_no_walk_this_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ClickHouse-only, the last walk was cut before code-b, which has nothing to index
+    this pass: the walk starts at code-c, the entry after it."""
+    a, b, c = _cfg("code-a"), _cfg("code-b"), _cfg("code-c")
+    plans = {**_ingest_plans(a, c), "code-b": None}
+    order = _wire_run(monkeypatch, [a, b, c], plans, _Clock())
+    _mode(monkeypatch, ingest_worker, postgres=False)
+    pass_context.begin("code_ingest", resume_cursor="o/code-b:walk")
+    try:
+        asyncio.run(ingest_worker.run_pass())
+    finally:
+        pass_context.clear()
+    assert [o for o in order if o.startswith("walk:")] == ["walk:code-c", "walk:code-a"]
+
+
+def test_a_leased_entry_gives_its_lease_up_once_its_own_work_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """code-a's walk is its last unit: its post-steps run and its lease goes before code-b's
+    walk starts, so a refresh of code-a waits for code-a's work alone."""
+    a, b = _cfg("code-a"), _cfg("code-b")
+    order = _wire_run(monkeypatch, [a, b], _ingest_plans(a, b), _Clock())
+    _mode(monkeypatch, ingest_worker, postgres=True)
+    release = leases.release_shielded
+
+    async def released(lease: Any) -> None:
+        if not lease.released:
+            order.append(f"release:{lease.name}")
+        await release(lease)
+
+    monkeypatch.setattr(leases, "release_shielded", released)
+    asyncio.run(ingest_worker.run_pass())
+    assert order == [
+        "commits:code-a",
+        "commits:code-b",
+        "walk:code-a",
+        "post:code-a",
+        "release:code_refresh:o/code-a",
+        "walk:code-b",
+        "post:code-b",
+        "release:code_refresh:o/code-b",
+    ]
 
 
 @pytest.mark.asyncio
@@ -558,3 +608,31 @@ async def test_a_chunk_insert_writes_no_twin_row_once_the_lease_is_lost() -> Non
     with entry_lock.fenced(lease), pytest.raises(entry_lock.EntryLockLost):
         await CodeRepoBase(ch).insert_rows("code_chunks", [_chunk()])
     assert ch.tables == ["loom.code_chunks_m"], "the twin table's insert never went"
+
+
+@pytest.mark.parametrize("write", ["set_state", "delete_state_keys"])
+@pytest.mark.asyncio
+async def test_a_client_retry_sent_after_the_lease_is_lost_never_reaches_the_server(
+    monkeypatch: pytest.MonkeyPatch, write: str
+) -> None:
+    """The first attempt goes while the lease is held and fails with a replica-bound error
+    once it is lost: the ClickHouse client's retry is checked again and never sent."""
+    fake = _Driver()
+    client = ch_mod.CHClient()
+
+    async def nothing(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    def lost_in_flight() -> None:
+        lease.lost = True
+        raise DatabaseError("Code: 242. DB::Exception: Table is in readonly mode")
+
+    monkeypatch.setattr(type(client), "client", property(lambda self: fake))
+    monkeypatch.setattr(ch_mod, "guard_pending_schema", nothing)
+    monkeypatch.setattr(client, "_reconnect", nothing)
+    lease = HeldLease("code_refresh:o/code-a")
+    fake.during = lost_in_flight
+    with entry_lock.fenced(lease), pytest.raises(entry_lock.EntryLockLost):
+        await _WRITES[write](CodeRepoBase(client))
+    writes = [sql for sql in fake.sent if sql == "insert" or sql.startswith("DELETE")]
+    assert len(writes) == 1

@@ -19,16 +19,16 @@ Two locks, taken in this order:
   Keeper unreachable) the pass fails: the host's file alone excludes nothing on
   another host.
 
-A holder counts the lease lost half the TTL after its last renewal, a pause
-included, before another host can take it over; the block is then cancelled and
-`EntryLockLost` raised. Every publishing write of a pass calls `check_held()` first,
-so a pass that lost its lease writes nothing more, even before the cancellation
-reaches it: inside the block every write of the code store checks it
-(`server.code.store.index.base.write_fence`), and a pass checks it before a compound
-write; the `entry-lock` wrapper kills its command's process group. No write carries
-a fencing token: a statement already sent lands, and has the other half of the TTL to
-do so, at least one and a half times the write timeout (`entry_lease_ttl_s`). The
-wrapper hands its command the lease's holder (`HOLDER_ENV`); an upload that names it
+A holder counts the lease lost half the TTL after its last renewal, a pause included,
+before another host can take it over; the block is then cancelled and `EntryLockLost`
+raised. Every publishing write of a pass calls `check_held()` first, so a pass that lost
+its lease writes nothing more, even before the cancellation reaches it: inside the block
+every write of the code store checks it before each attempt the ClickHouse client sends,
+a retry's included (`server.code.store.index.base.write_fence`), and a pass checks it
+before a compound write; the `entry-lock` wrapper kills its command's process group. No
+write carries a fencing token: an attempt already sent lands, and has the other half of
+the TTL to do so, at least one and a half times the write timeout (`entry_lease_ttl_s`).
+The wrapper hands its command the lease's holder (`HOLDER_ENV`); an upload that names it
 (`code.scip_ingest`'s `entry_lease_holder`) is refused once another holder has the
 entry, so a batch completes only while its pass held the lease.
 
@@ -68,9 +68,10 @@ _POLL_S = 1.0
 def entry_lease_ttl_s() -> float:
     """How long after its last renewal a dead holder's entry lease is taken over: three
     times the write timeout (`ch_timeout_write_s`), 180 s at least. The holder counts the
-    lease lost at half of that, so a write checked just before has the other half, one and
-    a half times the write timeout, to land before a takeover. A write timeout of 0 sets
-    no bound for any TTL to outlast; the TTL is then 180 s."""
+    lease lost at half of that, and a fenced write checks it before each attempt, a
+    retry's included, so an attempt sent just before has the other half, one and a half
+    times the write timeout, to land before a takeover. A write timeout of 0 sets no bound
+    for any TTL to outlast; the TTL is then 180 s."""
     return max(_MIN_LEASE_TTL_S, 3 * float(settings.ch_timeout_write_s))
 
 
