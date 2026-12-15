@@ -17,13 +17,13 @@ import {
 } from "../api";
 import { dayAt, dayBound } from "../components/DateRange";
 import { type SuiteHold, SuiteHoldNotice, suiteHold } from "../components/SuiteHoldNotice";
-import { errorToastMs, toast, toastError } from "../components/Toast";
+import { errorToastMs, type ToastAction, toast, toastError } from "../components/Toast";
 import { WriteConflictNotice } from "../components/WriteConflictNotice";
 import { displayLink } from "../lib/displayLink";
 import { DATE_NOT_STORED, DOCUMENT_DATE, DOCUMENT_DATE_HINT, DOCUMENT_DATE_RANGE } from "../lib/documentWords";
 import { humanizeError, toastCommitted } from "../lib/errorWords";
 import { isPublicationPending } from "../lib/errors";
-import { holdErrorCopy } from "../lib/legalHolds";
+import { holdErrorCopy, openHoldAction } from "../lib/legalHolds";
 import {
   CREATE_ONLY,
   type WriteConflict,
@@ -126,10 +126,17 @@ function goesOn(sourceUri: string, replacing: boolean): string {
   return `${sourceUri} goes on extracting; ${shows} once it publishes and the list is reloaded`;
 }
 
-/** A failed write's line: a Replace that drops a held document's source tag, or met holds
- *  that could not be read, in the hold copy; anything else in the error's words. */
-function failureLine(e: unknown): string {
-  return holdErrorCopy(e, "edit")?.text ?? humanizeError(e);
+/** The alert's line, and the way to the legal hold that refused the write (admins only). */
+interface Failure {
+  text: string;
+  openHold?: ToastAction;
+}
+
+/** A failed write in `namespace`: a Replace that drops a held document's source tag, or met
+ *  holds that could not be read, in the hold copy; anything else in the error's words. */
+function failureOf(e: unknown, namespace: string): Failure {
+  const held = holdErrorCopy(e, "edit");
+  return held ? { text: held.text, openHold: openHoldAction(held, namespace) } : { text: humanizeError(e) };
 }
 
 /**
@@ -200,7 +207,9 @@ export function AddDocumentDialog({
   // open (the call may have taken effect); "follow" closes, the job going on on the server.
   const [busy, setBusy] = useState<IngestPhase | "save" | null>(null);
   const [step, setStep] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const error = failure?.text ?? null;
+  const setError = (text: string | null) => setFailure(text === null ? null : { text });
   // The pasted text a required regression suite refused. Typing leaves its notice; each
   // Add starts without it, and it is drawn on the Paste tab when no error line is.
   const [hold, setHold] = useState<SuiteHold | null>(null);
@@ -521,7 +530,7 @@ export function AddDocumentDialog({
         onOpenChange(false);
         return;
       }
-      setError(failureLine(e));
+      setFailure(failureOf(e, identity.namespace));
     }
     setBusy(null);
   };
@@ -559,7 +568,7 @@ export function AddDocumentDialog({
       // keeps what was typed: the same text is added once results exist for its hash.
       const refused = suiteHold(e);
       setHold(refused);
-      if (!refused) setError(failureLine(e));
+      if (!refused) setFailure(failureOf(e, identity.namespace));
       setBusy(null);
     }
   };
@@ -605,6 +614,7 @@ export function AddDocumentDialog({
   };
   // The read of the revision a Replace is guarded by failed: nothing can be sent.
   const errorLine = error ?? (opened.error ? humanizeError(opened.error, { read: true }) : null);
+  const openHold = failure?.openHold;
 
   // Closing during the upload cancels it (nothing is queued yet); the ingest call, a text
   // save and a Stop hold the dialog; once the job is followed it goes on without the dialog.
@@ -857,7 +867,32 @@ export function AddDocumentDialog({
               )}
             </div>
             <IngestProgress step={step} />
-            {errorLine && <Alert role="alert" state="danger" text={errorLine} />}
+            {errorLine && (
+              <Alert
+                role="alert"
+                state="danger"
+                text={
+                  openHold ? (
+                    <div className="flex flex-col items-start gap-1.5">
+                      <p className="m-0">{errorLine}</p>
+                      <Button
+                        type="secondary"
+                        htmlType="button"
+                        onClick={() => {
+                          // The header's dialog outlives the page it opened over.
+                          close(false);
+                          openHold.run();
+                        }}
+                      >
+                        {openHold.label}
+                      </Button>
+                    </div>
+                  ) : (
+                    errorLine
+                  )
+                }
+              />
+            )}
             {shownConflict && (
               <WriteConflictNotice
                 act={replaceMode ? "replace" : "add"}

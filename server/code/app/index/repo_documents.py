@@ -251,8 +251,8 @@ async def _retire(cfg: Any, uri: str) -> bool:
         deleted = out.deleted
     except PublicationPending:  # the delete is committed; the delivery worker publishes it
         deleted = True
-    except (LegalHoldError, HoldsUnreadableError):  # kept; a later pass retires it once free
-        logger.info("repo document %s kept: legal hold", uri)
+    except (LegalHoldError, HoldsUnreadableError) as e:  # kept; a later pass retires it once free
+        logger.info("repo document %s kept: %s", uri, e.code)
         return False
     if deleted:
         await audit.emit(

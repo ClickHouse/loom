@@ -405,18 +405,29 @@ def test_a_sync_retirement_keeps_a_held_document(
     assert delete_refused == ["docs://a/1"]
 
 
-def test_a_repository_retirement_keeps_a_held_document(
-    monkeypatch: pytest.MonkeyPatch, delete_refused: list[str]
+@pytest.mark.parametrize(
+    "refusal",
+    [LegalHoldError("held", held=["docs://a/1"], held_count=1), HoldsUnreadableError("unread")],
+)
+def test_a_repository_retirement_keeps_a_held_document_and_logs_why(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    refusal: LegalHoldError | HoldsUnreadableError,
 ) -> None:
     from server.code.app.index import repo_documents
 
     async def ours(org: str, ns: str, uri: str) -> Any:
         return SimpleNamespace(actor=repo_documents.ACTOR)
 
+    async def refused(input: Any, *, review_route: str = "") -> Any:
+        raise refusal
+
     monkeypatch.setattr(repo_documents.address_copies, "held", ours)
+    monkeypatch.setattr(writes, "handle_knowledge_delete", refused)
     cfg = SimpleNamespace(org=ORG, namespace=NS)
-    assert asyncio.run(repo_documents._retire(cfg, "docs://a/1")) is False
-    assert delete_refused == ["docs://a/1"]
+    with caplog.at_level("INFO", logger=repo_documents.logger.name):
+        assert asyncio.run(repo_documents._retire(cfg, "docs://a/1")) is False
+    assert f"repo document docs://a/1 kept: {refusal.code}" in caplog.text
 
 
 # ---- the writes' retag checks, before the claim and under it ----

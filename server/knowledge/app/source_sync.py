@@ -2016,7 +2016,7 @@ async def retire(src: KnowledgeSource, uri: str) -> bool:
         deleted = out.deleted
     except PublicationPending:  # the delete is committed; the worker publishes it
         deleted = True
-    except (LegalHoldError, HoldsUnreadableError):  # kept while a legal hold covers it
+    except (LegalHoldError, HoldsUnreadableError):  # kept while held, or the holds unread
         return False
     if deleted and served(src):
         await audit.emit(
