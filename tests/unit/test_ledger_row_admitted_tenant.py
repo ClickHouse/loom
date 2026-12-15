@@ -24,12 +24,11 @@ from server.insights.app import mentor
 from server.observability import ledger
 from server.operations.arguments import known_fields
 from server.operations.base import Operation, Role
-from server.operations.registry import ALL_OPERATIONS
+from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.transport import http as http_mod
 from server.transport import mcp_call, mcp_outcome, mcp_primer
 from server.transport._common import IDENTITY_FIELDS, ROW_NAME_CHARS
 
-_OPS = {op.name: op for op in ALL_OPERATIONS}
 _LABELS = ("agent", "user_id", "session_id")
 # What a call sends as a label that its row does not take.
 _UNTAKEN: dict[str, Any] = {
@@ -97,7 +96,7 @@ def test_a_served_call_is_filed_in_the_org_it_was_admitted_in(
     filed in an org or a namespace its body carries: the gate admitted the call in the
     token's org, and the row names that org, no namespace and the token's subject."""
     app_env, rows = env
-    op = _OPS[name]
+    op = OPERATIONS_BY_NAME[name]
     assert not {"org", "namespace"} & set(op.input_model.model_fields)
     body = {**contract._body(op), "org": contract.ORG, "namespace": contract.NAMESPACE}
     assert _post(app_env, op, body, "tok-rival").status_code == 200
@@ -113,7 +112,7 @@ def test_a_call_by_a_token_of_every_org_is_filed_in_the_org_it_was_admitted_in(
     input has no `org` field, is filed in the org its body carries: the gate admitted the
     call in no org, and the row names none and keeps the call's agent, user and key."""
     app_env, rows = env
-    op = _OPS["memory.copy_to"]
+    op = OPERATIONS_BY_NAME["memory.copy_to"]
     body = {
         **contract._body(op),
         "org": contract.ORG,
@@ -138,7 +137,7 @@ def test_a_namespace_the_input_has_no_field_for_names_nothing_on_the_row(
     by a viewer of one namespace that carries another, over MCP by an org admin that
     carries one it reads."""
     app_env, rows = env
-    op = _OPS["help.search"]
+    op = OPERATIONS_BY_NAME["help.search"]
     assert "namespace" not in op.input_model.model_fields
     body = {**contract._body(op), "namespace": "other" if transport == "http" else "team"}
     if outcome == "refused":
@@ -163,7 +162,7 @@ def test_a_label_the_input_has_no_field_for_is_filed_as_a_string_within_its_boun
     op's input has no field for, or keeps the call's arguments beside a label it does not
     take, or drops a label that is a string of at most 1,024 characters."""
     app_env, rows = env
-    op = _OPS["help.search"]
+    op = OPERATIONS_BY_NAME["help.search"]
     assert not set(_LABELS) & set(op.input_model.model_fields)
 
     def _row_of(body: dict[str, Any]) -> Any:
@@ -236,7 +235,7 @@ def test_the_trace_row_of_a_refused_code_call_names_what_its_ledger_row_names(
     app_env, rows = env
     traced: list[dict[str, Any]] = []
     monkeypatch.setattr(code_common, "schedule_code_trace", lambda **kw: traced.append(kw))
-    op = _OPS["code.search"]
+    op = OPERATIONS_BY_NAME["code.search"]
     plain = {**contract._body(op), "agent": "a", "user_id": "u"}
     assert plain["query"]
 
@@ -330,7 +329,7 @@ def test_the_mentor_hint_is_keyed_on_the_rows_tenant_and_agent(
     is keyed on a namespace its body carries, or on another agent than its ledger row
     names: the key is the row's org, no namespace and the row's agent."""
     app_env, rows = env
-    op = _OPS["memory.update_by_id"]
+    op = OPERATIONS_BY_NAME["memory.update_by_id"]
     assert "namespace" not in op.input_model.model_fields
     keyed: list[tuple[str, str, str]] = []
 

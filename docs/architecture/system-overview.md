@@ -184,9 +184,9 @@ takes the key only as the string the call sent, and `args` keeps a key the colum
 the projection's identifier form, cut at 200 characters. An `agent`, `user_id` or
 `session_id` the op's input has no field for is taken on every row only as a string of at
 most 1,024 characters. The row of a call that did not succeed takes each identity field
-that way: a list, an object, a number or a boolean in one of them is filed as unset. That
-row also files as unset a string the call sent past its field's bound: 1,024 characters for
-`agent`, `user_id`, `session_id` and `memory_key` on every such row, and 2,048 bytes for
+only as a string: a list, an object, a number or a boolean in one of them is filed as unset.
+That row also files as unset a string the call sent past its field's bound: 1,024 characters
+for `agent`, `user_id`, `session_id` and `memory_key` on every such row, and 2,048 bytes for
 `org` and 128 characters for `namespace` on the row of a call refused before admission. A
 row that does not take an `agent`, `user_id` or `session_id` the call sent holds no
 `memory_key` and no argument of the call, and neither does the row of a call that did not

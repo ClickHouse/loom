@@ -328,8 +328,8 @@ org too. A refused call in a deleting or deleted org names no org, so its deleti
 row of it ([deleting an org](../../architecture/cells.md#deleting-an-org)). The row of a
 call that did not succeed takes an identity field or `memory_key` only as a string within
 the field's bound, and every row takes that way an `agent`, `user_id` or `session_id` the
-op's input has no field for. A row that does not take a field bounded that way holds no
-`memory_key` and no argument of the call ([after the
+op's input has no field for. A row that does not take an identity field bounded that way
+holds no `memory_key` and no argument of the call ([after the
 handler](../../architecture/system-overview.md#http)).
 
 What counts against the server:

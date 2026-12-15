@@ -242,8 +242,9 @@ def _stamp_timing(response: Response, elapsed_ms: int, handler_ms: int | None = 
 class _HttpCall:
     """What one request's phases hand each other: its id, the body as admitted
     (parsed, plus the single-user fill and the `@me` mapping), the verified
-    token (None when anonymous) and the tenant triple read from the body
-    (authorization fills in the code/tracker plane's defaults)."""
+    token (None when anonymous) and the org, namespace and agent its rows name:
+    the ledger row's (`ledger_identity`), with the org and namespace the gate
+    resolved once `_authorize` ran."""
 
     request_id: str
     raw_body: dict[str, Any] = field(default_factory=dict)
