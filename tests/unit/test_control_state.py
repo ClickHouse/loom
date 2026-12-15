@@ -885,6 +885,33 @@ async def test_a_retried_insert_refused_after_sending_reads_back_its_own_write()
     assert reads == 1, "a refused retry still reads back: the first attempt may have landed"
 
 
+async def test_a_retried_insert_refused_against_a_live_foreign_key_answers_false() -> None:
+    """A retried refusal reads back another writer's live key and answers False, not raise."""
+    from server.core.errors import RequestDeadlineError
+
+    reads = 0
+
+    class _LiveForeign:
+        async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+            assert sql == cs.INSERT
+            raise RequestDeadlineError("a ClickHouse insert was not started")
+
+        async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+            nonlocal reads
+            reads += 1
+            return {
+                "key": "f:k",
+                "rev": 1,
+                "gen": "another-writer",
+                "by": "x",
+                "body": '{"n": 2}',
+            }
+
+    state = cs.KeeperControlState(_LiveForeign())
+    assert await state.create("f:k", {"n": 1}) is False
+    assert reads == 1, "the refusal reads back and finds the live foreign key"
+
+
 async def test_a_refused_insert_with_no_row_is_raised_after_read_back() -> None:
     from server.core.errors import RequestDeadlineError
 
