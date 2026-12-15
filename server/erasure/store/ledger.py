@@ -30,7 +30,9 @@ from server.erasure.store.rows import (
 )
 from server.memory.domain.provenance import cli_actor
 
-# `loom restore-carry apply` writes a record's rows as this and the record's export time.
+# `loom restore-carry apply` writes a record's ledger rows as this and the record's export
+# time: a second apply of the same record trusts them, and a resumer that finishes one
+# writes it on.
 APPLY_ACTOR_PREFIX = cli_actor("restore-carry") + "/"
 
 # The ledger rows a read may act on: the table's TTL drops a saga's rows part by part 90
@@ -408,11 +410,11 @@ async def open_session_sagas(
     session and 3 of the requester's. Each row has `erasure_id`, `requester`, `state`,
     `namespace` and `session_id`. A session row older than 6 days is a straggler the TTL
     left (`LIVE_LEDGER`). Read with sequential consistency: the dedup must see a saga
-    another replica just registered. Left out: an `in_progress` row of an apply's run that
-    names every step, the checkpoint `loom restore-carry apply` writes for a saga it
-    completes with no step among them, whose run after its receipt deletes nothing
-    (`saga.complete_session_carried`): a delete of the session then opens a saga of its
-    own, which deletes as a second saga of a session does."""
+    another replica just registered. Left out: an `in_progress` row under
+    `APPLY_ACTOR_PREFIX` that names every session step. `saga.complete_session_carried`
+    writes one for a saga the apply completes with no step run, whose run after the receipt
+    deletes nothing, and an apply's run of the saga leaves one between its last step and its
+    census. A delete of the session beside either opens a saga of its own."""
     from server.erasure.store.census import step_owners  # census imports this module
 
     ch = ch or _default_client()

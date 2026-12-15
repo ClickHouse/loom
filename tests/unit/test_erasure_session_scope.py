@@ -271,18 +271,27 @@ async def test_a_delete_of_the_session_reuses_no_checkpoint_the_apply_wrote(
 ) -> None:
     """The checkpoint of every step `loom restore-carry apply` writes before its receipt
     stands for a run that deletes nothing, so a delete of the session does not take it as
-    its saga; an apply's checkpoint naming fewer steps, and a checkpoint of every step by
-    another actor, are sagas that still delete."""
+    its saga; an apply's checkpoint naming fewer steps, a failed run of the apply's, and a
+    checkpoint of every step by another actor are sagas that still delete."""
     ch = KeptCH(tmp_path, ddl("erasure_requests"))
     applier = f"{erasure_ledger.APPLY_ACTOR_PREFIX}2026-01-09T12:00:00+00:00"
 
-    async def saga_row(erasure_id: str, actor: str, steps: list[str]) -> None:
+    async def saga_row(
+        erasure_id: str, actor: str, steps: list[str], status: str = "in_progress"
+    ) -> None:
         await ch.execute(
             "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, requester,"
             " actor, status, steps_completed, requested_at) VALUES (toUUID({id:String}),"
-            " {org:String}, 'session', {v:String}, 'r', {actor:String}, 'in_progress',"
+            " {org:String}, 'session', {v:String}, 'r', {actor:String}, {status:String},"
             " {steps:Array(String)}, now())",
-            {"id": erasure_id, "org": ORG, "v": _scope(), "actor": actor, "steps": steps},
+            {
+                "id": erasure_id,
+                "org": ORG,
+                "v": _scope(),
+                "actor": actor,
+                "steps": steps,
+                "status": status,
+            },
         )
 
     async def open_ids() -> set[str]:
@@ -294,9 +303,11 @@ async def test_a_delete_of_the_session_reuses_no_checkpoint_the_apply_wrote(
     assert await open_ids() == set()
     fewer = "00000000-0000-0000-0000-00000000000b"
     every = "00000000-0000-0000-0000-00000000000c"
+    failed = "00000000-0000-0000-0000-00000000000d"
     await saga_row(fewer, applier, STEP_NAMES[:1])
     await saga_row(every, "human:admin", STEP_NAMES)
-    assert await open_ids() == {fewer, every}
+    await saga_row(failed, applier, STEP_NAMES, status="failed")
+    assert await open_ids() == {fewer, every, failed}
 
 
 class _PgLedger:
@@ -570,7 +581,7 @@ async def test_a_carried_session_saga_completes_with_no_step_after_its_receipt(
     row = saga.request_row_template(
         erasure_id="e-carried",
         input=input,
-        actor="process:cli:restore-carry/x",
+        actor=f"{erasure_ledger.APPLY_ACTOR_PREFIX}x",
         requested_at=asked,
         attempts=1,
     )
@@ -585,13 +596,16 @@ async def test_a_carried_session_saga_completes_with_no_step_after_its_receipt(
     assert ran == [] and kinds == ["in_progress", "erasure.completed", "completed"]
     (_, running), (_, receipt), (_, done) = written
     assert running["steps_completed"] == sorted(STEP_NAMES)
-    assert running["actor"] == "process:cli:restore-carry/x"
+    assert running["actor"] == f"{erasure_ledger.APPLY_ACTOR_PREFIX}x"
     assert receipt["verified_at"] == "2026-01-02T03:04:05.678000+00:00"
     assert receipt["requested_at"] == "2026-01-09T12:00:00+00:00" and receipt["steps"] == []
     names = [name for name, _ in SESSION_STEPS] + ["verify.residue"]
     assert done["steps_completed"] == sorted(names) and done["current_step"] == 99
     assert done["verified_at"] == verified and done["residue_count"] == 0
-    assert done["actor"] == "process:cli:restore-carry/x" and done["completed_at"] is not None
+    assert (
+        done["actor"] == f"{erasure_ledger.APPLY_ACTOR_PREFIX}x"
+        and done["completed_at"] is not None
+    )
     assert receipt["carried"] is True
 
 
@@ -661,7 +675,7 @@ async def test_recovery_after_a_carried_receipt_writes_the_completed_row_and_run
     monkeypatch.setattr(saga.audit, "emit_strict", strict)
     erasure_id = "00000000-0000-0000-0000-000000000003"
     asked = datetime.now(UTC).replace(tzinfo=None)
-    applier = "process:cli:restore-carry/x"
+    applier = f"{erasure_ledger.APPLY_ACTOR_PREFIX}x"
     input = _request(_scope(), purge=True)
     row = saga.request_row_template(
         erasure_id=erasure_id, input=input, actor=applier, requested_at=asked, attempts=1

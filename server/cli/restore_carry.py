@@ -42,16 +42,12 @@ from server.core.datetimes import (
     to_naive_utc,
     to_naive_utc_second,
 )
-from server.memory.domain.provenance import cli_actor
 
 if TYPE_CHECKING:
     from server.storage import audit_retention
 
 FORMAT = "loom-restore-carry"
 VERSION = 1
-# The actor of the ledger rows an apply writes, with the record's export time: a second
-# apply of the same record trusts them, and a resumer that finishes one writes it on.
-ACTOR = cli_actor("restore-carry")
 END = "end"
 WOULD = "would issue"
 ISSUED = "issued"

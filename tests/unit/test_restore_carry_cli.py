@@ -17,6 +17,7 @@ import pytest
 
 from server.cli import app, restore_carry
 from server.cli._apply import APPLY_HINT
+from server.erasure.store import ledger as erasure_ledger
 from server.memory.domain.provenance import cli_actor, pipeline_actor
 from server.storage.audit_retention import LANDED, SEEN
 from tests.unit.ch_fake import Answer, RecordingCH
@@ -2306,7 +2307,7 @@ def test_a_carried_session_erasure_runs_again(
     ((name, saga),) = copy.issued
     assert name == "erasure" and "started" not in saga
     assert saga["previously_completed"] == restore_carry._not_restored()
-    assert saga["row"]["actor"].startswith(f"{restore_carry.ACTOR}/")
+    assert saga["row"]["actor"].startswith(erasure_ledger.APPLY_ACTOR_PREFIX)
     assert saga["requested_at"] >= NOW.replace(tzinfo=None)
     assert saga["row"]["requested_at"] == saga["requested_at"]
 
@@ -2349,7 +2350,7 @@ def test_a_session_erasure_whose_last_census_is_before_the_point_runs_no_step(
     ((input_obj, row, erasure_id, verified),) = unrun
     assert erasure_id == entry["id"] and input_obj.scope_type == "session"
     assert verified == census.replace(tzinfo=None)
-    assert row["actor"].startswith(f"{restore_carry.ACTOR}/")
+    assert row["actor"].startswith(erasure_ledger.APPLY_ACTOR_PREFIX)
     assert row["requested_at"] >= NOW.replace(tzinfo=None)
     assert [op for op, _ in copy.audits] == ["erasure.request"]
     skewed = POINT - timedelta(seconds=CLOCK_MARGIN_S - 1)
@@ -3306,7 +3307,7 @@ def test_the_later_checkpoints_read_leaves_out_an_erasure_the_apply_completed() 
     from tests.unit import clickhouse_local
 
     actor, ids = (
-        "process:cli:restore-carry/x",
+        f"{erasure_ledger.APPLY_ACTOR_PREFIX}x",
         [f"00000000-0000-0000-0000-0000000000e{i}" for i in (1, 2, 3)],
     )
 
