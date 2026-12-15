@@ -590,11 +590,10 @@ _INSTALL_HELP = (
     "into the client's config file (Claude Desktop, Cursor (Grok Build), VS Code, Gemini CLI, "
     "GitHub Copilot CLI, OpenCode and others), atomically, merging with anything already "
     "there; for Claude Code it runs (or prints) `claude mcp add` and for Codex `codex mcp "
-    "add`. For GitHub Copilot CLI, Gemini CLI and OpenCode it also installs the code hook "
-    "(macOS and Linux; Node 18 or newer for GitHub Copilot CLI and Gemini CLI), which answers "
-    "whole-file reads and one-file symbol searches from the code index; for Cursor (Grok "
-    "Build) it installs none until a recorded session confirms the output the hook prints for "
-    "a call it lets run. `--remove` takes out what it added. Restart the client afterwards."
+    "add`. For Cursor (Grok Build), GitHub Copilot CLI, Gemini CLI and OpenCode it also "
+    "installs the code hook (macOS and Linux; Node 18 or newer, except for OpenCode), which "
+    "answers whole-file reads and one-file symbol searches from the code index. `--remove` "
+    "takes out what it added. Restart the client afterwards."
 )
 
 # How to remove Loom from a client `loom install --remove` does not cover.
@@ -620,9 +619,7 @@ def _add_install_flags(p_install: argparse.ArgumentParser) -> None:
         "--hook",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="The code hook of copilot, gemini and opencode; cursor gets none until a "
-        "recorded session confirms the output the hook prints for a call it lets run, so "
-        "--hook --client cursor exits 2. A client named with "
+        help="The code hook of cursor, copilot, gemini and opencode. A client named with "
         "--client gets it unless --no-hook; auto-detect asks on a terminal, and --hook "
         "installs it for every detected client without asking.",
     )

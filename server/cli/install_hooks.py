@@ -89,22 +89,25 @@ _TOOL_CALL = {
 _READ_CURSOR_ALLOW = (
     "const m = await import(process.argv[1]); process.stdout.write(m.ALLOW_BY_CLIENT.cursor)"
 )
-# The adapter tests' Cursor `Shell` payload, in Cursor's documented hook input shape
-# (integrations/claude-code-plugin/tests/fixtures/hook-payloads/cursor/shell.json) running
-# `true`, which reads nothing: the hook lets it run without judging it. The directory is
-# filled in per run.
+# The adapter tests' Cursor `Shell` payload, with the fields a recorded Grok Build 3.34.14
+# session sent (integrations/claude-code-plugin/tests/fixtures/hook-payloads/cursor/
+# shell.json), running `true`, which reads nothing: the hook lets it run without judging it.
+# The directory is filled in per run.
 _CURSOR_SELFTEST_PAYLOAD: dict[str, Any] = {
     "conversation_id": "loom-install-self-test",
+    "session_id": "loom-install-self-test",
     "generation_id": "loom-install-self-test",
     "model": "auto",
     "hook_event_name": "preToolUse",
-    "cursor_version": "3.32.10",
+    "cursor_version": "3.34.14",
     "workspace_roots": [],
     "user_email": None,
     "transcript_path": None,
     "tool_name": "Shell",
     "tool_input": {"command": "true", "cwd": "", "timeout": 30000},
     "tool_use_id": "loom-install-self-test",
+    "parent_tool_call_id": None,
+    "parent_agent_id": None,
     "cwd": "",
 }
 

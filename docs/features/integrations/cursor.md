@@ -10,22 +10,23 @@ Connect Cursor to Loom to save decisions and reuse lessons from earlier sessions
 Other clients connected to the same Loom server with access to that namespace
 can recall those lessons.
 
-Cursor gets Loom in three pieces:
+Cursor gets Loom in four pieces:
 
-| Piece              | What it gives                                      | How                                                                                                                                                      |
-| ------------------ | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| MCP tools          | the `loom_*` tools in Cursor's agent               | the [plugin](#plugin), the [install link](#mcp-tools) for a local single-user server, or `loom install --client cursor` ([MCP clients](mcp-clients.md))  |
-| Skills             | the root [skills](standalone-skills.md)            | the [plugin](#plugin), or `npx skills add ClickHouse/loom --skill loom loom-memory loom-code loom-status`                                                |
-| Transcript capture | each conversation's turns in `conversation.append` | the `sessionEnd` hook `integrations/cursor/cursor-session-hook.sh`, which `loom install --client cursor --record-sessions` registers ([below](#install)) |
+| Piece              | What it gives                                                              | How                                                                                                                                                      |
+| ------------------ | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MCP tools          | the `loom_*` tools in Cursor's agent                                       | the [plugin](#plugin), the [install link](#mcp-tools) for a local single-user server, or `loom install --client cursor` ([MCP clients](mcp-clients.md))  |
+| Skills             | the root [skills](standalone-skills.md)                                    | the [plugin](#plugin), or `npx skills add ClickHouse/loom --skill loom loom-memory loom-code loom-status`                                                |
+| Code hook          | whole-file reads and one-file symbol searches answered from the code index | `loom install --client cursor` ([code hook in other clients](../../guides/code-hook-in-other-clients.md#cursor-grok-build))                              |
+| Transcript capture | each conversation's turns in `conversation.append`                         | the `sessionEnd` hook `integrations/cursor/cursor-session-hook.sh`, which `loom install --client cursor --record-sessions` registers ([below](#install)) |
 
 The Cursor plugin carries the MCP entry and the `loom`, `loom-memory`, `loom-code` and
-`loom-status` skills, and has no hooks. The code hook, which answers whole-file reads and
-one-file symbol searches from the code index, is not installed yet: Cursor blocks a call
-whose hook output does not match its schema, and no recorded Cursor session has confirmed
-the output the hook prints for a call it lets run, so `loom install --client cursor`
-writes the MCP entry and transcript capture only
-([code hook in other clients](../../guides/code-hook-in-other-clients.md#cursor-grok-build)).
-Its checked version and the tools it would refuse or only observe are in the
+`loom-status` skills, and has no hooks. `loom install --client cursor` writes the MCP
+entry, the code hook's entries in `~/.cursor/hooks.json` and, if you choose it,
+transcript capture. The code hook is experimental, needs macOS or Linux and Node 18 or
+newer, and was checked with Grok Build 3.34.14: in a recorded session, Cursor ran
+`Shell`, `Grep` and `Read` calls whose `preToolUse` hook printed the hook's allow
+output. Cursor puts your email address in every hook payload (`user_email`); the hook
+neither records nor sends it. The tools it refuses or only observes are in the
 [client table](../code-index/agent-use.md#clients-with-a-code-hook). Capture of tool
 calls, runs and working memory is in the [Claude Code](claude-code.md) and
 [Codex](codex.md) plugins.
