@@ -300,6 +300,7 @@ async def test_a_release_namespace_horizon_is_the_older_of_its_ledger_and_the_tr
     wired,
 ) -> None:
     wired.repo.horizon[RELEASE] = {"merge_sha": "c" * 40, "merged_at": datetime(2026, 3, 1)}
+    degradations.begin()
     out = await why.handle_code_why(_input(namespace=RELEASE))
     assert out.namespace == RELEASE and out.pr_history_from == "2025-11-03"
     assert sorted(wired.repo.reads) == [(TRUNK, "main"), (RELEASE, "26.3")]
@@ -309,6 +310,7 @@ async def test_a_release_namespace_horizon_is_the_older_of_its_ledger_and_the_tr
     wired.reach[TRUNK] = False
     out = await why.handle_code_why(_input(namespace=RELEASE))
     assert out.pr_history_from == "2026-03-01" and wired.repo.reads == [(RELEASE, "26.3")]
+    assert degradations.current() == []  # a refused trunk is no unread one
     # and the trunk reader's horizon is still its own
     wired.repo.reads.clear()
     wired.reach[TRUNK] = True
