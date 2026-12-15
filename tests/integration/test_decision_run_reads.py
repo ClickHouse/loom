@@ -3,10 +3,10 @@ live ClickHouse, in this process.
 
 A run's decision keys come from the run-id field rows of the decision records and those
 records' states: the same keys, in the same order, as the statement that parsed every
-record's JSON, without reading that JSON. A decision whose record no active record of its
-run holds any more (deleted) is listed as departed. The caller's runs on a branch are
-their own, of that repository and branch, active or closed in the last 14 days. A run's
-PRs come in the order the run first linked each one.
+record's JSON, without reading that JSON. A decision its run recorded that no active
+record of that run holds any more (deleted) is listed as departed. The caller's runs on a
+branch are their own, of that repository and branch, active or closed in the last 14
+days. A run's PRs come in the order the run first linked each one.
 
 Skips without LOOM_CH_HOST.
 """
@@ -14,10 +14,9 @@ Skips without LOOM_CH_HOST.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -26,7 +25,7 @@ import pytest
 from server.core.ch import query_tag
 from server.memory.store import records
 from tests.integration._in_process import stores
-from tests.integration._resources import unique_org
+from tests.integration._resources import as_person, unique_org
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("ch_target_required")]
 
@@ -56,29 +55,6 @@ async def ch() -> AsyncIterator[Any]:
 @pytest.fixture
 def space(ch: Any) -> dict[str, str]:
     return {"org": unique_org("run-reads"), "ns": f"team-{uuid.uuid4().hex[:8]}"}
-
-
-@contextlib.contextmanager
-def _as(org: str, subject: str, *namespaces: str) -> Iterator[None]:
-    """In-process calls in this block act as `subject`, a writer of `namespaces`."""
-    from server.auth.context import current_auth, set_current_auth
-    from server.auth.jwt import AuthInfo
-    from server.operations.base import Role
-
-    before = current_auth()
-    set_current_auth(
-        AuthInfo(
-            subject=subject,
-            org=org,
-            namespaces=namespaces,
-            roles=(Role.WRITER,),
-            is_service_account=False,
-        )
-    )
-    try:
-        yield
-    finally:
-        set_current_auth(before)
 
 
 async def _decide(s: dict[str, str], scenario: str, run_id: str, made: datetime) -> str:
@@ -209,7 +185,7 @@ async def _begin(s: dict[str, str], subject: str, run_id: str, branch: str) -> N
     from server.tasks.api.models_run import RunBeginInput
     from server.tasks.app.run import handle_run_begin
 
-    with _as(s["org"], subject, s["ns"]):
+    with as_person(subject, s["org"], s["ns"]):
         await handle_run_begin(
             RunBeginInput(
                 org=s["org"],
@@ -249,7 +225,7 @@ async def test_runs_on_branch_reads_the_callers_runs_only(ch: Any, space: dict[s
         },
     )
 
-    with _as(s["org"], ALICE, s["ns"]):
+    with as_person(ALICE, s["org"], s["ns"]):
         found = await runs_on_branch(
             s["org"], [s["ns"]], repo_id=repo_id_of(REMOTE), branch="feat/b"
         )
@@ -265,7 +241,7 @@ async def test_prs_of_runs_orders_by_first_link(ch: Any, space: dict[str, str]) 
     s, run_id = space, f"run-{uuid.uuid4().hex[:8]}"
     await _begin(s, ALICE, run_id, "feat/prs")
     for pr in (7, 9, 7):
-        with _as(s["org"], ALICE, s["ns"]):
+        with as_person(ALICE, s["org"], s["ns"]):
             out = await handle_run_progress(
                 RunProgressInput(org=s["org"], namespace=s["ns"], run_id=run_id, pr_number=pr)
             )

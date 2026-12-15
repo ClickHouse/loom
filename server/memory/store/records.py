@@ -141,40 +141,43 @@ WHERE org = {org:String}
 LIMIT 1000"""
 
 
-# Decision records one slice of runs reads at most: newest first, so a run past the bound
-# keeps its newest.
-RUN_RECORDS_MAX = 10_000  # not a setting: the scale bound of one slice's read
+# Decision record versions read of one run at most, its newest: far above the 50 decisions
+# a run serves at most and their revisions. Each run has its own share, so a busy run never
+# cuts another run's records out of the read.
+RUN_RECORDS_MAX = 1_000  # not a setting: the scale bound of one run's read
 
 # The decision records the named runs wrote: their run-id field rows, read on the sort-key
 # prefix (org, namespace, schema_name, field_name) plus the bloom index on value_string. A
 # field row is written with its record and a revision mints a new record id, so the value
 # is the record's run id. No FINAL: a field row read twice names the same pair, and the
-# caller deduplicates the ids.
-_RUN_FIELD_ROWS = """
+# caller deduplicates the ids. `lim` holds every run's share, so only the share cuts.
+_RUN_FIELD_ROWS = f"""
 SELECT toString(record_id) AS rec, value_string AS rid
 FROM loom.memory_record_fields
-WHERE org = {org:String}
-  AND namespace = {ns:String}
-  AND schema_name = {schema:String}
+WHERE org = {{org:String}}
+  AND namespace = {{ns:String}}
+  AND schema_name = {{schema:String}}
   AND field_name = 'run_id'
-  AND value_string IN {rids:Array(String)}
+  AND value_string IN {{rids:Array(String)}}
 ORDER BY created_at DESC
-LIMIT {lim:UInt32}"""
+LIMIT {RUN_RECORDS_MAX} BY rid
+LIMIT {{lim:UInt32}}"""
 
 # Those records' keys, when each was made (`DecisionRecord.made_at`: the stated time, else
 # the write time) and whether it is current. The PREWHERE names sort-key columns only, so
 # FINAL still merges every version of a record and the state is its newest; it reads the
 # record_id column of the namespace's decision records, the other columns only in granules
-# holding a match, and never record_json. One row a record id.
-_RECORD_STATES = f"""
+# holding a match, and never record_json. One row a record id, so `lim`, the number of ids
+# bound, never cuts.
+_RECORD_STATES = """
 SELECT toString(record_id) AS rec, memory_key, ifNull(valid_at, created_at) AS made,
   status = 'active' AND tombstoned_at IS NULL AS current
 FROM loom.memory_records FINAL
-PREWHERE org = {{org:String}}
-  AND namespace = {{ns:String}}
-  AND schema_name = {{schema:String}}
-  AND record_id IN {{ids:Array(UUID)}}
-LIMIT {RUN_RECORDS_MAX}"""
+PREWHERE org = {org:String}
+  AND namespace = {ns:String}
+  AND schema_name = {schema:String}
+  AND record_id IN {ids:Array(UUID)}
+LIMIT {lim:UInt32}"""
 
 
 class ActiveRecord(NamedTuple):
@@ -433,11 +436,14 @@ async def _run_records(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The run-id field rows of `run_ids`' decision records, then those records' states."""
     params: dict[str, Any] = {"org": org, "ns": namespace, "schema": SCHEMA_NAME}
+    rids = list(run_ids)
     fields = await query_all_sliced(
-        ch, _RUN_FIELD_ROWS, params | {"rids": list(run_ids), "lim": RUN_RECORDS_MAX}, "rids"
+        ch, _RUN_FIELD_ROWS, params | {"rids": rids, "lim": RUN_RECORDS_MAX * len(rids)}, "rids"
     )
     ids = list(dict.fromkeys(str(r["rec"]) for r in fields))
-    states = await query_all_sliced(ch, _RECORD_STATES, params | {"ids": ids}, "ids")
+    states = await query_all_sliced(
+        ch, _RECORD_STATES, params | {"ids": ids, "lim": len(ids)}, "ids"
+    )
     return fields, states
 
 

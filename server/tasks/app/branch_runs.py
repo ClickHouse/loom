@@ -14,8 +14,8 @@ from server.tasks.domain.run_states import BRANCH_CHARS
 from server.tasks.domain.run_text import clean
 from server.tasks.store import run_state as state_store
 
-BRANCH_RUNS_MAX = 5  # not a setting: the runs one PR's decisions are read from
-BRANCH_WINDOW_S = 14 * 86_400  # not a setting: a branch's runs older than this are its past
+BRANCH_RUNS_MAX = 5  # not a setting: a per-request cost bound on the decisions read
+BRANCH_WINDOW_S = 14 * 86_400  # not a setting: inside the 30 days run_state keeps a closed run
 
 
 @dataclass(frozen=True, slots=True)

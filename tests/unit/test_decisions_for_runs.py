@@ -1,20 +1,25 @@
 """`decisions_for_runs`: the decisions recorded under each of several runs, read with the
 runs' run-id field rows, those records' states, one record statement and one read of the
 writers' rows for a namespace, whatever the number of runs. And how the field rows and
-states group into each run's current and departed keys."""
+states group into each run's current and departed keys, each run keeping its own share of
+the field rows."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.memory.app.decision import decisions_for_runs
+from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.store import records
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 FIELD_ROWS = "FROM loom.memory_record_fields"
 STATES = "AS current"
@@ -170,3 +175,45 @@ def test_departed_keys_read_the_field_rows_then_their_states() -> None:
         == []
     )
     assert empty.calls == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_busy_run_leaves_the_other_runs_their_records(tmp_path: Path) -> None:
+    """Each run keeps its own newest records: a run with more records than the whole read's
+    LIMIT, all newer, loses only its own oldest and leaves another run of the read its
+    records."""
+    ch = KeptCH(tmp_path, ddl("memory_record_fields"), ddl("memory_records"))
+    scope = {"org": "o", "namespace": "n", "schema_name": SCHEMA_NAME}
+    for i, run_id in enumerate(("busy", "quiet"), start=1):
+        rec = str(uuid.UUID(int=i))
+        field = {"record_id": rec, "field_name": "run_id", "field_type": "string"}
+        asyncio.run(
+            ch.insert(
+                "loom.memory_record_fields",
+                [{**scope, **field, "value_string": run_id, "created_at": T}],
+            )
+        )
+        asyncio.run(
+            ch.insert(
+                "loom.memory_records",
+                [{**scope, "record_id": rec, "memory_key": f"decision:{run_id}", "created_at": T}],
+            )
+        )
+    # Newer busy records, as many as the read's LIMIT holds for both runs.
+    asyncio.run(
+        ch.execute(
+            "INSERT INTO loom.memory_record_fields (org, namespace, schema_name, record_id,"
+            " field_name, field_type, value_string, created_at)"
+            " SELECT 'o', 'n', {schema:String}, generateUUIDv4(number), 'run_id', 'string',"
+            " 'busy', {at:DateTime} FROM numbers({n:UInt32})",
+            {
+                "schema": SCHEMA_NAME,
+                "at": T + timedelta(minutes=1),
+                "n": 2 * records.RUN_RECORDS_MAX,
+            },
+        )
+    )
+    keys = asyncio.run(
+        records.decision_keys_for_runs("o", "n", ["busy", "quiet"], per_run=50, ch=ch)
+    )
+    assert keys == [("quiet", "decision:quiet")]
