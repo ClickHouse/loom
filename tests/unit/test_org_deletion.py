@@ -1142,3 +1142,31 @@ async def test_a_restore_loads_the_org_feed_to_its_end_or_says_it_did_not(
     assert not await cell_restore._load_orgs("eu-1")
     monkeypatch.setattr(settings, "cell_router_token", "")
     assert not await cell_restore._load_orgs("eu-1")
+
+
+async def test_the_erase_step_drops_the_orgs_seed_documents(
+    job: tuple[_Store, _Tables],
+) -> None:
+    from server.code.app.index import seed_state
+
+    store, _ = job
+    await seed_state.offer("acme", "code-a", ["code-main"])
+    await seed_state.offer("beta", "code-b", ["code-main"])
+    record = Deletion(org="acme", stop_from=NOW, d_s=0.0, step="erase")
+    assert await org_delete._erase_one(record)
+    assert await seed_state.read("acme", "code-a") is None
+    assert await seed_state.read("beta", "code-b") is not None
+    await seed_state.forget("beta", "code-b")
+
+
+async def test_the_count_sees_a_seed_document_left_for_the_org(
+    job: tuple[_Store, _Tables],
+) -> None:
+    from server.code.app.index import seed_state
+
+    _, _ = job
+    await seed_state.offer("acme", "code-a", ["code-main"])
+    record = Deletion(org="acme", stop_from=NOW, d_s=0.0, step="count")
+    await org_delete._count(org_delete._Pass([record], 60, NOW))
+    assert record.step != "count", "a seed document left counts as residue"
+    await seed_state.forget_org("acme")

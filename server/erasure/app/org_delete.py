@@ -241,6 +241,9 @@ async def _erase_one(record: Deletion) -> bool:
         record.final_sums = await store.meter_totals(org)
     await drop_instance_transfers(org, org)
     await org_scope.delete_objects(org)
+    from server.code.app.index import seed_state
+
+    await seed_state.forget_org(org)
     names = await store.org_namespaces(org)
     if names:
         for backend in backends.all_backends():
@@ -302,11 +305,16 @@ async def _count(work: _Pass) -> None:
     for table in tables:
         for org, n in (await org_scope.count_orgs(table, orgs)).items():
             left[org][table] = n
+    from server.code.app.index import seed_state
+    from server.erasure.store.census import SEED_DOCUMENTS
+
     for org in orgs:
         if not org_admins.local():
             left[org].update(await org_scope.pg_counts(org))
         if objects := await org_scope.object_residue(org):
             left[org][org_scope.bucket_prefix(org)] = objects
+        if seeds := await seed_state.count_org(org):
+            left[org][SEED_DOCUMENTS] = seeds
     for record in batch:
         found = left[record.org]
         if not found:
