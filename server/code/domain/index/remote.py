@@ -226,8 +226,9 @@ def pr_web_url(repo: str, number: int, *, git_remote: str = "", forge: str = "")
 def without_user_info(remote: str) -> str:
     """A checkout's git remote, stripped, without the user info of a URL with a scheme,
     which can be a credential; nothing else of the value changes. The plugins
-    (`withoutUserInfo` in lib/code-shunt.mjs) and the Python SDK (`origin_repo`) read a
-    remote by the same rule."""
+    (`withoutUserInfo` in lib/code-shunt.mjs) read a remote by the same rule; the Python
+    SDK (`origin_repo`) makes the same cut on the value git prints, which it does not
+    strip."""
     return _USER_INFO.sub(r"\1", remote.strip())
 
 
