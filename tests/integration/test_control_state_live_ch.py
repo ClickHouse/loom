@@ -85,7 +85,7 @@ async def test_a_key_is_created_once_and_a_write_that_read_an_older_value_change
 ) -> None:
     key = _key()
     assert await store.read(key) is None
-    assert await store.create(key, {"n": 0}) is True
+    assert await store.create(key, {"n": 0}) == 1
     created = await store.read(key)
     assert created is not None and created.rev == 1 and created.gen
     assert await store.create(key, {"n": 99}) is False, "a second create loses"
@@ -110,7 +110,7 @@ async def test_a_recreated_key_is_another_incarnation_and_stale_writes_are_refus
     assert await store.delete_if(key, first.rev, first.gen) is True
     assert await store.read(key) is None, "a tombstone reads as gone"
     tomb_rev = first.rev + 1
-    assert await store.create(key, {"n": 5}) is True
+    assert await store.create(key, {"n": 5}) == tomb_rev + 1
     second = await store.read(key)
     assert second is not None and second.gen != first.gen, "revive is another incarnation"
     assert second.rev == tomb_rev + 1, "the revision keeps climbing across delete and revive"
@@ -325,7 +325,7 @@ async def test_a_tombstone_body_is_refused_as_a_feature_body(store: ControlStore
     with pytest.raises(ValueError):
         await store.create(key, dict(TOMBSTONE_BODY))
     assert await store.read(key) is None
-    assert await store.create(key, {"n": 0}) is True
+    assert await store.create(key, {"n": 0}) == 1
     doc = await store.read(key)
     assert doc is not None
 
@@ -343,7 +343,7 @@ async def test_a_tombstone_body_is_refused_as_a_feature_body(store: ControlStore
 
 async def test_a_crafted_non_boolean_tombstone_flag_remains_live(store: ControlStore) -> None:
     key = _key()
-    assert await store.create(key, {"__tombstone__": 1}) is True
+    assert await store.create(key, {"__tombstone__": 1}) == 1
     got = await store.read(key)
     assert got is not None and got.body == {"__tombstone__": 1}
     assert [v.key for v in await store.read_prefix(key)] == [key]
@@ -381,3 +381,13 @@ async def test_mutate_reports_the_revive_revision(store: ControlStore) -> None:
     assert (done.result, done.rev) == ("revived", tomb_rev + 1)
     got = await store.read(key)
     assert got is not None and got.rev == tomb_rev + 1 and got.body == {"n": 1}
+
+
+async def test_create_returns_the_revision_it_wrote(store: ControlStore) -> None:
+    key = _key()
+    assert await store.create(key, {"n": 0}) == 1
+    assert await store.create(key, {"n": 0}) is False
+    first = await store.read(key)
+    assert first is not None and first.rev == 1
+    assert await store.delete_if(key, first.rev, first.gen) is True
+    assert await store.create(key, {"n": 1}) == first.rev + 2

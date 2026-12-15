@@ -16,7 +16,7 @@ ClickHouse call waits inside one.
 from __future__ import annotations
 
 import secrets
-from typing import Any
+from typing import Any, Literal
 
 from server.core import pg
 from server.core.control_state import TOMBSTONE_BODY, Versioned, is_tombstone
@@ -80,32 +80,32 @@ class PgControlState:
                 live.append(v)
         return live
 
-    async def create(self, key: str, body: dict[str, Any]) -> bool:
+    async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]:
         _reject_tombstone_body(body)
         by = secrets.token_hex(8)
         gen = secrets.token_hex(8)
         row = await pg.fetchrow(INSERT, key, by, gen, body)
         if row is not None:
-            return True
+            return int(row["rev"])
         current = await self._read_raw(key)
         if current is None:
             return False
         if current.gen == gen:
-            return True
+            return 1
         if is_tombstone(current.body):
             return await self._revive(key, current, by, gen, body)
         return False
 
     async def _revive(
         self, key: str, tombstone: Versioned, by: str, gen: str, body: dict[str, Any]
-    ) -> bool:
+    ) -> int | Literal[False]:
         row = await pg.fetchrow(
             REVIVE, key, tombstone.rev, tombstone.gen, by, gen, body, TOMBSTONE_BODY
         )
         if row is not None:
-            return True
+            return int(row["rev"])
         now = await self._read_raw(key)
-        return now is not None and now.gen == gen
+        return tombstone.rev + 1 if now is not None and now.gen == gen else False
 
     async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
         _reject_tombstone_body(body)

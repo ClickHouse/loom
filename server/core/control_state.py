@@ -42,8 +42,10 @@ One contract, two backends, chosen once by the storage authority (`pg.enabled()`
   `pg.enabled()`.
 
 Both promise what `ControlStore` says; everything above (`mutate`, the features) is written
-once. A write answers whether this call's write landed, read back by its nonce where the
-backend cannot say; a lost race is an answer and any other error is raised.
+once. A compare-and-set, delete or revive answers whether this call's write landed, read back
+by its nonce where the backend cannot say; `create` answers the revision it wrote (1, or the
+tombstone's revision + 1 for a revive), or False when a live key is there. A lost race is an
+answer and any other error is raised.
 """
 
 from __future__ import annotations
@@ -55,7 +57,7 @@ import secrets
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from server.core import pg
 from server.core.errors import OverloadedError
@@ -160,9 +162,10 @@ class ControlStore(Protocol):
         `after_key` (exclusive) when given; tombstones are skipped."""
         ...
 
-    async def create(self, key: str, body: dict[str, Any]) -> bool:
+    async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]:
         """Make the key at revision 1 with a fresh `gen`, or revive a tombstoned key at its
-        tombstone's revision + 1 with a fresh `gen`; False when a live key is there."""
+        tombstone's revision + 1 with a fresh `gen`. The revision written (1, or the tombstone's
+        revision + 1), or False when a live key is there."""
         ...
 
     async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
@@ -185,7 +188,7 @@ class Keyed(Protocol):
 
     async def read(self, key: str) -> Versioned | None: ...
 
-    async def create(self, key: str, body: dict[str, Any]) -> bool: ...
+    async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]: ...
 
     async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool: ...
 
@@ -215,15 +218,6 @@ def _client(ch: Any) -> Any:
     from server.core.ch import get_client
 
     return get_client()
-
-
-async def _raw_read(state: Keyed, key: str) -> Versioned | None:
-    """A backend's tombstone-visible read when it has one, for the revive revision."""
-    raw = getattr(state, "_read_raw", None)
-    if raw is None:
-        return None
-    found: Versioned | None = await raw(key)
-    return found
 
 
 class KeeperControlState:
@@ -270,23 +264,24 @@ class KeeperControlState:
                 live.append(v)
         return sorted(live, key=lambda v: v.key)
 
-    async def create(self, key: str, body: dict[str, Any]) -> bool:
+    async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]:
         """An insert whose answer was lost reads back as ours. `Node exists` also reads back:
         the driver's retry of an insert that landed sees its own `gen` (a later `cas` keeps
-        it) and answers True; a live key someone else created answers False. A tombstoned key
-        is revived by a compare-and-set from the tombstone's revision and generation with a
-        new `gen`, so its revision never restarts and the row is never recreated."""
+        it) and answers its revision; a live key someone else created answers False. A
+        tombstoned key is revived by a compare-and-set from the tombstone's revision and
+        generation with a new `gen`, so its revision never restarts and the row is never
+        recreated; the answer is the revision written."""
         _reject_tombstone_body(body)
         by = _nonce()
         gen = _nonce()
         params = {"key": key, "by": by, "gen": gen, "body": json.dumps(body, sort_keys=True)}
         try:
             await self.ch.execute(INSERT, params=params)
-            return True
+            return 1
         except Exception as e:
             now = await self._read_raw(key)
             if now is not None and now.gen == gen:
-                return True
+                return 1
             if now is not None and is_tombstone(now.body):
                 return await self._revive(key, now, by, gen, body)
             if key_exists(e):
@@ -295,7 +290,7 @@ class KeeperControlState:
 
     async def _revive(
         self, key: str, tombstone: Versioned, by: str, gen: str, body: dict[str, Any]
-    ) -> bool:
+    ) -> int | Literal[False]:
         params = {
             "key": key,
             "rev": tombstone.rev,
@@ -305,16 +300,17 @@ class KeeperControlState:
             "body": json.dumps(body, sort_keys=True),
             "tombstone": TOMBSTONE_JSON,
         }
+        written = tombstone.rev + 1
         try:
             await self.ch.execute(REVIVE, params=params)
         except Exception as e:
             if not lost_race(e):
                 now = await self._read_raw(key)
                 if now is not None and now.gen == gen:
-                    return True
+                    return written
                 raise
         now = await self._read_raw(key)
-        return now is not None and now.gen == gen
+        return written if now is not None and now.gen == gen else False
 
     async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
         """Landed when the key reads back at `rev + 1` with this write's nonce and `gen`.
@@ -421,20 +417,17 @@ async def mutate[T](
             and json.dumps(body, sort_keys=True) == json.dumps(cur.body, sort_keys=True)
         ):
             return Done(change.result, cur.rev if cur is not None else 0)
-        target_rev = 1
-        if cur is None:
-            before = await _raw_read(state, key)
-            if before is not None and is_tombstone(before.body):
-                target_rev = before.rev + 1
         if before_write is not None:
             before_write()
         if cur is None:
-            landed = await state.create(key, body)
-            if landed:
+            written = await state.create(key, body)
+            if written is not False:
                 now = await state.read(key)
-                rev = max(now.rev, target_rev) if now is not None else target_rev
-            else:
-                rev = 1
+                return Done(
+                    change.result,
+                    max(written, now.rev) if now is not None else written,
+                )
+            landed, rev = False, 0
         else:
             landed, rev = await state.cas(key, cur.rev, cur.gen, body), cur.rev + 1
         if landed:
