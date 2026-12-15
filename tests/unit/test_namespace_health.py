@@ -203,18 +203,34 @@ def test_a_failed_refresh_keeps_the_health_it_was_to_replace(
     monkeypatch: pytest.MonkeyPatch, clock: ManualClock
 ) -> None:
     """The past-due answer was good enough to serve while the audit ran, so a refused audit
-    keeps it, without a note, until the failure's TTL tries again."""
+    keeps it, without a note, and tries again after the failure's TTL; the kept answer still
+    ends at twice its life, and the pack then waits for the audit and hears of the failure."""
     ch = _wire(monkeypatch, _SICK)
+    retry = settings.memory_namespace_health_failure_ttl_s
+
+    async def refreshes_done() -> None:
+        await asyncio.gather(*nh._computing._running.values())
 
     async def packs() -> None:
         first = await nh.namespace_health("o", "ns")
+        computed_at = clock.t
         ch.by_marker = {**ch.by_marker, M_LIVE: RuntimeError("ch down")}
         clock.advance(3601)
         assert await nh.namespace_health("o", "ns") is first
-        await asyncio.gather(*nh._computing._running.values())
+        await refreshes_done()
         degradations.begin()
         assert await nh.namespace_health("o", "ns") is first
         assert degradations.current() == []
+        n = len(ch.sqls)
+        clock.advance(retry + 1)
+        assert await nh.namespace_health("o", "ns") is first
+        await refreshes_done()
+        assert len(ch.sqls) > n  # retried after the failure's TTL
+        while clock.t < computed_at + 2 * 3600:
+            clock.advance(retry - 1)
+            await nh.namespace_health("o", "ns")
+            await refreshes_done()
+        assert await nh.namespace_health("o", "ns") is None
 
     asyncio.run(packs())
 

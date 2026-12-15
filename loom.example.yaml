@@ -4752,7 +4752,8 @@ settings:
 
   # Seconds after which a failed namespace-health lookup is retried (never later than
   # namespace_health_ttl_seconds), so the context pack does not re-run failing reads on
-  # every call. Meanwhile the health it was to replace still serves, or none. [live]
+  # every call. Meanwhile the pack serves the health it was to replace, if there was
+  # one. [live]
   # memory_namespace_health_failure_ttl_s: 300
 
   # The most sections one search embeds on the fly. [live]
