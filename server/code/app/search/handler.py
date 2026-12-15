@@ -10,8 +10,10 @@ from typing import Any
 
 from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
 from server.code.app.common import (
+    after_publication,
     answer_args,
     embedding_coverage_note,
+    generation_for,
     index_as_of,
     new_trace_run_id,
     require_code_intel,
@@ -178,6 +180,7 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
         token_budget=token_budget,
         recent_dirs=recent_dirs,
         thresholds=(abstain_threshold, noise_floor, confident_similarity),
+        generation=generation_for(org, ns),
     )
     # a seen-set shapes the result but is not in the memo key: skip the memo
     memo_on = memo.enabled(input) and not input.exclude_unit_ids
@@ -432,7 +435,8 @@ async def _finish_search(
     ):
         from server.code.app import search_memo as memo
 
-        memo.put(org, ns, memo_key, out, indexed_commit=str(as_of.get("commit") or ""))
+        key, commit = memo_key, str(as_of.get("commit") or "")
+        after_publication(lambda: memo.put(org, ns, key, out, indexed_commit=commit))
     return out
 
 

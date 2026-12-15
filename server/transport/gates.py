@@ -531,7 +531,9 @@ async def serve_published(op: Operation, input_obj: Any) -> Any:
     (`common.bound_to_publication`): the gate's check and the handler's reads are separate
     statements, and a build from a base that starts copying between them leaves rows in the
     live tables that the heal has not reconciled. Raises BackendUnavailableError, which
-    names the retry, and drops the answer. Both transports run the handler through here."""
+    names the retry, and drops the answer. Both transports run the handler through here;
+    callbacks the handler scheduled with `common.after_publication` (the search memo) run
+    only once this check passes."""
     from server.code.app.common import bound_to_publication
 
     async def read() -> Any:

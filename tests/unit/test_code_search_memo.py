@@ -258,3 +258,69 @@ async def test_memo_and_pool_rows_read_and_write_loom_code_search_memo(
     paging.put_pool("o", "n", "cursor:s:r1", {"pool": []}, indexed_commit="c", route="r")
     await asyncio.gather(*list(paging._TASKS))
     assert calls[2] == ("loom.code_search_memo", {"async_insert": 1, "wait_for_async_insert": 0})
+
+
+def test_the_memo_key_is_bound_to_the_publication_generation() -> None:
+    one = _key(_inp(), generation=("e1", 1))
+    two = _key(_inp(), generation=("e1", 2))
+    other = _key(_inp(), generation=("e2", 1))
+    assert len({one, two, other, _key(_inp())}) == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.seeding_read
+async def test_a_refused_read_leaves_no_memo_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.code.app import common
+    from server.core.errors import BackendUnavailableError
+
+    pair = ("o", "n")
+    calls = {"n": 0}
+    written: list[str] = []
+
+    async def publication(pairs: list[tuple[str, str]]) -> Any:
+        calls["n"] += 1
+        gen = ("e", 1 if calls["n"] == 1 else 2)
+        return [], {p: gen for p in pairs}
+
+    monkeypatch.setattr(common, "_publication", publication)
+
+    async def read() -> str:
+        await common.seeding_each([pair])
+        common.after_publication(lambda: written.append("memo"))
+        return "served"
+
+    with pytest.raises(BackendUnavailableError):
+        await common.bound_to_publication(read)
+    assert written == [], "a read refused because publication moved stores nothing"
+
+    async def steady(pairs: list[tuple[str, str]]) -> Any:
+        return [], {p: ("e", 1) for p in pairs}
+
+    monkeypatch.setattr(common, "_publication", steady)
+    assert await common.bound_to_publication(read) == "served"
+    assert written == ["memo"]
+
+
+@pytest.mark.asyncio
+async def test_a_memo_stored_at_one_generation_does_not_replay_at_the_next(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import server.core.ch as ch_mod
+
+    rows: dict[str, dict[str, Any]] = {}
+
+    class _CH:
+        async def insert(self, table: str, incoming: Any, settings: Any = None) -> None:
+            for row in incoming:
+                rows[row["key"]] = row
+
+        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any] | None:
+            return rows.get(params["key"])
+
+    monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
+    one = _key(_inp(), generation=("e", 1))
+    two = _key(_inp(), generation=("e", 2))
+    memo.put("o", "n", one, _output(), indexed_commit="a" * 40)
+    await asyncio.gather(*list(memo._TASKS))
+    assert (await memo.get("o", "n", one))["payload"]
+    assert await memo.get("o", "n", two) is None
