@@ -5,7 +5,10 @@ residue, then flattens a chain, heals a join the gate refuses with an entry, joi
 spelling variants, and a second sweep writes no map row. `memory.health` then reads the
 namespace as swept. The repair judges links by every join version stored by its start,
 a flipped and a lazily healed one included, and none written after it; the residue
-counts a key by its served head, whichever of its versions is still stored."""
+counts a key by its served head, whichever of its versions is still stored. A link
+written without its row's key is judged by its value, read by id. A value a
+later value of a single-valued relation superseded stays superseded under the name the
+repair gives it."""
 
 from __future__ import annotations
 
@@ -25,7 +28,7 @@ from server.memory.store import entity_identity as names
 from server.memory.store import entity_repair as repair
 from server.memory.store import entity_type_rows
 from tests.integration._resources import unique_org
-from tests.integration.same_key._rows import NS, _mentions, _row
+from tests.integration.same_key._rows import NS, _mentions, _mutations_done, _row, _stated
 
 VALUE = "Alpha met gamma at the fair"
 
@@ -313,3 +316,66 @@ async def test_the_residue_counts_each_key_by_its_served_head(ch: Any, monkeypat
     await work._repair(org, NS)
     # The served heads that still hold beta count: kept, touched and merged.
     assert work.cursor.counts == (0, 0, 3)
+
+
+@pytest.mark.asyncio
+async def test_a_link_with_no_key_is_judged_by_its_value_read_by_id(ch: Any, monkeypatch) -> None:
+    from server.memory import store as M
+
+    monkeypatch.setattr(app.graph_support, "applies", _keyed)
+    org = unique_org("redecide-unkeyed")
+    await names.insert_map_rows(ch, [names.map_row(org, NS, "beta", "alpha", strategy="fuzzy")])
+    row = _row(org, "s1", VALUE, datetime(2026, 5, 1), content_sha256=sha256_value(VALUE))
+    await M.insert_memory_versions([row], ch=ch)
+    # Written before links named their row's key, and not yet keyed by the relink worker.
+    unkeyed = SortKey("", row["user_id"], "", "")
+    link = triple_row_link(
+        org,
+        NS,
+        str(row["memory_id"]),
+        row["content_sha256"],
+        ("beta", "meet", "gamma"),
+        key=unkeyed,
+    )
+    await ch.insert("loom.entity_triple_rows", [link], settings=async_insert_settings())
+
+    work = _pass(ch, org, await repair.clock_ns(ch))
+    await work._repair(org, NS)
+    assert work.cursor.counts == (1, 0, 0)
+    await work.end("")
+    assert await _triples(ch, org) == {("alpha", "meet", "gamma")}
+
+
+async def _facts_of(ch: Any, org: str, obj: str) -> list[tuple[Any, ...]]:
+    """How each stored observation of `alice lives_in <obj>` stands."""
+    rows = await ch.query_all(
+        "SELECT valid_from, valid_to, invalid_at, seen_at, last_seen FROM loom.entity_triples "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND object = {o:String} "
+        "ORDER BY seen_at SETTINGS select_sequential_consistency = 1",
+        params={"org": org, "ns": NS, "o": obj},
+    )
+    return [tuple(r.values()) for r in rows]
+
+
+@pytest.mark.asyncio
+async def test_a_superseded_value_stays_superseded_under_its_rederived_name(
+    ch: Any, monkeypatch
+) -> None:
+    monkeypatch.setattr(app.graph_support, "applies", _keyed)
+    org = unique_org("redecide-closed")
+    await names.insert_map_rows(ch, [names.map_row(org, NS, "porto", "oporto", strategy="fuzzy")])
+    # An older build stored the join's canonical; a later value of the single-valued
+    # relation closed it.
+    await _stated(ch, org, "s1", "Alice lives in Porto", ("alice", "lives_in", "oporto"))
+    await _stated(ch, org, "s2", "Alice lives in London", ("alice", "lives_in", "london"))
+    await _mutations_done(ch, org)
+    old = await _facts_of(ch, org, "oporto")
+    assert old and all(valid_to is not None for _, valid_to, *_ in old)
+
+    work = _pass(ch, org, await repair.clock_ns(ch))
+    await work._repair(org, NS)
+    assert work.cursor.counts[0] == 1
+    await work.end("")
+    assert {o for _, _, o in await _triples(ch, org)} == {"porto", "london"}
+    # Closed as the old row was, and seen when it was: London is still the value seen last.
+    assert await _facts_of(ch, org, "porto") == old

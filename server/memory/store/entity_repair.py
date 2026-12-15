@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from server.core.ch_names import split_table
-from server.core.ch_params import chunks_multi, rendered_width
+from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.ch_writes import async_insert_settings
 from server.core.repo_base import _CHClient, query_all_sliced
 from server.memory.domain.temporal_sql import served_status_sql
@@ -33,12 +33,14 @@ FIRST_ID: Final = "00000000-0000-0000-0000-000000000000"
 @dataclass(frozen=True, slots=True)
 class LinkTable:
     """A row-link table the repair rewrites: its two endpoint columns, the aggregate
-    table its facts are counted in, and the table that names each fact's memory key."""
+    table its facts are counted in, the table that names each fact's memory key, and
+    the columns that name a fact."""
 
     name: str
     ends: tuple[str, str]
     facts: str
     memories: str
+    fact: tuple[str, ...]
 
 
 EDGES: Final = LinkTable(
@@ -46,12 +48,14 @@ EDGES: Final = LinkTable(
     ("entity_a", "entity_b"),
     "loom.entity_edges",
     "loom.entity_edge_memories",
+    ("entity_a", "entity_b"),
 )
 TRIPLES: Final = LinkTable(
     "loom.entity_triple_rows",
     ("subject", "object"),
     "loom.entity_triples",
     "loom.entity_triple_memories",
+    ("subject", "relation", "object"),
 )
 
 # The stored join versions a repair group is built from.
@@ -129,6 +133,20 @@ async def link_rows(
     )
 
 
+# The first stored version of each value: its text, confidence and validity, and when it
+# was written.
+_TEXTS = """
+    SELECT toString(memory_id) AS id, toString(content_sha256) AS sha, value,
+           confidence, valid_at, valid_to, temporal_anchor, version
+    FROM loom.memory_versions
+    WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {where}
+      AND (toString(memory_id), toString(content_sha256))
+          IN {{values:Array(Tuple(String, String))}}
+    ORDER BY version
+    LIMIT 1 BY memory_id, content_sha256
+    """
+
+
 async def value_texts(
     ch: _CHClient,
     *,
@@ -136,10 +154,11 @@ async def value_texts(
     namespace: str,
     values: Sequence[tuple[tuple[str, str, str, str], str, str]],
 ) -> dict[tuple[str, str], dict[str, Any]]:
-    """The stored value of each of `values` ((agent, user_id, session_id, memory_key) of
-    its row, memory id, content hash), with the version's confidence and validity, by
-    (memory id, content hash): primary-key ranges of `loom.memory_versions` by the rows'
-    keys."""
+    """The first stored version of each of `values` ((agent, user_id, session_id,
+    memory_key) of its row, memory id, content hash), by (memory id, content hash):
+    primary-key ranges of `loom.memory_versions` by the rows' keys. A value its link
+    names under no key or another user's (a link the relink worker has not keyed) is then
+    read by its id, through the `memory_id_skip` index."""
     by_row: dict[tuple[str, str, str, str], list[tuple[str, str]]] = {}
     for key, memory_id, sha in values:
         by_row.setdefault(key, []).append((memory_id, sha))
@@ -147,31 +166,51 @@ async def value_texts(
     def widths(key: tuple[str, str, str, str]) -> tuple[int, int]:
         return rendered_width(key), sum(map(rendered_width, by_row[key]))
 
-    async def read(keys: list[tuple[str, str, str, str]]) -> list[dict[str, Any]]:
-        return await ch.query_all(
-            """
-            SELECT toString(memory_id) AS id, toString(content_sha256) AS sha, value,
-                   confidence, valid_at, valid_to
-            FROM loom.memory_versions
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND (agent, user_id, session_id, memory_key)
-                  IN {keys:Array(Tuple(String, String, String, String))}
-              AND (toString(memory_id), toString(content_sha256))
-                  IN {values:Array(Tuple(String, String))}
-            LIMIT 1 BY memory_id, content_sha256
-            """,
-            params={
-                "org": org,
-                "ns": namespace,
-                "keys": keys,
-                "values": [v for key in keys for v in by_row[key]],
-            },
-        )
-
     found: dict[tuple[str, str], dict[str, Any]] = {}
-    for part in chunks_multi(sorted(by_row), widths=widths):
-        for r in await read(part):
+
+    async def read(where: str, **params: Any) -> None:
+        sql = _TEXTS.format(where=where)
+        for r in await ch.query_all(sql, params={"org": org, "ns": namespace, **params}):
             found[(str(r["id"]), str(r["sha"]))] = r
+
+    by_key = (
+        "(agent, user_id, session_id, memory_key)"
+        " IN {keys:Array(Tuple(String, String, String, String))}"
+    )
+    for keys in chunks_multi(sorted(by_row), widths=widths):
+        await read(by_key, keys=keys, values=[v for key in keys for v in by_row[key]])
+    missing = sorted({(mid, sha) for _key, mid, sha in values} - set(found))
+    for unkeyed in chunks(missing):
+        ids = sorted({mid for mid, _sha in unkeyed})
+        await read("memory_id IN {ids:Array(UUID)}", ids=ids, values=unkeyed)
+    return found
+
+
+async def observations(
+    ch: _CHClient, table: LinkTable, *, org: str, namespace: str, facts: Sequence[tuple[str, ...]]
+) -> dict[tuple[str, ...], list[dict[str, Any]]]:
+    """Each aggregate row of the `facts` (a link's names: (entity_a, entity_b), or
+    (subject, relation, object)): its interval, the close that ended it and when it was
+    seen (`seen`, to the microsecond for a triple). A close still queued reads as made."""
+    names, types = ", ".join(table.fact), ", ".join(["String"] * len(table.fact))
+    closed_by, seen = (
+        ("closed_by", "last_seen") if table is EDGES else ("'' AS closed_by", "seen_at")
+    )
+    found: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+    for part in chunks(list(facts)):
+        rows = await ch.query_all(
+            f"""
+            SELECT {names}, valid_from, valid_to, invalid_at, {closed_by}, last_seen,
+                   {seen} AS seen
+            FROM {table.facts}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND ({names}) IN {{facts:Array(Tuple({types}))}}
+            SETTINGS apply_mutations_on_fly = 1
+            """,
+            params={"org": org, "ns": namespace, "facts": part},
+        )
+        for r in rows:
+            found.setdefault(tuple(str(r[c]) for c in table.fact), []).append(r)
     return found
 
 

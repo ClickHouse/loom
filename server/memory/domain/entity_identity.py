@@ -16,6 +16,7 @@ import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from functools import lru_cache
 from typing import Final, Literal
 
 from server.memory.domain.graph_quality import (
@@ -421,6 +422,8 @@ def strategy_label(strategy: str) -> str:
     return _STRATEGY_LABELS.get(strategy, strategy.replace("_", " "))
 
 
+# not a setting: the names whose spellings one process keeps worked out
+NAMES_KEPT: Final = 16_384
 # Separators a text and a name are compared across: `payments-ledger`, `payments_ledger`,
 # `payments ledger` and `payments/ledger` read alike.
 _ALIKE: Final = re.compile(r"[-_ /]+")
@@ -430,16 +433,21 @@ def _alike(text: str) -> str:
     return _ALIKE.sub(" ", fold_case(text))
 
 
+@lru_cache(maxsize=NAMES_KEPT)
+def _named(name: str) -> re.Pattern[str] | None:
+    """`name`'s spellings (`entity_spellings`, else the name itself), case-folded and
+    separators alike, as one pattern matched at word boundaries; None when none is left."""
+    forms = sorted({_alike(s) for s in entity_spellings(name) or [name]} - {""})
+    if not forms:
+        return None
+    return re.compile(rf"(?<!\w)(?:{'|'.join(map(re.escape, forms))})(?!\w)")
+
+
 def names_in_text(text: str, names: Iterable[str]) -> frozenset[str]:
     """Those of the stored `names` that `text` names: some spelling of one
     (`entity_spellings`), case-folded, separators alike, at word boundaries."""
     folded = _alike(text)
-    found = set()
-    for name in names:
-        forms = {_alike(s) for s in entity_spellings(name) or [name]}
-        if any(re.search(rf"(?<!\w){re.escape(f)}(?!\w)", folded) for f in forms if f):
-            found.add(name)
-    return frozenset(found)
+    return frozenset(n for n in names if (named := _named(n)) and named.search(folded))
 
 
 def is_residue(text: str, entities: Iterable[str], pair: tuple[str, str]) -> bool:

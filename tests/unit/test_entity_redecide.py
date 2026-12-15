@@ -7,7 +7,7 @@ from __future__ import annotations
 import random
 import time
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -15,7 +15,14 @@ import pytest
 from server.core.ch import sequential_reads_active
 from server.core.errors import BackendTimeoutError
 from server.memory.app import entity_redecide as app
-from server.memory.domain.entity_identity import Facts, MapRow, gate_reason, star, walk_end
+from server.memory.domain.entity_identity import (
+    Facts,
+    MapRow,
+    gate_reason,
+    names_in_text,
+    star,
+    walk_end,
+)
 from server.memory.domain.entity_redecide import (
     MAX_CURSOR,
     SWEEP_HOPS,
@@ -28,11 +35,9 @@ from server.memory.domain.entity_redecide import (
     flush_bound,
     furthest,
     groups,
-    named_in,
     variant_head,
 )
 from server.memory.domain.graph_quality import compact_canonical, identifier_mismatch
-from server.memory.domain.triple_provenance import normalize
 from server.memory.store.entity_identity import DecisionRow
 from server.memory.store.entity_repair import EDGES, TRIPLES
 from server.workers import pass_context
@@ -129,14 +134,16 @@ def test_groups_join_every_stored_version() -> None:
 
 def test_an_endpoint_is_rederived_to_the_one_other_name_its_text_names() -> None:
     group = frozenset({"acme corp", "acme-labs", "globex"})
-    met = normalize("Met Acme Labs today.")
-    assert named_in(met, group) == {"acme-labs"}
-    assert named_in(normalize("acme laboratories"), group) == frozenset()  # whole tokens only
-    assert endpoint_fate(named_in(met, group), "globex") == "acme-labs"
-    assert endpoint_fate(named_in(normalize("Globex and Acme Labs"), group), "globex") == "globex"
-    both = named_in(normalize("Acme Corp bought Acme Labs"), group)
+    met = "Met Acme Labs today."
+    assert names_in_text(met, group) == {"acme-labs"}
+    assert names_in_text("acme laboratories", group) == frozenset()  # whole words only
+    assert endpoint_fate(names_in_text(met, group), "globex") == "acme-labs"
+    assert endpoint_fate(names_in_text("Globex and Acme Labs", group), "globex") == "globex"
+    both = names_in_text("Acme Corp bought Acme Labs", group)
     assert endpoint_fate(both, "globex") is None
-    assert endpoint_fate(named_in("nothing", group), "globex") is None
+    assert endpoint_fate(names_in_text("nothing", group), "globex") is None
+    # The rule `entity.decide` counts residue by: a dot is no separator.
+    assert names_in_text("see decisions_py", {"decisions.py"}) == frozenset()
     by_name = {name: group for name in group}
     assert fates(met, ["globex", "acme-labs", "other"], by_name) == {
         "globex": "acme-labs",
@@ -162,8 +169,26 @@ def _link(
     return {**row, "subject": a, "object": b, "relation": relation, "inferred": False}
 
 
-def _text(value: str) -> dict[str, Any]:
-    return {"value": value, "confidence": 0.5, "valid_at": None, "valid_to": None}
+WRITTEN = datetime(2026, 3, 1, 12, 0, 0, 250)  # the first version of every value
+
+
+def _text(value: str, **dated: Any) -> dict[str, Any]:
+    version = int((WRITTEN - datetime(1970, 1, 1)) / timedelta(microseconds=1)) * 1000
+    undated = {"valid_at": None, "valid_to": None, "temporal_anchor": None}
+    return {"value": value, "confidence": 0.5, "version": version, **undated, **dated}
+
+
+def _judged(
+    table: Any,
+    links: list[dict[str, Any]],
+    texts: dict[tuple[str, str], dict[str, Any]],
+    by_name: dict[str, frozenset[str]],
+    seen: dict[tuple[str, ...], list[dict[str, Any]]] | None = None,
+) -> Any:
+    """A judged page with its rows, the old facts' rows being `seen`."""
+    page = app._judge(table, links, texts, by_name)
+    app._add_rows(page, table, "o", "n", seen or {})
+    return page
 
 
 def test_judge_rewrites_edges_from_their_own_text() -> None:
@@ -183,7 +208,7 @@ def test_judge_rewrites_edges_from_their_own_text() -> None:
         ("4", "s"): _text('"alpha and zeta"'),
         ("5", "s"): _text("alpha alone"),
     }
-    page = app._judge(EDGES, "o", "n", links, texts, by_name)
+    page = _judged(EDGES, links, texts, by_name)
     # A stored link is written again with its aggregates: a stopped pass can have stored
     # the link without them.
     assert [(r["memory_id"], r["entity_a"], r["entity_b"]) for r in page.links] == [
@@ -203,7 +228,7 @@ def test_judge_rewrites_edges_from_their_own_text() -> None:
 def test_judge_names_each_old_endpoint_of_a_value_once() -> None:
     by_name = groups([("beta", "alpha")])
     links = [_link("6", "beta", "gamma"), _link("6", "beta", "delta"), _link("6", "gamma", "delta")]
-    page = app._judge(EDGES, "o", "n", links, {("6", "s"): _text("alpha, gamma, delta")}, by_name)
+    page = _judged(EDGES, links, {("6", "s"): _text("alpha, gamma, delta")}, by_name)
     assert page.ends == [links[0]["end_a"]] and links[0]["end_a"] == links[1]["end_a"]
     assert [(r["entity_a"], r["entity_b"]) for r in page.links] == [
         ("alpha", "gamma"),
@@ -213,16 +238,14 @@ def test_judge_names_each_old_endpoint_of_a_value_once() -> None:
     # A collapsed row of the same value goes with that endpoint's rows: the value keeps
     # the other row's replacement.
     collapsed = [*links, _link("6", "alpha", "beta")]
-    again = app._judge(
-        EDGES, "o", "n", collapsed, {("6", "s"): _text("alpha, gamma, delta")}, by_name
-    )
+    again = _judged(EDGES, collapsed, {("6", "s"): _text("alpha, gamma, delta")}, by_name)
     assert again.ends == page.ends and (again.repaired, again.not_rederived) == (2, 1)
 
 
 def test_judge_rewrites_triples_with_their_relation_and_provenance() -> None:
     by_name = groups([("beta", "alpha")])
     links = [_link("1", "gamma", "beta", relation="knows")]
-    page = app._judge(TRIPLES, "o", "n", links, {("1", "s"): _text("Gamma knows Alpha")}, by_name)
+    page = _judged(TRIPLES, links, {("1", "s"): _text("Gamma knows Alpha")}, by_name)
     assert [(r["subject"], r["relation"], r["object"]) for r in page.links] == [
         ("gamma", "knows", "alpha")
     ]
@@ -233,6 +256,57 @@ def test_judge_rewrites_triples_with_their_relation_and_provenance() -> None:
         "entity_redecide",
     )
     assert page.ends == [links[0]["end_b"]]
+
+
+def test_a_link_whose_value_no_stored_version_holds_is_counted_and_left() -> None:
+    by_name = groups([("beta", "alpha")])
+    gone = [_link("1", "beta", "gamma"), _link("1", "gamma", "delta")]
+    kept = _link("2", "beta", "gamma")
+    page = _judged(EDGES, [*gone, kept], {("2", "s"): _text("alpha met gamma")}, by_name)
+    # Value 1's link to a group name is counted; its other link names none.
+    assert (page.repaired, page.not_rederived) == (1, 1)
+    assert page.ends == [kept["end_a"]]
+
+
+def test_a_rederived_fact_stands_as_the_old_one_did_for_its_value() -> None:
+    by_name = groups([("acme labs", "acme corp")])
+    text = {("1", "s"): _text("Alice works at Acme Labs")}
+    closed = datetime(2026, 4, 1)
+
+    def row(start: Any, seen: datetime, end: Any = None, **close: Any) -> dict[str, Any]:
+        last = seen.replace(microsecond=0)
+        shut = {"invalid_at": None, "closed_by": "", **close}
+        return {"valid_from": start, "valid_to": end, "seen": seen, "last_seen": last, **shut}
+
+    own = row(None, WRITTEN + timedelta(milliseconds=3), closed, invalid_at=closed)
+    triples = [
+        row(datetime(2025, 1, 1), WRITTEN),  # another start: another value's
+        row(None, WRITTEN + timedelta(days=60)),  # stated again later, still open
+        own,  # this value's, closed when a later value superseded it
+    ]
+    links = [_link("1", "alice", "acme corp", relation="works_at")]
+    page = _judged(TRIPLES, links, text, by_name, {("alice", "works_at", "acme corp"): triples})
+    (fact,) = page.facts
+    assert fact["object"] == "acme labs"
+    assert (fact["valid_from"], fact["valid_to"], fact["invalid_at"]) == (None, closed, closed)
+    assert (fact["seen_at"], fact["last_seen"]) == (own["seen"], own["last_seen"])
+
+    edge = row(None, WRITTEN.replace(microsecond=0), closed, closed_by="c1")
+    pairs = {("acme corp", "alice"): [edge]}
+    page = _judged(EDGES, [_link("1", "acme corp", "alice")], text, by_name, pairs)
+    (fact,) = page.facts
+    assert (fact["entity_a"], fact["valid_to"], fact["closed_by"]) == ("acme labs", closed, "c1")
+
+    # With no row of the old fact, the row the writer stores at the value's first
+    # version: a triple with no start of its own starts at its anchor.
+    anchored = {("1", "s"): {**text[("1", "s")], "temporal_anchor": datetime(2026, 1, 1)}}
+    (fact,) = _judged(TRIPLES, links, anchored, by_name).facts
+    assert (fact["valid_from"], fact["valid_to"], fact["invalid_at"]) == (
+        datetime(2026, 1, 1),
+        None,
+        None,
+    )
+    assert (fact["seen_at"], fact["last_seen"]) == (WRITTEN, WRITTEN.replace(microsecond=0))
 
 
 def test_residue_is_a_served_head_whose_text_names_another_name_of_its_group() -> None:
@@ -616,6 +690,9 @@ async def test_page_enters_batch_whole(monkeypatch) -> None:
     async def type_rows(ch: Any, **kw: Any) -> list[dict[str, Any]]:
         return []
 
+    async def observations(ch: Any, table: Any, **kw: Any) -> dict[Any, Any]:
+        return {}
+
     _fence_free(monkeypatch)
     for name, fake in (
         ("page_ids", page_ids),
@@ -623,6 +700,7 @@ async def test_page_enters_batch_whole(monkeypatch) -> None:
         ("value_texts", value_texts),
         ("insert_rederived", insert_rederived),
         ("type_rows", type_rows),
+        ("observations", observations),
     ):
         monkeypatch.setattr(app.repair, name, fake)
     at = replace(WALKING, table="edges")
@@ -656,7 +734,14 @@ class _Links:
 
     def install(self, monkeypatch) -> None:
         _fence_free(monkeypatch)
-        for name in ("page_ids", "link_rows", "value_texts", "insert_rederived", "type_rows"):
+        for name in (
+            "page_ids",
+            "link_rows",
+            "value_texts",
+            "observations",
+            "insert_rederived",
+            "type_rows",
+        ):
             monkeypatch.setattr(app.repair, name, getattr(self, name))
 
     async def page_ids(self, ch: Any, table: Any, **kw: Any) -> list[str]:
@@ -667,6 +752,9 @@ class _Links:
 
     async def value_texts(self, ch: Any, **kw: Any) -> dict[tuple[str, str], dict[str, Any]]:
         return {("1", "s"): _text(self.text)}
+
+    async def observations(self, ch: Any, table: Any, **kw: Any) -> dict[Any, Any]:
+        return {}
 
     async def type_rows(self, ch: Any, **kw: Any) -> list[dict[str, Any]]:
         if self.type_read is not None:
@@ -727,7 +815,7 @@ async def test_type_votes_follow_the_rederived_name(monkeypatch) -> None:
     by_name = groups([("beta", "alpha")])
     links = [_link("1", "beta", "gamma"), _link("2", "beta", "gamma")]
     texts = {("1", "s"): _text("alpha met gamma"), ("2", "s"): _text("beta met gamma")}
-    page = app._judge(EDGES, "o", "n", links, texts, by_name)
+    page = _judged(EDGES, links, texts, by_name)
     asked: list[tuple[list[str], list[str]]] = []
     typed: list[dict[str, Any]] = []
 
@@ -859,8 +947,10 @@ async def test_an_early_end_flushes_then_saves_and_a_cut_flush_saves_nothing(
     async def insert_decision_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
         inserted.append(rows)
 
+    noted: list[tuple[str, str]] = []
     monkeypatch.setattr(app.repair, "delete_ends", delete_ends)
     monkeypatch.setattr(app.identity_store, "insert_decision_rows", insert_decision_rows)
+    monkeypatch.setattr(app.graph_write_marks, "note_write", lambda o, n: noted.append((o, n)))
     later = replace(WALKING, namespace="p")
     for cut in (False, True):
         timeout = cut
@@ -878,6 +968,8 @@ async def test_an_early_end_flushes_then_saves_and_a_cut_flush_saves_nothing(
         ("loom.entity_edge_rows", [("o", "n")], [1, 2]),
         ("loom.entity_triple_rows", [("o", "n")], [3]),
     ]
+    # Each table's delete drops the walks remembered in its namespaces; a cut one none.
+    assert noted == [("o", "n"), ("o", "n")]
 
 
 # --- memory.health ---------------------------------------------------------------------
@@ -1048,6 +1140,27 @@ async def test_a_catch_up_sweeps_a_namespace_the_walk_repaired_without_repairing
     counts = Summary.parse(swept["reason"])
     assert (counts.repaired_rows, counts.not_rederived, counts.residue_rows) == (5, 1, 2)
     assert counts.swept_at and swept["version"] == repaired.version + 1
+
+
+@pytest.mark.asyncio
+async def test_a_catch_up_waiting_for_a_mutation_leaves_its_orgs_pending(monkeypatch) -> None:
+    from server.core import org_registry
+
+    async def refused() -> list[str]:
+        return []
+
+    async def changed_since(seq: int, at: datetime) -> list[str]:
+        return ["c"]
+
+    _fleet(monkeypatch, mutations=(1, ""))
+    monkeypatch.setattr(org_registry, "work_refused", refused)
+    monkeypatch.setattr(org_registry, "changed_since", changed_since)
+    monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
+    idle = Cursor(t0=7, walked=True, orgs_seq=1, orgs_at="2026-01-01T00:00:00")
+    progress = await app.run(None, idle, deadline=time.monotonic() + 900)
+    at = progress.cursor
+    assert progress.waiting == "mutation" and (at.org, at.step) == ("c", "keys")
+    assert at.catch_at and at.may_visit("c")
 
 
 @pytest.mark.asyncio

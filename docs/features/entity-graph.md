@@ -571,10 +571,14 @@ The `entity_redecide` worker runs once over every namespace, after every replica
 2. **Repair.** A graph link whose endpoint a join gave it is written again under the name its own memory's text
    names. The names a namespace's stored joins connect, older versions included, form a group; an endpoint whose text
    does not name it and names exactly one other name of its group is re-derived to that name, with its aggregate and
-   type rows, and the old link row is deleted. A link stays as stored, counted as not re-derived, when its text names
-   no single other name of its group for an endpoint, or when both its ends would become one name. A link whose ends
-   would become one name is still deleted when another link of the same memory re-derives one of its endpoints: the
-   delete takes every row of that memory holding the endpoint, and the memory keeps the other link's replacement.
+   type rows, and the old link row is deleted. The text is matched as `entity.decide` matches it when it counts the
+   rows a decision cannot separate. Each aggregate row stands as the old name's row did for that memory: its validity,
+   the close that ended it and when it was seen, so a value a later value superseded stays superseded under its new
+   name. A link stays as stored, counted as not re-derived, when its text names no single other name of its group for
+   an endpoint, when both its ends would become one name, or when no stored version holds its memory's value. A link
+   whose ends would become one name is still deleted when another link of the same memory re-derives one of its
+   endpoints: the delete takes every row of that memory holding the endpoint, and the memory keeps the other link's
+   replacement.
 3. **Sweep.** Chains in the alias map become one hop, a cycle ends at its smallest name, and a join the identifier
    gate refuses becomes a self row with an `upgrade_separated` entry naming the pair, which a person can undo with
    `same`. Then names whose own row is a self row and that share a compact form (`github actions`, `github-actions`)

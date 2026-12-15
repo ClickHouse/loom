@@ -12,13 +12,11 @@ from __future__ import annotations
 import json
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, fields, replace
-from functools import lru_cache
 from itertools import combinations
 from typing import Any, Final
 
-from server.memory.domain.entity_identity import Facts, star, walk_end
-from server.memory.domain.graph_quality import entity_spellings, identifier_mismatch
-from server.memory.domain.triple_provenance import normalize
+from server.memory.domain.entity_identity import Facts, names_in_text, star, walk_end
+from server.memory.domain.graph_quality import identifier_mismatch
 
 WORKER: Final = "entity_redecide"
 # The actor of the rows the pass writes in `loom.entity_decisions`.
@@ -41,8 +39,6 @@ FLUSH_MARGIN_S: Final = 60.0
 # The longest cursor the status row keeps (`pass_context.MAX_CURSOR`).
 # not a setting: the width the status row stores
 MAX_CURSOR: Final = 512
-# not a setting: the group names whose spellings one process keeps worked out
-SPELLINGS_KEPT: Final = 16_384
 
 _COMPACT = (",", ":")
 
@@ -230,28 +226,13 @@ def groups(pairs: Iterable[tuple[str, str]]) -> dict[str, frozenset[str]]:
     return {name: frozen[find(name)] for name in parent}
 
 
-@lru_cache(maxsize=SPELLINGS_KEPT)
-def _spelled(name: str) -> tuple[str, ...]:
-    """`name`'s spellings (`entity_spellings`) as `normalize` writes them, each with a
-    space on both sides, so a substring test matches whole tokens only."""
-    return tuple(dict.fromkeys(f" {s} " for s in map(normalize, entity_spellings(name)) if s))
-
-
-def named_in(text_norm: str, names: Iterable[str]) -> frozenset[str]:
-    """The names of `names` a stored value names, `text_norm` being its text as
-    `normalize` writes it: any spelling of one (`entity_spellings`) as a whole token
-    sequence, case and punctuation aside, as `triple_provenance.endpoint_in_text`
-    matches."""
-    padded = f" {text_norm} "
-    return frozenset(name for name in names if any(s in padded for s in _spelled(name)))
-
-
 def fates(
-    text_norm: str, names: Iterable[str], by_name: Mapping[str, frozenset[str]]
+    text: str, names: Iterable[str], by_name: Mapping[str, frozenset[str]]
 ) -> dict[str, str | None]:
     """What becomes of each of `names` that is a group's name (`by_name`, from `groups`)
-    in a stored value whose normalized text is `text_norm` (`endpoint_fate`). Each group
-    is tested against the text once, however many of its names the value holds."""
+    in a stored value whose text (`claim_text`) is `text` (`endpoint_fate`), judged by
+    the rule `entity.decide` counts residue by (`names_in_text`). Each group is tested
+    against the text once, however many of its names the value holds."""
     named: dict[frozenset[str], frozenset[str]] = {}
     found: dict[str, str | None] = {}
     for name in names:
@@ -259,7 +240,7 @@ def fates(
         if group is None:
             continue
         if group not in named:
-            named[group] = named_in(text_norm, group)
+            named[group] = names_in_text(text, group)
         found[name] = endpoint_fate(named[group], name)
     return found
 

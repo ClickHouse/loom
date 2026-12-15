@@ -57,9 +57,7 @@ from server.workers import status_store
 
 log = logging.getLogger(__name__)
 
-# The share of the op's budget the identity pass's state may take, scaled as op budgets
-# are.
-# not a setting: a slice of the op's own budget
+# not a setting: seconds of the op's budget the pass state may take, before the latency multiplier
 HEALTH_IDENTITY_S: Final = 0.05
 
 _LIVE = """

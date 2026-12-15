@@ -9,8 +9,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from server.memory.domain.entity_identity import GateReason
+
 DecisionKind = Literal["same", "different", "not_entity"]
-GateReason = Literal["digit_runs", "file_paths", "urls", "error_names", "identifiers"]
 ConfidenceBand = Literal["high", "medium", "low"]
 PreviewCount = Literal[
     "facts_by_name", "facts_no_longer_current", "rows_not_separated", "type_conflict"

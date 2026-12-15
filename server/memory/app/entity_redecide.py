@@ -18,9 +18,9 @@ from __future__ import annotations
 import logging
 import time
 import uuid
-from collections.abc import Collection, Coroutine, Sequence
+from collections.abc import Collection, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, Final, TypeVar
 
 from server.auth.machines import fleet_at
@@ -38,7 +38,7 @@ from server.memory.app.projections import (
     entity_triple_row,
     triple_row_link,
 )
-from server.memory.domain.entity_identity import Facts, MapRow, gate_reason
+from server.memory.domain.entity_identity import NAMESPACE_LOOM, Facts, MapRow, gate_reason
 from server.memory.domain.entity_redecide import (
     ACTOR,
     FLUSH_MARGIN_S,
@@ -57,6 +57,7 @@ from server.memory.domain.entity_redecide import (
     variant_head,
 )
 from server.memory.domain.graph_quality import compact_canonical, identifier_kind
+from server.memory.domain.past_time import start_before_end
 from server.memory.domain.triple_provenance import classify, normalize
 from server.memory.domain.triples_follow_rows import SortKey
 from server.memory.domain.upstream import claim_text
@@ -64,6 +65,7 @@ from server.memory.store import entity_identity as identity_store
 from server.memory.store import entity_repair as repair
 from server.memory.store import entity_type_rows
 from server.memory.store.entity_repair import EDGES, FIRST_ID, TRIPLES, LinkTable
+from server.memory.store.rows import version_time
 from server.settings import settings
 from server.workers import pass_context
 
@@ -144,9 +146,13 @@ class _Batch:
 
 @dataclass
 class _Page:
-    """What a repair page writes: its new link rows, their aggregates and type votes,
-    the hashes of the old endpoints, and its counts."""
+    """What a repair page writes: each re-derived link with the link it replaces and its
+    value, their new link rows, aggregates and type votes, the hashes of the old
+    endpoints, and its counts."""
 
+    rederived: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]] = field(
+        default_factory=list
+    )
     links: list[dict[str, Any]] = field(default_factory=list)
     facts: list[dict[str, Any]] = field(default_factory=list)
     memories: list[dict[str, Any]] = field(default_factory=list)
@@ -243,7 +249,6 @@ class _Pass:
             if at.catch_at:
                 self._end_catch_up()
             return
-        await self._ready()
         seq = org_registry.work_seq()
         if not at.catch_at:
             at = _restart(
@@ -254,8 +259,10 @@ class _Pass:
                 catch_seq=seq,
             )
         # A catch-up's seq is the least its passes judged orgs by: a pass in another
-        # process can judge by an older map.
+        # process can judge by an older map. Saved before the waits, so health reads the
+        # listed orgs as pending while the pass waits.
         self._move(replace(at, catch_seq=min(at.catch_seq, seq)))
+        await self._ready()
         for org in taking:
             if org != self.cursor.org:
                 self._move(_restart(self.cursor, org=org, step=STEPS[0]))
@@ -484,10 +491,15 @@ class _Pass:
                 ),
                 end,
             )
-            page = _judge(table, org, namespace, links, texts, by_name)
+            page = _judge(table, links, texts, by_name)
             scope = (org, namespace)
             if not batch.fits(scope, page.ends):
                 raise _End("")  # the flush runs; the next pass starts at this page
+            old = sorted({_link_names(table, r) for r, _link, _value in page.rederived})
+            seen = await self._read(
+                repair.observations(self.ch, table, org=org, namespace=namespace, facts=old), end
+            )
+            _add_rows(page, table, org, namespace, seen)
             await self._insert(table, org, namespace, ids, page, end)
             batch.add(scope, page.ends)
             self.progress.repaired += page.repaired
@@ -627,7 +639,7 @@ class _Pass:
                     org=org,
                     namespace=namespace,
                     decision_id=str(
-                        uuid.uuid5(uuid.NAMESPACE_URL, f"{org}\x1f{namespace}\x1f{m}\x1f{partner}")
+                        uuid.uuid5(NAMESPACE_LOOM, f"{org}\x1f{namespace}\x1f{m}\x1f{partner}")
                     ),
                     kind="upgrade_separated",
                     entity=m,
@@ -823,6 +835,10 @@ class _Pass:
                     self.progress.waiting = "mutation"
                     return False
                 ran = True
+            # A mutation is no insert, which the graph-write mark misses: noted here, so
+            # no remembered walk serves a deleted link.
+            for org, namespace in batch.scopes:
+                graph_write_marks.note_write(org, namespace)
             self.batches[table.name] = _Batch()
         return True
 
@@ -844,7 +860,7 @@ def _summary_rows(
     return identity_store.decision_rows(
         org=org,
         namespace=namespace,
-        decision_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{org}\x1f{namespace}\x1fentity-redecide")),
+        decision_id=str(uuid.uuid5(NAMESPACE_LOOM, f"{org}\x1f{namespace}\x1fentity-redecide")),
         kind="pass_summary",
         entity="",
         reason=summary.text(),
@@ -879,27 +895,26 @@ def _variant(org: str, namespace: str, mention: str, head: str) -> dict[str, Any
 def _rederives(value: str, entities: Sequence[str], by_name: _Groups) -> bool:
     """Whether a stored value holds a group's name its text does not name while naming
     exactly one other name of the group."""
-    fate = fates(normalize(claim_text(value)), entities, by_name)
+    fate = fates(claim_text(value), entities, by_name)
     return any(z not in (None, name) for name, z in fate.items())
 
 
 def _judge(
     table: LinkTable,
-    org: str,
-    namespace: str,
     links: Sequence[dict[str, Any]],
     texts: dict[tuple[str, str], dict[str, Any]],
     by_name: _Groups,
 ) -> _Page:
     """Re-derive each link row's endpoints from its own value's text, judged once per
-    value. A row with a qualifying endpoint gets one new row with each substituted, with
-    its aggregates, once per value however many of its rows re-derive to it, and each
-    (value, old endpoint) hash goes to the delete batch once. A link the value already
-    stores is written again with its aggregates: a page a stopped pass read can have
-    stored the link without them, and reads reach a link through its aggregates. A row
-    whose two ends would become one name is left as stored and counted as not
-    re-derived: the value would be left with no link of its own, and a read would then
-    judge it by its key's old link."""
+    value. A row with a qualifying endpoint gets one new row with each substituted, once
+    per value however many of its rows re-derive to it, and each (value, old endpoint)
+    hash goes to the delete batch once. A link the value already stores is written again
+    with its aggregates: a page a stopped pass read can have stored the link without
+    them, and reads reach a link through its aggregates. A row whose two ends would
+    become one name is left as stored and counted as not re-derived: the value would be
+    left with no link of its own, and a read would then judge it by its key's old link.
+    So is a row whose value no stored version holds (an erasure or retention removed
+    it): it names no row and supports no read."""
     a, b = table.ends
     page = _Page()
     added: set[tuple[str, ...]] = set()
@@ -907,13 +922,13 @@ def _judge(
     for r in links:
         rows_of.setdefault((str(r["id"]), str(r["sha"])), []).append(r)
     ends: dict[int, None] = {}
-    now = naive_utc_now()
     for (mid, sha), rows in rows_of.items():
         value = texts.get((mid, sha))
         if value is None:
-            continue  # no stored text to judge it by
-        norm = normalize(claim_text(str(value["value"])))
-        fate = fates(norm, {str(r[end]) for r in rows for end in (a, b)}, by_name)
+            page.not_rederived += sum(1 for r in rows if r[a] in by_name or r[b] in by_name)
+            continue
+        text = claim_text(str(value["value"]))
+        fate = fates(text, {str(r[end]) for r in rows for end in (a, b)}, by_name)
         for r in rows:
             held = {end: str(r[end]) for end in (a, b)}
             judged = {end: fate[name] for end, name in held.items() if name in fate}
@@ -932,9 +947,50 @@ def _judge(
             names = (mid, sha, *_link_names(table, link))
             if names not in added:
                 added.add(names)
-                _add_link(page, table, org, namespace, link, value, norm, now)
+                page.rederived.append((r, link, value))
     page.ends = list(ends)
     return page
+
+
+def _add_rows(
+    page: _Page,
+    table: LinkTable,
+    org: str,
+    namespace: str,
+    seen: Mapping[tuple[str, ...], Sequence[dict[str, Any]]],
+) -> None:
+    """The page's re-derived link rows with their aggregate rows, each aggregate standing
+    as the old link's did for the same value (`_observation`, from the old facts' rows
+    `seen`)."""
+    now = naive_utc_now()
+    for old, link, value in page.rederived:
+        observed = _observation(table, seen.get(_link_names(table, old), ()), value)
+        _add_link(page, table, org, namespace, link, value, observed, now)
+
+
+def _observation(
+    table: LinkTable, old: Sequence[dict[str, Any]], value: dict[str, Any]
+) -> dict[str, Any]:
+    """How the old link's fact stands for `value`: of the old fact's rows `old`, the one
+    the value's write stored, with the start the writer gave it and seen nearest the
+    value's first version; else the row the writer would store at that version. Its
+    interval, close and times carry over, so a value a later one superseded stays
+    superseded under its new name."""
+    written = version_time(int(value["version"]))
+    start = value.get("valid_at")
+    if table is TRIPLES and start is None:
+        # A triple without its own start starts at its anchor, as the writer dates it.
+        start = start_before_end(value.get("temporal_anchor"), value.get("valid_to"))
+    if old:
+        return min(old, key=lambda o: (o["valid_from"] != start, abs(o["seen"] - written)))
+    return {
+        "valid_from": start,
+        "valid_to": value.get("valid_to"),
+        "invalid_at": None,
+        "closed_by": "",
+        "seen": written,
+        "last_seen": written.replace(microsecond=0),
+    }
 
 
 def _add_link(
@@ -944,21 +1000,22 @@ def _add_link(
     namespace: str,
     r: dict[str, Any],
     value: dict[str, Any],
-    text_norm: str,
+    observed: dict[str, Any],
     now: datetime,
 ) -> None:
-    """A re-derived link row `r` with its aggregate rows, as the projection writes them;
-    `text_norm` is its value's text as `normalize` writes it."""
+    """A re-derived link row `r` with its aggregate rows, as the projection writes them,
+    the aggregate dated and closed as `observed` is. Its key link is seen `now`, when it
+    lands, as a replay's is: the relink worker reads the key links seen since its last
+    sweep."""
     mid, sha = str(r["id"]), str(r["sha"])
     key = SortKey(str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
-    valid_from, valid_to = value.get("valid_at"), value.get("valid_to")
+    interval = {"valid_from": observed["valid_from"], "valid_to": observed["valid_to"]}
     if table is EDGES:
         pair = (str(r["entity_a"]), str(r["entity_b"]))
         page.links.append(edge_row_link(org, namespace, mid, sha, pair, key=key))
+        fact = entity_edge_row(org, namespace, *pair, last_seen=observed["last_seen"], **interval)
         page.facts.append(
-            entity_edge_row(
-                org, namespace, *pair, last_seen=now, valid_from=valid_from, valid_to=valid_to
-            )
+            {**fact, "invalid_at": observed["invalid_at"], "closed_by": observed["closed_by"]}
         )
         page.memories.append(
             {
@@ -976,22 +1033,20 @@ def _add_link(
     page.links.append(
         triple_row_link(org, namespace, mid, sha, (s, v, o), key=key, inferred=bool(r["inferred"]))
     )
-    page.facts.append(
-        entity_triple_row(
-            org,
-            namespace,
-            s,
-            v,
-            o,
-            provenance=classify(s, o, text_norm),
-            confidence=confidence,
-            adapter_name=_ADAPTER,
-            last_seen=now,
-            seen_at=now + timedelta(microseconds=len(page.facts)),
-            valid_from=valid_from,
-            valid_to=valid_to,
-        )
+    fact = entity_triple_row(
+        org,
+        namespace,
+        s,
+        v,
+        o,
+        provenance=classify(s, o, normalize(claim_text(str(value["value"])))),
+        confidence=confidence,
+        adapter_name=_ADAPTER,
+        last_seen=observed["last_seen"],
+        seen_at=observed["seen"],
+        **interval,
     )
+    page.facts.append({**fact, "invalid_at": observed["invalid_at"]})
     page.memories.append(
         {
             "org": org,
