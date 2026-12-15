@@ -424,10 +424,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends bubblewrap util-linux
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --unshare-user --ro-bind / / true
-      - name: pytest hostile sandbox suite
+      # The runner image's Maven and JDK: a JVM build compiles inside the sandbox.
+      - name: Check Maven and a JDK
+        run: mvn -v
+      - name: pytest hostile sandbox suite and the sandboxed JVM build
         env:
           LOOM_TEST_REQUIRE_SANDBOX: "1"
-        run: pytest tests/unit/test_repo_job_sandbox_hostile.py -q -p randomly --randomly-seed="${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}"
+        run: pytest tests/unit/test_repo_job_sandbox_hostile.py tests/unit/test_jvm_build.py -q -p randomly --randomly-seed="${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}"
 
   schema-check:
     name: schema.sql in sync with migrations

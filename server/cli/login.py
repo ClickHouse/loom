@@ -73,9 +73,9 @@ SDK_COMMANDS = {
     "reminder's counts, and accept, complete, dismiss or reassign it (`loom tasks --help`).",
     "git-hook": "Add or remove the opt-in Loom-Run commit trailer hook in a repository, and "
     "say whether it is installed (`loom git-hook --help`).",
-    "runs": "List a namespace's runs, read one with what it was served, grade a closed run "
-    "and retract a run's memory credit (`loom runs --help`; `loom history run` prints the "
-    "text a run was served).",
+    "runs": "List your active runs and a PR's runs, read one run whole, grade a closed run "
+    "and retract a run's credit (`loom runs --help`; `loom history run` prints the text a "
+    "run was served).",
     "guardrails": "Show, set and clear the extraction rules of an org or a namespace, and "
     "list, add, remove and sweep the patterns a namespace never saves "
     "(`loom guardrails --help`).",

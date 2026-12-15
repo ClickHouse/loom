@@ -124,10 +124,10 @@ prints one, a weekly reminder with its counts as lines, `loom tasks accept`, `co
 writes `Loom-Run: <run id>` into a commit message while LOOM_RUN_ID holds a run id,
 `loom git-hook uninstall` removes it and `loom git-hook status` says whether it is
 installed (`loom git-hook --help`).
-`loom runs list` prints a namespace's runs, `loom runs show` prints one with its
-figures, its grade and, with `--served`, what it was served, `loom runs grade` records
-whether a closed run's result held up, and `loom runs retract-credit` cancels a run's
-memory credit (`loom runs --help`).
+`loom runs` lists your active runs with their state, worktree, branch and checks, or with
+`--pr` the runs of a pull request, `loom runs show` prints one run whole, `loom runs list`
+prints a namespace's runs, `loom runs grade` records whether a closed run's result held
+up, and `loom runs retract-credit` cancels a run's memory credit (`loom runs --help`).
 
 `loom guardrails rules show` prints the extraction rules an org or a namespace runs
 under, `loom guardrails rules set` and `clear` change them, and `loom guardrails

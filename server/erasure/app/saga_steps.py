@@ -768,7 +768,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     # First: the authority's copy, then the wait for its publishers, so every
     # ClickHouse copy the steps below look for has landed.
     ("pg_memory.delete", pg_steps.delete_pg_memory_by_user),
-    # What a removed delivery sent may have landed after the refusal step read history.
+    # The one capture of what a delivery writes, once nothing a removed delivery sent can
+    # still land.
     ("memory.refusals.delivered", refusal_steps.capture_delivered_by_user),
     ("pg_knowledge.delete", pg_steps.delete_pg_knowledge_by_user),
     # The jobs carrying the user's content, before any ClickHouse step: it waits out the

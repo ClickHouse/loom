@@ -96,6 +96,11 @@ class WorkerSpec:
     # (`pass_context.mark_behind()`); None → `interval_seconds`. A worker that catches up
     # in bounded passes runs the next one soon instead of an interval later.
     behind_interval_seconds: float | None = None
+    # A code worker whose work is per entry and reads the entry's mirror: it runs on every
+    # workers pod over the code entries the pod owns, whether or not it leads, where
+    # `leader.runs_shards()` (the mirrors follow the shard); elsewhere with the leader like
+    # any worker.
+    sharded: bool = False
 
     def deadline_seconds(self, git_fetch_timeout_s: float | None = None) -> float:
         """The pass deadline. `git_fetch_timeout_s` is the timeout the budgets are
@@ -182,6 +187,8 @@ class _Worker:
     # WorkerSpec.owned_tables / due_scope from the module's OWNED_TABLES +
     # due_scope.
     owned_tables: bool = False
+    # WorkerSpec.sharded.
+    sharded: bool = False
 
     def cadence_seconds(self) -> int | float:
         if isinstance(self.interval, int):
@@ -217,6 +224,7 @@ def _spec_for(row: _Worker) -> WorkerSpec:
         behind_interval_seconds=(
             getattr(settings, row.behind_interval) if row.behind_interval is not None else None
         ),
+        sharded=row.sharded,
     )
 
 
@@ -564,6 +572,9 @@ _WORKERS: tuple[_Worker, ...] = (
         "memory_code_links_interval_seconds",
         # a recheck of a big range writes as it goes and resumes; this bounds one pass
         max_pass_setting="memory_code_links_max_pass_seconds",
+        # Each repository's recheck reads its mirror, so in Postgres mode every workers pod
+        # rechecks the repositories it owns; one at a time reads the queue (its lease).
+        sharded=True,
     ),
     _Worker(
         "code_doc_anchors",
@@ -572,6 +583,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_doc_anchors_interval_seconds",
         # a follow of a big range writes as it goes and resumes from its cursors
         max_pass_setting="code_doc_anchors_max_pass_seconds",
+        # A repository's follow reads its mirror: each workers pod follows its own.
+        sharded=True,
     ),
     _Worker(
         "code_doc_anchors_reconcile",
@@ -617,6 +630,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_ingest_interval_seconds",
         # 900 s by default (p99 pass ~114 s at a 120 s interval); a setting.
         max_pass_setting="code_ingest_max_pass_seconds",
+        sharded=True,
     ),
     _Worker(
         "code_scip_apply",
@@ -630,7 +644,9 @@ _WORKERS: tuple[_Worker, ...] = (
     # first configure or install) takes far longer than the interval, and an
     # entry's harness timeout must fire before the pass is cancelled mid-apply.
     # A pass that ends before an entry whose last run would not fit its time left
-    # resumes there after the behind interval (`compiler_tier.run_tier`).
+    # resumes there after the behind interval (`compiler_tier.run_tier`). Like
+    # code_ingest, each runs on every workers pod over its own entries in Postgres mode
+    # (`sharded`).
     _Worker(
         "code_scip_delta",
         "server.code.workers.scip_delta",
@@ -639,6 +655,7 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_setting="code_scip_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
         behind_interval="code_tier_behind_interval_seconds",
+        sharded=True,
         # The checkout move's whole sequence: the fetch, the forced checkout and the
         # two submodule sync-update pairs, each run once more after a timeout. The
         # count is that list's (`compiler_tier.checkout_move_attempts`, via the
@@ -653,6 +670,7 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_setting="code_scip_ts_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
         behind_interval="code_tier_behind_interval_seconds",
+        sharded=True,
         # fetch and forced checkout
         max_pass_fetch_budgets=2,
     ),
@@ -664,6 +682,7 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_setting="code_scip_py_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
         behind_interval="code_tier_behind_interval_seconds",
+        sharded=True,
         # fetch and forced checkout
         max_pass_fetch_budgets=2,
     ),
@@ -675,6 +694,7 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_setting="code_scip_go_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
         behind_interval="code_tier_behind_interval_seconds",
+        sharded=True,
         # fetch and forced checkout
         max_pass_fetch_budgets=2,
     ),
@@ -690,6 +710,7 @@ _WORKERS: tuple[_Worker, ...] = (
         # retries, then the apply and the repack
         max_pass_headroom=6 * 3600.0,
         behind_interval="code_tier_behind_interval_seconds",
+        sharded=True,
     ),
     _Worker(
         "code_crossref",
@@ -702,6 +723,10 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.code.workers.pr_history",
         "code_pr_history_enabled",
         "code_pr_history_interval_seconds",
+        # An entry's open-PR heads and pending run links are read from its mirror: each
+        # workers pod fills its own entries', and the legs that read GitHub alone stay with
+        # the workers lease.
+        sharded=True,
     ),
     _Worker(
         "knowledge_source_sync",
@@ -931,6 +956,8 @@ _WORKERS: tuple[_Worker, ...] = (
         also_requires="code_pr_history_enabled",
         # Paced and budgeted inside the pass: the setting is the ceiling, not the plan
         max_pass_setting="code_backport_gaps_max_pass_seconds",
+        # A trunk's history leg reads its mirror: each workers pod reports its own.
+        sharded=True,
     ),
     _Worker(
         "code_coverage_notify",
@@ -939,6 +966,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_coverage_notify_interval_seconds",
         also_requires="code_intel_enabled",
         idle_interval="code_coverage_notify_idle_interval_seconds",
+        # A watch is judged against its entry's mirror: each workers pod delivers its own.
+        sharded=True,
     ),
     _Worker(
         "code_coverage_import",

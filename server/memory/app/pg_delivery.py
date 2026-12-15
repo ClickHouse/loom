@@ -281,7 +281,7 @@ async def _send_documents(
     if docs:
         with pg_lease.leased(deadline):
             for block in pg_publish.blocks(docs, _partitions.get("memory_embeddings")):
-                admitted += await memory_repo.insert_embedding_rows(block, ch=ch)
+                admitted += await memory_repo.insert_embedding_rows(block, ch=ch, delivered=True)
         after_write.index_late_rows(admitted, ch=ch)
     received = {pg_publish.document_key(row) for row in admitted}
     sent: dict[tuple[str, str, int], str] = {}

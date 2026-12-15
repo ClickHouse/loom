@@ -89,6 +89,9 @@ settingsFileWithPostgres:
 
 workers:
   enabled: true
+  # Under the Postgres authority each workers pod runs code_ingest and the compiler tiers
+  # over the code entries it owns: max(2, ceil(entries / 250)) pods, so the EKS overlay's
+  # 2 hold up to 500 entries.
 
 cache:
   # The workers pods' claims keep the git mirrors across rollouts; a web pod's go with it.

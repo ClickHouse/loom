@@ -982,6 +982,26 @@ async def _apply_retention_overrides(ch: Any) -> None:
         await retention_overrides.apply(settings, ch=ch, leader=bool(settings.deployment))
 
 
+def start_mirror_loops() -> list[asyncio.Task[None]]:
+    """Start this process's mirror loops: the warm-up and host loop, and on a workers pod
+    in Postgres mode its code shard presence, which joins once the warm-up is done."""
+    from server.code.app.index import mirrors, shards
+
+    return [t for t in (mirrors.start_warmup(), shards.start_presence()) if t is not None]
+
+
+def start_sharded_workers() -> bool:
+    """On a workers pod that does not lead (`leader.runs_shards`), start the code passes
+    over the entries it owns and return True; False elsewhere."""
+    from server.workers import leader as _leader
+    from server.workers.supervisor import get_supervisor
+
+    if not _leader.runs_shards():
+        return False
+    get_supervisor().start_all(sharded_only=True)
+    return True
+
+
 def start_lease_loop(lease: Any, supervisor: Any, ch: Any) -> asyncio.Task[None] | None:
     """In `auto` mode keep the supervisor lease: the workers start where it is
     acquired (another process's holder died or exited) and stop where it is
@@ -1005,7 +1025,12 @@ def start_lease_loop(lease: Any, supervisor: Any, ch: Any) -> asyncio.Task[None]
         publish_deployment_config(ch)
 
     async def _on_lost() -> None:
-        await supervisor.stop_all(drain_timeout_s=_leader.drain_timeout_s())
+        drain_s = _leader.drain_timeout_s()
+        if _leader.runs_shards():
+            # A workers pod (in-process workers) keeps the code passes over its own entries.
+            await supervisor.stop_all(drain_timeout_s=drain_s, keep_sharded=True)
+        else:
+            await supervisor.stop_all(drain_timeout_s=drain_s)
 
     return asyncio.create_task(
         _leader.keep_lease(lease, _on_acquired, _on_lost), name="loom-supervisor-lease"

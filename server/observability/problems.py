@@ -21,6 +21,7 @@ from typing import Any, Literal
 
 from server.core.ch_errors import error_code
 from server.core.provider_keys import saved_key_presence
+from server.core.vectors import code_tables
 
 Severity = Literal["info", "warn", "error"]
 
@@ -255,10 +256,10 @@ def _embedder_problems(settings: Any, state: HealthState) -> list[Problem]:
                 "error",
                 f"A Quantized codec fixes its column's width when the table is created, so "
                 f"these writes fail: {columns}.",
-                "Change the model in Settings → Models & keys, which rebuilds the vector tables "
-                "at the new width. Setting LOOM_EMBEDDING_DIM (or the label's dim in "
-                "LOOM_CODE_VECTOR_TABLES) back to the stored width helps only a model that "
-                "can emit it.",
+                "Use a model that supports the stored width. For a saved setup, choose that "
+                "width in Settings → Models & keys. For an environment setup, set "
+                "LOOM_EMBEDDING_DIM for the main model or the label's dim in "
+                "LOOM_CODE_VECTOR_TABLES for a routed code table, then recreate the container.",
                 source="runtime",
             )
         )
@@ -747,20 +748,46 @@ def _otel_problems(settings: Any, state: HealthState) -> list[Problem]:
     ]
 
 
-def _drift_problems(state: HealthState) -> list[Problem]:
+def _drift_problems(settings: Any, state: HealthState) -> list[Problem]:
     """A process whose token keys or MUST_MATCH settings differ from the
     deployment's: it is not ready, so the load balancer sends it nothing."""
     if not state.config_drift:
         return []
+    # A dashboard save sets both models. If the gateway refuses it, the CLI cannot publish.
+    if state.refused_configuration or settings.llm_provider_source() == "dashboard":
+        single = (
+            "On one server, restore the published environment and recreate the container. "
+            "Change the saved model in Settings → Models & keys. If the gateway refused "
+            "the setup, replace it with one the gateway accepts or reset it to the environment. "
+        )
+    # Use the write path's width when several labels share a code table.
+    elif any(
+        not code_tables.vector_dim_for_table(
+            column.rsplit(".", 1)[0], raw=settings.code_vector_tables
+        )
+        for column in state.width_mismatches
+    ):
+        single = (
+            "On one server, restore the published environment and recreate the container. "
+            "Choose a model that supports the stored width. Settings → Models & keys can "
+            "rebuild at a different width only with existing vectors on local MergeTree tables. "
+        )
+    else:
+        single = (
+            "On one server, publish only an intentional embedding change. Use a distinct "
+            "model ID for a different embedding space. Inside the recreated loom container, "
+            "run `loom deployment publish --yes`, then `loom reembed` for stored memories. "
+            "For unexpected differences, restore the published environment including "
+            "LOOM_JWT_SECRET and recreate the container. "
+        )
     return [
         Problem(
             "config_drift",
             "error",
             "This process's configuration differs from the deployment's published one: "
             + "; ".join(state.config_drift),
-            "Give every replica the same env (LOOM_JWT_SECRET, LOOM_EMBEDDING_MODEL, "
-            'LOOM_EMBEDDING_DIM) and restart this one — "Running N replicas" in '
-            "docs/operations/replicas.md.",
+            single + "For multiple replicas, restore the same environment on every replica "
+            "or stop them all before publishing a change (docs/operations/replicas.md).",
             source="runtime",
         )
     ]
@@ -1333,7 +1360,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _keyring_problems(st)
         + _deployment_problems(settings, st)
         + _otel_problems(settings, st)
-        + _drift_problems(st)
+        + _drift_problems(settings, st)
         + _sandbox_problems(settings, st)
         + _ingest_trigger_problems(settings, st)
         + _git_proxy_problems(settings, st)

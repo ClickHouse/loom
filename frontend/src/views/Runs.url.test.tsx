@@ -82,7 +82,7 @@ const answer = (run: RunRow | null): RunGetResponse => ({
 });
 
 const SCOPE = { org: "dev", namespace: "ns" };
-const HOME = "/runs?namespace=ns";
+const HOME = "/runs?namespace=ns&runs_tab=history";
 const address = () => window.location.pathname + window.location.search;
 const MISSING = NO_RUN_HERE;
 
@@ -216,7 +216,7 @@ describe("Runs keeps the open run in its address", () => {
     await screen.findByRole("dialog", { name: "restore the backup" });
     act(() => useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(address()).toBe("/runs?namespace=other");
+    expect(address()).toBe("/runs?namespace=other&runs_tab=history");
     await screen.findByRole("button", { name: "fix the thing" });
     expect(getRun.mock.calls.map(([id]) => id.namespace)).toEqual(["ns"]);
     expect(screen.queryByText(MISSING)).toBeNull();
@@ -255,7 +255,7 @@ describe("Runs keeps the open run in its address", () => {
     await screen.findByRole("dialog", { name: "restore the backup" });
     act(() => useStore.getState().setIdentity({ org: "dev", namespace: "third", agent: "loom-ui" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(address()).toBe("/runs?namespace=third");
+    expect(address()).toBe("/runs?namespace=third&runs_tab=history");
     expect(getRun).toHaveBeenCalledTimes(1);
   });
 
@@ -522,7 +522,7 @@ describe("Runs starts from the agent its address names", () => {
     await screen.findByRole("button", { name: "Curator pass (scheduled)" });
     act(() => useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" }));
     await screen.findByRole("button", { name: "fix the thing" });
-    expect(address()).toBe("/runs?namespace=other");
+    expect(address()).toBe("/runs?namespace=other&runs_tab=history");
     expect(asked().at(-1)?.[0]).toBe("");
   });
 
@@ -636,7 +636,7 @@ describe("Runs starts from the memory its address names", () => {
     await screen.findByRole("button", { name: "fix the thing" });
     act(() => useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" }));
     await waitFor(() => expect(asked().at(-1)?.[0]).toBe(""));
-    expect(address()).toBe("/runs?namespace=other");
+    expect(address()).toBe("/runs?namespace=other&runs_tab=history");
   });
 
   // Fails when the page without the key sends one.
@@ -659,7 +659,8 @@ describe("Runs starts from the memory its address names", () => {
     await waitFor(() => expect(asked().at(-1)).toEqual(["deploy/window", ""]));
     expect(chip()).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(address()).toBe(`${HOME}&served_key=deploy%2Fwindow`);
+    expect(address()).toBe("/runs?namespace=ns&served_key=deploy%2Fwindow");
+    expect(screen.getByRole("tab", { name: "History" })).toHaveAttribute("aria-selected", "true");
     // Back to the entry without the key lists every run again.
     window.history.replaceState(null, "", HOME);
     act(() => void window.dispatchEvent(new PopStateEvent("popstate")));

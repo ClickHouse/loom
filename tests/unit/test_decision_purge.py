@@ -1,6 +1,6 @@
 """`purge_decisions`: its fence, the order of its deletes, every incarnation's id, the
 history's mutation held back while entity rows remain, and edges written `deleted` only
-for keys whose rows read clean."""
+for keys whose rows read clean, in ClickHouse and, under Postgres, in the authority."""
 
 from __future__ import annotations
 
@@ -158,7 +158,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def delete_pg(org: str, pairs: list, *, rows: list) -> int:
         note("pg")
         w.pg_pairs.append(list(pairs))
+        gone = set(pairs)
+        w.heads = {k: h for k, h in w.heads.items() if (k[1], h.memory_id) not in gone}
         return len(pairs)
+
+    async def pg_heads(keys: list, **kw: Any) -> dict:
+        note("pg_heads")
+        assert kw == {"include_tombstoned": True}
+        return {k: w.heads[k] for k in keys if k in w.heads}
 
     monkeypatch.setattr(app, "memory_rows_by_identity_keys", heads)
     for name, fn in {
@@ -186,6 +193,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(app.webhooks, "announce", announce)
     monkeypatch.setattr(app, "memory_change", lambda r, v: {"memory_id": r.memory_id, "v": v})
     monkeypatch.setattr(app.pg_memory, "delete_pg_memory_keys", delete_pg)
+    monkeypatch.setattr(app.pg_memory, "heads_by_keys", pg_heads)
     monkeypatch.setattr(app.pg, "enabled", lambda: True)
     return w
 
@@ -271,6 +279,7 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
         "downgrade",
         "announce",
         "residue",
+        "pg_heads",
         "edges",
         "set_edge_state",
     ]
@@ -302,6 +311,39 @@ async def test_a_busy_fence_leaves_its_group_for_the_next_call(world: _World) ->
     )
     assert confirmed == 1
     assert world.log.count("residue") == 1 and world.log.count("pg@fence") == 1
+
+
+async def test_a_key_committed_again_during_the_deletes_stays_unconfirmed(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under Postgres a delivery's send holds no stripe, so a key committed again after the
+    purge's Postgres delete can land between its ClickHouse deletes: its head keeps the key
+    unconfirmed until a call removes it from both stores."""
+    head = (ORG, "team", EXTRACTOR_AGENT, "-", "-", "decision:a")
+    world.heads = {head: _head("m1")}
+    commits = [_head("m2")]
+
+    async def delete_embeddings(org: str, ns: str, keys: list[str], **kw: Any) -> None:
+        if commits:
+            world.heads[head] = commits.pop()
+
+    monkeypatch.setattr(app.store, "delete_embeddings", delete_embeddings)
+    keys = [_key("team", "decision:a")]
+    assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 0
+    assert world.edge_writes == []
+    assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 1
+    assert world.pg_pairs == [[("team", "m1")], [("team", "m2")]]
+    assert len(world.edge_writes) == 1
+
+
+async def test_clickhouse_alone_reads_no_postgres_heads(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(app.pg, "enabled", lambda: False)
+    world.heads = {(ORG, "team", EXTRACTOR_AGENT, "-", "-", "decision:a"): _head("m1")}
+    keys = [_key("team", "decision:a")]
+    assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 1
+    assert "pg@fence" not in world.log and "pg_heads" not in world.log
 
 
 async def test_a_group_with_entity_rows_waits_one_more_call_for_its_history(

@@ -156,8 +156,13 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "sites and chart dependencies; applied by a targeted backfill, never a heal"
     ),
     "lang_java.py": (
-        "Java parser: types, methods, constructors, imports and the SQL "
-        "islands; applied by a targeted backfill, never a heal"
+        "Java parser: types, methods, constructors, imports resolved by jvm_imports and the "
+        "SQL islands; applied by a targeted backfill, never a heal"
+    ),
+    "jvm_imports.py": (
+        "the JVM import ladder of lang_java.py and lang_kotlin.py: source roots and "
+        "candidate files; rows arrive with those lanes' re-reads (`loom code backfill "
+        "--paths-file`)"
     ),
     "lang_sql_columns.py": (
         "column-level lineage — column symbols, column_read / column_write "
