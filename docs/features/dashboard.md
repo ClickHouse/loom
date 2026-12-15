@@ -1085,8 +1085,8 @@ as a fetch. For an administrator of the namespace the tab adds **Who fetched**: 
 principal that read a revision, between which times, over MCP or over HTTP (the command,
 an SDK or a job), and under which consumer. That read is made for an administrator alone.
 The tab says "fetched" throughout: Loom does not know whether a session followed the text.
-The tab's **Time window** counts the fetches of the last 7, 30 or 90 days, 30 as the tab
-opens.
+The tab's window buttons, a group named **Time window**, count the fetches of the last 7,
+30 or 90 days, 30 as the tab opens.
 Under the fetch counts, [Served revisions](#served-revisions) lists the runs that read each
 revision and their grades, from the read record. Under the tab, for a skill of the
 header's namespace, **Runs that were served this** opens the Runs page on
@@ -1195,11 +1195,11 @@ Under it, **Decision** holds the review of a draft:
 **Archive…**, in a row's menu and on a skill's page, stops a published skill being served;
 its revisions stay. The confirmation lists who can read the namespace and says what
 publishing the skill again takes: a human administrator other than the contributors of
-its latest revision. It also says that pulled copies stay where they are: an archive
-does not reach a folder a pull wrote. It takes a **Note (optional)** of at most 500
-characters, which **History** shows with the archive. An archived skill's page says the same, and offers
-no restore. **Review revision N to publish** opens its latest revision with the same
-decision, so the text is read before it
+its latest revision. It takes a **Note (optional)** of at most 500 characters, which
+**History** shows with the archive. It also says that pulled copies stay where they are:
+an archive does not reach a folder a pull wrote. An archived skill's page says the same,
+and offers no restore. **Review revision N to publish** opens its latest revision with
+the same decision, so the text is read before it
 is served again, and the page says when that revision was never published. A contributor
 of that revision is shown the reason in place of the button.
 
@@ -2399,7 +2399,10 @@ badge whose read fails is hidden.
 
 On **Health**, each row of the **Workers** tab says what the worker does and its state:
 **Healthy**, **Degraded**, a count of consecutive failures, **Stalled — overdue for a
-tick**, or **State unknown** from a server that answers none. A worker that is off says
+tick**, or **State unknown** from a server that answers none. A last pass that did not
+end ok shows its verdict in place of **Healthy** or **Degraded**: **Idle — ran, nothing
+to do**, **Partial — a leg failed**, **Timed out at its deadline**, **Last pass failed**
+or **Cancelled — process stopped mid-pass**. A worker that is off says
 why on its badge, **Not run in this mode** for one the answering process's mode does not
 run, and disabled workers are folded behind a button such as **Show 3 disabled
 workers**. **Details** opens a row's last pass:
@@ -2411,7 +2414,8 @@ what it wrote and the model. The tab lists the newest 50 runs and says so when i
 that many. On **Namespace**, each row under **Recent extractions** says its status, and a
 failed or pending one that was tried also says the attempt, as in "failed · attempt 2".
 
-**Audit log** sends four filters to the server: the **Time window** (7, 30 or 90 days),
+**Audit log** sends four filters to the server: the window (7, 30 or 90 days, a group of
+buttons named **Time window**),
 **Only my actions**, and the two a row's **Details** offer, **Only this actor** and
 **Only this event type**, each shown as a chip that removes it. The text field filters
 only the events already loaded, as its placeholder says, and the count then reads "3 of
@@ -2590,8 +2594,7 @@ the same words that is closed files nothing and the dialog asks for other words.
 that changed since it was read files nothing and says so, and a failure keeps what was
 typed. The control stays in view for a person who is not a writer of the namespace that
 holds the item, unavailable with the role it needs. A **Schema check** section in drift
-has **Report this result…**, which opens the same dialog and files a report that cites
-the check's newest result.
+has **Report this result…**, which opens the same dialog.
 
 A search on the Recall page that abstained or found nothing offers **Report missing
 knowledge…** under its result, and an answered search of the Library's **Find a passage**
@@ -2807,7 +2810,8 @@ review makes no added read.
 
 After an accept, the confirmation says when the server's check did not find all of the
 accepted fact's citations: "Its citation was not found." or "1 of its 3 citations was
-not found.". A batch lists the keys of those facts under **Citations not found**.
+not found.". A batch lists the keys of those facts in a list named **Citations not
+found**.
 
 The review of a proposal that the run of a
 [copy rule](namespaces-and-sharing.md#run-a-rule) wrote has a line **Copied from** under
