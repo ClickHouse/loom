@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -485,7 +486,8 @@ public final class LoomClient {
       req.POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body)));
       HttpRequest request = req.build();
       // The start and the budget are kept apart: their sum overflows for the longest budget.
-      long budget = nanos(timeout);
+      // convert saturates for a timeout too long to count (past about 292 years); toNanos() throws.
+      long budget = TimeUnit.NANOSECONDS.convert(timeout);
       long start = System.nanoTime();
       return http.send(
           request,
@@ -539,15 +541,6 @@ public final class LoomClient {
 
   private static boolean began(AtomicBoolean answered) {
     return answered != null && answered.get();
-  }
-
-  /** The timeout in nanoseconds; one too long to count, past about 292 years, is the longest. */
-  private static long nanos(Duration timeout) {
-    try {
-      return timeout.toNanos();
-    } catch (ArithmeticException e) {
-      return Long.MAX_VALUE;
-    }
   }
 
   /** An answer whose first line is not HTTP: the exception or its cause, by JDK update. */

@@ -41,13 +41,12 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Flow;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -138,8 +137,9 @@ class SessionProtectionTest {
     volatile Exception failsAfterTheHead;
 
     /**
-     * When set, {@code send} applies the body handler, waits until the read of the body has
-     * failed and throws what the runtime throws for a read that was cancelled.
+     * When set, {@code send} applies the body handler, gives the read a subscription, waits
+     * until the read cancels it and throws what the runtime throws for a read that was
+     * cancelled.
      */
     volatile boolean reportsACancelledRead;
 
@@ -154,15 +154,23 @@ class SessionProtectionTest {
         throw raised(failsAfterTheHead);
       }
       if (reportsACancelledRead) {
-        HttpResponse.BodySubscriber<T> subscriber = handler.apply(HEAD);
-        try {
-          subscriber.getBody().toCompletableFuture().get(10, TimeUnit.SECONDS);
-        } catch (ExecutionException e) {
-          throw new IOException("subscription cancelled");
-        } catch (TimeoutException e) {
-          throw new AssertionError("the read of the body did not end", e);
+        CountDownLatch cancelled = new CountDownLatch(1);
+        handler
+            .apply(HEAD)
+            .onSubscribe(
+                new Flow.Subscription() {
+                  @Override
+                  public void request(long n) {}
+
+                  @Override
+                  public void cancel() {
+                    cancelled.countDown();
+                  }
+                });
+        if (!cancelled.await(10, TimeUnit.SECONDS)) {
+          throw new AssertionError("the read of the body did not end");
         }
-        throw new AssertionError("the read of the body ended with an answer");
+        throw new IOException("subscription cancelled");
       }
       return real.send(
           request,
