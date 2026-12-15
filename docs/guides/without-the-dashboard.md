@@ -61,9 +61,9 @@ $ loom token revoke --name ci
   line with its code on stderr and exits 1; when the error's detail holds a
   `reason`, a `reason:` line repeats it (a code on a refused resolve). A
   mistake in the command itself (an unknown operation, a malformed field)
-  exits 2. A command such a line names (`loom call --list`, an operation's
-  route) carries the `--server` and `--profile` you gave, and no `--org`,
-  which neither reads.
+  exits 2. Where the refusal names a command to run (`loom call --list`, an
+  operation's route), that command carries the `--server` and `--profile` you
+  gave, and no `--org`, which neither reads.
 
 The fields of each operation are listed in the
 [operations reference](../reference/operations.md).
