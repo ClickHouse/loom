@@ -6,12 +6,12 @@ apply everywhere, as a new version, or undo that.
   loom memory apply-everywhere 6f1c0c1e-5d0b-4d5e-9a57-2a1c8a3f7b11
   loom memory apply-everywhere --undo test_policy_this_session --namespace team
 
-TARGET is a memory id, a key, or a phrase. A key or a phrase is looked up among the
-namespace's scoped memories: a memory whose key is TARGET, else the one memory whose key
-or text holds it, else the one scoped memory a search finds close to it. When memories
-under several keys match, they are listed and nothing is changed; a key live under several
-writers is refused with their ids. `--undo` takes a memory id or a key and gives the
-memory back the scope its last apply-everywhere removed.
+TARGET is a memory id, a key, or a phrase. A key names the namespace's memory under it; a
+key live under several writers is refused with their ids. When no memory has the key
+TARGET, it is a phrase, looked up among the namespace's scoped memories: the one memory
+whose key or text holds it, else the one a search finds close to it. When memories under
+several keys match, they are listed and nothing is changed. `--undo` takes a memory id or
+a key and gives the memory back the scope its last apply-everywhere removed.
 
 `--agent`, `--user-id` and `--session-id` narrow the lookup to one writer; each left out
 matches any. Exit status: 0 applied, undone or already everywhere; 2 several memories
@@ -27,6 +27,7 @@ import uuid
 from typing import Any
 
 from loom.cli_curator import _line, _session, _session_options
+from loom.cli_output import print_notes
 from loom.errors import Locked, NotFound, PreconditionFailed
 
 OP = "memory.apply_everywhere"
@@ -109,9 +110,9 @@ def _narrowed(args: argparse.Namespace) -> dict[str, str]:
     return {k: v for k, v in _writer(args, any_is="").items() if v}
 
 
-async def _candidates(agent: Any, args: argparse.Namespace, target: str) -> list[dict[str, Any]]:
-    """The scoped memories TARGET names: the ones with that key, else the one listing that
-    holds it, else the scoped search hits close to it, else everything the listing found."""
+async def _candidates(agent: Any, args: argparse.Namespace, phrase: str) -> list[dict[str, Any]]:
+    """The scoped memories a phrase names: the one listing that holds it, else the scoped
+    search hits close to it, else everything the listing found."""
     scope = {"org": agent.org, "namespace": args.namespace}
     listed = await agent.transport.post(
         "/v1/memory.list",
@@ -119,21 +120,20 @@ async def _candidates(agent: Any, args: argparse.Namespace, target: str) -> list
             **scope,
             **_writer(args, any_is="*"),
             "tags": SCOPE_TAGS,
-            "contains": target,
+            "contains": phrase,
             "limit": LIST_LIMIT,
         },
     )
     rows: list[dict[str, Any]] = listed.get("entries") or []
-    exact = [r for r in rows if r.get("memory_key") == target]
-    if exact or len(rows) == 1:
-        return exact or rows
+    if len(rows) == 1:
+        return rows
     # The search stays in the named namespace: the op applies the hit's key there.
     found = await agent.transport.post(
         "/v1/memory.search",
         {
             **scope,
             **_narrowed(args),
-            "query": target,
+            "query": phrase,
             "top_k": SEARCH_TOP_K,
             "namespace_scope": "this",
         },
@@ -202,6 +202,14 @@ def _no_match(target: str, namespace: str) -> str:
     return f'No memory matches "{_line(target)}"{where}.'
 
 
+async def _apply(agent: Any, body: dict[str, Any]) -> dict[str, Any]:
+    """The op's answer to `body`, each call under its own idempotency key."""
+    answer: dict[str, Any] = await agent.transport.post(
+        f"/v1/{OP}", body, f"apply-everywhere-{uuid.uuid4()}"
+    )
+    return answer
+
+
 async def _run(args: argparse.Namespace, base_url: str | None) -> int:
     target: str = args.undo or args.target
     if not _is_id(target) and not args.namespace:
@@ -212,41 +220,42 @@ async def _run(args: argparse.Namespace, base_url: str | None) -> int:
         key = target
         if _is_id(target):
             body["memory_id"] = target
-        elif args.undo:
+        else:
+            # TARGET as a key, under any writer not named: the op refuses a key live under
+            # several writers with their ids (409 AMBIGUOUS_KEY), and answers `not_scoped`
+            # for one that applies everywhere already.
             body |= {"namespace": args.namespace, "memory_key": target}
             body |= _writer(args, any_is="")
-        else:
-            rows = await _candidates(agent, args, target)
-            if not rows:
-                print(_no_match(target, args.namespace))
-                return 1
-            if len({r.get("memory_key") for r in rows}) > 1:
-                print(
-                    f'{len(rows)} memories match "{_line(target)}"; nothing was changed. '
-                    "Name one by key:"
-                )
-                print("\n".join(_row_line(r) for r in rows))
-                return 2
-            # A listed row and a search hit carry no id: the op finds the row by its key.
-            row = rows[0]
-            key = str(row["memory_key"])
-            body |= {"namespace": args.namespace, "memory_key": key}
-            if len(rows) == 1:
-                # Its writer, and the hash a listed row carries (a search hit carries none:
-                # the op holds the head it read). A change since answers 409.
-                body |= {
-                    "agent": row.get("agent", ""),
-                    "user_id": row.get("user_id", ""),
-                    "session_id": row.get("session_id", ""),
-                    "if_match_sha256": row.get("content_sha256", ""),
-                }
-            else:
-                # Several writers: the op refuses with their ids (409 AMBIGUOUS_KEY).
-                body |= _writer(args, any_is="")
         try:
-            answer: dict[str, Any] = await agent.transport.post(
-                f"/v1/{OP}", body, f"apply-everywhere-{uuid.uuid4()}"
-            )
+            answer = await _apply(agent, body)
+            if answer.get("reason") == "not_found" and "memory_key" in body and not args.undo:
+                # No memory has the key TARGET: it is a phrase.
+                rows = await _candidates(agent, args, target)
+                if not rows:
+                    print(_no_match(target, args.namespace))
+                    return 1
+                if len({r.get("memory_key") for r in rows}) > 1:
+                    print(
+                        f'{len(rows)} memories match "{_line(target)}"; nothing was changed. '
+                        "Name one by key:"
+                    )
+                    print("\n".join(_row_line(r) for r in rows))
+                    return 2
+                # A listed row and a search hit carry no id: the op finds the row by its key,
+                # under any writer for several rows (refused with their ids).
+                row = rows[0]
+                key = str(row["memory_key"])
+                body["memory_key"] = key
+                if len(rows) == 1:
+                    # Its writer, and the hash a listed row carries (a search hit carries
+                    # none: the op holds the head it read). A change since answers 409.
+                    body |= {
+                        "agent": row.get("agent", ""),
+                        "user_id": row.get("user_id", ""),
+                        "session_id": row.get("session_id", ""),
+                        "if_match_sha256": row.get("content_sha256", ""),
+                    }
+                answer = await _apply(agent, body)
         except NotFound:
             print(NEWER_SERVER)
             return 1
@@ -254,7 +263,11 @@ async def _run(args: argparse.Namespace, base_url: str | None) -> int:
             status, lines = _refused(e, _line(key))
             print("\n".join(lines))
             return status
-    print(json.dumps(answer, indent=2) if args.json else "\n".join(_answered(answer, args, key)))
+    if args.json:
+        print(json.dumps(answer, indent=2))
+    else:
+        print("\n".join(_answered(answer, args, key)))
+        print_notes(answer)
     found = answer.get("applied") or answer.get("reason") == "not_scoped"
     return 0 if found else 1
 

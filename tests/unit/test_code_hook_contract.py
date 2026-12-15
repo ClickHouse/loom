@@ -1,8 +1,9 @@
 """The code hook's closed sets and limits (`lib/code-contract.mjs` in the Claude Code
 plugin) are the server's: the clients (`server/code/domain/clients.py`), the decisions,
 reasons, follow-ups, tool grammar, answer ops and field bounds of `code.hook_events`
-(`server/code/domain/hook_events.py`), and the cap of `code.changed_paths`. The server
-drops an event whose values it does not hold, so a drift loses events without an error.
+(`server/code/domain/hook_events.py`), the cap of `code.changed_paths`, and the most
+`changed_paths` `code.rename_plan` takes. The server drops an event whose values it does
+not hold, so a drift loses events without an error, and refuses a longer list.
 Also: the hook entry has an adapter for every client whose plugin ships the hook, each
 client's tool-list fixture names only Loom tools MCP serves, and
 `index_unanswered`, which only the code.outcome rows of an older plugin carry, is gone
@@ -16,6 +17,7 @@ from pathlib import Path
 
 from server.code.api.models_hooks import CHANGED_PATHS_CAP
 from server.code.api.models_outcome import SHUNT_PASS_REASONS
+from server.code.api.models_rename import CodeRenamePlanInput
 from server.code.domain import clients, hook_events
 from server.operations import toolsets
 from server.operations.registry import ALL_OPERATIONS
@@ -83,6 +85,10 @@ def test_the_limits_are_the_server_s() -> None:
     assert _number("PATTERN_MAX") == _bound("pattern", "max_length")
     assert _number("TOKENS_MAX") == _bound("tokens", "le")
     assert _number("CHANGED_PATHS_CAP") == CHANGED_PATHS_CAP
+    changed = CodeRenamePlanInput.model_fields["changed_paths"].metadata
+    assert _number("RENAME_CHANGED_PATHS_MAX") == next(
+        m.max_length for m in changed if hasattr(m, "max_length")
+    )
 
 
 def test_each_hook_client_s_tools_are_the_server_s() -> None:

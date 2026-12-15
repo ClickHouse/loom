@@ -827,7 +827,14 @@ async def test_re_verify_run_lists_censuses_and_resumes_from_the_checkpoint(monk
         return {"orphan_entity_vectors": 0, "orphan_graph_namespaces": 0}
 
     async def fake_run_saga(
-        *, input, row, erasure_id, requested_at, previously_completed, residue=None
+        *,
+        input,
+        row,
+        erasure_id,
+        requested_at,
+        previously_completed,
+        residue=None,
+        resumes_abandoned,
     ):
         calls.append(
             ("resume", erasure_id, row["attempts"], sorted(previously_completed), input.external)
@@ -1009,12 +1016,18 @@ def _no_shared_history(monkeypatch) -> None:
 
 
 def _no_living_documents(monkeypatch) -> None:
-    """The scope holds no parse record or anchor written before the census."""
+    """The scope holds no parse record, anchor or draft written before the census, and no
+    document naming the user as its publisher or protector since before it."""
 
     async def none_counted(org, st, sv, *, spellings, verified_at, ch=None):
         return 0
 
+    async def none_naming(org, spellings, *, verified_at, ch=None):
+        return 0
+
     monkeypatch.setattr(living_steps, "count_before", none_counted)
+    monkeypatch.setattr(living_steps, "count_drafts_before", none_counted)
+    monkeypatch.setattr(living_steps, "count_document_people_before", none_naming)
 
 
 async def _zero_gauges(*, ch=None):
@@ -1329,6 +1342,11 @@ async def test_completed_since_refuses_a_row_with_no_census_time(monkeypatch) ->
     monkeypatch.setattr(living_steps, "count_before", no_store_call)
     monkeypatch.setattr(living_steps, "delete_by_namespace", no_store_call)
     monkeypatch.setattr(living_steps, "delete_by_user", no_store_call)
+    monkeypatch.setattr(living_steps, "count_drafts_before", no_store_call)
+    monkeypatch.setattr(living_steps, "delete_drafts_by_namespace", no_store_call)
+    monkeypatch.setattr(living_steps, "delete_drafts_by_user", no_store_call)
+    monkeypatch.setattr(living_steps, "count_document_people_before", no_store_call)
+    monkeypatch.setattr(living_steps, "scrub_document_people", no_store_call)
     monkeypatch.setattr("server.erasure.app.saga_steps.folded_spellings", no_store_call)
     for row in (
         _ledger_row(verified_at=None),
@@ -1393,6 +1411,102 @@ async def test_completed_since_deletes_parse_records_and_anchors_up_to_the_censu
         capsys.readouterr().out
     )
     assert erasure_mutations.current_saga() == ("", "")
+
+
+@pytest.mark.parametrize("scope_type", ["namespace", "user"])
+async def test_completed_since_deletes_document_drafts_up_to_the_census(
+    monkeypatch, capsys, scope_type
+) -> None:
+    """A saga a build with no drafts step completed left the drafts in its scope: a
+    namespace's and a user's versions go up to the census under the saga's drafts step,
+    then a recount."""
+    from datetime import datetime
+
+    from server.cli import hygiene
+
+    since = datetime(2026, 10, 17, 8, 0)
+    scope: Any = ["lme-1"] if scope_type == "namespace" else "alice"
+    spellings = [] if scope_type == "namespace" else ["alice", "alice@example.com"]
+    counts = iter([3, 0])
+    steps: list[Any] = []
+
+    async def counted(org, st, sv, *, spellings: list[str], verified_at, ch=None):
+        assert (org, st, sv, verified_at) == ("o", scope_type, scope, since)
+        return next(counts)
+
+    async def by_namespace(org, namespace, *, before=None, ch=None):
+        steps.append((org, namespace, before, erasure_mutations.current_saga()))
+        return 3
+
+    async def by_user(org, folded, *, before=None, ch=None):
+        steps.append((org, list(folded), before, erasure_mutations.current_saga()))
+        return 3
+
+    monkeypatch.setattr(living_steps, "count_drafts_before", counted)
+    monkeypatch.setattr(living_steps, "delete_drafts_by_namespace", by_namespace)
+    monkeypatch.setattr(living_steps, "delete_drafts_by_user", by_user)
+    left = await hygiene._document_drafts_left(
+        object(), {"org": "o", "id": "c1"}, scope_type, scope, spellings, since, resume=True
+    )
+    assert left == 0
+    named = scope if scope_type == "namespace" else spellings
+    assert steps == [("o", named, since, ("c1", "document_drafts.delete"))]
+    assert "document drafts before the census: deleted 3; left 0" in capsys.readouterr().out
+    assert erasure_mutations.current_saga() == ("", "")
+
+
+@pytest.mark.parametrize("resume", [True, False])
+async def test_completed_since_rewrites_the_documents_naming_the_user_up_to_the_census(
+    monkeypatch, capsys, resume
+) -> None:
+    """A user saga a build with no rewrite for them completed left the documents of other
+    writers naming the user as their publisher or protector: with `resume` the versions
+    published or protected before the census are rewritten under the saga's documents
+    step, in the Postgres authority's heads and owed rows first, then counted again;
+    without it they are only counted. A namespace's go whole."""
+    from datetime import datetime
+
+    from server.cli import hygiene
+    from server.erasure.store import steps_pg
+
+    since = datetime(2026, 10, 17, 8, 0)
+    spellings = ["alice", "alice@example.com"]
+    counts = iter([2, 0])
+    steps: list[Any] = []
+
+    async def counted(org, folded, *, verified_at, ch=None):
+        assert (org, list(folded), verified_at) == ("o", spellings, since)
+        return next(counts)
+
+    async def scrubbed(org, folded, *, before=None, ch=None):
+        steps.append(("ch", org, list(folded), before, erasure_mutations.current_saga()))
+        return 2
+
+    async def pg_scrubbed(org, folded, *, before=None):
+        steps.append(("pg", org, list(folded), before, erasure_mutations.current_saga()))
+        return 1
+
+    monkeypatch.setattr(living_steps, "count_document_people_before", counted)
+    monkeypatch.setattr(living_steps, "scrub_document_people", scrubbed)
+    monkeypatch.setattr(steps_pg, "scrub_pg_document_people", pg_scrubbed)
+    row = {"org": "o", "id": "c1"}
+    left = await hygiene._document_people_left(
+        object(), row, "user", spellings, since, resume=resume
+    )
+    if resume:
+        assert left == 0
+        assert steps == [
+            (store, "o", spellings, since, ("c1", "documents.tombstone")) for store in ("pg", "ch")
+        ]
+        assert "documents naming the user before the census: rewrote 2; left 0" in (
+            capsys.readouterr().out
+        )
+    else:
+        assert (left, steps) == (2, [])
+    assert erasure_mutations.current_saga() == ("", "")
+    assert (
+        await hygiene._document_people_left(object(), row, "namespace", [], since, resume=True) == 0
+    )
 
 
 async def test_completed_since_only_counts_parse_records_and_anchors_without_resume(

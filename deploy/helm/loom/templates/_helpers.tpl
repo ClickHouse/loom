@@ -56,8 +56,16 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 {{- end }}
 
+{{- /* The Secret the pods read: secrets.existingSecret, else the release's own. `--set
+secrets.existingSecret=0` arrives as an int, and `not` on that reads 0 as absent, so
+read the string form, as `loom.claimName` does for a claim. Quote the name where it is
+emitted: an unquoted 12345 is a YAML integer, and Kubernetes wants a string. */}}
+{{- define "loom.existingSecret" -}}
+{{- include "loom.claimName" .Values.secrets.existingSecret -}}
+{{- end }}
+
 {{- define "loom.secretName" -}}
-{{- default (include "loom.fullname" .) .Values.secrets.existingSecret }}
+{{- default (include "loom.fullname" .) (include "loom.existingSecret" .) }}
 {{- end }}
 
 {{- define "loom.image" -}}
@@ -134,7 +142,7 @@ settings-file name> "root" $). */}}
 {{- $values := dict "JWT_SECRET" "secrets.jwtSecret" "JWT_SECRET_PREVIOUS" "secrets.jwtSecretPrevious" -}}
 {{- if eq $key "CELL_PROBE_PORT" -}}cellProbe.port
 {{- else if not (hasKey $values $key) -}}embedding.*, which the chart guards
-{{- else if .root.Values.secrets.existingSecret -}}the Secret {{ .root.Values.secrets.existingSecret }} (secrets.existingSecret)
+{{- else if include "loom.existingSecret" .root -}}the Secret {{ include "loom.existingSecret" .root }} (secrets.existingSecret)
 {{- else -}}{{ get $values $key }}, which the chart guards
 {{- end -}}
 {{- end -}}
@@ -275,7 +283,7 @@ LOOM_OAUTH_ISSUER: {{ .Values.publicBaseUrl | quote }}
 {{- if .Values.workers.cache }}
 {{- fail "workers.cache is replaced by workers.claim (storageClassName, size): the workers keep their cache on a claim per pod. --reuse-values keeps it: upgrade with --reset-then-reuse-values --set workers.cache=null" }}
 {{- end }}
-{{- if and .Values.ingress.enabled (eq .Values.trustedProxies "127.0.0.1") }}
+{{- if and .Values.ingress.enabled (eq (toString .Values.trustedProxies) "127.0.0.1") }}
 {{- fail "ingress.enabled needs trustedProxies: the ingress controller's or balancer's source range, or every client shares one sign-in limit" }}
 {{- end }}
 LOOM_TRUSTED_PROXIES: {{ .Values.trustedProxies | quote }}
@@ -417,7 +425,8 @@ runs the workers child. `web` and `workers` are each Deployment's figure with on
 ReplicaSet running, `webPod` and `workersPod` one pod's, `jobs` the chart's Job pods (a
 hook at a time, and the analytics export), all at the web values without the reserved
 connections, which only a process serving requests opens. Only the lease holder
-runs the child, so `webPod` leaves it out and `web` counts it once. Beside
+runs the child, so `webPod` leaves it out and `web` counts it once (`child`). `pods` is
+the web pods `web` counts. Beside
 postgres.host the sizes are rendered, so they are refused below the floors boot
 refuses (server/settings/catalog.py), which the figures would otherwise miscount. */}}
 {{- define "loom.pgFigures" -}}
@@ -438,17 +447,51 @@ refuses (server/settings/catalog.py), which the figures would otherwise miscount
 {{- $pods := int (ternary .Values.autoscaling.maxReplicas .Values.replicaCount .Values.autoscaling.enabled) -}}
 {{- $child := ternary 0 $worker $w.enabled -}}
 web: {{ add (mul $pods $processes $web) $child }}
+pods: {{ $pods }}
+child: {{ $child }}
 workers: {{ ternary (mul (int $w.replicaCount) $worker) 0 $w.enabled }}
 webPod: {{ mul $processes $web }}
 workersPod: {{ $worker }}
 jobs: {{ mul (ternary 2 1 .Values.analyticsExport.enabled) $job }}
 {{- end }}
 
+{{/* The most web pods, old and new, a rollout of `pods` holds (dict "root" . "pods" N)
+while minReadySeconds is their grace period (docs/operations/postgres.md#connection-budget).
+*/}}
+{{- define "loom.pgRolloutPods" -}}
+{{- $root := .root -}}
+{{- $pods := int .pods -}}
+{{- $surge := $pods -}}
+{{- $unavailable := 0 -}}
+{{- if not (include "loom.publishing" $root) -}}
+{{- $r := $root.Values.strategy.rollingUpdate | default dict -}}
+{{- /* An unset value is Kubernetes' default, 25%. */ -}}
+{{- $surge = include "loom.rollingPods" (dict "value" (dig "maxSurge" "25%" $r) "pods" $pods "up" true) | int -}}
+{{- $unavailable = include "loom.rollingPods" (dict "value" (dig "maxUnavailable" "25%" $r) "pods" $pods "up" false) | int -}}
+{{- /* Kubernetes lets one pod be unavailable when both resolve to 0. */ -}}
+{{- if and (eq $surge 0) (eq $unavailable 0) }}{{ $unavailable = 1 }}{{ end -}}
+{{- end -}}
+{{- add $pods (min $pods (add (mul 2 $surge) $unavailable)) -}}
+{{- end }}
+
+{{/* A maxSurge (`up`, rounded up) or maxUnavailable (rounded down) of `pods`, as pods. */}}
+{{- define "loom.rollingPods" -}}
+{{- $v := toString .value -}}
+{{- if hasSuffix "%" $v -}}
+{{- $share := mul (trimSuffix "%" $v | atoi) (int .pods) -}}
+{{- ternary (div (add $share 99) 100) (div $share 100) .up -}}
+{{- else -}}
+{{- atoi $v -}}
+{{- end -}}
+{{- end }}
+
 {{/* What the running release's pods can open: the figures its Deployments recorded
 (`old`), plus the pods outside their current ReplicaSet or terminating (`extra`); an
 ended pod holds none. The workers StatefulSet surges no pod, so its pods are never
 extra: its peak is per ordinal, over `keep` ordinals, and `leftover` sums those past
-`keep` (docs/operations/postgres.md#connection-budget). */}}
+`keep` (docs/operations/postgres.md#connection-budget). The `web*` values are the live web
+Deployment's: its figure, the pods and pod figure it records ("" when none), its replicas
+and its pods' grace period. */}}
 {{- define "loom.pgLive" -}}
 {{- $ns := .Release.Namespace -}}
 {{- $full := include "loom.fullname" . -}}
@@ -457,6 +500,7 @@ extra: its peak is per ordinal, over `keep` ordinals, and `leftover` sums those 
 {{- $bare := "" -}}
 {{- $seen := false -}}
 {{- $current := dict -}}
+{{- $web := dict -}}
 {{- $sets := dig "items" (list) (lookup "apps/v1" "ReplicaSet" $ns "" | default dict) -}}
 {{- range $component, $name := dict "web" $full "workers" (printf "%s-workers" $full) }}
 {{- $live := lookup "apps/v1" "Deployment" $ns $name | default dict }}
@@ -464,6 +508,9 @@ extra: its peak is per ordinal, over `keep` ordinals, and `leftover` sums those 
 {{- $seen = true }}
 {{- $figure := dig "metadata" "annotations" "loom.clickhouse.com/pg-connections" "" $live }}
 {{- if $figure }}{{ $old = add $old (int $figure) }}{{ else }}{{ $bare = printf "Deployment %s" $name }}{{ end }}
+{{- if eq $component "web" }}
+{{- $web = $live }}
+{{- end }}
 {{- $revision := dig "metadata" "annotations" "deployment.kubernetes.io/revision" "" $live }}
 {{- range $sets }}
 {{- $owner := first (dig "metadata" "ownerReferences" (list dict) .) }}
@@ -508,11 +555,16 @@ stsPod: {{ $stsPod }}
 keep: {{ $keep }}
 bare: {{ $bare | quote }}
 seen: {{ $seen }}
+webFigure: {{ dig "metadata" "annotations" "loom.clickhouse.com/pg-connections" "0" $web | int }}
+webPods: {{ dig "metadata" "annotations" "loom.clickhouse.com/pg-pods" "" $web | quote }}
+webPod: {{ dig "spec" "template" "metadata" "annotations" "loom.clickhouse.com/pg-connections" "" $web | quote }}
+webReplicas: {{ dig "spec" "replicas" 0 $web | int }}
+webGrace: {{ dig "spec" "template" "spec" "terminationGracePeriodSeconds" 0 $web | int }}
 {{- end }}
 
 {{/* With postgres.connectionBudget set, refuse values the cell's Postgres cannot hold,
-in the steady state and through this rollout. The web figure counts twice in a
-rollout, the workers' once (docs/operations/postgres.md#connection-budget). */}}
+through the next rollout and through this one
+(docs/operations/postgres.md#connection-budget). */}}
 {{- define "loom.pgBudget" -}}
 {{- $pg := .Values.postgres | default dict -}}
 {{- with $pg.connectionBudget -}}
@@ -521,21 +573,43 @@ rollout, the workers' once (docs/operations/postgres.md#connection-budget). */}}
 {{- if not $.Values.webWorkers }}{{ fail "postgres.connectionBudget needs webWorkers set: the image otherwise sizes each pod's processes itself" }}{{ end -}}
 {{- $f := include "loom.pgFigures" $ | fromYaml -}}
 {{- $web := int $f.web -}}
+{{- $webPod := int $f.webPod -}}
+{{- $child := int $f.child -}}
+{{- /* A rollout runs two leaders, each with its workers child. */ -}}
+{{- $rolloutPods := include "loom.pgRolloutPods" (dict "root" $ "pods" $f.pods) | int -}}
+{{- $rollout := add (mul $rolloutPods $webPod) (mul 2 $child) -}}
 {{- $workers := int $f.workers -}}
 {{- $reserve := int (include "loom.pgSizes" $ | fromYaml).operatorReserve -}}
 {{- $fixed := add (int $f.jobs) $reserve -}}
 {{- $rest := printf "jobs %d + operator %d" (int $f.jobs) $reserve -}}
-{{- $steady := add (mul 2 $web) $workers $fixed -}}
-{{- if gt $steady $budget }}{{ fail (printf "postgres.connectionBudget %d is below %d: 2 x web %d + workers %d + %s: docs/operations/postgres.md#connection-budget" $budget $steady $web $workers $rest) }}{{ end -}}
+{{- $next := add $rollout $workers $fixed -}}
+{{- if gt $next $budget }}{{ fail (printf "postgres.connectionBudget %d is below %d: web %d through a rollout + workers %d + %s: docs/operations/postgres.md#connection-budget" $budget $next $rollout $workers $rest) }}{{ end -}}
 {{- $live := include "loom.pgLive" $ | fromYaml -}}
 {{- if $live.bare }}{{ fail (printf "%s records no Postgres connection figure: upgrade once with postgres.connectionBudget unset, then set it (docs/operations/postgres.md#connection-budget)" $live.bare) }}{{ end -}}
 {{- $running := ternary (add (int $live.old) (int $live.extra) (int $live.leftover)) (int ($pg.previousConnections | default $web)) $live.seen -}}
+{{- /* What the new web pods add to the running ones: every one of them, unless the running
+pods are these values or the live Deployment records its pods. */ -}}
+{{- $added := $web -}}
+{{- if not $live.seen }}
+{{- if not $pg.previousConnections }}{{ $added = sub $rollout $web }}{{ end }}
+{{- else if and $live.webPods $live.webPod (le (int $live.webGrace) (int (include "loom.terminationGrace" $))) }}
+{{- $oldPod := int $live.webPod }}
+{{- $oldChild := sub (int $live.webFigure) (mul (int $live.webPods) $oldPod) }}
+{{- /* An HPA takes a lowered maxReplicas at its next sync, and the new Deployment keeps the
+live count until then. */}}
+{{- $oldPods := max (int $live.webPods) (int $live.webReplicas) }}
+{{- $newPods := ternary (max (int $f.pods) (int $live.webReplicas)) (int $f.pods) $.Values.autoscaling.enabled }}
+{{- $rolloutPods := include "loom.pgRolloutPods" (dict "root" $ "pods" (max $oldPods $newPods)) | int }}
+{{- $mixed := add (mul $rolloutPods (max $oldPod $webPod)) $oldChild $child }}
+{{- $apart := add (mul $oldPods $oldPod) $oldChild (mul $newPods $webPod) $child }}
+{{- $added = sub (min $mixed $apart) (int $live.webFigure) }}
+{{- end -}}
 {{- $peak := $workers -}}
 {{- if $live.stsSeen }}
 {{- $peak = mul (int $live.keep) (max (int $live.stsPod) (int $f.workersPod)) }}
 {{- end -}}
-{{- $mixed := add $running $web $peak $fixed -}}
-{{- if gt $mixed $budget }}{{ fail (printf "postgres.connectionBudget %d is below %d during this rollout: the running pods' %d + (web %d + workers %d) + %s: docs/operations/postgres.md#connection-budget" $budget $mixed $running $web (int $peak) $rest) }}{{ end -}}
+{{- $during := add $running $added $peak $fixed -}}
+{{- if gt $during $budget }}{{ fail (printf "postgres.connectionBudget %d is below %d during this rollout: the running pods' %d + the new web pods' %d + workers %d + %s: docs/operations/postgres.md#connection-budget" $budget $during $running $added (int $peak) $rest) }}{{ end -}}
 {{- end -}}
 {{- end }}
 
@@ -762,7 +836,11 @@ from `workers.claim` unless `workers.claim.existingClaim` names a claim they mou
 {{- dict "volume" "claimTemplate" | toYaml -}}
 {{- end -}}
 {{- else -}}
-{{- .root.Values.cache | toYaml -}}
+{{- /* `--set cache.volume=1` arrives as a number. Its string form reaches every comparison
+       with a volume name, so the refusal at the end of `loom.volumes` names the setting. */ -}}
+{{- $cache := deepCopy .root.Values.cache -}}
+{{- $_ := set $cache "volume" (toString $cache.volume) -}}
+{{- $cache | toYaml -}}
 {{- end -}}
 {{- end }}
 
@@ -841,7 +919,7 @@ its own (`workers.claim.existingClaim`). */}}
 {{- if $workers }}
 {{- $workersClaim = include "loom.claimName" .Values.workers.claim.existingClaim }}
 {{- end }}
-{{- if and (eq .Values.cache.volume "existingClaim") $workersClaim $serverClaim (eq $serverClaim $workersClaim) }}
+{{- if and (eq (toString .Values.cache.volume) "existingClaim") $workersClaim $serverClaim (eq $serverClaim $workersClaim) }}
 {{- fail (printf "cache.existingClaim %s: the server and the workers would mount the same claim; set workers.claim.existingClaim to a second claim, or drop it so each workers pod gets a claim of its own" $serverClaim) }}
 {{- end }}
 - name: cache
@@ -901,7 +979,7 @@ so the scheduler places the pod where they fit. Sizes in Gi only. */}}
 {{- $lim := $r.limits | default dict -}}
 {{- if not (or (hasKey $req "ephemeral-storage") (hasKey $lim "ephemeral-storage")) -}}
 {{- $sizes := list (toString $v.tmpSizeLimit) -}}
-{{- if and (not .workers) (eq $cache.volume "emptyDir") }}{{ $sizes = append $sizes (toString $cache.sizeLimit) }}{{ end -}}
+{{- if and (not .workers) (eq (toString $cache.volume) "emptyDir") }}{{ $sizes = append $sizes (toString $cache.sizeLimit) }}{{ end -}}
 {{- $gi := 0 -}}
 {{- range $sizes }}
 {{- if not (regexMatch "^[0-9]+Gi$" .) }}{{ fail (printf "tmpSizeLimit and cache.sizeLimit are whole Gi (e.g. 20Gi), not %q: or set %s.requests.ephemeral-storage" . $.path) }}{{ end }}
@@ -932,7 +1010,7 @@ for the workers. */}}
     {{- end }}
   envFrom:
     - secretRef:
-        name: {{ include "loom.secretName" $ }}
+        name: {{ include "loom.secretName" $ | quote }}
     {{- with $.Values.envFrom }}
     {{- toYaml . | nindent 4 }}
     {{- end }}

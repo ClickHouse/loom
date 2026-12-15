@@ -15,14 +15,15 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from server.core import instances, pg, pg_lease, rmt_carry
-from server.core.ch_writes import batched_insert_settings
+from server.core.ch_writes import batched_insert_settings, partition_blocks
 from server.core.error_summary import error_summary
 from server.core.errors import OverloadedError
 from server.core.hashing import hash_text
@@ -47,6 +48,51 @@ from server.observability import pg_pipeline
 from server.settings import settings
 
 log = logging.getLogger(__name__)
+
+# A row's partition in a table (`partition_of`).
+Partition = Callable[[Mapping[str, Any]], Hashable]
+# The tables a delivery's send inserts into.
+SENT_TABLES = ("memory", "audit_log", "memory_embeddings")
+_MONTH = re.compile(r"toYYYYMM\(\s*(\w+)\s*\)")
+_COLUMN = re.compile(r"\b([A-Za-z_]\w*)\b(?!\s*\()")
+
+
+def partition_of(key: str) -> Partition | None:
+    """A row's partition under a table's partition key (`system.tables.partition_key`),
+    for `partition_blocks`; None for an unpartitioned table. Each column the key names
+    stands for itself, and one under `toYYYYMM` for its month: two rows that differ in
+    no such value share a partition, so a block of at most 100 of these spans at most 100
+    partitions, whatever the key computes from them."""
+    if key.strip() in ("", "tuple()"):
+        return None
+    months = sorted(set(_MONTH.findall(key)))
+    columns = sorted(set(_COLUMN.findall(_MONTH.sub("", key))))
+
+    def partition(row: Mapping[str, Any]) -> Hashable:
+        return (
+            *(str(row.get(c) or "")[:7] for c in months),
+            *(row.get(c) for c in columns),
+        )
+
+    return partition
+
+
+async def read_partitions() -> dict[str, Partition | None]:
+    """Each sent table's partition, from its live partition key (`system.tables`): what
+    the publication lanes read once at their start."""
+    rows = await _default_client().query_all(
+        "SELECT name, partition_key FROM system.tables "
+        "WHERE database = currentDatabase() AND name IN {tables:Array(String)}",
+        {"tables": list(SENT_TABLES)},
+    )
+    keys = {str(r["name"]): str(r["partition_key"]) for r in rows}
+    return {t: partition_of(keys.get(t, "")) for t in SENT_TABLES}
+
+
+def blocks(rows: list[dict[str, Any]], partition: Partition | None) -> list[list[dict[str, Any]]]:
+    """`rows` in one insert, or for a partitioned table in blocks of at most 100
+    partitions (`partition_blocks`)."""
+    return [rows] if partition is None else partition_blocks(rows, partition)
 
 
 class WriterNotWired(RuntimeError):
@@ -111,7 +157,7 @@ class RecheckRefusedFirstWrite(RecheckRolloutRefused):
 
 
 # Set once this process read every live process keeping recheck times; one below that
-# afterwards is a rollback, which rule 278 says loses the times.
+# afterwards is a rollback, which rule 294 says loses the times.
 _recheck_kept_everywhere = False
 
 
@@ -129,7 +175,7 @@ async def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> No
     a head that holds one. While a live process of any deployment sharing this ClickHouse
     runs such a build, a commit of a row with a recheck time is refused (503, retry in
     30 s), whichever write it is: a set, an update, a restore, an import, a copy, a
-    worker's version (docs/architecture/rolling-upgrades.md, rule 278). The live processes
+    worker's version (docs/architecture/rolling-upgrades.md, rule 294). The live processes
     are read here, whatever this process's own `LOOM_DEPLOYMENT` (a CLI run from a host
     `.env` has none); a read that fails, or finds no live process because none runs,
     refuses too. A process of such a build that beat within `older_build_margin_s` may
@@ -261,6 +307,7 @@ async def publish_rows(
     deadline: float,
     retried: bool,
     ch: _CHClient | None = None,
+    partitions: Mapping[str, Partition | None] | None = None,
 ) -> BaseException | None:
     """The memory rows and the audit rows of these deliveries into ClickHouse, then
     each target cleared under its holder's token. The audit rows are already durable
@@ -269,13 +316,21 @@ async def publish_rows(
     fails the call; the audit rows' error is returned, for the delivery worker to count
     once its search documents are in (LOOM_PG_DELIVERY_MAX_ATTEMPTS). `retried`: an
     earlier attempt may have stored some of the audit rows, which are not inserted
-    again."""
+    again. `partitions`: a partitioned table's rows go in blocks (`blocks`)."""
     ch = ch or _default_client()
+    split = partitions or {}
+
+    async def memory_rows() -> None:
+        for block in blocks([dict(r) for r in rows], split.get("memory")):
+            await insert_memory_versions(block, ch=ch, published=True)
+
+    async def audit_rows() -> None:
+        for block in blocks([dict(a) for a in audits], split.get("audit_log")):
+            await insert_audit_rows(block, ch=ch, retried=retried)
+
     with pg_lease.leased(deadline):
         memory_done, audit_done = await asyncio.gather(
-            insert_memory_versions(rows, ch=ch, published=True),
-            insert_audit_rows(audits, ch=ch, retried=retried),
-            return_exceptions=True,
+            memory_rows(), audit_rows(), return_exceptions=True
         )
     if isinstance(memory_done, BaseException):
         raise memory_done
@@ -446,8 +501,7 @@ async def _queue_late_windows(rows: Sequence[Mapping[str, Any]], ch: _CHClient) 
 
 
 def document_id(row: Mapping[str, Any]) -> tuple[Any, ...]:
-    """A search document's id as `held_documents` matches it: its row's writer, key and
-    version."""
+    """A search document's id within its namespace: its row's writer, key and version."""
     return (
         str(row["agent"]),
         str(row["user_id"]),
@@ -457,23 +511,36 @@ def document_id(row: Mapping[str, Any]) -> tuple[Any, ...]:
     )
 
 
-async def held_documents(
-    org: str, namespace: str, doc_ids: Sequence[tuple[Any, ...]], *, ch: _CHClient
+def document_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
+    """A search document's id as `held_document_keys` matches it: its row's org and
+    namespace, then its `document_id`."""
+    return (str(row["org"]), str(row["namespace"]), *document_id(row))
+
+
+async def held_document_keys(
+    keys: Sequence[tuple[Any, ...]], *, ch: _CHClient
 ) -> set[tuple[Any, ...]]:
-    """Which of these search documents, each (agent, user_id, session_id, memory_key,
-    version), ClickHouse holds at that version: read from a replica that has them."""
-    if not doc_ids:
+    """Which of these search documents (`document_key`), of any namespaces, ClickHouse
+    holds at that version: one read a slice of keys at a time, from a replica that has
+    them."""
+    if not keys:
         return set()
     rows = await query_all_sliced(
         ch,
-        "SELECT agent, user_id, session_id, memory_key, version FROM loom.memory_embeddings "
-        "WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND (agent, user_id, session_id, memory_key, version) IN "
-        "{ids:Array(Tuple(String, String, String, String, UInt64))} " + _SEQUENTIAL,
-        {"org": org, "ns": namespace, "ids": list(doc_ids)},
-        "ids",
+        "SELECT org, namespace, agent, user_id, session_id, memory_key, version "
+        "FROM loom.memory_embeddings "
+        "WHERE org IN {orgs:Array(String)} AND namespace IN {nss:Array(String)} "
+        "AND (org, namespace, agent, user_id, session_id, memory_key, version) IN "
+        "{keys:Array(Tuple(String, String, String, String, String, String, UInt64))} "
+        + _SEQUENTIAL,
+        {
+            "orgs": sorted({str(k[0]) for k in keys}),
+            "nss": sorted({str(k[1]) for k in keys}),
+            "keys": list(keys),
+        },
+        "keys",
     )
-    return {document_id(r) for r in rows}
+    return {document_key(r) for r in rows}
 
 
 async def commit_and_publish(

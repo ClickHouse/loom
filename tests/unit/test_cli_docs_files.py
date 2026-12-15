@@ -14,6 +14,7 @@ import pytest
 from loom import cli_docs_files
 
 from server.knowledge.domain import doc_lines
+from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.docs_cli import ScriptedServer, Wire, docs, wiring
 
 
@@ -196,16 +197,174 @@ def test_ls_merges_folders_and_documents_in_path_order(
 
 
 def test_ls_long_format(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
-    page = {"prefixes": [_entry("adr/", 4)], "rows": [_row("a.md")], "next_cursor": None}
+    # A document's line is always five columns: a build one release behind sends neither
+    # source field, and this one sends both as null for a document with none.
+    rows = [
+        _row("a.md"),
+        {**_row("b.md"), "source_modified_at": None, "source_link": None},
+        {
+            **_row("c.md"),
+            "source_modified_at": "2025-12-24T10:00:00Z",
+            "source_link": "https://wiki.example.com/c",
+        },
+    ]
+    page = {"prefixes": [_entry("adr/", 4)], "rows": rows, "next_cursor": None}
     wired(ScriptedServer(knowledge_list=[page]))
     assert _docs(capsys, "ls", "-l") == (
         0,
-        "a.md\t2026-01-02T03:04:05Z\tA.MD\nadr/\t4 documents\n",
+        "a.md\t2026-01-02T03:04:05Z\tA.MD\t\t\n"
+        "adr/\t4 documents\n"
+        "b.md\t2026-01-02T03:04:05Z\tB.MD\t\t\n"
+        "c.md\t2026-01-02T03:04:05Z\tC.MD\t2025-12-24T10:00:00Z\thttps://wiki.example.com/c\n",
         "",
     )
     wired(ScriptedServer(knowledge_list=[page]))
     code, out, _ = _docs(capsys, "ls", "--json")
     assert (code, json.loads(out)) == (0, {"prefixes": page["prefixes"], "rows": page["rows"]})
+
+
+def _listing(*rows: dict[str, Any], cursor: str | None = None, **more: Any) -> dict[str, Any]:
+    return {"prefixes": [], "rows": list(rows), "next_cursor": cursor, **more}
+
+
+def test_ls_sends_its_filters(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
+    server = wired(ScriptedServer(knowledge_list=[_listing(_row("docs/a.md"))]))
+    filters = ("--tag", "adr", "--no-tag", "draft", "--no-tag", "generated")
+    assert (
+        _docs(capsys, "ls", "docs/", *filters, "--since", "2026-12-01", "--until", "2026-12-31")[0]
+        == 0
+    )
+    sent = server.sent("knowledge.list")[0]
+    assert {name: sent.get(name) for name in ("tags", "tags_none", "since", "until")} == {
+        "tags": ["adr"],
+        "tags_none": ["draft", "generated"],
+        "since": "2026-12-01T00:00:00Z",
+        "until": "2026-12-31T23:59:59Z",
+    }
+    assert (sent["uri_prefix"], sent["delimiter"], sent["limit"]) == (["docs/"], "/", 500)
+    assert "tags_every" not in sent and "cursor" not in sent
+    server = wired(ScriptedServer(knowledge_list=[_listing(_row("a.md"))]))
+    _docs(capsys, "ls", "--all-tags", "a", "--all-tags", "b")
+    sent = server.sent("knowledge.list")[0]
+    assert (sent["tags"], sent["tags_every"]) == (["a", "b"], True)
+    server = wired(ScriptedServer(knowledge_list=[_listing(_row("a.md"))]))
+    _docs(capsys, "ls")
+    filters_sent = {"tags", "tags_every", "tags_none", "since", "until", "order", "uri_prefix"}
+    assert not filters_sent & set(server.sent("knowledge.list")[0])
+    with pytest.raises(SystemExit) as refused:
+        _docs(capsys, "ls", "--tag", "a", "--all-tags", "b")
+    assert refused.value.code == 2
+    # `ls` reads no field token: a word after the folder is not a second folder.
+    with pytest.raises(SystemExit) as refused:
+        _docs(capsys, "ls", "docs/", "tags_every=true")
+    assert refused.value.code == 2
+
+
+def test_ls_by_date_lists_documents_in_the_servers_order(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pages = [_listing(_row("docs/b.md"), cursor="c"), _listing(_row("docs/a.md"))]
+    server = wired(ScriptedServer(knowledge_list=pages))
+    assert _docs(capsys, "ls", "docs/", "--order", "recent") == (0, "docs/b.md\ndocs/a.md\n", "")
+    sent = server.sent("knowledge.list")
+    assert [(b["order"], b["uri_prefix"], b.get("cursor")) for b in sent] == [
+        ("recent", ["docs/"], None),
+        ("recent", ["docs/"], "c"),
+    ]
+    # The operation refuses an order beside a delimiter: the list by date has no folder.
+    assert not any("delimiter" in b for b in sent)
+    # The operation's own order is sent when the flag names it.
+    server = wired(ScriptedServer(knowledge_list=[_listing(_row("b.md"), _row("a.md"))]))
+    assert _docs(capsys, "ls", "--order", "ingested")[1] == "b.md\na.md\n"
+    (sent_one,) = server.sent("knowledge.list")
+    assert sent_one["order"] == "ingested" and "delimiter" not in sent_one
+    rows = [_row("b.md"), _row("a.md")]
+    wired(ScriptedServer(knowledge_list=[_listing(*rows)]))
+    code, out, _ = _docs(capsys, "ls", "--order", "recent", "--json")
+    assert (code, json.loads(out)) == (0, {"prefixes": [], "rows": rows})
+
+
+def test_ls_a_filter_the_server_ignored_exits_2(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A server a release behind lists every document and names the filter it left out.
+    answer = _listing(_row("a.md"), ignored_args=["tags_none"])
+    for more in ((), ("--json",)):
+        wired(ScriptedServer(knowledge_list=[answer]))
+        assert _docs(capsys, "ls", "--no-tag", "x", *more) == (
+            2,
+            "",
+            "this server does not support tags_none; nothing was listed\n",
+        )
+
+
+def test_ls_prints_degraded_notes_once(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
+    def pages() -> list[dict[str, Any]]:
+        note = ["namespace zeta could not be read"]
+        return [
+            _listing(_row("a.md"), cursor="c", degraded=note),
+            _listing(_row("b.md"), degraded=note),
+        ]
+
+    wired(ScriptedServer(knowledge_list=pages()))
+    assert _docs(capsys, "ls") == (
+        0,
+        "a.md\nb.md\n",
+        "degraded: namespace zeta could not be read\n",
+    )
+    wired(ScriptedServer(knowledge_list=pages()))
+    code, out, err = _docs(capsys, "ls", "--json")
+    assert (code, err) == (0, "degraded: namespace zeta could not be read\n")
+    assert json.loads(out) == {"prefixes": [], "rows": [_row("a.md"), _row("b.md")]}
+
+
+def test_grep_prints_the_notes_of_every_page_once(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Two pages that name the same part: each line once, after the matches and the line
+    that says the search stopped, in text and under `--json`, whose object the command
+    builds. Fails when a line is missing, repeated for each page or printed between the
+    matches, or when the notes change standard output."""
+
+    def pages(**noted: Any) -> list[dict[str, Any]]:
+        more = {"degraded": ["zz_part", "zz_other"]} if noted else {}
+        return [
+            {**_page(_line(1, "hit"), cursor="c1"), **noted},
+            {**_page(_line(2, "hit"), cursor="c2"), **more},
+        ]
+
+    stopped = cli_docs_files.CLI_TEXT["cli.files.grep_stopped"].format(n=2) + "\n"
+    for mode in ((), ("--json",)):
+        wired(ScriptedServer(knowledge_grep=pages()))
+        code, plain, err = _docs(capsys, "grep", "hit", "--limit", "2", *mode)
+        assert (code, err) == (0, "" if mode else stopped)
+        wired(ScriptedServer(knowledge_grep=pages(**NOTED)))
+        assert _docs(capsys, "grep", "hit", "--limit", "2", *mode) == (
+            0,
+            plain,
+            err + NOTES + "degraded: zz_other\n",
+        )
+
+
+def test_a_refused_field_is_named(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
+    refusal = {
+        "detail": {
+            "code": "VALIDATION_FAILED",
+            "message": "Input validation failed",
+            "errors": [
+                {"loc": ["context"], "msg": "Input should be less than or equal to 3"},
+                {"loc": ["uri_prefix", 0], "msg": "red \x1b[31m"},
+            ],
+        }
+    }
+    wired(ScriptedServer(knowledge_grep=[(422, refusal)]))
+    assert _docs(capsys, "grep", "x") == (
+        2,
+        "",
+        "loom docs grep: Input validation failed (VALIDATION_FAILED)\n"
+        "  context: Input should be less than or equal to 3\n"
+        "  uri_prefix.0: red \\x1b[31m\n",
+    )
 
 
 def test_ls_stops_after_its_entry_bound(
@@ -314,6 +473,82 @@ def test_cat_pages_by_the_servers_line_bound(
         {"start": 1, "end": 2000},
         {"start": 2001, "end": 4000},
     ]
+
+
+def test_cat_prints_the_notes_after_the_text_and_json_prints_none(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The whole document: fails when the text of an answer that names a field the
+    server did not apply and a part it could not read is printed without those two lines
+    on standard error, when an empty document drops them, when they change standard
+    output or the exit code, or when `--json`, which prints the answer, prints a note."""
+    wired(ScriptedServer(knowledge_get=[_got("one\ntwo")]))
+    assert _docs(capsys, "cat", "a.md") == (0, "one\ntwo\n", "")
+    wired(ScriptedServer(knowledge_get=[_got("one\ntwo", **NOTED)]))
+    assert _docs(capsys, "cat", "a.md") == (0, "one\ntwo\n", NOTES)
+    wired(ScriptedServer(knowledge_get=[_got("", **NOTED)]))
+    assert _docs(capsys, "cat", "a.md") == (1, "", NOTES)
+    wired(ScriptedServer(knowledge_get=[_got("one\ntwo", **NOTED)]))
+    code, out, err = _docs(capsys, "cat", "a.md", "--json")
+    assert (code, err) == (0, "") and json.loads(out) == _got("one\ntwo", **NOTED)
+
+
+def test_cat_lines_prints_the_notes_of_every_page_once_after_the_last_line(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`-n` over two pages that name the same part: each line once, after the last line
+    of the document. Under `--json` the first page's answer is printed and no note.
+    Fails when a line is repeated for each page or printed between the pages."""
+    first = "\n".join(f"l{i}" for i in range(1, cli_docs_files.CAT_PAGE_LINES + 1))
+
+    def pages(**noted: Any) -> list[dict[str, Any]]:
+        more = {"degraded": ["zz_part", "zz_other"]} if noted else {}
+        return [_got(first, 2001, **noted), _got("l2001", 2001, **more)]
+
+    wired(ScriptedServer(knowledge_get=pages()))
+    code, plain, err = _docs(capsys, "cat", "a.md", "-n")
+    assert (code, err) == (0, "") and plain.endswith("a.md:2001:l2001\n")
+    wired(ScriptedServer(knowledge_get=pages(**NOTED)))
+    assert _docs(capsys, "cat", "a.md", "-n") == (0, plain, NOTES + "degraded: zz_other\n")
+    wired(ScriptedServer(knowledge_get=pages(**NOTED)))
+    code, out, err = _docs(capsys, "cat", "a.md", "-n", "--json")
+    assert (code, err) == (0, "") and json.loads(out) == pages(**NOTED)[0]
+
+
+def test_cat_of_a_replaced_address_prints_the_notes_before_the_replacer(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A deleted address a live document replaces ends in a line made from the answer:
+    the answer's notes come before it, and under `--json`, which prints the answer,
+    there is none. Fails when the notes are missing or follow the line."""
+    replacer = {"readable": True, "namespace": "team", "source_uri": "new.md", "title": "New"}
+    renamed = {"found": False, "source_uri": "old.md", "replaced_by": replacer, **NOTED}
+    names = "loom docs cat: old.md: replaced by new.md: read that one instead\n"
+    for more in ((), ("-n",)):
+        wired(ScriptedServer(knowledge_get=[renamed]))
+        assert _docs(capsys, "cat", "old.md", *more) == (2, "", NOTES + names)
+    wired(ScriptedServer(knowledge_get=[renamed]))
+    code, out, err = _docs(capsys, "cat", "old.md", "--json")
+    assert (code, err) == (2, "") and json.loads(out) == renamed
+
+
+def test_cat_lines_prints_the_notes_of_the_pages_read_when_a_later_page_ends_the_read(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The document is deleted or replaced between two pages: the notes of the page
+    printed come before the line that ends the read. Fails when that page loses them."""
+    first = "\n".join(f"l{i}" for i in range(1, cli_docs_files.CAT_PAGE_LINES + 1))
+    replacer = {"readable": True, "namespace": "team", "source_uri": "new.md", "title": "New"}
+    renamed = {"found": False, "replaced_by": replacer, "degraded": ["zz_part", "zz_other"]}
+    replaced = "loom docs cat: a.md: replaced by new.md: read that one instead\n"
+    for gone, ends in (
+        ({"found": False, "line_count": None}, "loom docs cat: a.md: no such document\n"),
+        (renamed, "degraded: zz_other\n" + replaced),
+    ):
+        wired(ScriptedServer(knowledge_get=[_got(first, 2001, **NOTED), gone]))
+        code, out, err = _docs(capsys, "cat", "a.md", "-n")
+        assert code == 2 and out.endswith("a.md:2000:l2000\n")
+        assert err == NOTES + ends
 
 
 def test_cat_ignored_lines_exits_2(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:

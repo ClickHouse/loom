@@ -15,6 +15,8 @@ vi.mock("../api", async (importOriginal) => {
     ...actual,
     listMemories: vi.fn(),
     memoryChanges: vi.fn(),
+    // The change list's Agent select reads the namespace's agents.
+    listMemoryAgents: vi.fn(async (): Promise<string[]> => []),
     conflictKeys: vi.fn(async (): Promise<string[]> => []),
     listMine: vi.fn(async () => []),
     isAuthDisabled: () => false,

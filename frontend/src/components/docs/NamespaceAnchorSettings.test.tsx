@@ -17,6 +17,8 @@ const RULES: DocumentRulesOut = {
   document_repo_name: "acme/api",
   document_repo_ref: "github.com/acme/api",
   document_auto_anchors: true,
+  protected_prefixes: [],
+  document_review: "off",
 };
 
 const repo = (over: Partial<CodeRepoSummary>) =>

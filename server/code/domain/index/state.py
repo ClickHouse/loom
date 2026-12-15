@@ -27,6 +27,9 @@ IndexState = dict[str, StateEntry]
 STAGE_KEY = "bootstrap_stage"
 # The state row a repair writes after it rewrites the name table at a fixed commit.
 NAME_TABLE_KEY = "name_table"
+# Where a namespace's calibration took its probes: `namespace`, or, for the fixed
+# corpus, the chunk-stage stamp (`extractor_stamp_chunk`) its chunks were at then.
+CALIBRATION_SOURCE_KEY = "calibration_source"
 # A file whose compiler-tier document the tier's last delta for it skipped (it failed
 # to parse or convert) keeps the rows of an earlier state: `scip_stale:<tier>:<path>`
 # holds that delta's commit, under the tier that applied it whatever the path's suffix,

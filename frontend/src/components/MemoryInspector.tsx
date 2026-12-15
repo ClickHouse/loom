@@ -143,6 +143,37 @@ import {
 } from "../lib/pastTimeWords";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { RestoreVersionDialog } from "../flows/RestoreVersionDialog";
+import {
+  changedUpstreams,
+  confirmedOn,
+  deleteAdds,
+  editAlert,
+  editLine,
+  editNotSaved,
+  lineNames,
+  noLongerRestsOn,
+  refusalLine,
+  rememberRow,
+  rememberSettled,
+  removeLinkConfirm,
+  restoreAdds,
+  savedLine,
+  stillTrueDone,
+  stillTrueLine,
+  SUPERSEDED_ABOUT,
+} from "../lib/upstream";
+import { useRestingOn } from "../lib/useRestingOn";
+import { linkEdge } from "../api/upstream";
+import {
+  repointFirst,
+  SupersededBy,
+  upstreamUnknown,
+  UpstreamChangesSection,
+  useRepoints,
+  useUpstreamNow,
+  type OpenRow,
+} from "./UpstreamChangesSection";
+import { RestsOnPicker } from "./RestsOnPicker";
 import { BusyButton } from "./ui/BusyButton";
 import { MenuTrigger } from "./ui/Menu";
 import { GatedItem, menuReasons } from "./ui/GatedItem";
@@ -345,6 +376,8 @@ export function MemoryInspector({
   // A Restore in flight for the memory on screen; reset when the drawer moves on.
   const [restoring, setRestoring] = useState(false);
   const [editing, setEditing] = useState(false);
+  // The upstream whose group on the Upstream changes tab opened the editor, or null.
+  const [editFrom, setEditFrom] = useState<string | null>(null);
   // The refusal of a required regression suite, kept beside the form that was refused: the
   // open editor's save, and the Restore of the superseded row on screen.
   const [editHold, setEditHold] = useState<SuiteHold | null>(null);
@@ -757,10 +790,36 @@ export function MemoryInspector({
     (!whoami ? ACCESS_LOADING : person ? null : whoami.authenticated === false ? NO_PERSON_HERE : PERSON_ONLY);
   // The actor the server records for that attestation (`memory.verify`).
   const attester = whoami?.authenticated === false ? "human:you" : `human:${whoami?.subject ?? ""}`;
+  // The upstreams the row rests on that changed, less what a settle here cleared; the
+  // replaced ones are re-pointed first, as ticked, by Still true and by a save.
+  const upstreamNow = useUpstreamNow(detail);
+  const repoints = useRepoints(detail?.memory_id, upstreamNow);
+  const linkReason = why("memory.link");
+  // How many memories rest on this key, said before an edit, a delete or a restore.
+  const resting = useRestingOn(identity, detail?.found ? [memoryKey] : []);
+  const openRow: OpenRow = (r, versions) =>
+    inspect(r.key, {
+      agent: r.agent,
+      userId: r.user_id,
+      sessionId: r.session_id,
+      namespace: identity.namespace,
+      ...(versions ? { versions } : {}),
+    });
+  // The row as a search hit names it, for the settle memory.
+  const hitRow = detail
+    ? {
+        namespace: identity.namespace,
+        key: memoryKey,
+        agent: detail.agent || identity.agent,
+        user_id: detail.user_id || "-",
+        session_id: detail.session_id || "-",
+      }
+    : null;
   const applyEverywhereReason = why("memory.apply_everywhere");
-  // Who a suite's hold tells to record results and offers the suite's page: an administrator
-  // of the memory's namespace, when the pages show that namespace.
-  const suiteAdmin = !elsewhere && why("knowledge.suites.get") === null;
+  // Whether the reader administers the memory's namespace: a suite's hold then tells them
+  // to record results, and offers the suite's page and the held text's cases when the
+  // pages show that namespace, which the notice decides.
+  const suiteAdmin = why("knowledge.suites.get") === null;
   // A steward answers for a memory the namespace shares, never one user's or session's row
   // and never a sensitive one: the server would answer those as not found or refuse them.
   const stewardReason = ![detail?.user_id, detail?.session_id].every((v) => !v || v === "-")
@@ -910,14 +969,29 @@ export function MemoryInspector({
   // toggles, and on a verified memory it would take the attestation away. A fresh
   // attestation is dated after the event and confirms the recheck time, so the mark goes,
   // and the row is read again to show that.
-  const onStillTrue = async (what: StillTrueFor) => {
+  // On a row that rests on changed upstreams it also settles their notes, after re-pointing
+  // each ticked upstream replaced at another key. The Upstream changes section names no
+  // `what`: it answers for the event, else for the recheck time, the row has.
+  const onStillTrue = async (what?: StillTrueFor) => {
     if (!detail || stillTrueReason) return;
+    const outOfDate = outOfDateLines(detail).events.length > 0;
+    const recheck = !!detail.recheck_due;
+    const answers = what ?? (recheck && !outOfDate ? "recheck" : "event");
+    const n = upstreamNow.length > 0 ? changedUpstreams(upstreamNow, detail.upstream_changes_more) : 0;
+    const signs = outOfDate || recheck || n === 0 ? stillTrueMessage(detail.actor ?? "", attester, answers) : undefined;
     const ok = await confirmAction({
       title: STILL_TRUE_TITLE,
-      message: stillTrueMessage(detail.actor ?? "", attester, what),
+      message: n > 0 ? stillTrueLine(n, signs) : (signs ?? ""),
       confirmLabel: "Still true",
     });
     if (!ok) return;
+    const moved = n > 0 ? await repointFirst(identity, memoryKey, repoints.ticked) : [];
+    // An edge moved, or one was refused after others moved.
+    if (moved === null || moved.length > 0) rereadLinks();
+    if (moved === null) {
+      await reread();
+      return;
+    }
     try {
       const r = await verifyMemory(rowIdentity(identity, detail), memoryKey, {
         revoke: false,
@@ -929,9 +1003,11 @@ export function MemoryInspector({
         return;
       }
       setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
+      if (n > 0 && detail.memory_id && hitRow)
+        rememberRow(detail.memory_id, hitRow, parseChTime(r.verified_at)?.getTime() ?? 0);
       // An out-of-date memory past its recheck time too has both settled by the one attestation.
-      const both = what === "event" && !!detail.recheck_due;
-      toast(what === "recheck" ? RECHECK_DONE : both ? BOTH_DONE : STILL_TRUE_DONE, "ok");
+      const done = answers === "recheck" ? RECHECK_DONE : recheck ? BOTH_DONE : STILL_TRUE_DONE;
+      toast(n > 0 ? stillTrueDone(n, { outOfDate, recheck, moved }) : done, "ok");
       await reread();
     } catch (e) {
       await verifyFailed(e, "Still true failed");
@@ -1211,12 +1287,26 @@ export function MemoryInspector({
   const onStartEdit = () => {
     if (!detail || setReason) return;
     formSession.current += 1;
+    setEditFrom(null);
     setDraft(formatValue(detail.value));
     setKeepUndecided(false);
     setDraftRefused(false);
     setEditHold(null);
     setEditing(true);
   };
+
+  // Edit on the Review queue's Upstream changes tab opens the row with its editor open, once
+  // the row it asked for is read (a read for the row left behind does not count). The line
+  // above Save then names the other upstreams the row rests on.
+  const editAsked = useStore((s) => (typeof s.inspectedSection === "object" ? s.inspectedSection.editFrom : null));
+  useEffect(() => {
+    if (editAsked === null || !detail || detailOf.current !== inspection.current) return;
+    useStore.setState({ inspectedSection: undefined });
+    if (!detail.found) return;
+    onStartEdit();
+    setEditFrom(editAsked);
+    // onStartEdit reads the row this render holds.
+  }, [editAsked, detail]);
 
   // Persist a tag list outside Edit mode — each click is its own commit.
   const persistTags = async (nextTags: string[]) => {
@@ -1283,6 +1373,15 @@ export function MemoryInspector({
       setDraftRefused(true);
       return;
     }
+    // A save settles every upstream note on the row, but moves no edge: each ticked
+    // upstream replaced at another key is re-pointed first, and a refusal saves nothing.
+    // Text that differs only in whitespace settles nothing.
+    const collapse = (t: string) => t.replace(/\s+/g, " ").trim();
+    const settles = upstreamNow.length > 0 && collapse(draft) !== collapse(formatValue(detail.value));
+    const moved = settles ? await repointFirst(identity, memoryKey, repoints.ticked) : [];
+    // An edge moved, or one was refused after others moved.
+    if (moved === null || moved.length > 0) rereadLinks();
+    if (moved === null) return;
     try {
       // Parse JSON if it looks like an object/array; else keep the string.
       let nextValue: unknown = draft;
@@ -1294,14 +1393,17 @@ export function MemoryInspector({
           /* keep raw string */
         }
       }
-      await setMemory(rowIdentity(identity, detail), memoryKey, nextValue, {
+      const saved = await setMemory(rowIdentity(identity, detail), memoryKey, nextValue, {
         memoryType: detail.memory_type || "semantic",
         // The person read the text and saved it: that decides a row that reads undecided by
         // its tags, unless they kept it undecided to reword the idea only.
         tags: detail.kept_tags?.length && !keepUndecided ? detail.kept_tags : detail.tags,
         charLimit: detail.char_limit ?? undefined,
       });
-      toast("Saved", "ok");
+      // The new version is epoch nanoseconds: the settle memory keeps whole milliseconds, as
+      // a note's `since` reads, so a note raised after this write still shows.
+      if (settles && detail.memory_id && hitRow) rememberRow(detail.memory_id, hitRow, Math.floor(saved.version / 1e6));
+      toast(savedLine(moved), "ok");
     } catch (e) {
       // A save that answers after its editor or the drawer closed, or after another Edit, has
       // no form to stand beside: its failure is toasted and leaves the open form's notice
@@ -1311,6 +1413,11 @@ export function MemoryInspector({
       if (here) setEditHold(hold);
       // A suite's hold is shown under the text it refused, in place of a toast.
       if (hold) return;
+      // The re-points stand: the failure says so.
+      if (moved.length > 0) {
+        toast(editNotSaved(moved, errorLine(e)), "error");
+        return;
+      }
       if (!committedAnyway("Save failed", e)) return;
     }
     // A save that answers after another Edit leaves that editor open.
@@ -1402,7 +1509,9 @@ export function MemoryInspector({
     if (
       !(await confirmAction({
         title: `Delete ${memoryKey}?`,
-        message: "The row gets tombstoned but stays restorable for 14 days from Recently deleted.",
+        message: `The row gets tombstoned but stays restorable for 14 days from Recently deleted.${
+          resting ? ` ${deleteAdds(resting.n)}` : ""
+        }`,
         confirmLabel: "Delete",
         danger: true,
       }))
@@ -1420,6 +1529,46 @@ export function MemoryInspector({
     } catch (e) {
       toastError("Delete failed", e);
     }
+  };
+
+  // A write that moved an edge: the Links section reads again, once it has been read (an
+  // unread one reads when it opens).
+  const rereadLinks = () => {
+    if (!requested.current.has("links")) return;
+    const mine = inspection.current;
+    memoryBacklinks(identity, memoryKey)
+      .then((r) => {
+        if (inspection.current === mine) setLinks({ in: r.links_in ?? [], out: r.links_out ?? [] });
+      })
+      .catch(() => {
+        /* the section keeps what it shows */
+      });
+  };
+  // Rests on… links a key, a link's removal unlinks it, and a settle in the Upstream changes
+  // section re-affirms, moves or removes one: the Links section reads again, and the row
+  // too, whose upstream changes the write may settle.
+  const reloadLinks = () => {
+    rereadLinks();
+    void reread();
+  };
+  const onRemoveLink = async (key: string) => {
+    if (linkReason) return;
+    const flagged = upstreamNow.find((c) => c.key === key && c.relation === "depends_on");
+    if (!(await confirmAction({ ...removeLinkConfirm(key, flagged), danger: true }))) return;
+    try {
+      const r = await linkEdge(identity.org, {
+        namespace: identity.namespace,
+        from_key: memoryKey,
+        to_key: key,
+        relation: "depends_on",
+        tombstone: true,
+      });
+      rememberSettled(r.notes_settled, { namespace: identity.namespace, fromKey: memoryKey });
+      toast(noLongerRestsOn(key), "ok");
+    } catch (e) {
+      toast(refusalLine(e, key), "error");
+    }
+    reloadLinks();
   };
 
   // The More menu in one list: each item in order, with its reason when the role cannot use it.
@@ -1616,6 +1765,27 @@ export function MemoryInspector({
                   )}
                 </OutOfDateEvents>
                 <RecheckDue detail={detail}>{checkedActions("recheck")}</RecheckDue>
+                {detail.memory_id && hitRow && (
+                  <UpstreamChangesSection
+                    key={detail.memory_id}
+                    scope={identity}
+                    memoryKey={memoryKey}
+                    row={{ ...hitRow, memory_id: detail.memory_id }}
+                    changes={upstreamNow}
+                    unknown={upstreamUnknown(detail)}
+                    linkReason={linkReason}
+                    repointBoxes={repoints.boxes}
+                    stillTrue={
+                      <Unavailable reason={stillTrueReason}>
+                        <Button type="secondary" htmlType="button" iconLeft="check" onClick={() => onStillTrue()}>
+                          Still true
+                        </Button>
+                      </Unavailable>
+                    }
+                    onOpen={openRow}
+                    onSettled={reloadLinks}
+                  />
+                )}
                 {renaming && (
                   <RenameForm
                     identity={identity}
@@ -1629,6 +1799,7 @@ export function MemoryInspector({
                   {editing ? (
                     <div className="space-y-2">
                       <InstructionFileWarning detail={detail} />
+                      {resting && <Alert state="warning" size="small" text={editAlert(resting.n)} />}
                       <TextAreaField
                         aria-label="Memory value"
                         value={draft}
@@ -1640,7 +1811,15 @@ export function MemoryInspector({
                         autoFocus
                         {...fieldError("memory-value-error", draftRefused && NOT_JSON)}
                       />
-                      {editHold && <SuiteHoldNotice hold={editHold} admin={suiteAdmin} retry="save" />}
+                      {editHold && <SuiteHoldNotice hold={editHold} scope={identity} admin={suiteAdmin} retry="save" />}
+                      {upstreamNow.length > 0 && (
+                        <div className="space-y-1">
+                          <p className="m-0 text-xs text-text-muted [overflow-wrap:anywhere]">
+                            {editLine(upstreamNow, editFrom)}
+                          </p>
+                          {repoints.boxes}
+                        </div>
+                      )}
                       <div className="flex items-center justify-end gap-2">
                         <Button type="secondary" htmlType="button" onClick={() => setEditing(false)}>
                           Cancel
@@ -1704,7 +1883,16 @@ export function MemoryInspector({
                       <>
                         <dt className="text-text-muted">Status</dt>
                         <dd className="text-text flex items-center gap-2 flex-wrap">
-                          {statusLabel(detail.status)}
+                          {detail.superseded_by ? (
+                            <SupersededBy
+                              org={identity.org}
+                              memoryId={detail.superseded_by}
+                              fallback={statusLabel(detail.status)}
+                              onOpen={openRow}
+                            />
+                          ) : (
+                            statusLabel(detail.status)
+                          )}
                           <Unavailable reason={restoreReason}>
                             <Button
                               type="secondary"
@@ -1717,9 +1905,10 @@ export function MemoryInspector({
                             </Button>
                           </Unavailable>
                         </dd>
+                        {resting && <dd className="col-start-2 text-xs text-text-muted">{restoreAdds(resting.n)}</dd>}
                         {restoreHold && (
                           <dd className="col-span-2">
-                            <SuiteHoldNotice hold={restoreHold} admin={suiteAdmin} retry="restore" />
+                            <SuiteHoldNotice hold={restoreHold} scope={identity} admin={suiteAdmin} retry="restore" />
                           </dd>
                         )}
                       </>
@@ -2035,10 +2224,27 @@ export function MemoryInspector({
                     <LoadingSkeleton label="Loading links">
                       <SkeletonText lines={2} />
                     </LoadingSkeleton>
-                  ) : linkCount === 0 ? (
-                    <SectionEmpty>No typed link points to or from this memory.</SectionEmpty>
                   ) : (
-                    <LinkList links={links} onOpen={openMemory} />
+                    <div className="space-y-2">
+                      {linkCount === 0 ? (
+                        <SectionEmpty>No typed link points to or from this memory.</SectionEmpty>
+                      ) : (
+                        <LinkList
+                          links={links}
+                          onOpen={openMemory}
+                          removeReason={linkReason}
+                          onRemove={(key) => void onRemoveLink(key)}
+                        />
+                      )}
+                      <RestsOnPicker
+                        identity={identity}
+                        memoryKey={memoryKey}
+                        restsOn={links.out.filter((l) => l.relation === "depends_on").map((l) => l.memory_key)}
+                        flagged={upstreamNow.filter((c) => c.relation === "depends_on").map((c) => c.key)}
+                        reason={linkReason}
+                        onLinked={reloadLinks}
+                      />
+                    </div>
                   )}
                 </Disclosure>
 
@@ -2433,7 +2639,9 @@ export function MemoryInspector({
           {bringingBack && (
             <RestoreVersionDialog
               title={RESTORE_TITLE}
-              description={restoreDescription(versionPhrase(bringingBack.label), memoryKey)}
+              description={`${restoreDescription(versionPhrase(bringingBack.label), memoryKey)}${
+                resting ? ` ${restoreAdds(resting.n)}` : ""
+              }`}
               text={formatValue(bringingBack.entry.value)}
               onSubmit={() => bringBack(bringingBack.entry, bringingBack.label)}
               onClose={() => setBringingBack(null)}
@@ -2958,13 +3166,18 @@ function EvidenceList({
   );
 }
 
-/** Typed links into and out of a memory (memory.backlinks). */
+/** Every typed link in and out, each with its relation and the date of its last write; a
+ *  `depends_on` link out can be removed (`onRemove`) by a role `removeReason` leaves null. */
 function LinkList({
   links,
   onOpen,
+  removeReason,
+  onRemove,
 }: {
   links: { in: MemoryBacklinkEdge[]; out: MemoryBacklinkEdge[] };
   onOpen: (key: string) => void;
+  removeReason: string | null;
+  onRemove: (key: string) => void;
 }) {
   const rows = [
     ...links.out.map((l) => ({ ...l, dir: "out" as const })),
@@ -2978,6 +3191,19 @@ function LinkList({
           <Link component="button" size="sm" onClick={() => onOpen(l.memory_key)} className="font-mono truncate">
             {l.memory_key}
           </Link>
+          {l.created_at && <span className="text-text-muted shrink-0">{confirmedOn(l.created_at)}</span>}
+          {l.dir === "out" && l.relation === "depends_on" && (
+            <Unavailable reason={removeReason}>
+              <Button
+                type="secondary"
+                htmlType="button"
+                aria-label={lineNames.noLongerRestsOn(l.memory_key)}
+                onClick={() => onRemove(l.memory_key)}
+              >
+                {noLongerRestsOn(l.memory_key)}
+              </Button>
+            </Unavailable>
+          )}
         </li>
       ))}
     </ul>
@@ -3256,7 +3482,7 @@ const LIFECYCLE: Record<string, { state: BadgeState; text: string; about: string
   superseded: {
     state: "neutral",
     text: "Superseded",
-    about: "Replaced by a newer version of the same memory_key. History shows the chain.",
+    about: SUPERSEDED_ABOUT,
   },
   tombstoned: {
     state: "danger",

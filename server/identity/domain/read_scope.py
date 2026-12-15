@@ -388,10 +388,10 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.recent_commits": _CODE_INDEX,
     "code.refresh": _CODE_INDEX,
     "code.reindex": _CODE_INDEX,
+    "code.rename_plan": _CODE_INDEX,
     "code.repo.add": _CODE_INDEX,
     "code.repo.add_branch": _CODE_INDEX,
     "code.repo.remote_branches": _CODE_INDEX,
-    "code.repo.remove": _CODE_INDEX,
     "code.repo.set_access": _CODE_INDEX,
     "code.repo.set_documents": _CODE_INDEX,
     "code.repo.set_source": _CODE_INDEX,
@@ -517,6 +517,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "observe.record": "a write",
     "run.begin": "a write: another user's run_id starts a new run",
     "run.complete": "a write: completes only a run inside the read scope",
+    "run.progress": "a write: updates only a run inside the read scope",
     "collection.": "collections and their places in the tree; no user's memory",
 }
 
@@ -561,6 +562,10 @@ NARROW_REFUSED_OPS = frozenset(
         "code.agent_use",
         "code.hook_events",
         "code.session_timeline",
+        # A retirement erases the namespace, every user's rows in it: as `erasure.request`,
+        # only a namespace-scoped caller may start it.
+        "code.repo.remove",
+        "code.repo.remove_all",
         # A sync writes refs for every user's memories in the namespace and moves the
         # namespace's watermark.
         "memory.instructions_sync",

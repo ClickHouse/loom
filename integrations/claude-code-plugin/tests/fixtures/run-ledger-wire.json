@@ -1,0 +1,116 @@
+{
+  "scope": {
+    "org": "acme",
+    "namespace": "dev",
+    "session_id": "0b9d3c1e-wire"
+  },
+  "repo": {
+    "remote": "https://github.com/acme/api.git",
+    "canonical": "github.com/acme/api",
+    "repo_id": "e1dcaa3496"
+  },
+  "tool_call": {
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "cd /work/api && uv run pytest -k parser"
+    }
+  },
+  "requests": {
+    "run.begin": {
+      "org": "acme",
+      "namespace": "dev",
+      "agent": "claude-code",
+      "session_id": "0b9d3c1e-wire",
+      "run_id": "cc-0b9d3c1e-wire",
+      "goal": "Fix the flaky parser test",
+      "user_request": "Fix the flaky parser test",
+      "environment": "claude-code",
+      "consumer": "claude-code",
+      "repo": "github.com/acme/api",
+      "presence": "off",
+      "metadata": {
+        "project": "api",
+        "repo_id": "e1dcaa3496",
+        "repo_slug": "acme/api",
+        "cwd": "/work/api",
+        "tags": ["project:api"]
+      },
+      "branch": "fix/parser",
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "base_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "run.begin.off": {
+      "org": "acme",
+      "namespace": "dev",
+      "agent": "claude-code",
+      "session_id": "0b9d3c1e-wire",
+      "run_id": "cc-0b9d3c1e-wire",
+      "goal": "(off the record)",
+      "user_request": "",
+      "environment": "claude-code",
+      "consumer": "claude-code",
+      "repo": "github.com/acme/api",
+      "presence": "off",
+      "metadata": {
+        "project": "api",
+        "repo_id": "e1dcaa3496",
+        "repo_slug": "acme/api",
+        "cwd": "/work/api",
+        "tags": ["project:api"],
+        "off_record": true,
+        "off_record_spans": 1
+      }
+    },
+    "run.progress.prompt": {
+      "org": "acme",
+      "namespace": "dev",
+      "session_id": "0b9d3c1e-wire",
+      "run_id": "cc-0b9d3c1e-wire",
+      "waiting": "",
+      "signal_seq": 1765700000000,
+      "turn_open": true,
+      "last_action": "prompt"
+    },
+    "run.progress.tool": {
+      "org": "acme",
+      "namespace": "dev",
+      "session_id": "0b9d3c1e-wire",
+      "run_id": "cc-0b9d3c1e-wire",
+      "waiting": "",
+      "signal_seq": 1765700060001,
+      "turn_open": true,
+      "last_action": "ran pytest"
+    },
+    "run.progress.wait": {
+      "org": "acme",
+      "namespace": "dev",
+      "session_id": "0b9d3c1e-wire",
+      "run_id": "cc-0b9d3c1e-wire",
+      "waiting": "permission",
+      "signal_seq": 1765700061000,
+      "turn_open": true
+    },
+    "run.progress.stop": {
+      "org": "acme",
+      "namespace": "dev",
+      "session_id": "0b9d3c1e-wire",
+      "run_id": "cc-0b9d3c1e-wire",
+      "waiting": "",
+      "signal_seq": 1765700090000,
+      "turn_open": false,
+      "branch": "fix/parser",
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "base_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "doing": "Fixed the parser test."
+    },
+    "run.progress.off": {
+      "org": "acme",
+      "namespace": "dev",
+      "session_id": "0b9d3c1e-wire",
+      "run_id": "cc-0b9d3c1e-wire",
+      "waiting": "",
+      "signal_seq": 1765700120000,
+      "turn_open": false
+    }
+  }
+}

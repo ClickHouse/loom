@@ -72,6 +72,7 @@ def page_document(uri: str, *, namespace: str = SESSION, **over: Any) -> PageDoc
         tags=[],
         format="",
         source_class="asserted",
+        protected_by="",
     )
     return cast(PageDocument, doc | over)
 

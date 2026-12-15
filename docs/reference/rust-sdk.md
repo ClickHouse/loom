@@ -211,7 +211,8 @@ println!("found={} attempts={}", result.data.found, result.metadata.attempts);
 ```
 
 `CallMetadata` carries request IDs, HTTP status, schema version, server timing,
-rate-limit hints and total attempts. `CallFailure` preserves the error and
+rate-limit hints, total attempts and the answer's `degraded` and `ignored_args`
+notes. `CallFailure` preserves the error and
 available metadata. `Error::Api` retains status, code, category, retry hints and
 raw detail. `Error::Transport` reports transport failures; `Error::Protocol`
 reports an invalid successful response.
@@ -247,6 +248,112 @@ for retry budgets and timeout policies.
 Async clients are `Clone`, `Send` and `Sync`; clones share connections and rate
 state. Cancelling a future stops its retry and pacing work, but does not undo
 a committed write. Logs use the `clickhouse_loom` target through the `log` facade.
+
+## Declare session protection
+
+A deployment with mirrored sources answers a session-content operation such as
+`memory.set` or `memory.search` only to a client that declares session
+protection. The declaration is a promise that text of a private source reaches
+nothing the application sends later on its own; see
+[the session rule](../architecture/document-sources.md#the-session-rule).
+
+The client keeps the promise through a store the application supplies.
+`SessionProtectionStore` is the durable state of one conversation:
+
+- `read` returns `SessionProtectionState::Clean` or `Protected`. It returns an
+  error for a missing, damaged or unreadable state and never reports such a
+  state as clean.
+- `mark` returns only after the protected state is durably stored. The client
+  calls it for every flagged answer and for every answer it cannot check, so it
+  succeeds on a state that is already protected.
+- The state only moves from clean to protected. The trait has no reset.
+- The client calls both methods on Tokio's blocking thread pool, possibly from
+  several threads at once, so a store may read a file or a database. The
+  client's timeouts bound the HTTP exchange and not the store: a store call that
+  does not return holds the client's call that waits for it.
+
+```rust
+use clickhouse_loom::{
+    Client, Error, SessionProtectionState, SessionProtectionStore, SetRequest,
+};
+use std::{fs, io::Write, path::PathBuf};
+
+type StoreError = Box<dyn std::error::Error + Send + Sync>;
+
+/// A file the application created, holding `clean`, when the conversation began.
+struct StateFile(PathBuf);
+
+impl SessionProtectionStore for StateFile {
+    fn read(&self) -> Result<SessionProtectionState, StoreError> {
+        match fs::read_to_string(&self.0)?.as_str() {
+            "clean" => Ok(SessionProtectionState::Clean),
+            "protected" => Ok(SessionProtectionState::Protected),
+            _ => Err("unknown session protection state".into()),
+        }
+    }
+
+    fn mark(&self) -> Result<(), StoreError> {
+        // Opened without truncation: a concurrent `read` never sees an empty file.
+        let mut file = fs::OpenOptions::new().write(true).open(&self.0)?;
+        file.write_all(b"protected")?;
+        Ok(file.sync_all()?)
+    }
+}
+
+async fn example(state: PathBuf) -> Result<(), Error> {
+    let client = Client::builder("my-org", "my-namespace", "my-agent")
+        .session_protection(StateFile(state))
+        .declare_session_protection(true)
+        .build()?;
+    client.set(SetRequest::new("deploy_window", "Deploy Tue/Thu")).await?;
+    Ok(())
+}
+```
+
+`.session_protection(store)` alone sends no declaration, and
+`.declare_session_protection(true)` without a store fails `build`. A client
+built with both:
+
+- sends `X-Loom-Session-Protection: v1` on every request: operations, file
+  routes, raw routes and the assistant's stream;
+- marks the store before it returns an answer the server flagged, and before it
+  yields the `AssistantEvent::Mirrored` of an assistant stream;
+- withholds an answer or a stream event it cannot check, marks the store and
+  does not retry: a body that is not one JSON object, a body that did not arrive
+  whole and a flagged answer whose mark the store did not confirm. On the
+  assistant's route these are also an answer that is not an event stream, a
+  stream whose body fails while it is read (a read timeout, a transport failure,
+  the body limit, a byte that is not UTF-8), a body that ends inside an event
+  and an event with empty data;
+- marks the store for an answer that ends before it was checked to its end: a
+  call or a stream the caller drops once the answer began, a stream past its
+  total deadline, and a stream the client stops reading at an event it checked
+  (the text limit, an event of a known kind it cannot read). The caller does not
+  wait for this mark: the client holds back its own automatic sends at once and
+  hands `mark` to the blocking pool or, where no Tokio runtime is entered on the
+  thread that drops it, calls `mark` on that thread before the drop returns;
+- marks nothing for a stream that ends between events: at `[DONE]`, at the
+  server's error event, or where the body ends before `[DONE]`, which returns
+  `AssistantStreamError::Incomplete`.
+
+`client.with_automatic_capture()` returns a client for what the application
+sends on its own: a hook, a callback, a background flush. Once the store reads
+protected or cannot be read, that client refuses to send a session-content
+operation, an operation this crate does not know and every route request. On a
+client without a store it refuses each of them. A call an agent chose goes
+through the client it was made from and is never refused by the store's state.
+
+Match the two failures as `Error` variants, not as `Error::Api`:
+`Error::SessionProtectionUnavailable` (category `Dependency`) for a withheld
+answer and for an automatic call on a client without a store, and
+`Error::AutomaticCaptureSuppressed` (category `Input`) for an automatic call,
+or a resend of one, that the client refused to send. Neither is retryable. The
+file ingest helpers return them inside `Error::Ingest`; read its `source`.
+
+Use one store for one conversation and give it to every client of that
+conversation. Clones share it: `with_retry`, `with_automatic_capture` and a run
+handle. The blocking client has the same three methods: `session_protection`
+and `declare_session_protection` on its builder, and `with_automatic_capture`.
 
 ## Blocking client
 

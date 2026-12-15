@@ -8,7 +8,7 @@ from dataclasses import replace
 
 import pytest
 
-from server.code.domain.declaration import parser_for
+from server.code.domain.declaration import grammar_for, parser_for
 from server.code.domain.rename.bind import bind, place
 from server.code.domain.rename.conflicts import shadowing
 from server.code.domain.rename.facts import FileFacts, file_facts
@@ -33,24 +33,24 @@ def _conflicts(
     others: Mapping[str, str] | None = None,
     **kw: object,
 ) -> list[tuple[str, int]]:
-    """The conflicts of renaming `target`, defined in `m.py`, with `others` beside it.
-    A member target's facts are searched for its family classes too."""
+    """The conflicts of renaming `target`, defined in `source`, its file, with `others`
+    beside it. A member target's facts are searched for its family classes too."""
     family = kw.get("family")
     subclasses = family.subclasses if isinstance(family, Family) else ()
     names = tuple(n for n in (target.name, new, owner, *(d.name for d in subclasses)) if n)
     facts: dict[str, FileFacts] = {}
-    for path, text in {"m.py": source, **(others or {})}.items():
-        data = text.encode()
-        facts[path] = file_facts(path, "b", "python", data, parser_for("python").parse(data), names)
+    for path, text in {target.path: source, **(others or {})}.items():
+        data, grammar = text.encode(), grammar_for(path) or ""
+        facts[path] = file_facts(path, "b", grammar, data, parser_for(grammar).parse(data), names)
     ix = IndexFacts((target,), (target,), (), {}, {}, {}, frozenset(), frozenset(), None, ())
     ix = replace(ix, **kw)  # type: ignore[arg-type]
     found = place(ix, facts)
     assert found is not None
-    resolve = resolver(ix.includes, ix.roots, ix.indexed)
+    resolve = resolver(ix.includes, ix.roots, ix.indexed, facts)
     decls = found.owner_decls if owner else found.decls
-    modules = module_set(owner or target.name, decls, facts, resolve)
+    modules = module_set(owner or target.name, decls, facts, resolve, indexed=ix.indexed)
     sites = bind(found, ix, facts, facts.keys(), {}, modules, resolve, new)
-    return shadowing(sites, facts, ix, found, new, modules)
+    return shadowing(sites, facts, ix, found, new, modules, resolve)
 
 
 @pytest.mark.parametrize(
@@ -336,3 +336,139 @@ def test_a_member_of_the_new_name_on_a_base_named_like_a_family_class_is_a_confl
         includes={"user.py": frozenset({"m.py"})},
     )
     assert found == [("ext/orm/models.py", 2)]
+
+
+TS_FOO = Def("src.m::Foo", "Foo", "class", "src/m.ts", 1, 1, ("t",))
+TS_PATHS = frozenset(
+    {
+        "src/m.ts",
+        "src/index.ts",
+        "src/other.ts",
+        "src/use.ts",
+        "src/reexp.ts",
+        "src/services/index.ts",
+        "src/services/account.ts",
+        "src/services/gone.ts",
+    }
+)
+NESTED = 'export * from "./m";\nexport * from "./services";\n'
+
+
+@pytest.mark.parametrize(
+    ("models", "others", "expected"),
+    [
+        # the file exports another binding under the new name
+        ('export class Foo {}\nexport { Baz as Bar } from "./other";\n', {}, [("src/m.ts", 2)]),
+        ('export class Foo {}\nexport { Bar } from "./other";\n', {}, [("src/m.ts", 2)]),
+        # ... or will beat the one its `export *` hands out, as a re-exporting barrel will
+        ('export class Foo {}\nexport * from "./other";\n', {}, [("src/m.ts", 0)]),
+        (
+            "export class Foo {}\n",
+            {"src/index.ts": 'export { Foo } from "./m";\nexport * from "./other";\n'},
+            [("src/index.ts", 0)],
+        ),
+        # a barrel that re-exports the target exports the new name itself
+        (
+            "export class Foo {}\n",
+            {"src/index.ts": 'export * from "./m";\nexport { Bar } from "./other";\n'},
+            [("src/index.ts", 2)],
+        ),
+        # ... or star-exports a module the index says defines it
+        (
+            "export class Foo {}\n",
+            {"src/index.ts": 'export * from "./m";\nexport * from "./other";\n'},
+            [("src/index.ts", 0)],
+        ),
+        # ... or star-exports a package, which may export it whatever the index holds, as
+        # may a package a file of the set star-exports
+        (
+            "export class Foo {}\n",
+            {"src/index.ts": 'export * from "./m";\nexport * from "@mui/material";\n'},
+            [("src/index.ts", 0)],
+        ),
+        ('export class Foo {}\nexport * from "pkg";\n', {}, [("src/m.ts", 0)]),
+        # ... or one through a barrel the facts read, or one they did not read while the
+        # index defines the new name
+        (
+            "export class Foo {}\n",
+            {
+                "src/index.ts": NESTED,
+                "src/services/index.ts": 'export * from "./account";\n',
+                "src/services/account.ts": "export class Bar {}\n",
+            },
+            [("src/index.ts", 0)],
+        ),
+        (
+            "export class Foo {}\n",
+            {
+                "src/index.ts": NESTED,
+                "src/services/index.ts": 'export * from "./account";\nexport * from "./gone";\n',
+                "src/services/account.ts": "export class Account {}\n",
+            },
+            [("src/index.ts", 0)],
+        ),
+        (
+            "export class Foo {}\n",
+            {
+                "src/index.ts": NESTED,
+                "src/services/index.ts": 'export * from "./account";\n',
+                "src/services/account.ts": "export class Account {}\n",
+            },
+            [],
+        ),
+        # a file that only re-exports the target declares the new name
+        (
+            "export class Foo {}\n",
+            {"src/reexp.ts": 'export { Foo } from "./m";\nexport class Bar {}\n'},
+            [("src/reexp.ts", 2)],
+        ),
+        # a member or a type of the new name elsewhere shadows nothing
+        (
+            "export class Foo {}\nconst o = { Bar: 1, x: Foo };\n",
+            {"src/use.ts": 'import { Foo } from "./m";\nfunction f() { return Foo; }\n'},
+            [],
+        ),
+    ],
+)
+def test_a_javascript_module_that_exports_the_new_name_is_a_conflict(
+    models: str, others: dict[str, str], expected: list[tuple[str, int]]
+) -> None:
+    other = Def("src.other::Bar", "Bar", "class", "src/other.ts", 1, 1, ("o",))
+    got = _conflicts(
+        models,
+        "Bar",
+        TS_FOO,
+        others={"src/other.ts": "export class Bar {}\n", **others},
+        new_name_defs=(other,),
+        indexed=TS_PATHS,
+    )
+    assert got == expected
+
+
+@pytest.mark.parametrize(
+    ("bar", "expected"),
+    [
+        # two includes may be what the barrel's other `export *` names, which the facts
+        # then do not read, while the index defines the new name in a module
+        (
+            Def("src.other::Bar", "Bar", "class", "src/other.ts", 1, 1, ("o",)),
+            [("src/index.ts", 0)],
+        ),
+        # a definition in another language's file is no module's export
+        (Def("pkg.other::Bar", "Bar", "class", "pkg/other.py", 1, 1, ("o",)), []),
+    ],
+)
+def test_a_barrels_export_star_that_no_include_is_sure_to_be(
+    bar: Def, expected: list[tuple[str, int]]
+) -> None:
+    services = frozenset({"src/a/services.ts", "src/b/services.ts"})
+    got = _conflicts(
+        "export class Foo {}\n",
+        "Bar",
+        TS_FOO,
+        others={"src/index.ts": 'export * from "./m";\nexport * from "@app/services";\n'},
+        new_name_defs=(bar,),
+        includes={"src/index.ts": services | {"src/m.ts"}},
+        indexed=TS_PATHS | services,
+    )
+    assert got == expected

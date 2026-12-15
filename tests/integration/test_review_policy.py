@@ -129,7 +129,11 @@ class _Space:
         )
 
     def get(self, key: str, **more: Any) -> dict[str, Any]:
-        return self.call("memory.get", {"agent": AGENT, "memory_key": key, **more}, "alice")
+        """The read of `key`, without the `degraded` note a slow upstream adds: two
+        reads compare by what they served."""
+        got = self.call("memory.get", {"agent": AGENT, "memory_key": key, **more}, "alice")
+        got.pop("degraded", None)
+        return got
 
     def unserved(self, key: str, **more: Any) -> None:
         """Fails when `key` is served: a read of the key answers a row that is not a

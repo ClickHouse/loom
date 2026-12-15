@@ -40,7 +40,11 @@ import { must } from "../../test/must";
 import { generatedOpsText } from "../../test/opNames";
 import { CuratorPanel } from "./Curator";
 
-vi.mock("../../api/curator", () => ({ curatorStatus: vi.fn() }));
+// The module's constants stay real: the panel reads how many findings it asks for from it.
+vi.mock("../../api/curator", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/curator")>()),
+  curatorStatus: vi.fn(),
+}));
 // The read by id that names the identity holding a finding's fact, the run list a role
 // below admin is shown the newest pass from, and what a start of a skill draft reads.
 vi.mock("../../api", async (importOriginal) => ({
@@ -237,6 +241,13 @@ const reportsHref = (rest = "") => `/admin/review_queue?namespace=team&tab=repor
 
 const card = (title: string) => screen.getByRole("region", { name: title });
 const cards = () => screen.queryAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+/** `n` flagged findings, keyed `fact-0` onwards. */
+const many = (n: number) =>
+  Array.from({ length: n }, (_, i) => finding(`fact-${i}`, "harm_reported", "Reported harmful"));
+/** The keys the card `title` draws, one a row. */
+const keysOf = (title: string) => within(card(title)).queryAllByRole("button", { name: /^fact-\d+$/ });
+/** The control that draws the rest of a folded card. */
+const SHOW_OTHER = /^Show the other/;
 /** The row of the finding whose key opens `key`. */
 const rowOf = (title: string, key: string) =>
   must(within(card(title)).getByRole("button", { name: key }).closest("tr"), `the row of ${key}`);
@@ -247,8 +258,8 @@ describe("CuratorPanel", () => {
     // One call, for every section of the namespace on screen.
     expect(vi.mocked(curatorStatus).mock.calls[0][0]).toEqual({ org: "acme", namespace: "team" });
     expect(cards()).toEqual(CARDS);
-    // No list is as long as the tab asked for, so none says it is cut.
-    expect(screen.queryByText(/are listed/)).toBeNull();
+    // No list is folded or as long as the tab asked for, so none says it is cut.
+    expect(screen.queryByText(/^Showing/)).toBeNull();
 
     const proposals = within(card("Proposals"));
     for (const [label, value] of [
@@ -354,6 +365,43 @@ describe("CuratorPanel", () => {
     expect(within(card("Proposals")).getByText("Decided in 7 days")).toBeInTheDocument();
     expect(within(card("Proposals")).queryByText(/Last 7 days/)).toBeNull();
     expect(within(card("Proposals")).queryByText(/model's opinion/)).toBeNull();
+  });
+
+  const OVER_CAP = "More proposals are pending than the Proposals tab lists at once.";
+  const queue = (over: Partial<CuratorProposals>): CuratorStatus => ({
+    ...FULL,
+    proposals: { pending: 3, oldest_days: 12, filed_7d: 5, decided_7d: 2, unavailable: "", ...over },
+  });
+
+  // Fails when a queue longer than one listing of the Proposals tab reads as all of it.
+  it("says when more proposals wait than the Proposals tab lists", async () => {
+    await show(queue({ over_scan_cap: true }));
+    expect(within(card("Proposals")).getByText(OVER_CAP)).toBeInTheDocument();
+  });
+
+  // Fails when the proposals whose stored opinion is no longer served are not counted, or
+  // when one of them "need" a new opinion.
+  it("counts the proposals that need a new opinion", async () => {
+    await show(queue({ opinion_withheld: 3 }));
+    expect(within(card("Proposals")).getByText("3 need a new opinion.")).toBeInTheDocument();
+    await showNext(queue({ opinion_withheld: 1 }));
+    expect(within(card("Proposals")).getByText("1 needs a new opinion.")).toBeInTheDocument();
+  });
+
+  // Fails when an absent field reads as a fact about the queue, or when a section that was
+  // not computed says more than its reason.
+  it("draws neither line for a server that sends neither, and neither beside an unavailable section", async () => {
+    const neither = () => {
+      expect(within(card("Proposals")).queryByText(OVER_CAP)).toBeNull();
+      expect(within(card("Proposals")).queryByText(/new opinion/)).toBeNull();
+    };
+    await show(FULL);
+    neither();
+    await showNext(queue({ over_scan_cap: false, opinion_withheld: 0 }));
+    neither();
+    await showNext(queue({ unavailable: "too_large", over_scan_cap: true, opinion_withheld: 3 }));
+    expect(within(card("Proposals")).getByText("Too many rows to list here")).toBeInTheDocument();
+    neither();
   });
 
   it("asks for no findings below admin and shows the shared role line", async () => {
@@ -666,19 +714,58 @@ describe("CuratorPanel", () => {
     expect(getMemoryById).toHaveBeenCalledTimes(4);
   });
 
-  it("says a list holds the first findings when it is as long as the tab asked for", async () => {
-    const many = (n: number) =>
-      Array.from({ length: n }, (_, i) => finding(`fact-${i}`, "harm_reported", "Reported harmful"));
+  // Fails when the tab asks for fewer findings than the report lists, when a card draws
+  // every row at once, or when a folded card does not say how many it holds back.
+  it("asks each section for 50 findings and draws the first 10", async () => {
     await show({
       ...FULL,
-      flagged: { items: many(20), unavailable: "" },
-      stale: { items: many(19), unavailable: "" },
+      flagged: { items: many(37), unavailable: "" },
+      stale: { items: many(10), unavailable: "" },
     });
-    // The tab asks each section for 20 findings; the answer carries no total.
-    expect(vi.mocked(curatorStatus).mock.calls[0][1]).toMatchObject({ limit: 20 });
-    expect(within(card("Needs a second look")).getByText("The first 20 are listed.")).toBeInTheDocument();
-    expect(within(card("Out of date")).queryByText(/are listed/)).toBeNull();
-    expect(within(card("Worth pinning")).queryByText(/are listed/)).toBeNull();
+    // The most the report lists a section; the answer carries no total.
+    expect(vi.mocked(curatorStatus).mock.calls[0][1]).toMatchObject({ limit: 50 });
+    const flagged = within(card("Needs a second look"));
+    expect(keysOf("Needs a second look")).toHaveLength(10);
+    expect(flagged.getByText("Showing 10 of 37.")).toBeInTheDocument();
+    expect(flagged.getByRole("button", { name: "Show the other 27" })).toBeInTheDocument();
+    // A card with 10 or fewer has neither the sentence nor the control.
+    expect(keysOf("Out of date")).toHaveLength(10);
+    for (const title of ["Out of date", "Worth pinning", "Pins to remove"]) {
+      expect(within(card(title)).queryByText(/^Showing/)).toBeNull();
+      expect(within(card(title)).queryByRole("button", { name: SHOW_OTHER })).toBeNull();
+    }
+  });
+
+  // Fails when a press leaves rows undrawn, when the focus falls to the page with the
+  // control gone, or when the added rows are outside the panel's arrow-key list.
+  it("Show the other draws the rest and moves the focus to the first row it added", async () => {
+    await show({ ...FULL, flagged: { items: many(37), unavailable: "" } });
+    const flagged = within(card("Needs a second look"));
+    await userEvent.click(flagged.getByRole("button", { name: "Show the other 27" }));
+    expect(keysOf("Needs a second look")).toHaveLength(37);
+    expect(flagged.getByRole("button", { name: "fact-10" })).toHaveFocus();
+    expect(flagged.queryByText(/^Showing/)).toBeNull();
+    expect(flagged.queryByRole("button", { name: SHOW_OTHER })).toBeNull();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(flagged.getByRole("button", { name: "fact-11" })).toHaveFocus();
+  });
+
+  // Fails when a list cut at the tab's limit reads as every finding of the section.
+  it("a list as long as the tab asked for says it holds the first of them", async () => {
+    await show({ ...FULL, flagged: { items: many(50), unavailable: "" } });
+    const flagged = within(card("Needs a second look"));
+    expect(flagged.getByText("Showing 10 of at least 50.")).toBeInTheDocument();
+    await userEvent.click(flagged.getByRole("button", { name: "Show the other 40" }));
+    expect(keysOf("Needs a second look")).toHaveLength(50);
+    expect(flagged.getByText("Showing the first 50. Settle these to list the rest.")).toBeInTheDocument();
+    expect(flagged.queryByRole("button", { name: SHOW_OTHER })).toBeNull();
+  });
+
+  // Fails when the fold's sentence or control breaks an accessibility rule.
+  it("a folded card is axe-clean", async () => {
+    const { container } = await show({ ...FULL, flagged: { items: many(37), unavailable: "" } });
+    expect(within(card("Needs a second look")).getByRole("button", { name: "Show the other 27" })).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
   });
 
   it("moves through the findings with the arrow keys, and leaves them to the page when none is listed", async () => {
@@ -894,12 +981,12 @@ describe("CuratorPanel", () => {
     // Fails when a table cut at the tab's limit reads as every reported document.
     const documents = (n: number) =>
       Array.from({ length: n }, (_, i) => ({ source_uri: `handbook/page-${i}.md`, count: 1, ref: `r-${i}` }));
-    const said = () => within(card("Needs a second look")).queryByText("The first 20 documents are listed.");
-    await show(reported({ reports: { ...NO_REPORTS, outdated: 30, documents: documents(20) } }));
+    const said = () => within(card("Needs a second look")).queryByText("The first 50 documents are listed.");
+    await show(reported({ reports: { ...NO_REPORTS, outdated: 60, documents: documents(50) } }));
     expect(said()).toBeInTheDocument();
     // The sentence of a cut list of facts is not drawn for the documents.
-    expect(within(card("Needs a second look")).queryByText("The first 20 are listed.")).toBeNull();
-    await showNext(reported({ reports: { ...NO_REPORTS, outdated: 19, documents: documents(19) } }));
+    expect(within(card("Needs a second look")).queryByText(/^Showing/)).toBeNull();
+    await showNext(reported({ reports: { ...NO_REPORTS, outdated: 49, documents: documents(49) } }));
     expect(said()).toBeNull();
   });
 
@@ -1155,6 +1242,55 @@ describe("CuratorPanel's scheduled pass", () => {
     await show({ ...FULL, mode: "findings", state, next_due_at: at(-0.05), last_pass: pass });
     expect(passCard().getByText(says)).toBeInTheDocument();
     expect(passCard().queryByText(/ago \(/)).toBeNull();
+  });
+
+  // Fails when the questions of a pass are not listed, are reordered, hidden for a count of
+  // 0 or reworded by the dashboard, or when a code with no title is dropped.
+  it("lists what the last pass decided about the questions, in the server's words and order", async () => {
+    const pass = (over: Partial<CuratorLastPass>): CuratorStatus => ({
+      ...FULL,
+      mode: "assist",
+      state: "ok",
+      next_due_at: at(22.5),
+      last_pass: lastPass({ mode: "assist", ...over }),
+    });
+    await show(
+      pass({
+        questions: [
+          { code: "draftable", title: "A shared document could answer it", count: 0 },
+          { code: "no_evidence", title: "No shared document answers it", count: 4 },
+          { code: "a_later_code", title: "", count: 2 },
+        ],
+      }),
+    );
+    const list = passCard().getByRole("list", { name: "Questions" });
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["A shared document could answer it: 0", "No shared document answers it: 4", "a_later_code: 2"]);
+    // A pass that counted no question, and one from a server that sends none, draw no list.
+    await showNext(pass({ questions: [] }));
+    expect(passCard().queryByText("Questions")).toBeNull();
+    expect(passCard().queryByRole("list", { name: "Questions" })).toBeNull();
+    await showNext(pass({}));
+    expect(passCard().queryByText("Questions")).toBeNull();
+  });
+
+  // Fails when a finished pass does not say its duration, or a running pass, whose row
+  // holds 0, says one.
+  it("says how long the last pass took, and nothing while it runs", async () => {
+    await show({ ...FULL, mode: "findings", state: "ok", next_due_at: at(22.5), last_pass: lastPass() });
+    expect(passCard().getByText("Took 2s")).toBeInTheDocument();
+    await showNext({
+      ...FULL,
+      mode: "findings",
+      state: "ok",
+      next_due_at: at(22.5),
+      last_pass: lastPass({ status: "active", outcome: "", duration_ms: 0 }),
+    });
+    expect(passCard().getByText(/^Last pass/)).toHaveTextContent("still running");
+    expect(passCard().queryByText(/^Took/)).toBeNull();
   });
 
   it("prints the last pass's correction counts", async () => {
@@ -1887,6 +2023,19 @@ describe("CuratorPanel starts a skill draft", () => {
     expect(asked()).toEqual(["spring-sale-banner", "old-runbook"]);
     expect(within(dialog).getAllByRole("checkbox")).toHaveLength(2);
     expect(vi.mocked(listMemories)).not.toHaveBeenCalled();
+  });
+
+  // Fails if the card draws every pin at once, or if the draft starts from the drawn rows
+  // alone: the fold is how the list is drawn, not which facts the report lists.
+  it("a folded Pins to remove card starts the draft from every fact listed", async () => {
+    const pins = Array.from({ length: 12 }, (_, i) => finding(`pin-${i}`, "unused_pin", UNUSED));
+    await show(unpin(pins));
+    expect(within(card(UNPIN)).getAllByRole("button", { name: /^pin-\d+$/ })).toHaveLength(10);
+    expect(within(card(UNPIN)).getByText("Showing 10 of 12.")).toBeInTheDocument();
+    await userEvent.click(start(UNPIN));
+    await editor();
+    expect(getMemoryById).toHaveBeenCalledTimes(12);
+    expect(asked()).toEqual(pins.map((f) => f.memory_key));
   });
 
   // Fails if a draft is started without a listed fact, or if the line does not name it.

@@ -16,8 +16,10 @@ import {
   useState,
 } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
+import { Icon } from "@clickhouse/click-ui/Icon";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { type CollectionCreated, createCollection, type CollectionEntry } from "../api";
+import { type CollectionCreated, createCollection, type CollectionEntry, type DocumentRulesOut } from "../api";
+import { holdsDrafts, holdsPrefixes } from "../api/documentRules";
 import { toastError } from "../components/Toast";
 import { fieldError } from "../components/ui/fieldError";
 import { Loading } from "../components/ui/Loading";
@@ -38,6 +40,7 @@ import { LIBRARY_PLACES_LABEL } from "../lib/useTreeFocusHandoff";
 import { ALL_DOCUMENTS } from "../lib/libraryPlace";
 import { MORE_SHOWN, useShowMore } from "../lib/useShowMore";
 import { useDragHold } from "../lib/useDragHold";
+import { docsText } from "../lib/docsText";
 import { fmtInt } from "../lib/format";
 import {
   collectionPath,
@@ -345,6 +348,7 @@ export const LibraryTree = memo(function LibraryTree({
           count={c.document_count}
           countBusy={busy}
           countFailed={failed}
+          rules={c.document_rules}
           expanded={expanded}
           onToggle={kids.length > 0 ? () => toggle(c.namespace) : undefined}
           onPick={onPick}
@@ -399,6 +403,7 @@ export const LibraryTree = memo(function LibraryTree({
               count={tree.own.document_count}
               countBusy={busy}
               countFailed={failed}
+              rules={tree.own.document_rules}
               onPick={onPick}
               drop={dropAt(tree.own.namespace, tree.own)}
             />
@@ -541,6 +546,7 @@ function PlaceRow({
   count,
   countBusy = false,
   countFailed = false,
+  rules,
 }: {
   collection: string | null;
   label: string;
@@ -557,6 +563,9 @@ function PlaceRow({
   count?: number | null;
   countBusy?: boolean;
   countFailed?: boolean;
+  /** The collection's document rules: a lock when it protects addresses, a pencil when it
+   *  holds agents' edits as drafts. */
+  rules?: DocumentRulesOut | null;
 }) {
   const focusKey = placeFocusKey(collection);
   const countHint = countBusy
@@ -595,6 +604,18 @@ function PlaceRow({
         data-focus-key={focusKey}
         onOpen={() => onPick(collection, focusKey, label)}
       />
+      {holdsPrefixes(rules) && (
+        <span className="library-tree-rule" title={docsText("ui.review.tree_prefixes")}>
+          <Icon name="lock" size="xs" aria-hidden="true" />
+          <span className="sr-only">{docsText("ui.review.tree_prefixes_named", { place: label })}</span>
+        </span>
+      )}
+      {holdsDrafts(rules) && (
+        <span className="library-tree-rule" title={docsText("ui.review.tree_drafts")}>
+          <Icon name="pencil" size="xs" aria-hidden="true" />
+          <span className="sr-only">{docsText("ui.review.tree_drafts_named", { place: label })}</span>
+        </span>
+      )}
       {collection !== null && collection !== ALL_DOCUMENTS && (
         <span className="library-tree-count" title={countHint}>
           <span aria-hidden="true">{countBusy ? "…" : countFailed || count == null ? "—" : fmtInt(count)}</span>

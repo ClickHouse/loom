@@ -40,12 +40,19 @@ class Scope(NamedTuple):
     params: dict[str, Any]
 
 
-async def scope(org: str) -> Scope:
+async def scope(org: str, *, platform_org: str = "") -> Scope:
     """A connection of `org` reads `org`'s accounts and links alone; with `org` '' the
-    deployment's own IdP reads its view (`env_scope`)."""
+    deployment's own IdP reads its view (`env_scope`), within `platform_org` alone when a
+    sign-in under `oidc_jit_org_mode=personal` names the org it signs in to."""
     if org:
         return Scope(" AND org = {org:String}", " AND org = {org:String}", {"org": org})
-    return await env_scope()
+    seen = await env_scope()
+    if not platform_org:
+        return seen
+    within = " AND org = {platform_org:String}"
+    return Scope(
+        seen.rows + within, seen.links + within, {**seen.params, "platform_org": platform_org}
+    )
 
 
 async def env_scope() -> Scope:
@@ -82,13 +89,16 @@ _UNLINKED = f"""
 """
 
 
-async def unlinked_accounts(email: str, *, org: str = "") -> list[dict[str, Any]]:
+async def unlinked_accounts(
+    email: str, *, org: str = "", platform_org: str = ""
+) -> list[dict[str, Any]]:
     """The password accounts naming `email` that SSO does not reach yet: in `org` for its
-    connection, else in the deployment IdP's view (`env_scope`)."""
+    connection, else in the deployment IdP's view (`env_scope`), in `platform_org` alone
+    when one is named."""
     email = email.strip().lower()
     if not email:  # accounts with no email are nobody's to link
         return []
-    seen = await scope(org)
+    seen = await scope(org, platform_org=platform_org)
     return await get_client().query_all(
         _UNLINKED.format(where="contact_email = {email:String}", rows=seen.rows, links=seen.links),
         params={"email": email, **seen.params},
@@ -132,8 +142,14 @@ async def link(
 ) -> None:
     """Let an SSO sign-in with `email` reach each (org, namespace), and the grants
     stored under `email` admit it (the email is verified). `issuer`: the org connection's
-    whose sign-in made the link; '' for the deployment's own IdP or an operator."""
-    await _write(email, accounts, linked_by, linked=1, issuer=issuer)
+    whose sign-in made the link; '' for the deployment's own IdP or an operator. Each org's
+    verified row of the router's email-to-org index is posted first."""
+    from server.auth import identity_index
+
+    async with identity_index.bounded():
+        for org in sorted({org for org, _ in accounts}):
+            await identity_index.account_added(email, org, role="member", verified=True)
+        await _write(email, accounts, linked_by, linked=1, issuer=issuer)
 
 
 async def link_live(
@@ -230,10 +246,11 @@ async def forget_account(org: str, namespace: str, by: str, *, ch: Any = None) -
         await _write(r["email"], [(org, namespace)], by, linked=0, ch=ch)
 
 
-async def reaching(email: str, *, org: str = "") -> list[tuple[str, str]]:
+async def reaching(email: str, *, org: str = "", platform_org: str = "") -> list[tuple[str, str]]:
     """The active accounts SSO reaches: passwordless or linked, still naming the email; in
-    `org` for its connection, else in the deployment IdP's view (`env_scope`)."""
-    seen = await scope(org)
+    `org` for its connection, else in the deployment IdP's view (`env_scope`), in
+    `platform_org` alone when one is named."""
+    seen = await scope(org, platform_org=platform_org)
     rows = await get_client().query_all(
         f"""
         SELECT org, namespace FROM loom.namespaces FINAL
@@ -250,8 +267,13 @@ async def reaching(email: str, *, org: str = "") -> list[tuple[str, str]]:
 
 async def unlink(email: str, accounts: list[tuple[str, str]], linked_by: str) -> None:
     """Stop SSO sign-ins with `email` reaching `accounts`, and the grants stored
-    under `email` admitting them."""
+    under `email` admitting them. Each org's row of the router's email-to-org index is
+    lowered to unverified after."""
+    from server.auth import identity_index
+
     await _write(email, accounts, linked_by, linked=0)
+    for org in sorted({org for org, _ in accounts}):
+        await identity_index.unlinked(email.strip().lower(), org)
 
 
 async def _write(

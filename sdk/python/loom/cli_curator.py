@@ -88,7 +88,7 @@ from typing import Any
 
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_declaration import agent_options
-from loom.cli_output import notes
+from loom.cli_output import _entries, notes, print_notes
 from loom.errors import LoomError
 
 # The sections `curator.status` computes, in the server's order: the names `--section`
@@ -174,7 +174,9 @@ provider. A sent request cannot be withdrawn. `loom curator status` shows the
 request's state and the opinions. An opinion is for the reviewer: it accepts and
 rejects nothing.
 
-`--json` prints the operation's answer. The caller is a namespace admin.
+What the server did not apply or could not read is printed on standard error, after the
+text; with `--json`, which prints the operation's answer, it is in `ignored_args` and
+`degraded`. The caller is a namespace admin.
 """
 
 _MODE_DOC = """Set whether the curator's scheduled pass reads a namespace.
@@ -207,6 +209,10 @@ Reads the namespace with `namespace.get` and prints the row it would send. With
 `--apply` it sends that row with `namespace.register`: the stored owner and tags and
 the new mode, so every other setting keeps its stored value. The caller is a namespace
 admin.
+
+What the server did not apply or could not read of that write is printed on standard
+error, after the row. With `--apply` the command exits 1 when the server did not apply
+the mode.
 """
 
 _REMINDERS_DOC = """Name the task inbox that receives a namespace's weekly reminder, or turn it off.
@@ -227,6 +233,10 @@ Reads the namespace with `namespace.get` and prints the row it would send. With
 `--apply` it sends that row with `namespace.register`: the stored owner and tags and
 the inbox, so every other setting keeps its stored value. The caller is a namespace
 admin.
+
+What the server did not apply or could not read of that write is printed on standard
+error, after the row. With `--apply` the command exits 1 when the server did not apply
+the inbox.
 """
 
 
@@ -375,32 +385,32 @@ async def status(args: argparse.Namespace, base_url: str | None) -> dict[str, An
 
 async def _register_setting(
     args: argparse.Namespace, base_url: str | None, field: str, value: str
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """The `namespace.register` row that sets one field on `--namespace`: the stored owner
-    and tags, which a register replaces, and the field. Sent unless the run is a dry run."""
+    and tags, which a register replaces, and the field; then the answer of sending it,
+    None for a dry run, which sends nothing."""
+    # Imported here: `cli_namespace` imports this module when it loads.
+    from loom.cli_namespace import register_row, stored_row
+
     async with _session(args, base_url) as agent:
-        stored = await agent.call("namespace.get", {})
-        if not stored.get("found"):
-            raise ValueError(f"namespace {args.namespace!r} is not registered")
-        row = {
-            "org": agent.org,
-            "namespace": args.namespace,
-            "owner_email": stored["owner_email"],
-            "tags": list(stored.get("tags") or []),
-            field: value,
-        }
-        if not args.dry_run:
-            await agent.call("namespace.register", row)
-        return row
+        stored = await stored_row(agent, args.namespace)
+        row = register_row(agent.org, args.namespace, stored, {field: value})
+        answer = None if args.dry_run else await agent.call("namespace.register", row)
+        return row, answer
 
 
-async def set_mode(args: argparse.Namespace, base_url: str | None) -> dict[str, Any]:
-    """The row that sets the curator's mode on `--namespace`."""
+async def set_mode(
+    args: argparse.Namespace, base_url: str | None
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """The row that sets the curator's mode on `--namespace`, and the write's answer."""
     return await _register_setting(args, base_url, "curator_mode", args.mode)
 
 
-async def set_reminders(args: argparse.Namespace, base_url: str | None) -> dict[str, Any]:
-    """The row that names the reminder inbox of `--namespace`, or clears it."""
+async def set_reminders(
+    args: argparse.Namespace, base_url: str | None
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """The row that names the reminder inbox of `--namespace`, or clears it, and the
+    write's answer."""
     return await _register_setting(args, base_url, "reminder_inbox", "" if args.off else args.inbox)
 
 
@@ -1183,12 +1193,11 @@ def render(
 
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
-    """Run `loom curator <action>`: prints its text, and after the report of `status`,
-    on standard error, what the answer says the server did not apply or could not
-    read; a request that fails raises, as every command's does."""
+    """Run `loom curator <action>`: prints its text, and after it, on standard error,
+    what the answer says the server did not apply or could not read; a request that
+    fails raises, as every command's does."""
     if args.action != "status":
-        print(_printed(args, base_url))
-        return 0
+        return _printed(args, base_url)
     import asyncio
 
     answer = asyncio.run(status(args, base_url))
@@ -1205,28 +1214,34 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     return 0
 
 
-def _printed(args: argparse.Namespace, base_url: str | None) -> str:
-    """What `loom curator opinions`, `loom curator reminders` and `loom curator mode`
-    print."""
+def _printed(args: argparse.Namespace, base_url: str | None) -> int:
+    """Print what `loom curator opinions`, `loom curator reminders` and `loom curator
+    mode` print, then on standard error the notes of the answer printed, or of the write
+    a setter sent. Exit 1 when that write's answer names the setting among the fields the
+    server did not apply: `sent:` says what was sent, not what is stored."""
     import asyncio
 
     if args.action == "opinions":
         plan = asyncio.run(request_opinions(args, base_url))
-        if not args.json:
-            return render_request(plan, args.command, args.namespace, sent=not args.dry_run)
-        if args.dry_run:
-            # The hint goes to stderr, so stdout holds the JSON alone.
-            print(APPLY_HINT, file=sys.stderr)
-        return json.dumps(plan, indent=2, default=str)
+        if args.json:
+            if args.dry_run:
+                # The hint goes to stderr, so stdout holds the JSON alone.
+                print(APPLY_HINT, file=sys.stderr)
+            # The answer holds its own notes.
+            print(json.dumps(plan, indent=2, default=str))
+            return 0
+        print(render_request(plan, args.command, args.namespace, sent=not args.dry_run))
+        print_notes(plan)
+        return 0
     if args.action == "reminders":
-        row = asyncio.run(set_reminders(args, base_url))
-        if args.dry_run:
-            said = APPLY_HINT
-        elif args.off:
-            said = "sent: reminders are off"
-        else:
-            said = f"sent: reminders go to inbox {_line(args.inbox)}"
-        return f"{json.dumps(row, indent=2)}\n{said}"
-    row = asyncio.run(set_mode(args, base_url))
-    said = APPLY_HINT if args.dry_run else f"sent: the curator mode is {args.mode}"
-    return f"{json.dumps(row, indent=2)}\n{said}"
+        field = "reminder_inbox"
+        row, answer = asyncio.run(set_reminders(args, base_url))
+        inbox = "are off" if args.off else f"go to inbox {_line(args.inbox)}"
+        said = f"sent: reminders {inbox}"
+    else:
+        field = "curator_mode"
+        row, answer = asyncio.run(set_mode(args, base_url))
+        said = f"sent: the curator mode is {args.mode}"
+    print(f"{json.dumps(row, indent=2)}\n{APPLY_HINT if args.dry_run else said}")
+    print_notes(answer)
+    return 1 if field in _entries(answer, "ignored_args") else 0

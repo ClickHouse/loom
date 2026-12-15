@@ -945,15 +945,21 @@ class Workload:
                     )
                 observation = api_cost_sample(take("api_costs"), arm)
                 for index in range(5):
-                    value = take(
-                        "worker",
-                        "kind arm index claimed published failed published_audits",
-                    )
+                    value = take("worker", "kind arm index claimed published failed unanswered")
                     equal(
-                        [value[k] for k in ("arm", "index", "claimed", "published", "failed")],
-                        [arm, index, 500, 500, 0],
+                        [
+                            value[k]
+                            for k in (
+                                "arm",
+                                "index",
+                                "claimed",
+                                "published",
+                                "failed",
+                                "unanswered",
+                            )
+                        ],
+                        [arm, index, 500, 500, 0, 0],
                     )
-                    integer(value["published_audits"])
                 value = take("delivery_block", "kind arm elapsed_seconds rows rps")
                 equal([value["arm"], value["rows"]], [arm, 2500])
                 need(

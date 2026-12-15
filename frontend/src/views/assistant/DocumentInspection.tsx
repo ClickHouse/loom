@@ -12,9 +12,12 @@ import type {
   PostingsState,
   SourceJobs,
 } from "../../api";
+import { DOCUMENT_CHECK_CODES } from "../../api";
 import { SectionHeading } from "../../components/ui";
+import { checkLabel } from "../../lib/documentChecks";
 import { ListTime } from "../../components/ui/ListTime";
 import { fmtInt } from "../../lib/format";
+import { lastCheckSentence } from "../../lib/indexStateWords";
 import { ExactNames } from "./ExactNames";
 import { useCardSection } from "./cards/section";
 
@@ -50,11 +53,7 @@ const FINDING_LABEL: Record<string, string> = {
   ingest_content_rejected: "Content rejected",
   ingest_failed_on_server: "Failed on the server's side",
   extraction_incomplete: "Extraction incomplete",
-  anchor_broken: "Broken anchors",
-  anchor_invalid: "Unusable anchors",
-  document_link_broken: "Broken document links",
-  derived_from_gone: "Sources gone",
-  anchor_precision_low: "Low flag precision",
+  ...Object.fromEntries(DOCUMENT_CHECK_CODES.map((code) => [code, checkLabel(code)])),
 };
 
 // What a check counts when it is not its section's noun. The ranking check counts chunks and
@@ -343,10 +342,16 @@ function AnchorLine({ anchors: a }: { anchors: AnchorTotals | undefined }) {
 
 /** How far the namespace's postings are, on one line: the state the worker that fills them
  *  recorded, with its last check or the share of the chunks search ranks that hold postings.
- *  Nothing for an answer without the block; a failed read (null) is said. */
+ *  It ends with the last check's two counts when either is above zero: the chunks whose
+ *  postings that check had to write, and the document versions it found with postings and
+ *  no chunk (at most 500). Nothing for an answer without the block; a failed read (null)
+ *  is said. */
 function LexicalIndexLine({ postings: p }: { postings: PostingsState | null | undefined }) {
   if (p === undefined) return null;
   const chunks = p ? plural(p.rankable_chunks, "chunk") : "";
+  // Not while a reset is pending: it deletes the postings these counts are of.
+  const lastCheck =
+    p && !p.reset_requested_at ? lastCheckSentence(p.filled_by_last_check, p.orphans_found_by_last_check) : "";
   return (
     <p className="text-text tabular" data-testid="docs-lexical-index">
       Lexical index:{" "}
@@ -376,6 +381,7 @@ function LexicalIndexLine({ postings: p }: { postings: PostingsState | null | un
       ) : (
         `not started, ${chunks}`
       )}
+      {lastCheck && `. ${lastCheck}`}
     </p>
   );
 }

@@ -658,13 +658,21 @@ async def test_ten_searches_a_second_beside_writes_and_deletes(
                     await _merged(ch, org)
                 await asyncio.sleep(4)
 
+        # The searches share this process's ClickHouse pool, and each runs several
+        # statements at once: a slow stretch must queue them here, not exhaust the pool.
+        slots = asyncio.Semaphore(8)
+
+        async def bounded(mode: str) -> None:
+            async with slots:
+                await search(time.monotonic(), mode)
+
         writer = asyncio.create_task(writes())
         began = time.monotonic()
         running: list[asyncio.Task[None]] = []
         for tick in range(600):
             # Every tick a lexical search; every second a semantic and a hybrid one.
             for mode in ("lexical", "semantic", "hybrid") if tick % 10 == 0 else ("lexical",):
-                running.append(asyncio.create_task(search(time.monotonic(), mode)))
+                running.append(asyncio.create_task(bounded(mode)))
             await asyncio.sleep(max(0.0, began + (tick + 1) * 0.1 - time.monotonic()))
         await asyncio.gather(*running)
         await writer

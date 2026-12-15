@@ -158,6 +158,14 @@ async def _step_delete_code_search_trace_by_user(org: str, user_id: str) -> int:
     )
 
 
+async def _step_delete_run_ledger_by_user(org: str, user_id: str) -> int:
+    """The rows of the user's runs: those filed under the user id, and those whose person
+    is one of the user's spellings (`CODE_CALLER`)."""
+    return await ledger_steps.delete_run_ledger_by_user(
+        org, user_id, await folded_spellings(org, user_id)
+    )
+
+
 async def _step_delete_knowledge_reports_by_user(org: str, user_id: str) -> int:
     """The reports the user filed, and the user's name on the reports they took."""
     return await ledger_steps.delete_knowledge_reports_by_user(
@@ -217,6 +225,17 @@ async def _step_delete_living_documents_by_ns(org: str, namespace: _NS) -> int:
     deleted, scrubbed = await living_steps.delete_by_namespace(org, namespace)
     await anchor_reconcile.focus(org, documents=sorted(scrubbed), live_only=True)
     return deleted
+
+
+async def _step_delete_document_drafts_by_user(org: str, user_id: str) -> int:
+    """Every version of each document draft the user wrote, decided or authorized, under
+    any spelling the directory ties to the user."""
+    return await living_steps.delete_drafts_by_user(org, await folded_spellings(org, user_id))
+
+
+async def _step_delete_document_drafts_by_ns(org: str, namespace: _NS) -> int:
+    """The namespace's document drafts."""
+    return await living_steps.delete_drafts_by_namespace(org, namespace)
 
 
 async def _step_delete_documents_by_ns(org: str, namespace: _NS) -> int:
@@ -395,11 +414,16 @@ async def _step_forget_collection_owner_by_user(org: str, user_id: str) -> int:
 
 
 async def _step_delete_documents_by_user(org: str, user_id: str) -> int:
-    """The user's originals first, as `_step_delete_documents_by_ns`, then
-    the documents they wrote."""
+    """The user's originals first, as `_step_delete_documents_by_ns`, then the documents
+    they wrote, then their name where another writer's document names them as its
+    publisher from a draft, its protector or the reviewer of its hidden passages: in the
+    Postgres authority's heads and owed rows first, then on ClickHouse's versions."""
     await memory_steps.erase_blobs_by_user(org, user_id)
     await memory_steps.delete_ingestions_by_user(org, user_id)
-    return await memory_steps.delete_documents_by_user(org, user_id)
+    n = await memory_steps.delete_documents_by_user(org, user_id)
+    spellings = await folded_spellings(org, user_id)
+    await pg_steps.scrub_pg_document_people(org, spellings)
+    return n + await living_steps.scrub_document_people(org, spellings)
 
 
 async def _step_erase_blobs_by_ns(org: str, namespace: _NS) -> int:
@@ -640,6 +664,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("knowledge_suites.delete", ledger_steps.delete_knowledge_suites_by_namespace),
     ("tasks.delete", ledger_steps.delete_tasks_by_namespace),
     ("agent_runs.delete", ledger_steps.delete_agent_runs_by_namespace),
+    ("run_ledger.delete", ledger_steps.delete_run_ledger_by_namespace),
     ("curation.tombstone", ledger_steps.delete_curation_by_namespace),
     ("consolidation_runs.delete", ledger_steps.delete_consolidation_runs_by_namespace),
     ("projection_failures.delete", ledger_steps.delete_projection_failures_by_namespace),
@@ -662,6 +687,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("delete_version_checks.delete", ledger_steps.delete_delete_version_checks_by_user),
     ("memory_webhook_outbox.delete", ledger_steps.delete_memory_webhook_outbox_by_user),
     ("agent_runs.delete", ledger_steps.delete_agent_runs_by_user),
+    ("run_ledger.delete", _step_delete_run_ledger_by_user),
     ("learnings_queue.delete", ledger_steps.delete_learnings_queue_by_user),
     ("consolidation_runs.delete", ledger_steps.delete_consolidation_runs_by_user),
     ("projection_failures.delete", ledger_steps.delete_projection_failures_by_user),
@@ -771,6 +797,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # after the chunks they are copies of.
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_user),
     ("documents.tombstone", _step_delete_documents_by_user),
+    # After the documents, as the parse records: a draft held after this step is residue
+    # the census finds, and a resumed saga runs it again.
+    ("document_drafts.delete", _step_delete_document_drafts_by_user),
     # After the documents: a parse that read a document before its delete and wrote
     # after this step is residue the census finds, and a resumed saga runs it again.
     ("living_documents.delete", _step_delete_living_documents_by_user),
@@ -828,6 +857,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
         "entity_canonical_map.tombstone",
         memory_steps.delete_entity_canonical_map_by_namespace,
     ),
+    ("entity_name_keys.delete", memory_steps.delete_entity_name_keys_by_namespace),
     ("entity_decisions.delete", memory_steps.delete_entity_decisions_by_namespace),
     ("derived_facts.delete", memory_steps.delete_derived_facts_by_namespace),
     ("memory_reinforcement.delete", memory_steps.delete_memory_reinforcement_by_namespace),
@@ -855,6 +885,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_ns),
     ("memory_vectors.drop", _step_drop_memory_vectors_by_ns),
     ("documents.tombstone", _step_delete_documents_by_ns),
+    ("document_drafts.delete", _step_delete_document_drafts_by_ns),
     ("living_documents.delete", _step_delete_living_documents_by_ns),
     *_LATE_STEPS_NS,
     # After every step that removes memory content: the pre-copy's next pass copies the
@@ -882,5 +913,6 @@ async def _step_drop_transfers_of_session(org: str, namespace: str, session_id: 
 SESSION_STEPS: tuple[SessionStep, ...] = (
     ("conversations.tombstone", ledger_steps.delete_conversations_by_session),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_session),
+    ("run_ledger.delete", ledger_steps.delete_run_ledger_by_session),
     ("instance_transfers.drop", _step_drop_transfers_of_session),
 )

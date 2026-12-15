@@ -138,11 +138,14 @@ async def handle_knowledge_ingest(input: KnowledgeIngestInput) -> KnowledgeInges
     prior = await documents_repo.get_one(
         input.org, input.namespace, input.source_uri, include_superseded=True
     )
-    # New text on a repository's document is refused before the job is queued (423); the
+    # New text on a repository's document, and an agent's on a protected one, is refused
+    # before the job is queued (423), as is an agent's over a published document under
+    # Agent drafts (403 review_required: a draft holds text, not an original); the
     # publish judges again under the source's claim.
-    document_rules.judge(
+    await document_rules.judge(
         "knowledge.ingest",
         org=input.org,
+        namespace=input.namespace,
         uri=input.source_uri,
         actor=author["actor"],
         prior=prior,
@@ -257,7 +260,9 @@ async def handle_knowledge_ingest_cancel(
         if job["state"] not in OPEN_STATES:
             return KnowledgeIngestCancelOutput(found=True, state=job["state"], cancelled=False)
         job_id = job["ingestion_id"]
-        author = authorship_of(agent="", session_id="", source_class=None)
+        author = authorship_of(
+            agent="", session_id="", source_class=None, actor=document_rules.review_actor()
+        )
         await ingest_jobs.request_cancel(input.org, input.namespace, job_id, author)
         job = await ingest_jobs.get(input.org, input.namespace, job_id)
     if job is None:  # erased meanwhile

@@ -1,6 +1,7 @@
 """How the CLI's HTTP clients of a running server find it and authenticate
-(the base URL, the token, the token's unverified claims), and how they
-report a failed call."""
+(the base URL, the token, the token's unverified claims), how they
+report a failed call, and the lines a command that words an answer prints on standard
+error for what the server did not apply and what the answer is missing (`print_notes`)."""
 
 from __future__ import annotations
 
@@ -457,6 +458,51 @@ def detail_line(status: int, reason: str, detail: Any) -> str:
         message = detail
     line = f"HTTP {status} {code or reason}".rstrip()
     return f"{line}: {message[:200]}" if message else line
+
+
+# ---- an answer's notes ------------------------------------------------------------
+# Any op answer served over HTTP can name the fields the server did not apply
+# (`ignored_args`, with its guess for each in `did_you_mean`) and what the request could
+# not read (`degraded`). The wording is `loom.cli_output`'s, written here because this
+# package installs without the SDK; a test holds the two equal.
+
+
+def _shown(text: object) -> str:
+    """`text` with every character that is not printable in its `repr` form, so text a
+    server stored neither breaks its line nor drives the terminal."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in str(text))
+
+
+def notes(answer: object) -> list[str]:
+    """What a command that words an answer prints on standard error after its output:
+    `not applied by the server: <name>, <name>` when the answer's `ignored_args` names a
+    field, each name with the field the server guessed for it, then `degraded: <entry>`
+    for each entry of its `degraded`, in the answer's order. No line for an answer that
+    is not an object or holds neither list."""
+    held = answer if isinstance(answer, Mapping) else {}
+    ignored, degraded, guesses = (held.get(k) for k in ("ignored_args", "degraded", "did_you_mean"))
+    guesses = guesses if isinstance(guesses, Mapping) else {}
+    lines = []
+    if isinstance(ignored, list) and ignored:
+        shown = []
+        for name in ignored:
+            guess = guesses.get(name) if isinstance(name, str) else None
+            shown.append(_shown(name) + (f" (did you mean {_shown(guess)}?)" if guess else ""))
+        lines.append(f"not applied by the server: {', '.join(shown)}")
+    if isinstance(degraded, list):
+        lines += [f"degraded: {_shown(entry)}" for entry in degraded]
+    return lines
+
+
+def print_notes(*answers: object) -> None:
+    """After a command's output, on standard error: the lines of `notes` for each of
+    `answers`, in order, each line once. A command calls it for the answers whose content
+    it printed in words, and not when standard output is the answer itself as JSON, which
+    holds both keys."""
+    # A script reads standard output alone, and reads it whole before these lines.
+    sys.stdout.flush()
+    for note in dict.fromkeys(line for answer in answers for line in notes(answer)):
+        print(note, file=sys.stderr)
 
 
 # ---- JSON over HTTP ------------------------------------------------------------

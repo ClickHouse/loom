@@ -12,10 +12,10 @@ read's bytes against its part count, table and index sizes. `erase` times a user
 an org erasure; `pg` times a vacuum and a `COPY` of one org's rows; `optimize` merges the
 memory tables and reads the vector leg before and after; `fleet` sends `memory.set` open
 loop at a fixed rate over several servers; `parts` inserts a flush's rows into the memory
-tables from several loops at a flush's pace, with no server; `drain` times the delivery
-worker's passes over a staged backlog in this process (`bench/scale_drain.py`); `authority`
-rewrites the recorded storage authority (`loom.storage_authority`, `loom.authority`), so it
-is only for stores of the harness's own.
+tables from several loops at a flush's pace, with no server; `drain` times the
+publication lanes' passes over a staged backlog in this process (`bench/scale_drain.py`);
+`authority` rewrites the recorded storage authority (`loom.storage_authority`,
+`loom.authority`), so it is only for stores of the harness's own.
 
 Two shapes:
 

@@ -223,6 +223,9 @@ async def test_a_search_scoped_to_the_repository_returns_the_file_with_its_link(
         "source_revision": env.repository.blob("docs/runbook.md"),
         "repo_path": "docs/runbook.md",
         "repo_commit": head,
+        # the commit that last changed the file, and its author's name
+        "repo_commit_changed": head,
+        "repo_commit_author": "t",
         "media_type": "text/markdown",
         "source_link": link,
         "source_modified_at": changed,

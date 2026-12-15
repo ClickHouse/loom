@@ -1088,6 +1088,77 @@ read, and no high-sensitivity memory; a link whose code also changed is listed u
 `code_links_stale`. Neither the memory's key, tags, entities and concepts nor a line
 number written in its text is edited, and `files` only by the link pass's own revision.
 
+## When what a fact rests on changes
+
+A memory can rest on another: a decision on the assumption it was made under, a summary on
+the note it was derived from. `memory.link` with `depends_on` or `derived_from` records that,
+from the resting key (`from_key`) to its upstream (`to_key`), and `decision.record` writes a
+`depends_on` edge for each key it names. When the upstream changes after the resting memory
+was written or last confirmed, every read that serves the resting memory says so: the
+memory has an upstream note. Other relations raise none. A run's reflection edges raise
+none, and a writer that records lineage it does not want watched writes `related_to` with a
+label instead.
+
+The note compares what the upstream key held when the resting row last stood behind it
+with what it holds now:
+
+| What happened at the upstream key                                                                              | Note                                                    |
+| -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| New content on a row (a write, an update, an amend, `decision.record` again, `decision.outcome` on a decision) | `revised`                                               |
+| A row live now that was not live then: another writer's new row, or a write after the key's rows went          | `revised`, unless it restates a claim the key held then |
+| The first write of a key that had no memory history when the edge was written                                  | none; later changes count                               |
+| Superseded, by a row at this key or another                                                                    | `superseded`, naming the row that replaced it           |
+| Rejected, marked a duplicate or deleted                                                                        | `retired`, naming the row that replaced it when one did |
+| `expires_at` or `valid_to` passed (an expiry that demotes the row serves the same text and raises none)        | `expired`                                               |
+| Restored to the claim it held then                                                                             | clears the note                                         |
+| Whitespace, tags, pins, locks, verification, redaction, a move without a new value                             | none                                                    |
+
+One hop counts: a change two links away raises nothing. An edge belongs to a key pair, so
+every writer's row at the resting key rests on it. A read that cannot check in time serves
+the memory without a note and names `upstream_unavailable` in `degraded`; past-time reads
+carry no note.
+
+Readers see the note as `upstream_changes` on `memory.get` (the changed upstream row, the
+change, when and by whom, the row that replaced it as `successor`, and `keep_call`, the call
+that settles it), as `upstream_changed` and `upstream_change` on a search hit, which ranks
+it below the next few results as a code change does, and as an `(upstream changed: …)`
+label on printed lines. `namespace.worklist` lists the notes under the kind
+`upstream_changed`, one group per changed upstream.
+
+### Settling a note
+
+A note is settled per edge or per row:
+
+- **Per edge.** Re-affirming the edge (`memory.link` with `reaffirm: true`, the entry's
+  `keep_call`) says the resting memory still holds after the change. It reaches every row
+  at the resting key, other writers' rows included, and keeps the edge's declaring author.
+  When the upstream was replaced at another key, adding `successor_key` moves the edge to
+  the row that replaced it, so its next change is watched; while another writer's row at
+  the old key is live, the old edge stays too (`kept_old_edge`). Re-linking the edge, or
+  removing it (`tombstone: true`), settles it as well.
+- **Per row.** Revising the resting row or verifying it (`memory.verify`) settles every
+  note on that row and moves no edge, so an edge whose upstream was replaced at another key
+  is re-pointed first. A change in whitespace only settles nothing.
+
+Every edge write that settles a note lists it in `notes_settled`, with each row it cleared.
+A read in the next few seconds may still show the note while replicas catch up:
+`notes_settled` is the confirmation. `memory.link` and `decision.record` also answer
+`upstream_not_live` for an edge to a key with no live row (with the key that replaced it,
+where one did), and `upstream_unknown` (`memory.link`) or `depends_on_unknown`
+(`decision.record`) when no memory was ever written at the key, which is likely a typo. A
+`memory.move` without a new value carries the edges out of the old key to the new one with
+their write times, so it neither raises nor settles a note.
+
+An agent that reads a note reads the upstream first and asks the user before keeping or
+changing the resting memory; it settles the edge with the entry's `keep_call` only when the
+memory still holds. In the dashboard, the Review queue's Upstream changes tab and the memory
+drawer's Upstream changes section do the same
+([dashboard](../features/dashboard.md#upstream-changes)).
+
+Limits: a note is not kept once the upstream's history is gone, so an upstream erased by an
+erasure or dropped by the retention TTL reads as never written. Edges join keys of one
+namespace. A bulk revision clears a row's notes without listing them.
+
 ## Time
 
 | Column                  | Axis   | Meaning                                                                                 |
@@ -1164,7 +1235,9 @@ A request may only declare a downgrade (`derived`, `external` or `imported`); an
 else is a 422. `memory.set_from_messages` takes one for every fact it extracts: the
 sessions `loom ingest-transcript --extract` imports declare `imported`. It refuses the
 field while `LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS` is off (the default; turn it on
-once every replica and extraction worker runs a build that takes it). Text an agent
+once every replica and extraction worker runs a build that takes it), and refuses
+`imported` while the namespace does not record conversations, since the imported turns
+would be refused too. Text an agent
 copies from its environment is what an attacker controls, so `memory.ask` keeps
 unattested `external` rows out of its synthesis
 (`LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL`, default on), and

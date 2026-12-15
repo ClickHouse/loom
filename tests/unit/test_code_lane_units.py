@@ -8,13 +8,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from server.code.app.index.ingest_parse import LANE_UNIT_LANGS, _lane_module
 from server.code.domain.extract.lane_units import (
+    LANE_UNIT_LANGS,
     SiteRule,
     bind_lane_sites,
     bind_sites,
     dotted_scope,
     lane_file_unit,
+    lane_module,
     span_chunks,
 )
 from server.code.domain.extract.treesitter import ParsedFile, Symbol, file_symbol_id
@@ -270,9 +271,9 @@ def test_an_oversize_unit_lists_each_member_once_in_the_first_piece_holding_its_
 
 def test_lane_modules_table_matches_LANE_UNIT_LANGS() -> None:
     for lang in sorted(LANE_UNIT_LANGS):
-        lane = _lane_module(lang)
+        lane = lane_module(lang)
         assert lane.__name__ == f"server.code.domain.extract.lang_{lang}", lang
         assert callable(lane.reference_sites) and lane.SITE_RULES and lane.CHUNK_OPTIONS, lang
     assert "csharp" in LANE_UNIT_LANGS
     with pytest.raises(KeyError):
-        _lane_module("python")
+        lane_module("python")

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -12,6 +13,7 @@ from typing import Any
 import pytest
 
 from server.cli import knowledge_source as cli
+from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.login_session import empty_home, jwt, sign_in
 
 LINK = "https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOp"
@@ -377,8 +379,8 @@ def test_sync_now_accept_absent_sends_a_full_acceptance(
     request, when a call without the flag sends the field, when an accepted loss is
     answered with the sentence that the copies are kept, when the sentence of an
     accepted request tells a source worker's registration of a retirement, when a
-    server that did not read the field is not named, or when a source that keeps no
-    copies is told of a retirement."""
+    server that did not read the field is not named or the field is not, or when a
+    source that keeps no copies is told of a retirement."""
     kept = {"name": "decks", "enabled": True, "copies": "kept"}
     sent = _answers(monkeypatch, 200, kept)
     assert _run([*SYNC_NOW, "--accept-absent"]) == 0
@@ -397,10 +399,11 @@ def test_sync_now_accept_absent_sends_a_full_acceptance(
     printed = capsys.readouterr()
     # A server that did not read the field accepted nothing: its own sentence stands.
     assert printed.out.splitlines()[3:] == ["Stored copies are kept."]
-    assert printed.err.strip() == (
+    assert printed.err.splitlines() == [
         "The server that answered holds no retirement: --accept-absent was not read, and "
-        "the request is a full sync."
-    )
+        "the request is a full sync.",
+        "not applied by the server: accept_absent",
+    ]
     # A source the sync worker reads answers no `copies` word and holds no retirement.
     _answers(monkeypatch, 200, {"name": "decks", "enabled": True})
     assert _run([*SYNC_NOW, "--accept-absent"]) == 0
@@ -869,3 +872,262 @@ def test_a_tokenless_401_says_to_sign_in(
     args = _parsed(["list", "--namespace", "docs", "--org", "acme", "--token", "refused"])
     assert args.func(args) == 1
     assert capsys.readouterr().err.splitlines() == [line]
+
+
+SLACK_LINK = "https://acme.slack.com/archives/C0123ABCD"
+NOTICE = "Loom now reads the public messages of this channel."
+
+
+def _slack_server(
+    monkeypatch: pytest.MonkeyPatch, status: int, answer: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """A server answering every call with `answer`; the bodies sent, in order."""
+    sent: list[dict[str, Any]] = []
+
+    def _post(url: str, op: str, body: dict[str, Any], token: str, *a: Any) -> Any:
+        sent.append(body)
+        return status, answer
+
+    monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
+    monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
+    monkeypatch.setattr(cli, "post_op", _post)
+    return sent
+
+
+def _slack_args(tmp_path: Path, **kw: Any) -> argparse.Namespace:
+    key = tmp_path / "app.txt"
+    key.write_text("xoxb-1111111111-2222222222-abc\n", encoding="utf-8")
+    argv = ["knowledge", "source", "add", "--namespace", "eng docs", "--org", "acme"]
+    argv += ["--name", "eng"]
+    argv += ["--kind", "slack", "--link", SLACK_LINK, "--credential-file", str(key)]
+    argv += kw.pop("extra", [])
+    return _command(argv)
+
+
+def _command(argv: list[str]) -> argparse.Namespace:
+    """`argv` of a `loom knowledge source` command, parsed."""
+    assert argv[:2] == ["knowledge", "source"], argv
+    return _parsed(argv[2:])
+
+
+def test_a_slack_add_sends_the_attestation_and_the_window(tmp_path: Path, calls: list[Any]) -> None:
+    args = _slack_args(tmp_path, extra=["--members-notified", "--backfill-days", "7"])
+    assert cli._cmd_add(args) == 0
+    [(_, body)] = calls
+    assert {k: body[k] for k in ("kind", "links", "members_notified", "backfill_days")} == {
+        "kind": "slack",
+        "links": [SLACK_LINK],
+        "members_notified": True,
+        "backfill_days": 7,
+    }
+    assert body["credential"] == "xoxb-1111111111-2222222222-abc" and body["dry_run"] is False
+
+
+def test_a_slack_add_without_the_attestation_sends_a_dry_run_and_prints_the_notice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _slack_server(monkeypatch, 200, {"notice": NOTICE, "backfill_days": 30})
+    args = _slack_args(tmp_path)
+    assert cli._cmd_add(args) == 2
+    assert [b["dry_run"] for b in sent] == [True] and "members_notified" not in sent[0]
+    printed = capsys.readouterr()
+    assert printed.out == ""
+    lines = printed.err.strip().split("\n")
+    assert lines[0].startswith("Tell each channel's members") and NOTICE in lines
+    command = shlex.split(lines[-1])
+    assert command[:4] == ["loom", "knowledge", "source", "add"]
+    again = _command(command[1:])
+    assert (again.members_notified, again.backfill_days, again.dry_run) == (True, 30, False)
+    assert (again.namespace, again.link, again.credential_file) == (
+        "eng docs",
+        [SLACK_LINK],
+        args.credential_file,
+    )
+
+
+def test_a_slack_dry_run_prints_the_answer_the_notice_and_the_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _slack_server(monkeypatch, 200, {"notice": NOTICE, "backfill_days": 30, "dry_run": True})
+    assert cli._cmd_add(_slack_args(tmp_path, extra=["--dry-run"])) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out)["notice"] == NOTICE
+    lines = printed.err.strip().split("\n")
+    assert lines[0] == "Post this notice in each channel:" and lines[-2] == "Then add the source:"
+    assert "--members-notified" in shlex.split(lines[-1]) and "--dry-run" not in lines[-1]
+
+
+def test_an_attested_slack_dry_run_still_prints_the_notice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _slack_server(monkeypatch, 200, {"notice": NOTICE, "backfill_days": 30})
+    args = _slack_args(tmp_path, extra=["--dry-run", "--members-notified"])
+    assert cli._cmd_add(args) == 0
+    assert sent[0]["dry_run"] is True and sent[0]["members_notified"] is True
+    lines = capsys.readouterr().err.strip().split("\n")
+    assert lines[0] == "Post this notice in each channel:" and NOTICE in lines
+
+
+def _resolving(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+    """`connect` setting `args.server_url` to `url`, as one resolved from the environment."""
+
+    def _connect(args: argparse.Namespace) -> tuple[str, str]:
+        args.server_url = url
+        return "tok", "env"
+
+    monkeypatch.setattr(cli, "connect", _connect)
+
+
+def test_the_add_command_printed_again_names_no_server_it_resolved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _slack_server(monkeypatch, 200, {"notice": NOTICE, "backfill_days": 30})
+    _resolving(monkeypatch, "https://user:secret@loom.example")
+    assert cli._cmd_add(_slack_args(tmp_path)) == 2
+    err = capsys.readouterr().err
+    command = shlex.split(err.strip().split("\n")[-1])
+    assert "secret" not in err and "--server-url" not in command
+    assert command[-1] == "--members-notified"
+
+
+def test_the_update_command_printed_again_keeps_a_typed_server_only(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    refusal = {"code": "BAD_CONFIG", "reason": "members_not_notified", "notice": NOTICE}
+    _slack_server(monkeypatch, 422, {"detail": refusal | {"message": "members_notified: …"}})
+    _resolving(monkeypatch, "https://user:secret@loom.example")
+    argv = ["knowledge", "source", "update", "--namespace", "eng", "--org", "acme", "--name", "eng"]
+    assert cli._cmd_update(_command([*argv, "--link", SLACK_LINK])) == 1
+    err = capsys.readouterr().err
+    assert "secret" not in err and "--server-url" not in err
+    typed = [*argv, "--server-url", "https://loom.example", "--link", SLACK_LINK]
+    assert cli._cmd_update(_command(typed)) == 1
+    command = shlex.split(capsys.readouterr().err.strip().split("\n")[-1])
+    assert _command(command[1:]).server_url == "https://loom.example"
+
+
+def test_a_dry_run_without_a_notice_says_so_and_offers_no_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _slack_server(monkeypatch, 200, {"notice": "", "backfill_days": 30})
+    assert cli._cmd_add(_slack_args(tmp_path)) == 1
+    assert capsys.readouterr().err.strip() == "Loom could not build the notice. Check again."
+
+
+def test_an_update_answered_with_the_notice_prints_it_and_the_command(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    refusal = {"code": "BAD_CONFIG", "reason": "members_not_notified", "notice": NOTICE}
+    _slack_server(monkeypatch, 422, {"detail": refusal | {"message": "members_notified: …"}})
+    argv = ["knowledge", "source", "update", "--namespace", "eng", "--org", "acme", "--name", "eng"]
+    args = _command([*argv, "--link", SLACK_LINK, "--token", "secret-token"])
+    assert cli._cmd_update(args) == 1
+    lines = capsys.readouterr().err.strip().split("\n")
+    assert lines[0].startswith("Tell each channel's members") and NOTICE in lines
+    command = shlex.split(lines[-1])
+    assert command[-1] == "--members-notified" and "secret-token" not in lines[-1]
+    assert _command(command[1:]).link == [SLACK_LINK]
+
+
+def test_an_update_sends_the_attestation(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _slack_server(monkeypatch, 200, {"name": "eng"})
+    argv = ["knowledge", "source", "update", "--namespace", "eng", "--org", "acme", "--name", "eng"]
+    assert cli._cmd_update(_command([*argv, "--link", SLACK_LINK, "--members-notified"])) == 0
+    assert sent[0]["members_notified"] is True and sent[0]["add_links"] == [SLACK_LINK]
+
+
+def test_an_attestation_an_older_server_did_not_apply_ends_with_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _slack_server(monkeypatch, 200, {"name": "eng", "ignored_args": ["members_notified"]})
+    argv = ["knowledge", "source", "update", "--namespace", "eng", "--org", "acme", "--name", "eng"]
+    assert cli._cmd_update(_command([*argv, "--link", SLACK_LINK, "--members-notified"])) == 1
+    assert capsys.readouterr().err.strip() == (
+        "The server that answered did not apply members_notified: a Loom process runs an "
+        "older build; retry once the rollout is done."
+    )
+
+
+PRIVATE_TEXT = "This answer holds text from a private source.\n"
+
+
+def _slack_add(tmp_path: Path) -> list[str]:
+    """A Slack add with no `--members-notified`, as `_run` takes it."""
+    key = tmp_path / "app.txt"
+    key.write_text("xoxb-1111111111-2222222222-abc\n", encoding="utf-8")
+    add = ["add", "--namespace", "eng docs", "--org", "acme", "--name", "eng", "--kind", "slack"]
+    return [*add, "--link", SLACK_LINK, "--credential-file", str(key)]
+
+
+def test_a_text_form_ends_with_the_answers_notes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a command that words its answer drops a field the server did not apply
+    or a part the answer is missing, prints either ahead of its own lines, or prints
+    another standard output or exit code for an answer that carries them."""
+    plain = None
+    for argv, answer, code in (
+        (SYNC_NOW, {"name": "decks", "enabled": True, "starts_after": START}, 0),
+        ([*UPDATE, "--pause"], {"name": "handbook", "copies": "kept"}, 0),
+        ([*ASSIGN, "--dry-run"], PREVIEWED, 0),
+        # The add that wrote nothing: the notice, then the notes.
+        (_slack_add(tmp_path), {"notice": NOTICE, "backfill_days": 30}, 2),
+    ):
+        _answers(monkeypatch, 200, answer)
+        assert _run(argv) == code
+        plain = capsys.readouterr()
+        _answers(monkeypatch, 200, answer | NOTED)
+        assert _run(argv) == code
+        noted = capsys.readouterr()
+        assert (noted.out, noted.err) == (plain.out, plain.err + NOTES), argv
+    assert plain is not None and plain.err.startswith("Tell each channel's members")
+
+
+def test_a_form_that_prints_the_answer_adds_no_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a command whose standard output is the answer itself, which holds both
+    keys, also prints them as lines, or loses a line it prints beside the JSON."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    named = ["--namespace", "docs", "--org", "acme", "--name", "decks"]
+    add = ["add", *named, "--kind", "gdrive", "--link", LINK, "--credential-file", str(key)]
+    removed = {"name": "decks", "copies": "kept", "mirrored": True}
+    for argv, answer in (
+        (["list", "--namespace", "docs", "--org", "acme"], {"sources": []}),
+        (add, {"name": "decks"}),
+        (["update", *named, "--link", LINK], {"name": "decks"}),
+        (["remove", *named, "--confirm", "decks"], removed),
+        (["exclude", *named, "--id", "source-doc:1:" + "a" * 64], {"excluded": 1}),
+        ([*_slack_add(tmp_path), "--dry-run"], {"notice": NOTICE, "backfill_days": 30}),
+    ):
+        _answers(monkeypatch, 200, answer)
+        assert _run(argv) == 0
+        plain = capsys.readouterr()
+        _answers(monkeypatch, 200, answer | NOTED)
+        assert _run(argv) == 0
+        noted = capsys.readouterr()
+        assert json.loads(noted.out) == answer | NOTED, argv
+        assert noted.err == plain.err, argv
+        if answer is removed:
+            assert noted.err == "Stored copies are kept.\n" + PRIVATE_TEXT
+
+
+def test_the_notes_come_before_the_private_text_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the line about private source text is printed ahead of the notes, or
+    is lost to them."""
+    _answers(monkeypatch, 200, {"name": "decks", "enabled": True, "mirrored": True} | NOTED)
+    assert _run(SYNC_NOW) == 0
+    assert capsys.readouterr().err == NOTES + PRIVATE_TEXT
+
+
+def test_the_kind_help_names_every_kind() -> None:
+    parser = argparse.ArgumentParser()
+    cli.register_knowledge_source_cli(parser.add_subparsers())
+    add = parser._subparsers._group_actions[0].choices["source"]  # type: ignore[union-attr]
+    text = add._subparsers._group_actions[0].choices["add"].format_help()  # type: ignore[union-attr]
+    assert "gdrive, linear, notion, recording or slack" in " ".join(text.split())

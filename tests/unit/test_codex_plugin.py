@@ -119,6 +119,22 @@ def test_codex_hands_session_memory_off_before_a_compaction_and_at_stop() -> Non
         assert "loom-session-memory" in scripts, event
 
 
+def test_codex_reports_the_run_s_turn_and_wait_from_loom_run() -> None:
+    """Codex has no launcher: loom-run reports a turn's end at Stop, and a permission
+    prompt or an interrupted turn as the one hook of its event."""
+    hooks = _hooks(CODEX / "hooks" / "hooks.json")
+
+    def scripts(event: str) -> list[str]:
+        return [
+            re.search(r"hooks/([a-z-]+)\.mjs", c).group(1)
+            for _, c in _commands({event: hooks[event]})
+        ]
+
+    assert "loom-run" in scripts("Stop")
+    assert scripts("PermissionRequest") == ["loom-run"]
+    assert scripts("Interrupt") == ["loom-run"]
+
+
 def test_every_claude_hook_script_is_wired_or_named_as_left_out() -> None:
     """A script the Claude Code plugin runs is either wired for Codex or the
     Codex hooks.json says why it is not (loom-usage)."""

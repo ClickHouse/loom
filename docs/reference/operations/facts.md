@@ -52,6 +52,7 @@ Subject-relation-object triples from the entity graph, filtered by subject / obj
 | --- | --- | --- |
 | `rows` | `list[FactRow]` | The matching triples in `sort_by` order. |
 | `truncated` | `bool` | True when more triples matched than `limit`, and when a list with no `subject`, `object`, `entity` or `relation` stopped after testing 50 times `limit` candidates with fewer than `limit` found: filter by a name for the exact list. |
+| `identity` | `list[IdentityEntry] \| None` | One entry for each asked name the namespace's identity widened to more stored names or hides; omitted when there is none. |
 | `coverage` | `Coverage \| None` | Set when `as_of` was sent: the graph is today's, filtered by that date, and keeps no history, so the block is at level `today_only` and never complete. |
 
 ## `facts.path`
@@ -78,10 +79,11 @@ Find how two entities are connected: a bounded bidirectional breadth-first searc
 | `entity_a` | `str` | canonical form searched |
 | `entity_b` | `str` | Canonical form searched for the other end. |
 | `found` | `bool` | True when a path within `max_hops` exists; also True when both ends canonicalise alike. |
-| `path` | `list[str]` | the stored nodes from entity_a to entity_b when found; [] otherwise |
+| `path` | `list[str]` | The nodes from entity_a to entity_b when found, each by its cluster's display name; [] otherwise. |
 | `edges` | `list[_PathEdge]` | len(path) - 1 when found |
 | `hops` | `int` | len(edges) when found; hops explored when not |
 | `truncated` | `bool` | True when the answer may be incomplete: the hop budget ran out with unexplored frontier, or per-hop top-k trimming dropped neighbours on the way. |
+| `identity` | `list[IdentityEntry] \| None` | One entry for each asked name the namespace's identity widened to more stored names or hides; omitted when there is none. |
 | `coverage` | `Coverage \| None` | Set when `as_of` was sent: the graph is today's, filtered by that date, and keeps no history, so the block is at level `today_only` and never complete. |
 
 ## `facts.related`
@@ -103,6 +105,7 @@ Return the entities that co-occur with `input.entity` via any relation, ranked b
 | `entity` | `str` | `entity` canonicalised like a write, or "" when it has no canonical form. |
 | `entity_type` | `str` | Its type among the namespace's accepted entity types: the one the most rows gave it, of at most 256 rows. "" when it has none. |
 | `related` | `list[_RelatedEntity]` | Neighbours of `entity` over any relation a live memory states, by summed `co_occur` descending. |
+| `identity` | `list[IdentityEntry] \| None` | One entry for each asked name the namespace's identity widened to more stored names or hides; omitted when there is none. |
 | `coverage` | `Coverage \| None` | Set when `as_of` was sent: the graph is today's, filtered by that date, and keeps no history, so the block is at level `today_only` and never complete. |
 
 ## `facts.traverse`
@@ -129,11 +132,12 @@ Walk the entity co-occurrence graph N hops out from a seed, one bounded query pe
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `seed` | `str` | the seed's first spelling with edges, else its canonical form |
+| `seed` | `str` | the first name of the seed's cluster with an edge, else its canonical form |
 | `seed_community_id` | `int \| None` | Community of the seed in the latest community pass; `None` when unclustered. |
 | `nodes` | `list[_TraversalNode]` | ordered by hop ASC, then cumulative_weight DESC |
 | `truncated` | `bool` | True when `max_nodes` cut the walk short. |
 | `hubs` | `list[str]` | Entities the hub policy reported but did not expand, in the order the walk met them; empty when the policy is off or no node crossed the threshold. |
+| `identity` | `list[IdentityEntry] \| None` | One entry for each asked name the namespace's identity widened to more stored names or hides; omitted when there is none. |
 | `coverage` | `Coverage \| None` | Set when `as_of` was sent: the graph is today's, filtered by that date, and keeps no history, so the block is at level `today_only` and never complete. |
 
 <!-- prettier-ignore-end -->

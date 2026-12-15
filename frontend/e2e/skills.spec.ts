@@ -3,10 +3,11 @@ import { violations } from "./axe";
 import { installApi, isRecord, NAMESPACE, type InstallOptions } from "./fixtures";
 
 // A skill written on the Skills page: a new skill is saved as a draft, is in the list its
-// author returns to, reopens with its text, and is deleted; and a draft its author cannot
-// publish is published by a second administrator and read by a viewer. The server here is
-// a small in-memory one that answers the six skill calls from one record, as the real one
-// does, for every session of a test.
+// author returns to, reopens with its text, and is deleted; a draft is saved with a note
+// and a run it cites; a draft its author cannot publish is published by a second
+// administrator and read by a viewer; and a draft's page marks an operation MCP does not
+// serve. The server here is a small in-memory one that answers the six skill calls from one
+// record, as the real one does, for every session of a test.
 
 const TEXT = "---\nname: deploy-notes\ndescription: How this team deploys.\n---\n\n# Deploy\n\nShip on a weekday.\n";
 const SAVED_AT = "2026-09-20 10:00:00";
@@ -25,6 +26,8 @@ interface Held {
   /** The revision that is served; 0 while none is. */
   published: number;
   history: { act: string; revision: number; actor: string; at: string }[];
+  /** The operations the revision named when it was saved, as a read answers them. */
+  operations?: Record<string, unknown>[];
 }
 
 /** The one skill the namespace may hold, and the writes its sessions sent. */
@@ -160,6 +163,7 @@ async function installSkills(
       content_sha256: SHA,
       author: held.author,
       contributors: [held.author],
+      ...(held.operations ? { operations: held.operations } : {}),
     };
     if (served)
       return json(route, {
@@ -476,3 +480,102 @@ for (const width of [1400, 375]) {
     });
   });
 }
+
+// Fails when Enter in the id field sends the editor's form, when the entry added is not
+// listed with its Remove button, or when the save leaves out the note or the entry, or
+// names the entry in another namespace than the skill's.
+test("a draft is saved with a note and a cited run", async ({ page }) => {
+  await installApi(page);
+  const calls = await installSkills(page);
+  await page.goto("/skills", { waitUntil: "domcontentloaded" });
+
+  await page.getByRole("button", { name: "New skill" }).click();
+  const editor = page.getByRole("dialog", { name: "New skill" });
+  await editor.getByLabel("SKILL.md").fill(TEXT);
+  await editor.getByRole("button", { name: "Cite a run or a memory…" }).click();
+  const id = editor.getByLabel("Run id");
+  await id.fill("run-2f4d8f0c");
+  await id.press("Enter");
+  // Enter added the entry: the dialog stays and nothing was saved.
+  await expect(editor.getByRole("button", { name: "Remove run run-2f4d8f0c" })).toBeVisible();
+  await expect(id).toHaveValue("");
+  await expect(id).toBeFocused();
+  expect(calls.saves).toHaveLength(0);
+  await editor.getByLabel("Note (optional)").fill("Adds the weekday rule.");
+  const save = editor.getByRole("button", { name: "Send for review" });
+  await expect(save).not.toHaveAttribute("aria-disabled", "true");
+  expect(await violations(page)).toEqual([]);
+
+  await save.click();
+  await expect(editor).toBeHidden();
+  expect(calls.saves).toHaveLength(1);
+  expect(calls.saves[0]).toMatchObject({
+    namespace: NAMESPACE,
+    expected_revision: 0,
+    files: [{ path: "SKILL.md", text: TEXT }],
+    note: "Adds the weekday rule.",
+    evidence: [{ kind: "run", namespace: NAMESPACE, id: "run-2f4d8f0c" }],
+  });
+  expect(calls.saves[0]).not.toHaveProperty("source");
+});
+
+// Fails when a reviewer's page draws a named operation without the role a call needs, the
+// toolsets that list it or the mark of one MCP does not serve, or when the Decision
+// section says nothing of it or keeps the reviewer from publishing.
+test("the Checks tab marks an operation MCP does not serve", async ({ page }) => {
+  const server = newServer();
+  server.held = {
+    name: "deploy-notes",
+    description: "How this team deploys.",
+    revision: 1,
+    content: TEXT,
+    author: "author@example.com",
+    published: 0,
+    history: [{ act: "save", revision: 1, actor: "author@example.com", at: SAVED_AT }],
+    operations: [
+      {
+        name: "memory.set",
+        kind: "op",
+        known: true,
+        path: "",
+        line: 0,
+        required_role: "WRITER",
+        mcp: "tool",
+        toolsets: ["all", "core"],
+      },
+      {
+        name: "admin/token.mint",
+        kind: "op",
+        known: true,
+        path: "",
+        line: 0,
+        required_role: "ORG_ADMIN",
+        mcp: "none",
+        toolsets: [],
+      },
+    ],
+  };
+  await installApi(page);
+  await installSkills(page, server);
+  await page.goto(`/skills?skill=${NAMESPACE}/deploy-notes`, { waitUntil: "domcontentloaded" });
+
+  const decision = page.getByRole("region", { name: "Decision" });
+  await expect(
+    decision.getByText("1 named operation is not served over MCP. See the Checks tab.", { exact: true }),
+  ).toBeVisible();
+  await expect(decision.getByRole("button", { name: "Publish", exact: true })).not.toHaveAttribute(
+    "aria-disabled",
+    "true",
+  );
+
+  await page.getByRole("tablist", { name: "Skill sections" }).getByRole("tab", { name: "Checks" }).click();
+  const rows = page.getByRole("list", { name: "Operations it names" }).getByRole("listitem");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText("needs writer");
+  await expect(rows.nth(0)).toContainText("in toolsets: all, core");
+  await expect(rows.nth(0).getByText("Not served over MCP")).toHaveCount(0);
+  await expect(rows.nth(1)).toContainText("needs org admin");
+  await expect(rows.nth(1).getByText("Not served over MCP", { exact: true })).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  expect(await violations(page)).toEqual([]);
+});

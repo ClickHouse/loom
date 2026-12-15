@@ -5,8 +5,9 @@ saves the text it answers. These tests fail when the command writes text of its 
 when the evidence it saves is not the ids the server answered, when a run without
 `--apply` saves, when a refused memory or a failed read is followed by a save, when
 `expected_revision` is filled from a read, when the save does not declare the text as
-derived, when the printed command would not run in a shell, or when the plain check of
-a server one release behind is saved as a draft.
+derived, when the printed command would not run in a shell, when the plain check of
+a server one release behind is saved as a draft, or when what the server could not read
+for the answer the command prints is not printed on standard error.
 """
 
 from __future__ import annotations
@@ -20,7 +21,8 @@ from typing import Any
 import pytest
 from loom import cli
 
-from server.identity.api.models_skills import SkillCheckInput, SkillGetInput
+from server.identity.api.models_skills import SkillCheckInput, SkillGetInput, SkillSaveInput
+from server.identity.app.skill_save import handle_skill_save
 from server.identity.app.skills import handle_skill_check, handle_skill_get
 from tests.unit.principals import acting_as
 from tests.unit.skill_cli_server import ALICE, HANDLERS, Server, wired
@@ -132,6 +134,22 @@ def test_the_printed_command_quotes_its_values(
     ]
     assert cli.main(shlex.split(printed)[1:]) == 0
     assert [r["revision"] for r in server.store.rows] == [1]
+
+
+def test_the_printed_command_ends_with_the_session_options(
+    server: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the command a plan prints leaves out the `--org` and `--server` the plan
+    was read with: run as printed, it would save the draft on the default profile's
+    server, under the org of its token."""
+    _three(server)
+    session = ["--org", "dev", "--server", "http://example.invalid"]
+    assert _save(*session) == 0
+    printed = capsys.readouterr().out.splitlines()[-1]
+    assert printed.endswith(" --apply --org dev --server http://example.invalid")
+    parser = cli.build_parser()
+    again = parser.parse_args(shlex.split(printed)[1:])
+    assert (again.org, again.server, again.apply) == ("dev", "http://example.invalid", True)
 
 
 def test_the_printed_command_names_the_revision_it_replaces(
@@ -283,6 +301,16 @@ def test_json_names_the_evidence_count_of_the_revision_replaced(
     assert (replaces["revision"], replaces["next"], replaces["evidence_count"]) == (1, 2, 1)
 
 
+class _Noted:
+    """An answer with a key its model does not hold, as the wire carries it."""
+
+    def __init__(self, body: dict[str, Any]) -> None:
+        self.body = body
+
+    def model_dump_json(self) -> str:
+        return json.dumps(self.body)
+
+
 @pytest.mark.parametrize("flags", [(), ("--apply",)], ids=["plan", "apply"])
 def test_a_server_that_ignores_from_memories_saves_nothing(
     server: Server,
@@ -294,26 +322,53 @@ def test_a_server_that_ignores_from_memories_saves_nothing(
     `ignored_args`. Fails if the command saves that answer or exits 0."""
     _three(server)
 
-    class _Ignored:
-        def __init__(self, body: dict[str, Any]) -> None:
-            self.body = body
-
-        def model_dump_json(self) -> str:
-            return json.dumps(self.body)
-
     async def behind(input: SkillCheckInput) -> Any:
         plain = SkillCheckInput(org=input.org, namespace=input.namespace, files=[])
         checked = await handle_skill_check(plain)
         dropped = ["from_memories", "name", "description"]
-        return _Ignored(
-            checked.model_dump(exclude={"draft", "evidence"}) | {"ignored_args": dropped}
-        )
+        return _Noted(checked.model_dump(exclude={"draft", "evidence"}) | {"ignored_args": dropped})
 
     monkeypatch.setitem(HANDLERS, "skill.check", (SkillCheckInput, behind))
     assert _save(*flags) == 2
     streams = capsys.readouterr()
     assert streams.err == "loom skill save: this server does not render drafts yet\n"
     assert streams.out == "" and server.ops() == ["skill.check"] and server.store.rows == []
+
+
+def test_a_from_memory_plan_and_save_print_the_notes_of_the_answer_they_print(
+    server: Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails if what the render of a plan could not read is not printed on standard
+    error, changes the text or is printed with `--json`, or if a save prints the notes
+    of the render in place of its own answer's."""
+    _three(server)
+    assert _save() == 0
+    plain = capsys.readouterr()
+    assert plain.err == ""
+
+    async def partial_check(input: SkillCheckInput) -> Any:
+        checked = await handle_skill_check(input)
+        return _Noted(checked.model_dump(mode="json") | {"degraded": ["check: partial"]})
+
+    monkeypatch.setitem(HANDLERS, "skill.check", (SkillCheckInput, partial_check))
+    assert _save() == 0
+    plan = capsys.readouterr()
+    assert (plan.out, plan.err) == (plain.out, "degraded: check: partial\n")
+    assert _save("--json") == 0
+    printed = capsys.readouterr()
+    assert printed.err == ""
+    assert json.loads(printed.out)["check"]["degraded"] == ["check: partial"]
+
+    async def partial_save(input: SkillSaveInput) -> Any:
+        saved = await handle_skill_save(input)
+        return _Noted(saved.model_dump(mode="json") | {"degraded": ["save: partial"]})
+
+    monkeypatch.setitem(HANDLERS, "skill.save", (SkillSaveInput, partial_save))
+    assert _save("--apply") == 0
+    saved = capsys.readouterr()
+    assert saved.out.startswith("saved team/deploy-rules revision 1 as a draft")
+    # The save's answer is the one printed: the render's note is not repeated.
+    assert saved.err == "degraded: save: partial\n"
 
 
 @pytest.mark.parametrize("missing", ["skill.check", "skill.save"])

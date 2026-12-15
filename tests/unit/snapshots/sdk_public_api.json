@@ -464,6 +464,10 @@
               "body",
               "options"
             ],
+            "rename_plan": [
+              "body",
+              "options"
+            ],
             "repo_add": [
               "body",
               "options"
@@ -489,6 +493,10 @@
               "options"
             ],
             "repo_remove": [
+              "body",
+              "options"
+            ],
+            "repo_remove_all": [
               "body",
               "options"
             ],
@@ -578,6 +586,10 @@
               "options"
             ],
             "delete": [
+              "body",
+              "options"
+            ],
+            "document_rules_set": [
               "body",
               "options"
             ],
@@ -1055,6 +1067,10 @@
               "options"
             ],
             "delete": [
+              "body",
+              "options"
+            ],
+            "draft_decide": [
               "body",
               "options"
             ],
@@ -2131,6 +2147,10 @@
         "run": {
           "class": "RunOps",
           "methods": {
+            "active": [
+              "body",
+              "options"
+            ],
             "begin": [
               "body",
               "options"
@@ -2152,6 +2172,10 @@
               "options"
             ],
             "list": [
+              "body",
+              "options"
+            ],
+            "progress": [
               "body",
               "options"
             ],
@@ -2677,6 +2701,16 @@
           "pr_number",
           "top_k"
         ],
+        "rename_plan": [
+          "name",
+          "new_name",
+          "symbol_id",
+          "changed_paths",
+          "include_mentions",
+          "offset",
+          "format",
+          "namespace"
+        ],
         "repos": [
           "org"
         ],
@@ -2930,7 +2964,8 @@
           "query",
           "category",
           "top_k",
-          "with_outcome_only"
+          "with_outcome_only",
+          "namespaces"
         ],
         "record": [
           "category",
@@ -2951,7 +2986,8 @@
           "valid_at",
           "files",
           "source_resource_id",
-          "source_class"
+          "source_class",
+          "answered_via"
         ]
       }
     },
@@ -3284,7 +3320,9 @@
           "source_modified_at",
           "expected_revision",
           "derived_from",
-          "replaces"
+          "replaces",
+          "change_note",
+          "expected_draft_sha256"
         ],
         "bulk_add": [
           "entries",
@@ -3376,7 +3414,10 @@
           "mine",
           "holds_hidden_text",
           "hidden_not_checked",
-          "exclude_replaced"
+          "exclude_replaced",
+          "has_open_draft",
+          "my_drafts",
+          "protected"
         ],
         "outline": [
           "source_uri",
@@ -3444,7 +3485,9 @@
           "source_modified_at",
           "expected_revision",
           "derived_from",
-          "replaces"
+          "replaces",
+          "change_note",
+          "expected_draft_sha256"
         ],
         "wait_for_ingest": [
           "ingestion_id",
@@ -4266,6 +4309,18 @@
     "run": {
       "class": "RunClient",
       "methods": {
+        "active": [
+          "namespaces",
+          "repos",
+          "states",
+          "mine",
+          "actors",
+          "clients",
+          "task_id",
+          "closed_within_seconds",
+          "stuck_idle_seconds",
+          "limit"
+        ],
         "begin": [
           "goal",
           "user_request",
@@ -4280,7 +4335,13 @@
           "metadata",
           "budget_usd",
           "budget_seconds",
-          "requirements"
+          "requirements",
+          "repo",
+          "branch",
+          "head_sha",
+          "base_commit",
+          "task_id",
+          "presence"
         ],
         "compare_revisions": [
           "key",
@@ -4307,7 +4368,8 @@
           "reflection",
           "retain",
           "used_versions",
-          "summary"
+          "summary",
+          "checks"
         ],
         "get": [
           "run_id"
@@ -4332,6 +4394,20 @@
           "q",
           "served_key",
           "served_kind"
+        ],
+        "progress": [
+          "run_id",
+          "doing",
+          "turn_open",
+          "waiting",
+          "signal_seq",
+          "last_action",
+          "repo",
+          "branch",
+          "head_sha",
+          "base_commit",
+          "task_id",
+          "checks"
         ],
         "reliance": [
           "run_id",

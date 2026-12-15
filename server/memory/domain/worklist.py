@@ -210,6 +210,18 @@ KINDS: tuple[Kind, ...] = (
         listing_role="writer",
     ),
     Kind(
+        kind="suite_draft",
+        reason=(
+            "An agent filed a draft case for the regression suite, and nobody has taken or "
+            "dismissed it. A draft is in no revision of the suite until an admin publishes "
+            "a case under its id; an admin who dismisses it ends the wait too."
+        ),
+        settle_op="knowledge.suites.publish",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
         kind="correction",
         reason=(
             "The correction stopped before it ended, or ended with a change plan that waits "
@@ -373,7 +385,8 @@ class Entry:
     text of the thing it names."""
 
     kind: str
-    # What waits: `memory`, `document`, `definition`, `skill`, `report` or `correction`.
+    # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report` or
+    # `correction`.
     target_kind: str
     target_key: str
     # '-' when the target has no agent.

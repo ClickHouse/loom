@@ -4,7 +4,8 @@ One row per (org, namespace, plane), kept at the max write time, fed by the
 ClickHouse client after every INSERT into a plane table and flushed from an
 in-process buffer; `last_writes` reads them. Where the server has a Keeper, a namespace's
 last write is also one key of `loom.namespace_write_keys`, for read-your-writes on
-any replica (`written_within`).
+any replica (`written_within`), and so is the time its identity decisions last changed
+(`identity_keys_within`).
 """
 
 from __future__ import annotations
@@ -222,6 +223,43 @@ async def land_key(org: str, namespace: str, *, ch: _CHClient | None = None) -> 
         )
     finally:
         query_tag_var.reset(tag)
+
+
+def _identity_key(org: str, namespace: str) -> str:
+    """The key of a namespace's identity decisions: a read whose namespace's key landed
+    within the window reads decisions with sequential consistency."""
+    return f"identity{_SEP}{org}{_SEP}{namespace}"
+
+
+async def land_identity_key(org: str, namespace: str, *, ch: _CHClient | None = None) -> None:
+    """(org, namespace)'s identity decisions change now: its identity key is set, before
+    the decision rows are inserted. Raises, unlike `land_key`: a decision a read on
+    another replica could miss is never answered."""
+    from server.core.ch import query_tag_var
+
+    tag = query_tag_var.set(KEY_QUERY_TAG)
+    try:
+        ch = ch or _default_client()
+        await ch.execute(_KEY_INSERT, {"key": _identity_key(org, namespace)})
+    finally:
+        query_tag_var.reset(tag)
+
+
+async def identity_keys_within(
+    org: str, namespaces: list[str], window_s: float, *, ch: _CHClient | None = None
+) -> frozenset[str]:
+    """Those of `namespaces` whose identity key landed within the last `window_s`
+    seconds, by the server's clock: one Keeper read for all of them."""
+    if not namespaces:
+        return frozenset()
+    ch = ch or _default_client()
+    by_key = {_identity_key(org, ns): ns for ns in namespaces}
+    rows = await ch.query_all(
+        f"SELECT key FROM {KEYS_TABLE} WHERE key IN {{keys:Array(String)}} "
+        "AND last_write >= now64(3) - toIntervalMillisecond({ms:UInt32})",
+        {"keys": list(by_key), "ms": int(window_s * 1000)},
+    )
+    return frozenset(by_key[str(r["key"])] for r in rows if str(r["key"]) in by_key)
 
 
 def pending() -> dict[tuple[str, str, str], datetime]:

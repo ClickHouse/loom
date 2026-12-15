@@ -1,7 +1,8 @@
-"""A user erasure's `entity_names.prune` on a live ClickHouse: the alias map rows and the
-one-time pass's entries of the names only the user's rows held go, every version; a
-mention mapped onto one of them is mapped as itself; a name another writer's row or a
-person's decision holds stays, with that writer's join. Skips without LOOM_CH_HOST."""
+"""A user erasure's `entity_names.prune` on a live ClickHouse: the alias map rows, the
+blocking keys and the one-time pass's entries of the names only the user's rows held go,
+every version; a mention mapped onto one of them is mapped as itself; a name another
+writer's row or a person's decision holds stays, with that writer's join. Skips without
+LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -73,6 +74,8 @@ async def _seed(ch: Any, ch_client: Any, org: str) -> None:
         ch, org, ("ada lovelace", "ada lovelace"), ("ada", "ada lovelace"), ("shared", "shared")
     )
     await _map(ch, org, ("grace", "grace"))
+    keyed = ["ada lovelace", "ada", "shared", "grace"]
+    await entity_identity.insert_keys(ch, entity_identity.key_rows(org, "ns", keyed))
     await _decision(ch, org, "upgrade_separated", "ada lovelace", "lovelace")
     # a person's decision keeps `grace`, which only alice's rows hold
     await _decision(ch, org, "not_entity", "grace", "")
@@ -114,6 +117,12 @@ async def test_prune(ch: Any, ch_client: Any) -> None:
         params={"org": org},
     )
     assert raw == {"n": 0}  # every version
+    keyed = await ch.query_all(
+        "SELECT DISTINCT name FROM loom.entity_name_keys WHERE org = {org:String} "
+        "ORDER BY name" + _SEQ,
+        params={"org": org},
+    )
+    assert [r["name"] for r in keyed] == ["ada", "grace", "shared"]
     kinds = await ch.query_all(
         "SELECT DISTINCT toString(kind) AS kind FROM loom.entity_decisions "
         "WHERE org = {org:String}" + _SEQ,

@@ -79,6 +79,18 @@ OP_POINTERS: dict[str, tuple[tuple[str, str], ...]] = {
     "code.symbol": (("code.repo_group.list", _GROUP_SOURCE),),
 }
 
+# The arguments a `loom_op` help row names although the listed schema leaves them out, by
+# op: each is a field of the op's input model marked `MCP_HIDDEN`. A skill or guide that
+# tells an agent to pass a hidden argument adds it here.
+HELP_ONLY_ARGS: dict[str, tuple[str, ...]] = {
+    "knowledge.get": ("known_as_of", "revision"),
+    "knowledge.search": ("known_as_of",),
+    "memory.ask": ("known_as_of",),
+    "memory.get": ("version",),
+    "memory.history": ("since", "until", "cursor"),
+    "memory.list": ("known_as_of", "cursor"),
+}
+
 
 TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.set": (
@@ -342,7 +354,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "For a page built from other documents, send `derived_from`: each source's "
         "`source_uri` and the `revision` knowledge.synthesize's `cited_chunks` gave, "
         "and Loom marks the page when one changes. To clear the mark, rebuild naming each "
-        "source's new revision. Omitted keeps the stored list; `[]` clears it."
+        "source's new revision. Omitted keeps the stored list; `[]` clears it. "
+        "Send `change_note`: what your write changes and why, for the people who review it. "
+        "A document a person protected answers 423 `document_protected`: leave it and tell "
+        "the user what you would change. Under Agent drafts the answer is `outcome: draft`: "
+        "your edit waits for a person, and a next edit sends `expected_draft_sha256`."
     ),
     "knowledge.restore": (
         "WHAT: Undo a knowledge.delete or knowledge.bulk_delete: the deleted revision "
@@ -1998,6 +2014,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "consume the touched symbols through an HTTP route, IDL type or published package "
         "(a lower bound)."
     ),
+    "code.rename_plan": (
+        "Rename a symbol: a git-apply diff of every reference the index binds, plus what it "
+        "could not bind.\n\n"
+        "`verdict` `complete`: the diff holds every code reference; `review_unresolved`: "
+        "apply, then fix each `unresolved` site per `next_steps`; else `capped` or a refusal. "
+        "Apply with `patch_command`; if it fails, pipe each page's `diff` to `apply`, paging "
+        "by `next_offset`. Run `local_check` after."
+    ),
     "code.outcome": (
         "Tell loom what you did with a code answer, by its trace_run_id: "
         "'used_in_answer', 'opened_file' (targets = the paths), "
@@ -2221,6 +2245,15 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "WHEN NOT: Waiting on a person or an external event with no date — "
         "task.block."
     ),
+    "run.active": (
+        "WHAT: The active runs (coding sessions and SDK runs) of `namespace` and the "
+        "`namespaces` you name, each with its state (working, waiting_on_person, stuck "
+        "or unknown), the reason and since when, repository, branch, last activity and "
+        "checks; your own runs first. Filter by states, mine, actors, clients, repos or "
+        "task_id; closed_within_seconds adds runs closed since.\n"
+        "WHEN: You orchestrate runs and poll which wait on a person or are stuck.\n"
+        "WHEN NOT: A coding session does not need it. One run in full — run.get."
+    ),
     "inbox.list": (
         "WHAT: The inboxes in an org you can see: owner agent and namespace, "
         "who may post, accepted disclosure levels, lease defaults.\n"
@@ -2302,9 +2335,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "structure (usage_heuristic), each with source samples and their job ids (a source a "
         "later write or delete replaced is judged by none); "
         "document checks (broken and unusable anchors, broken Markdown links to Loom "
-        "documents, built-from sources gone, repositories whose marks were mostly confirmed), "
-        "each naming documents and `sections`; `finding` with `sample_cursor` pages one "
-        "finding's every place; "
+        "documents, built-from sources gone, repositories whose marks were mostly confirmed, "
+        "near-duplicate sections, and sections or documents over their size budgets: "
+        "`document_budget_bytes`, `section_budget_bytes`), each naming documents and "
+        "`sections`; `finding` with `sample_cursor` pages one "
+        "finding's every place; `check_texts` checks a checkout's Markdown files against a "
+        "repository's trunk index and answers `check_results` alone, storing nothing; "
         "namespace.audit's document-shaped memory findings. `skipped` names sections not "
         "read; their fields are null or empty, not zero."
     ),
@@ -2671,7 +2707,8 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
         "`epistemic` distinguishes exact and lower-bound results. "
         "Grep before deleting or renaming when `risk` is 'unknown'. Empty results carry a "
         "`verdict` and `paths_seen` classifies touched paths. Pass `pr_number` for an open PR. "
-        "`repo_group` adds `cross_repo`, the group's repositories that consume it."
+        "`repo_group` adds `cross_repo`, the group's repositories that consume it. "
+        "For a rename, call code.rename_plan."
     ),
     # Every save / don't-save / revision / TTL sentence is the core text; the
     # chat confirmation habit goes: the coding client shows the tool result

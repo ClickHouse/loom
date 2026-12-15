@@ -677,6 +677,65 @@ def test_notes_lists_ignored_fields_then_degraded_entries() -> None:
         assert cli_output.notes(other) == [] and cli_output.ignored_line(other) == ""
 
 
+def test_print_notes_prints_each_line_once_after_the_output(monkeypatch) -> None:
+    """Fails when a line two answers share is printed twice, when `None` or an answer
+    with neither key prints a line, when a note goes to standard output, or when standard
+    output is not flushed before the first note: with both streams on one terminal the
+    notes would come before the text they follow."""
+    events: list[str] = []
+
+    class Out(io.StringIO):
+        def flush(self) -> None:
+            events.append("flushed")
+
+    class Err(io.StringIO):
+        def write(self, text: str) -> int:
+            events.append("note")
+            return super().write(text)
+
+    out, err = Out(), Err()
+    monkeypatch.setattr("sys.stdout", out)
+    monkeypatch.setattr("sys.stderr", err)
+    first = {"ignored_args": ["zz_field"], "degraded": ["zz_part", "first"]}
+    cli_output.print_notes(first, None, {"rows": []}, {"degraded": ["zz_part", "second"]})
+    assert err.getvalue().splitlines() == [
+        "not applied by the server: zz_field",
+        "degraded: zz_part",
+        "degraded: first",
+        "degraded: second",
+    ]
+    assert out.getvalue() == "" and events[0] == "flushed"
+    cli_output.print_notes(None, {})
+    assert len(err.getvalue().splitlines()) == 4
+
+
+def test_print_note_lines_prints_each_line_once_in_order(monkeypatch) -> None:
+    """Fails when a line that two pages share is printed twice, when the order of the
+    lines changes, when a line goes to standard output, or when standard output is not
+    flushed before the first line: a command that reads pages keeps their lines and
+    prints them with this after its last page."""
+    events: list[str] = []
+
+    class Out(io.StringIO):
+        def flush(self) -> None:
+            events.append("flushed")
+
+    class Err(io.StringIO):
+        def write(self, text: str) -> int:
+            events.append("note")
+            return super().write(text)
+
+    out, err = Out(), Err()
+    monkeypatch.setattr("sys.stdout", out)
+    monkeypatch.setattr("sys.stderr", err)
+    pages = [["degraded: b", "degraded: a"], [], ["degraded: a", "degraded: c", "degraded: b"]]
+    cli_output.print_note_lines(line for page in pages for line in page)
+    assert err.getvalue().splitlines() == ["degraded: b", "degraded: a", "degraded: c"]
+    assert out.getvalue() == "" and events[0] == "flushed"
+    cli_output.print_note_lines([])
+    assert len(err.getvalue().splitlines()) == 3
+
+
 def test_leftover_tokens_of_a_command_that_declares_an_op_are_typed(capsys) -> None:
     """Fails when a command that declares its op gets its leftover tokens untyped, when a
     command that declares none takes them, or when a bad token passes."""

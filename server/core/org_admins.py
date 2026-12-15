@@ -212,6 +212,14 @@ async def _insert_admin(
     await get_client().insert("loom.org_admins", [dict(zip(CH_COLUMNS, row, strict=True))])
 
 
+async def cell_admins(org: str) -> set[str]:
+    """The subjects holding a live org admin row of `org`, on a cell."""
+    rows = await pg.fetch(
+        "SELECT subject FROM loom.org_admins WHERE org = $1 AND revoked_at IS NULL", org
+    )
+    return {str(r["subject"]) for r in rows}
+
+
 async def is_admin(org: str, subject: str) -> bool:
     """Whether `subject` holds a live org admin row of `org`. A Postgres deployment with no
     router has none."""

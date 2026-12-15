@@ -5,7 +5,7 @@ entity-overlap neighbours. Outputs are `MemoryRow`s or plain row dicts.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -23,7 +23,7 @@ from server.identity.domain.read_scope import (
 )
 from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.capture_review import SIBLING_SUFFIX
-from server.memory.domain.delete_marks import DELETE_VERSION_TRACE
+from server.memory.domain.delete_marks import DELETE_VERSION_TRACE, TRACE_BODY_SQL
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.identity_columns import IdentityColumn
@@ -1000,34 +1000,38 @@ async def served_heads_holding(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The live, served row of each `(memory_key, content_sha256)` pair of `said` that some
-    identity of the namespace holds, one row a pair (the namespace's own row first): its
-    key, stored hash, `agent` and `memory_id`, with no value. ClickHouse's rows under
-    either authority."""
+    identity of the namespace holds, and of each key of `said` a row that stores no hash
+    (`content_sha256` '' or the column's '0', read as ''), one row each (the namespace's
+    own row first): its key, stored hash, `agent`, `memory_id` and `version`, with no
+    value. ClickHouse's rows under either authority."""
     pairs = sorted(set(said))
     if not pairs:
         return []
+    keys = sorted({key for key, _ in pairs})
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT memory_key, content_sha256, agent, memory_id
+        SELECT memory_key, if(content_sha256 IN ('', '0'), '', toString(content_sha256)) AS sha,
+               agent, memory_id, version
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND memory_key IN {{keys:Array(String)}}
-          AND (memory_key, content_sha256) IN {{pairs:Array(Tuple(String, String))}}
+          AND ((memory_key, content_sha256) IN {{pairs:Array(Tuple(String, String))}}
+               OR content_sha256 IN ('', '0'))
           AND {served_status_sql()} AND tombstoned_at IS NULL
-        ORDER BY memory_key, content_sha256, (agent, user_id, session_id) = ('-', '-', '-') DESC
-        LIMIT 1 BY memory_key, content_sha256
+        ORDER BY memory_key, sha, (agent, user_id, session_id) = ('-', '-', '-') DESC
+        LIMIT 1 BY memory_key, sha
         LIMIT {{n:UInt32}}
         """,
         params={
             "org": org,
             "ns": namespace,
-            "keys": sorted({key for key, _ in pairs}),
+            "keys": keys,
             "pairs": pairs,
-            "n": len(pairs),
+            "n": len(pairs) + len(keys),
         },
     )
     for r in rows:
-        r["content_sha256"] = hash_text(r.get("content_sha256"))
+        r["content_sha256"] = hash_text(r.pop("sha"))
     return rows
 
 
@@ -1441,13 +1445,17 @@ async def find_related_by_entities(
     scope: ReadFilters,
     top_k: int = 10,
     min_overlap: int = 1,
+    groups: Callable[[list[str]], Awaitable[list[list[str]]]] | None = None,
     ch: _CHClient | None = None,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     """Return (source_entities, related_rows) for `memory.related`.
 
     Two-step query: first fetch the source row's entities, then scan
     the namespace for active rows that intersect the source entities,
-    ranked by overlap count desc.
+    ranked by overlap count desc. `groups` maps the source entities to the stored
+    names a row may share, one group per entity (its cluster in the namespace's
+    identity): a row shares a group once, whichever of its names it holds. Without it
+    each source entity is its own group.
 
     Returns:
       - source_entities: the entity list on the source row (may be []
@@ -1491,6 +1499,9 @@ async def find_related_by_entities(
     source_entities: list[str] = list(source.get("entities") or [])
     if not source_entities:
         return ([], [])
+    shared = await groups(source_entities) if groups else [[e] for e in source_entities]
+    if not shared:
+        return (source_entities, [])
 
     # Rank on the columns that rank. The namespace scan reads `entities` (and
     # the key columns) for every candidate (about 1.4 MB), and the excerpts of
@@ -1500,7 +1511,8 @@ async def find_related_by_entities(
     related_params: dict[str, Any] = {
         "org": identity.org,
         "ns": identity.namespace,
-        "ents": source_entities,
+        "ents": list(dict.fromkeys(n for g in shared for n in g)),
+        "groups": shared,
         "key": memory_key,
         "min_overlap": int(min_overlap),
         "top_k": int(top_k),
@@ -1514,7 +1526,7 @@ async def find_related_by_entities(
             memory_type,
             version,
             arrayIntersect(entities, {{ents:Array(String)}}) AS shared_entities,
-            length(arrayIntersect(entities, {{ents:Array(String)}})) AS overlap_count
+            arrayCount(g -> hasAny(entities, g), {{groups:Array(Array(String))}}) AS overlap_count
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
@@ -1523,7 +1535,8 @@ async def find_related_by_entities(
           AND sensitivity != 'high'
           AND memory_key != {{key:String}}
           AND hasAny(entities, {{ents:Array(String)}})
-          AND length(arrayIntersect(entities, {{ents:Array(String)}})) >= {{min_overlap:UInt32}}
+          AND arrayCount(g -> hasAny(entities, g), {{groups:Array(Array(String))}})
+              >= {{min_overlap:UInt32}}
           {related_scope}
         ORDER BY overlap_count DESC, created_at DESC
         LIMIT {{top_k:UInt32}}
@@ -1651,7 +1664,7 @@ def _content_where(
         where.append("startsWith(memory_key, {prefix:String})")
         params["prefix"] = key_prefix
     if source_trace is not None:
-        where.append("source_trace = {st:String}")
+        where.append(f"{TRACE_BODY_SQL} = {{st:String}}")
         params["st"] = source_trace
     if tag_filter is not None:
         where.append(tag_where(tag_filter, params))

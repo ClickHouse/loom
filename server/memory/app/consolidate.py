@@ -36,7 +36,7 @@ from server.memory.api.models_admin import (
     MemoryConsolidateResult,
 )
 from server.memory.api.models_common import _Identity
-from server.memory.app import blacklist_guard, suite_holds
+from server.memory.app import blacklist_guard, identity, suite_holds
 from server.memory.app.drops import record_drop
 from server.memory.app.for_file import value_text
 from server.memory.app.provenance import writer_actor
@@ -57,6 +57,7 @@ from server.memory.domain.sensitivity import (
 from server.memory.store import vector_index as memory_vector_index
 from server.memory.store.pg_memory import AdmissionContendedError, MemoryErased
 from server.memory.store.rows import next_version
+from server.observability import degradations
 from server.observability.genai import staged
 from server.settings import settings
 from server.settings.budgets import llm_max_tokens
@@ -545,18 +546,33 @@ def _cos(a: list[float], b: list[float]) -> float:
     return dot / (na * nb)
 
 
-def _cluster_rows(rows: list[dict[str, Any]], threshold: float) -> list[list[dict[str, Any]]]:
+def _entities_of(row: Mapping[str, Any], names: identity.EntityIdentity | None) -> set[str]:
+    """The entities a row names, each as its cluster's display name and hidden ones left
+    out, so two rows naming one entity under two names share it; as written without
+    `names`."""
+    written = row.get("entities") or []
+    if names is None:
+        return set(written)
+    return {names.display(n) for n in written if not names.hidden(n)}
+
+
+def _cluster_rows(
+    rows: list[dict[str, Any]],
+    threshold: float,
+    names: identity.EntityIdentity | None = None,
+) -> list[list[dict[str, Any]]]:
     """Greedy single-link agglomeration: each row joins the first cluster whose
-    seed it's close to, else starts a new singleton."""
+    seed it's close to, else starts a new singleton. Entity overlap is read through
+    the namespace's identity `names`."""
     clusters: list[list[dict[str, Any]]] = []
     for row in rows:
-        row_entities = set(row.get("entities") or [])
+        row_entities = _entities_of(row, names)
         merged_into = False
         for cluster in clusters:
             seed = cluster[0]
             if not _consolidation_compatible(row, seed):
                 continue
-            seed_entities = set(seed.get("entities") or [])
+            seed_entities = _entities_of(seed, names)
             # Require entity overlap OR very-high similarity, so memories that
             # merely share vocabulary don't merge.
             sim = _cos(list(row["embedding"]), list(seed["embedding"]))
@@ -1111,6 +1127,17 @@ async def _left_alone(
     return True
 
 
+async def _names(input: MemoryConsolidateInput, ch: Any) -> identity.EntityIdentity | None:
+    """The namespace's identity, which the clustering reads entity overlap through; None
+    (the names as written) when it cannot be read."""
+    try:
+        return await identity.namespace_mapping(input.org, input.namespace, ch=ch)
+    except Exception as e:  # noqa: BLE001 — a merge clusters by the names as written
+        degradations.partial("memory.consolidate", "identity_unavailable", e)
+        log.warning("memory.consolidate: identity unread (%s); names as written", e)
+        return None
+
+
 @staged("consolidate_merge")
 async def handle_memory_consolidate(
     input: MemoryConsolidateInput,
@@ -1155,7 +1182,7 @@ async def handle_memory_consolidate(
     if len(rows) < 2:
         return out
 
-    clusters = _cluster_rows(rows, float(input.similarity_threshold))
+    clusters = _cluster_rows(rows, float(input.similarity_threshold), await _names(input, ch))
     merge_clusters = [c for c in clusters if len(c) >= 2]
     out.clusters_found = len(merge_clusters)
     if not merge_clusters:

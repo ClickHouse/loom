@@ -20,6 +20,7 @@ from loom import cli, cli_agent_use
 
 from server.cli.login import SDK_COMMANDS
 from server.code.domain.clients import CLIENT_IDS
+from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.test_cli_curator import _wired
 
 
@@ -147,6 +148,19 @@ def test_json_prints_the_answer_as_served(wired, capsys) -> None:
     wired(REPORT)
     code, out, _ = _run(capsys, "--org", "acme", "--json")
     assert code == 0 and json.loads(out) == REPORT
+
+
+def test_the_report_prints_the_servers_notes_on_standard_error(wired, capsys) -> None:
+    """Fails when the report is printed without what the answer says the server did not
+    apply or could not read, when the notes change the report, or when `--json`, whose
+    answer holds both keys, prints them a second time."""
+    server = wired(REPORT)
+    plain = _run(capsys, "--org", "acme")
+    assert (plain[0], plain[2]) == (0, "")
+    server.reply = REPORT | NOTED
+    assert _run(capsys, "--org", "acme") == (0, plain[1], NOTES)
+    code, out, err = _run(capsys, "--org", "acme", "--json")
+    assert (code, err) == (0, "") and json.loads(out) == REPORT | NOTED
 
 
 def test_a_scope_too_big_prints_the_servers_detail_and_exits_1(wired, capsys) -> None:

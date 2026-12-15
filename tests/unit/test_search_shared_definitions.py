@@ -194,6 +194,7 @@ async def test_the_check_runs_after_the_last_pool_and_before_fusion(
         sub_queries=[],
         set_expansion_phrases=[],
         effective_entity_filter=None,
+        entity_filter_by_ns={},
         resolved_dates=None,
     )
     await handler._run_retrieval_stages(ctx, None, None, None, None, None)  # type: ignore[arg-type]

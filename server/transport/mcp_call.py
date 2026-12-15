@@ -95,7 +95,13 @@ from server.transport.mcp_identity import (
     note_default_namespace,
 )
 from server.transport.mcp_ledger import batch_allows_row, emit_token_refusal
-from server.transport.mcp_op import TOOLS_BY_NAME, UNKNOWN_OP, hidden_refusal, is_hidden
+from server.transport.mcp_op import (
+    TOOLS_BY_NAME,
+    UNKNOWN_OP,
+    hidden_refusal,
+    is_hidden,
+    person_field_refusal,
+)
 from server.transport.mcp_outcome import (
     _emit_success,
     _handler_failed,
@@ -448,7 +454,7 @@ async def _call_tool(
 
     target = await _authorize_call(req_id, op, input_obj, arguments, auth, request_id)
     if isinstance(target, dict):
-        return target  # AUTH_INSUFFICIENT — nothing below (limiter, handler) runs
+        return target  # AUTH_INSUFFICIENT or OP_NOT_ON_MCP — nothing below runs
     input_obj = gates.with_target(op, input_obj, target)
 
     # The resolved tenant the telemetry and post-handler rows name, as HTTP's
@@ -719,7 +725,7 @@ async def _resolve_connection_tool(
     refused = _assistant_refusal(req_id, name, auth)
     if refused is not None:
         return refused
-    # The roster carries the plane searches the other listings hide in favour of
+    # The roster carries `memory.search`, which the other listings hide in favour of
     # `loom_search`: an investigation reads one plane at a time.
     tool = await _resolve_tool(req_id, name, auth, client_name, toolset, allow_hidden=True)
     if not isinstance(tool, dict):
@@ -1146,8 +1152,10 @@ async def _authorize_call(
     leaves comes after the namespace rate tier (`_admission_refusal`). Returns the
     target, or the refusal
     response: AUTH_INSUFFICIENT (a code/tracker index says how to get in),
-    IDENTITY_INCOMPLETE, WRONG_CELL, ORG_SUSPENDED or ORG_NOT_FOUND. Any other error
-    propagates, a LoomServerError ledgered first."""
+    IDENTITY_INCOMPLETE, WRONG_CELL, ORG_SUSPENDED or ORG_NOT_FOUND, and for an admitted
+    caller OP_NOT_ON_MCP when the call gives a field only a person may give
+    (`_person_field_refusal`). Any other error propagates, a LoomServerError ledgered
+    first."""
     from server.core.errors import IdentityIncompleteError
 
     try:
@@ -1174,7 +1182,27 @@ async def _authorize_call(
         # against the server, then answered as raised.
         _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
         raise
-    return target
+    return _person_field_refusal(req_id, op, input_obj, arguments, request_id) or target
+
+
+def _person_field_refusal(
+    req_id: Any, op: Operation, input_obj: BaseModel, arguments: dict[str, Any], request_id: str
+) -> dict[str, Any] | None:
+    """OP_NOT_ON_MCP for a call that gives a field only a person may give
+    (`Operation.person_fields`), naming the fields; None for any other call. Checked once
+    the caller is authorized, so an unauthorized one is told that first."""
+    if op.person_fields is None or not (fields := op.person_fields(input_obj)):
+        return None
+    body = person_field_refusal(op.name, fields)
+    _emit_refused(op.name, arguments, error_code="OP_NOT_ON_MCP", request_id=request_id)
+    return _ok(
+        req_id,
+        {
+            "content": [{"type": "text", "text": f"{body['error']}; instead: {body['instead']}"}],
+            "isError": True,
+            "structuredContent": body,
+        },
+    )
 
 
 def _emit_refused(

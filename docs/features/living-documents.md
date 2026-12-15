@@ -5,8 +5,9 @@ track of that code: when a trunk commit changes it, Loom marks the section, and 
 of the section says so. This page covers what a reader is told: the fields of a search hit
 and of `knowledge.get`, the note, how a stale section ranks, what a caller who cannot read
 the repository sees, where the text is fixed, which sections describe a file, the list
-of stale documents and the dashboard's views of them. Needs the anchor worker, on by
-default (`LOOM_CODE_DOC_ANCHORS_ENABLED`), and the repository in the
+of stale documents and the dashboard's views of them; and how a person
+[protects documents](#protected-documents) from agents' changes. Needs the anchor worker,
+on by default (`LOOM_CODE_DOC_ANCHORS_ENABLED`), and the repository in the
 [code index](./code-index/repositories.md).
 
 ## What a search hit says
@@ -931,30 +932,34 @@ With the documents off, it shows what turning them on does, the repository's
 `enable_effects` as served. A maintainer turns them on with **Turn on repository
 documents**, which asks with that sentence and keeps the stored paths and link template,
 and anyone else is told to ask an admin. A repository whose remote names no host, owner
-and name cannot have them on and shows neither. A namespace's settings hold **Automatic
-anchors** and **Documents here describe repository** for its own documents, with the
-chosen repository's exclusions shown read-only.
+and name cannot have them on and shows neither. A namespace's settings, and a collection's
+**Document rules…**, hold **Automatic anchors** and **Documents here describe repository**
+for its own documents, with the chosen repository's exclusions shown read-only.
 
 ## The document check
 
 `knowledge.inspect` checks a namespace's documents for anchors and links that lead
-nowhere. Each check is a finding in `findings`, after the chunk checks, a clean one at
-`info` with count 0, and each place it found is in `sections`: the document, the
+nowhere, sections repeated across documents, and documents and sections too large to
+read in one go. Each check is a finding in `findings`, after the chunk checks, a clean
+one at `info` with count 0, and each place it found is in `sections`: the document, the
 section's address (`"(preamble)"` above the first heading, `""` for the whole document),
 a `detail` and, for a link, its `line`.
 
-| Code                   | Finds                                                                                                                                                                                                                                           |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `anchor_broken`        | An anchor resolving to nothing at the indexed head: a file or glob that matches no file (`missing`), a symbol whose definition is gone (`missing`), or a name with no definition or several (`unresolved`). A muted anchor is left out.         |
-| `anchor_invalid`       | An anchor declaration a write could not use, as it answered it in `anchor_warnings`: `bad_syntax`, `no_repository_scope`, `limit_exceeded` or `repository_unknown`.                                                                             |
-| `document_link_broken` | A Markdown link to a Loom document that does not exist for you: a relative path in a repository document or a Loom page, or `knowledge:<namespace>/<source_uri>`. A target you cannot read counts as missing. External links are never fetched. |
-| `derived_from_gone`    | A document built from a source that was deleted or is no longer available, until a write drops it from `derived_from`. The source is not named.                                                                                                 |
-| `anchor_precision_low` | A repository where, over 30 days, fewer than half of the closed marks of one anchor channel or one change kind were fixed in the text rather than confirmed. `repositories` names each such kind with the switch that turns it down.            |
+| Code                      | Finds                                                                                                                                                                                                                                           |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `anchor_broken`           | An anchor resolving to nothing at the indexed head: a file or glob that matches no file (`missing`), a symbol whose definition is gone (`missing`), or a name with no definition or several (`unresolved`). A muted anchor is left out.         |
+| `anchor_invalid`          | An anchor declaration a write could not use, as it answered it in `anchor_warnings`: `bad_syntax`, `no_repository_scope`, `limit_exceeded` or `repository_unknown`.                                                                             |
+| `document_link_broken`    | A Markdown link to a Loom document that does not exist for you: a relative path in a repository document or a Loom page, or `knowledge:<namespace>/<source_uri>`. A target you cannot read counts as missing. External links are never fetched. |
+| `derived_from_gone`       | A document built from a source that was deleted or is no longer available, until a write drops it from `derived_from`. The source is not named.                                                                                                 |
+| `anchor_precision_low`    | A repository where, over 30 days, fewer than half of the closed marks of one anchor channel or one change kind were fixed in the text rather than confirmed. `repositories` names each such kind with the switch that turns it down.            |
+| `near_duplicate_sections` | Sections of different documents whose stored embeddings are near-identical (at or above the embedder's calibrated duplicate threshold, 0.95 when uncalibrated), or whose text is the same. Sections under 400 characters are not compared.      |
+| `document_over_budget`    | A document written as text, or a repository's document, larger than `document_budget_bytes` (32768 by default) in UTF-8 bytes. Ingested files and synced pages are not measured.                                                                |
+| `section_over_budget`     | A section of such a document larger than `section_budget_bytes` (8192 by default) in UTF-8 bytes.                                                                                                                                               |
 
-A link is checked from the record a write or the anchor worker stores for the document's
-text: a document whose record is older than the links (written by an earlier release) or
-behind its text is counted in `skipped` as not checked, never as clean, and so are the
-links of a document past its first 500 and, for `anchor_broken` and
+A link or a size is checked from the record a write or the anchor worker stores for the
+document's text: a document whose record is older than the links or the sizes (written by
+an earlier release) or behind its text is counted in `skipped` as not checked, never as
+clean, and so are the links of a document past its first 500 and, for `anchor_broken` and
 `anchor_precision_low`, the repositories past the first 200 by id that the documents are
 scoped to. A link in a passage the original hid ([hidden text](./knowledge.md#hidden-text))
 is not checked: an agent is never shown it. A detail names an anchor as declared and its
@@ -965,7 +970,7 @@ state, never a code path, commit or author.
 document whose address is too long for a cursor, which `skipped` names), and passing it
 as `sample_cursor` with the same `finding` returns the next ones (422 `VALIDATION_FAILED`
 with `reason` `bad_cursor` for a cursor another finding answered, `unknown_finding` for a
-code that is not one of the five, `field_combination` for a cursor without `finding`).
+code that is not one of the eight, `field_combination` for a cursor without `finding`).
 With `source_uri` the checks cover that one document, and `anchor_precision_low` is not
 judged.
 
@@ -978,6 +983,429 @@ than the window, which never close and so are never judged.
 
 The dashboard's document card lists the checks under **Anchors and links**, each place
 by document and section.
+
+### Near duplicates and size budgets
+
+`near_duplicate_sections` lists its sections by group: each `sections` entry carries the
+`group` it belongs to, and its `detail` names the section of another document it repeats,
+with the cosine of the two (``near-identical to `b.md` › Setup (cosine 0.97)``) or
+``the same text as `b.md` › Setup``. A page never splits a group. Text found in 5 or
+more documents is shared boilerplate, such as a license footer: its group is listed
+once, its places carry `boilerplate: true`, and the finding does not count it. The rule
+reads the chunks' stored embeddings and calls no model; chunks embedded by another model
+than the server's are not compared, and `skipped` says how many documents hold some.
+Chunks of a passage the original hid ([hidden text](./knowledge.md#hidden-text)) are not
+compared either, nor counted in a section's 400 characters. Sections count as the same
+text when their stored text matches, hidden passages included.
+The full report compares up to 5,000 sections and otherwise skips the rule, saying so;
+`finding: near_duplicate_sections` compares up to 20,000, and past that `skipped` names
+the documents left out. A report of one document lists only that document's sections.
+`skipped` also says when more than 2,000 sections were candidates or more than 10,000
+texts are each in several documents; the count is then a floor.
+
+`document_budget_bytes` (1024 to 16777216) and `section_budget_bytes` (256 to 4194304) set
+the budgets for one call. A section's size is its body, from after its heading line to the
+next heading.
+
+Two switches keep a document out of these three checks, never out of the anchor and link
+checks:
+
+- `knowledge.update_metadata` with `check: false`, which holds across later writes,
+  mirror passes and syncs until `check: true`; the answer echoes `check`. The dashboard's
+  **Leave out of content checks**, on each place of a content finding, sends it.
+- `loom-check: false` in the document's frontmatter.
+
+### A branch's Markdown files: `check_texts`
+
+`check_texts` checks Markdown files a branch adds or changes before they reach the trunk.
+Each entry is a file's `repo`, `repo_path` and `content`, at most 50 entries and 1 MiB of
+UTF-8 text a call. Loom parses each text as the repository's mirror would and resolves its
+anchors and links against the trunk's indexed code, storing nothing. The answer holds
+`check_results` alone, one per entry in the order sent:
+
+- `known: false` when the repository is unknown to the server or you cannot read it,
+  which answer alike, and nothing else is checked;
+- `selected`: whether the repository's document paths select the file;
+- `indexed_commit`: the trunk commit the anchors resolved at;
+- `anchors`, each with `finding: "anchor_broken"` when it resolves to nothing there, a
+  glob's `glob_re2` and the `declared_path` of a file or `path#Name` anchor;
+- `warnings`: the declarations a write could not use (`anchor_invalid`);
+- `links_broken`: links to Loom documents that do not exist for you, with the
+  `target_path` a relative link resolves to.
+
+As in the stored check, a call reads the first 5,000 link targets in other namespaces and
+a text's first 500 links. A link past either is not checked, and `skipped` names the cut
+under `document_link_broken`.
+
+`check_texts` is sent without `source_uri`, `finding` and `sample_cursor` (422
+`VALIDATION_FAILED`, `reason: "field_combination"`). More than 1 MiB of text answers
+`check_texts_too_large`, and a `repo_path` that is not a repository's relative path
+answers `bad_repo_path` with the entry's `index`.
+
+### From a terminal: `loom docs check`
+
+`loom docs check` prints every finding with every place it names, with the stored
+session:
+
+```bash
+loom docs check --namespace team-arch            # a namespace's documents
+loom docs check --repo widgets                   # a repository's documents
+loom docs check docs/specs/auth.md --repo widgets # one document
+loom docs check --changed                        # the branch's Markdown files
+loom docs check --local docs/ README.md          # files at or under these paths
+```
+
+`--changed [<base>]` sends the Markdown files the branch adds or changes since its merge
+base with `<base>` (the checkout's trunk by default), and the untracked ones; `--local`
+the Markdown files at or under the paths. Both send them through `check_texts` in batches
+of 50 files within 1 MiB, and check `anchor_invalid`, `anchor_broken` and
+`document_link_broken` only. An anchor that names a file, glob or symbol the branch
+brings resolves after merge and does not count, nor does a link to a file the checkout
+holds. A file git ignores is not the branch's. Without the base, `--local` still checks
+and counts only the untracked files as the branch's for a symbol anchor.
+
+`--codes` names the findings that count, by default `anchor_broken`, `anchor_invalid`,
+`derived_from_gone` and `document_link_broken`; the others are printed and do not count.
+With `--changed` or `--local` it may name only the three codes those modes check. Under
+each finding, `note:` lines say what its rule did not check, such as documents whose
+parse record is older than the release, or a read cut at its bound.
+
+The command exits 0 when no finding of `--codes` counts and 1 when one does. It exits 2
+when the check could not run or a code of `--codes` was not checked: a usage error, a code
+`--changed` or `--local` does not check, a file over 1 MiB, an unknown repository, a base
+`--changed` cannot find, a refusal, or a server that does not support the check. `--json`
+prints the answers.
+
+In CI, check a pull request's Markdown with the full history, so the merge base is there.
+With only the SDK installed, the command is `python -m loom docs check`:
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0
+- run: pip install clickhouse-loom
+- run: python -m loom docs check --changed origin/${{ github.base_ref }}
+  env:
+    LOOM_BASE_URL: ${{ vars.LOOM_BASE_URL }}
+    LOOM_API_KEY: ${{ secrets.LOOM_API_KEY }}
+```
+
+### In the dashboard
+
+The Library's **Checks** button opens the document check of the namespace shown: links
+and anchors, the repositories' flag precision, and the content checks. Each finding lists
+its places, each opening its document, and **Load more** pages the rest. A check that did
+not run says `Not checked:` with the reason, never clean, and shared boilerplate is
+listed apart and not counted. **Leave out of content checks**, on each place of a content
+finding and in a document's preview, sends `check: false` for that document. A
+repository's card has **Check documents**, which runs the check of its trunk code
+namespace when pressed and links to the Library's Checks of that namespace.
+
+### Counted by the curator
+
+The curator's daily pass counts the document check with its other reports: each code is
+stored as `knowledge.<code>` in the pass's finding counts, which
+`namespace.findings_history` serves with the code's meaning. The curator runs only on
+shared memory namespaces whose curator mode is not `off`, so the daily counts never cover
+repository documents, collections or knowledge namespaces: check those with
+`loom docs check` on a schedule. The pass runs as no reader, so a daily count can differ
+from your own check. A link into another namespace counts as resolved whenever a document
+is at its target, where your check counts a link to a document you cannot read as broken.
+Flag precision is computed from the marks of every namespace, where your check uses the
+namespaces you read, so `anchor_precision_low` can be higher or lower.
+
+## Protected documents
+
+A person protects a document so that agents cannot change it: `knowledge.update_metadata`
+with `protected: true`.
+
+```json
+{ "source_uri": "doc://billing.md", "protected": true }
+```
+
+An agent's change of the document then answers **423** `LOCKED` with
+`reason: "document_protected"`, `protected_by`, `protected_at`, `refused_action` (the
+op's last segment, such as `upsert` or `delete`, or `confirm`) and `prefix` (the
+protected prefix that covers the document, null when none does), and stores nothing:
+
+```text
+knowledge.upsert refused: doc://billing.md is protected by dana (person); only a person can change it. Leave it as it is and tell the user what you would change. Don't look for another way to write it.
+```
+
+Every route an agent changes a document through is refused: new text (`knowledge.upsert`,
+`add`, an `ingest` job, which fails `document_protected`, and a `bulk_add` entry, which
+answers `refused` while the others are stored), `update_metadata` (a confirm included),
+`delete`, `restore`, `move` (from or to the document), `dedup_resolve` and
+`dataset_approve`. `knowledge.bulk_delete` and `knowledge.move` refuse the whole call when
+one of their documents is protected, naming up to ten in `source_uris`. The protection is
+kept through every later write, a person's move onto the address included, and on a
+deleted document, so an agent can neither restore it nor write a new document at its
+address. A person's writes, a source's sync, the repository mirror, `loom rechunk`, the
+hidden-text recheck, erasure, retention and namespace deletion are never refused.
+
+An agent's write whose `replaces` names a protected document, or one under a protected
+prefix, is refused the same way, since it would close the document's marks and serve it
+as replaced: `knowledge.upsert`, `add` and `update_metadata` answer 423 with
+`refused_action: "replaces"`, the protection of the document named and `declared`, the
+entry as sent, and a `bulk_add` entry answers `refused` with the same `reason`,
+`refused_action` and `declared`:
+
+```text
+knowledge.upsert refused: policies/retention.md is protected by dana (person), and only a person can mark it replaced. Leave it out of replaces and tell the user what your document replaces. Don't look for another way to replace it.
+```
+
+A document the page replaces already is not judged: sending the page's stored `replaces`
+again, as `knowledge.get` serves it, closes none of its marks.
+
+### Protected prefixes
+
+An administrator of a namespace protects every document under an address prefix, the
+ones written later included: `namespace.register` with `protected_prefixes`, at most 20
+prefixes of at most 1,024 characters each (`""` covers the whole namespace). The list
+replaces the stored one, and leaving it out keeps it. A prefix matches the start of a
+`source_uri`, case-sensitively; when several match, the longest one applies. An agent's
+change of a document under a prefix answers as for a protected document, and its
+create of one answers:
+
+```text
+Not created: documents under policies/ are protected (prefix set by dana (person)); tell the user what you would write. Don't look for another way to write it.
+```
+
+Under the prefix `""`, which covers the whole namespace, it names the namespace instead:
+`Not created: every document in docs is protected (set by dana (person)); ...`.
+
+`namespace.get` serves the prefixes in `document_rules.protected_prefixes`, each with
+`set_by` and `set_at`.
+
+### Settings that would close marks on protected documents
+
+Some settings close the marks of many documents at once: `namespace.register`
+`document_auto_anchors: false` or a changed `document_repo`, `code.repo.set_documents`
+turning automatic anchors off or excluding a path from them, and `knowledge.source.update`
+with a changed `repo`. When an agent changes one and a namespace it reaches has a
+protected prefix or a protected document, the call answers 423 `document_protected`,
+with `refused_action` naming the setting and no document, before anything is stored.
+When the agent cannot read that namespace, it answers 403 `AUTH_INSUFFICIENT`,
+`reason: "person_only"`, naming nothing of it. When the review settings of the
+namespaces it reaches cannot be read, it answers 503 `OVERLOADED`,
+`reason: "rules_unread"`, naming none of them.
+
+### Who sets and removes protection
+
+Only a person sets or removes a document's protection or a namespace's prefixes: a call
+over HTTP with a person's token. An agent's token, and any call over MCP whatever its
+token, answers 403 `AUTH_INSUFFICIENT` with `reason: "person_only"`
+(`Only a person can change protection. Tell the user.`). Both fields are hidden from MCP
+tools.
+
+| Case                                                                     | Answer                                                                                              |
+| ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| `protected: false` from neither protector nor admin, both checks read    | 403, `reason: "protection_owner"`, with `can_remove`                                                |
+| `protected: false` when a check cannot be read and none allows it        | 503 `BACKEND_UNAVAILABLE`, `retry_after_s: 1`; nothing is written                                   |
+| `protected: true` on a repository's document                             | 409 `PRECONDITION_FAILED`, `reason: "mirrored_from_repository"`: protect the file in the repository |
+| Turning protection on where the server does not require sign-in          | 422, `reason: "signed_out"`; on a single-user server, the user's own call is accepted               |
+| Turning protection on before every replica runs a build that enforces it | 503 `OVERLOADED`, `reason: "rollout_incomplete"`, `retry_after_s: 30`                               |
+| An agent's write whose namespace's review settings could not be read     | 503 `OVERLOADED`, `reason: "rules_unread"`, `retry_after_s: 5`; nothing is written                  |
+
+`knowledge.get` serves `protected`, `protected_by`, `protected_at` and, when a prefix
+covers the document, `protected_prefix`; a `knowledge.list` row carries them only for a
+protected document, and an `update_metadata` answer carries the first three. On a
+document written in Loom or uploaded, an agent's `write_note`, the notes of its marked
+sections, wherever they are served, and the file hook's edit lines say the document is
+protected and to tell the user. On a synced document they send the agent to fix it in its
+source, and the `write_note` adds that Loom's copy is protected. When a user erasure
+removed the protector, `protected_by` reads `<erased>`: the document stays protected, a
+refusal names no one, and only an admin of the namespace removes the protection. On a
+single-user server, `loom call` and the dashboard act as the user; any call over MCP
+acts as the user's agent.
+
+`knowledge.list` with `protected: true` keeps the documents protected one by one or
+under a protected prefix of their namespace, a mirrored source's copies under a prefix
+included: an agent lists what it must not write and tells the user what should change.
+It reads the namespaces' prefixes first, and answers 503 `rules_unread` when it cannot;
+it does not combine with `delimiter`. The dashboard's Library shows a lock on each
+protected document, and its **Protected only** filter sends this
+([dashboard](./dashboard.md#document-rules-and-protection)).
+
+### What protection does not stop
+
+Loom tells a person from an agent by the token alone: signing in, `loom login` and
+`--user-token` tokens are people; Standard and My coding agent tokens are agents. An
+agent that can run commands as you, in a shell holding your `loom login` session, acts
+as you, and neither protection nor Agent drafts stops it. Give agents their own tokens.
+`namespace.get` says so in `document_rules_note` when the caller's token writes as a
+person in a namespace with a protected prefix or document, or with Agent drafts on.
+`loom call` sends a protection change, a change of Agent drafts, a draft decision, a
+choice of the hidden passages agents read (`hidden_visible`), or a confirm of a protected
+document or one under Agent drafts, and `loom namespace set` a prefix change, only after
+asking at a terminal: from a shell with no terminal they send nothing and exit 2.
+
+A document's frontmatter `replaces` and `supersedes` are resolved when the document is
+parsed, after its write, and are not judged: an agent's document can name a protected
+one there, or a live one under Agent drafts.
+
+## Agent drafts
+
+A person turns on Agent drafts for a namespace so that agents' edits of its published
+documents wait for a person: `namespace.register` with `document_review: "agent_drafts"`
+(`"off"` turns it off). Only a person sets it, as protection ([who sets
+protection](#who-sets-and-removes-protection)): an agent's token or a call over MCP
+answers 403 `person_only` (`Only a person can change document review. Tell the user.`).
+Turning it on answers 503 `rollout_incomplete` until every replica runs a build that
+holds drafts. `namespace.get` serves it in `document_rules.document_review`, with
+`review_set_by` and `review_set_at`.
+
+### What an agent's write does
+
+An agent's new text for a live document (`knowledge.upsert`, `add`, or a `bulk_add`
+entry) is stored as a draft and nothing is published: readers, search and the hook keep
+serving the live revision, and no draft reaches them. The answer is `outcome: "draft"`,
+`written: false`, the live `revision`, the draft's `draft_id` and `content_sha256`, and
+a note for the user:
+
+```text
+Held as a draft for review; readers still get revision 4. Your next write to this document must build on this draft (expected_draft_sha256: 9f2c…). A person with writer role on docs publishes it in the Library: tell the user a draft waits: https://loom.example.com/library?namespace=docs&doc=doc%3A%2F%2Fbilling.md&draft=…
+```
+
+An agent's new document publishes as before, unless its `replaces` names a live
+document: replacing a document hides it from readers as surely as editing it, and a
+draft does not carry links, so that write answers 403 `review_required` (see below). A
+write the live revision already holds answers `outcome: "unchanged"` with no draft. A
+write without `expected_draft_sha256` opens one draft of a document per author and
+session. The author's next write of the document sends `expected_draft_sha256`, the
+`content_sha256` of one of its open drafts, and replaces that draft, from any session:
+`your_draft` serves the author's newest open draft whatever session wrote it. A write
+without the field while its session holds an open draft, or with a hash none of the
+author's open drafts has while it holds one, answers `outcome: "conflict"`, `conflict:
+true`, with the `draft_id` and `content_sha256` of the draft `draft: "mine"` serves and
+a `note` that says to redo the edit on it (`Not written: your draft of doc://billing.md
+waits for review. …`). A write naming a draft a person has since decided, or that a
+newer revision outdated, while the author holds no open draft, answers `outcome:
+"conflict"` with a `note` that says what became of it (`Not written: the draft you built
+on was rejected: …`), and one naming a hash none of the author's drafts has says so;
+both notes say to redo the edit on the live revision and send it without
+`expected_draft_sha256`. None of these stores anything. A resend of the same draft
+answers it again. A write answer also carries `last_decision`: what became of the
+author's last draft of the document in the last 30 days.
+
+An author holds at most 20 open drafts in a namespace, and a namespace at most 100: a
+new draft past either answers 409 `DRAFT_LIMIT` (`reason` `author_drafts_max` or
+`namespace_drafts_max`). An agent's other changes of a published document
+(`update_metadata`, a confirm included, `delete`, `restore`, `move`, `dedup_resolve`,
+`dataset_approve`, an `ingest` job over a live document, and a `learnings.review`
+promotion onto a live `learning://` document) cannot be held as drafts and answer 403
+`AUTH_INSUFFICIENT`, `reason: "review_required"`:
+
+```text
+knowledge.delete refused: agent changes to published documents in docs need a person's review; only text edits can be held as drafts. Leave it and tell the user; a person can do it in the Library. Don't do it yourself another way.
+```
+
+An agent's `ingest` over a live document fails with that refusal rather than storing a
+draft, though the product requirements list an ingest's publish among the writes held as
+drafts: a draft holds text, not the original file, its extraction artifact and its
+datasets. An upsert that sends an original file (`original_bytes_b64`) is refused the
+same way, and so is a write held for review that sends `derived_from` or `replaces` (a
+new document replacing a live one included), or that sends the same text with them: a
+draft holds the text and its title, description, tags, metadata and change note, not the
+document's links. A setting that would close the marks of such documents (as for
+[protected documents](#settings-that-would-close-marks-on-protected-documents)) answers
+403 `review_required` with no document named.
+
+### Publishing or rejecting a draft
+
+A person with writer role on the namespace decides a draft with
+`knowledge.draft_decide`, over HTTP only: an agent's token and any call over MCP answer
+403 `person_only`. A publish sends `approved_sha256`, the `content_sha256` of the draft
+text the person read (`knowledge.get` with `draft_id`); a reject sends a `note`, which
+is required. The hash covers the draft's title and text only: its change note,
+description, tags and metadata publish as the draft's newest version holds them.
+
+```json
+{
+  "source_uri": "doc://billing.md",
+  "draft_id": "…",
+  "decision": "publish",
+  "approved_sha256": "9f2c…"
+}
+```
+
+A publish writes the draft text as a revision of its author, with `published_by` the
+person and the author's `change_note`. It clears the stale marks the draft's text
+settled when the draft was made; a section the draft left as it was keeps its mark. The
+document's other open drafts become `outdated`. A draft decided again answers its
+decision again.
+
+| Case                                                        | Answer                                                 |
+| ----------------------------------------------------------- | ------------------------------------------------------ |
+| A revision was published after the draft was made           | 409 `DRAFT_OUTDATED`: reject it or ask for a new draft |
+| The live revision already holds what the draft proposes     | 409 `PRECONDITION_FAILED`, `reason: "draft_live"`      |
+| The draft's title or text changed since the person read it  | 409 `PRECONDITION_FAILED`, `reason: "approved_sha256"` |
+| Publishing a rejected draft, or rejecting a published one   | 409 `PRECONDITION_FAILED`, `reason: "draft_decided"`   |
+| A reject without a note                                     | 422, `reason: "note_required"`                         |
+| A draft id not of this document (of another namespace, too) | 404                                                    |
+| A namespace you cannot write                                | 403 `AUTH_INSUFFICIENT`, as for any write              |
+
+A draft is kept 30 days after its decision, or after a newer revision outdated it, and
+then deleted with every version.
+
+### Reading drafts
+
+`knowledge.get` serves `your_draft` (your newest open draft of the document from any
+session, else your last decided one), `draft` with its text (`draft_id` names one, which
+a writer of the namespace or its author reads; `draft: "mine"` reads that open one) and,
+to a writer of the namespace, `drafts`: every draft of the document from the last 30
+days, open first. A viewer gets `draft: null` and `drafts: null`, as for an unknown id.
+When the drafts cannot be read, the document is still served, the three fields are null
+and the answer's `degraded` names `drafts_unread`. A copy of an assigned source that
+`knowledge.get` answers as missing, because nobody verified its connection in time, serves
+no drafts either, and `knowledge.list` lists none of its drafts. `knowledge.list`
+`has_open_draft: true` keeps the documents with an open draft in the namespaces you
+write, and `my_drafts: true` those you hold a draft of; either answers the drafts in
+`drafts`, and neither combines with `delimiter`.
+
+### The change note
+
+Every text write takes `change_note`: what it changes and why, up to 500 characters. It
+is kept on the revision, or on the draft, and shown to reviewers. `knowledge.get` serves
+the live revision's `change_note` and `published_by` (the person who published it from
+a draft, `""` for a direct write); a later revision starts with neither.
+
+## Rules of a collection
+
+A collection takes the same rules as a namespace: protected prefixes, Agent drafts,
+automatic anchors and a default repository. A person who administers it sets them with
+`collection.document_rules_set`, over HTTP only, as protection: an agent's token and any
+call over MCP answer 403 `person_only`
+(`Only a person can change a collection's document rules. Tell the user.`).
+
+```json
+{
+  "namespace": "col-architecture-1a2b",
+  "document_review": "agent_drafts",
+  "protected_prefixes": ["rfc/"]
+}
+```
+
+A field left out or null keeps its stored value, and a call that sets none answers 422.
+The answer carries the stored `rules` and `children_without`.
+
+- **One collection.** The rules cover the collection alone, not the collections inside
+  it. `children_without` names those, at any depth, that the caller reaches and that
+  lack a rule the call set (at most 100): a prefix or Agent drafts they do not hold,
+  or another automatic-anchors switch or repository. A collection that holds more than
+  the call set is not named. The dashboard's **Apply to child collections** adds the
+  collection's prefixes and Agent drafts to each one the person administers, and
+  removes nothing they hold.
+- **Copied on create.** A collection created inside one that has rules starts with a
+  copy of them.
+- **No weekly reminder.** The weekly reminder covers namespaces, not collections. A
+  collection's open drafts and open marks are counted for the people who can publish in
+  it: `namespace.list_mine` with `include_review_counts: true` answers
+  `open_document_drafts` and `open_marks` on those rows, and null on the others.
+
+`collection.list` serves each collection's `document_rules`: null for one that holds
+none, and on every row when the rules could not be read, which `degraded` then names
+`document_rules_unread`.
 
 ## Related
 

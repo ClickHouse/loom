@@ -241,12 +241,15 @@ counted on scripted upstreams: it measures no store's latency.
 | `notion`, one page and one database of two pages               | 3                        | 74                     | covers the 8 shared and crawl sources a namespace may hold      |
 | `linear`, two projects with one document each                  | 2                        | 100                    | covers the 8 shared and crawl sources a namespace may hold      |
 | `recording`, one meeting with one recording                    | 2                        | 150                    | covers the 8 shared and crawl sources a namespace may hold      |
+| `slack`, one channel the app is in                             | 2                        | 68                     | covers the 8 shared and crawl sources a namespace may hold      |
 | `crawl`, one person with one document                          | 15                       | 5                      | below the 8 shared and crawl sources a namespace may hold       |
 | `snapshot`, a registered worker source with two copies         | 2                        | 75                     | covers the 64 connected and worker sources a namespace may hold |
 | `selected_refresh`, a registered worker source with two copies | 3                        | 50                     | below the 64 connected and worker sources a namespace may hold  |
 | `assigned`, one listed document its worker does not upload     | 3, and 5 Loom operations | 8 turns in one run     | covers the 8 sources one claim reads                            |
 
 A crawl source's count holds its directory and delegation calls as well as the store's.
+A `slack` source's count is its token check and one page of the app's channels; the
+token check keeps no pace.
 A `selected_refresh` source's count holds the one call that asks its source worker which
 resources the server named as changed
 ([change notices](mcp-source-worker-boundary.md#change-notices)).
@@ -1925,8 +1928,11 @@ the public fallback. No reranking provider receives the provisional pools.
     declaration without a store is refused before any request. The Ruby client declares
     when the application passes `declare_session_protection: true` to `Client.new` with a
     `session_protection:` store; a store alone sends no declaration, and the option
-    without a store raises `ArgumentError` when the client is built. The Rust, Java and
-    .NET clients send no declaration.
+    without a store raises `ArgumentError` when the client is built. The Rust client
+    declares when the application calls `declare_session_protection(true)` on the
+    builder with a `session_protection` store; a store alone sends no declaration, and
+    the declaration without a store fails `build`. The Java and .NET clients send no
+    declaration.
   - The plugins' hooks send no declaration.
   - The assistant's answer token declares the flag only when its caller's request did: a
     caller that does not declare gets no mirrored text through the assistant, and the
@@ -2101,7 +2107,7 @@ CLI's `ingest-transcript` calls), `conversation.save_message`, the `title` and
 `metadata` of `conversation.create` and `conversation.update`,
 `memory.set_from_messages`, `session.brief_save`, `observe.record`,
 `observe.crystallize`, `working_memory.set`, `working_memory.append`, `run.begin`,
-`run.complete`, `code.outcome`, `cost.record_turns` and `ui.vitals`, and every read a
+`run.complete`, `decision.record`, `code.outcome`, `cost.record_turns` and `ui.vitals`, and every read a
 hook sends with a session's prompt, files or transcript (`context.pack`, `code.search`,
 `code.impact`, `memory.for_file`, `namespace.validate`). Framework callbacks also send
 the latest user message through `memory.search` and persist conversation items through
@@ -2608,6 +2614,69 @@ failure and preserves the cursor, pending full request and file waits. Removing
 the source deletes documents only when requested. No stored configuration is
 rewritten to a sentinel, and no native Meet API fallback remains.
 
+## A Slack source
+
+A `slack` source reads named public channels through the bot token of an internal app
+the operator creates for its own workspace ([Slack channels](../guides/slack-channels.md)).
+Its items are channels by id (`{type: channel, id: C…}`, 1 to 50), each stamped with the
+time reading started (`read_from`, set by the server, never taken from a caller), and its
+config holds `backfill_days` (0 to 365, fixed once the source is added) and the
+workspace's `team_id`. A thread is read when its first message is at most
+`backfill_days` before its channel's `read_from`.
+
+`server/clients/slack.py` sends every request to `https://slack.com/api` and refuses a
+redirect. `auth.test` is the first call of a probe and of every turn: a token is
+accepted only while Slack's `x-oauth-scopes` names both `channels:history` and
+`channels:read` and nothing outside those, `users:read`, `users:read.email` and
+`reactions:read`, so a stored token can never read a private channel or a direct message,
+or write. A token of an app installed for a whole Enterprise org, a rotating token
+(`xoxe.`) and anything but a bot token (`xoxb-`, bare or as `{"bot_token": …}`) are
+refused. Requests of one method on one token are paced at Slack's tier, and a
+`Retry-After` holds that method on that token back for every caller in the process
+until it ends, with no request sent. Errors carry the method and Slack's code, never a
+body. Every channel id, message time and email is checked before it is sent.
+
+A probe reads no message: it answers each channel's name and status
+(`conversations.info`) and whether the token holds the scopes that name people
+(`participants`, `missing_scope`). `add` refuses every channel that is not readable,
+naming each, and an update refuses each added one. A real `add`, and an update that names
+channels to add, needs `members_notified: true`, the caller's statement that the notice
+`notice_text` builds was posted in each channel; without it the call answers the notice
+(`detail.notice`) and writes nothing, even when every channel it names is already held,
+so the dashboard's check can carry the mining switch the notice describes. MCP refuses
+`members_notified: true` before any handler runs (`Operation.person_fields`), so every
+recorded statement came over HTTP; the audit row records it with the SHA-256 of the
+notice, never the text. A confirmed call whose notice cannot be built, because the
+namespace's title was not read, answers 503 `BACKEND_UNAVAILABLE` before it writes.
+
+The sync turn (`server/knowledge/app/source_sync_slack.py`) checks the token and
+each channel and reads no message. A channel's status moves as follows:
+
+| Stored status                                                                | Slack answers                                      | New status                                                 |
+| ---------------------------------------------------------------------------- | -------------------------------------------------- | ---------------------------------------------------------- |
+| `ok`, `archived` or none                                                     | public, unshared, the app a member, not archived   | `ok`                                                       |
+| same                                                                         | archived                                           | `archived`                                                 |
+| same                                                                         | the app is not a member                            | `not_in_channel`; the turn fails `not_in_channel: #<name>` |
+| same                                                                         | private, or `missing_scope` naming `groups:`       | `channel_private`, `stopped_at` set                        |
+| same                                                                         | shared with another organisation                   | `channel_external`, `stopped_at` set                       |
+| same                                                                         | `channel_not_found`, confirmed by one history read | `channel_not_found`                                        |
+| same                                                                         | `channel_not_found`, then any other answer         | unchanged; the turn fails                                  |
+| `channel_private`, `channel_external`, `not_in_channel`, `channel_not_found` | not asked                                          | unchanged                                                  |
+
+The app's channels come from `users.conversations` (at most five pages), so a channel
+the list holds costs no lookup. A `Retry-After` ends the turn `rate_limited` and records
+`next_due_at`, before which the next turn sends nothing. The sync state keeps
+`slack_channels` (each channel's `read_from`, `name`, `status` and `stopped_at`; an entry
+made for another `read_from` starts over) and `slack_config`, a copy of the row's config
+that an older build's rewrite of the row leaves in place (`slack_sources.config_of`).
+With no `team_id` in either, a turn takes the workspace of the documents stored, and the
+token's only when none is stored, so another workspace's token is never recorded as the
+source's.
+
+Rejected: the Events API, which needs a public signed endpoint; the MCP source worker,
+which lists no thread as JSON and is never mined; `conversations.list`, which names every
+public channel of the workspace.
+
 ## Project-tracker issues
 
 Feeding a project tracker's issues and comments into the tracker plane is a design of
@@ -2923,6 +2992,9 @@ statements and census keys against these, and its tests pin each one:
   stored with `kind` empty is one N-1 cannot use: its `check`, `rotate` and sync turn
   fail before any request and retire nothing, and N-1 syncs only sources on a trunk
   namespace.
+- **A Slack source waits for N everywhere.** `add` and `update` of a `slack` source
+  answer 503 `OVERLOADED` until every live process runs `237_slack_source_gate.sql`
+  (rule 284 of [rolling upgrades](rolling-upgrades.md)).
 - **The new modes wait for N everywhere.** `add` and `update` answer 503 `OVERLOADED`
   (`retry_after_s`) for a source stored with `kind` empty while any live process of any
   deployment on the ClickHouse service reports a schema version below the migration that
@@ -3089,240 +3161,253 @@ The redirect URI to register with each store is
 
 Each implementing pull request lists its own; these pin the model:
 
-- Unit:
-  - Items, links and the sources' ops:
-    - The link parser on every link form and every unreadable one.
-    - Item validation.
-    - The query builder escaping every field.
-    - A non-owner admin's `list` and `inspect` of a connected source showing `config`
-      `{}`.
-    - A connected source's items, and its document counts beyond those a checked leg
-      lists to that admin when admitted, hidden from an admin who is not its owner; a
-      non-owner admin's `check` of a connected source answering no item ids.
-    - A failed read of the reader's canonical subject or emails giving the same marker
-      whether or not a candidate exists.
-    - A mirrored source's probe (`check`, and the `add`, `update` and `rotate` probes,
-      by a non-owner admin and a crawl registrant), status, `remove` answer and a
-      namespace erasure's receipt carrying no count, title, file id or address of what
-      the mirror holds.
-    - A crawl `update` probe by any caller answering the same code whether or not the
-      file exists.
-    - A crawl's status carrying no `item <n>` code and no `meet_recordings: not found`.
-    - A non-owner admin's `remove` of mirrored sources of 10 and 10,000 documents
-      leaving the same request-side figures.
-    - `add` of a removed mirrored source's name answering as for a fresh name.
-    - A mirrored `add` during an open namespace erasure refused with `ERASURE_RUNNING`.
-    - The mixed-version refusal, and N-1's `check`, `rotate`, `remove` and sync turn
-      over a row N wrote with `kind` empty.
-    - A crawl `update` by an `admin` with an org-wide role who is not the registrant,
-      adding a `file` or `filter` item, accepted whether or not any crawled person can
-      read it.
-  - The mirror and its gate:
-    - The `acl-` gate in `check_authorized` and `CachedGate`, with auth on and off, and
-      for a platform admin on a read op.
-    - `namespace.register` and `namespace.restore` refusing the form.
-    - `erasure.request` and `erasure.export` refusing an `acl-` scope with auth on and
-      off.
-    - `row_reach` and `audit.list` refusing an `acl-` name with auth off.
-    - `row_reach`, `row_in_scope` and `namespace_for_id` opening nothing of a mirror
-      with auth off.
-    - `erasure.list` and `erasure.status` treating an `acl-`-scoped saga as not found
-      for an org admin.
-    - `erasure.status` and `erasure.list` by a viewer, and a saga that fails on mirror
-      residue, showing no mirror count.
-    - `resolve_org_scope` with auth off, `every_namespace_scope`,
-      `rollup_member_namespaces`, `sql_v1_agent_events` under a `*` grant and the
-      analytics export leaving out every `acl-` name.
-    - The insights agents and cost reads leaving `acl-` names out.
-    - `audit.list` after a connected `add`, by an admin who is not the owner, showing no
-      item id other than its keyed hash.
-    - `erasure.export` and a `user_id` erasure's census naming no `acl-` row.
-    - No row carrying a reader's `user_id` under an `acl-` name after an admitted
-      reader's `get`, `search` and `ask`.
-    - An erased namespace's name registered again with a new mirror.
-    - N reporting a below-schema heartbeat while a mirror holds rows.
-  - The list and who may read:
-    - The access rule of each kind, mode and `access` under both switches, a worker row
-      and an `access` this build does not write stating no rule, and no rule naming a
-      reader the access check refuses (`tests/unit/test_source_access_rule.py`).
-    - A reader who is not a connected source's owner getting the rule without
-      `later_matches`, and two sources that differ only in hidden fields answering that
-      reader one rule.
-    - The access check on fresh and stale listings, `unread`, group, stale group,
-      domain, link-only, anyone and unknown permissions, and for a delegated token, a
-      bot and an end-user token.
-    - An email-shaped subject with no verified directory email, and an inheriting
-      service account, seeing no `emails` document.
-    - A group matched only through the owning source's members row.
-    - A connected source's unreadable-list entry admitting the owner through the list's
-      `owner` entry, never an email or the connection's store email.
-    - A crawl `file` item of a link-only file admitting no crawled person.
-    - A verified email at a domain without the identity provider's domain claim refused
-      a `domains` document.
-    - A crawled person who opened a link-only file only through its link not admitted.
-    - A deactivated team member admitted by no `linear` list.
-    - Against an `emails` document: a person's own session token and a
-      `reads_as_creator` agent token admitted, a Settings-made service-account token
-      (with `creator`), a delegated child of a `reads_as_creator` token other than the
-      assistant's answer token, and a request on behalf of another person not.
-    - A permission the store marks deleted, whose address now belongs to another
-      verified user, admitting nobody.
-    - An answer token delegated from the listed person's session token admitted, an
-      answer token delegated from a `reads_as_creator` token admitted as its creator,
-      and a token delegated from an answer token refused.
-    - An assistant answer token delegated from a Settings-made service-account token
-      refused an `emails` document.
-    - A token with consumer `loom-assistant` and an `assistant-answer-` id but no
-      reads-as claim reading as nobody.
-    - A caller of `assistant.ask`, `loom_assistant_ask` or the chat route that does not
-      declare the flag getting no mirrored text; an `assistant.ask` and a chat-route
-      answer on a namespace with an active mirrored source and no admitted item
-      answering `mirrored: true`, the chat route in its stream's first event and,
-      unstreamed, in its response's first field; a plugin session flagged once its
-      `loom_assistant_ask` answer carries the flag; a marked `assistant.ask` and
-      chat-route row folded and masked like a marked tool-call row.
-    - A `knowledge.search`, `context.pack` and `memory.ask` on a namespace with an
-      active mirrored source and no admitted item answering `mirrored: true` as the
-      first field; the same reads after the last mirrored source is removed, and while
-      the only one listed is inactive (its owner gone, its cleanup pending), answering
-      no flag and running no mirror leg.
-    - A marked `memory.ask` whose candidates are all hidden making the same model and
-      embedding calls as one with no candidates.
-    - A caller admitted to nothing seeing the same `cost.budget_status` change over 10
-      and over 10,000 hidden matching documents.
-    - A file another mirrored source holds, added by a second source, written as that
-      source's own copy with its own list, so the adder sees what they would with no
-      other source.
-    - A hidden mirrored chunk holding the query term leaving an admitted hit's
-      `lexical_score` and rank unchanged.
-    - A namespace whose documents are all mirrored ranking by both legs.
-  - The check fails closed:
-    - A leg that cannot read the listing row or the owning source's registry row showing
-      no mirrored document, its `degraded` naming `knowledge: mirror_unread`, and one
-      that cannot read the lists, the members rows or the heads dropping mirrored
-      results without the marker.
-    - The same `degraded` marker for a query that matches a hidden document and one that
-      matches nothing while a mirror read fails.
-    - A failed list, members or heads read with one hidden candidate answering exactly
-      as a query with no candidate: no marker.
-    - A leg on a lagging replica that sees a fresh listing row and an older list
-      admitting nobody.
-    - A document missing from a complete listing admitting nobody once its listing row
-      lands.
-    - A stopped source's documents admitting nobody before their retirement.
-  - Every complete listing reads the lists again:
-    - A turn that finds a narrowed list rewriting the row without rebuilding a chunk,
-      and one that finds the same list writing nothing.
-    - A listing row landing only after its changed lists.
-    - A fetch the pass bound deferred writing no list older than the listing row that
-      lands after it.
-    - After a person's erasure, no source's next turn writing a list or members row that
-      names them.
-    - A namespace source's per-pass progress unchanged by a mirror's size.
-    - A large removal leaving another mirrored source's content fetches unchanged.
-    - A mirror's originals surviving a blob sweep and its chunks re-embedded after a
-      model change.
-  - The rule and its exceptions:
-    - Two readers of one namespace, one admitted to a mirrored document, through the
-      repository-docs listing cache and `memory.ask`'s precedent fast path: the other
-      gets none of it.
-    - A request a mirror leg answered keeping no argument or result-side field the leg
-      shaped in its `agent_events` row.
-    - A marked request's trace and exposure rows unchanged by a hidden mirrored hit.
-    - A marked request, and a call made inside one, recording no knowledge-gap miss.
-    - A follow-up query a mirror leg shaped leaving the embedding cache untouched.
-    - A generation over a mirrored chunk capturing no text.
-    - The sync's audit rows, status, pass notes and log lines naming no mirrored file id
-      or address.
-    - No reader but a platform admin reading the work figures on a marked row.
-    - A viewer's cost or insights read showing no per-request token spend of another
-      person's marked request.
-    - A viewer's `cost.summary` grouped by `user_id` and `operation` showing no single
-      marked request's tokens.
-    - `cost.budget_status` and `cost.summary` by a viewer reading the same before and
-      after a mirrored sync pass.
-    - A namespace-scoped SQL user reading `sql_v1_agent_events` and
-      `sql_v1_usage_daily`, and the analytics export's `usage` rows, after another
-      person's marked request, finding its spend and work only as the fold and the mask
-      allow.
-    - A mirrored source's document counts shown to nobody but a platform admin.
-    - A connected source's listing state answered to its owner in standing and to no
-      other reader, `unknown` and never `fresh` from a plan that was unread or failed,
-      and read with no statement beyond the plan's.
-    - A connected source's owner named to that owner and to the administrators of its
-      namespace, and to no other reader, and the listing state of a source no person
-      owns answered to those administrators alone: neither to an administrator with
-      sign-in off, on a request that cannot be marked, or under a grant that cannot be
-      verified.
-    - `knowledge.reads` after an admitted reader's `knowledge.get` of a mirrored address
-      not naming it, nor a namespace document's address read in the same marked
-      request.
-    - The dashboard's `knowledge.get` and the assistant's `memory.ask` of an admitted
-      mirrored document answered with `mirrored: true`.
-    - A later turn of a session that saw `mirrored: true` not captured, and a client
-      that does not declare the flag answered nothing by a mirror leg.
-    - A capture hook recording no turn whose answer carries `mirrored: true`.
-    - A plugin session over a collection with an active mirrored source and no admitted
-      hit flagged all the same, its next turn not captured.
-    - `loom` CLI output holding an admitted mirrored item, and a subagent's mirror read,
-      not captured into the parent session.
-    - A `loom` CLI run through a shell and a prompt-recall injection carrying
-      `mirrored: true` stopping every hook of the session.
-    - The CLI's `ingest-transcript` sending no declaration, at a terminal too, and refused
-      with nothing stored.
-    - A dashboard view of an answer carrying `mirrored: true`, with or without an
-      admitted item, sending no `ui.vitals`.
-    - A forked or resumed session not captured after its parent saw the flag.
-    - One test over every op the registry classifies as session content, each refusing a
-      client that does not declare the flag from the first time
-      `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is set until it is off again and the
-      mirror-erase command has run, in every org, with the switch on and off; and a test
-      that collects every op the shipped hooks, their shared library and the CLI send
-      without the agent choosing the content and asserts each is classed as session
-      content.
-    - A session with clients holding tokens for two orgs, one reading a mirror,
-      capturing nothing into the other.
-    - The session-content refusal holding once the switch was set with no mirror yet,
-      when the deployment row cannot be read and on a replica whose view lags it, and
-      lifting only once the switch is off and the mirror-erase command has deleted the
-      row.
-    - A mirror-erase run with the switch still on refused, a restore that loses the
-      deployment row, and a mirrored `add` after either, with the refusal still holding.
-    - A viewer's `insights.query` over `analysis_agent_events` after another person's marked
-      request finding its tokens, cost, `model` and outcome fields only as the mask
-      allows, the caller's own rows included.
-    - A caller admitted to nothing seeing no work figure on its own marked row over a
-      mirror of 10 and of 10,000 hidden documents.
-    - A checked leg's every answer field unchanged by a hidden mirrored document.
-    - The mirror-erase command cut short after deleting mirrors but before the latch
-      row, with the refusal still holding.
-    - An assistant memory citation from a marked `memory.ask` returned `unchecked`.
-    - A viewer's `cost.budget_status` read before and after another person's marked
-      request differing only by that request's folded spend, as exception 2 accepts.
-    - The folded per-namespace-day row's `errors` count unchanged by a marked request
-      that fails in the model call.
-    - The session-content refusal of a hook-sent `context.pack` from a client that does
-      not declare the flag.
-    - An admitted mirrored item in `context.pack` writing no recall credit or exposure
-      row.
-    - A later `ingest-transcript` of a session flagged only by inheritance refused from
-      an unflagged shell.
-    - A session started from a flagged session's process (`claude -p` through its shell)
-      flagged through the inherited marker, and a hook's `code.search` and
-      `context.pack` sending nothing after the flag.
-    - The owner's `reads_as_creator` token admitted to the owner-only list of a
-      connected source; an on-behalf request for the owner and a token minted for the
-      owner's subject without `sid` refused.
-    - A `claude -p` child that read a mirror flagging its parent session, whose hooks
-      then send nothing.
-    - A namespace copy winning a dedupe carrying only its own chunks and scores; a
-      reader only the namespace copy admits keeping it; a reader whose query matches
-      only the mirror copy's revision getting that hit with `mirrored: true`.
-    - A restore that drops a `loom.knowledge_mirrors` row while `acl-` rows stay in the
-      documents, chunks, heads and bucket, then `loom knowledge mirror erase --all`
-      deleting every one of them before the latch.
-    - A non-owner admin's `sync_now` on a mirrored source with a refused item answering
-      as on a clean source.
+- Unit: items, links and the sources' ops:
+  - The link parser on every link form and every unreadable one.
+  - Item validation.
+  - The query builder escaping every field.
+  - A non-owner admin's `list` and `inspect` of a connected source showing `config`
+    `{}`.
+  - A connected source's items, and its document counts beyond those a checked leg
+    lists to that admin when admitted, hidden from an admin who is not its owner; a
+    non-owner admin's `check` of a connected source answering no item ids.
+  - A failed read of the reader's canonical subject or emails giving the same marker
+    whether or not a candidate exists.
+  - A mirrored source's probe (`check`, and the `add`, `update` and `rotate` probes,
+    by a non-owner admin and a crawl registrant), status, `remove` answer and a
+    namespace erasure's receipt carrying no count, title, file id or address of what
+    the mirror holds.
+  - A crawl `update` probe by any caller answering the same code whether or not the
+    file exists.
+  - A crawl's status carrying no `item <n>` code and no `meet_recordings: not found`.
+  - A non-owner admin's `remove` of mirrored sources of 10 and 10,000 documents
+    leaving the same request-side figures.
+  - `add` of a removed mirrored source's name answering as for a fresh name.
+  - A mirrored `add` during an open namespace erasure refused with `ERASURE_RUNNING`.
+  - The mixed-version refusal, and N-1's `check`, `rotate`, `remove` and sync turn
+    over a row N wrote with `kind` empty.
+  - A crawl `update` by an `admin` with an org-wide role who is not the registrant,
+    adding a `file` or `filter` item, accepted whether or not any crawled person can
+    read it.
+- Unit: a Slack source (`tests/unit/test_slack_client.py`,
+  `tests/unit/test_knowledge_source_slack.py`):
+  - The scope rule, the token forms, the fixed host and the refused redirect, pacing
+    and the shared hold-back after a `Retry-After`.
+  - `add` refusing before any Slack request without the attestation, below the gate
+    migration and for an option of another kind; every unreadable channel named.
+  - An update adding a channel probing it and answering the notice without the
+    attestation, writing nothing, and one naming only held channels with a switch
+    writing nothing either; a channel removed as `list` answers it; `repo` on add and
+    update; a lost config written back.
+  - The turn's status table, its `next_due_at`, and the workspace check after an older
+    build's rewrite of the row.
+  - MCP refusing `members_notified: true` before the handler
+    (`tests/unit/test_hidden_op_says_why.py`).
+- Unit: the mirror and its gate:
+  - The `acl-` gate in `check_authorized` and `CachedGate`, with auth on and off, and
+    for a platform admin on a read op.
+  - `namespace.register` and `namespace.restore` refusing the form.
+  - `erasure.request` and `erasure.export` refusing an `acl-` scope with auth on and
+    off.
+  - `row_reach` and `audit.list` refusing an `acl-` name with auth off.
+  - `row_reach`, `row_in_scope` and `namespace_for_id` opening nothing of a mirror
+    with auth off.
+  - `erasure.list` and `erasure.status` treating an `acl-`-scoped saga as not found
+    for an org admin.
+  - `erasure.status` and `erasure.list` by a viewer, and a saga that fails on mirror
+    residue, showing no mirror count.
+  - `resolve_org_scope` with auth off, `every_namespace_scope`,
+    `rollup_member_namespaces`, `sql_v1_agent_events` under a `*` grant and the
+    analytics export leaving out every `acl-` name.
+  - The insights agents and cost reads leaving `acl-` names out.
+  - `audit.list` after a connected `add`, by an admin who is not the owner, showing no
+    item id other than its keyed hash.
+  - `erasure.export` and a `user_id` erasure's census naming no `acl-` row.
+  - No row carrying a reader's `user_id` under an `acl-` name after an admitted
+    reader's `get`, `search` and `ask`.
+  - An erased namespace's name registered again with a new mirror.
+  - N reporting a below-schema heartbeat while a mirror holds rows.
+- Unit: the list and who may read:
+  - The access rule of each kind, mode and `access` under both switches, a worker row
+    and an `access` this build does not write stating no rule, and no rule naming a
+    reader the access check refuses (`tests/unit/test_source_access_rule.py`).
+  - A reader who is not a connected source's owner getting the rule without
+    `later_matches`, and two sources that differ only in hidden fields answering that
+    reader one rule.
+  - The access check on fresh and stale listings, `unread`, group, stale group,
+    domain, link-only, anyone and unknown permissions, and for a delegated token, a
+    bot and an end-user token.
+  - An email-shaped subject with no verified directory email, and an inheriting
+    service account, seeing no `emails` document.
+  - A group matched only through the owning source's members row.
+  - A connected source's unreadable-list entry admitting the owner through the list's
+    `owner` entry, never an email or the connection's store email.
+  - A crawl `file` item of a link-only file admitting no crawled person.
+  - A verified email at a domain without the identity provider's domain claim refused
+    a `domains` document.
+  - A crawled person who opened a link-only file only through its link not admitted.
+  - A deactivated team member admitted by no `linear` list.
+  - Against an `emails` document: a person's own session token and a
+    `reads_as_creator` agent token admitted, a Settings-made service-account token
+    (with `creator`), a delegated child of a `reads_as_creator` token other than the
+    assistant's answer token, and a request on behalf of another person not.
+  - A permission the store marks deleted, whose address now belongs to another
+    verified user, admitting nobody.
+  - An answer token delegated from the listed person's session token admitted, an
+    answer token delegated from a `reads_as_creator` token admitted as its creator,
+    and a token delegated from an answer token refused.
+  - An assistant answer token delegated from a Settings-made service-account token
+    refused an `emails` document.
+  - A token with consumer `loom-assistant` and an `assistant-answer-` id but no
+    reads-as claim reading as nobody.
+  - A caller of `assistant.ask`, `loom_assistant_ask` or the chat route that does not
+    declare the flag getting no mirrored text; an `assistant.ask` and a chat-route
+    answer on a namespace with an active mirrored source and no admitted item
+    answering `mirrored: true`, the chat route in its stream's first event and,
+    unstreamed, in its response's first field; a plugin session flagged once its
+    `loom_assistant_ask` answer carries the flag; a marked `assistant.ask` and
+    chat-route row folded and masked like a marked tool-call row.
+  - A `knowledge.search`, `context.pack` and `memory.ask` on a namespace with an
+    active mirrored source and no admitted item answering `mirrored: true` as the
+    first field; the same reads after the last mirrored source is removed, and while
+    the only one listed is inactive (its owner gone, its cleanup pending), answering
+    no flag and running no mirror leg.
+  - A marked `memory.ask` whose candidates are all hidden making the same model and
+    embedding calls as one with no candidates.
+  - A caller admitted to nothing seeing the same `cost.budget_status` change over 10
+    and over 10,000 hidden matching documents.
+  - A file another mirrored source holds, added by a second source, written as that
+    source's own copy with its own list, so the adder sees what they would with no
+    other source.
+  - A hidden mirrored chunk holding the query term leaving an admitted hit's
+    `lexical_score` and rank unchanged.
+  - A namespace whose documents are all mirrored ranking by both legs.
+- Unit: the check fails closed:
+  - A leg that cannot read the listing row or the owning source's registry row showing
+    no mirrored document, its `degraded` naming `knowledge: mirror_unread`, and one
+    that cannot read the lists, the members rows or the heads dropping mirrored
+    results without the marker.
+  - The same `degraded` marker for a query that matches a hidden document and one that
+    matches nothing while a mirror read fails.
+  - A failed list, members or heads read with one hidden candidate answering exactly
+    as a query with no candidate: no marker.
+  - A leg on a lagging replica that sees a fresh listing row and an older list
+    admitting nobody.
+  - A document missing from a complete listing admitting nobody once its listing row
+    lands.
+  - A stopped source's documents admitting nobody before their retirement.
+- Unit: every complete listing reads the lists again:
+  - A turn that finds a narrowed list rewriting the row without rebuilding a chunk,
+    and one that finds the same list writing nothing.
+  - A listing row landing only after its changed lists.
+  - A fetch the pass bound deferred writing no list older than the listing row that
+    lands after it.
+  - After a person's erasure, no source's next turn writing a list or members row that
+    names them.
+  - A namespace source's per-pass progress unchanged by a mirror's size.
+  - A large removal leaving another mirrored source's content fetches unchanged.
+  - A mirror's originals surviving a blob sweep and its chunks re-embedded after a
+    model change.
+- Unit: the rule and its exceptions:
+  - Two readers of one namespace, one admitted to a mirrored document, through the
+    repository-docs listing cache and `memory.ask`'s precedent fast path: the other
+    gets none of it.
+  - A request a mirror leg answered keeping no argument or result-side field the leg
+    shaped in its `agent_events` row.
+  - A marked request's trace and exposure rows unchanged by a hidden mirrored hit.
+  - A marked request, and a call made inside one, recording no knowledge-gap miss.
+  - A follow-up query a mirror leg shaped leaving the embedding cache untouched.
+  - A generation over a mirrored chunk capturing no text.
+  - The sync's audit rows, status, pass notes and log lines naming no mirrored file id
+    or address.
+  - No reader but a platform admin reading the work figures on a marked row.
+  - A viewer's cost or insights read showing no per-request token spend of another
+    person's marked request.
+  - A viewer's `cost.summary` grouped by `user_id` and `operation` showing no single
+    marked request's tokens.
+  - `cost.budget_status` and `cost.summary` by a viewer reading the same before and
+    after a mirrored sync pass.
+  - A namespace-scoped SQL user reading `sql_v1_agent_events` and
+    `sql_v1_usage_daily`, and the analytics export's `usage` rows, after another
+    person's marked request, finding its spend and work only as the fold and the mask
+    allow.
+  - A mirrored source's document counts shown to nobody but a platform admin.
+  - A connected source's listing state answered to its owner in standing and to no
+    other reader, `unknown` and never `fresh` from a plan that was unread or failed,
+    and read with no statement beyond the plan's.
+  - A connected source's owner named to that owner and to the administrators of its
+    namespace, and to no other reader, and the listing state of a source no person
+    owns answered to those administrators alone: neither to an administrator with
+    sign-in off, on a request that cannot be marked, or under a grant that cannot be
+    verified.
+  - `knowledge.reads` after an admitted reader's `knowledge.get` of a mirrored address
+    not naming it, nor a namespace document's address read in the same marked
+    request.
+  - The dashboard's `knowledge.get` and the assistant's `memory.ask` of an admitted
+    mirrored document answered with `mirrored: true`.
+  - A later turn of a session that saw `mirrored: true` not captured, and a client
+    that does not declare the flag answered nothing by a mirror leg.
+  - A capture hook recording no turn whose answer carries `mirrored: true`.
+  - A plugin session over a collection with an active mirrored source and no admitted
+    hit flagged all the same, its next turn not captured.
+  - `loom` CLI output holding an admitted mirrored item, and a subagent's mirror read,
+    not captured into the parent session.
+  - A `loom` CLI run through a shell and a prompt-recall injection carrying
+    `mirrored: true` stopping every hook of the session.
+  - The CLI's `ingest-transcript` sending no declaration, at a terminal too, and refused
+    with nothing stored.
+  - A dashboard view of an answer carrying `mirrored: true`, with or without an
+    admitted item, sending no `ui.vitals`.
+  - A forked or resumed session not captured after its parent saw the flag.
+  - One test over every op the registry classifies as session content, each refusing a
+    client that does not declare the flag from the first time
+    `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is set until it is off again and the
+    mirror-erase command has run, in every org, with the switch on and off; and a test
+    that collects every op the shipped hooks, their shared library and the CLI send
+    without the agent choosing the content and asserts each is classed as session
+    content.
+  - A session with clients holding tokens for two orgs, one reading a mirror,
+    capturing nothing into the other.
+  - The session-content refusal holding once the switch was set with no mirror yet,
+    when the deployment row cannot be read and on a replica whose view lags it, and
+    lifting only once the switch is off and the mirror-erase command has deleted the
+    row.
+  - A mirror-erase run with the switch still on refused, a restore that loses the
+    deployment row, and a mirrored `add` after either, with the refusal still holding.
+  - A viewer's `insights.query` over `analysis_agent_events` after another person's marked
+    request finding its tokens, cost, `model` and outcome fields only as the mask
+    allows, the caller's own rows included.
+  - A caller admitted to nothing seeing no work figure on its own marked row over a
+    mirror of 10 and of 10,000 hidden documents.
+  - A checked leg's every answer field unchanged by a hidden mirrored document.
+  - The mirror-erase command cut short after deleting mirrors but before the latch
+    row, with the refusal still holding.
+  - An assistant memory citation from a marked `memory.ask` returned `unchecked`.
+  - A viewer's `cost.budget_status` read before and after another person's marked
+    request differing only by that request's folded spend, as exception 2 accepts.
+  - The folded per-namespace-day row's `errors` count unchanged by a marked request
+    that fails in the model call.
+  - The session-content refusal of a hook-sent `context.pack` from a client that does
+    not declare the flag.
+  - An admitted mirrored item in `context.pack` writing no recall credit or exposure
+    row.
+  - A later `ingest-transcript` of a session flagged only by inheritance refused from
+    an unflagged shell.
+  - A session started from a flagged session's process (`claude -p` through its shell)
+    flagged through the inherited marker, and a hook's `code.search` and
+    `context.pack` sending nothing after the flag.
+  - The owner's `reads_as_creator` token admitted to the owner-only list of a
+    connected source; an on-behalf request for the owner and a token minted for the
+    owner's subject without `sid` refused.
+  - A `claude -p` child that read a mirror flagging its parent session, whose hooks
+    then send nothing.
+  - A namespace copy winning a dedupe carrying only its own chunks and scores; a
+    reader only the namespace copy admits keeping it; a reader whose query matches
+    only the mirror copy's revision getting that hit with `mirrored: true`.
+  - A restore that drops a `loom.knowledge_mirrors` row while `acl-` rows stay in the
+    documents, chunks, heads and bucket, then `loom knowledge mirror erase --all`
+    deleting every one of them before the latch.
+  - A non-owner admin's `sync_now` on a mirrored source with a refused item answering
+    as on a clean source.
 - Integration: `tests/integration/test_document_source_leakage.py`, beside
   `test_cross_principal_leakage.py`: for every leg with the check and every id-addressed
   op, a reader the list leaves out sees no mirrored document, its title, its address,

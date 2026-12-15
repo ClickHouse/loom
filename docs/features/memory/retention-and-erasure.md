@@ -656,14 +656,15 @@ flowchart TD
   so a saga can fail on a candidate that another erasure in the org left mid-step; its
   reopened step cleans it.
 - **Entity names and identity decisions.** The alias map (`loom.entity_canonical_map`)
-  holds names taken from memories; a namespace erasure deletes its rows. A user
+  and its blocking keys (`loom.entity_name_keys`) hold names taken from memories; a
+  namespace erasure deletes their rows. A user
   erasure's `entity_names.prune` step runs before the user's graph links and memory rows
   go. It reads the names those rows hold and keeps the ones another writer's row or a
   person's identity decision still names. A row of a user whose own erasure will still
   run holds no name, so two users erased at once do not keep the names only they shared.
   It points each mention mapped onto a removed name back at itself, and deletes every map
-  row, of any version, that names one, with the one-time upgrade pass's entries for it.
-  It then counts those names in the map and fails while one is left: the census counts
+  row, of any version, that names one, with the name's blocking keys and the one-time
+  upgrade pass's entries for it. It then counts those rows and fails while one is left: the census counts
   the map by namespace only, as it counts `entity_edges`, so this check stands in for a
   user count. A mention the user wrote that older storage replaced by its canonical name
   cannot be traced to them and stays; a mention whose only other holder is another

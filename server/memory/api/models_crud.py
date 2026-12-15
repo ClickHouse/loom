@@ -576,9 +576,9 @@ class MemorySetInput(_Identity):
     _grounding: str = PrivateAttr(default="")
     _evidence: str = PrivateAttr(default="")
     # Not on the wire: the row's `source_trace` when the server writes one of the
-    # prefixes `source_trace` refuses, as the accept of a correction plan does. The
-    # field's validator runs for a model the server builds too, so the server's trace is
-    # no field.
+    # prefixes `source_trace` refuses, as the accept of a correction plan does, or the
+    # move marker, as memory.move does. The field's validator runs for a model the server
+    # builds too, so the server's trace is no field.
     _trace: str = PrivateAttr(default="")
     # Not on the wire: False for a rewrite of the server's own that nobody looked at (a
     # procedure's run-stats fold), which carries the head's recheck time instead of
@@ -962,7 +962,7 @@ class MemoryListInput(_Identity):
     # Only rows of this memory type; None = every type.
     memory_type: MemoryType | None = None
     # Exact-match on source_trace — e.g. "conversation:<thread_id>" to list the
-    # memories a given conversation produced.
+    # memories a given conversation produced. A moved row matches its trace as written.
     source_trace: str | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
     # At most this many entries; `truncated` says when more exist.
     limit: int = Field(default=100, ge=1, le=1000)

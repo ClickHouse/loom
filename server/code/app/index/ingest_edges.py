@@ -16,10 +16,8 @@ from server.code.app.index.ingest_headers import HEADER_EXTS, forget_header, hea
 from server.code.app.index.ingest_parse import (
     _LANE_INCLUDE_LANGS,
     CODE_ISLAND_LANGS,
-    LANE_UNIT_LANGS,
     TS_LANGS,
     _code_sql_units,
-    _lane_module,
     _py_islands_on,
     _statement_records_on,
 )
@@ -41,6 +39,7 @@ from server.code.domain.extract.edges_treesitter import (
     collect_call_names,
     extract_edges_and_misses,
 )
+from server.code.domain.extract.lane_units import LANE_UNIT_LANGS, lane_module
 from server.code.domain.extract.lang_py_islands import py_sql_units
 from server.code.domain.extract.lang_shell_islands import drop_program_misses
 from server.code.domain.extract.lang_sql_model import SQL_LANG
@@ -900,7 +899,7 @@ async def _lane_site_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) ->
     unique at 1.0, repository-unique at 0.6, nothing when ambiguous."""
     from server.code.domain.extract.lane_units import bind_lane_sites
 
-    lane = _lane_module(pf.lang)
+    lane = lane_module(pf.lang)
     sites = lane.reference_sites(pf)
     if not sites:
         return []

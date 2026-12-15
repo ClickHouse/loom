@@ -7,6 +7,7 @@ import json
 from collections.abc import Iterator
 from datetime import datetime
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -451,7 +452,7 @@ async def test_a_restated_rule_keeps_its_first_wording(
             }
         ]
 
-    async def fake_upsert(doc: Any) -> None:
+    async def fake_upsert(doc: Any, **_: Any) -> None:
         written.append(doc)
 
     monkeypatch.setattr(learnings_repo, "list_by_status", fake_list)
@@ -895,6 +896,10 @@ async def test_a_declared_request_files_no_learning(
     monkeypatch.setattr(settings, "memory_extract_agent_learnings", True)
     monkeypatch.setattr(settings, "memory_extract_declared_source_class", True)
     monkeypatch.setattr(handler, "_set_from_messages", fake_inner)
+    monkeypatch.setattr(
+        "server.knowledge.app.conversations.namespace_recording_enabled",
+        AsyncMock(return_value=True),
+    )
     body = _body(agent_learnings=asked, source_class="imported")
     out = await handler.handle_memory_set_from_messages(body)
     assert seen == [(None, False)]
@@ -1205,7 +1210,7 @@ async def test_promoting_a_rule_publishes_it_where_every_users_reads_find_it(
     async def fake_set(set_input: Any) -> None:
         calls.append(set_input)
 
-    async def fake_upsert(doc: Any) -> None:
+    async def fake_upsert(doc: Any, **_: Any) -> None:
         calls.append(doc)
 
     monkeypatch.setattr("server.knowledge.app.writes.handle_knowledge_upsert", fake_upsert)
@@ -1309,7 +1314,7 @@ async def test_a_rule_for_every_agent_is_promoted_with_no_agent_tag(
 
     docs: list[Any] = []
 
-    async def fake_upsert(doc: Any) -> None:
+    async def fake_upsert(doc: Any, **_: Any) -> None:
         docs.append(doc)
 
     monkeypatch.setattr("server.knowledge.app.writes.handle_knowledge_upsert", fake_upsert)

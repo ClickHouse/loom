@@ -33,6 +33,8 @@ from server.knowledge.api.models_anchors import (
     ConfirmResultOut,
     DerivedFromIn,
     DerivedFromOut,
+    DraftOut,
+    LastDecisionOut,
     LinkWarningOut,
     MarkOut,
     MarkRef,
@@ -51,6 +53,7 @@ from server.knowledge.domain.answer_plan import CALCULATION_SOURCE
 from server.knowledge.domain.datasets import DatasetType
 from server.knowledge.domain.document_links import DERIVED_FROM_MAX, REPLACES_MAX
 from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
+from server.knowledge.domain.drafts import NOTE_CHARS_MAX
 from server.knowledge.domain.frontmatter import (
     PROPERTY_FILTERS_MAX,
     PROPERTY_KEY_CHARS_MAX,
@@ -61,6 +64,7 @@ from server.knowledge.domain.text_owner import TextOwner
 from server.knowledge.domain.write_outcome import (
     REVISION_MAX,
     BulkOutcome,
+    ChangeOutcome,
     DocumentCurrent,
     Outcome,
 )
@@ -153,6 +157,15 @@ class KnowledgeAddInput(BaseModel):
     # the list the field declared; omitting it keeps it.
     replaces: list[ReplacesEntry] | None = Field(default=None, max_length=REPLACES_MAX)
 
+    # Agent drafts
+
+    # What this write changes and why, up to 500 characters; kept on the revision (or the
+    # draft) and shown to reviewers.
+    change_note: str = Field(default="", max_length=NOTE_CHARS_MAX)
+    # Under Agent drafts: the content_sha256 of your open draft of this document, which
+    # this write then replaces.
+    expected_draft_sha256: str | None = Field(default=None, min_length=64, max_length=64)
+
 
 # ---- Safe concurrent writes (FR-25..FR-28) ----
 
@@ -160,10 +173,12 @@ class KnowledgeAddInput(BaseModel):
 class _DocumentWriteAnswer(BaseModel):
     # What the call did: `published` (a new revision is live), `unchanged` (the live
     # document already held what was sent; nothing was stored), `conflict` (the document
-    # changed since the read the call names, such as its `expected_revision`; nothing was
-    # stored, see `current`), `deleted`, or `updated` (knowledge.update_metadata stored a
-    # change). Null from a server that does not report it, as `revision` and `written`
-    # are.
+    # changed since the read the call names, such as its `expected_revision`, or the write
+    # did not build on your draft; nothing was stored, see `current`), `deleted`,
+    # `updated` (knowledge.update_metadata stored a change), or, for an add or upsert,
+    # `draft` (under Agent drafts the write is held for a person's review; readers keep
+    # the live revision). Null from a server that does not report it, as `revision` and
+    # `written` are.
     outcome: Outcome | None = None
     # The live revision after the call; 0 when no document is live.
     revision: int | None = None
@@ -186,11 +201,30 @@ class _DocumentWriteAnswer(BaseModel):
     marks_open: list[MarkRef] = Field(default_factory=list)
 
 
+class _DocumentChangeAnswer(_DocumentWriteAnswer):
+    # What the call did: `published` (a new revision is live), `unchanged` (the live
+    # document already held what was sent; nothing was stored), `conflict` (the document
+    # changed since the read the call names, such as its `expected_revision`; nothing was
+    # stored, see `current`), `deleted`, or `updated` (knowledge.update_metadata stored a
+    # change). Null from a server that does not report it, as `revision` and `written`
+    # are.
+    outcome: ChangeOutcome | None = None
+
+
 class _TextWriteAnswer(_DocumentWriteAnswer):
     # One sentence for the agent: when the call stored nothing because of a conflict, why
     # and what to do; when it stored the text with anchors it could not track, how many
-    # and the first; '' otherwise.
+    # and the first; when it was held as a draft, what to tell the user; '' otherwise.
     note: str = ""
+    # With `draft`: the draft that holds this write; with a conflict over your open draft,
+    # that draft. '' otherwise.
+    draft_id: str = ""
+    # That draft's content_sha256: send it as expected_draft_sha256 on your next write of
+    # this document.
+    content_sha256: str = ""
+    # Under Agent drafts: what became of your last draft of this document within 30 days
+    # (published, rejected with the person's note, or outdated); null for none.
+    last_decision: LastDecisionOut | None = None
 
 
 class KnowledgeAddOutput(_TextWriteAnswer):
@@ -681,6 +715,10 @@ class _KnowledgeBulkEntry(BaseModel):
     derived_from: list[DerivedFromIn] | None = Field(default=None, max_length=DERIVED_FROM_MAX)
     # As `knowledge.add`'s, for this entry.
     replaces: list[ReplacesEntry] | None = Field(default=None, max_length=REPLACES_MAX)
+    # As `knowledge.add`'s: what this entry changes and why.
+    change_note: str = Field(default="", max_length=NOTE_CHARS_MAX)
+    # As `knowledge.add`'s: the content_sha256 of your open draft of this document.
+    expected_draft_sha256: str | None = Field(default=None, min_length=64, max_length=64)
 
 
 class KnowledgeBulkAddInput(BaseModel):
@@ -723,10 +761,19 @@ class _KnowledgeBulkEntryResult(BaseModel):
 
 class _KnowledgeEntryRefusal(BaseModel):
     # The error code the entry would have answered alone: `CHECKS_REQUIRED` for a text a
-    # required regression suite holds, `LOCKED` for new text on a repository's document.
+    # required regression suite holds, `LOCKED` for new text on a repository's document
+    # or an agent's write that a protected document refuses, `AUTH_INSUFFICIENT`
+    # (`review_required`) for an agent's entry Agent drafts would hold that sends
+    # `derived_from` or `replaces`, `DRAFT_LIMIT` past the drafts limits, `OVERLOADED`
+    # when the review settings changed meanwhile.
     code: str
     # That error's `reason`; '' when it has none.
     reason: str = ""
+    # That error's `refused_action`: `bulk_add` for the entry's own document, `replaces`
+    # for a protected one its `replaces` names; '' when it has none.
+    refused_action: str = ""
+    # With `refused_action` `replaces`: that entry of `replaces`, as sent.
+    declared: str = ""
 
 
 class _KnowledgeBulkEntryOutcome(BaseModel):
@@ -744,6 +791,9 @@ class _KnowledgeBulkEntryOutcome(BaseModel):
     current: DocumentCurrent | None = None
     # With `refused`: why.
     refused: _KnowledgeEntryRefusal | None = None
+    # As knowledge.add's: the draft that holds this entry, and its content_sha256.
+    draft_id: str = ""
+    content_sha256: str = ""
     # Anchors the written entry could not track; the entry is stored either way.
     anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
     # Frontmatter values of the written entry not served as properties, each `key: why`;
@@ -845,6 +895,13 @@ class KnowledgeGetInput(BaseModel):
     # Also return the passages the original hid, each listed in hidden_passages. A
     # person's token over HTTP only; refused to agents and over MCP.
     include_hidden: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+
+    # Agent drafts
+
+    # `mine`: also serve your open draft of this document with its text.
+    draft: Literal["mine"] | None = None
+    # A writer reads this draft of the document with its text.
+    draft_id: str | None = Field(default=None, min_length=36, max_length=36)
 
 
 class HiddenPassageOut(BaseModel):
@@ -1163,6 +1220,31 @@ class KnowledgeGetOutput(BaseModel):
     # The documents this one replaces, each with who declared it and whether it is still
     # live, as you may know of them; [] when it replaces none, null when not read.
     replaces: list[ReplacesOut] | None = None
+    # Whether an agent's change of the document is refused: a person protected it, or a
+    # protected prefix of its namespace covers it.
+    protected: bool | None = None
+    # Who protected the document and when (UTC); '' and null when only a prefix covers it.
+    protected_by: str | None = None
+    protected_at: datetime | None = None
+    # The protected prefix of its namespace that covers it; null when none does.
+    protected_prefix: str | None = None
+    # What the live revision's write changes and why, as its writer sent it.
+    change_note: str | None = None
+    # The person who published the live revision from an agent's draft ('' for a direct
+    # write).
+    published_by: str | None = None
+    # Your draft of the document: your newest open one from any session, whose
+    # content_sha256 your next write sends as expected_draft_sha256, else the last one
+    # decided within 30 days; without its text. It, `draft` and `drafts` are also served
+    # with `found: false`, for the drafts of a deleted document.
+    your_draft: DraftOut | None = None
+    # With its text: the draft `draft_id` names (a writer of the namespace or its author),
+    # or with `draft: "mine"` the open one `your_draft` names; null for a draft you may
+    # not read.
+    draft: DraftOut | None = None
+    # For a writer of the namespace: every draft of the document from the last 30 days,
+    # open first, then the newest, without their text; null for a viewer.
+    drafts: list[DraftOut] | None = None
     # With `known_as_of` or `revision`: `exact` when the answer is the document's current
     # row, unchanged since the time asked; `identified` when it is an earlier ingestion's
     # passages, with today's title, description, tags and metadata; else ''.
@@ -1270,6 +1352,15 @@ class KnowledgeListInput(BaseModel):
     # `steward`, `responsible`) unless null or an empty list. The Library page names the
     # eleven fields its rows render and drops the 24 kB of content_preview.
     fields: list[str] | None = None
+    # Only documents with an open draft (writers of their namespace only); `drafts` then
+    # lists every author's drafts of the last 30 days.
+    has_open_draft: bool = False
+    # Only documents you hold a draft of from the last 30 days; `drafts` then lists your
+    # drafts (open, outdated, published or rejected) with their notes.
+    my_drafts: bool = False
+    # Only protected documents: protected one by one, or under a protected prefix. Agents:
+    # these are the documents you must not write; tell the user what should change.
+    protected: bool = False
 
     # Living documents
 
@@ -1324,6 +1415,11 @@ class _KnowledgeListEntry(ProjectedRow):
     # deleted document and for a copy of a source. Rides whatever `fields` names unless
     # None.
     properties: dict[str, str] | None = None
+    # As knowledge.get's, on a protected document only; null otherwise.
+    protected: bool | None = None
+    protected_by: str | None = None
+    protected_at: datetime | None = None
+    protected_prefix: str | None = None
 
     # Living documents
 
@@ -1380,6 +1476,9 @@ class KnowledgeListOutput(BaseModel):
     # `stale_since` page can hold fewer rows than `limit` while a cursor follows: a
     # marked document with no live row is left out.
     next_cursor: str | None = None
+    # With `has_open_draft` or `my_drafts`: the drafts of the listed namespaces and
+    # `uri_prefix`, open first, then the newest, at most 200; empty otherwise.
+    drafts: list[DraftOut] = Field(default_factory=list)
 
     # Living documents
 
@@ -1414,7 +1513,7 @@ class KnowledgeDeleteInput(BaseModel):
     expected_revision: int | None = Field(default=None, ge=0, le=REVISION_MAX)
 
 
-class KnowledgeDeleteOutput(_DocumentWriteAnswer):
+class KnowledgeDeleteOutput(_DocumentChangeAnswer):
     # True when a live document was tombstoned, or leftover chunks of a deleted or never
     # committed source were retired.
     deleted: bool
@@ -1499,12 +1598,12 @@ class KnowledgeRestoreOutput(BaseModel):
 
 
 class KnowledgeUpdateMetadataInput(BaseModel):
-    """Edit doc-level metadata (title, description, tags, automatic anchors, the documents
-    it replaces), or confirm that a stale section still holds after its code changed
-    (`confirm`). Leaves chunk embeddings and stored context alone unless reindex=True. To
-    change content, use knowledge.upsert; to rename the URI, write the document at the new
-    address with `replaces` naming the old one, then delete the old one: source_uri is the
-    stable identifier the agent cites and isn't editable.
+    """Edit doc-level metadata (title, description, tags, automatic anchors, content checks,
+    the documents it replaces), or confirm that a stale section still holds after its code
+    changed (`confirm`). Leaves chunk embeddings and stored context alone unless
+    reindex=True. To change content, use knowledge.upsert; to rename the URI, write the
+    document at the new address with `replaces` naming the old one, then delete the old
+    one: source_uri is the stable identifier the agent cites and isn't editable.
     """
 
     org: str
@@ -1525,6 +1624,9 @@ class KnowledgeUpdateMetadataInput(BaseModel):
     # Set the documents this one replaces without changing its text (the forms and limit
     # of knowledge.upsert's `replaces`); None leaves them unchanged.
     replaces: list[ReplacesEntry] | None = Field(default=None, max_length=REPLACES_MAX)
+    # False keeps this document out of the content checks (near-duplicate sections, size
+    # budgets) across writes, mirror passes and syncs; true puts it back; None leaves it.
+    check: bool | None = None
     # When True, rewrite every chunk with the new title + description in its
     # context (re-embedded, re-scored by the lexical leg), routed through the upsert
     # flow for identical supersession semantics (same content, fresh chunks). It runs
@@ -1558,11 +1660,18 @@ class KnowledgeUpdateMetadataInput(BaseModel):
         default=None, json_schema_extra=MCP_HIDDEN
     )
 
+    # --- living documents: protection ---
 
-class KnowledgeUpdateMetadataOutput(_DocumentWriteAnswer):
-    # True when the title, description, tags, automatic-anchor switch, the documents it
-    # replaces or the hidden passages served changed; a reindex's rewrite shows in
-    # chunks_reindexed.
+    # True protects the document: an agent's change of it is refused until a person
+    # removes the protection (false), which its setter or an admin of the namespace may
+    # do. A person's call over HTTP only. None leaves it unchanged.
+    protected: bool | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+
+
+class KnowledgeUpdateMetadataOutput(_DocumentChangeAnswer):
+    # True when the title, description, tags, automatic-anchor switch, content-check
+    # switch, the documents it replaces, the hidden passages served or protection changed;
+    # a reindex's rewrite shows in chunks_reindexed.
     updated: bool
     # Echo the post-update state so the client doesn't need to refetch.
     title: str = ""
@@ -1572,8 +1681,16 @@ class KnowledgeUpdateMetadataOutput(_DocumentWriteAnswer):
     tags: list[str] = Field(default_factory=list)
     # The document's automatic-anchor switch after the call.
     auto_anchors: bool = True
+    # The document's content-check switch after the call: false keeps it out of the
+    # content checks.
+    check: bool = True
     # Count of chunks re-embedded when reindex=True; 0 otherwise.
     chunks_reindexed: int = 0
+    # The document's own protection after the call, who protected it and when (UTC); a
+    # protected prefix may still cover it (knowledge.get's `protected_prefix`).
+    protected: bool = False
+    protected_by: str = ""
+    protected_at: datetime | None = None
     # One result per `confirm` entry, in the order sent. A confirm that closes a mark
     # answers `updated` and lists it in `marks_cleared`; when an entry's section's code
     # changed again since its commit, the outcome is `conflict` and nothing of the call

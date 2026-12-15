@@ -18,10 +18,14 @@ cannot be undone.
 | Preconditions, scope fingerprint, `--precopy`, `--status`                 | yes, for the memory heads and revisions |
 | The copy of `knowledge_heads`, `knowledge_datasets` and `memory_refusals` | no                                      |
 | `--apply` (freeze, fence, delta, switch) and `--abort`                    | no                                      |
+| `loom ch-setup` refusing on a `migrating` record                          | no                                      |
 
-A build refuses to boot, and the CLI refuses to run, on a ClickHouse record of an
-authority other than the configured one. The refusal names this command. On a
-`migrating` record, it says to finish with `--apply` or undo with `--abort`.
+A build refuses to boot, and a CLI command that connects to the stores for the org it
+writes refuses to run, on a ClickHouse record of an authority other than the configured
+one. On a `migrating` record, every refusal says to finish with `--apply` or undo with
+`--abort`. Every other mismatch says to set `LOOM_STORAGE_AUTHORITY` to match, and a
+process configured for the Postgres authority also names this command on a `clickhouse`
+record.
 
 ## Command
 
@@ -93,6 +97,7 @@ Every table the Postgres migrations create has a class, and a unit test
 | `graph_inflight`, `graph_writes`                                                         | empty by design                | each projection and graph write after the switch records its own row; the switch runs with every writer fenced, so no projection is in flight                                                                                                                                                         |
 | `org_scan_slots`                                                                         | empty by design                | a search claims its scan slot rows under the Postgres authority only, and a claim that finds none adds them                                                                                                                                                                                           |
 | `leases`                                                                                 | empty by design                | a lease row is taken under the Postgres authority only, and a lease holds no state a switch copies                                                                                                                                                                                                    |
+| `budget_warning_claims`                                                                  | empty by design                | a warning is claimed under the Postgres authority only, and its sender still reads the stored event, so a warning stored before the switch is not sent again                                                                                                                                          |
 | `suite_revisions`, `suite_result_sets`, `suite_drafts`, `suites_backfill`, `suite_sends` | empty by design                | the switch runs with every writer fenced; the first boot under the Postgres authority copies the ClickHouse suite rows before it serves                                                                                                                                                               |
 | `idempotency`                                                                            | copied in the window           | rows unexpired at the read                                                                                                                                                                                                                                                                            |
 | `idempotency_fences`                                                                     | empty by design                |                                                                                                                                                                                                                                                                                                       |
@@ -289,8 +294,9 @@ Each pass shrinks the set of changed scopes to those written since the last pass
 ## `--apply`
 
 1. **Freeze.** Write ClickHouse's record as `migrating` at the next epoch. Both builds of a
-   rolling upgrade already refuse to boot, and the CLI refuses to run, on an authority
-   other than the configured one, so no new process starts.
+   rolling upgrade already refuse to boot on an authority other than the configured one,
+   and a CLI command that connects to the stores for the org it writes refuses to run, so
+   no new memory writer starts.
 2. **Fence.** Revoke `INSERT` and `ALTER` on every copied ClickHouse table from Loom's
    user. The mover's own user keeps them. Then check the effective privilege with Loom's
    own credentials: `CHECK GRANT INSERT ON loom.memory` must return 0, and a probe insert
@@ -339,16 +345,14 @@ prediction. A full verification of every scope never runs inside the window.
 
 ## After the move
 
-A later release deletes the ClickHouse authority's path:
+The deployment runs on the Postgres authority. Its ClickHouse record says `postgres`, so
+a build configured for the ClickHouse authority refuses to boot on it.
 
-- every `pg.enabled()` branch's ClickHouse side;
-- the write leases;
-- the ClickHouse write fence;
-- the writes to ClickHouse's `idempotency` table;
-- the setting value `clickhouse`.
-
-That release refuses to boot on a ClickHouse record, naming this command. On a
-`migrating` record, it says to finish with this build's `--apply` or `--abort`.
+The ClickHouse authority stays supported, and `clickhouse` stays the default value of
+`LOOM_STORAGE_AUTHORITY`: no release removes its path. A deployment on ClickHouse alone,
+including [Loom Lite](loom-lite.md), keeps running on it. A deployment moves when it
+wants the Postgres write path at its scale
+([why two stores](storage-authority.md#why-two-stores)).
 
 ## Observability and runbook
 
@@ -359,10 +363,10 @@ The runbook's order:
    the marker is set, a redaction on a replica without it answers an error after
    scrubbing ClickHouse, and an erasure's step fails until it has it;
 3. the second ClickHouse user, created before the first `--precopy`, which refuses
-   without it (`loom ch-setup` refuses once the record says `migrating`);
+   without it;
 4. pre-copy passes;
 5. stop the deployment;
-6. `--apply`.
+6. `--apply` (not in this build; see [Status](#status)).
 
 `--status` refuses a Postgres the mover has not bound to this deployment, and prints
 the changed-scope count per table, the last pass's rate and the predicted window. A

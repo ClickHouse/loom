@@ -33,7 +33,7 @@ export interface XNode {
   valid_from: string;
   valid_to: string;
   community_id: number | null;
-  /** The stored chain to this node; it starts at the seed or another spelling of it. */
+  /** The chain to this node: the stored name of the seed its first edge is on, then each node by its `entity`. */
   path: string[];
   /** The node before it on the path; null for the seed only. */
   parent: string | null;
@@ -76,8 +76,8 @@ function parentFromPath(n: TraversalNode, seed: string): string {
   return p.length > 2 ? p[p.length - 2] : seed;
 }
 
-/** The node the edge to `n` is stored on: its parent, or for a first-hop node the
- *  spelling of the seed its chain left from. Shown wherever an edge is named. */
+/** The node the edge to `n` leaves from: its parent node's name, or for a first-hop node
+ *  the stored name of the seed its edge is on. Shown wherever an edge is named. */
 export function edgeSource(n: Pick<XNode, "path" | "parent">): string | null {
   return n.path.at(-2) ?? n.parent;
 }

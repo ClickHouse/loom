@@ -16,6 +16,7 @@ from pydantic import (
 from server.core.past_time import Coverage
 from server.memory.api.models_common import MemoryType, _Identity, without_unscoped_fields
 from server.memory.api.models_crud import CodeLink
+from server.memory.api.models_identity import IdentityEntry
 from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.domain.code_change import CodeState, compared
 from server.memory.domain.event_refs import EventFlag
@@ -225,7 +226,8 @@ class MemorySearchInput(BaseModel):
         default_factory=list,
         max_length=SEARCH_ENTITY_FILTER_MAX,
         description="Up to 64 names; if non-empty, OR-match against extracted entities — "
-        "rows whose `entities` array intersects this list are "
+        "rows whose `entities` array intersects this list, or the other names of each "
+        "name's cluster in the namespace's identity (at most 256), are "
         "boosted alongside cosine matches.",
     )
     category: str = Field(
@@ -600,6 +602,8 @@ class _MemorySearchHit(BaseModel):
         # hidden duplicate.
         if self.resolved_from is None:
             data.pop("resolved_from", None)
+        if self.entity_via is None:
+            data.pop("entity_via", None)
         # The successor rides only on a superseded hit.
         for name in ("superseded_by", "superseded_at"):
             if getattr(self, name, None) is None:
@@ -910,6 +914,10 @@ class _MemorySearchHit(BaseModel):
     # `duplicate` row the legs ranked, the duplicate's memory_key; absent
     # otherwise (None = not on the wire).
     resolved_from: str | None = None
+    # The stored name an asked entity matched this hit through, when the hit names none
+    # of the asked name's own spellings but another name of its cluster in the hit
+    # namespace's identity (`tommy` for an asked `Tom`); absent otherwise.
+    entity_via: str | None = None
 
 
 class MemorySearchOutput(BaseModel):
@@ -923,6 +931,8 @@ class MemorySearchOutput(BaseModel):
         # `coverage` only on an answer to a request that sent a time field.
         if self.coverage is None:
             data.pop("coverage", None)
+        if not self.identity:
+            data.pop("identity", None)
         return data
 
     @model_validator(mode="after")
@@ -1067,6 +1077,11 @@ class MemorySearchOutput(BaseModel):
     # each `source: effect (kind)`, such as `rerank: input_order_kept (ReadTimeout)`;
     # left out of the response when empty.
     degraded: list[str] = []
+    # One entry for each `entity_filter` name that a searched namespace's identity
+    # widened to more stored names or hides, and for each entity found in the query that
+    # it hides, naming that namespace when the search read more than one; omitted
+    # otherwise.
+    identity: list[IdentityEntry] | None = None
     # Named recipe applied (if any) + a terse final scoring posture.
     recipe: str = ""
     # Terse scoring posture: mode, recipe, hyde, rerank and tag filter, then

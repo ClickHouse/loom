@@ -23,6 +23,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
+import pydantic
 import pytest
 
 from server.core.errors import BackendUnavailableError, ValidationError
@@ -36,6 +37,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, hono
 from server.knowledge.api.models_anchors import CheckStateOut
 from server.knowledge.api.models_inspect import (
     AnchorTotals,
+    CheckTextResult,
     ConfirmShares,
     DocumentFinding,
     FindingSection,
@@ -43,15 +45,20 @@ from server.knowledge.api.models_inspect import (
     RepoAnchorTotals,
     RepoPrecision,
 )
+from server.knowledge.app import anchor_views, document_rules
 from server.knowledge.app import inspect as ki
-from server.knowledge.app.document_checks import DocumentChecks
+from server.knowledge.app.document_checks import DocumentChecks, TextChecks
+from server.knowledge.app.inspect_living import document_living
 from server.knowledge.app.marks_read import DocumentMarks, PageMarks
 from server.knowledge.domain import check_rules
 from server.knowledge.domain.check_rules import CODES
+from server.knowledge.domain.document_review import NO_RULES
 from server.knowledge.store import inspect as store
+from server.knowledge.store.documents import DocumentRow
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit import clickhouse_local
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.test_marks_read import _check, _mark, _read
 
 T0, T1 = datetime(2026, 1, 1), datetime(2026, 1, 2)
 
@@ -64,6 +71,8 @@ INGESTIONS = [
 ]
 RETIREMENTS = {("docs/b.md", V_FIRST): T1}
 MODEL = "embed-a"
+# What the stubbed check_texts did not check.
+TEXTS_CUT = "document_link_broken: links past the bound were not checked"
 
 
 def _group(fmt: str, scheme: str, live: int, deleted: int, newest: datetime, **kw: int):
@@ -454,6 +463,15 @@ class Stubs:
 
         monkeypatch.setattr(ki.document_checks, "run_checks", run_checks)
 
+        async def check_texts(org: str, texts: Any) -> Any:
+            self.calls.setdefault("check_texts", []).append((org, texts))
+            results = [
+                CheckTextResult(repo=t.repo, repo_path=t.repo_path, known=False) for t in texts
+            ]
+            return TextChecks(results, [TEXTS_CUT])
+
+        monkeypatch.setattr(ki.document_checks, "check_texts", check_texts)
+
     @staticmethod
     def _living(value: Any) -> Any:
         async def read(*_args: Any) -> Any:
@@ -602,6 +620,100 @@ async def test_a_report_of_one_document_reads_its_marks_beside_its_history(
 
 
 @pytest.mark.asyncio
+async def test_an_agents_report_of_a_protected_document_words_its_marks_as_its_history(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the open marks of a protected document tell an agent to fix it with
+    knowledge.upsert, which refuses it, while the same marks in its history say it is
+    protected: both are worded for the verdict the agent's write would get, from one read
+    of the namespace's review rules."""
+    ns, uri, by = "ns", "docs/b.md", "human:ada"
+    rules_read: list[Any] = []
+
+    async def rules_for_reader(org: str, namespaces: Any, **_: Any) -> dict[str, Any]:
+        rules_read.append(list(namespaces))
+        return dict.fromkeys(namespaces, NO_RULES)
+
+    async def marks_for(org: str, keys: list[Any], **_: Any) -> PageMarks:
+        docs = {k: DocumentMarks(k, None, (_read(_mark()),), ()) for k in keys}
+        return PageMarks(org, docs, {"widgets": True}, {"r1": _check()}, {"r1": "widgets"})
+
+    async def owner_rows_at(org: str, keys: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "namespace": ns,
+                "source_uri": uri,
+                "superseded_at": None,
+                "tags": [],
+                "protected_by": by,
+            }
+        ]
+
+    async def get_one(*_args: Any, **_kw: Any) -> DocumentRow:
+        return DocumentRow(
+            org="o",
+            namespace=ns,
+            source_uri=uri,
+            doc_id="d",
+            content="x",
+            version=9,
+            ingested_at=T1,
+            protected_by=by,
+        )
+
+    async def anchors(*_args: Any) -> dict[str, Any]:
+        return {}
+
+    async def one_document(*_args: Any) -> list[dict[str, Any]]:
+        return [{**NEWEST[0], "superseded_at": None}]
+
+    monkeypatch.setattr(ki.inspect_living, "document_living", document_living)
+    monkeypatch.setattr(ki.marks_read, "marks_for", marks_for)
+    monkeypatch.setattr(ki.documents_repo, "owner_rows_at", owner_rows_at)
+    monkeypatch.setattr(ki.documents_repo, "get_one", get_one)
+    monkeypatch.setattr(anchor_views, "documents_served", anchors)
+    monkeypatch.setattr(store, "one_document", one_document)
+    monkeypatch.setattr(document_rules, "review_actor", lambda: "process:ci-bot")
+    monkeypatch.setattr(document_rules, "rules_for_reader", rules_for_reader)
+    out = await ki.handle_knowledge_inspect(_inp(source_uri=uri))
+    (doc,) = out.listed
+    assert doc.marks is not None and doc.stale_history is not None
+    assert [m.note for m in doc.marks] == [m.note for m in doc.stale_history]
+    assert doc.marks[0].note.endswith("protected: tell the user what should change")
+    assert rules_read == [[ns]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_uri", ["docs/b.md", ""], ids=["one document", "namespace"])
+async def test_a_report_cancels_the_rules_read_a_failed_section_left(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch, source_uri: str
+) -> None:
+    """Fails when the review rules read a section started outlives the report: the
+    section failed before it awaited the read, and no other section did."""
+    started: list[asyncio.Task[Any]] = []
+
+    async def agent_rules(*_args: Any) -> dict[str, Any]:
+        await asyncio.Event().wait()
+        return {}
+
+    async def document_living(*args: Any) -> None:
+        started.append(args[-1]())  # the shared rules read, never awaited
+        raise RuntimeError("marks unread")
+
+    async def one_document(*_args: Any) -> list[dict[str, Any]]:
+        return [{**NEWEST[0], "superseded_at": None}]
+
+    monkeypatch.setattr(ki.inspect_living, "agent_rules", agent_rules)
+    monkeypatch.setattr(ki.inspect_living, "document_living", document_living)
+    monkeypatch.setattr(store, "one_document", one_document)
+    out = await ki.handle_knowledge_inspect(_inp(source_uri=source_uri))
+    assert "listed.anchors_and_marks: RuntimeError" in out.skipped
+    (rules,) = started
+    await asyncio.wait([rules], timeout=1)
+    assert rules.cancelled()
+
+
+@pytest.mark.asyncio
 async def test_a_report_of_one_withheld_copy_names_no_document(
     stubs: Stubs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -725,6 +837,62 @@ async def test_each_check_is_a_finding_with_its_kind_and_clean_ones_are_info(
     # An ingest's publish window passes through this state too.
     assert "An ingestion passes through this state" in mixed.uncertainty
     assert all(f.rule_version == 1 and f.sample_limit == 2 for f in out.findings)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("code", "named_first"),
+    [
+        ("documents_without_chunks", []),
+        ("unembedded_chunks", []),
+        ("chunks_under_other_model", ["documents_without_chunks"]),
+    ],
+)
+async def test_a_chunk_findings_remedy_names_the_readers_reindex_before_the_operators_command(
+    stubs: Stubs, code: str, named_first: list[str]
+) -> None:
+    """The rechunk command reads and writes ClickHouse from the server host, and a
+    metadata update with `reindex` set cuts and embeds one text document's stored text
+    again, so a reader of the namespace has a step of their own. Fails when the remedy
+    sends the reader to a command of the server host, when it does not name the
+    deployment's operator as the one to ask, when it offers a write of the text, when it
+    names the command before the reader's step, when it spells a command line or an
+    exact name of `refs`, when `refs` loses, gains or reorders a name, and when the
+    wording alone raises the rule's version."""
+    from server.knowledge.api.models_knowledge import KnowledgeUpdateMetadataInput
+    from server.operations.base import Role
+
+    out = await ki.handle_knowledge_inspect(_inp())
+    [hit] = [f for f in out.findings if f.code == code]
+
+    assert hit.remedy.startswith(
+        "For a text document, a metadata update with the re-index flag set"
+    )
+    assert "its stored text" in hit.remedy and "takes the writer role" in hit.remedy
+    assert "write it again" not in hit.remedy
+    assert "ask the deployment's operator" in hit.remedy
+    commands = [s for s in hit.remedy.split(". ") if "rechunk command" in s]
+    assert commands and all("server host" in s for s in commands)
+    assert hit.remedy.index("re-index flag") < hit.remedy.index("rechunk command")
+    assert "loom " not in hit.remedy
+    # Stricter than the rule over every finding: no plain word of `refs` but `ingested`.
+    assert not [r for r in hit.refs if r != "ingested" and r in hit.remedy]
+    assert hit.remedy.endswith(ki._INGESTED)
+    assert hit.refs == [
+        "knowledge.search",
+        *named_first,
+        "knowledge.update_metadata",
+        "reindex",
+        "loom rechunk --org <org> --namespace <namespace> --source-uri <uri> --apply",
+        "ingested",
+        "GET /v1/knowledge.download",
+        "POST /v1/knowledge.upload",
+        "knowledge.ingest",
+    ]
+    assert hit.rule_version == 1
+    # The step the text names exists as named.
+    assert OPERATIONS_BY_NAME["knowledge.update_metadata"].required_role is Role.WRITER
+    assert "reindex" in KnowledgeUpdateMetadataInput.model_fields
 
 
 @pytest.mark.asyncio
@@ -1273,7 +1441,8 @@ async def test_decisions_and_memory_findings_are_read_at_one_projection_wait(
 _PINNED_REFS = {
     "documents_without_chunks": [
         "knowledge.search",
-        "knowledge.upsert",
+        "knowledge.update_metadata",
+        "reindex",
         "loom rechunk --org <org> --namespace <namespace> --source-uri <uri> --apply",
         "ingested",
         "GET /v1/knowledge.download",
@@ -1282,6 +1451,8 @@ _PINNED_REFS = {
     ],
     "unembedded_chunks": [
         "knowledge.search",
+        "knowledge.update_metadata",
+        "reindex",
         "loom rechunk --org <org> --namespace <namespace> --source-uri <uri> --apply",
         "ingested",
         "GET /v1/knowledge.download",
@@ -1291,6 +1462,8 @@ _PINNED_REFS = {
     "chunks_under_other_model": [
         "knowledge.search",
         "documents_without_chunks",
+        "knowledge.update_metadata",
+        "reindex",
         "loom rechunk --org <org> --namespace <namespace> --source-uri <uri> --apply",
         "ingested",
         "GET /v1/knowledge.download",
@@ -2037,7 +2210,14 @@ async def test_the_document_checks_follow_the_chunk_checks_in_order(
     assert kw.pop("hides").__func__ is ki._Inspect.hides
     shared = kw.pop("mark_namespaces")
     assert isinstance(shared, ki.marks_read.MarkNamespaces) and totals_read == [shared]
-    assert kw == {"codes": CODES, "sample_limit": 20, "source_uri": "", "after": None}
+    assert kw == {
+        "codes": CODES,
+        "sample_limit": 20,
+        "source_uri": "",
+        "after": None,
+        "budgets": check_rules.Budgets(),
+        "full": False,
+    }
     assert [t.precision for t in out.repositories] == [precision]
 
 
@@ -2090,7 +2270,13 @@ async def test_one_finding_is_reported_alone_from_its_cursor(stubs: Stubs) -> No
     key = ("docs/b.md", 7)
     cursor = check_rules.encode_cursor("document_link_broken", 1, key)
     out = await ki.handle_knowledge_inspect(
-        _inp(finding="document_link_broken", sample_cursor=cursor, source_uri="docs/b.md")
+        _inp(
+            finding="document_link_broken",
+            sample_cursor=cursor,
+            source_uri="docs/b.md",
+            document_budget_bytes=4096,
+            section_budget_bytes=1024,
+        )
     )
     assert set(stubs.calls) == {"run_checks"}
     ((*_, kw),) = stubs.calls["run_checks"]
@@ -2101,6 +2287,8 @@ async def test_one_finding_is_reported_alone_from_its_cursor(stubs: Stubs) -> No
         "sample_limit": 20,
         "source_uri": "docs/b.md",
         "after": key,
+        "budgets": check_rules.Budgets(4096, 1024),
+        "full": True,
     }
     assert [f.code for f in out.findings] == ["document_link_broken"] and out.listed == []
     assert out.coverage.rules_run == ["document_link_broken"]
@@ -2160,4 +2348,88 @@ async def test_a_finding_or_cursor_the_check_cannot_answer_is_a_422(
         await ki.handle_knowledge_inspect(_inp(**fields))
     assert caught.value.status_code == 422
     assert caught.value.extra == {"reason": reason, **extra}
+    assert stubs.calls == {}
+
+
+def _text(
+    path: str = "docs/a.md", content: str = "# A\n", repo: str = "acme/app"
+) -> dict[str, str]:
+    return {"repo": repo, "repo_path": path, "content": content}
+
+
+@pytest.mark.asyncio
+async def test_check_texts_answer_alone(stubs: Stubs) -> None:
+    """Fails when a check of a checkout's texts reads a section of the namespace, answers
+    out of the order the texts were sent in, or drops what the check did not check."""
+    texts = [_text("docs/b.md"), _text("README.md", repo="other")]
+    out = await ki.handle_knowledge_inspect(_inp(check_texts=texts))
+    assert set(stubs.calls) == {"check_texts"}
+    assert [(r.repo, r.repo_path) for r in out.check_results] == [
+        ("acme/app", "docs/b.md"),
+        ("other", "README.md"),
+    ]
+    assert out.findings == [] and out.listed == []
+    assert out.skipped[0] == TEXTS_CUT
+    assert "listed: not read with check_texts" in out.skipped
+    assert all(line.endswith(": not read with check_texts") for line in out.skipped[1:])
+
+
+@pytest.mark.parametrize(
+    ("fields", "extra"),
+    [
+        ({"source_uri": "docs/a.md"}, {"fields": ["check_texts", "source_uri"]}),
+        (
+            {"finding": "anchor_broken", "sample_cursor": "abc"},
+            {"fields": ["check_texts", "finding", "sample_cursor"]},
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_check_texts_with_another_modes_field_are_refused(
+    stubs: Stubs, fields: dict[str, Any], extra: dict[str, Any]
+) -> None:
+    with pytest.raises(ValidationError) as caught:
+        await ki.handle_knowledge_inspect(_inp(check_texts=[_text()], **fields))
+    assert caught.value.extra == {"reason": "field_combination", **extra}
+    assert "answered alone" in caught.value.message
+    assert stubs.calls == {}
+
+
+@pytest.mark.asyncio
+async def test_check_texts_over_one_mib_are_refused(stubs: Stubs) -> None:
+    """Fails when one call parses more than 1 MiB of text: the bound is on the UTF-8
+    bytes of all the texts, so 50 texts each under it can pass it together."""
+    half = "é" * (check_rules.CHECK_TEXTS_BYTES_MAX // 4)  # 2 bytes a character
+    at_bound = [_text("a.md", half), _text("b.md", half)]
+    await ki.handle_knowledge_inspect(_inp(check_texts=at_bound))
+    with pytest.raises(ValidationError) as caught:
+        await ki.handle_knowledge_inspect(_inp(check_texts=[*at_bound, _text("c.md", "x")]))
+    total = check_rules.CHECK_TEXTS_BYTES_MAX + 1
+    assert caught.value.extra == {
+        "reason": "check_texts_too_large",
+        "limit_bytes": check_rules.CHECK_TEXTS_BYTES_MAX,
+        "total_bytes": total,
+    }
+    assert caught.value.message == (
+        f"check_texts hold {total} bytes of text; one call takes at most 1048576: send them "
+        "in batches"
+    )
+    assert len(stubs.calls["check_texts"]) == 1
+
+
+def test_a_repo_path_over_1024_characters_is_refused_by_the_wire_model() -> None:
+    _inp(check_texts=[_text("x" * check_rules.REPO_PATH_CHARS_MAX)])
+    with pytest.raises(pydantic.ValidationError):
+        _inp(check_texts=[_text("x" * (check_rules.REPO_PATH_CHARS_MAX + 1))])
+
+
+@pytest.mark.parametrize(
+    "path", ["/abs.md", "a/../b.md", "a//b.md", "./a.md", "a\\b.md", "a\tb.md"]
+)
+@pytest.mark.asyncio
+async def test_a_bad_repo_path_is_refused_with_its_index(stubs: Stubs, path: str) -> None:
+    with pytest.raises(ValidationError) as caught:
+        await ki.handle_knowledge_inspect(_inp(check_texts=[_text(), _text(path)]))
+    assert caught.value.extra == {"reason": "bad_repo_path", "index": 1}
+    assert caught.value.message.startswith("check_texts[1]: repo_path ")
     assert stubs.calls == {}

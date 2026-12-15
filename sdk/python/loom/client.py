@@ -476,6 +476,14 @@ class CodeOps:
             "_ops.CodeReindexOutput", await self._agent.call("code.reindex", body, **options)
         )
 
+    async def rename_plan(
+        self, body: _ops.CodeRenamePlanBody | None = None, /, **options: Any
+    ) -> _ops.CodeRenamePlanOutput:
+        """`code.rename_plan`."""
+        return cast(
+            "_ops.CodeRenamePlanOutput", await self._agent.call("code.rename_plan", body, **options)
+        )
+
     async def repo_add(
         self, body: _ops.CodeRepoAddBody | None = None, /, **options: Any
     ) -> _ops.CodeRepoAddOutput:
@@ -508,6 +516,15 @@ class CodeOps:
         """`code.repo.remove`."""
         return cast(
             "_ops.CodeRepoRemoveOutput", await self._agent.call("code.repo.remove", body, **options)
+        )
+
+    async def repo_remove_all(
+        self, body: _ops.CodeRepoRemoveAllBody | None = None, /, **options: Any
+    ) -> _ops.CodeRepoRemoveAllOutput:
+        """`code.repo.remove_all`."""
+        return cast(
+            "_ops.CodeRepoRemoveAllOutput",
+            await self._agent.call("code.repo.remove_all", body, **options),
         )
 
     async def repo_set_access(
@@ -714,6 +731,15 @@ class CollectionOps:
         return cast(
             "_ops.CollectionDeleteOutput",
             await self._agent.call("collection.delete", body, **options),
+        )
+
+    async def document_rules_set(
+        self, body: _ops.CollectionDocumentRulesSetBody | None = None, /, **options: Any
+    ) -> _ops.CollectionDocumentRulesSetOutput:
+        """`collection.document_rules_set`."""
+        return cast(
+            "_ops.CollectionDocumentRulesSetOutput",
+            await self._agent.call("collection.document_rules_set", body, **options),
         )
 
     async def list(
@@ -1714,6 +1740,15 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeDeleteOutput",
             await self._agent.call("knowledge.delete", body, **options),
+        )
+
+    async def draft_decide(
+        self, body: _ops.KnowledgeDraftDecideBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeDraftDecideOutput:
+        """`knowledge.draft_decide`."""
+        return cast(
+            "_ops.KnowledgeDraftDecideOutput",
+            await self._agent.call("knowledge.draft_decide", body, **options),
         )
 
     async def formats(
@@ -3983,6 +4018,12 @@ class RunOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def active(
+        self, body: _ops.RunActiveBody | None = None, /, **options: Any
+    ) -> _ops.RunActiveOutput:
+        """`run.active`."""
+        return cast("_ops.RunActiveOutput", await self._agent.call("run.active", body, **options))
+
     async def begin(
         self, body: _ops.RunBeginBody | None = None, /, **options: Any
     ) -> _ops.RunBeginOutput:
@@ -4023,6 +4064,14 @@ class RunOps:
     ) -> _ops.RunListOutput:
         """`run.list`."""
         return cast("_ops.RunListOutput", await self._agent.call("run.list", body, **options))
+
+    async def progress(
+        self, body: _ops.RunProgressBody | None = None, /, **options: Any
+    ) -> _ops.RunProgressOutput:
+        """`run.progress`."""
+        return cast(
+            "_ops.RunProgressOutput", await self._agent.call("run.progress", body, **options)
+        )
 
     async def reliance(
         self, body: _ops.RunRelianceBody | None = None, /, **options: Any

@@ -31,6 +31,7 @@ from server.code.domain.rename.facts import (
 
 IDENT_TYPES = frozenset({"identifier"})
 BUILTINS = frozenset(dir(builtins))  # what a read no binding reaches may find
+ELEMENT_TAGS: frozenset[str] = frozenset()  # no node names an element (`Occ.tag`)
 # The nodes that always open a scope. A def's or class's `type_parameters` opens one too,
 # the annotation scope of its type parameters (PEP 695); a type alias statement is the
 # annotation scope of its own.
@@ -137,7 +138,7 @@ _TYPE_MAKERS = frozenset(
     "namedtuple NamedTuple NewType TypedDict Enum IntEnum StrEnum Flag IntFlag TypeVar"
     " ParamSpec TypeVarTuple TypeAliasType make_dataclass make_class create_model".split()
 )
-_STAR = re.compile(rb"\bimport\s*\*")
+_STAR = re.compile(rb"\bimport(?:\s|\\)*\*")  # a backslash may continue it onto the star's line
 # What may bind a name by a computed one anywhere in a file (`_dynamic`): a call of `exec`
 # or `eval` (a walrus binds), of `setattr`, or of what returns a namespace's dict, bare or
 # through `builtins`; a use of an object's `__dict__` or a frame's `f_globals` or
@@ -430,6 +431,11 @@ def _target_role(node: Any) -> tuple[Role, VarKind | None]:
     if t == "delete_statement":
         return "decl", "del"
     return "ref", None
+
+
+def space(role: Role, kind: VarKind | None) -> str:
+    """Python binds one namespace: every read finds every binding."""
+    return ""
 
 
 def redirect(node: Any) -> str:
@@ -833,6 +839,12 @@ def star_imports(root: Any, source: bytes) -> tuple[str, ...]:
         elif node.type in _COMPOUND:
             todo.extend(reversed(node.named_children))
     return tuple(out)
+
+
+def module_specs(source: bytes) -> tuple[str, ...]:
+    """No specifiers: Python's import ladder resolves a module against the includes on
+    its own, and no other import of the file explains an include away (`modules._python`)."""
+    return ()
 
 
 # ---------------------------------------------------------------------------- resolve

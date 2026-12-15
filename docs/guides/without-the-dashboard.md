@@ -126,6 +126,8 @@ are on `agent.account` and `agent.deployment`.
 | Who can read a source's copies    | `loom knowledge source list`, `knowledge.source.list`, `knowledge.source.inspect` (the answer's `access_rule`)                                                                                                                   | `agent.client.knowledge.source_list()`, `.source_inspect(...)`                                                                                           |
 | Whether permissions are current   | `loom call knowledge.source.inspect` on a connected source, as its owner (the answer's `permission_evidence`)                                                                                                                    | `agent.client.knowledge.source_inspect(...)`                                                                                                             |
 | Add a source to a collection      | `collection.list` (pick one you write), then `knowledge.source.add namespace=<it>` with `dry_run:=true`, then without                                                                                                            | `agent.client.collection.list()`, `agent.client.knowledge.source_add(...)`                                                                               |
+| Add a Slack source                | `loom knowledge source add --kind slack --link <channel> --credential-file <token> --dry-run` prints the notice and the command ending in `--members-notified` ([Slack channels](slack-channels.md))                             | `agent.client.knowledge.source_add(...)` with `dry_run`, then `members_notified`                                                                         |
+| Add a Slack channel               | `loom knowledge source update --name <source> --link <channel>` prints the notice; then the same with `--members-notified`                                                                                                       | `agent.client.knowledge.source_update(...)`                                                                                                              |
 | Sync a source now                 | `loom knowledge source sync-now --namespace <ns> --name <source>` ([syncing a source](../features/knowledge.md#syncing-a-source))                                                                                                | `agent.client.knowledge.source_sync_now(...)` (the answer's `starts_after`)                                                                              |
 | Who can see a collection          | `grants.list namespace=<collection>`, then for each `parent` above it that `collection.list` names                                                                                                                               | `agent.client.grants.list(...)`                                                                                                                          |
 | What sharing a collection opens   | `knowledge.source.list` on the collection (each source's `access_rule`), then `grants.list` on it                                                                                                                                | `agent.client.knowledge.source_list()`, `agent.grants.list()`                                                                                            |
@@ -145,6 +147,10 @@ that namespace. The admin views need an org or platform admin.
 
 Give a shared credential only what the collection's least-privileged reader may read:
 everyone who can see the collection reads the copies it imports.
+
+An agent on MCP can check a Slack source but cannot say that a channel's members were
+told: MCP refuses `members_notified: true` with `OP_NOT_ON_MCP`, so a person confirms
+over the CLI, HTTP, an SDK or the dashboard.
 
 ## Apply a reviewed bulk change
 

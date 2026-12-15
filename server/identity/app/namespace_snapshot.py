@@ -7,6 +7,7 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+from server.auth import identity_index
 from server.auth.grant_claims import account_change
 from server.core import grant_cache, org_quota
 from server.core.ch import get_client
@@ -280,10 +281,13 @@ async def handle_namespace_restore(
         # soft-deleted one, which is reactivated with every other column
         # carried forward. Reuses the probe above.
         if target_existing is not None and not bool(target_existing.get("active", False)):
-            with identity_write(input.org):
-                await ch.insert(
-                    "loom.namespaces", [{**target_existing, "active": True, "updated_at": now}]
-                )
+            # A reactivated account's row of the router's email-to-org index, before it.
+            async with identity_index.bounded():
+                await identity_index.account_reactivated(target_existing, input.org)
+                with identity_write(input.org):
+                    await ch.insert(
+                        "loom.namespaces", [{**target_existing, "active": True, "updated_at": now}]
+                    )
             await grant_cache.changed(input.org)  # the claim cap reads account ties from this table
         elif target_existing is None:
             with identity_write(input.org):

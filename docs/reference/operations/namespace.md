@@ -169,7 +169,8 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `classification` | `Literal['standard', 'restricted'] \| None` | `standard` or `restricted` (loom.namespaces.classification). |
 | `guide_revision` | `int \| None` | The current revision of the namespace's guide, the `expected_revision` of its next `namespace.guide_set`; 0 when it never had one. |
 | `guide_summary` | `str \| None` | The guide's one-line summary; empty when there is no guide or it was cleared. |
-| `document_rules` | `DocumentRulesOut \| None` | The repository the namespace's documents describe when they name none, and whether their names written as code become anchors. |
+| `document_rules` | `DocumentRulesOut \| None` | The repository the namespace's documents describe when they name none, whether their names written as code become anchors, its protected prefixes and whether Agent drafts hold agents' edits. |
+| `document_rules_note` | `str` | To a person whose token writes as a person where documents are protected or Agent drafts is on: that neither holds that token's writes. '' otherwise. |
 | `created_at` | `datetime \| None` | When the namespace was first registered (UTC). |
 | `updated_at` | `datetime \| None` | When the registry row was last written (UTC). |
 
@@ -367,6 +368,7 @@ List namespaces the caller is a member of (own + granted).
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `subject` | `str \| None` | `None` | Whose memberships to list, used only when the request carries no authenticated caller (dev mode). |
+| `include_review_counts` | `bool` | `False` | Also count, on collections and other namespaces where you can publish, their open document drafts and open marks. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -450,6 +452,8 @@ Create a shared memory workspace within an org; caller (a delegated token: its c
 | `captured_conflict_confidence` | `float` | `0.98` | The least resolver confidence `resolver_update` retires at. |
 | `document_repo` | `str \| None` | `None` | The repository this namespace's documents describe when they name none themselves (no `repo:` tag, no `loom-repo:` frontmatter): a repository id, `owner/name` or a remote URL the caller reads. '' clears it; None keeps the stored value. |
 | `document_auto_anchors` | `bool \| None` | `None` | Whether names written as code in this namespace's documents become anchors (automatic anchors). |
+| `protected_prefixes` | `list[str] \| None` | `None` | The address prefixes under which only a person may change a document, created or existing ('' covers every document): the whole list, replacing the stored one. |
+| `document_review` | `Literal['off', 'agent_drafts'] \| None` | `None` | Agent drafts: `agent_drafts` holds an agent's text edit of a published document as a draft a person publishes or rejects, and refuses its other changes to one; `off` publishes them. |
 | `proposal_policy` | `ProposalPolicy \| None` | `None` | The owner's rule for proposals (facts written with memory.set proposed=true): under mode `auto`, `run.grade` rejects one once its failed graded runs reach `reject_after_fails` (0 = never), and no policy accepts one. |
 | `code_change_policy` | `Literal['retire_removed', 'flag', 'revise'] \| None` | `None` | How reads treat this namespace's code-linked memories when their code changes: `retire_removed` (the default: search leaves out a memory whose code is all gone, and serves it again when the code returns), `flag` (only the links are marked)… |
 | `curator_mode` | `Literal['off', 'findings', 'assist'] \| None` | `None` | `off`, `findings` or `assist`, which calls a model: In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's guide, the text of each pending proposal of its shared scope that is not… |
@@ -463,7 +467,7 @@ Create a shared memory workspace within an org; caller (a delegated token: its c
 | `visibility` | `Literal['private', 'public']` | The visibility stored by this write (`private` for a restricted namespace). |
 | `retention_applies_by` | `datetime \| None` | When a change of `retention_days` reaches the rows written before it, as an estimate (UTC): a lengthening holds them at the next reconcile pass, a lowering deletes them after their restamp and the TTL merge it schedules. |
 | `review_policy` | `str` | The review rule stored by this write: `off`, or the stored word. |
-| `document_rules` | `DocumentRulesOut \| None` | The namespace's document rules as stored, when the call named `document_repo` or `document_auto_anchors`; None otherwise. |
+| `document_rules` | `DocumentRulesOut \| None` | The namespace's document rules as stored, when the call named `document_repo`, `document_auto_anchors`, `protected_prefixes` or `document_review`; None otherwise. |
 
 ## `namespace.register_category`
 

@@ -93,11 +93,12 @@ refuses values that would not fit through a rollout
 ([connection budget](postgres.md#connection-budget)). The overlay sets `webWorkers` to 2,
 what the image picks for the chart's 2-CPU limit: three web pods of 2 processes at 11
 connections each and the EKS overlay's two workers pods ([on EKS](kubernetes.md#on-eks)) at
-13 open 92. A rollout adds the old web pods' 66 and no workers pod, since the workers
-StatefulSet stops each pod before it starts the replacement; with a hook Job and the
-operator reserve that is 183. The upgrade that replaces a workers Deployment with the
-StatefulSet also counts the Deployment's 13 and needs 196 (in a render without the cluster,
-set `postgres.previousConnections: 79` for it). Set `postgres.connectionBudget` to what the
+13 open 92. A rollout adds two web pods, 44 (the new one and an old one still exiting), and
+no workers pod, since the workers StatefulSet stops each pod before it starts the
+replacement; with a hook Job and the operator reserve that is 161. The upgrade that replaces
+a workers Deployment with the StatefulSet counts every new web pod beside the old ones and
+the Deployment's 13, and needs 196 (in a render without the cluster, set
+`postgres.previousConnections: 79` for it). Set `postgres.connectionBudget` to what the
 service's `max_connections` leaves for Loom. Raising `webWorkers` needs
 `resources.limits.cpu` and memory (1 GiB per process) to match.
 
@@ -129,14 +130,18 @@ service's `max_connections` leaves for Loom. Raising `webWorkers` needs
 ## A multi-org deployment
 
 A cell that holds many orgs behind `loom router serve` ([cells](../architecture/cells.md))
-adds `deploy/helm/loom/values-cell.yaml` over the two overlays, as its header shows, and
-names its bucket with `--set settingsFile.document_s3_bucket=...`: the overlay leaves it
-empty, so an install without one refuses to start. The cell's name and the router's URL
-are set per cell ([attaching a cell](cell-attach.md)). A ClickHouse-only deployment that
-holds many orgs with no router ([with no router](../architecture/cells.md#with-no-router))
-takes the overlay over the EKS one alone and names its bucket the same way; the router's
-limit, the Postgres parameter, payload clearing and the extractor's and the embedding
-worker's sizes below do not apply to it.
+adds `deploy/helm/loom/values-cell.yaml` over the two overlays, and
+`deploy/helm/loom/values-cell-postgres.yaml` last, as its header shows. The last one sizes
+the web pods and Postgres connections for a cell's design peak, on a Postgres with
+`max_connections` 4000 ([sizing a cell's web
+tier](cell-administration.md#size-a-cells-web-tier)). The cell names its bucket with
+`--set settingsFile.document_s3_bucket=...`: `values-cell.yaml` leaves it empty, so an
+install without one refuses to start. The cell's name and the router's URL are set per cell
+([attaching a cell](cell-attach.md)). A ClickHouse-only deployment that holds many orgs with
+no router ([with no router](../architecture/cells.md#with-no-router)) takes
+`values-cell.yaml` over the EKS overlay alone and names its bucket the same way; the web
+sizing, the router's limit, the Postgres parameter, payload clearing and the extractor's and
+the embedding worker's sizes below do not apply to it.
 
 ClickHouse advises keeping a table under about 1,000 partitions. A cell runs under the
 Postgres authority, and there the runner creates the memory tables and the tables
@@ -335,18 +340,19 @@ and pass it after the overlay at this and every later upgrade of the deployment:
 ```bash
 helm upgrade loom deploy/helm/loom -n loom -f deploy/helm/loom/values-eks.yaml \
   -f deploy/helm/loom/values-clickhouse-cloud.yaml \
-  -f deploy/helm/loom/values-cell.yaml -f cell-a.yaml \
+  -f deploy/helm/loom/values-cell.yaml -f deploy/helm/loom/values-cell-postgres.yaml \
+  -f cell-a.yaml \
   --set publicBaseUrl=https://loom.example.com --set clickhouse.host=... \
   --set postgres.host=... --set settingsFile.document_s3_bucket=...
 ```
 
-A ClickHouse-only deployment leaves out the Cloud overlay and `postgres.host`. A one-off
-`--set` of either value is lost at the next upgrade that does not repeat it, and the
-overlay's hold comes back. The shared overlay keeps the hold for every deployment not yet
-measured. Change both only in the deployment's Helm values, never with `loom settings set`.
-Run the tool again at each upgrade, and with `--org` and `--namespace` where a write reports
-`namespace_over_scan_ceiling`, raising the ceiling to what passed; when a read fails, set
-the switch back to `false`.
+A ClickHouse-only deployment leaves out the Cloud and Postgres cell overlays and
+`postgres.host`. A one-off `--set` of either value is lost at the next upgrade that does not
+repeat it, and the overlay's hold comes back. The shared overlay keeps the hold for every
+deployment not yet measured. Change both only in the deployment's Helm values, never with
+`loom settings set`. Run the tool again at each upgrade, and with `--org` and `--namespace`
+where a write reports `namespace_over_scan_ceiling`, raising the ceiling to what passed;
+when a read fails, set the switch back to `false`.
 
 ## Rotating the password and the CA
 

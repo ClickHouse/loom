@@ -15,6 +15,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
@@ -25,6 +26,7 @@ from server.auth import attempts, login, org_claims, revocation, tenancy
 from server.auth.jwt import TokenError, mint_token, verify_token
 from server.core import cell, leases, org_admins, org_names, pg, rmt_carry
 from server.core.errors import (
+    BackendUnavailableError,
     NotFoundError,
     OrgExistsError,
     OrgRegistryUnavailableError,
@@ -554,6 +556,26 @@ async def test_a_spent_claim_at_the_router_writes_nothing_on_the_cell(
     assert cell_writes.admins == {} and cell_writes.accounts == []
 
 
+async def test_under_personal_a_redeem_whose_owner_row_the_router_refuses_spends_nothing(
+    directory: _Directory, cell_writes: _Cell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth import identity_index
+
+    claim = await _made(directory)
+    found = await directory.claimable("acme")
+    monkeypatch.setattr(settings, "oidc_jit_org_mode", "personal")
+    monkeypatch.setattr(identity_index.cell_router, "unset", lambda: [])
+    asked = len(directory.calls)
+    monkeypatch.setattr(
+        identity_index, "_ask", AsyncMock(side_effect=BackendUnavailableError("away"))
+    )
+    page = await org_claims._redeem(found, claim, "", "ann", "ann@x.com", "h")  # type: ignore[arg-type]
+    assert page.status_code == 503 and b"Nothing was spent" in page.body
+    # The owner's row goes before the spend: the claim is not spent, so it still works.
+    assert directory.calls[asked:] == []
+    assert cell_writes.accounts == [] and cell_writes.admins == {}
+
+
 async def test_an_account_write_failing_after_the_spend_answers_503_naming_reissue(
     directory: _Directory, cell_writes: _Cell
 ) -> None:
@@ -702,15 +724,23 @@ class _Accounts:
             and (r["sso"] or (r["org"], r["namespace"]) in self.linked)
         ]
 
-    async def resolve(self, email: str, *, org: str = "") -> login.Identity | None:
-        rows = [r for r in self._reached(email) if not org or r["org"] == org]
+    async def resolve(
+        self, email: str, *, org: str = "", platform_org: str = ""
+    ) -> login.Identity | None:
+        within = org or platform_org
+        rows = [r for r in self._reached(email) if not within or r["org"] == within]
         if not rows or len({r["org"] for r in rows}) > 1 or len({r["owner"] for r in rows}) > 1:
             return None
         return rows[0]["owner"], rows[0]["org"], sorted(r["namespace"] for r in rows), ["writer"]
 
-    async def reaching(self, email: str, *, org: str = "") -> list[tuple[str, str]]:
+    async def reaching(
+        self, email: str, *, org: str = "", platform_org: str = ""
+    ) -> list[tuple[str, str]]:
+        within = org or platform_org
         return [
-            (r["org"], r["namespace"]) for r in self._reached(email) if not org or r["org"] == org
+            (r["org"], r["namespace"])
+            for r in self._reached(email)
+            if not within or r["org"] == within
         ]
 
     async def registry_row(self, org: str, namespace: str) -> dict[str, Any] | None:
@@ -935,8 +965,8 @@ async def test_an_idp_redeem_a_jit_sign_in_overtakes_spends_nothing_and_its_retr
     module, name = (sso_links, "reaching") if after == "reach" else (jit, "accounts_naming")
     read = getattr(module, name)
 
-    async def _jit_lands_after_the_read(*args: Any) -> Any:
-        found = await read(*args)
+    async def _jit_lands_after_the_read(*args: Any, **kw: Any) -> Any:
+        found = await read(*args, **kw)
         if not identities.rows:
             identities.add("acme", _base(), "owner@x.com")
         return found
@@ -1491,10 +1521,12 @@ def test_a_verified_link_creates_the_org_once_and_its_replay_counts_nothing(
     # Only the POST that created the org shows the claim: a log reader's replay gets none.
     assert second.status_code == 200 and claim not in second.text
     assert counted.rows == counts and created == [1]
-    # No directory column holds the email or a hash of it.
+    # No directory column holds the email or an unkeyed hash of it, and each write names
+    # the sign-up as its actor, never the person: the router audits the actor.
     row = directory.rows["acme"]
-    assert "ann" not in str(row).lower()
+    assert all("ann" not in value.lower() for value in row.values() if isinstance(value, str))
     assert hashlib.sha256(b"ann@x.com").digest() not in row.values()
+    assert {b["actor"] for b in directory.bodies if "actor" in b} == {org_signup._ACTOR}
     found = asyncio.run(directory.claimable("acme"))
     assert found is not None and found.admits(claim, "ann@x.com")
     # A platform admin's reissue survives a replay of the link.

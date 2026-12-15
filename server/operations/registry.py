@@ -15,6 +15,7 @@ from server.code.api import ops as code
 from server.code.api import ops_agent_use as code_agent_use
 from server.code.api import ops_coverage_watch as code_watch
 from server.code.api import ops_diagram as code_diagram
+from server.code.api import ops_rename as code_rename
 from server.code.api import ops_repo_groups as code_repo_groups
 from server.erasure.api import ops as erasure
 from server.help.api import ops as help_docs
@@ -43,6 +44,7 @@ from server.knowledge.api import ops_connections as connections
 from server.knowledge.api import ops_conversations as conversations
 from server.knowledge.api import ops_corrections as knowledge_corrections
 from server.knowledge.api import ops_covering as knowledge_covering
+from server.knowledge.api import ops_drafts as knowledge_drafts
 from server.knowledge.api import ops_gaps as knowledge_gaps
 from server.knowledge.api import ops_grep as knowledge_grep
 from server.knowledge.api import ops_knowledge as knowledge
@@ -150,6 +152,7 @@ _OPERATION_MODULES = (
     code_repo_groups,
     code_diagram,
     code_agent_use,
+    code_rename,
     policy,
     tracker,
     task,
@@ -161,6 +164,7 @@ _OPERATION_MODULES = (
     knowledge_vector_search,
     knowledge_grep,
     knowledge_covering,
+    knowledge_drafts,
     user_corrections,
 )
 

@@ -41,6 +41,7 @@ const TOOLS = [
   "NotebookEdit",
   "Task",
   "WebFetch",
+  "AskUserQuestion",
   "mcp__plugin_clickhouse-loom_loom__loom_search",
   "mcp__other__tool",
 ];
@@ -221,6 +222,26 @@ test("a script the launcher runs is never wired beside it", () => {
       `${event}: wired beside the launcher`,
     );
   }
+});
+
+test("the events that report a run's turn and wait start the launcher alone, which prints nothing for them", () => {
+  for (const event of ["PermissionRequest", "Notification", "Interrupt"]) {
+    assert.deepEqual(wired(event), ["loom-record"], event);
+    assert.deepEqual(RECORDERS[event], ["loom-run"], event);
+    // A PermissionRequest hook that printed would answer the prompt for the person.
+    assert.equal(Object.hasOwn(WAITED, event), false, event);
+  }
+  // Only the notifications that mean a wait or a turn's end.
+  assert.deepEqual(
+    manifest.hooks.Notification.map((g) => g.matcher),
+    ["permission_prompt|idle_prompt|agent_needs_input"],
+  );
+  // Before a tool call only an in-session question reports a wait.
+  assert.deepEqual(wired("PreToolUse", "AskUserQuestion"), ["loom-record"]);
+  for (const tool of TOOLS.filter((t) => t !== "AskUserQuestion")) {
+    assert.equal(wired("PreToolUse", tool).includes("loom-record"), false, tool);
+  }
+  assert.equal(Object.hasOwn(WAITED, "PreToolUse"), false);
 });
 
 test("a prompt starts one process, which opens the session's run", () => {
@@ -406,6 +427,49 @@ test("the Codex hooks.json carries only the fields Codex's strict parser accepts
       }
     }
   }
+});
+
+test("a rename plan starts the code hook, which fills its changed files, beside the hold", () => {
+  const groups = manifest.hooks.PreToolUse.filter((g) => /loom_code_rename_plan/.test(g.matcher || ""));
+  assert.equal(groups.length, 1);
+  assert.deepEqual(groups[0].hooks, [
+    {
+      type: "command",
+      command: "node",
+      args: ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-code-shunt.mjs", "PreToolUse"],
+      timeout: 5,
+    },
+  ]);
+  for (const tool of [
+    "mcp__plugin_clickhouse-loom_loom__loom_code_rename_plan",
+    "mcp__loom__loom_code_rename_plan",
+    "mcp__loom-prod__loom_code_rename_plan",
+  ]) {
+    // A rare call: the hold's process and the code hook's both start for it.
+    assert.deepEqual(wired("PreToolUse", tool).sort(), ["loom-code-shunt", "loom-tool-hold"], tool);
+  }
+  // Claude Code's MCP calls carry the session: no other Loom tool starts the code hook.
+  for (const tool of ["mcp__loom__loom_code_symbol", "mcp__loom__loom_code_callers", "mcp__github__rename_plan"]) {
+    assert.equal(wired("PreToolUse", tool).includes("loom-code-shunt"), false, tool);
+  }
+  // Under Codex one group takes the rename plan and the two tools a refusal names.
+  const codex = JSON.parse(fs.readFileSync(path.join(here, "..", "..", "codex-plugin", "hooks", "hooks.json"), "utf8"));
+  const codexShunts = (tool) =>
+    codex.hooks.PreToolUse.filter((g) => matchesTool(g.matcher, tool))
+      .flatMap((g) => g.hooks)
+      .filter((h) => h.command.includes("/hooks/loom-code-shunt.mjs"));
+  for (const tool of [
+    "mcp__loom__loom_code_rename_plan",
+    "mcp__loom__loom_code_symbol",
+    "mcp__plugin_loom_loom__loom_code_callers",
+    "shell",
+    "exec_command",
+  ]) {
+    const [shunt, ...more] = codexShunts(tool);
+    assert.deepEqual(more, [], tool);
+    assert.equal(shunt?.timeout, 5, tool);
+  }
+  assert.deepEqual(codexShunts("mcp__loom__loom_code_read"), []);
 });
 
 test("Loom MCP tools are matched by the hold", () => {

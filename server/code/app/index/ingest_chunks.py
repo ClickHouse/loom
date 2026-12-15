@@ -12,11 +12,9 @@ from typing import Any
 
 from server.code.app.index.ingest_parse import (
     CODE_ISLAND_LANGS,
-    LANE_UNIT_LANGS,
     TS_LANGS,
     _code_sql_units,
     _host_islands_on,
-    _lane_module,
     _py_islands_on,
     _shell_islands_on,
     _statement_records_on,
@@ -26,6 +24,7 @@ from server.code.domain.extract.bounded_parse import ParseTimeout
 from server.code.domain.extract.chunker import Chunk, chunk_file
 from server.code.domain.extract.context_text import build_context_text
 from server.code.domain.extract.edges_treesitter import call_sites
+from server.code.domain.extract.lane_units import LANE_UNIT_LANGS, lane_module
 from server.code.domain.extract.lang_hosts import host_kind
 from server.code.domain.extract.lang_py_islands import py_sql_units
 from server.code.domain.extract.lang_reference import REFERENCE_LANG, reference_chunk
@@ -86,34 +85,44 @@ class ChunkDiff:
 
 def diff_chunks(
     existing: list[dict[str, Any]],
-    spans: Sequence[tuple[str, int, int, str]],
+    spans: Sequence[tuple[str, int, int, str, Sequence[int]]],
     commit_sha: str,
 ) -> ChunkDiff:
     """The chunks a file should hold against its live chunk index (`existing`, the rows of
-    `live_chunk_index_for_path`). `spans` is one (chunk id, start line, end line, kind)
-    per chunk, in the caller's order. An id with no live row is new, and a live id not
-    among `spans` is gone.
+    `live_chunk_index_for_path`). `spans` is one (chunk id, start line, end line, kind,
+    doc rows) per chunk, in the caller's order. An id with no live row is new, and a live
+    id not among `spans` is gone.
 
-    A live id among `spans` is moved when its span or kind differs from the live row's.
-    A chunk id is content-addressed, so an edit ABOVE a function leaves its chunk id
+    A live id among `spans` is moved when its span, kind or doc rows differ from the live
+    row's. A chunk id is content-addressed, so an edit ABOVE a function leaves its chunk id
     unchanged while every line number below the edit shifts; those rows are re-versioned with the
     new span (embedding and description carried over — nothing to recompute), or code.symbol /
     code.enclosing / grep-shim answers point at the wrong lines for as long as the content stays
     identical. The id sees no KIND either — a chunker that files a wrapped component as `function`
-    instead of skeleton windows re-versions the row the same way (kind rides `moved_of`)."""
+    instead of skeleton windows re-versions the row the same way (kind rides `moved_of`).
+
+    The doc rows are the parser's report of which rows of `content` hold the unit's doc, and
+    they ride the same way, for the same reason: they are derived from the bytes, not part of
+    them, so a parser or chunker that starts reporting them leaves the id alone. A row written
+    before the column existed reads as no doc rows, so the first re-ingest of its file
+    re-versions it with them, vector carried over (`moved_of` re-embeds nothing): the column
+    fills from the extractor, not from a rebuild of the corpus."""
     existing_by_id = {str(r["chunk_id"]): r for r in existing}
     moved: dict[str, dict[str, Any]] = {}
-    for chunk_id, start_line, end_line, kind in spans:
+    for chunk_id, start_line, end_line, kind, doc_lines in spans:
         row = existing_by_id.get(chunk_id)
         if row is None:
             continue
         old_span = (int(row.get("start_line") or 0), int(row.get("end_line") or 0))
         old_kind = str(row.get("kind") or kind)
-        if old_span != (start_line, end_line) or old_kind != kind:
+        old_doc = [int(n) for n in (row.get("doc_lines") or ())]
+        doc = [int(n) for n in doc_lines]
+        if old_span != (start_line, end_line) or old_kind != kind or old_doc != doc:
             moved[chunk_id] = {
                 "start_line": start_line,
                 "end_line": end_line,
                 "kind": kind,
+                "doc_lines": doc,
                 "indexed_commit": commit_sha,
             }
     held = {chunk_id for chunk_id, *_ in spans}
@@ -174,6 +183,7 @@ def chunk_row(
     context_source: str,
     lexemes: str,
     symbol_ids: Sequence[str],
+    doc_lines: Sequence[int],
     vector: list[float],
     embed_error: str,
     unembedded: bool,
@@ -201,6 +211,7 @@ def chunk_row(
         context_source=context_source,
         lexemes=lexemes,
         symbol_ids=list(symbol_ids),
+        doc_lines=list(doc_lines),
         embedding=vector,
         embedding_dim=len(vector),
         embed_attempts=1 if embed_error and not unembedded else 0,
@@ -324,7 +335,7 @@ def _chunks_for(
         # a file whose parse failed is line windows
         from server.code.domain.extract.lane_units import span_chunks
 
-        lane = _lane_module(pf.lang)
+        lane = lane_module(pf.lang)
         return span_chunks(pf, max_chunk_chars, **lane.CHUNK_OPTIONS), {}, _lane_facets(lane, pf)
     lane = _lane_chunks(pf, path, source, max_chunk_chars)
     if lane is not None:

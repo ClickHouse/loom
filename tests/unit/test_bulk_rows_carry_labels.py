@@ -76,9 +76,9 @@ async def _build_embedded(
     inp = MemoryBulkSetInput(org="o", namespace="n", agent="a", entries=list(entries))
     state = _BulkWriteState(now_utc=NOW)
     await _bulk_existing_lookup(None, inp, state)
-    await _bulk_build_rows(inp, state, {}, {})
+    await _bulk_build_rows(inp, state, {})
     emb_idx_of, _vectors, _entities = await _bulk_embed_rows(
-        inp, state, _Embedder(), {}, NS(mark=lambda _s: None)
+        inp, state, _Embedder(), NS(mark=lambda _s: None)
     )
     return state, emb_idx_of
 

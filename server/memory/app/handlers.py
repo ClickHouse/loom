@@ -911,8 +911,9 @@ async def handle_memory_delete_version(
     input: MemoryDeleteVersionInput,
 ) -> MemoryDeleteVersionOutput:
     """Tombstone one version of a key under this exact identity, or nothing when the row
-    under it has moved on. Conditional writes of the key wait for the key lock. A plain
-    write takes none: one that committed after the version check is put back above the
+    under it has moved on. Conditional writes of the key wait for the key lock (under
+    Postgres, those of this process; the commit's head recheck orders another replica's). A
+    plain write takes none: one that committed after the version check is put back above the
     tombstone here, and one still in flight lands above it: on ClickHouse it lifts itself
     (`write_fence`); under Postgres a tombstone it did not read refuses its commit and it
     starts over above it (`pg_memory.write_recheck`), and the check reads the key's history
@@ -1470,8 +1471,10 @@ async def _write_tombstone_row(
     trace: str = "",
     refuse_value: bool = False,
     exact: bool = False,
+    moved_to: str = "",
 ) -> None:
-    """The loom.memory tombstone of `existing` at `version`, `trace` as its source_trace."""
+    """The loom.memory tombstone of `existing` at `version`, `trace` as its source_trace;
+    `moved_to` names the row memory.move wrote in its place (`duplicate_of`)."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
@@ -1485,6 +1488,7 @@ async def _write_tombstone_row(
         tombstoned_at=now,
         source_trace=trace,
         expires_at=None,
+        **({"duplicate_of": moved_to} if moved_to else {}),
     )
     with traced("ch.insert.memory.tombstone", table="loom.memory"):
         # Over the head it read: a lock taken since is never dropped by the tombstone.

@@ -273,9 +273,7 @@ async def test_a_bulk_revision_whose_flush_is_pending_keeps_its_edges(
     entry = {"memory_key": "k", "value": value, "entities": ["alice", "bob"]}
     write = MemoryBulkSetInput(org="o", namespace="n", agent="a", entries=[entry])
     results = [_BulkSetResult(memory_key="k", version=2, memory_id=_MID)]
-    await bulk_set._close_overtaken_edges(
-        write, results, {_MID}, high=set(), entity_map={}, ch=_NoCH()
-    )
+    await bulk_set._close_overtaken_edges(write, results, {_MID}, high=set(), ch=_NoCH())
     assert ended == ([] if held else [(_MID, "k", sha)])
 
 

@@ -471,6 +471,7 @@ class _Postgres:
         self.heads: list[dict[str, Any]] = []
         self.counts: list[dict[str, Any]] = []
         self.drafts: list[dict[str, Any]] = []
+        self.suites: list[dict[str, Any]] = []
         self.asked: list[tuple[str, tuple[Any, ...]]] = []
         monkeypatch.setattr(pg, "enabled", lambda: True)
 
@@ -494,16 +495,21 @@ class _Postgres:
         async def pending_counts(org: str, ns: str, suite: str, **k: Any) -> Any:
             return {"billing": len(self.drafts)}
 
+        async def pending_suites(org: str, ns: str, lim: int, **k: Any) -> Any:
+            self.asked.append(("pending_suites", (org, ns, lim)))
+            return self.suites[:lim]
+
         monkeypatch.setattr(pg_suites, "heads", heads)
         monkeypatch.setattr(pg_suites, "newest_counts", newest_counts)
         monkeypatch.setattr(pg_suites, "pending", pending)
         monkeypatch.setattr(pg_suites, "pending_ids", pending_ids)
         monkeypatch.setattr(pg_suites, "pending_counts", pending_counts)
+        monkeypatch.setattr(pg_suites, "pending_suites", pending_suites)
         for name in ("heads", "selections", "heads_with_ids", "head"):
             monkeypatch.setattr(suites_repo, name, _no_clickhouse)
         for name in ("newest_counts", "sets_for"):
             monkeypatch.setattr(suite_results, name, _no_clickhouse)
-        for name in ("pending", "pending_counts", "pending_ids"):
+        for name in ("pending", "pending_counts", "pending_ids", "pending_suites"):
             monkeypatch.setattr(suite_drafts, name, _no_clickhouse)
 
 
@@ -586,6 +592,47 @@ def test_pending_drafts_are_one_bounded_postgres_read(postgres: _Postgres) -> No
     assert asyncio.run(suite_stores.pending_counts("o", "ns")) == {"billing": 3}
 
 
+def test_the_suites_with_pending_drafts_are_one_postgres_read_in_naive_utc(
+    postgres: _Postgres,
+) -> None:
+    """Fails when the read under the Postgres authority reaches ClickHouse, where the
+    drafts are not, or serves a time with a zone, which no ClickHouse row has."""
+    filed = datetime(2026, 12, 1, 14, 0, 0, tzinfo=UTC)
+    postgres.suites = [{"suite": "billing", "pending": 2, "oldest_at": filed, "total": 1}]
+    rows = asyncio.run(suite_stores.pending_suites("o", "ns", limit=10))
+    assert rows == [
+        {
+            "suite": "billing",
+            "pending": 2,
+            "oldest_at": datetime(2026, 12, 1, 14, 0, 0),
+            "total": 1,
+        }
+    ]
+    assert postgres.asked == [("pending_suites", ("o", "ns", 10))]
+
+
+def test_the_suites_with_pending_drafts_are_read_from_clickhouse_under_its_authority(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the read is sent to Postgres on a deployment that keeps the suites in
+    ClickHouse."""
+    asked: list[tuple[str, str, int]] = []
+    row = {"suite": "billing", "pending": 1, "oldest_at": AT, "total": 1}
+
+    async def pending_suites(org: str, ns: str, *, limit: int) -> list[dict[str, Any]]:
+        asked.append((org, ns, limit))
+        return [row]
+
+    async def no_postgres(*a: Any, **k: Any) -> Any:
+        raise AssertionError("a Postgres suite read under the ClickHouse authority")
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(suite_drafts, "pending_suites", pending_suites)
+    monkeypatch.setattr(pg_suites, "pending_suites", no_postgres)
+    assert asyncio.run(suite_stores.pending_suites("o", "ns", limit=3)) == [row]
+    assert asked == [("o", "ns", 3)]
+
+
 class _Recorded:
     """A transaction that records each statement it is sent."""
 
@@ -603,6 +650,24 @@ def test_the_ids_a_dismissal_names_are_read_without_their_text() -> None:
     ((sql, args),) = conn.sql
     assert sql.startswith("SELECT d.suite, d.case_id FROM loom.suite_drafts d ")
     assert args == ("o", "ns", "billing", ["draft-a"])
+
+
+def test_the_suites_with_pending_drafts_are_read_without_a_drafts_text() -> None:
+    """Fails when a select list of the statement holds `content`, the draft's text, or
+    when the scope is not the two bound arguments."""
+    conn = _Recorded()
+    asyncio.run(pg_suites.pending_suites("o", "ns", 10, conn=conn))
+    ((sql, args),) = conn.sql
+    assert args == ("o", "ns")
+    assert sql.endswith(" ORDER BY s.oldest_at, s.suite LIMIT 10")
+    # The `WHERE` compares `content` with ''; no select list names it.
+    lists = re.findall(r"SELECT (.*?) FROM", sql)
+    assert lists[:3] == [
+        "s.suite, s.pending, s.oldest_at, count(*) OVER () AS total",
+        "p.suite, count(*) AS pending, min(p.drafted_at) AS oldest_at",
+        "d.suite, d.case_id, d.drafted_at",
+    ]
+    assert not [picked for picked in lists if "content" in picked]
 
 
 def test_a_head_at_a_revision_binds_the_suite_and_the_revision() -> None:

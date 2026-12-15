@@ -4,10 +4,11 @@ Every route that publishes or deletes a document calls one of these, inside its 
 right after the insert: the document's sections and anchors are recorded
 (`anchoring`), with the sources it names, the documents it replaces and its source mark
 (`link_effects`); the pages built from it are marked when its title or text changed or it
-went, the documents it newly replaces have their marks closed, and a hidden passage that
-arrived after a person's review is audited. A multi-document route hands its documents
-over at once; they are planned a few at a time over one read of their parse records and
-open marks, and inserted in waves, one insert per table a wave.
+went, the documents it newly replaces have their marks closed, a hidden passage that
+arrived after a person's review is audited, and the drafts the new head overtook are
+stored `outdated` (`drafts`). A multi-document route hands its documents over at once;
+they are planned a few at a time over one read of their parse records and open marks,
+and inserted in waves, one insert per table a wave.
 
 The effects never fail a write that was stored: a failure is logged and counted, the
 document answers no anchor warnings, and its parse record stays behind its text until
@@ -26,13 +27,18 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from itertools import batched
 
-from server.auth.context import current_auth
 from server.core.background import bounded_gather
 from server.core.datetimes import naive_utc_now_ms
 from server.knowledge.api.models_anchors import AnchorWarningOut, LinkWarningOut
-from server.knowledge.app import anchor_views, anchoring, client_channel, link_effects
+from server.knowledge.app import (
+    anchor_views,
+    anchoring,
+    client_channel,
+    code_readers,
+    drafts,
+    link_effects,
+)
 from server.knowledge.app.anchoring import AnchorOutcome, RevisionPlan, WaveReads, WriterReads
-from server.knowledge.app.code_readers import CodeReaders
 from server.knowledge.app.link_effects import (
     DocKey,
     Effect,
@@ -49,7 +55,6 @@ from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, row
 from server.observability import audit
 from server.observability.budget_shape import note_budget_shape
 from server.observability.metrics import record_document_anchoring
-from server.settings import settings
 
 log = logging.getLogger("loom.knowledge.document_effects")
 
@@ -76,6 +81,11 @@ class WriteContext:
     links: LinkPlan | None = None
     # what the write does to the edges a deleted `prior` left live and inert
     inert_edges: InertEdges = "end"
+    # a draft's publish: the draft it made live, the commit its dry run anchored each code
+    # namespace at, and the (mark, part) pairs that dry run closed (None for any other write)
+    published_draft_id: str = ""
+    anchor_at: Mapping[str, str] | None = None
+    draft_clears: frozenset[tuple[str, str]] | None = None
 
     @classmethod
     def stored(
@@ -88,12 +98,27 @@ class WriteContext:
         client_channel: str | None = None,
         links: LinkPlan | None = None,
         inert_edges: InertEdges = "end",
+        published_draft_id: str = "",
+        anchor_at: Mapping[str, str] | None = None,
+        draft_clears: frozenset[tuple[str, str]] | None = None,
     ) -> WriteContext:
         """A route's published `row`, written over `prior`."""
         # not served: the published row the write's effects run on
         org, ns, uri = row["org"], row["namespace"], row["source_uri"]
         return cls(
-            org, ns, uri, route, actor, prior, row_of(row), client_channel, links, inert_edges
+            org,
+            ns,
+            uri,
+            route,
+            actor,
+            prior,
+            row_of(row),
+            client_channel,
+            links,
+            inert_edges,
+            published_draft_id,
+            anchor_at,
+            draft_clears,
         )
 
     def item(self, plan: RevisionPlan | None) -> LinkItem:
@@ -130,16 +155,6 @@ def link_warnings_out(outcome: AnchorOutcome) -> list[LinkWarningOut]:
     return [anchor_views.link_warning_out(w) for w in outcome.link_warnings]
 
 
-def _writer_reads(org: str) -> WriterReads | None:
-    """Whether the writer reads a code namespace: the principal's own access, also on a
-    deployment without authentication, asked once per code namespace for a whole wave;
-    None for a write no principal makes (a worker's), which reads what its own rules
-    allow."""
-    if current_auth() is not None or not settings.auth_actually_required():
-        return CodeReaders(org).reads
-    return None
-
-
 async def _plan(
     ctx: WriteContext, at: datetime, writer_reads: WriterReads | None, wave: WaveReads
 ) -> RevisionPlan:
@@ -169,6 +184,8 @@ async def _plan(
         prior=ctx.prior,
         wave=wave,
         close=anchoring.close_of(ctx.row, ctx.actor, at, channel=channel),
+        anchor_at=ctx.anchor_at,
+        draft_clears=ctx.draft_clears,
     )
 
 
@@ -206,7 +223,7 @@ async def _planned(
 ) -> list[RevisionPlan | BaseException]:
     """The plan of each of `ctxs`, or the error that stopped it, made a few at a time over
     the wave's shared reads."""
-    reads = {org: _writer_reads(org) for org in {c.org for c in ctxs}}
+    reads = {org: code_readers.request_reads(org) for org in {c.org for c in ctxs}}
     plans = await bounded_gather(
         EFFECTS_CONCURRENCY,
         [_plan(c, at, reads[c.org], wave) for c in ctxs],
@@ -227,6 +244,7 @@ async def _wave(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
     started = time.perf_counter()
     at = naive_utc_now_ms()
     links = LinkWave(ctxs[0].org, at)
+    await _outdate_drafts(ctxs, at)
     try:
         shared = await WaveReads.read((c.org, c.namespace, c.source_uri) for c in ctxs)
         plans = await _planned(ctxs, at, shared)
@@ -331,6 +349,25 @@ async def _with_sources(
     return [
         replace(o, marks_cleared=named[j], marks_open=named[n + j]) for j, o in enumerate(merged)
     ]
+
+
+async def _outdate_drafts(ctxs: Sequence[WriteContext], at: datetime) -> None:
+    """The drafts of the wave's documents that the new heads overtook, stored `outdated`
+    (`drafts.outdate_after`). Best effort: a draft missed reads outdated anyway."""
+    written = [
+        drafts.Written(
+            c.org,
+            c.namespace,
+            c.source_uri,
+            drafts.live_of(c.row),
+            c.published_draft_id,
+        )
+        for c in ctxs
+    ]
+    try:
+        await drafts.outdate_after(written, at=at)
+    except Exception as e:  # noqa: BLE001 — a published write must not fail on its drafts; each reads outdated anyway
+        log.warning("drafts not outdated: %s", type(e).__name__)
 
 
 async def after_publish_many(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:

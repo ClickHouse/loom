@@ -119,6 +119,14 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     expect(navigationHref("memories")).toBe("/memories");
   });
 
+  // Fails when a reload or Back leaves the Upstream changes tab's one-upstream view for the
+  // spread across upstreams, or the upstream rides into another page's address.
+  it("the review queue keeps the upstream shown alone in its address", () => {
+    setLocation("/admin/review_queue?tab=upstream&upstream=assumption%2Fpg&seed=alpha");
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=upstream&upstream=assumption%2Fpg");
+    expect(navigationHref("memories")).toBe("/memories");
+  });
+
   // Fails if a reload of an open suite lands on the list, or the suite's name rides into
   // another page's address.
   it("Regression suites lives at /admin/suites and keeps its open suite", () => {
@@ -134,6 +142,20 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     setLocation("/admin/suites?suite=finance&revision=2&run=r");
     useStore.getState().bootView("admin:suites");
     expect(window.location.pathname + window.location.search).toBe("/admin/suites?suite=finance&revision=2");
+  });
+
+  // Fails if a reload, a copied link or a navigation on the page drops the collection whose
+  // suites it reads, or the key rides into the Library's address, which names its own
+  // collection under another key.
+  it("Regression suites keeps the collection it reads, and the Library does not take it", () => {
+    setLocation("/admin/suites?suites_of=col-handbook&suite=finance&collection=col-other");
+    expect(navigationHref("admin:suites")).toBe("/admin/suites?suite=finance&suites_of=col-handbook");
+    expect(navigationHref("admin:suites", { suites_of: "col-handbook" })).toBe("/admin/suites?suites_of=col-handbook");
+    expect(navigationHref("knowledge")).toBe("/library?collection=col-other");
+    useStore.getState().bootView("admin:suites");
+    expect(window.location.pathname + window.location.search).toBe(
+      "/admin/suites?suite=finance&suites_of=col-handbook",
+    );
   });
 
   it("shortens links to the default Settings tab", () => {

@@ -28,7 +28,7 @@ const TOKEN = `${claims({ alg: "none" })}.${claims({ org: "acme", namespaces: ["
  *   held    nothing: it returns, the launcher does not start it, or the send
  *           gate refuses what it asks (lib/off-record-gate.mjs);
  *   ledger  the run's mark alone (a withheld run.begin, a run.complete with
- *           no final response);
+ *           no final response, a run.progress with only its turn and wait);
  *   local   never anything, off or on.
  * A script any wiring starts, or the launcher runs, must be listed here.
  */
@@ -36,7 +36,7 @@ const OFF_RECORD_HOOKS = {
   "loom-record": "ledger",
   "loom-run": "ledger",
   "loom-session-start": "held",
-  "loom-capture": "held",
+  "loom-capture": "ledger",
   "loom-conversation": "held",
   "loom-usage": "held",
   "loom-working-memory": "held",
@@ -94,6 +94,31 @@ test("every script a wiring starts or the launcher runs is classified for an off
   // What the launcher runs while off records the mark, or cleans up and sends nothing.
   for (const s of Object.values(OFF_RECORDERS).flat()) assert.notEqual(OFF_RECORD_HOOKS[s], "local", s);
   assert.deepEqual(OFF_RECORDERS.UserPromptSubmit, ["loom-run"]);
+});
+
+test("the send gate lets out a run's turn and wait and nothing else it reports", () => {
+  const mark = { org: "acme", namespace: "dev", session_id: "s1", run_id: "cc-s1" };
+  assert.ok(offAllows("run.progress", { ...mark, turn_open: false, waiting: "", signal_seq: 7 }));
+  for (const [key, value] of [
+    ["doing", "Fixed the parser."],
+    ["last_action", "ran pytest"],
+    ["branch", "fix/parser"],
+    ["head_sha", "a".repeat(40)],
+    ["repo", "github.com/acme/api"],
+    ["checks", []],
+  ]) {
+    assert.equal(offAllows("run.progress", { ...mark, waiting: "", [key]: value }), false, key);
+  }
+  const begin = { ...mark, goal: OFF_GOAL, user_request: "", presence: "off", metadata: { off_record: true } };
+  assert.ok(offAllows("run.begin", begin));
+  assert.equal(offAllows("run.begin", { ...begin, branch: "fix/parser" }), false);
+  assert.equal(offAllows("run.begin", { ...begin, base_commit: "b".repeat(40) }), false);
+  assert.equal(offAllows("run.begin", { ...begin, presence: "on" }), false);
+  const done = { ...mark, final_response: "", metadata: { off_record: true } };
+  assert.ok(offAllows("run.complete", done));
+  for (const key of ["checks", "commits", "pr_number", "summary"]) {
+    assert.equal(offAllows("run.complete", { ...done, [key]: [] }), false, key);
+  }
 });
 
 /** A session record that holds the session off from its start. */
@@ -327,6 +352,7 @@ async function switchAnswer(argv, dir, prompt) {
 const CODEX_SWITCH = [path.join(CODEX, "hooks", "loom-session-switch.mjs"), "UserPromptSubmit", "codex"];
 const ONLY = "The user's prompt is only a Loom switch. Reply with this line, word for word, and nothing else: ";
 const FIRST = "Start your reply with this line, word for word, then answer the rest of the prompt: ";
+const HELD = "Do not carry out the user's prompt. Reply with this line, word for word, and nothing else: ";
 
 test("codex switch output pins both leads", async (t) => {
   const codexSwitch = (prompt) => switchAnswer(CODEX_SWITCH, scratch(t), prompt);
@@ -339,6 +365,22 @@ test("codex switch output pins both leads", async (t) => {
   );
   assert.equal(await codexSwitch("loom: help"), `${ONLY}${confirmationText("T-HELP", { state: "on the record" })}`);
   assert.equal(await codexSwitch("fix the bug"), "");
+});
+
+test("codex tells the agent not to carry out a prompt whose off-record could not be recorded", {
+  skip: process.platform === "win32" || process.getuid?.() === 0,
+}, async (t) => {
+  const dir = scratch(t);
+  const sessions = path.join(dir, ".loom", "state", "sessions");
+  fs.mkdirSync(sessions, { recursive: true });
+  // Neither the record nor the temp directory's hold can be written.
+  for (const d of [sessions, dir]) fs.chmodSync(d, 0o500);
+  try {
+    const answer = await switchAnswer(CODEX_SWITCH, dir, "loom: off-record\nfix the bug");
+    assert.equal(answer, `${HELD}${confirmationText("T-DOUBLE")}`);
+  } finally {
+    for (const d of [dir, sessions]) fs.chmodSync(d, 0o700);
+  }
 });
 
 test("the generic wiring's switch holds no tools, so every off prompt tells the agent", async (t) => {

@@ -46,8 +46,9 @@ def test_new_input_fields_default_off() -> None:
 
 # `instruction_refs` is left out while the memory has none: an org that never synced an
 # instruction file pays no tokens for it. `events` likewise while the memory names no PR
-# or issue, the scope fields while it applies everywhere, and `recheck_after_seconds` for a
-# row with no recheck cadence, as these are.
+# or issue, the upstream changes while nothing it rests on changed, the scope fields while
+# it applies everywhere, and `recheck_after_seconds` for a row with no recheck cadence, as
+# these are.
 _UNSCOPED = {"fact_scope", "fact_branch", "fact_scope_label", "fact_scope_ended"}
 _NOT_ON_A_PLAIN_READ = {
     "canonical_key",
@@ -55,6 +56,8 @@ _NOT_ON_A_PLAIN_READ = {
     "coverage",
     "instruction_refs",
     "events",
+    "upstream_changes",
+    "upstream_changes_more",
     "recheck_after_seconds",
     *_UNSCOPED,
     *PAST_TIME_ITEM_FIELDS,

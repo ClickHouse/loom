@@ -27,6 +27,7 @@ from server.memory.app.extract.extract import _extraction_system_prompt
 from server.memory.app.extract.parse import _parse_fact_list
 from server.memory.app.extract.prompts import ENTITY_TYPES_HEADER, entity_types_block
 from server.memory.app.extract.sweep import slim_sweep_system_prompt
+from server.memory.app.identity import EntityIdentity
 from server.memory.app.pipeline_state import WorkflowState
 from server.memory.app.projections import value_sha256, write_entity_types
 from server.memory.store import entity_type_rows
@@ -309,7 +310,7 @@ async def test_the_write_stores_each_typed_entity_its_row_names() -> None:
         "k": {"billing api": "service", "maria": "person", "gone": "team"},
         "k2": {"payments": "team"},
     }
-    await write_entity_types(bulk, results, types, ch=ch, entity_map={"maria": "maria carvalho"})
+    await write_entity_types(bulk, results, types, ch=ch)
     sha = value_sha256(bulk.entries[0])
     row = {
         "org": "o",
@@ -323,7 +324,7 @@ async def test_the_write_stores_each_typed_entity_its_row_names() -> None:
     }
     assert ch.inserted("loom.entity_type_rows") == [
         {**row, "entity": "billing api", "entity_type": "service"},
-        {**row, "entity": "maria carvalho", "entity_type": "person"},
+        {**row, "entity": "maria", "entity_type": "person"},
     ]
 
 
@@ -341,7 +342,7 @@ async def test_a_failed_type_write_leaves_the_batch_standing(
         bulk_set.degradations, "partial", lambda op, reason, *_a: noted.append((op, reason))
     )
     state = _BulkWriteState(entity_types={"k": {"billing api": "service"}})
-    await bulk_set._write_types(RecordingCH(), SCOPE, [], state, {})  # type: ignore[arg-type]
+    await bulk_set._write_types(RecordingCH(), SCOPE, [], state)  # type: ignore[arg-type]
     assert noted == [("memory.bulk_set", "entity_types_dropped")]
 
 
@@ -389,7 +390,7 @@ async def test_a_typed_batch_types_its_plain_rows_and_never_a_high_one(
     state.memory_rows = [
         {"memory_id": secret, "memory_key": "secret", "version": 1, "sensitivity": "high"}
     ]
-    await bulk_set._bulk_run_projections(RecordingCH(), bulk, state, None, None, {}, {})  # type: ignore[arg-type]
+    await bulk_set._bulk_run_projections(RecordingCH(), bulk, state, None, None, {})  # type: ignore[arg-type]
     assert typed == ([["plain"]] if types else [])
 
 
@@ -410,6 +411,32 @@ async def test_an_entitys_type_is_the_one_the_most_rows_gave_it() -> None:
     assert got == {"billing api": "service", "maria": "team"}
     (read,) = ch.statements("FROM loom.entity_type_rows")
     assert read.params == {"org": "o", "ns": "n", "entities": ["billing api", "maria"]}
+
+
+@pytest.mark.asyncio
+async def test_a_clusters_names_vote_together() -> None:
+    """`billing api` and `billing service` are one entity: the type is the one the rows of
+    both gave most, each name read once. A hidden name (an empty cluster) has no type.
+    Fails when an entity's type counts its own stored name's rows only."""
+    ch = RecordingCH().on(
+        "FROM loom.entity_type_rows",
+        [
+            {"entity": "billing api", "entity_type": "team", "rows": 2},
+            {"entity": "billing service", "entity_type": "service", "rows": 3},
+            {"entity": "billing api", "entity_type": "service", "rows": 1},
+        ],
+    )
+    clusters = {
+        "billing api": ("billing api", "billing service"),
+        "billing service": ("billing service", "billing api"),
+        "todo": (),
+    }
+    got = await entity_type_rows.entity_types(
+        ch, org="o", namespace="n", entities=list(clusters), clusters=clusters
+    )
+    assert got == {"billing api": "service", "billing service": "service"}
+    (read,) = ch.statements("FROM loom.entity_type_rows")
+    assert read.params["entities"] == ["billing api", "billing service"]
 
 
 _TRIPLE = {
@@ -453,7 +480,9 @@ async def test_a_failed_type_read_leaves_the_facts_read_standing(
                 raise RuntimeError("SCHEMA_PENDING")
             return await super().query_all(sql, *a, **kw)
 
-    types = await facts._types_of(Refusing(), SCOPE, ["billing api"], op="facts.list")
+    types = await facts._types_of(
+        Refusing(), SCOPE, ["billing api"], EntityIdentity("o", "n"), op="facts.list"
+    )
     assert (types, noted) == ({}, [("facts.list", "entity_types_unread")])
 
 
@@ -478,7 +507,9 @@ async def test_a_failed_ontology_read_is_said_and_read_again(
 
     monkeypatch.setattr(namespace_ontology, "get_client", lambda: Down())
     namespace_ontology._ontology_cache.pop(("o", "n"), None)
-    types = await facts._types_of(RecordingCH(), SCOPE, ["billing api"], op="facts.related")
+    types = await facts._types_of(
+        RecordingCH(), SCOPE, ["billing api"], EntityIdentity("o", "n"), op="facts.related"
+    )
     assert (types, noted) == ({}, [("facts.related", "entity_types_unread")])
     with pytest.raises(RuntimeError):
         await namespace_ontology.load_ontology("o", "n")
@@ -521,7 +552,9 @@ async def test_facts_related_takes_no_type_from_another_spelling(
     """ "Mars" also reads the edges of a stored "mar", but "mar" can be another entity:
     its type is not the type of "mars"."""
 
-    async def types_of(ch: Any, input: Any, entities: Any, *, op: str) -> dict[str, str]:
+    async def types_of(
+        ch: Any, input: Any, entities: Any, identity: Any, *, op: str
+    ) -> dict[str, str]:
         return {"mar": "defect"}
 
     monkeypatch.setattr(facts, "_types_of", types_of)

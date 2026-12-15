@@ -16,6 +16,7 @@ from server.memory.app.serve_line import person_label
 from server.memory.domain import fact_scope, memory_stage, recheck
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust as _trust
+from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.store.rows import MemoryRow
 
@@ -104,7 +105,7 @@ def row_output(
         verified_by=row.verified_by,
         actor=row.actor,
         source_class=row.source_class,
-        source_trace=row.source_trace,
+        source_trace=trace_body(row.source_trace),
         source_resource_id=row.source_resource_id,
         **_lock.lock_state(row),
         verified_at=row.verified_at,

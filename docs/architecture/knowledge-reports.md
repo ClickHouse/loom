@@ -331,14 +331,12 @@ keeps the ones the caller may know of and filters on them before the `limit`, so
 report about a hidden copy at the same address never empties a page. That check keeps no
 proof. The copies of the rows on the page are checked again with their proofs, so access
 to a copy the page leaves out never refuses it, and a row whose copy that second check
-no longer admits leaves the page. A `memory` filter reads no copies. The queue is not
-idempotent on the wire, so its answer never enters the replay cache: a stored page would
-serve mirrored addresses without their proofs, and a retry reads the queue again. An op
-that is not idempotent is not `read_only`: an MCP connection with the `readonly` toolset
-does not route the list, and its service-level class is `write`. A 5xx from the list's
-handler carries `retryable: false`, as from the handler of every op that is not
-idempotent ([errors](../reference/errors.md)); the list writes nothing, so sending it
-again, after `retry_after_s` when the error names one, is safe.
+no longer admits leaves the page. A `memory` filter reads no copies. The list is
+idempotent and keeps no replay (`replays=False`), so its answer never enters the replay
+cache, where a stored page would serve mirrored addresses without their proofs, and a
+retry reads the queue again. It is `read_only`: an MCP connection with the `readonly`
+toolset routes it through `loom_op`, and its service-level class is `read`. It writes
+nothing, so sending it again after a failure is safe, and the SDKs do.
 
 With `group_by: ["target"]` the same call answers `targets` in place of `reports`: one
 row for each revision the matching reports are about, with the number of reports
@@ -916,6 +914,7 @@ one open form:
 | Dismiss               | `open`, `taken` or `needs_evidence`                                             | `action: "dismiss"` and the `reason` typed                                                              |
 | Reopen                | `resolved` or `dismissed`                                                       | `action: "reopen"` and the `reason` typed                                                               |
 | Link a related report | any state                                                                       | `related` with the one id typed and no `action`                                                         |
+| Add a suite case…     | any state                                                                       | nothing to the report: it lists the namespace's suites and opens one's page on a new case that names it |
 | Add evidence          | `open`, `taken` or `needs_evidence`, and the read answered `filed_by_me` `true` | `knowledge.reports.evidence` with one reference, `run:<id>` typed                                       |
 
 The server holds every rule: the dialog leaves out a button the state would refuse and
@@ -923,7 +922,8 @@ decides nothing else. Take is not offered on a taken report, where it would writ
 version that changes nothing for its assignee: taking a report another admin holds is
 Release, then Take. The seven maintainer controls take the role of
 `knowledge.reports.update`; for a caller below admin they stay in view, unavailable, with
-the role they need. Add evidence shows only for a report the server says the caller filed,
+the role they need. Add a suite case… takes the role of `knowledge.suites.list`, admin as
+well, and stays in view the same way. Add evidence shows only for a report the server says the caller filed,
 and compares no name: in front of a replica one release behind, which does not answer
 `filed_by_me`, it is not offered. An admin who filed the report also chooses between a run,
 a knowledge gap, which sends `gap:<id>`, and a reflection, which sends `reflection:<id>`.

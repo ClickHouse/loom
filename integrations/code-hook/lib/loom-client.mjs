@@ -44,7 +44,7 @@ import { armSendGate, sendBlocked } from "./off-record-gate.mjs";
 import { lineHeaders, lineOf } from "./line-of-work.mjs";
 import { lineageOf } from "./session-lineage.mjs";
 import { typedText } from "./session-switches.mjs";
-import { noteHookRan, noteToolRan } from "./hook-trust.mjs";
+import { noteHookRan, notePromptUnrecorded, noteToolRan } from "./hook-trust.mjs";
 
 let _rttCache;
 /** The cached round trip to the hooks' server; null without one, also for an
@@ -857,20 +857,21 @@ export function resolveRelDir(cwd, { top } = {}) {
  *   "namespace" — project basename becomes the namespace itself.
  *
  * `repo` ({id, slug} from the remote, or null) and `relDir` ride along in
- * both modes; the `repo:<id>` tag joins the project tag in tag mode.
+ * both modes; the `repo:<id>` tag joins the project tag in tag mode. `top`:
+ * the checkout's root (gitToplevel), when the caller has looked it up.
  */
-export function resolveScope(cwd) {
-  if (!shared) return scopeFor(cwd);
+export function resolveScope(cwd, { top } = {}) {
+  if (!shared) return scopeFor(cwd, top);
   // Scripts sharing a process ask about one directory: its git lookups run
   // once, not once per script with the others' requests waiting behind them.
   const key = String(cwd ?? "");
-  if (!shared.scopes.has(key)) shared.scopes.set(key, scopeFor(cwd));
+  if (!shared.scopes.has(key)) shared.scopes.set(key, scopeFor(cwd, top));
   const scope = shared.scopes.get(key);
   return { ...scope, tags: [...scope.tags] };
 }
 
-function scopeFor(cwd) {
-  const top = gitToplevel(cwd); // once: project, remote and relDir all need it
+// The toplevel is looked up once: project, remote and relDir all need it.
+function scopeFor(cwd, top = gitToplevel(cwd)) {
   const project = resolveProject(cwd, { top });
   const repo = repoIdentity(resolveRemote(cwd, { top }));
   const relDir = resolveRelDir(cwd, { top });
@@ -1658,8 +1659,10 @@ export function attributeHook(payload) {
     headers: Object.fromEntries(Object.entries(candidate).filter(([, value]) => redactSecrets(value) === value)),
   };
   armSendGate(payload);
-  // The status check compares Codex's tool hold with the Loom tool calls that ran.
+  // The status check compares Codex's tool hold with the Loom tool calls that
+  // ran, and its start hook with the first prompt of a session with no record.
   noteToolRan(process.argv[2] || "", payload.tool_name, hookClient());
+  notePromptUnrecorded(process.argv[2] || "", payload.session_id, hookClient());
   return payload;
 }
 

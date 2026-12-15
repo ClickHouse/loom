@@ -426,8 +426,11 @@ def double_load(client: str, files: Mapping[str, str], source: str, body: str) -
             return f"{path} imports {source} (line {line}), so {_NAMES[client]} already reads it"
         if contains(files[path], body):
             return f"{path} already holds the text of {source}"
-    if client == "gemini" and "/" not in source:
-        if source in _context_files(files.get(".gemini/settings.json")):
+    if client == "gemini":
+        # Gemini CLI joins each entry to every folder from the session's up to the
+        # repository root, so `docs/AGENTS.md` names that file from the root.
+        named = _context_files(files.get(".gemini/settings.json"))
+        if any(isinstance(n, str) and posixpath.normpath(n) == source for n in named):
             return f".gemini/settings.json names {source} in context.fileName"
     return ""
 

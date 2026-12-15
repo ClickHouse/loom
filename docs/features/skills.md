@@ -176,7 +176,7 @@ loom skill list --json
       "namespace": "",
       "name": "loom-code",
       "kind": "builtin",
-      "description": "Use before you grep or open files to answer how Loom-indexed code works, where it is defined, who calls it, what a change touches.",
+      "description": "Use before you grep or open Loom-indexed code: how it works, where it is, who calls it, what a change touches, a Mermaid diagram.",
       "state": "published",
       "published_revision": 0,
       "latest_revision": 0,
@@ -226,7 +226,7 @@ The command reads every page: it asks pages of 200 and passes each `next_cursor`
 
 Over the API, a caller reads the next page by passing `next_cursor` back as `cursor` with the same `kind`, `namespace_scope`, `state`, `open_draft_only` and `query`. The cursor names the last skill of the page, so a skill saved or deleted between two pages is answered at most once and no later skill is skipped.
 
-`namespaces_not_listed` names the namespaces read whose published skills no session of the caller is [listed](#what-a-session-is-listed): the caller may read them and has not taken them up. The command prints them with the call that takes one up, `loom call namespace.mark_seen --namespace <namespace>`.
+`namespaces_not_listed` names the namespaces read whose published skills no session of the caller is [listed](#what-a-session-is-listed): the caller may read them and has not taken them up. The command prints them with the command that takes one up, `loom namespace take-up <namespace>`, which carries the `--org`, `--server` and `--profile` the list was run with.
 
 ## Read a skill
 

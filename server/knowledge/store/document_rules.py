@@ -1,9 +1,11 @@
-"""`loom.document_rules`: a namespace's rules for its documents' anchors.
+"""`loom.document_rules`: a namespace's rules for its documents.
 
 One row per namespace that holds rules: the repository its documents' names live in when
 nothing in a document says so (`document_repo`, with the reference as the admin wrote
-it), whether automatic anchors are on, and who last switched them. Every write holds
-the namespace's `RULES_LEASE` and rewrites the row whole from the one it read.
+it), whether automatic anchors are on, and who last switched them; the address prefixes
+under which only a person may change a document; and whether agents' text writes are held
+as drafts for a person (`document_review`), with who set it. Every write holds the
+namespace's `RULES_LEASE` and rewrites the row whole from the one it read.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from typing import Any, TypedDict, cast
 
 from server.core.repo_base import _CHClient, _default_client
 from server.core.rmt_carry import register
+from server.knowledge.domain.review_rules import StoredPrefix
 from server.knowledge.store.documents import version_past
 
 TABLE = "loom.document_rules"
@@ -32,6 +35,11 @@ DOCUMENT_RULES_COLUMNS: tuple[str, ...] = (
     "updated_by",
     "updated_at",
     "version",
+    "protected_prefixes",
+    "document_review",
+    "review_set_by",
+    "review_set_at",
+    "review_channel",
 )
 # A later build's columns survive this build's rewrite of the row.
 register(TABLE, key=("org", "namespace"), columns=DOCUMENT_RULES_COLUMNS)
@@ -53,6 +61,28 @@ class RulesRow(TypedDict):
     updated_by: str
     updated_at: datetime
     version: int
+    protected_prefixes: list[StoredPrefix]
+    document_review: str  # 'off' or 'agent_drafts'
+    review_set_by: str
+    review_set_at: datetime | None
+    review_channel: str
+
+
+def default_rules() -> dict[str, Any]:
+    """The rule columns, with who set each, of a namespace that holds no row."""
+    return {
+        "document_repo": "",
+        "document_repo_ref": "",
+        "document_auto_anchors": 1,
+        "auto_anchors_set_by": "",
+        "auto_anchors_set_at": None,
+        "auto_anchors_channel": "",
+        "protected_prefixes": [],
+        "document_review": "off",
+        "review_set_by": "",
+        "review_set_at": None,
+        "review_channel": "",
+    }
 
 
 def rules_row(org: str, namespace: str, existing: RulesRow | None, **fields: Any) -> RulesRow:
@@ -64,13 +94,8 @@ def rules_row(org: str, namespace: str, existing: RulesRow | None, **fields: Any
         "agent": "-",
         "user_id": "-",
         "session_id": "-",
-        "document_repo": "",
-        "document_repo_ref": "",
-        "document_auto_anchors": 1,
-        "auto_anchors_set_by": "",
-        "auto_anchors_set_at": None,
-        "auto_anchors_channel": "",
         "updated_by": "",
+        **default_rules(),
     }
     if existing is not None:
         row.update(existing)

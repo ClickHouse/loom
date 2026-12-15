@@ -958,10 +958,15 @@ _NOTE = "rerank: input_order_kept (ReadTimeout)"
 def _rendered(payload: dict[str, Any], request_id: str = REQUEST_ID) -> dict[str, Any]:
     """The search tool's result for `payload`, as the transport renders it for a call
     bound to `request_id`."""
+    from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport.mcp_outcome import _search_answer
 
     call = SimpleNamespace(
-        arguments={"query": "q"}, rl_ns="alice", mcp_session_id="", request_id=request_id
+        op=OPERATIONS_BY_NAME["search.query"],
+        arguments={"query": "q"},
+        rl_ns="alice",
+        mcp_session_id="",
+        request_id=request_id,
     )
     result = SimpleNamespace(model_dump=lambda: copy.deepcopy(payload))
     return _search_answer(call, result)  # type: ignore[arg-type]

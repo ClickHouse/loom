@@ -1149,11 +1149,9 @@ async def test_a_replay_inserting_the_same_graph_rows_again_lands_them_once(ch, 
     assert got["n"] == 1
 
 
-async def test_a_replayed_insert_names_its_triples_as_the_write_resolved_them(
-    ch, org, monkeypatch
-) -> None:
-    # London's triple lands, its key links fail; London then resolves to another name.
-    # The replay must repair the London that landed, so Paris closes.
+async def test_a_replayed_insert_repairs_the_triples_it_landed(ch, org, monkeypatch) -> None:
+    # London's triple lands, its key links fail. The replay must repair the London that
+    # landed, so Paris closes.
     from server.core import ch as ch_mod
     from server.memory.app import projections
     from server.memory.app.projection_errors import (
@@ -1167,11 +1165,6 @@ async def test_a_replayed_insert_names_its_triples_as_the_write_resolved_them(
     _row, write, results = await _row_and_write(
         ch, org, "s2", "I live in London", [(*live, "london")], memory_key="k2"
     )
-    names: dict[str, str] = {}
-
-    async def resolve(input: Any, entity_texts: list[str], *, ch: Any) -> dict[str, str]:
-        return names
-
     client = ch_mod.get_client()
     insert, landed = client.insert, asyncio.Event()
 
@@ -1184,7 +1177,6 @@ async def test_a_replayed_insert_names_its_triples_as_the_write_resolved_them(
             landed.set()
         return out
 
-    monkeypatch.setattr(projections, "resolve_projection_entity_map", resolve)
     monkeypatch.setattr(client, "insert", links_fail)
     with pytest.raises(TriplesInsertFailed) as raised:
         await projections.write_entity_triples(write, results, ch=ch)
@@ -1197,7 +1189,6 @@ async def test_a_replayed_insert_names_its_triples_as_the_write_resolved_them(
         source_operation="memory.bulk_set",
     )
     failure = await _recorded_reconcile(ch, org, "entity_triples")
-    names["london"] = "london city"
     assert (await _retry_one(failure, ch)).resolved
     await _mutations_done(ch, org)
     assert await _open_cities(ch, org, {"london"}) == {"london"}
@@ -1243,7 +1234,7 @@ async def test_a_replay_that_inserted_never_inserts_again_after_a_failed_repair(
 
     monkeypatch.setattr(client, "insert", triples_fail)
     with pytest.raises(TriplesInsertFailed) as raised:
-        await projections.write_entity_triples(write, results, ch=ch, entity_map={})
+        await projections.write_entity_triples(write, results, ch=ch)
     monkeypatch.setattr(client, "insert", insert)
     await record_input_projection_failure(
         write,
@@ -2964,7 +2955,7 @@ async def test_a_batch_and_a_racing_writer_leave_one_current_value(ch, org, monk
         _BulkSetResult(memory_key=e.memory_key, version=1, memory_id="") for e in batch.entries
     ]
     await asyncio.gather(
-        projections.write_entity_triples(batch, results, ch=ch, entity_map={}),
+        projections.write_entity_triples(batch, results, ch=ch),
         _stated(
             ch,
             org,

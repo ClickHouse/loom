@@ -315,7 +315,9 @@ async def test_a_late_mined_projection_writes_nothing_on_a_row_made_high(
     first = await handle_memory_set(MemorySetInput(**ids, memory_key="contact", value=value))
     monkeypatch.setattr(graph_holders, "rows_holding", real)
     await handle_memory_set(
-        MemorySetInput(**ids, memory_key="contact", value=value, sensitivity="high")
+        MemorySetInput(
+            **ids, memory_key="contact", value=value, sensitivity="high", entities=["Acme Corp"]
+        )
     )
     gate.set()
     await after_write.drain()
@@ -407,7 +409,8 @@ async def test_late_declared_edges_write_nothing_on_a_high_row_without_them(
     ch, org, monkeypatch
 ) -> None:
     """A write's declared entities still projecting when the same value is re-set high
-    with no entities: the row no longer names them, so the late edges do not land."""
+    naming another entity: the row no longer names them, so the late edges do not land.
+    A re-set that sends no entities keeps the row's, and with them its edges."""
     from server.memory.app import graph_holders
 
     value = "Alice Smith met Bob Jones at Acme Corp in Berlin about Project Falcon"
@@ -431,7 +434,9 @@ async def test_late_declared_edges_write_nothing_on_a_high_row_without_them(
     )
     monkeypatch.setattr(graph_holders, "rows_holding", real)
     await handle_memory_set(
-        MemorySetInput(**ids, memory_key="contact", value=value, sensitivity="high")
+        MemorySetInput(
+            **ids, memory_key="contact", value=value, sensitivity="high", entities=["Acme Corp"]
+        )
     )
     gate.set()
     await after_write.drain()

@@ -158,7 +158,8 @@ async def _current_record(env: Anchored) -> bool:
 @pytest.mark.destructive
 async def test_erasing_one_writer_reopens_nothing(indexed: Anchored, ch_client: Any) -> None:
     """Ada's sections are marked; Bob drops the Billing anchor (its part closes, its row
-    is tombstoned); Ada writes again. Erasing Bob brings back neither the closed mark nor
+    is tombstoned) and the code span naming `charge`, which would anchor it
+    automatically; Ada writes again. Erasing Bob brings back neither the closed mark nor
     the anchor, and the reconcile rebuilds the record from Ada's text."""
     env = indexed
     async with _versions_kept():
@@ -171,7 +172,7 @@ async def test_erasing_one_writer_reopens_nothing(indexed: Anchored, ch_client: 
         await env.follow()
         assert set(await env.marks()) == {"Billing", "Refunds"}
         bobs = TEXT.replace("<!-- loom:covers src/billing.py#charge -->\n\n", "").replace(
-            "with the card.", "with a card."
+            "Call `charge` with the card.", "Call charge with a card."
         )
         await env.write(bobs, user=BOB)
         await env.write(bobs.replace("# Guide\n", "# Guide\n\nRead this first.\n"), user=ADA)

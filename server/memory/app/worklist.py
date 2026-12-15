@@ -45,7 +45,12 @@ from server.core.naming import SENTINEL
 from server.identity.app.request_scope import request_scope
 from server.identity.app.skill_worklist import waiting_drafts
 from server.identity.domain.read_scope import ReadFilters
-from server.knowledge.app.worklist import corrections_waiting, open_reports, stale_sections
+from server.knowledge.app.worklist import (
+    corrections_waiting,
+    open_reports,
+    stale_sections,
+    suite_drafts_waiting,
+)
 from server.memory.api.models_stewardship import StewardshipItem
 from server.memory.app import definition_disputes, stewardship
 from server.memory.app.curator_citing import stale_citing
@@ -241,6 +246,7 @@ LISTERS: dict[str, Lister] = {
     "report": open_reports,
     "review": _reviews,
     "skill_draft": waiting_drafts,
+    "suite_draft": suite_drafts_waiting,
     "user_contradicted": contradicted_by_users,
     STALE_SECTION: stale_sections,
     UPSTREAM_CHANGED: list_upstream_changed,
@@ -257,6 +263,7 @@ ANY_CALLER: frozenset[str] = frozenset(
         "report",
         "review",
         "skill_draft",
+        "suite_draft",
         "user_contradicted",
         STALE_SECTION,
     }

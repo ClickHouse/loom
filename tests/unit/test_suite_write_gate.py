@@ -495,7 +495,11 @@ async def test_a_move_of_a_high_row_names_no_hash(monkeypatch: pytest.MonkeyPatc
     async def _set(_input: Any) -> Any:
         raise ChecksRequiredError([_held("moved", high=True)]).mark_value_carried()
 
+    async def _no_edges(*_: Any) -> Any:
+        return mv._EdgeMove()
+
     monkeypatch.setattr(mv, "_load_source", _load)
+    monkeypatch.setattr(mv, "_edge_move", _no_edges)
     monkeypatch.setattr(mv.write_mod, "handle_memory_set", _set)
     with pytest.raises(ChecksRequiredError) as refused:
         await mv.handle_memory_move(

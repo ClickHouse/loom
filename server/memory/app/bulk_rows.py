@@ -31,9 +31,7 @@ from server.memory.api.models_bulk import (
 )
 from server.memory.api.models_common import ChecksHeld
 from server.memory.app.bulk_verdicts import NOT_LANDING, BulkVerdictPlan, verdict_target
-from server.memory.app.projections import (
-    resolved_entity_list,
-)
+from server.memory.app.projections import entity_list
 from server.memory.app.provenance import capture_origin, revision_capture_origin, writer_actor
 from server.memory.app.sensitivity_level import decoded_text, resolve_level
 from server.memory.app.set_commit import count_attribute_tags, set_next
@@ -849,7 +847,6 @@ async def _bulk_build_rows(
     input: MemoryBulkSetInput,
     state: _BulkWriteState,
     identity_dupes: IdentityDupes,
-    entity_resolution: dict[str, str],
 ) -> None:
     """Phase 4: walk the entries in order — skip gate, TTL and retention,
     char_limit (raises 422), blacklist, procedural retype — and append one
@@ -923,7 +920,7 @@ async def _bulk_build_rows(
         entry = _retyped(state, entry)
         entry_tags = list(entry.tags or [])
         entry_anchor_dt = parse_iso_dt(entry.temporal_anchor)
-        entry_entities = resolved_entity_list(entry.entities or [], entity_resolution)
+        entry_entities = entity_list(entry.entities or [])
         # The protected-attribute and sensitivity labels ride the row's tags, and the
         # embedding row's: the ranking reads them there.
         base_tags = _with_attribute_tags(entry_tags, decoded_value)
@@ -1088,7 +1085,6 @@ async def _bulk_embed_rows(
     input: MemoryBulkSetInput,
     state: _BulkWriteState,
     embedder: Any,
-    entity_resolution: dict[str, str],
     clock: StageClock,
     *,
     retired: Sequence[tuple[str, str]] = (),
@@ -1106,12 +1102,7 @@ async def _bulk_embed_rows(
     # entity-vector projection makes no provider call of its own (a separate round trip
     # would be the longest tail leg).
     entity_texts: list[str] = sorted(
-        {
-            ent
-            for entry in input.entries
-            for ent in resolved_entity_list(list(entry.entities or []), entity_resolution)
-            if ent
-        }
+        {ent for entry in input.entries for ent in entity_list(entry.entities or [])}
     )
     entity_embeddings: dict[str, list[float]] = {}
     state.pending = await _bulk_contextualize(input, state.pending, clock, state.retry.contexts)
