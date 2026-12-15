@@ -64,6 +64,7 @@ _COUNTS_KEYS = (
 # the lanes' own, whose rows from before their lane stay text until re-read.
 _TEXT_SOURCE_EXTS = sorted(set(TEXT_SOURCE_LANGUAGES) | set(LANE_EXTENSIONS))
 _MAX_TEXT_EXTS = 100  # not a setting: more distinct text-language extensions than the table names
+_EXT_RE = r"\.[^./]+$"  # a path's extension, as `lang_text._ext` reads it
 
 
 def parse_shared_coverage(
@@ -245,33 +246,34 @@ class StatusMixin(CodeRepoBase):
             """,
             p,
         )
+        # A text file's extension rides the join (`lang_text._ext` lower-cases), so the
+        # scan that counts each language's symbols also names, on the text row of a tier,
+        # the extensions whose files hold its symbols: Scala's, once a JVM upload applied.
         symbols = await self._ch.query_all(
-            f"""
+            """
             SELECT f.lang AS lang, toString(s.tier) AS tier, count() AS symbols,
-                   max(s.created_at) AS last_at
+                   max(s.created_at) AS last_at, groupUniqArrayIf(f.ext, f.ext != '') AS exts
             FROM (
                 SELECT path, tier, created_at FROM loom.code_symbols FINAL
-                WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
+                WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
             ) AS s
-            LEFT JOIN ({live_files}) AS f ON f.path = s.path
+            LEFT JOIN (
+                SELECT path, lang,
+                       if(lang = {text_lang:String}, lower(extract(path, {ext_re:String})), '')
+                           AS ext
+                FROM loom.code_files FINAL
+                WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+            ) AS f ON f.path = s.path
             GROUP BY lang, tier
             """,
-            p,
+            {**p, "ext_re": _EXT_RE, "text_lang": TEXT_LANG},
         )
-        # The source languages read as text, by extension (`lang_text._ext` lower-cases),
-        # and how many of their files hold compiler-tier symbols (Scala, through the JVM
-        # tier's uploads). The filter repeats the extension expression: a WHERE that names
-        # the `ext` alias would resolve to it ahead of any column, which
-        # `test_sql_alias_shadow` refuses.
+        # The source languages read as text, by extension (`lang_text._ext` lower-cases).
+        # The filter repeats the extension expression: a WHERE that names the `ext` alias
+        # would resolve to it ahead of any column, which `test_sql_alias_shadow` refuses.
         text_exts = await self._ch.query_all(
             """
-            SELECT lower(extract(path, {ext_re:String})) AS ext, count() AS files,
-                   countIf(path IN (
-                       SELECT path FROM loom.code_symbols FINAL
-                       WHERE org = {org:String} AND namespace = {ns:String}
-                         AND tier = 'scip' AND tombstoned_at IS NULL
-                         AND lower(extract(path, {ext_re:String})) IN {exts:Array(String)}
-                   )) AS compiler_files
+            SELECT lower(extract(path, {ext_re:String})) AS ext, count() AS files
             FROM loom.code_files FINAL
             WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
               AND lang = {text_lang:String}
@@ -282,7 +284,7 @@ class StatusMixin(CodeRepoBase):
             """,
             {
                 **p,
-                "ext_re": r"\.[^./]+$",
+                "ext_re": _EXT_RE,
                 "text_lang": TEXT_LANG,
                 "exts": _TEXT_SOURCE_EXTS,
                 "max_exts": _MAX_TEXT_EXTS,

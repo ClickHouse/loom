@@ -703,13 +703,12 @@ async def test_a_text_language_a_jvm_upload_read_is_at_tier_compiler(
         monkeypatch,
         files=_files("java", "text"),
         symbols=[
-            {"lang": "java", "tier": "scip", "symbols": 40, "last_at": ""},
-            {"lang": "text", "tier": "scip", "symbols": 12, "last_at": ""},
+            {"lang": "java", "tier": "scip", "symbols": 40, "last_at": "", "exts": []},
+            {"lang": "text", "tier": "scip", "symbols": 12, "last_at": "", "exts": [".scala"]},
+            # parser-tier symbols in a text file are no compiler tier
+            {"lang": "text", "tier": "treesitter", "symbols": 2, "last_at": "", "exts": [".dart"]},
         ],
-        text_exts=[
-            {"ext": ".scala", "files": 5, "compiler_files": 4},
-            {"ext": ".dart", "files": 3, "compiler_files": 0},
-        ],
+        text_exts=[{"ext": ".scala", "files": 5}, {"ext": ".dart", "files": 3}],
     )
     tiers = {row.lang: row.tier for row in out.languages}
     assert (tiers["java"], tiers["text"]) == ("compiler", "text_search_only")

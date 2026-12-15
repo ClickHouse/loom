@@ -1156,13 +1156,18 @@ def _language_tier(row: CodeLanguageCoverage, fast_langs: frozenset[str]) -> str
 
 
 def _text_languages(
-    text_exts: list[dict[str, Any]], fast_langs: frozenset[str], org: str, ns: str
+    text_exts: list[dict[str, Any]],
+    compiler_exts: set[str],
+    fast_langs: frozenset[str],
+    org: str,
+    ns: str,
 ) -> list[CodeTextLanguage]:
     """The source languages `org`/`ns` holds only as text, from the published text rows per
     extension, most files first. A lane this build parses (`fast_langs`) names its rows from
     before the lane "(not re-read yet)", with the command that re-reads them; an extension
-    that names no source language is not listed. A language whose files hold compiler-tier
-    symbols (Scala, once a JVM upload applied) is at tier `compiler`."""
+    that names no source language is not listed. A language with an extension whose text
+    files hold compiler-tier symbols (`compiler_exts`: Scala's, once a JVM upload applied)
+    is at tier `compiler`."""
     by_name: dict[str, CodeTextLanguage] = {}
     for r in text_exts:
         ext = str(r.get("ext") or "")
@@ -1182,7 +1187,7 @@ def _text_languages(
         )
         t.extensions.append(ext)
         t.files += int(r.get("files") or 0)
-        if int(r.get("compiler_files") or 0):
+        if ext in compiler_exts:
             t.tier = "compiler"
     return sorted(by_name.values(), key=lambda t: (-t.files, t.name))
 
@@ -1221,11 +1226,14 @@ async def handle_code_coverage(input: CodeCoverageInput) -> CodeCoverageOutput:
         row.chunks_embedded = int(r.get("embedded") or 0)
         row.chunks_described = int(r.get("described") or 0)
         row.chunks_last_at = _ts_or_empty(r.get("last_at"))
+    compiler_exts: set[str] = set()
     for r in cov["symbols"]:
         row = lang_row(str(r.get("lang") or ""))
         n, at = int(r.get("symbols") or 0), _ts_or_empty(r.get("last_at"))
         if str(r.get("tier")) == "scip":
             row.symbols_scip, row.symbols_scip_last_at = n, at
+            if row.lang == TEXT_LANG:
+                compiler_exts.update(r.get("exts") or ())
         else:
             row.symbols_treesitter, row.symbols_treesitter_last_at = n, at
 
@@ -1245,7 +1253,7 @@ async def handle_code_coverage(input: CodeCoverageInput) -> CodeCoverageOutput:
         namespace=ns,
         as_of_commit=head,
         languages=sorted(langs.values(), key=lambda x: (-x.files, x.lang)),
-        text_languages=_text_languages(cov["text_exts"], fast_langs, org, ns),
+        text_languages=_text_languages(cov["text_exts"], compiler_exts, fast_langs, org, ns),
         gaps=gaps,
         tiers=[
             CodeTierCoverage(
