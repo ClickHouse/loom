@@ -127,12 +127,6 @@ _SETTLE_S = 30.0
 # are taken: a statement the request sends in the background (the served-reads insert
 # of a search) starts after its answer, up to most of a second later on a busy host.
 _QUIET_S = 2.0
-# Under the Postgres authority a write reaches ClickHouse after its answer. A read that
-# finds one of the namespace's writes still owed waits for it and sends it itself
-# (`pg_admission.wait_searchable`), the lanes' statements rather than the read's, and a
-# search then reads sequentially. Each read case waits until Postgres owes nothing of its
-# setup's writes, so each of its requests reads as one with nothing owed does.
-_SETTLED_READS = set(READS)
 _OWED = "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1 AND NOT settled"
 # Under the Postgres authority a write reaches ClickHouse after its answer, and an
 # erasure's statements hold the keys of the user it finds there, so the erasure case
@@ -308,7 +302,14 @@ async def _erased_rows_published(ch_client: Any, org: str) -> None:
 
 
 async def _deliveries_settled(org: str) -> None:
-    """Wait until Postgres owes ClickHouse no delivery of `org`."""
+    """Wait until Postgres owes ClickHouse no delivery of `org`.
+
+    Under the Postgres authority a write reaches ClickHouse after its answer. A read that
+    finds one of the namespace's writes still owed waits for it and sends it itself
+    (`pg_admission.wait_searchable`), the lanes' statements rather than the read's, and a
+    search then reads sequentially. Each read case waits here first, so each of its requests
+    reads as one with nothing owed does.
+    """
     conn = await asyncpg.connect(os.environ["LOOM_PG_DSN"], timeout=5, command_timeout=5)
     try:
         deadline = time.monotonic() + _SETTLE_S
@@ -643,7 +644,7 @@ async def _sent_once(
         return dict((await post(name, body, request_id)).json())
 
     fills_caches, read = await _BODIES[op](call, ident)
-    if authority == "postgres" and op in _SETTLED_READS:
+    if authority == "postgres" and op in READS:
         await _deliveries_settled(ident["org"])
     if authority == "postgres" and op == "erasure.request.user_id":
         await _erased_rows_published(ch_client, ident["org"])
