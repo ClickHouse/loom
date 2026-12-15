@@ -13,8 +13,13 @@ from typing import Any
 import pytest
 
 from server.core.errors import DateRangeEmptyError, PastTimeUnsupportedError, ValidationError
-from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
-from server.memory.app.search import date_window, handler
+from server.memory.api.models_search import (
+    MemorySearchInput,
+    MemorySearchTraceInput,
+    _MemorySearchHit,
+)
+from server.memory.app.search import date_window, handler, term_leg
+from server.memory.app.search.trace import handle_memory_search_trace
 from server.memory.domain.search_sql import _build_where
 from server.memory.domain.search_types import SearchHit, SearchQuery
 from server.memory.store.rows import IdentityKey
@@ -285,6 +290,9 @@ async def test_a_page_keeps_its_first_pages_window(world: _World) -> None:
 
 
 def test_the_fact_leg_narrows_its_scan_to_the_window() -> None:
+    """Fails when `until` compares the search copy's created_at, its embed time: an undated
+    row revised or re-embedded after the bound would fall out of the leg, though its head
+    is dated by its first write. `since` may compare it, since it is never earlier."""
     q = SearchQuery(
         org="o",
         namespace=HOME,
@@ -298,10 +306,11 @@ def test_the_fact_leg_narrows_its_scan_to_the_window() -> None:
     )
     where, params = _build_where(q)
     assert "ifNull(e.valid_at, e.created_at) >= {since:DateTime}" in where
-    assert "ifNull(e.valid_at, e.created_at) <= {until:DateTime}" in where
+    assert "(e.valid_at IS NULL OR e.valid_at <= {until:DateTime})" in where
+    assert not any("created_at" in w and "until" in w for w in where)
     assert (params["since"], params["until"]) == (datetime(2026, 11, 2), datetime(2026, 11, 11))
     open_where, open_params = _build_where(SearchQuery(**{**vars(q), "since": None, "until": None}))
-    assert not any("valid_at, e.created_at" in w for w in open_where)
+    assert not any("e.valid_at" in w for w in open_where)
     assert "since" not in open_params and "until" not in open_params
 
 
@@ -312,6 +321,48 @@ async def test_the_fact_leg_gets_the_window_as_the_statement_binds_it(world: _Wo
     q = world.env.search_queries[-1]
     # Naive UTC to the second; a lower bound rounds up.
     assert (q.since, q.until) == (datetime(2026, 11, 2, 0, 0, 1), None)
+
+
+async def test_no_governed_definition_takes_the_place_of_a_row_inside_the_window(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the term leg runs under a window: its governed hit, a shared copy the date
+    check cannot date, takes the place of the pool row under its key and is then dropped,
+    so a row dated inside the window is not served."""
+    world.row("definition/arr", 0.9, valid_at=SAID)
+    reads: list[str] = []
+
+    async def governed(org: str, namespace: str, query: str, *a: Any, **k: Any) -> Any:
+        reads.append(query)
+        hit = _MemorySearchHit(
+            memory_key="definition/arr",
+            memory_type="semantic",
+            content_excerpt="ARR is annual recurring revenue",
+            distance=0.0,
+            similarity=1.0,
+            governed=True,
+        )
+        hit._row_scope = "shared"
+        return term_leg.TermLeg(status="complete", hits=[hit])
+
+    monkeypatch.setattr(term_leg, "_read", governed)
+    out = await _search(query="what is ARR", since=LAST_MONDAY)
+    assert _keys(out) == ["definition/arr"] and not out.results[0].governed
+    assert out.term_leg == "off" and reads == []
+    # Without a window the leg runs and its hit leads.
+    out = await _search(query="what is ARR")
+    assert out.results[0].governed and reads == ["what is ARR"]
+
+
+async def test_the_trace_refuses_a_window(world: _World) -> None:
+    """The trace runs no date check: it would show rows memory.search drops for the window
+    and leave out rows it serves."""
+    for window in ({"since": LAST_MONDAY}, {"until": YESTERDAY}):
+        with pytest.raises(ValidationError, match="since and until are not served"):
+            await handle_memory_search_trace(
+                MemorySearchTraceInput(org="o", namespace=HOME, query="q", **window)
+            )
+    assert world.env.search_queries == []
 
 
 class _Stop(BaseException):

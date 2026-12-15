@@ -129,7 +129,9 @@ async def handle_search(input: SearchInput) -> SearchOutput:
     if tracker_plan and tracker_plan.org != input.org:
         await narrow_to(tracker_plan.org, list(tracker_plan.namespaces))
     live_task = None
-    if input.live and not input.reviewed_only and not input.page.strip() and not input.tags:
+    # A live hit is undated: under a window the live sources are not asked either.
+    dated = input.since is not None or input.until is not None
+    if input.live and not (input.reviewed_only or dated or input.page.strip() or input.tags):
         live_task = asyncio.create_task(
             live_search.search(
                 input.org,
@@ -204,7 +206,7 @@ def _record_gap_miss(input: SearchInput, payload: dict[str, Any], repo_namespace
 
     if not settings.knowledge_gaps_enabled:
         return
-    if input.reviewed_only:
+    if input.reviewed_only or input.since is not None or input.until is not None:
         return  # a filtered search that finds nothing is no gap in the namespace
     if payload.get("live"):
         return  # a live answer must not become a persisted unanswered-query contribution

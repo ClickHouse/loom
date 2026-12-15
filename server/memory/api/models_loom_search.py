@@ -71,7 +71,8 @@ class SearchInput(BaseModel):
     as_of: datetime | None = None
     # Keep only memory rows and documents dated at or after this time, ISO 8601 with an
     # offset: a row's valid_at (a meeting decision's said time), a document's source date,
-    # else the write time. Profile, conversations and tracker ignore it. Unset = no bound.
+    # else the write time. Profile, conversations and tracker ignore it; live sources are
+    # not searched with it. Unset = no bound.
     since: AwareDatetime | None = None
     # Keep only memory rows and documents dated at or before this time, by the date `since`
     # compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). Unset = no bound.
@@ -86,6 +87,7 @@ class SearchInput(BaseModel):
     # Every section unwithheld, and the ranking terms of each memory hit.
     explain: bool = False
     # Search the asker's connected sources without storing their results; off by default.
+    # Not run with tags, `since`, `until` or a page.
     live: StrictBool = False
     # Keep only memory rows that a person other than their writer attested at their current
     # content. Only the memory section answers; `knowledge`, `profile` and `conversations`

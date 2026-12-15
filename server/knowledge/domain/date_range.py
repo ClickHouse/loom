@@ -1,6 +1,6 @@
-"""The date range `knowledge.search` and `knowledge.list` filter by: `since` and `until`,
-both inclusive, compared with a document's `dated_at` (its source date, or its write
-time when it has none). Pure: no I/O.
+"""The date range a read filters by: `since` and `until`, both inclusive, compared with
+an item's date, a document's `dated_at` (its source date, else its write time) or a
+memory row's `valid_at` (else its `created_at`). Pure: no I/O.
 """
 
 from __future__ import annotations
@@ -13,8 +13,8 @@ from server.core.errors import DateRangeEmptyError
 
 # The first and last second a DateTime column holds. A bound outside them is moved to
 # the nearer one, which keeps the rows the bound keeps. An `until` before the first is
-# the exception: a document may be dated that second and the bound is inclusive, so
-# that range is `_NOTHING`.
+# the exception: an item may be dated that second and the bound is inclusive, so that
+# range is `_NOTHING`.
 _FIRST = datetime(1970, 1, 1)
 _LAST = datetime(2106, 2, 7, 6, 28, 15)
 
@@ -61,8 +61,8 @@ def _bound(at: datetime, *, up: bool) -> datetime:
 
 def date_range(since: datetime | None, until: datetime | None) -> DateRange | None:
     """The range a request's `since` and `until` name; None when it names neither, and
-    one that holds no date when `until` is before the first second a document's date
-    can hold. `DateRangeEmptyError` when `until` is earlier than `since`."""
+    one that holds no date when `until` is before the first second an item's date can
+    hold. `DateRangeEmptyError` when `until` is earlier than `since`."""
     if since is None and until is None:
         return None
     if since is not None and until is not None and until < since:

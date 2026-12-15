@@ -297,13 +297,16 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                     "since": {
                         "type": "string",
                         "description": (
-                            "ISO time: only memory and documents dated at or after it "
-                            "(a decision by when it was said)."
+                            "ISO time with an offset (2026-11-02T00:00:00Z): only memory and "
+                            "documents dated at or after it (a decision by when it was said)."
                         ),
                     },
                     "until": {
                         "type": "string",
-                        "description": "ISO time: only memory and documents dated at or before it.",
+                        "description": (
+                            "ISO time with an offset: only memory and documents dated at or "
+                            "before it."
+                        ),
                     },
                     "bodies": {
                         "type": "string",

@@ -295,14 +295,18 @@ is dated last week. Each bound is an ISO 8601 time with an offset
 (`2026-11-02T00:00:00Z`) and compares to the second; either may be sent alone, and
 `until` earlier than `since` answers 422 `DATE_RANGE_EMPTY`.
 
-The legs that read the rows' search copies read only rows inside the window, and every
-row the legs found is checked against its stored dates before the page is cut, with one
-read of each row's `valid_at` and `created_at`. Hits that are not memory rows have no such date and are
-not served while a window is set: chunks, records, session digests, entity summaries,
-observations, computed rows and `derived_aggregate`. `retrieval_work.date_window_dropped`
-counts the hits the window dropped. The check fails closed: when the read of the rows'
-dates fails, the search serves none of them and `degraded` names
-`date_window_rows_dropped`. The window applies with `reviewed_only` too.
+The legs that read the rows' search copies skip the rows a copy dates outside the
+window, and every row the legs found is checked against its stored dates before the page
+is cut, with one read of each row's `valid_at` and `created_at`. A copy is written again
+when its row is revised or re-embedded, so for a row with no `valid_at` only that read
+holds the date the row was first written. Hits that are not memory rows have no such
+date and are not served while a window is set: chunks, records, session digests, entity
+summaries, observations, computed rows and `derived_aggregate`; no governed definition
+is placed first either. `retrieval_work.date_window_dropped` counts the hits the window
+dropped. The check fails closed: when the read of the rows' dates fails, the search
+serves none of them and `degraded` names `date_window_rows_dropped`. The window applies
+with `reviewed_only` too, and to `taken_up_results`. A search that finds nothing inside
+a window records no [knowledge gap](../../architecture/knowledge-gaps.md).
 
 A window dates today's rows, so a request that combines it with `as_of` or
 `known_as_of` answers 422 `PAST_TIME_UNSUPPORTED`. Every page of a windowed search
@@ -578,7 +582,8 @@ from a terminal, `loom memory-search --namespace support --query "deploy window"
 cosine `distance` and `similarity`, `entity_boost`, `rank_score` and `rank`. It scores the
 vector leg alone: no fusion, assembly or reranker, so use it to inspect what the vector
 leg found. It scores today's vectors and refuses a time field (`PAST_TIME_UNSUPPORTED`).
-It runs no review check and refuses `reviewed_only: true` with 422.
+It runs no review or date check and refuses `reviewed_only: true`, `since` and `until`
+with 422.
 When a hit you expected ranks below one you did not, run the search with
 `explain=true`: its `score_components` carry the ranking signals and, after a reranker,
 each row's move (`rerank_from`, `rerank_pos`, `rerank_delta`) and, when it changed the

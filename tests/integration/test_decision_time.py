@@ -6,7 +6,8 @@ is kept and dropped by the same window on `search.query`'s knowledge section.
 
 A defect these fail on: a `made_at` read from the record's write time, a window compared
 with the row's `created_at` when it has a `valid_at`, a bound one leg of `search.query`
-does not take.
+does not take, an `until` compared with the time a row's search copy was written rather
+than the row's own first write.
 
 Documents and mining run in-process; the reads a client makes go to the server. Runs
 under both authorities (the `integration-postgres` job names the file). Skips without
@@ -15,6 +16,7 @@ LOOM_BASE_URL and LOOM_CH_HOST.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -124,3 +126,48 @@ async def test_a_meeting_decision_is_made_and_found_by_when_it_was_said(
     assert unified(around) == (True, True)
     assert unified(after) == (False, False)
     assert unified(before) == (False, False)
+
+
+async def test_an_undated_row_revised_after_until_is_dated_by_its_first_write(
+    org: str, control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    """Fails when `until` is compared with the search copy's write time: a revision writes
+    the row's copy again, so a row with no `valid_at`, first written before the bound and
+    revised after it, would fall out of the legs though it is dated by its first write.
+    Both `memory.search` and `search.query` serve it."""
+    ns = "notes"
+    call = _caller(
+        control_plane_url, mint_test_token(org=org, namespaces=[ns], roles=["writer"]), org
+    )
+    key = "export-day"
+    body = {"namespace": ns, "query": "The export runs on", "top_k": 5}
+
+    def write(value: str) -> None:
+        call(
+            "memory.set",
+            {"namespace": ns, "agent": "a", "memory_key": key, "value": value},
+        )
+
+    def served(window: dict[str, str], text: str) -> bool:
+        hits = call("memory.search", {**body, "agent": "*", **window})["results"]
+        return any(h["memory_key"] == key and text in h["content_excerpt"] for h in hits)
+
+    write("The export runs on Fridays.")
+    assert wait_until(
+        lambda: served({}, "Fridays") or None, max_wait=60, description="the first write"
+    )
+    # Each bound compares to the second: it falls a second after the first write and a
+    # second before the revision.
+    await asyncio.sleep(1.1)
+    until = _window(None, datetime.now(UTC))
+    await asyncio.sleep(1.1)
+    write("The export runs on Mondays.")
+    assert wait_until(
+        lambda: served({}, "Mondays") or None, max_wait=60, description="the revision"
+    )
+    assert served(until, "Mondays"), "a revision after `until` dropped a row written before it"
+    memory = call("search.query", {**body, **until})["memory"].get("results", [])
+    assert any(h.get("memory_key") == key for h in memory), memory
+    # The window still judges the row's own date: one that ends before its first write
+    # drops it.
+    assert not served(_window(None, datetime(2026, 1, 1, tzinfo=UTC)), "Mondays")

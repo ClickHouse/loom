@@ -6078,13 +6078,14 @@ full stop covers it.
      `code.review_brief`, and `context.pack` prints that date on a recorded decision's
      line; N-1 serves the `created_at`. The dashboard renders either answer the same way,
      so behind N-1 a decision mined from a meeting reads as said on the day it was mined.
-     `memory.search` and `search.query` take `since` and `until` on N only: N-1 answers
-     unfiltered and names both in `ignored_args`, which a caller that depends on the
-     window checks, as `loom memory-search --since` does. A page parked by N records its
-     window, which N-1 neither reads nor writes; an N page call refuses a page whose
-     window differs from the call's, so a page parked by N-1 is refused to a call that
-     sends a window. Nothing new is stored, so a rollback leaves nothing behind and no
-     erasure is affected. The mixed-version gate does not check this rule.
+     `memory.search` and `search.query` take `since` and `until` on N only, and N's
+     `memory.search_trace` refuses them: N-1 answers each unfiltered and names both in
+     `ignored_args`, which a caller that depends on the window checks, as
+     `loom memory-search --since` does. A page parked by N records its window, which N-1
+     neither reads nor writes; an N page call refuses a page whose window differs from
+     the call's, so a page parked by N-1 is refused to a call that sends a window.
+     Nothing new is stored, so a rollback leaves nothing behind and no erasure is
+     affected. The mixed-version gate does not check this rule.
 
 ## What checks them
 
