@@ -601,6 +601,8 @@ def _confirm_at_terminal(
     preview = asyncio.run(_call(args, base_url, {**body, "dry_run": True}))
     would_run = preview.get("would_run") or {}
     _print(args, preview_lines(args, preview.get("hold") or {}, would_run))
+    # Before the prompt: what the preview could not read is known before the change.
+    cli_output.print_notes(preview)
     verb = "release" if args.holds_cmd == "release" else "apply"
     with contextlib.redirect_stdout(_text_out(args)):  # input() writes its prompt there
         typed = input(f"Type {hold_label(args)} to {verb} it: ").strip().upper()
