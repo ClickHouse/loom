@@ -38,6 +38,14 @@ DELETE_CONTENT_KEYS_SQL: Final = (
 )
 
 
+# The CTE deleting the unconfirmed markers of the revisions `gone` removed
+# (`server.core.unconfirmed`): a marker names its revision's row, which is gone.
+UNMARKED_CTE: Final = (
+    "unmarked AS (DELETE FROM loom.memory_unconfirmed u USING gone "
+    "  WHERE (u.org, u.namespace, u.seq) = (gone.org, gone.namespace, gone.seq))"
+)
+
+
 def evidence_cte(quiet_at: str = "now()") -> str:
     """The CTE keeping each id `gone` removed as deletion evidence, with `quiet_at`: when
     no publisher of what it removed can still land a row. Each column keeps the later of

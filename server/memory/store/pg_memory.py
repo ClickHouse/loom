@@ -71,6 +71,7 @@ from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
 from server.memory.domain.memory_types import is_embedded, is_namespace_definition
 from server.memory.domain.pg_followers import (
     DELETE_CONTENT_KEYS_SQL,
+    UNMARKED_CTE,
     delete_followers_sql,
     evidence_cte,
 )
@@ -4435,14 +4436,15 @@ def _pairs_where(alias: str) -> str:
 async def delete_pg_memory_keys(
     org: str, pairs: Sequence[tuple[str, str]], *, rows: Sequence[Mapping[str, Any]]
 ) -> int:
-    """Heads, revisions (with their deliveries), followers, usage counters and content
-    keys of these (namespace, memory_id) pairs, and their content in the jobs that carry
-    it, in one transaction, each id kept as evidence (`loom.erased_memories`); then the
-    wait for the removed deliveries' publishers and the scrubbed jobs' runs. The
-    statements and lock order of an erasure page (`steps_pg._erase_page`), whose
-    content-key delete goes with a memory's last row. `rows` are the keys' identities,
-    for the scope's refusal locks: `refusals.RefusalLocked` while an erasure holds the
-    scope. Called inside `purge_decisions`' fence; takes none of its own.
+    """Heads, revisions (with their deliveries and unconfirmed markers), followers, usage
+    counters and content keys of these (namespace, memory_id) pairs, and their content in
+    the jobs that carry it, in one transaction, each id kept as evidence
+    (`loom.erased_memories`); then the wait for the removed deliveries' publishers and the
+    scrubbed jobs' runs. The statements and lock order of an erasure page
+    (`steps_pg._erase_page`), whose content-key delete goes with a memory's last row. `rows`
+    are the keys' identities, for the scope's refusal locks: `refusals.RefusalLocked` while
+    an erasure holds the scope. Called inside `purge_decisions`' fence; takes none of its
+    own.
     Answers the rows removed."""
     from server.memory.store import refusals
 
@@ -4492,6 +4494,7 @@ async def delete_pg_memory_keys(
             f"held AS (SELECT {pg.LEASE_LEFT_S} AS left_s, d.targets, gone.org, "
             "  gone.namespace, gone.audit FROM loom.memory_deliveries d "
             f"  JOIN gone USING (org, namespace, seq) FOR UPDATE OF d), {evidence_cte(quiet_at)}, "
+            f"{UNMARKED_CTE}, "
             "outbox AS (INSERT INTO loom.audit_outbox (org, namespace, row_hash, audit, due_at) "
             "  SELECT org, namespace, audit->>'row_hash', audit, "
             f"    now() + make_interval(secs => greatest(left_s, 0) + {bound}) "

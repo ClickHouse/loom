@@ -891,9 +891,11 @@ def test_the_knowledge_erasure_locks_heads_in_the_commits_order() -> None:
 
 
 def test_both_deletions_of_memories_share_their_followers_and_content_keys() -> None:
-    """The erasure page and the decision purge delete the same follower tables and the
-    content keys with a memory's last row: one statement text, kept once, and every table
-    it names in the purge's coverage map."""
+    """The erasure page and the decision purge delete the same follower tables, the
+    revisions' unconfirmed markers and the content keys with a memory's last row: one
+    statement text, kept once, and every table it names in the purge's coverage map."""
+    import inspect
+
     from server.erasure.store import steps_pg
     from server.memory.domain import pg_followers
     from server.memory.store import decision_purge
@@ -902,7 +904,9 @@ def test_both_deletions_of_memories_share_their_followers_and_content_keys() -> 
     assert steps_pg.delete_followers_sql is pg_followers.delete_followers_sql
     assert steps_pg.DELETE_CONTENT_KEYS_SQL is pg_followers.DELETE_CONTENT_KEYS_SQL
     assert steps_pg.evidence_cte is pg_followers.evidence_cte
-    for table in (*pg_followers.FOLLOWERS, "content_keys"):
+    assert steps_pg.UNMARKED_CTE is pg_followers.UNMARKED_CTE
+    assert "{UNMARKED_CTE}" in inspect.getsource(pg_memory.delete_pg_memory_keys)
+    for table in (*pg_followers.FOLLOWERS, "content_keys", "memory_unconfirmed"):
         assert f"pg:loom.{table}" in decision_purge.DECISION_PURGE_TABLES
 
 

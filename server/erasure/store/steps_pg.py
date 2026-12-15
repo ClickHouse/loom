@@ -54,6 +54,7 @@ from server.memory.domain.content_keys import key_sql, open_row
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
 from server.memory.domain.pg_followers import (
     DELETE_CONTENT_KEYS_SQL,
+    UNMARKED_CTE,
     delete_followers_sql,
     evidence_cte,
 )
@@ -291,8 +292,7 @@ async def _erase_page(
             f"held AS (SELECT {pg.LEASE_LEFT_S} AS left_s, d.targets, gone.org, "
             "  gone.namespace, gone.audit FROM loom.memory_deliveries d "
             f"  JOIN gone USING (org, namespace, seq) FOR UPDATE OF d), {evidence_cte(quiet_at)}, "
-            "unmarked AS (DELETE FROM loom.memory_unconfirmed u USING gone "
-            "  WHERE (u.org, u.namespace, u.seq) = (gone.org, gone.namespace, gone.seq)), "
+            f"{UNMARKED_CTE}, "
             "outbox AS (INSERT INTO loom.audit_outbox (org, namespace, row_hash, audit, due_at) "
             "  SELECT org, namespace, audit->>'row_hash', audit, "
             f"    now() + make_interval(secs => greatest(left_s, 0) + {bound}) "

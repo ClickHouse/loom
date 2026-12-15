@@ -1436,7 +1436,8 @@ confirm is sent and no marker is written.
   passed since it, once every replica gives the same answer: an older version or none (a row
   erased or redacted, or one never written).
 - **Erasure** deletes the markers of the revisions it deletes, in the statement that deletes
-  them, and a namespace's erasure every marker of the namespace on its last page. In a
+  them (`pg_followers.UNMARKED_CTE`, which the decision purge's delete of revisions shares),
+  and a namespace's erasure every marker of the namespace on its last page. In a
   user's scope a direct write's marker names no revision and stands for an insert other
   users' rows may share, so it is left to the sweep. The census
   (`pg:loom.memory_unconfirmed`, step `pg_memory.delete`) counts a revision's markers, and

@@ -30,6 +30,8 @@ from server.memory.domain.vector_index import MEMORY_INDEX
 DECISION_PURGE_TABLES: Final = {
     "pg:loom.memory_current": "heads, in delete_pg_memory_keys",
     "pg:loom.memory_revisions": "history and their deliveries (ON DELETE CASCADE)",
+    # pinned to pg_followers.UNMARKED_CTE in tests/unit/test_pg_authority.py
+    "pg:loom.memory_unconfirmed": "the deleted revisions' markers, in delete_pg_memory_keys",
     "pg:loom.memory_usage_counters": "usage counters of the ids",
     # pinned equal to pg_followers.FOLLOWERS in tests/unit/test_pg_authority.py
     "pg:loom.memory_journal": "journal rows of the ids, in delete_pg_memory_keys",
