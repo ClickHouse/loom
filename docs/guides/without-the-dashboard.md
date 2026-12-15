@@ -14,13 +14,13 @@ $ loom logout
 ```
 
 `loom login` takes `--server <server-url>` (else `LOOM_BASE_URL`, else `http://localhost:7777`), `--profile <name>`,
-`--org <org>`, `--wait <seconds>` and `--no-browser`, and
+`--org <org>`, `--wait <seconds>` and `--no-browser`; `--server` takes
 [the server's address alone](tokens-and-grants.md#sign-in-from-a-terminal-or-a-notebook). It prints the address to open
 with the one-time code and ends with `Signed in to <server-url> as <subject> (<org>).`; a session the profile held is
 ended on its server. `loom whoami` prints the session as JSON: its `profile`, its `server` and who the server says the
 token signs in as. `loom logout` ends the session on the server and forgets it here, and prints `Signed out.`, or
-`Signed out here; the server did not confirm.` when the server did not answer. All three take `--profile`; the default
-profile is `LOOM_PROFILE`, else `default`.
+`Signed out here; the server did not confirm.` when the server did not confirm, or the profile held no session. All
+three take `--profile`; the default profile is `LOOM_PROFILE`, else `default`.
 
 One session signs both kinds of command: the Python SDK's (`loom call`, `loom history`, `loom reports` and the rest of
 this page) and the server package's client commands (`loom knowledge source`, `loom knowledge schema-checks`,
@@ -32,13 +32,14 @@ the server package installed and the SDK beside it to read the session. In each 
 | Server     | `--server`, `LOOM_BASE_URL`, the server `loom login` signed in to, `http://localhost:7777`              | `--server` (also `--server-url`), `LOOM_BASE_URL`, the server `loom login` signed in to, `url` in `~/.loom/config.json`, `http://localhost:7777`               |
 | Credential | `LOOM_API_KEY`, a bot's `LOOM_CLIENT_ID`, the session when it signed in to that server, `~/.loom/token` | `--token`, `LOOM_API_KEY`, the file `LOOM_API_KEY_FILE` names, the session when it signed in to that server, `token` in `~/.loom/config.json`, `~/.loom/token` |
 
-`--profile <name>` names the session to sign with and its server, ahead of the environment and of saved tokens; with
-`--token`, or with a server flag that names another server, the command refuses (exit 2). A session's token is sent only
-to the server it signed in to. A bot (`LOOM_CLIENT_ID`) signs as itself and never with a person's session. A command
-`loom` prints for you to run next (the line under a preview, the third line of `loom worklist`) carries the `--org`,
-`--server` and `--profile` its run was given ([the rule](tokens-and-grants.md#sign-in-from-a-terminal-or-a-notebook);
-the server package's commands [follow it](../reference/cli.md#conventions)); the samples of this page were run with
-none. Each command's flags are in the [CLI reference](../reference/cli.md#commands).
+`--profile <name>` names the session to sign with and its server, ahead of the environment and of saved tokens. With a
+server flag that names another server the command refuses: an SDK command with exit 1, a server package command with
+exit 2, as it does with `--token`. A session's token is sent only to the server it signed in to. A bot
+(`LOOM_CLIENT_ID`) signs as itself and never with a person's session. A command `loom` prints for you to run next (the
+line under a preview, the third line of `loom worklist`) carries the `--org`, `--server` and `--profile` its run was
+given ([the rule](tokens-and-grants.md#sign-in-from-a-terminal-or-a-notebook); the server package's commands
+[follow it](../reference/cli.md#conventions)); the samples of this page were run with none. Each command's flags are in
+the [CLI reference](../reference/cli.md#commands).
 
 `loom login` stores a session that refreshes itself. Behind a router of [cells](../architecture/cells.md),
 `loom login --org <org>` signs in at the org's own cell: it asks the router's `GET /cells/lookup`, keeps the server it
@@ -221,8 +222,8 @@ are on `agent.account` and `agent.deployment`.
 | Sync a source now                 | `loom knowledge source sync-now --namespace <ns> --name <source>` (`--full`; `--accept-absent` after a held retirement you have checked) ([syncing a source](../features/knowledge.md#syncing-a-source))                                         | `agent.client.knowledge.source_sync_now(...)` (the answer's `starts_after`)                                                                              |
 | Check a source's connection       | `loom knowledge source check --namespace <ns> --name <source>` (exit 0 only when the source was reached); `knowledge.source.check`                                                                                                               | `agent.client.knowledge.source_check(...)`                                                                                                               |
 | A source's excluded documents     | `loom knowledge source exclude --namespace <ns> --name <source> --id <source_uri>`, `--remove` lets it back in; `knowledge.source.exclude` ([exclusion list](../architecture/document-sources.md#a-sources-exclusion-list))                      | `agent.client.knowledge.source_exclude(...)`                                                                                                             |
-| A source's change notifications   | `loom knowledge source push status --namespace <ns> --name <source>`, `loom knowledge source push enable`, `loom knowledge source push disable` ([change notifications](../features/knowledge.md#change-notifications))                          | `agent.client.knowledge.source_push_status(...)`, `.source_push_configure(...)`                                                                          |
-| Confirm a source's notifications  | `loom knowledge source push confirm --namespace <ns> --name <source> --generation <n>` with `--challenge-fingerprint <value>` or `--signing-secret-file <file>`: the secret itself is never an argument; `knowledge.source.push_confirm`         | `agent.client.knowledge.source_push_confirm(...)`                                                                                                        |
+| A source's change notifications   | `loom knowledge source push status --namespace <ns> --name <source>`, `loom knowledge source push enable`, `loom knowledge source push disable` (both write at once) ([change notifications](../features/knowledge.md#change-notifications))     | `agent.client.knowledge.source_push_status(...)`, `.source_push_configure(...)`                                                                          |
+| Confirm a source's notifications  | `loom knowledge source push confirm --namespace <ns> --name <source> --generation <n>` with `--challenge-fingerprint <value>` or `--signing-secret-file <file>` writes at once; the secret itself is never an argument                           | `agent.client.knowledge.source_push_confirm(...)`                                                                                                        |
 | Query history sources             | `loom knowledge query-history list --namespace <ns>`, `loom knowledge query-history add <name> --host <host> --user <user> --database <name>`, `loom knowledge query-history remove <name>` (a dry run until `--apply`)                          | `agent.client.knowledge.query_history_add(...)`, `.query_history_list()`, `.query_history_remove(...)`                                                   |
 | Query history sources: password   | `loom knowledge query-history add` reads the password from standard input, a prompt that does not echo, or the variable `--password-env` names; no flag takes it ([definition drafts](../architecture/definition-drafts.md))                     | `agent.client.knowledge.query_history_add(...)`                                                                                                          |
 | Who can see a collection          | `grants.list namespace=<collection>`, then for each `parent` above it that `collection.list` names                                                                                                                                               | `agent.client.grants.list(...)`                                                                                                                          |

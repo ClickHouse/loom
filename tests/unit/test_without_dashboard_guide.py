@@ -279,8 +279,10 @@ def console_faults(page: Path) -> list[str]:
                 continue
             try:
                 parsed(shlex.join(["loom", *words]))
-            except SystemExit:
-                faults.append(f"{line}: refused by the parser")
+            except SystemExit as stop:
+                # `--help` exits 0 after it prints: the parser took the line.
+                if stop.code:
+                    faults.append(f"{line}: refused by the parser")
     return faults
 
 
@@ -362,3 +364,9 @@ def test_the_checks_refuse_a_wrong_name(
     made_up = tmp_path / "page.md"
     made_up.write_text(page if isinstance(page, str) else page(), encoding="utf-8")
     assert len(check(made_up)) == 1
+
+
+def test_a_console_line_that_asks_for_help_is_no_fault(tmp_path: Path) -> None:
+    page = tmp_path / "page.md"
+    page.write_text("```console\n$ loom reports list --help\n```\n", encoding="utf-8")
+    assert not console_faults(page)
