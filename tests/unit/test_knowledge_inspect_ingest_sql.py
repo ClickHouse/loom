@@ -8,9 +8,10 @@ store outage retried, an outage that used up its attempts, a defect, a retried j
 again, a pending job with a cancel, two failures a later write replaced (a text write, a
 delete), one a metadata edit did not, one a reindex did and one a write in the job's last
 second did not, an artifact that broke the contract, and two published transcripts' jobs
-waiting out a store outage to write their turn maps, one with a cancel. A job row written twice collapses
-under FINAL. Another namespace's job and cancel are not counted. Two ingested documents
-carry an extraction's coverage, one that lost structure, and a text document carries none.
+waiting out a store outage to write their turn maps, one with a cancel. A job row written
+twice collapses under FINAL. Another namespace's job and cancel are not counted. Two
+ingested documents carry an extraction's coverage, one that lost structure, and a text
+document carries none.
 """
 
 from __future__ import annotations

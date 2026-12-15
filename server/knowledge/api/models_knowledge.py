@@ -2050,11 +2050,9 @@ class KnowledgeIngestStatusOutput(BaseModel):
     stage: str = ""
     # Runs of the job so far, a retry after a transient failure included.
     attempts: int = 0
-    # Why it failed (`format_unavailable`, `encoding`, `incomplete_extraction`,
-    # `revision_conflict`, `too_large`, `no_text`, `transcript_invalid`, `quota_exceeded`,
-    # `retries_exhausted`, ...), `retrying` while it waits for its next attempt, or
-    # `turn_map_retrying` while a published transcript waits to write its turns again;
-    # empty otherwise.
+    # Why it failed (`no_text`, `transcript_invalid`, `retries_exhausted`, ...), `retrying`
+    # while it waits for its next attempt, or `turn_map_retrying` while a published
+    # transcript waits to write its turns; empty otherwise.
     error_code: str = ""
     # The failure in words, for a person; empty when it did not fail.
     error_message: str = ""
@@ -2091,11 +2089,9 @@ class KnowledgeIngestCancelInput(BaseModel):
 class KnowledgeIngestCancelOutput(BaseModel):
     # False when no job of this id is in the namespace.
     found: bool
-    # The job's state after the call: `cancelled` for a job that had not started,
-    # its running state when the worker will stop it before publishing, or where it
-    # already ended (a published revision stays published). A published transcript whose
-    # job waits to write its turns (`turn_map_retrying`) answers `pending` with
-    # `cancelled` false: its document is served and nothing is left to stop.
+    # The job's state after the call: `cancelled` for a job that had not started, its
+    # running state when the worker will stop it, `pending` for a published transcript
+    # still writing its turns, or the state it ended in.
     state: str = ""
     # True when this call stopped the job, or asked the worker to.
     cancelled: bool = False

@@ -24,8 +24,9 @@ Any way of ingesting a file works ([ingesting files](../features/knowledge.md#in
 - HTTP: `POST /v1/knowledge.upload?org=&namespace=&filename=standup.vtt` with the file as
   the body, then `knowledge.ingest` with the `upload_id` it answers.
 
-The format is found from the file name (`.vtt`, `.transcript.json`, in any case), else
-the media type `text/vtt`, else `options.format: "transcript"`. The document's title is
+The format is `options.format` when the ingest gives one, else the file name's (`.vtt`,
+`.transcript.json`, in any case), else the media type's (`text/vtt`), so a `call.vtt`
+ingested with `options.format: "text"` is stored as plain text. The document's title is
 the one the ingest gives, else the JSON file's `title`, else the file name. The dashboard,
 the ingest CLI and the SDKs' `ingest_file` give a `.vtt` file its name less the extension
 unless you set a title, and give a `.transcript.json` file none, so its own `title` is
