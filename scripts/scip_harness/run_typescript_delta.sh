@@ -18,8 +18,9 @@
 # --changed-files, and only the projects that contain those files are indexed
 # unless a shared config or lockfile changed. A window that changes a manifest,
 # lockfile, tsconfig or jsconfig of one project, or of a selected member, or a
-# config one of them extends, converts the whole index instead; one that deletes a
-# config a tsconfig still extends runs the indexer, which cannot load that tsconfig.
+# config a reference or a named project reads a project through, or one any of them
+# extends, converts the whole index instead; one that deletes a config a tsconfig
+# still extends runs the indexer, which cannot load that tsconfig.
 #
 # Env: LOOM_API_KEY (writer; upload mode), SCIP_TYPESCRIPT (bin; `npm i -g
 #      @sourcegraph/scip-typescript@0.4.0`, node 22 or 24), PYTHON (venv python),
@@ -420,8 +421,9 @@ if [[ "$BASE" != "--full" ]]; then
   if [[ ${#PROJECTS[@]} -eq 0 ]]; then
     # No member list (one project, or a pnpm or yarn workspace root): a tsconfig `paths`
     # alias, a manifest's `exports` or a lockfile can retarget an import of an unchanged
-    # file, so a window that changes one, or a config a tsconfig or jsconfig extends,
-    # converts the whole index (deleting a config one still extends fails the indexer).
+    # file, so a window that changes one, a config a reference or a named project reads,
+    # or a config one of them extends, converts the whole index (deleting a config one
+    # still extends fails the indexer).
     if has_config; then
       CONFIG_ONLY_REBUILD=1
     fi
@@ -436,7 +438,8 @@ if [[ "$BASE" != "--full" ]]; then
       PROJECTS=()
     fi
     # A package manifest, lockfile, tsconfig or jsconfig in a selected member (or a
-    # shared root config, or a config one of them extends) can change resolution.
+    # shared root config, a config a reference names, or a config one of them extends)
+    # can change resolution.
     # Convert the full selected indexes; keep TypeScript deletions so removed files
     # still drop out of the compiler rows. An unowned config does not rebuild anyone.
     if [[ ${#PROJECTS[@]} -gt 0 ]] && has_config; then

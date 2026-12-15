@@ -6022,20 +6022,20 @@ full stop covers it.
      native passes, a batch can be written over by a native pass's move: a batch at a
      later commit goes back to the build's commit until the next move, and a Go batch at
      the target loses its batch id, so the next N pass reads it as a native one and does
-     not run every module. N's `code_scip_apply` holds a batch's entry from its apply
-     through its move with the lease the tier's native pass takes, the entry's
-     `scip_entry:` lease for C++ and the `code_tier:` lease in Postgres mode, which N-1's
-     passes take too, and N's passes and batches share the claim of the process that runs
-     the workers; a batch that finds the entry held waits for a later pass. N-1's apply
-     takes none, so while N-1 applies the batches a native pass can still write its older
-     rows between a batch's apply and its move, and they read current under the batch's
-     watermark until an apply of the file. A rollback leaves the marks, which read stale
-     as above until an apply of the file.
+     not run every module. In N's process that runs the workers, a native pass holds its
+     tier's compiler rows of the entry from its first apply to the end of its run, and a
+     batch from its apply through its move: a batch that finds them held waits for a later
+     pass, and a pass's apply waits for the batch. The claim is the process's own, so a
+     pass of another process (a `loom code scip-full` run, or N-1's workers while they
+     hand over) and a batch can still overlap, as N-1's always can: a native pass that
+     applies between a batch's apply and its move leaves its older rows, which read current
+     under the batch's watermark until an apply of the file. A rollback leaves the marks,
+     which read stale as above until an apply of the file.
      `tests/integration/test_code_scip_tier_watermark.py` checks N's marks, the fence,
      the version an N batch takes past a pass's write and the stamp a restamp leaves on a
      row ahead of ClickHouse's clock, `tests/unit/test_code_file_rows_fence.py` the rows
-     it stamps, and `tests/unit/test_code_tier_round_robin.py` the lease a batch holds;
-     the mixed-version gate does not check this rule.
+     it stamps, and `tests/unit/test_scip_entry_lock.py` the claim; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

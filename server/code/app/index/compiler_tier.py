@@ -28,11 +28,10 @@ from server.code.app.index import erasing, tier_health
 from server.code.app.index.entry_lock import (
     EntryLockHeld,
     EntryLockLost,
-    WrittenHere,
     check_held,
     entry_lock,
     tier_lease,
-    writing_here,
+    tier_rows,
 )
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
 from server.code.app.index.gitrepo import is_local_remote, upload_pack_args
@@ -248,15 +247,15 @@ async def _entry_held(
     tier: str, watermark: str, org: str, ns: str, *, entry_locked: bool
 ) -> AsyncIterator[None]:
     """What one entry's run holds: its lock with `entry_locked`, else in Postgres mode its
-    `code_tier:` lease, ClickHouse-only, where one process runs every worker, no lease;
-    and in every mode this process's claim on `watermark` (`writing_here`)."""
+    `code_tier:` lease; ClickHouse-only no lease. Its first apply also claims the tier's
+    compiler rows of the entry in this process until the run ends (`tier_rows`)."""
     held: contextlib.AbstractAsyncContextManager[object] = contextlib.nullcontext()
     if entry_locked:
         held = entry_lock(org, ns, wait=False)
     elif pg.enabled():
         held = tier_lease(tier, org, ns)
     async with held:
-        with writing_here(watermark, org, ns):
+        with tier_rows(watermark, org, ns):
             yield
 
 
@@ -280,12 +279,11 @@ async def _visit[R: TierResult](
         async with holds:
             await run_entry(repo, cfg)
     except EntryLockHeld as held:
-        if isinstance(held, WrittenHere):
-            reason = f"{cfg.namespace}: an uploaded batch of the tier is applying"
-        elif entry_locked:
-            reason = f"{cfg.namespace}: entry lock held (full pass running)"
-        else:
-            reason = f"{cfg.namespace}: entry lease held (another process runs it)"
+        reason = (
+            f"{cfg.namespace}: entry lock held (full pass running)"
+            if entry_locked
+            else f"{cfg.namespace}: entry lease held (another process runs it)"
+        )
         logger.warning("%s: %s — skipped (%s)", worker, reason, held.path)
         result.skipped.append(reason)
     except Exception as e:
@@ -790,9 +788,7 @@ def target_stamp() -> datetime:
     return naive_utc_now_seconds() - CLOCK_MARGIN
 
 
-# The reconnects between a statement's attempts, as the blob-age floor
-# (`Settings._check_blob_age_covers_a_write`) counts them.
-# not a setting: the client's reconnect allowance the blob-age floor counts
+# not a setting: the reconnects between a statement's attempts, as the blob-age floor counts
 _RECONNECTS_S = 60
 
 

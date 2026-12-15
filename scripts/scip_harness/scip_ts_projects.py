@@ -924,8 +924,9 @@ def select_projects_for_delta(
     projects: list[str], changed_paths: list[str], extended: frozenset[str] = frozenset()
 ) -> list[str]:
     """Projects to index for this window. Shared config/lockfile changes, and changes
-    to a config a tsconfig or jsconfig extends, or still names after it was deleted
-    (`extended`), keep the full set. A TypeScript path
+    to a config a project reads besides its tsconfig or jsconfig: one a reference or a
+    named project reads it through, or one any of them extends, or still names after it
+    was deleted (`extended`, `extended_configs`), keep the full set. A TypeScript path
     that no named project owns keeps the full set when the window also selects a
     project or changes a manifest or lockfile, and selects none when the window holds
     nothing else: the merge would drop it from every member's index.

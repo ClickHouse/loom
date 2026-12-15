@@ -35,10 +35,11 @@ entry, so a batch completes only while its pass held the lease.
 In Postgres mode the leader's other code passes hold an entry's lease the same way,
 without the host's file (`tier_lease`, `fenced`): the Python, TypeScript and Go tiers
 take `code_tier:<tier>:<org>/<namespace>`, and the ingest pass the lease `code.refresh`
-takes, `code_refresh:<org>/<namespace>`. An uploaded batch holds the lease its tier's
-pass takes from its apply through its watermark's move (`batch_held`), and in every mode
-a tier's pass and its batches in one process claim the tier's watermark of the entry
-(`writing_here`), so neither writes between the other's apply and move.
+takes, `code_refresh:<org>/<namespace>`.
+
+A tier's native pass and an uploaded batch of the tier in one process never write the
+entry's compiler rows at once: the pass claims them from its first apply to the end of
+its run (`tier_rows`), the batch from its apply through its move (`batch_held`).
 
 `python -m server.cli code scip-lock-path --org ORG --namespace NS` prints the
 file's path.
@@ -57,7 +58,7 @@ from urllib.parse import quote
 
 from server.code.app.index.repo_modes import prepare_lock_file
 from server.code.store.index.base import write_fence
-from server.core import leases, pg
+from server.core import leases
 from server.settings import settings
 
 # The shortest TTL of an entry lease (`entry_lease_ttl_s`).
@@ -86,10 +87,6 @@ class EntryLockHeld(Exception):
         self.org = org
         self.namespace = namespace
         self.path = path
-
-
-class WrittenHere(EntryLockHeld):
-    """This process writes the entry's compiler rows and watermark now (`writing_here`)."""
 
 
 class EntryLockUnavailable(Exception):
@@ -247,57 +244,79 @@ async def tier_lease(tier: str, org: str, namespace: str) -> AsyncIterator[None]
         yield
 
 
-@contextlib.asynccontextmanager
-async def entry_lease(org: str, namespace: str) -> AsyncIterator[None]:
-    """Hold the entry's `scip_entry:` lease for the block, without the host's file and
-    without waiting: `EntryLockHeld` at once when a pass holds the entry's lock."""
-    lease = await _take_lease(org, namespace, wait=False)
-    async with _holding(lease):
-        yield
-
-
-# The (watermark key, org, namespace) whose compiler rows and watermark a pass or an
-# uploaded batch of this process writes now (`writing_here`).
+# The (watermark key, org, namespace) whose compiler rows a pass or an uploaded batch of
+# this process writes now (`tier_rows`, `batch_held`).
 _writing: set[tuple[str, str, str]] = set()
 
 
+class _RowsClaim:
+    """A pass's claim on its tier's compiler rows of one entry, taken at its first apply
+    (`claim_tier_rows`)."""
+
+    def __init__(self, key: tuple[str, str, str]) -> None:
+        self.key = key
+        self.taken = False
+
+
+# The claim the native pass the current task runs takes at its first apply (`tier_rows`).
+_claim: contextvars.ContextVar[_RowsClaim | None] = contextvars.ContextVar(
+    "loom_tier_rows_claim", default=None
+)
+
+
 @contextlib.contextmanager
-def writing_here(watermark: str, org: str, namespace: str) -> Iterator[None]:
-    """Claim, for the block, this process's writes of the entry's compiler rows and
-    `watermark`: a native pass of the tier and an uploaded batch's apply and move take
-    it, so neither writes between the other's apply and move. `EntryLockHeld` at once
-    when this process holds it. Another process is kept apart by the lease its pass
-    takes (`entry_lock`, `tier_lease`)."""
-    key = (watermark, org, namespace)
+def tier_rows(watermark: str, org: str, namespace: str) -> Iterator[None]:
+    """Run a native pass of the tier whose watermark is `watermark` on the entry: its first
+    apply claims the tier's compiler rows of the entry in this process, waiting while an
+    uploaded batch of the tier holds them (`claim_tier_rows`), and the claim holds until
+    the block ends, after the pass's move. So no batch applies or moves between the pass's
+    apply and its move, and the pass applies nothing between a batch's apply and its move
+    (`batch_held`); the pass builds, and a batch waits, only while the other is not
+    writing."""
+    claim = _RowsClaim((watermark, org, namespace))
+    token = _claim.set(claim)
+    try:
+        yield
+    finally:
+        _claim.reset(token)
+        if claim.taken:
+            _writing.discard(claim.key)
+
+
+async def claim_tier_rows(org: str, namespace: str) -> None:
+    """Take the claim of the native pass the current task runs on the entry, at its
+    apply: wait while a batch of the tier holds the entry's rows, the pass stopping at its
+    deadline (`pass_context.check_stop`). Nothing outside a pass (`tier_rows`), for
+    another entry, or once taken."""
+    from server.workers import pass_context
+
+    claim = _claim.get()
+    if claim is None or claim.taken or claim.key[1:] != (org, namespace):
+        return
+    while claim.key in _writing:
+        pass_context.check_stop()
+        await asyncio.sleep(_POLL_S)
+    _writing.add(claim.key)
+    claim.taken = True
+
+
+@contextlib.contextmanager
+def batch_held(tier: str, org: str, namespace: str) -> Iterator[None]:
+    """Hold the entry's compiler rows of `tier` in this process for an uploaded batch, from
+    its apply through its watermark's move (`scip_apply`), so no native pass of the tier
+    applies in between and leaves its older rows under the batch's watermark
+    (`tier_rows`). `EntryLockHeld` at once while a native pass holds them. A pass or a
+    batch of another process is not kept apart."""
+    from server.code.domain.index.compiler_tiers import watermark_key_for
+
+    key = (watermark_key_for(tier), org, namespace)
     if key in _writing:
-        raise WrittenHere(org, namespace, f"{watermark} written in this process")
+        raise EntryLockHeld(org, namespace, f"{key[0]} rows written by a pass of this process")
     _writing.add(key)
     try:
         yield
     finally:
         _writing.discard(key)
-
-
-@contextlib.asynccontextmanager
-async def batch_held(tier: str, org: str, namespace: str) -> AsyncIterator[None]:
-    """What an uploaded batch of `tier` holds from its apply through its watermark's move
-    (`scip_apply`), so no native pass of the tier writes the entry's compiler rows in
-    between and leaves its older rows under the batch's watermark: the lease the tier's
-    native pass takes (`compiler_tier._entry_held`), the entry's for the C++ tier, whose
-    passes, the CLI's included, take the entry's lock in every mode (`entry_lease`,
-    without the host's file), else in Postgres mode the `code_tier:` lease; and this
-    process's claim on the tier's watermark (`writing_here`). `EntryLockHeld` at once
-    when a pass holds it."""
-    from server.code.domain.index.compiler_tiers import watermark_key_for
-
-    held: contextlib.AbstractAsyncContextManager[None] = contextlib.nullcontext()
-    if tier == "clang":
-        held = entry_lease(org, namespace)
-    elif pg.enabled():
-        held = tier_lease(tier, org, namespace)
-    async with held:
-        with writing_here(watermark_key_for(tier), org, namespace):
-            yield
 
 
 @contextlib.asynccontextmanager

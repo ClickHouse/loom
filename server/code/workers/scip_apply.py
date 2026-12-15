@@ -41,7 +41,7 @@ logger = logging.getLogger("loom.workers.code_scip_apply")
 class CodeScipApplyResult:
     batches_applied: int = 0
     batches_failed: int = 0
-    # a batch left pending: a native pass of its tier held the entry (`batch_held`), it
+    # a batch left pending: a native pass of its tier held its rows (`batch_held`), it
     # could not take its fence, or its work in the fence ran past the fence's deadline
     # (`_publish`)
     batches_held: int = 0
@@ -156,25 +156,20 @@ async def _apply_held(
     (`batch_held`), so no native pass of the tier writes the entry's compiler rows between
     the two. None, the batch left pending, when a pass holds the entry or the move is
     held."""
-    from server.code.app.index.entry_lock import (
-        EntryLockHeld,
-        EntryLockLost,
-        EntryLockUnavailable,
-        batch_held,
-    )
+    from server.code.app.index.entry_lock import EntryLockHeld, batch_held
     from server.code.app.index.scip_delta import apply_delta, watermark_stamp
 
     org, ns = str(batch["org"]), str(batch["namespace"])
     try:
-        async with batch_held(tier, org, ns):
+        with batch_held(tier, org, ns):
             # the move reads the rows from this stamp, though a pass moves it before the
             # move (`watermark_stamp`)
             held_to = await watermark_stamp(repo, org, ns, tier)
             stats = await apply_delta(repo, org, ns, delta, tier=tier)
             if await _publish(repo, batch, delta, tier=tier, held_to=held_to):
                 return stats
-    except (EntryLockHeld, EntryLockUnavailable, EntryLockLost) as e:
-        logger.warning("code_scip_apply: batch %s waits for its tier: %s", batch["batch_id"], e)
+    except EntryLockHeld as e:
+        logger.info("code_scip_apply: batch %s waits for its tier: %s", batch["batch_id"], e)
     return None
 
 

@@ -264,59 +264,6 @@ async def test_the_leaders_tier_pass_holds_each_entrys_lease_and_skips_a_held_on
 
 
 @pytest.mark.asyncio
-@pytest.mark.batch_entry_lease
-@pytest.mark.parametrize(
-    ("tier", "postgres", "taken"),
-    [
-        ("python", True, ["code_tier:python:o/n"]),
-        ("python", False, []),
-        ("clang", True, ["scip_entry:o/n"]),
-        ("clang", False, ["scip_entry:o/n"]),
-    ],
-)
-async def test_an_uploaded_batch_takes_the_lease_its_tiers_native_pass_holds(
-    monkeypatch: pytest.MonkeyPatch, tier: str, postgres: bool, taken: list[str]
-) -> None:
-    """A batch takes the lease a native pass of its tier holds: the entry's for the C++
-    tier, whose passes, the CLI's included, hold the entry's lock in every mode; in
-    Postgres mode the tier's `code_tier:` lease for another, ClickHouse-only none. A lease
-    another process holds keeps the batch out."""
-    mode = _mode(monkeypatch, entry_lock, postgres=postgres)
-    async with entry_lock.batch_held(tier, "o", "n"):
-        pass
-    assert [t.name for t in mode.taken] == taken
-    assert all(t.released for t in mode.taken)
-    if taken:
-        mode.held.append("o/n")
-        with pytest.raises(entry_lock.EntryLockHeld):
-            async with entry_lock.batch_held(tier, "o", "n"):
-                pass
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("postgres", [False, True])
-async def test_a_native_pass_and_a_batch_of_its_tier_never_write_an_entry_at_once(
-    monkeypatch: pytest.MonkeyPatch, postgres: bool
-) -> None:
-    """In this process, in either mode: the tier's pass skips the entry a batch of the
-    tier is applying, and a batch finds the entry the pass runs held."""
-    _mode(monkeypatch, compiler_tier, postgres=postgres)
-    monkeypatch.setattr(entry_lock, "pg", SimpleNamespace(enabled=lambda: postgres))
-    ran: list[str] = []
-
-    async def run_repo(repo: Any, cfg: Any, result: Any) -> None:
-        ran.append(cfg.namespace)
-        with pytest.raises(entry_lock.WrittenHere):
-            async with entry_lock.batch_held("python", "o", cfg.namespace):
-                pass
-
-    async with entry_lock.batch_held("python", "o", "code-b"):
-        result = await _tier_pass(run_repo, ("code-a", "code-b"))
-    assert ran == ["code-a"]
-    assert result.skipped == ["code-b: an uploaded batch of the tier is applying"]
-
-
-@pytest.mark.asyncio
 async def test_a_tier_pass_that_lost_its_lease_writes_nothing_more(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

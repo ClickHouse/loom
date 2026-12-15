@@ -26,7 +26,7 @@ from typing import Annotated, Any, Literal, Protocol
 
 from pydantic import BaseModel, Field
 
-from server.code.app.index.entry_lock import check_held
+from server.code.app.index.entry_lock import check_held, claim_tier_rows
 from server.code.domain.extract.treesitter import symbol_id
 from server.code.domain.index.compiler_tiers import CLOCK_MARGIN, SUFFIXES, TIERS
 from server.code.domain.index.state import MARKS_PAGE, REVISION_MARK, SCIP_STALE_PREFIX
@@ -269,7 +269,9 @@ async def apply_delta(
     """Apply `delta` a round of files at a time, each round read off the event loop;
     its deleted paths go last. `tier` is the compiler tier the delta comes from: its
     skipped files are marked stale under it, and so is each file it applies whose row
-    nothing here ties to the delta's commit (`_mark_stale`, `uncovered_of`)."""
+    nothing here ties to the delta's commit (`_mark_stale`, `uncovered_of`). A native
+    pass's first apply claims the tier's rows of the entry first (`claim_tier_rows`)."""
+    await claim_tier_rows(org, ns)
     stats = ScipApplyStats()
     skipped_paths = set(delta.skipped_files)
     prefixes = _indexable_prefixes(org, ns)

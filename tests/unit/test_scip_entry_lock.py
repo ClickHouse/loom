@@ -680,3 +680,107 @@ def test_entry_lock_wrapper_hands_its_command_the_lease_holder(keeper, tmp_path)
     assert asyncio.run(run()) == 0
     assert seen == [True]  # the holder the command got is the one the store names
     assert not asyncio.run(leases.held_by(_NAME, out.read_text()))  # released after
+
+
+# ---------------------------------------------------------------------------
+# A native pass and an uploaded batch of its tier never write an entry's rows at once
+# ---------------------------------------------------------------------------
+
+
+async def _blocked(claim: Any) -> bool:
+    """Whether `claim` is still waiting a moment after it started."""
+    try:
+        await asyncio.wait_for(claim, timeout=0.05)
+    except TimeoutError:
+        return True
+    return False
+
+
+@pytest.mark.asyncio
+async def test_a_pass_claims_its_tiers_rows_at_its_first_apply_until_its_run_ends() -> None:
+    """While it builds, a pass claims nothing and a batch of its tier applies; from its
+    first apply to the end of its run a batch is held, and a pass's apply of another
+    entry or a second apply of its own claims nothing more."""
+    from server.code.app.index import entry_lock as el
+
+    with el.tier_rows("scip_commit_go", "o", "n"):
+        with el.batch_held("go", "o", "n"):  # the pass builds
+            pass
+        await el.claim_tier_rows("o", "other")
+        await el.claim_tier_rows("o", "n")  # its first apply
+        await el.claim_tier_rows("o", "n")
+        with pytest.raises(EntryLockHeld):
+            with el.batch_held("go", "o", "n"):
+                pass
+        with el.batch_held("go", "o", "other"), el.batch_held("typescript", "o", "n"):
+            pass
+    with el.batch_held("go", "o", "n"):
+        pass
+
+
+@pytest.mark.asyncio
+async def test_a_pass_s_first_apply_waits_while_a_batch_of_its_tier_holds_the_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import entry_lock as el
+
+    monkeypatch.setattr(el, "_POLL_S", 0.01)
+    with el.tier_rows("scip_commit_ts", "o", "n"):
+        with el.batch_held("typescript", "o", "n"):
+            apply = asyncio.ensure_future(el.claim_tier_rows("o", "n"))
+            assert await _blocked(asyncio.shield(apply))
+        await asyncio.wait_for(apply, timeout=1)
+        with pytest.raises(EntryLockHeld):
+            with el.batch_held("typescript", "o", "n"):
+                pass
+
+
+@pytest.mark.asyncio
+async def test_a_pass_waiting_for_a_batch_stops_at_its_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import entry_lock as el
+    from server.workers import pass_context
+
+    monkeypatch.setattr(el, "_POLL_S", 0.01)
+    monkeypatch.setattr(pass_context, "stop_requested", lambda: True)
+    with el.tier_rows("scip_commit_py", "o", "n"), el.batch_held("python", "o", "n"):
+        with pytest.raises(pass_context.PassStopped):
+            await el.claim_tier_rows("o", "n")
+    with el.batch_held("python", "o", "n"):  # the pass never took the rows
+        pass
+
+
+@pytest.mark.asyncio
+async def test_a_tier_pass_runs_each_entry_under_its_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`run_tier` runs each entry inside `tier_rows` for the tier's watermark: the entry's
+    apply claims its rows, and they are free once the run ends."""
+    from server.code.app.index import entry_lock as el
+    from server.code.workers.scip_py_delta import CodeScipPyDeltaResult
+
+    held: list[bool] = []
+
+    async def run_repo(repo: Any, cfg: Any, result: Any) -> None:
+        await el.claim_tier_rows(cfg.org, cfg.namespace)
+        try:
+            with el.batch_held("python", cfg.org, cfg.namespace):
+                held.append(False)
+        except EntryLockHeld:
+            held.append(True)
+
+    cfg = repo_config(org="o", namespace="n")
+    with (
+        patch("server.code.store.index.CodeRepo"),
+        patch("server.code.domain.index.repos.configured_repos", return_value=[cfg]),
+        patch.object(compiler_tier, "worker_owns", AsyncMock(return_value=True)),
+        patch.object(compiler_tier.erasing, "being_erased", AsyncMock(return_value=False)),
+        patch.object(compiler_tier, "_record_success", AsyncMock()),
+    ):
+        await compiler_tier.run_tier(
+            "code_scip_py_delta", "python", "scip_commit_py", CodeScipPyDeltaResult(), run_repo
+        )
+    assert held == [True]
+    with el.batch_held("python", "o", "n"):
+        pass
