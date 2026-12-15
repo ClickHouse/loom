@@ -124,18 +124,23 @@ _SENT = {"agent": "a", "user_id": "u", "session_id": "s"}
 
 
 @pytest.mark.parametrize("names_an_org", [True, False])
-@pytest.mark.parametrize("caller", ["a-token-of-every-org", "no-token"])
+@pytest.mark.parametrize(
+    ("caller", "transport"),
+    [("a-token-of-every-org", "http"), ("a-token-of-every-org", "mcp"), ("no-token", "http")],
+)
 def test_a_row_under_no_org_holds_no_label_and_no_argument_of_the_call(
     env: tuple[contract._Env, list[Any]],
     monkeypatch: pytest.MonkeyPatch,
     caller: str,
+    transport: str,
     names_an_org: bool,
 ) -> None:
     """Fails when a row filed under no org holds an `agent`, a `user_id` or a `session_id`
     the call sent, its `memory_key` or an entry of its arguments: the erasure of a user
     selects a row by its org, so a row no org holds names nothing of the call. The gate
     admits in no org a call to an op whose input has no `org` field by a token of every
-    org (`*`), and one with no token on a server that is not a single-user one."""
+    org (`*`), over HTTP and over MCP, and one with no token on a server that is not a
+    single-user one."""
     app_env, rows = env
     op = OPERATIONS_BY_NAME["memory.copy_to"]
     assert "org" not in op.input_model.model_fields
@@ -145,7 +150,10 @@ def test_a_row_under_no_org_holds_no_label_and_no_argument_of_the_call(
     if caller == "no-token":
         _no_token(monkeypatch, "gateway")
     token = "tok-org-wide" if caller == "a-token-of-every-org" else None
-    assert _post(app_env, op, body, token).status_code == 200
+    if transport == "http":
+        assert _post(app_env, op, body, token).status_code == 200
+    else:
+        assert contract._mcp(op, body, _ORG_WIDE)["result"]["isError"] is False
     (row,) = rows
     assert (row.success, row.subject) == (True, "org-wide" if token else "")
     assert _tenant(row) == ("-", "-")
