@@ -1341,3 +1341,29 @@ test("recallBody names the keys the pack leaves out, and no field for none", () 
   assert.deepEqual(recallBody(scope, {}, "q", { excludeKeys: ["a/b"] }).exclude_keys, ["a/b"]);
   assert.equal("exclude_keys" in recallBody(scope, {}, "q"), false);
 });
+
+// The parts that explain the labels of a line cited from a meeting or chat
+// (server/memory/domain/served_label.py), each kept while a kept line carries its label.
+const SPEAKER_PART = "speaker=: who speaks in the cited text, first speaker first, three at most";
+const AT_PART = "at=: the UTC time on date= when the first cited turn starts";
+const OFFSET_PART =
+  "offset=: how far into the recording the first cited turn starts, as m:ss, or as N/m:ss when it is " +
+  "in recording file N of a meeting stopped and started, while link= opens the recording at its start";
+
+test("the parts that explain who spoke and when stay while a kept line carries their labels", () => {
+  const said =
+    "- [memory:app/sync by=human:ben date=2026-11-03 speaker=Ben,Ana at=14:12Z offset=12:34 " +
+    "link=https://zoom.us/rec/share/xyz] Ben: drop the Redis session cache";
+  const pack = memories([
+    ["", legend(SPEAKER_PART, AT_PART, OFFSET_PART)],
+    ["memory:app/sync", said],
+  ]);
+  assert.deepEqual(recalled(renderRecall(pack, []).text), [legend(SPEAKER_PART, AT_PART, OFFSET_PART), said]);
+  // A line that names its speaker alone keeps that part alone: `date=` is no `at=`.
+  const named = "- [memory:app/sync by=human:ben date=2026-11-03 speaker=Ben] Ben: ship it";
+  const one = memories([
+    ["", legend(SPEAKER_PART, AT_PART, OFFSET_PART)],
+    ["memory:app/sync", named],
+  ]);
+  assert.deepEqual(recalled(renderRecall(one, []).text), [legend(SPEAKER_PART), named]);
+});

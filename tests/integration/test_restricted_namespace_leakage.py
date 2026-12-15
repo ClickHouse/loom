@@ -901,7 +901,13 @@ def test_a_citation_into_the_restricted_namespace_is_unreadable_to_a_refused_pri
     assert r.status_code == 200, r.text
     out = r.json()
     assert out["citations"] == [
-        {"verdict": "unchecked", "reason": "unreadable", "recheck": "", "text_sha256": ""}
+        {
+            "verdict": "unchecked",
+            "reason": "unreadable",
+            "recheck": "",
+            "text_sha256": "",
+            "discussion": None,
+        }
     ]
     assert out["reason_counts"] == {"unreadable": 1}
     assert not _leaked(d.nonce, r.text)

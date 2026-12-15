@@ -93,8 +93,9 @@ vector search once the worker's walk over every memory reaches them, one slice o
    Each problem says what settles it. Where a map entry does, the run prints the entries
    as YAML to copy into the map. The dry run builds every memory the bundle brings into a
    namespace it lands, as the run would write it, so one the target cannot store (a date
-   past 2106, a value nested deeper than Loom reads, text the Postgres memory authority
-   refuses, or in a merge a value past its `char_limit`) is named here, not part way
+   past 2106, a value nested more than 100 arrays and objects deep, text the Postgres
+   memory authority refuses, or in a merge a value past its `char_limit`) is named here,
+   not part way
    through the run; it may name one the run would then leave out, such as a key the
    target holds. Under the Postgres authority it also names a document whose address
    holds text Postgres cannot store.
