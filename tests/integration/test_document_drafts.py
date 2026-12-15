@@ -572,8 +572,8 @@ async def test_a_links_publish_leaves_the_revision_history_notes_alone(ns: str) 
 
 
 async def test_a_draft_whose_replaced_document_was_deleted_stays_open(ns: str) -> None:
-    """D-38: the publish resolves the draft's `replaces` again under the person's request:
-    a document of another namespace it replaces, deleted since, answers 422
+    """The publish resolves the draft's `replaces` again under the person's request: a
+    document of another namespace it replaces, deleted since, answers 422
     `replaces_unknown`, nothing is published and the draft stays open."""
     from server.core.errors import ValidationError
     from server.knowledge.api.models_knowledge import KnowledgeDeleteInput
@@ -1045,6 +1045,37 @@ async def test_a_landed_publish_whose_links_failed_applies_them_on_its_repair(
     assert (landed.revision, landed.derived_from) == (2, [])
     assert (out.outcome, out.draft.published_revision, after.revision) == ("published", 2, 2)
     assert [d.source_uri for d in after.derived_from or ()] == ["sources/spec.md"]
+
+
+async def test_a_landed_publish_whose_source_was_deleted_since_is_repaired_without_it(
+    ns: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rule R when a link no longer resolves: the source of a publish whose effects failed
+    is deleted before the repair, and no live edge carries it; the repair stores the
+    `published` version without the link, so the draft is decided."""
+    from server.knowledge.api.models_knowledge import KnowledgeDeleteInput
+    from server.knowledge.app import anchoring
+    from server.knowledge.app.writes import handle_knowledge_delete
+
+    with acting(PERSON, ns):
+        await _write(ns, "sources/spec.md", "# Spec\n")
+    built = [{"source_uri": "sources/spec.md", "revision": 1}]
+    held = await _agent_draft(ns, TEXT + "\nFrom the spec.\n", derived_from=built)
+
+    async def cut(*_a: Any, **_k: Any) -> None:
+        raise ConnectionError("cut off")
+
+    with monkeypatch.context() as m, acting(PERSON, ns), pytest.raises(ConnectionError):
+        m.setattr(anchoring, "write_plans", cut)
+        await _decide(ns, held.draft_id, "publish", approved_sha256=held.content_sha256)
+    with acting(PERSON, ns):
+        await handle_knowledge_delete(
+            KnowledgeDeleteInput(org=ORG, namespace=ns, source_uri="sources/spec.md")
+        )
+        out = await _decide(ns, held.draft_id, "publish", approved_sha256=held.content_sha256)
+        after = await _get(ns)
+    assert (out.outcome, out.draft.published_revision, after.revision) == ("published", 2, 2)
+    assert after.derived_from == []
 
 
 async def test_a_draft_the_same_as_a_published_one_is_not_repaired(

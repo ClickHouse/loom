@@ -859,7 +859,8 @@ async def _verdict(
         text=body.content,
     )
     if verdict.decision == "draft" and (
-        body.original_bytes_b64 or not await drafts.holds_replaces(body.org, body.replaces, head)
+        body.original_bytes_b64
+        or not (await drafts.holds_replaces(body.org, [(body.replaces, head)]))[0]
     ):
         raise document_rules.review_required(review_route, body.namespace)
     return verdict.decision
@@ -2482,15 +2483,15 @@ async def _judged(
     refused action and named entry, and those it holds as drafts (an agent's under Agent
     drafts); an entry judged a draft that sends a `replaces` no draft holds
     (`drafts.holds_replaces`) is refused `review_required`. The others are written. The
-    rules are read once, for an agent."""
+    rules are read once, for an agent, and so are the fields `replaces: []` would end."""
     refused: dict[str, _KnowledgeBulkEntryOutcome] = {}
-    held: set[str] = set()
+    drafted: list[tuple[_KnowledgeBulkEntry, DocumentRow | None]] = []
     org, ns, route = input.org, input.namespace, "knowledge.bulk_add"
     plans = [links[e.source_uri] for e in entries]
     if document_review.rules_decide(route, actor=actor):
-        declared = [
-            await link_targets.declared_of((ns, e.source_uri), e.tags, e.content) for e in entries
-        ]
+        declared = await asyncio.gather(
+            *(link_targets.declared_of((ns, e.source_uri), e.tags, e.content) for e in entries)
+        )
         plans = await link_targets.judged(org, declared, plans)
     rules = await document_rules.rules_of_writes(
         route, org=org, namespace=ns, plans=plans, actor=actor
@@ -2516,20 +2517,32 @@ async def _judged(
         except DocumentLockedError as own:
             no = own  # the entry's own document answers first, as for a single write
         else:
-            drafted = verdict.decision == "draft" and no is None
-            if drafted and not await drafts.holds_replaces(org, e.replaces, head):
-                no = document_rules.review_required(route, ns)
-            elif drafted:
-                held.add(uri)
+            if verdict.decision == "draft" and no is None:
+                drafted.append((e, head))
         if no is not None:
-            why = _KnowledgeEntryRefusal(
-                code=no.code,
-                reason=str(no.extra.get("reason") or ""),
-                refused_action=str(no.extra.get("refused_action") or ""),
-                declared=str(no.extra.get("declared") or ""),
-            )
-            refused[uri] = _entry_outcome(uri, "refused", write_outcome.live_of(head).revision, why)
+            refused[uri] = _entry_refused(uri, head, no)
+    holds = await drafts.holds_replaces(org, [(e.replaces, head) for e, head in drafted])
+    held: set[str] = set()
+    for (e, head), ok in zip(drafted, holds, strict=True):
+        if ok:
+            held.add(e.source_uri)
+        else:
+            no = document_rules.review_required(route, ns)
+            refused[e.source_uri] = _entry_refused(e.source_uri, head, no)
     return _Judged(refused, frozenset(held))
+
+
+def _entry_refused(
+    uri: str, head: DocumentRow | None, no: DocumentLockedError | AuthInsufficientError
+) -> _KnowledgeBulkEntryOutcome:
+    """The outcome of an entry the review refuses with `no`."""
+    why = _KnowledgeEntryRefusal(
+        code=no.code,
+        reason=str(no.extra.get("reason") or ""),
+        refused_action=str(no.extra.get("refused_action") or ""),
+        declared=str(no.extra.get("declared") or ""),
+    )
+    return _entry_outcome(uri, "refused", write_outcome.live_of(head).revision, why)
 
 
 def _entry_drafted(uri: str, d: drafts.DraftStored) -> _KnowledgeBulkEntryOutcome:

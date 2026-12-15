@@ -1879,18 +1879,24 @@ opens in a dialog over the document's preview in the Library: from **Review** in
 preview, which lists its drafts of the last 30 days with their state; from the Review
 queue's **Document drafts** tab; and from the link an agent's answer gives
 (`/library?namespace=<ns>&doc=<uri>&draft=<id>`, or `collection=` for a collection).
-Closing it leaves the preview open. The callout of a marked section an open draft clears
-offers **Review the draft** first, and **Replace…** on a document with open drafts says
-the new revision outdates them, with **Review the draft**. A row with an open draft shows
-**Draft waiting**, and **Has draft** beside **Protected only** lists only those rows
-(`knowledge.list` `has_open_draft`; a server that ignores it drops the filter and says
-why).
+Closing it leaves the preview open. A new document's draft, at an address no document
+holds yet, opens on its own, and closing it leaves the address; its row in the Review
+queue says it is a new document and names the documents publishing marks replaced. The
+callout of a marked section an open draft clears offers **Review the draft** first, and
+**Replace…** on a document with open drafts says the new revision outdates them, with
+**Review the draft**. A row with an open draft shows **Draft waiting**, and **Has draft**
+beside **Protected only** lists only those rows (`knowledge.list` `has_open_draft`; a
+server that ignores it drops the filter and says why).
 
 The dialog shows the change note first, then who made the draft and when, the revision it
 builds on and who published the live one, the draft beside the published revision
-(rendered, or as source with their diff) and, while the draft is open, the sections
-publishing clears, the marks opened after the draft, the other open drafts publishing
-outdates and the source whose next sync overwrites the edit. A character that displays
+(rendered, or as source with their diff) and, while the draft is open, what publishing
+does: the address it creates for a new document, the documents it marks replaced and the
+sources it records it built from (each one the person cannot replace or read says
+publishing is refused), the documents it no longer marks replaced and the sources it no
+longer records, the sections it clears, the marks opened after the draft, the other open
+drafts it outdates and the source whose next sync overwrites the edit. A draft of the live
+text says `Publishing applies its links; revision N stays live`. A character that displays
 as nothing is shown as `⟨U+XXXX⟩`, and a draft that adds any says how many. **Publish**
 (`knowledge.draft_decide` with the hash of the draft text shown) takes an optional note
 and **Reject** a required one; a draft changed since the dialog read it is refused and

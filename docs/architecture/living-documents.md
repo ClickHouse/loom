@@ -931,12 +931,13 @@ nothing and answers `unchanged`, since a write judged a draft never applies its 
 the live row. A write that names its author's open draft (`expected_draft_sha256`) and
 leaves out `derived_from` or `replaces` takes those of the draft it builds on, picked by
 `drafts.builds_on` among the author's drafts stored `open` (`writes._draft_links`, one
-sequential read of the drafts before the links resolve), so it is judged, stored and
-published with them: a new address's next draft stays a draft, as the field it no longer
-sends still names a live document, and a retry of such a write, whose hash names the
-draft it replaced, takes the same links from its session's draft and stores nothing. No
-head is read there, so a draft a newer revision overtook still lends its links, to a
-write that stores nothing: `DraftBatch.store` answers it a conflict. A
+sequential read of the author's drafts, plus one of the text of a new document's draft,
+before the links resolve), so it is judged, stored and published with them: a new
+address's next draft stays a draft, as the field it no longer sends still names a live
+document, and a retry of such a write, whose hash names the draft it replaced, takes the
+same links from its session's draft and stores nothing. No head is read there, so a draft
+a newer revision overtook still lends its links, to a write that stores nothing:
+`DraftBatch.store` answers it a conflict. A
 `draft` verdict stores the proposal in `loom.document_drafts` instead of publishing it;
 nothing a reader, the search, the coverage reads or the hook reads ever reads that table
 but the draft reads below ([feature](../features/living-documents.md#agent-drafts)).
@@ -1035,10 +1036,10 @@ when the draft sends no `replaces` (`ends_replaces`), and each source a sent
 `replaces: []` ends the links the document's field declared, and a stored draft cannot
 tell it from a write that leaves the field out, which keeps them. A write judged a draft
 that sends it is held only when nothing is live at its address or the document's field
-links nothing (`link_targets.declares_replaces`, read for `[]` alone): there it drops
-the `replaces` of a draft it builds on, and the stored draft, which reads as sending
-none, publishes as `[]` would (`drafts.holds_replaces`). Over a document whose field
-links others it answers 403 `review_required`.
+links nothing (`link_targets.declaring_replaces`, read for `[]` alone, once for a
+batch's entries): there it drops the `replaces` of a draft it builds on, and the stored
+draft, which reads as sending none, publishes as `[]` would (`drafts.holds_replaces`).
+Over a document whose field links others it answers 403 `review_required`.
 
 **Only the draft's parts close.** The publish passes the dry run's `anchor_commits`
 (`anchor_at`) and `clears` (`draft_clears`) to `plan_revision`. An open part the dry run
@@ -1058,11 +1059,13 @@ numbered past 1: `drafts.lands_at`). The next decision on it repairs it
 publish of a draft that carries links fails when its effects fail after the revision is
 stored, since only the draft holds the links, so a publish that repairs it first applies
 the draft's links to that revision again (`drafts._relink_landed`, through
-`writes.publish_links`), which changes nothing when they were applied. A revision
-another draft of the document is recorded as writing is not this draft's, so a draft the
-same as a published one, which the outdating missed, is outdated rather than repaired.
-The revision's author is not compared: a publish that keeps the text keeps the
-document's author. A publish of a draft of the live text has no such repair, as it
+`writes.publish_links`), which changes nothing when they were applied. When they no
+longer resolve (a source or replaced document deleted since, which no live edge keeps),
+the repair stores the version without them rather than answer a 422 that every later
+decision would repeat. A revision another draft of the document is recorded as writing
+is not this draft's, so a draft the same as a published one, which the outdating missed,
+is outdated rather than repaired. The revision's author is not compared: a publish that
+keeps the text keeps the document's author. A publish of a draft of the live text has no such repair, as it
 writes no revision to find: a crash between its links and its `published` version leaves
 the draft open with its links applied. Publishing it again applies nothing new and
 writes a second audit row; rejecting it leaves the links.

@@ -158,19 +158,26 @@ def _proposed(p: Proposal | DraftRow) -> write_outcome.Proposed:
     )
 
 
-async def holds_replaces(org: str, sent: Sequence[str] | None, prior: DocumentRow | None) -> bool:
-    """Whether a draft over `prior` can hold the `replaces` a write sent
-    (`drafts.holds_replaces`): whether the live document's field declares a link is read
-    for `[]` alone."""
-    live = live_of(prior)
-    declares = (
-        sent is not None
-        and not sent
-        and live.exists
-        and prior is not None
-        and await link_targets.declares_replaces(org, (prior.namespace, prior.source_uri))
-    )
-    return drafts.holds_replaces(sent, live, declares=declares)
+async def holds_replaces(
+    org: str, writes: Sequence[tuple[Sequence[str] | None, DocumentRow | None]]
+) -> list[bool]:
+    """Whether a draft over each write's prior can hold the `replaces` it sent
+    (`drafts.holds_replaces`): whether a live document's field declares a link is read
+    for the writes that send `[]` alone, in one read."""
+    ends = [
+        (prior.namespace, prior.source_uri)
+        for sent, prior in writes
+        if sent is not None and not sent and prior is not None and live_of(prior).exists
+    ]
+    declaring = await link_targets.declaring_replaces(org, ends)
+    return [
+        drafts.holds_replaces(
+            sent,
+            live_of(prior),
+            declares=prior is not None and (prior.namespace, prior.source_uri) in declaring,
+        )
+        for sent, prior in writes
+    ]
 
 
 def holds(prior: DocumentRow | None, p: Proposal | DraftRow) -> bool:
@@ -1591,10 +1598,13 @@ async def _relink_landed(
     """The marks cleared by applying the links of the landed publish of `draft` again,
     to its revision `prior`: effects that fail after a revision is stored fail a write
     that sent links (`document_effects`), and only the draft holds them. Links already
-    applied change nothing."""
+    applied change nothing; links that no longer resolve are dropped."""
     from server.knowledge.app import writes
 
-    links = await _links(await _body(draft))
+    try:
+        links = await _links(await _body(draft))
+    except ValidationError:  # a target deleted since: a 422 would leave the draft undecidable
+        return ()
     if links is None:  # sent none, or a new address's frontmatter ones, which the parse links
         return ()
     return (await writes.publish_links(prior, links, publish)).marks_cleared

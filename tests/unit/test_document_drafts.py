@@ -186,24 +186,26 @@ async def test_an_empty_replaces_drops_a_drafts_only_where_the_field_declares_no
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`[]` is held when nothing is live at the address or the document's `replaces` field
-    declares no live link, which only then is read, whether or not the write builds on a
-    draft; a document whose field links others refuses it. Fails when an agent cannot drop
-    what its draft replaces, or when `[]` would silently keep the field's links."""
+    declares no live link, which only then is read, in one read for every write, whether
+    or not the write builds on a draft; a document whose field links others refuses it.
+    Fails when an agent cannot drop what its draft replaces, when `[]` would silently keep
+    the field's links, or when a batch reads the links once per write."""
     from unittest.mock import AsyncMock
 
     from server.knowledge.app import drafts as app
     from server.knowledge.app import link_targets
 
-    declares = AsyncMock(return_value=False)
-    monkeypatch.setattr(link_targets, "declares_replaces", declares)
-    head = _head("a.md")
-    assert await app.holds_replaces("o", [], head)
-    declares.assert_awaited_once_with("o", ("ns", "a.md"))
-    assert await app.holds_replaces("o", ["x.md"], head)
-    assert await app.holds_replaces("o", [], None)
-    assert declares.await_count == 1
-    declares.return_value = True
-    assert not await app.holds_replaces("o", [], head)
+    reads = AsyncMock(return_value=[])
+    monkeypatch.setattr(link_targets.document_links, "of_documents", reads)
+    head, other = _head("a.md"), _head("b.md")
+    assert await app.holds_replaces("o", [(["x.md"], head), ([], None)]) == [True, True]
+    reads.assert_not_awaited()
+    assert await app.holds_replaces("o", [([], head), ([], other)]) == [True, True]
+    assert reads.await_args is not None
+    assert reads.await_args.args == ("o", [("ns", "a.md"), ("ns", "b.md")])
+    reads.return_value = [{"namespace": "ns", "source_uri": "a.md", "declared_by": "field"}]
+    assert await app.holds_replaces("o", [([], head), ([], other)]) == [False, True]
+    assert reads.await_count == 2
 
 
 def test_a_draft_stores_what_it_replaces_and_its_publish_sends_it_again() -> None:
@@ -351,7 +353,9 @@ async def test_a_write_held_as_a_draft_keeps_its_links(
         return dr.Verdict("draft")
 
     monkeypatch.setattr(document_rules, "judge", judged)
-    monkeypatch.setattr(link_targets, "declares_replaces", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        link_targets, "declaring_replaces", AsyncMock(return_value={("ns", "a.md")})
+    )
     body = KnowledgeAddInput(org="acme", namespace="docs", source_uri="a.md", content="x", **sent)
     links = LinkPlan(replaces=()) if "replaces" in sent or "derived_from" in sent else None
     head = None
@@ -408,8 +412,8 @@ async def test_a_batch_holds_each_entry_with_its_links(monkeypatch: pytest.Monke
         return {("ns", "fm.md"): [ResolvedTarget(0, "ns", "old2.md", 3, live, "old2.md")]}
 
     monkeypatch.setattr(link_targets, "_usable_targets", usable)
-    declares = AsyncMock(side_effect=lambda _org, key: key == ("ns", "ended.md"))
-    monkeypatch.setattr(link_targets, "declares_replaces", declares)
+    declares = AsyncMock(side_effect=lambda _org, keys: {("ns", "ended.md")} & set(keys))
+    monkeypatch.setattr(link_targets, "declaring_replaces", declares)
     monkeypatch.setattr(document_rules, "review_actor", lambda: AGENT)
     read = AsyncMock(side_effect=lambda _o, namespaces: dict.fromkeys(namespaces, DRAFTS_ON))
     monkeypatch.setattr(document_rules, "rules_for_many", read)
@@ -481,7 +485,7 @@ async def test_an_unchanged_write_judged_a_draft_that_sends_only_an_empty_replac
         return dr.Verdict("draft")
 
     monkeypatch.setattr(document_rules, "judge", judged)
-    monkeypatch.setattr(link_targets, "declares_replaces", AsyncMock(return_value=False))
+    monkeypatch.setattr(link_targets, "declaring_replaces", AsyncMock(return_value=set()))
     monkeypatch.setattr(writes.documents_repo, "get_one", AsyncMock(return_value=_head("a.md")))
     reads, insert = AsyncMock(return_value=[]), AsyncMock()
     monkeypatch.setattr(store, "of_documents", reads)

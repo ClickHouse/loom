@@ -196,7 +196,7 @@ export async function listDocumentDrafts(
       draft_id: d.draft_id,
       author: d.author,
       author_kind: d.author_kind,
-      age_s: (Date.now() - (parseChTime(d.created_at)?.getTime() ?? Date.now())) / 1000,
+      age_s: ageSeconds(d.created_at),
       clears_marks: [],
       change_note: d.change_note,
       base_revision: 0,
@@ -226,10 +226,15 @@ export function ageLabel(seconds: number): string {
   return `${Math.max(0, Math.floor(seconds))} s`;
 }
 
-/** How long ago `at` was (a ClickHouse time, UTC though it names no zone), in its largest
- *  unit. */
+/** How many seconds ago `at` was (a ClickHouse time, UTC though it names no zone); 0 for
+ *  one that does not parse. */
+function ageSeconds(at: string, now = Date.now()): number {
+  return (now - (parseChTime(at)?.getTime() ?? now)) / 1000;
+}
+
+/** How long ago `at` was, in its largest unit. */
 export function ageSince(at: string, now = Date.now()): string {
-  return ageLabel((now - (parseChTime(at)?.getTime() ?? now)) / 1000);
+  return ageLabel(ageSeconds(at, now));
 }
 
 /** A collection or namespace the caller publishes in, with the open document drafts that

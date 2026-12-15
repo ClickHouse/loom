@@ -524,11 +524,13 @@ async def _usable_targets(
     return out
 
 
-async def declares_replaces(org: str, doc: Address) -> bool:
-    """Whether the document `doc` holds a live replaces link its `replaces` field
-    declared."""
-    edges = await document_links.of_documents(org, [doc], kinds=_REPLACES)
-    return any(e["declared_by"] == "field" for e in edges)
+async def declaring_replaces(org: str, docs: Sequence[Address]) -> set[Address]:
+    """The documents of `docs` that hold a live replaces link their `replaces` field
+    declared, in one read; none for no documents."""
+    if not docs:
+        return set()
+    edges = await document_links.of_documents(org, docs, kinds=_REPLACES)
+    return {(e["namespace"], e["source_uri"]) for e in edges if e["declared_by"] == "field"}
 
 
 def _field(doc: Declared, field: Sequence[str]) -> list[_Entry]:
