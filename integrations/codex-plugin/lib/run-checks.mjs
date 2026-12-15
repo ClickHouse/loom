@@ -8,11 +8,17 @@
 // LOOM_CHECK_COMMANDS names) is a check whose result is the call's exit
 // status, read only where the host tells a pass from a failure and the
 // command's last list part runs it with no pipe and no `&`: the status is
-// that part's alone. A failure is that part's only where it ran: a part
-// joined to it by `&&` may be what failed, unless it only sets up (`cd`,
-// `export`, `source`). A command that only reads (`tail` of a saved log) is
-// no check, whatever it prints. A check's name never carries the command's
-// arguments, since the run's checks are summed up by it.
+// that part's alone, and only where that part ran. A failure after `&&` may
+// be the part before's, unless it only sets up (`cd`, `export`, `source`);
+// a pass after `||` may be the part before's. `make` given more than one
+// target is none: its status is all of theirs. A command that only reads
+// (`tail` of a saved log) is no check, whatever it prints. A check's name
+// never carries the command's arguments, since the run's checks are summed
+// up by it.
+//
+// A call that ran a check is due its report at once (`ranCheck`), by the
+// same reading that builds the check, so no report goes outside the
+// throttle without one.
 //
 // A check is sent when its call ran (run.progress) and kept in the session's
 // `run-checks` log, which SessionEnd sends again with run.complete under the
@@ -29,15 +35,7 @@ import path from "node:path";
 
 import { isErrorEvent } from "./after-tool.mjs";
 import { redactHead, redactSecrets } from "./loom-client.mjs";
-import {
-  LIST_SEPARATORS,
-  commandText,
-  listParts,
-  normalizeToolName,
-  programWords,
-  readsOnly,
-  splitOutsideQuotes,
-} from "./shell-command.mjs";
+import { commandText, joinedLines, listParts, normalizeToolName, programWords, readsOnly } from "./shell-command.mjs";
 import { startsRunner } from "./test-gate.mjs";
 import { visibleOutput } from "./test-report.mjs";
 import { readPrivateFile, removeFile, sessionStatePath, writePrivateFile } from "./tmp-state.mjs";
@@ -82,10 +80,6 @@ export const UNITTEST = /^Ran \d+ tests? in [\d.]+s\s+(?:OK|FAILED)(?: \([^)\n]*
 const CHECKER = /^\s*(?:\(\s*)?(?:(?:uv|poetry)\s+run\s+)?(?:\S*\/)?(?:python[\d.]*\s+-m\s+)?(?:mypy|ruff)(?![\w./-])/;
 const PART_END = /\n|;|&&|\|\|/g;
 const SETS_UP = /^\s*(?:\(\s*)?(?:cd|export|source|\.)\s/;
-
-/** `command` as the shell reads it: a backslash at a line's end joins the
- *  next line. */
-const joinedLines = (command) => command.replace(/\\\n/g, " ");
 
 /** Whether a command part starts a check whose summary line CHECK_SUMMARY
  *  reads: a test runner or a checker. */
@@ -171,6 +165,22 @@ const EXIT_CHECKS = [
 // no check: its version or help, or to write its config. After a subcommand
 // `-v` may be another flag (`go test -v` is verbose).
 const NO_CHECK_ARGS = new Set(["--version", "-v", "--help", "-h", "--init"]);
+// make's options whose value is the next word (`-C pkg`), and those whose
+// next word is their value where it is a number (`-j 4`).
+const MAKE_VALUE =
+  /^(?:-[CEfIoW]|--(?:directory|eval|file|makefile|include-dir|old-file|assume-old|new-file|assume-new|what-if))$/;
+const MAKE_COUNT = /^(?:-[jl]|--(?:jobs|load-average|max-load))$/;
+
+/** Whether make's words after its target name no other target, whose
+ *  status the call's would also be: each is an option, an option's value or
+ *  a variable (`V=1`). */
+function oneMakeTarget(args) {
+  for (let i = 0; i < args.length; i += 1) {
+    if (MAKE_VALUE.test(args[i]) || (MAKE_COUNT.test(args[i]) && /^\d+$/.test(args[i + 1] ?? ""))) i += 1;
+    else if (!args[i].startsWith("-") && !args[i].includes("=")) return false;
+  }
+  return true;
+}
 
 /** The command prefixes LOOM_CHECK_COMMANDS names, comma-separated, each 1 to
  *  80 characters, as words from their program on (`programWords`, as a
@@ -198,25 +208,11 @@ function exitCheckName(part, prefixes) {
   if (builtIn) {
     const args = named.slice(builtIn.length);
     const asksOnly = builtIn.length === 1 && args.length > 0 && args.every((arg) => NO_CHECK_ARGS.has(arg));
-    return asksOnly ? "" : builtIn.join(" ");
+    // make's status is that of every target it is given: `make lint typecheck` is no `make lint`.
+    const moreTargets = builtIn[0] === "make" && !oneMakeTarget(args);
+    return asksOnly || moreTargets ? "" : builtIn.join(" ");
   }
   return prefixes.find((prefix) => leads(prefix, words))?.join(" ") ?? "";
-}
-
-/** Whether `command` starts a check: a test runner (`startsRunner`), a
- *  checker (`CHECKER`) or a command of the exit-status table, in any of its
- *  parts. Without `exits` (the call's status cannot be read) a part of the
- *  table makes none, not even where it starts a runner (`go test`): what
- *  the call ran is then a check only by a summary line, which the caller
- *  reads. Its output is not read: this runs on every tool call's host path. */
-export function isCheckCommand(command, env = process.env, { exits = true } = {}) {
-  const text = String(command || "");
-  if (exits && startsRunner(text)) return true;
-  const parts = splitOutsideQuotes(joinedLines(text), [...LIST_SEPARATORS, "|"]);
-  if (parts.some((part) => CHECKER.test(part))) return true;
-  const prefixes = checkCommandsEnv(env);
-  const byStatus = parts.some((part) => exitCheckName(part, prefixes));
-  return exits ? byStatus : !byStatus && startsRunner(text);
 }
 
 /** The checks the summary lines of `output` name, by name in the order they
@@ -251,18 +247,6 @@ function exitCode(payload) {
   return r.exit_code ?? r.exitCode ?? null;
 }
 
-/** Whether the shell call of `payload` may have run a check, for a report
- *  outside the throttle: its command starts one, or its output's end holds a
- *  summary line (a wrapper such as `just test` printed pytest's). A command
- *  of the exit-status table counts only where its status can be read: the
- *  result carries it, or `statusByEvent` (as in `checksOf`). */
-export function ranCheck(payload, { env = process.env, statusByEvent = false } = {}) {
-  if (normalizeToolName(payload.tool_name || "") !== "Bash") return false;
-  const command = commandText(payload.tool_input);
-  const exits = statusByEvent || exitCode(payload) !== null;
-  return isCheckCommand(command, env, { exits }) || printedChecks(command, payload).size > 0;
-}
-
 /** The last of a command's list parts (`listParts`), whose exit status is
  *  the call's, or "" where OTHER_STATUS makes it another's; quoted text is
  *  the program's arguments. */
@@ -271,10 +255,13 @@ function statusPart(parts) {
   return OTHER_STATUS.test(last.replace(/"[^"]*"|'[^']*'/g, "")) ? "" : last;
 }
 
-/** Whether the last of a failed call's list parts ran, so that the failure
- *  is its own: not where a part joined to it by `&&` may be what failed
- *  (`npm ci && npm test`), unless each such part only sets up. */
-function lastPartRan(parts) {
+/** Whether the call's status is that of its last list part, which then ran:
+ *  a failure is not where a part joined to it by `&&` may be what failed
+ *  (`npm ci && npm test`), unless each such part only sets up; a pass is not
+ *  after `||`, which runs the last part only where the part before it failed
+ *  (`git diff --quiet || make lint`). */
+function statusIsLastPart(parts, failed) {
+  if (!failed) return parts.at(-1)?.sep !== "||";
   for (let i = parts.length - 1; i > 0 && parts[i].sep === "&&"; i -= 1) {
     if (!SETS_UP.test(parts[i - 1].part)) return false;
   }
@@ -309,13 +296,39 @@ function subagentOf(id) {
 const durationOf = (ms) => (Number.isFinite(ms) ? Math.min(DURATION_MAX, Math.max(0, Math.round(ms))) : 0);
 
 /**
- * The checks the shell call of `payload` ran, at most CHECKS_PER_CALL, as
- * run.progress takes them: one a summary line names, and one for the exit
+ * The checks the shell call of `payload` ran, by name in the order found,
+ * each `{result, summary}`: one a summary line names, and one for the exit
  * status of a command of the table that ends the command with no pipe and no
- * `&`, unless a summary line named it already, and for a failure only where
- * that command ran (`lastPartRan`). `statusByEvent`: the host runs
+ * `&`, unless a summary line named it already, and only where the status is
+ * that command's (`statusIsLastPart`). `statusByEvent`: the host runs
  * PostToolUseFailure for every command that failed (Claude Code), so a
- * PostToolUse with no status is a pass. Each one's id is the call's
+ * PostToolUse with no status is a pass. It reads the command and the
+ * output's end and no file: `ranCheck` asks it on every tool call's host path.
+ */
+function foundChecks(event, payload, { env = process.env, statusByEvent = false } = {}) {
+  if (normalizeToolName(payload.tool_name || "") !== "Bash") return new Map();
+  const command = commandText(payload.tool_input);
+  const found = printedChecks(command, payload);
+  const parts = listParts(command);
+  const last = statusPart(parts);
+  const name = last ? exitCheckName(last, checkCommandsEnv(env)) : "";
+  const failed = name && !found.has(name) ? callFailed(event, payload, statusByEvent) : null;
+  if (failed !== null && statusIsLastPart(parts, failed)) {
+    found.set(name, { result: failed ? "fail" : "pass", summary: "" });
+  }
+  return found;
+}
+
+/** Whether the shell call of `payload` ran a check (`checksOf` reports one),
+ *  so that its report is due at once, outside the throttle. A command that
+ *  names a runner reports none where neither a summary line nor a readable
+ *  status tells how it ended (`pytest -q | head -5`, a run sent to the
+ *  background). */
+export const ranCheck = (event, payload, options) => foundChecks(event, payload, options).size > 0;
+
+/**
+ * The checks the shell call of `payload` ran (`foundChecks`), at most
+ * CHECKS_PER_CALL, as run.progress takes them. Each one's id is the call's
  * (`tool_use_id`, else a hash of the session, the command and `now`) and its
  * place. The command is redacted before it is cut, from its first part that
  * starts a check of either kind, and the summary line read before any
@@ -326,18 +339,10 @@ export function checksOf(
   payload,
   { env = process.env, now = Date.now(), sessionId = payload.session_id, statusByEvent = false } = {},
 ) {
-  if (normalizeToolName(payload.tool_name || "") !== "Bash") return [];
-  const command = commandText(payload.tool_input);
-  const found = printedChecks(command, payload);
-  const prefixes = checkCommandsEnv(env);
-  const parts = listParts(command);
-  const last = statusPart(parts);
-  const name = last ? exitCheckName(last, prefixes) : "";
-  const failed = name && !found.has(name) ? callFailed(event, payload, statusByEvent) : null;
-  if (failed !== null && (!failed || lastPartRan(parts))) {
-    found.set(name, { result: failed ? "fail" : "pass", summary: "" });
-  }
+  const found = foundChecks(event, payload, { env, statusByEvent });
   if (!found.size) return [];
+  const command = commandText(payload.tool_input);
+  const prefixes = checkCommandsEnv(env);
   const ranAt = new Date(now).toISOString();
   const callId = CALL_ID.test(payload.tool_use_id || "")
     ? payload.tool_use_id

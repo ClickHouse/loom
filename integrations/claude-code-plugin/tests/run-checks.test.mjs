@@ -18,7 +18,6 @@ import {
   checksOf,
   endChecks,
   fitChecks,
-  isCheckCommand,
   ranCheck,
   sessionChecks,
   withoutRefusedChecks,
@@ -86,7 +85,7 @@ test("each summary line names its check and reads its result", () => {
     "  3 passed (4.2s)\n",
   ]) {
     assert.deepEqual(ran(shell("npx playwright test", output)), [], output);
-    assert.equal(ranCheck(shell("npx playwright test", output)[1], { env: {} }), false, output);
+    assert.equal(ranCheck(...shell("npx playwright test", output), { env: {} }), false, output);
   }
   assert.deepEqual(ran(shell("pytest", "1 passed in 62.27s (0:01:02)\n")), [
     ["pytest", "pass", "1 passed in 62.27s (0:01:02)"],
@@ -138,6 +137,14 @@ test("a command of the exit-status table is a check that takes the call's status
     assert.deepEqual(ran(shell(command)), [], command);
   }
   assert.deepEqual(ran(shell("go test -v")), [["go test", "pass", ""]]);
+  // make's status is every target's it is given: a second target leaves no
+  // check, while an option, its value or a variable is no target.
+  for (const command of ["make lint typecheck", "make test lint", "make lint -j lint"]) {
+    assert.deepEqual(ran(shell(command)), [], command);
+  }
+  for (const command of ["make test -j 4", "make test -k V=1", "make test -C pkg --jobs=2"]) {
+    assert.deepEqual(ran(shell(command)), [["make test", "pass", ""]], command);
+  }
 });
 
 test("the exit status is the last part's, and only where no pipe or `&` takes it", () => {
@@ -159,7 +166,7 @@ test("the exit status is the last part's, and only where no pipe or `&` takes it
   assert.deepEqual(ran(shell("pytest -q | tail -3", "5 passed in 0.3s\n")), [["pytest", "pass", "5 passed in 0.3s"]]);
 });
 
-test("a failure is the last part's only where that part ran", () => {
+test("the status is the last part's only where that part ran", () => {
   // A part before it joined by `&&` may be what failed, the last never run.
   assert.deepEqual(ran(shell("ruff check . && go test ./...", "Found 1 error.\n", { failed: true })), [
     ["ruff", "fail", "Found 1 error."],
@@ -169,13 +176,16 @@ test("a failure is the last part's only where that part ran", () => {
   // A passing list ran every part.
   assert.deepEqual(ran(shell("npm ci && npm test")), [["npm test", "pass", ""]]);
   // A part that only sets up is taken to have passed, and after `;` or `||`
-  // the last part ran.
+  // a failure is the last part's.
   assert.deepEqual(ran(shell("cd pkg && export CI=1 && cargo test", "", { failed: true })), [
     ["cargo test", "fail", ""],
   ]);
   assert.deepEqual(ran(shell("cd pkg &&\n  go test ./...", "", { failed: true })), [["go test", "fail", ""]]);
   assert.deepEqual(ran(shell("npm ci; npm test", "", { failed: true })), [["npm test", "fail", ""]]);
   assert.deepEqual(ran(shell("npm ci || make test", "", { failed: true })), [["make test", "fail", ""]]);
+  // A pass after `||` may be the part before's, the last never run.
+  assert.deepEqual(ran(shell("git diff --quiet || make lint")), []);
+  assert.deepEqual(ran(shell("npm ci || npm ci --force && npm test")), [["npm test", "pass", ""]]);
 });
 
 test("one call that runs two checks reports both, each from its own line", () => {
@@ -216,8 +226,8 @@ test("LOOM_CHECK_COMMANDS names more commands by their leading words", () => {
   ]);
   assert.deepEqual(ran(shell("just tests"), env), []);
   assert.deepEqual(ran(shell("just test")), []);
-  assert.equal(isCheckCommand("just test", env), true);
-  assert.equal(isCheckCommand("just test", {}), false);
+  assert.equal(ranCheck(...shell("just test"), { env, statusByEvent: true }), true);
+  assert.equal(ranCheck(...shell("just test"), { env: {}, statusByEvent: true }), false);
   // A prefix is read from its program on, as a command is: one check
   // whether the command starts with `npx`, `uv run` or neither.
   const started = { LOOM_CHECK_COMMANDS: "npx playwright test,uv run tox" };
@@ -236,8 +246,8 @@ test("a wrapper that prints a runner's summary reports that runner's check", () 
   const call = shell("just test", "running...\n==== 7 passed in 1.02s ====\n");
   assert.deepEqual(ran(call), [["pytest", "pass", "7 passed in 1.02s"]]);
   // Its command names no check, so it is due a report by its output.
-  assert.equal(isCheckCommand("just test", {}), false);
-  assert.equal(ranCheck(call[1], { env: {} }), true);
+  assert.equal(ranCheck(...shell("just test"), { env: {}, statusByEvent: true }), false);
+  assert.equal(ranCheck(...call, { env: {} }), true);
 });
 
 test("where nothing says how the call ended, only a summary line is a check", () => {
@@ -283,7 +293,7 @@ test("where nothing says how the call ended, only a summary line is a check", ()
 test("a command that only reads prints a summary line but runs no check", () => {
   const read = shell("tail -5 /tmp/pytest.log", "==== 1 failed, 2 passed in 0.31s ====\n");
   assert.deepEqual(ran(read), []);
-  assert.equal(ranCheck(read[1], { env: {} }), false);
+  assert.equal(ranCheck(...read, { env: {} }), false);
   assert.deepEqual(ran(shell("cd pkg && cat out.txt | grep passed", "3 passed in 0.1s\n")), []);
   // A wrapper that ran the tests is no read.
   assert.deepEqual(ran(shell("./run.sh 2>&1 | tail -5", "3 passed in 0.1s\n")), [
@@ -356,10 +366,11 @@ test("a check is due a report at once, inside the minute, and never off the reco
   writeJsonFile(marker, { at: NOW - 10_000, turn_open: true, waiting: "", seq: NOW - 10_000 });
   const env = { LOOM_MODE: "code" };
   const due = (call, opts = {}) => progressDue(call[0], call[1], { env, tmp, now: NOW, turns: true, ...opts });
-  assert.equal(due(shell("pytest -q")), true);
+  const passed = "3 passed in 0.2s\n";
+  assert.equal(due(shell("pytest -q", passed)), true);
   assert.equal(due(shell("./run.sh", "1 passed in 0.1s")), true);
   assert.equal(due(shell("ls -la")), false);
-  assert.equal(due(shell("pytest -q"), { off: true }), false);
+  assert.equal(due(shell("pytest -q", passed), { off: true }), false);
   assert.equal(signalOf("PostToolUse", shell("git status")[1], { env, statusByEvent: true }), null);
   // A command known by its exit status is due only where the status can be
   // read: Claude Code's launcher, or a result that carries it.
@@ -378,6 +389,17 @@ test("a check is due a report at once, inside the minute, and never off the reco
   }
   // Its summary line still is a check.
   assert.equal(due(shell("go vet ./... && go test ./... && pytest", "1 passed in 0.1s\n")), true);
+  // A call that reports no check is not due at once, even where its command
+  // names a runner: one that only names it, a pipe that takes the status or
+  // cuts the summary, a run sent to the background.
+  for (const command of ["grep -n pytest pyproject.toml", 'git commit -m "pin pytest"', "go test ./... | tee log"]) {
+    assert.equal(due(shell(command, "ok\n"), { statusByEvent: true }), false, command);
+  }
+  assert.equal(due(shell("pytest -q | head -5", "..F..\n"), { statusByEvent: true }), false);
+  const background = shell("pytest -q", "Command running in background with ID: b1", {
+    tool_input: { command: "pytest -q", run_in_background: true },
+  });
+  assert.equal(due(background, { statusByEvent: true }), false);
 });
 
 test("the session's log keeps one check a check id, and the close reads its newest", (t) => {

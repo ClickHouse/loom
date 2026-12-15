@@ -641,13 +641,17 @@ export function programWords(part) {
   }
 }
 
-/** The list parts of `command` as the shell reads it, trimmed, each with the
- *  separator that joins it to the part before ("" for the first): a
- *  backslash at a line's end joins the next line, and an empty part
- *  (`cd pkg &&` at a line's end) is dropped, its separator kept for the
- *  next one. The last part's exit status is the command's. */
+/** `command` as the shell reads it: a backslash at a line's end joins the
+ *  next line. */
+export const joinedLines = (command) => command.replace(/\\\n/g, " ");
+
+/** The list parts of `command` as the shell reads it (`joinedLines`),
+ *  trimmed, each with the separator that joins it to the part before (""
+ *  for the first): an empty part (`cd pkg &&` at a line's end) is dropped,
+ *  its separator kept for the next one. The last part's exit status is the
+ *  command's. */
 export function listParts(command) {
-  const text = String(command || "").replace(/\\\n/g, " ");
+  const text = joinedLines(String(command || ""));
   const parts = [];
   let at = 0;
   let sep = "";

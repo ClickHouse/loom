@@ -1892,33 +1892,36 @@ they had already run; none had the flag on its first <program> run.` The
   `poetry run`, so the prefix `npx playwright test` names the check
   `playwright test`, which `playwright test` runs too. A program named alone
   and asked only its version or help or `--init` (`tsc --version`) runs no
-  check. The status is the command's last list part's, so the table is read
-  there alone, and only where no pipe or `&` takes the status
-  (`go test ./... | tee log` and `go test ./... &` are none) and the host
-  tells a pass from a failure. A failure is that part's only where it ran:
-  after a part joined to it by `&&` that may be what failed
-  (`npm ci && npm test`) the failure names no check, while a `cd`, `export`
-  or `source` there is taken to have passed. Claude Code runs
-  PostToolUseFailure for a non-zero status, so its PostToolUse is a pass;
-  another host's call counts only where its result carries an exit code,
-  since a failure event alone (the generic wiring's) would record a run's
-  failures and never the pass that ends them. Codex hands the hook the
-  output text alone, so under Codex only summary lines are checks. Where the
-  status cannot be read, such a command is no reason to report at once,
-  even one that starts a test runner (`go test`, `make test`); a summary
-  line it printed still is. A command that did not end in the
-  foreground is none: one sent to the background, moved there or ended at
-  its timeout, or interrupted. A check's name never carries the command's
-  arguments. Its command is redacted, then cut to 300 characters from the
-  part that runs the check; its summary line is read before redaction and
-  sent redacted, at most 300 characters; its id is the call's `tool_use_id`
-  and its place, at most four a call. Each check also goes to the session's
-  `run-checks` log in the temp directory (readable by you only), and
-  SessionEnd sends the newest 50 again with run.complete under the same ids,
-  which the server stores once; the close stays within 60,000 bytes by
-  leaving out the oldest. A report or close the server refuses because its
-  new check ids would take the run past its limit of them
-  (`RUN_CHECKS_LIMIT`) goes again without its checks. Off the record no
+  check, and neither does `make` given a second target
+  (`make lint typecheck`), whose status is both targets'. The status is the
+  command's last list part's, so the table is read there alone, and only
+  where no pipe or `&` takes the status (`go test ./... | tee log` and
+  `go test ./... &` are none) and the host tells a pass from a failure. It
+  is that part's status only where the part ran: after a part joined to it
+  by `&&` that may be what failed (`npm ci && npm test`) a failure names no
+  check, while a `cd`, `export` or `source` there is taken to have passed,
+  and after `||` a pass names none (`git diff --quiet || make lint` passes
+  where `make lint` never ran). Claude Code runs PostToolUseFailure for a
+  non-zero status, so its PostToolUse is a pass; another host's call counts
+  only where its result carries an exit code, since a failure event alone
+  (the generic wiring's) would record a run's failures and never the pass
+  that ends them. Codex hands the hook the output text alone, so under Codex
+  only summary lines are checks. Only a call that ran a check by these rules
+  is reported at once: where neither a summary line nor the status tells how
+  a call ended, it waits for the minute, even where its command starts a
+  test runner (`pytest -q | head -5`, `go test` under Codex). A command that
+  did not end in the foreground is none: one sent to the background, moved
+  there or ended at its timeout, or interrupted. A check's name never
+  carries the command's arguments. Its command is redacted, then cut to 300
+  characters from the part that runs the check; its summary line is read
+  before redaction and sent redacted, at most 300 characters; its id is the
+  call's `tool_use_id` and its place, at most four a call. Each check also
+  goes to the session's `run-checks` log in the temp directory (readable by
+  you only), and SessionEnd sends the newest 50 again with run.complete
+  under the same ids, which the server stores once; the close stays within
+  60,000 bytes by leaving out the oldest. A report or close the server
+  refuses because its new check ids would take the run past its limit of
+  them (`RUN_CHECKS_LIMIT`) goes again without its checks. Off the record no
   check is sent or kept.
 - **loom-run, store writes.** run.complete's metadata carries `store_writes`:
   `{client, loom, native, harness}`, how many times the agent saved to Loom

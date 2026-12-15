@@ -182,10 +182,11 @@ export function jobSignal(payload) {
 }
 
 /** What of a tool call is due a report at once, outside the throttle, or
- *  null for nothing: a check it ran (`ranCheck`; `statusByEvent` as there).
- *  Read on every tool call's host path, from the payload alone. */
+ *  null for nothing: a check it ran, as its report will carry it
+ *  (`ranCheck`; `statusByEvent` as there). Read on every tool call's host
+ *  path, from the payload alone. */
 export function signalOf(event, payload, { env = process.env, statusByEvent = false } = {}) {
-  return ranCheck(payload, { env, statusByEvent }) ? { check: true } : null;
+  return ranCheck(event, payload, { env, statusByEvent }) ? { check: true } : null;
 }
 
 /** Whether a tool call is due a run.progress: one file read, no git and no
