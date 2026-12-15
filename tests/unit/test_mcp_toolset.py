@@ -90,8 +90,8 @@ def test_core_surface_is_small_and_focused():
         "loom_namespace_browse",
     ):
         assert demoted not in names, demoted
-    # Thirteen at most: every listed tool is read on every turn.
-    assert len(names) <= 13, f"core surface too large: {len(names)}"
+    # Eleven at most: every listed tool is read on every turn.
+    assert len(names) <= 11, f"core surface too large: {len(names)}"
     # The Refuse verb must be reachable in-band ("never remember X").
     assert "loom_blacklist_add" in names
 

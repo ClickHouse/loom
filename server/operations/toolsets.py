@@ -239,8 +239,7 @@ _MCP_CORE_OPS: frozenset[str] = frozenset(
         "blacklist.add",
         # Read by exact key; recall by meaning is loom_search. A key's versions
         # (memory.history) and a write over many rows (memory.apply) run through
-        # loom_op: no client calls them, and their schemas are about a quarter of
-        # this listing.
+        # loom_op: their schemas are large and agents seldom call them.
         "memory.get",
         # The per-row lock an agent controls, beside pin and refuse.
         "memory.lock",
