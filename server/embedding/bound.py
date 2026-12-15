@@ -57,7 +57,7 @@ async def _attempt(embedder: Embedder, text: str, bound: float) -> list[float] |
     finally:
         if not call.done():
             call.cancel()
-            await _closed(call)
+            await _join(call)
     if call.cancelled():
         return None
     try:
@@ -66,7 +66,7 @@ async def _attempt(embedder: Embedder, text: str, bound: float) -> list[float] |
         return None
 
 
-async def _closed(call: asyncio.Task[list[float]]) -> None:
+async def _join(call: asyncio.Task[list[float]]) -> None:
     """Wait for the cancelled `call` to end, so that it never outlives its caller: a cancel
     of the caller meanwhile is raised once it has."""
     cancelled: asyncio.CancelledError | None = None
