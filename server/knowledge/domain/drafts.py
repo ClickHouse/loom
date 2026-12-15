@@ -16,7 +16,8 @@ marks each clears.
 A draft stores the `derived_from` and `replaces` its write sent, which its publish
 resolves again. An agent's new document whose `replaces` (or frontmatter) names a live
 document is a draft at the new address with base revision 0, which stores what its
-frontmatter replaces too (`stored_replaces`), so that it reads as one.
+frontmatter replaces too (`stored_replaces`), so that it reads as one. So is the first
+version of every document the code drafter (`CODE_DRAFT_AGENT`) writes, whoever asked.
 """
 
 from __future__ import annotations
@@ -36,8 +37,13 @@ NAMESPACE_DRAFTS_MAX = 100  # not a setting: waiting drafts per namespace
 NOTE_CHARS_MAX = 500  # not a setting: the wire bound of a change note and a decision note
 DRAFTS_LISTED_MAX = 200  # not a setting: one answer's `drafts`
 
+# the `agent` of every draft the code drafter (`code_drafts.write_code_draft`) stores, at
+# the request of its `actor`
+CODE_DRAFT_AGENT = "loom-code-docs"
+
 DraftState = Literal["open", "outdated", "published", "rejected"]
 LimitRefusal = Literal["", "author_drafts_max", "namespace_drafts_max"]
+DraftedFrom = Literal["", "code"]
 
 
 @dataclass(frozen=True)
@@ -87,6 +93,7 @@ class OpenRow:
     namespace: str
     source_uri: str
     draft_id: str
+    agent: str
     actor: str
     session_id: str
     base_revision: int
@@ -118,6 +125,7 @@ class OpenDraft:
     source_uri: str
     draft_id: str
     author: str
+    drafted_from: DraftedFrom
     session_id: str
     age_s: int
     base_revision: int
@@ -137,13 +145,13 @@ class Live:
 def effective_state(row: DraftRow, live: Live) -> DraftState:
     """`row.state`, unless it is stored `open` and its base no longer holds: a draft of a
     numbered revision while that revision is live; a draft of a document no write numbered
-    while that document is live at revision 0; a draft at a new address that replaces
-    others (`replaces`) while nothing is live there. Anything else reads `outdated`."""
+    while that document is live at revision 0; a draft at a new address (`creates`) while
+    nothing is live there. Anything else reads `outdated`."""
     if row.state != "open":
         return row.state
     if row.base_revision > 0:
         holds = live.exists and live.revision == row.base_revision
-    elif row.replaces:
+    elif creates(row):
         holds = not live.exists
     else:
         holds = live.exists and live.revision == 0
@@ -223,10 +231,18 @@ def carries_links(row: DraftRow) -> bool:
     return bool(row.replaces or row.derived_from)
 
 
+def drafted_from(row: DraftRow | OpenRow) -> DraftedFrom:
+    """'code' for a draft the code drafter wrote (its agent is CODE_DRAFT_AGENT), else ''.
+    The agent is a label, not an authority: a write that names it gains nothing but the
+    new-address reading of `creates` and, on a repository's trunk, the trunk's readers."""
+    return "code" if row.agent == CODE_DRAFT_AGENT else ""
+
+
 def creates(row: DraftRow) -> bool:
     """Whether publishing `row` creates its document: a draft at a new address, with base
-    revision 0 and the documents it replaces."""
-    return row.base_revision == 0 and bool(row.replaces)
+    revision 0, that replaces documents or that the code drafter wrote (whose first
+    version always waits for review)."""
+    return row.base_revision == 0 and (bool(row.replaces) or drafted_from(row) == "code")
 
 
 def wrote_revision(row: DraftRow) -> bool:
@@ -291,11 +307,11 @@ def limit_count(code: LimitRefusal) -> int:
 def publish_guard(row: DraftRow) -> int | None:
     """The `expected_revision` the publish of `row` writes under: its base revision; None
     for a draft of a document no write numbered, which the claimed base check alone
-    guards; 0 (create only) for a new address that replaces others, as `effective_state`
-    reads it."""
+    guards; 0 (create only) for a new address (`creates`), as `effective_state` reads
+    it."""
     if row.base_revision > 0:
         return row.base_revision
-    return 0 if row.replaces else None
+    return 0 if creates(row) else None
 
 
 def publish_inputs(row: DraftRow) -> tuple[dict[str, str], frozenset[tuple[str, str]]]:
@@ -339,6 +355,7 @@ def open_draft(
         source_uri=row.source_uri,
         draft_id=row.draft_id,
         author=row.actor,
+        drafted_from=drafted_from(row),
         session_id=row.session_id,
         age_s=max(0, int((now - row.created_at).total_seconds())),
         base_revision=row.base_revision,

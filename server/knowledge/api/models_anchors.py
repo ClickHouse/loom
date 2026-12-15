@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.knowledge.domain.anchor_grammar import AnchorKind, AutoOffBy, Channel, WarningCode
+from server.knowledge.domain.drafts import DraftedFrom
 from server.knowledge.domain.marks import CloseHow, PartState
 
 AnchorState = Literal["fresh", "moved", "changed", "missing", "pending", "unresolved"]
@@ -132,7 +133,8 @@ class DocumentRulesOut(BaseModel):
 
 
 class DraftOut(BaseModel):
-    """A draft of a document: an agent's edit held for a person under Agent drafts."""
+    """A draft of a document: an agent's edit held for a person under Agent drafts, or a
+    document Loom drafted from code, held for a person whoever asked."""
 
     draft_id: str
     namespace: str
@@ -143,7 +145,7 @@ class DraftOut(BaseModel):
     author_kind: Literal["person", "agent"]
     session_id: str
     # The revision the draft builds on; 0 for a document no write numbered, or for a new
-    # document that replaces others (`replaces`).
+    # document (`creates`).
     base_revision: int
     # Send as approved_sha256 to publish it, or as expected_draft_sha256 to build on it.
     content_sha256: str
@@ -173,6 +175,13 @@ class DraftOut(BaseModel):
     # What publishing it does, for a person reviewing it: only with knowledge.get
     # `draft_id`, to writers of the namespace.
     review: DraftReviewOut | None = None
+    # True when publishing the draft creates its document: a draft at an address with no
+    # live document, a new page that replaces others or the first version of a document
+    # Loom drafted from code. Its review compares it with nothing ("Not published").
+    creates: bool = False
+    # "code" for a draft Loom's code drafter wrote (agent loom-code-docs) at the request of
+    # `author`, which only a person publishes. "" for any other draft.
+    drafted_from: DraftedFrom = ""
 
 
 class LastDecisionOut(BaseModel):
@@ -492,6 +501,8 @@ class OpenDraftOut(BaseModel):
     base_revision: int = 0
     # The draft's size in bytes minus the live revision's.
     bytes_delta: int = 0
+    # "code" for a draft Loom's code drafter wrote at `author`'s request; "" otherwise.
+    drafted_from: DraftedFrom = ""
 
 
 class DraftReviewOut(BaseModel):

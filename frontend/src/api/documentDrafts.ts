@@ -9,6 +9,8 @@ import { isCollectionName } from "../lib/namespace";
 
 export type DraftState = "open" | "outdated" | "published" | "rejected";
 export type AuthorKind = "person" | "agent";
+/** Mirrors `drafts.DraftedFrom`: "code" for a draft Loom wrote from code at its author's request. */
+export type DraftedFrom = "" | "code";
 
 /** Mirrors `server/knowledge/api/models_anchors.py::MarkRef`. */
 export interface MarkRef {
@@ -31,6 +33,8 @@ export interface OpenDraft {
   base_revision?: number;
   /** Its size in bytes minus the live revision's. */
   bytes_delta?: number;
+  /** "code" when Loom drafted it from code at its author's request. */
+  drafted_from?: DraftedFrom;
 }
 
 /** Mirrors `DraftReviewOut`: what publishing a draft does. */
@@ -75,20 +79,18 @@ export interface Draft {
   decided_channel?: string;
   decided_at?: string | null;
   published_revision?: number;
-  /** The documents its write named to replace; with `base_revision` 0, the draft is a new
-   *  document. Absent from an older server. */
+  /** The documents its write named to replace. */
   replaces?: string[];
+  /** Whether publishing it creates its document: a new document's draft (`drafts.creates`). */
+  creates?: boolean;
+  /** "code" when Loom drafted it from code at its author's request. */
+  drafted_from?: DraftedFrom;
   bytes?: number;
   created_at: string;
   updated_at: string;
   content?: string | null;
   review?: DraftReview | null;
 }
-
-/** Whether a draft is a new document: base revision 0 with documents it replaces
- *  (`drafts.creates` on the server). */
-export const createsDocument = (d: Pick<Draft, "base_revision" | "replaces">) =>
-  d.base_revision === 0 && (d.replaces?.length ?? 0) > 0;
 
 /** A draft as the review reads it: the published text beside it. */
 export interface DraftRead {
@@ -154,8 +156,9 @@ export interface DocumentWithDrafts {
   source_uri: string;
   title: string;
   open_drafts: OpenDraft[];
-  /** For a new document held as drafts, which no document row lists yet: what they
-   *  replace. */
+  /** A new document held as drafts, which no document row lists yet. */
+  creates?: boolean;
+  /** For a new document: the documents publishing it marks replaced. */
   replaces?: string[];
 }
 
@@ -163,7 +166,7 @@ const docKey = (d: { namespace: string; source_uri: string }) => `${d.namespace}
 
 /** The documents of `id`'s namespace with an open draft (writers of it only), with their
  *  open drafts, at most 200 documents; then the new documents held as drafts, which only
- *  the answer's `drafts` names: such a draft is open while no document is at its address. */
+ *  the answer's `drafts` names (`newDocuments`). */
 export async function listDocumentDrafts(
   id: Pick<Identity, "org" | "namespace">,
   signal?: AbortSignal,
@@ -182,15 +185,23 @@ export async function listDocumentDrafts(
     title: row.title ?? "",
     open_drafts: row.open_drafts ?? [],
   }));
+  return [...docs, ...newDocuments(r.drafts ?? [])];
+}
+
+/** The new documents among a `knowledge.list` answer's `drafts`, each with its open drafts:
+ *  a draft that creates its document is open while no document is at its address, so no
+ *  document row lists it. */
+export function newDocuments(drafts: readonly Draft[]): DocumentWithDrafts[] {
   const created = new Map<string, DocumentWithDrafts>();
-  for (const d of r.drafts ?? []) {
-    if (d.state !== "open" || !createsDocument(d)) continue;
+  for (const d of drafts) {
+    if (d.state !== "open" || !d.creates) continue;
     const doc = created.get(docKey(d)) ?? {
       namespace: d.namespace,
       source_uri: d.source_uri,
       title: d.title,
       open_drafts: [],
-      replaces: d.replaces,
+      creates: true,
+      replaces: d.replaces ?? [],
     };
     doc.open_drafts.push({
       draft_id: d.draft_id,
@@ -201,10 +212,11 @@ export async function listDocumentDrafts(
       change_note: d.change_note,
       base_revision: 0,
       bytes_delta: d.bytes,
+      drafted_from: d.drafted_from,
     });
     created.set(docKey(d), doc);
   }
-  return [...docs, ...created.values()];
+  return [...created.values()];
 }
 
 /** An author as a person reads it: the account without its kind prefixes (an end user's

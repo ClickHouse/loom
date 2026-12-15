@@ -85,6 +85,9 @@ export interface KnowledgeListResponse {
   checked?: CheckStateOut[];
   /** With `mine`, when nothing listed is the caller's to act on: why. */
   mine_note?: string;
+  /** With `has_open_draft` or `my_drafts`: the drafts of the listed places, a new
+   *  document's too, which no row lists. */
+  drafts?: Draft[] | null;
 }
 
 // ===== Living documents (server/knowledge/api/models_anchors.py) =====
@@ -397,7 +400,7 @@ export async function listKnowledge(
     excludeReplaced?: boolean;
     /** Only protected documents: one by one, or under a protected prefix. */
     protected?: boolean;
-    /** Only documents with an agent's draft waiting for review (writers of their place). */
+    /** Only documents with a draft waiting for review (writers of their place). */
     has_open_draft?: boolean;
   } & RequestOpts = {},
 ): Promise<KnowledgeListResponse> {
