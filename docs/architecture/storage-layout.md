@@ -1616,13 +1616,13 @@ requirement below; the first wave's pull request is reviewed on them all:
    flipped and has the refusing views, the shape of an upgraded deployment.
 
 The probe and nonce keys the `loom cell` commands write ([cells](cells.md)) prove the
-ClickHouse service is the cell's own and live, so they stay in KeeperMap in both modes
-with the other keys no request path takes ([leases](#leases)), and a ClickHouse-only
-deployment keeps every key there. `_migration_lock` stays a KeeperMap table, checked at
-boot (`require_keeper` in `server/boot.py`) and by `loom doctor`, and `run_pass` in
-`server/workers/keeper_sweep.py` sweeps its dead keys in both modes and, in Postgres
-mode, the dead `loom.leases` rows too. `idempotency` does not move: under the Postgres
-authority every idempotent write op records in Postgres already
+ClickHouse service is the cell's own and live, so they stay in KeeperMap with the other
+keys no request path takes, which stay there in both modes ([leases](#leases)), and a
+ClickHouse-only deployment keeps every key there. `_migration_lock` stays a KeeperMap
+table, checked at boot (`require_keeper` in `server/boot.py`) and by `loom doctor`, and
+`run_pass` in `server/workers/keeper_sweep.py` sweeps its dead keys in both modes and,
+in Postgres mode, the dead `loom.leases` rows too. `idempotency` does not move: under
+the Postgres authority every idempotent write op records in Postgres already
 (`server/transport/gates.py`), identity and admin ops included. A table that a
 Postgres-mode deployment deletes rather than moves while a build still reads or feeds it
 retires there by rolling-upgrades rule 8: N stops using it, keeping what feeds it while
