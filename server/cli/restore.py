@@ -299,6 +299,7 @@ async def reconcile(
             await _forget_leases(steps)
             await _copy_source_states(ch, steps)
             await _reassert_latch(ch, steps)
+            await _rewind_link_cursors(steps)
         return await _reconcile(restored, point, apply=apply, ch=ch, steps=steps)
     finally:
         _print_times(steps)
@@ -344,6 +345,16 @@ async def _reassert_latch(ch: Any, steps: list[StepTime]) -> None:
             print("knowledge mirror latch: set, since ClickHouse holds a live mirror")
         else:
             print("knowledge mirror latch: as restored; ClickHouse holds no live mirror")
+
+
+async def _rewind_link_cursors(steps: list[StepTime]) -> None:
+    """The code-link cursors above their namespace's restored generation are deleted, each
+    namespace's rescan written first (`code_link_cursors.rewind_after_restore`)."""
+    from server.memory.app import code_link_cursors
+
+    with _timed(steps, "link_cursors") as step:
+        step.rows = await code_link_cursors.rewind_after_restore()
+    print(f"code-link cursors above their restored generation: {step.rows} deleted, rescanned")
 
 
 async def _reconcile(

@@ -32,6 +32,7 @@ from server.knowledge.app import latch_boot, source_states_boot
 from server.knowledge.app import restore_reconcile as knowledge_reconcile
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.sources import KnowledgeSource
+from server.memory.app import code_link_cursors
 from server.memory.store import pg_memory
 from server.settings import settings
 from tests.unit import clickhouse_local
@@ -593,6 +594,7 @@ def _erasure_order(monkeypatch: pytest.MonkeyPatch, order: list[str]) -> None:
 
     monkeypatch.setattr(leases, "forget_rows_after_restore", adding("leases", None))
     monkeypatch.setattr(latch_boot, "reassert_after_restore", adding("latch", False))
+    monkeypatch.setattr(code_link_cursors, "rewind_after_restore", adding("link_cursors", 0))
     monkeypatch.setattr(replay, "completed_since", adding("list", [completed]))
     monkeypatch.setattr(replay, "still_open", adding("list", [still_open]))
     monkeypatch.setattr(replay, "copy_refusals", copy)
@@ -623,7 +625,7 @@ def test_a_postgres_restore_copies_the_refusals_back_before_any_erasure_runs_aga
     assert rc == 0
     ran = [name for name in order if name not in ("list", "hold", "publish")]
     if restored == "postgres":
-        assert ran == ["leases", "latch", "copy", "erase", "requeue", "reset"]
+        assert ran == ["leases", "latch", "link_cursors", "copy", "erase", "requeue", "reset"]
         assert "refusal rows in ClickHouse's twin: 3" in capsys.readouterr().out
     else:
         assert ran == ["erase", "requeue", "reset"]
@@ -651,6 +653,7 @@ def test_refusals_not_copied_back_run_no_erasure(
         "leases",
         "source_states",
         "mirror_latch",
+        "link_cursors",
         "list",
         "source_cleanup",
         "source_requests",
@@ -861,6 +864,7 @@ def _timed_steps(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> None:
     monkeypatch.setattr(restore_reconcile, "replay_redaction", taking(7, "redacted"))
     monkeypatch.setattr(leases, "forget_rows_after_restore", taking(0, None))
     monkeypatch.setattr(latch_boot, "reassert_after_restore", taking(0, False))
+    monkeypatch.setattr(code_link_cursors, "rewind_after_restore", taking(0, 0))
 
 
 def test_a_reconcile_ends_with_each_steps_seconds_and_rows(
@@ -908,6 +912,7 @@ def test_a_step_time_keeps_its_width_on_a_whole_second(monkeypatch: pytest.Monke
                 "leases",
                 "source_states",
                 "mirror_latch",
+                "link_cursors",
                 "list",
                 "source_cleanup",
                 "source_requests",
@@ -978,6 +983,7 @@ def test_a_step_that_stops_the_run_is_still_timed(
         "leases",
         "source_states",
         "mirror_latch",
+        "link_cursors",
         "list",
         "source_cleanup",
     ]
