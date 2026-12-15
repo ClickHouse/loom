@@ -1929,10 +1929,11 @@ they had already run; none had the flag on its first <program> run.` The
   refuses because its new check ids would take the run past its limit of
   them (`RUN_CHECKS_LIMIT`) goes again without its checks. Off the record no
   check is sent or kept.
-- **loom-run, commits.** After a shell call that passed, loom-capture's
-  report carries what it did to the repository (`lib/run-code.mjs`), at
-  once, also inside the minute. The command's parts are read from their
-  program on: a `git commit` (past git's own options, such as `-C`, `-c` and
+- **loom-run, commits.** After a shell call that did not fail (one that
+  ended outside the foreground counts), loom-capture's report carries what
+  it did to the repository (`lib/run-code.mjs`), at once, also inside the
+  minute. The command's parts are read from their program on: a
+  `git commit` (past git's own options, such as `-C`, `-c` and
   `--no-pager`), a `git push` and a `gh pr create` or `gh pr new`, each in
   the directory a `cd` before it, git's `-C` or Codex's `workdir` puts it
   (a `cd` the shell would expand, such as `cd ~/x` or `cd "$DIR"`, and a
@@ -1954,8 +1955,12 @@ they had already run; none had the flag on its first <program> run.` The
   leaves out others' work a rebase, merge or pull brought in. After a pull
   request is opened, the number of the last pull request address the call
   printed, when its repository is the run's, with the head branch the call
-  names (`--head` or `-H`, a fork's `owner:` dropped), else the checkout's:
-  the run's repository prefers an `upstream` remote, so on a fork checkout
+  names (`--head` or `-H`, a fork's `owner:` dropped, redacted and then
+  cut to 200 characters), else the checkout's, which also stands for a head
+  the shell works out (`--head "$(git branch --show-current)"`,
+  `--head "$B"`) or an empty one. That branch is the run's live branch
+  until the next report that carries the checkout's (a Stop or a commit).
+  The run's repository prefers an `upstream` remote, so on a fork checkout
   one opened on the fork is not sent. The plugin reads no pull request's
   body. A commit or push in a checkout of another repository is not sent: a
   checkout other than the session's is the run's repository only by its

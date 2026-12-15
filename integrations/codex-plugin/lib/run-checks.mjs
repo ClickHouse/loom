@@ -289,14 +289,15 @@ function statusIsLastPart(parts, failed) {
 }
 
 /** Whether the call failed, or null where its host does not tell a pass
- *  from a failure. Claude Code (`statusByEvent`) runs PostToolUseFailure for
- *  a command that ended with a non-zero status, so its PostToolUse is a zero
- *  one. Elsewhere only an exit status in the result counts: a failure event
- *  or flag with no status on a passing call (the generic wiring's) would
- *  record a run's failures and never the pass that ends them, and Codex
- *  hands its hooks the output text alone. A command that did not end in the
- *  foreground has no status: one sent to the background, moved there by the
- *  person or at its timeout (`backgroundTaskId`, `timedOutAfterMs`),
+ *  from a failure. `statusByEvent`: a call with no exit status failed only
+ *  when its event says so, as on Claude Code, which runs PostToolUseFailure
+ *  for a command that ended with a non-zero status, so its PostToolUse is a
+ *  zero one. Without it only an exit status in the result counts: a failure
+ *  event or flag with no status on a passing call (the generic wiring's)
+ *  would record a run's failures and never the pass that ends them, and
+ *  Codex hands its hooks the output text alone. A command that did not end
+ *  in the foreground has no status: one sent to the background, moved there
+ *  by the person or at its timeout (`backgroundTaskId`, `timedOutAfterMs`),
  *  interrupted, or ended at its timeout. */
 export function callFailed(event, payload, statusByEvent) {
   const r = responseOf(payload);

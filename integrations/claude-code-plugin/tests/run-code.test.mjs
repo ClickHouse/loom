@@ -132,6 +132,20 @@ test("a commit, a push and a pull request are read from the command, and only fr
   assert.equal(sig("gh pr create -H forker:fix/a").head, "fix/a");
   assert.equal(sig("gh pr create --head=fix/a -Hfix/b").head, "fix/b");
   assert.equal(sig("gh pr create -H=fix/a --title 'x -H y'").head, "fix/a");
+  // One the shell works out, or that is no branch, leaves the checkout's to name it.
+  for (const command of [
+    'gh pr create --head "$(git branch --show-current)" --fill',
+    "gh pr create --head $(git branch --show-current)",
+    "gh pr create --head `git branch --show-current`",
+    "gh pr create --head $BRANCH",
+    'gh pr create -H "$OWNER:fix/a"',
+    "gh pr create --head= --fill",
+    "gh pr create -H= --fill",
+    "gh pr create --fill --head",
+    "gh pr create --head forker:",
+  ]) {
+    assert.deepEqual(sig(command), only({ pr: true }), command);
+  }
   // A call that failed, by its event or its exit status, made nothing.
   assert.equal(sig("git commit -m x", { event: "PostToolUseFailure" }), null);
   assert.equal(sig("git commit -m x", { tool_response: { exit_code: 1 } }), null);
@@ -298,12 +312,14 @@ test("the cap counts the run's commits alone, under the address the commit holds
   for (const n of [1, 2, 3]) repo.commit(`theirs ${n}`, undefined, TEAMMATE);
   // A .mailmap that maps the checkout's committer elsewhere changes nothing.
   fs.writeFileSync(path.join(repo.dir, ".mailmap"), "Other <other@example.com> <t@example.com>\n");
-  const own = (opts) => commitsSince(repo.dir, start, { by: ["t@example.com"], ...opts }).map((c) => c.sha);
-  assert.deepEqual(own({ max: 1 }), [ours]);
-  assert.deepEqual(
-    ownCommitsSince(repo.dir, start).map((c) => c.sha),
-    [ours],
-  );
+  // HEAD is theirs, so the read leaves its ref names out: the branch is read apart.
+  const shaBranch = (commits) => commits.map(({ sha, branch }) => ({ sha, branch }));
+  const own = (opts) => shaBranch(commitsSince(repo.dir, start, { by: ["t@example.com"], ...opts }));
+  assert.deepEqual(own({ max: 1 }), [{ sha: ours, branch: "fix/parser" }]);
+  assert.deepEqual(shaBranch(ownCommitsSince(repo.dir, start)), [{ sha: ours, branch: "fix/parser" }]);
+  // A detached HEAD is on no branch.
+  repo.g(["checkout", "-q", "--detach"]);
+  assert.deepEqual(own({ max: 1 }), [{ sha: ours, branch: "" }]);
 });
 
 test("a commit made under an identity the command names is the run's, where the checkout names none", (t) => {
@@ -449,6 +465,14 @@ test("a pull request goes with the head branch its call names, else the checkout
   assert.deepEqual(opened("gh pr create --fill"), { pr_number: 812, branch: "fix/parser" });
   assert.deepEqual(opened("gh pr create --fill --head fix/other"), { pr_number: 812, branch: "fix/other" });
   assert.deepEqual(opened("gh pr create -H forker:fix/other"), { pr_number: 812, branch: "fix/other" });
+  // One the shell works out is the checkout's.
+  assert.deepEqual(opened('gh pr create --head "$(git branch --show-current)"'), {
+    pr_number: 812,
+    branch: "fix/parser",
+  });
+  // A credential-shaped head is redacted before it is sent.
+  const secret = `ghp_${"a".repeat(36)}`;
+  assert.equal(opened(`gh pr create --head ${secret}`).branch, "[redacted]");
 });
 
 test("the bodies the wire fixture records for commits, a pull request, the close and a brief are the ones the plugin builds", (t) => {
