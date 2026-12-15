@@ -2084,9 +2084,10 @@ function StageCard({
   );
 }
 
-/** The source languages the repository holds only as text, and for a language the server now
- *  parses whose files are still text from before its parser, the command that re-reads them. */
-function TextOnlyLanguages({ langs }: { langs: CodeTextLanguage[] }) {
+/** The source languages no parser reads: those held only as text, those a compiler tier's
+ *  upload gives symbols and callers, and for a language the server now parses whose files are
+ *  still text from before its parser, the command that re-reads them. */
+function UnparsedLanguages({ langs }: { langs: CodeTextLanguage[] }) {
   const line = (t: CodeTextLanguage) =>
     `${t.name} · ${t.extensions.join(" ")} · ${fmtInt(t.files)} ${t.files === 1 ? "file" : "files"}`;
   // A compiler tier's upload (Scala, through the JVM tier) gives symbols and callers to files
@@ -2474,7 +2475,7 @@ export function HealthTab({ id, repo }: { id: CodeId; repo: CodeRepoSummary }) {
                   };
                 })}
             />
-            {!!cov.text_languages?.length && <TextOnlyLanguages langs={cov.text_languages} />}
+            {!!cov.text_languages?.length && <UnparsedLanguages langs={cov.text_languages} />}
             <div className="text-xs text-text-muted">
               Compiler: callers and callees come from compiler (scip) symbols, which agents can trust as exact. Fast:
               syntax (tree-sitter) symbols answer search and definitions, and the call graph is heuristic. Text search
