@@ -16,9 +16,19 @@ import os
 import shutil
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
+
+from server.code.app.index import repo_registry
+from server.code.app.index.denylist import Denylist, denylist_for
+from server.code.domain.index import repos as repo_entries
+from server.code.store import index as store_index
+from server.core import ch
+from server.settings import settings
+from tests.unit.code_fixtures import repo_config
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "run_jvm_delta.sh"
 
@@ -387,6 +397,25 @@ def _ident_snippet() -> str:
     return text[start : text.index("\nPYEOF", start)]
 
 
+@pytest.fixture
+def identity(monkeypatch):
+    """`identity(entries, state)` gives the identity read `entries` as the configured
+    repos and `state` as the store's rows, for `org`/`code-x`; it returns the store."""
+
+    def install(entries, state=None):
+        repo = AsyncMock()
+        repo.all_state.return_value = state or {}
+        monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
+        monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
+        monkeypatch.setattr(repo_entries, "configured_repos", lambda: list(entries))
+        monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
+        monkeypatch.setenv("ORG_ARG", "org")
+        monkeypatch.setenv("NS_ARG", "code-x")
+        return repo
+
+    return install
+
+
 @pytest.mark.parametrize(
     ("producer", "extras", "tier"),
     [
@@ -403,88 +432,46 @@ def _ident_snippet() -> str:
     ],
 )
 def test_only_an_entry_naming_jvm_gets_the_jvm_pass(
-    monkeypatch, capsys, producer, extras, tier
+    identity, capsys, producer, extras, tier
 ) -> None:
     """The identity read gives the jvm tier to an entry that names `jvm` as its
     producer or an extra one, whatever its other tiers are; an entry naming another
     producer, or none (no build file infers the jvm tier), gets an empty tier and no pass."""
-    from unittest.mock import AsyncMock
-
-    from server.code.app.index import repo_registry
-    from server.code.domain.index import repos
-    from server.code.store import index as store_index
-    from server.core import ch
-    from tests.unit.code_fixtures import repo_config
-
-    repo = AsyncMock()
-    repo.all_state.return_value = {}
-    monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
-    monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
-    cfg = repo_config(
-        org="org", namespace="code-x", scip_producer=producer, scip_extra_producers=extras
+    identity(
+        [
+            repo_config(
+                org="org", namespace="code-x", scip_producer=producer, scip_extra_producers=extras
+            )
+        ]
     )
-    monkeypatch.setattr(repos, "configured_repos", lambda: [cfg])
-    monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
-    monkeypatch.setenv("ORG_ARG", "org")
-    monkeypatch.setenv("NS_ARG", "code-x")
 
     exec(_ident_snippet(), {})
 
     assert capsys.readouterr().out.split("\0")[5] == tier
 
 
-def test_the_identity_read_of_a_namespace_without_an_entry_gives_no_tier(
-    monkeypatch, capsys
-) -> None:
+def test_the_identity_read_of_a_namespace_without_an_entry_gives_no_tier(identity, capsys) -> None:
     """A namespace no configured entry names reads as one without a jvm tier, so the
     script stops before it reads the keep rules it has none of."""
-    from unittest.mock import AsyncMock
-
-    from server.code.app.index import repo_registry
-    from server.code.domain.index import repos
-    from server.code.store import index as store_index
-    from server.core import ch
-
-    repo = AsyncMock()
-    repo.all_state.return_value = {}
-    monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
-    monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
-    monkeypatch.setattr(repos, "configured_repos", lambda: [])
-    monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
-    monkeypatch.setenv("ORG_ARG", "org")
-    monkeypatch.setenv("NS_ARG", "code-x")
+    identity([])
 
     exec(_ident_snippet(), {})
 
     assert capsys.readouterr().out.split("\0")[5:8] == ["", "0", "{}"]
 
 
-def test_the_identity_read_gives_when_the_fast_tier_reached_git_head(monkeypatch, capsys) -> None:
+def test_the_identity_read_gives_when_the_fast_tier_reached_git_head(identity, capsys) -> None:
     """The delta's indexed_at is git_head's write time on the clock of the server that
     wrote it, not the harness host's: the watermark's time then says which fast-tier
     rows the build saw."""
-    from datetime import datetime
-    from unittest.mock import AsyncMock
-
-    from server.code.app.index import repo_registry
-    from server.code.domain.index import repos
-    from server.code.store import index as store_index
-    from server.core import ch
-    from tests.unit.code_fixtures import repo_config
-
-    repo = AsyncMock()
     reached = datetime(2026, 12, 1, 9, 30, 5)  # naive UTC, as ClickHouse returns it
-    repo.all_state.return_value = {
-        "git_head": {"value": "b" * 40, "updated_at": reached},
-        "scip_commit_jvm": {"value": "a" * 40, "updated_at": datetime(2026, 11, 30)},
-    }
-    monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
-    monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
-    cfg = repo_config(org="org", namespace="code-x", scip_producer="jvm")
-    monkeypatch.setattr(repos, "configured_repos", lambda: [cfg])
-    monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
-    monkeypatch.setenv("ORG_ARG", "org")
-    monkeypatch.setenv("NS_ARG", "code-x")
+    identity(
+        [repo_config(org="org", namespace="code-x", scip_producer="jvm")],
+        {
+            "git_head": {"value": "b" * 40, "updated_at": reached},
+            "scip_commit_jvm": {"value": "a" * 40, "updated_at": datetime(2026, 11, 30)},
+        },
+    )
 
     exec(_ident_snippet(), {})
 
@@ -495,22 +482,9 @@ def test_the_identity_read_gives_when_the_fast_tier_reached_git_head(monkeypatch
     assert int(indexed_at) == 1_796_117_405  # 2026-12-01T09:30:05Z
 
 
-def test_the_identity_read_gives_the_rules_the_apply_keeps_paths_by(monkeypatch, capsys) -> None:
+def test_the_identity_read_gives_the_rules_the_apply_keeps_paths_by(identity, capsys) -> None:
     """The last field is the entry's path prefixes and its path denylist as the apply
     builds it (`denylist_for`): the harness picks the modules to build by them."""
-    from unittest.mock import AsyncMock
-
-    from server.code.app.index import repo_registry
-    from server.code.app.index.denylist import Denylist, denylist_for
-    from server.code.domain.index import repos
-    from server.code.store import index as store_index
-    from server.core import ch
-    from tests.unit.code_fixtures import repo_config
-
-    repo = AsyncMock()
-    repo.all_state.return_value = {}
-    monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
-    monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
     cfg = repo_config(
         org="org",
         namespace="code-x",
@@ -519,10 +493,7 @@ def test_the_identity_read_gives_the_rules_the_apply_keeps_paths_by(monkeypatch,
         exclude=("src/it/**",),
         include_contrib_paths=("contrib/x",),
     )
-    monkeypatch.setattr(repos, "configured_repos", lambda: [cfg])
-    monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
-    monkeypatch.setenv("ORG_ARG", "org")
-    monkeypatch.setenv("NS_ARG", "code-x")
+    identity([cfg])
 
     exec(_ident_snippet(), {})
 
@@ -532,28 +503,17 @@ def test_the_identity_read_gives_the_rules_the_apply_keeps_paths_by(monkeypatch,
     assert rules == denylist_for(cfg)
 
 
-def test_the_identity_read_keeps_a_field_holding_a_space_whole(monkeypatch, capsys) -> None:
+def test_the_identity_read_keeps_a_field_holding_a_space_whole(identity, capsys) -> None:
     """Every field ends in a NUL: a bare clone under a directory name holding a space
     is one field, and the tier after it keeps its place."""
-    from unittest.mock import AsyncMock
-
-    from server.code.app.index import repo_registry
-    from server.code.domain.index import repos
-    from server.code.store import index as store_index
-    from server.core import ch
-    from tests.unit.code_fixtures import repo_config
-
-    repo = AsyncMock()
-    repo.all_state.return_value = {"git_head": {"value": "b" * 40, "updated_at": None}}
-    monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
-    monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
-    cfg = repo_config(
-        org="org", namespace="code-x", scip_producer="jvm", git_dir="/srv/bare clones/x.git"
+    identity(
+        [
+            repo_config(
+                org="org", namespace="code-x", scip_producer="jvm", git_dir="/srv/bare clones/x.git"
+            )
+        ],
+        {"git_head": {"value": "b" * 40, "updated_at": None}},
     )
-    monkeypatch.setattr(repos, "configured_repos", lambda: [cfg])
-    monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
-    monkeypatch.setenv("ORG_ARG", "org")
-    monkeypatch.setenv("NS_ARG", "code-x")
 
     exec(_ident_snippet(), {})
 
@@ -586,13 +546,6 @@ def test_the_identity_read_loads_the_repository_registry_before_listing_entries(
     registry: `configured_repos` refuses until it is read, so the snippet reads
     it first. The registry and `configured_repos` are the real ones; only the
     store is a stub."""
-    from unittest.mock import AsyncMock
-
-    from server.code.app.index import repo_registry
-    from server.code.store import index as store_index
-    from server.core import ch
-    from server.settings import settings
-
     repo = AsyncMock()
     repo.all_state.return_value = {}
     repo.registry_rows.return_value = [
@@ -622,25 +575,12 @@ def test_the_identity_read_loads_the_repository_registry_before_listing_entries(
     assert capsys.readouterr().out.split("\0")[5] == "jvm"
 
 
-def test_an_entry_another_instance_indexes_stops_the_identity_read(monkeypatch) -> None:
+def test_an_entry_another_instance_indexes_stops_the_identity_read(identity) -> None:
     """This host holds no mirror and no checkout of an entry another Loom instance
     indexes: the identity read exits non-zero before the script reaches git."""
-    from unittest.mock import AsyncMock
-
-    from server.code.app.index import repo_registry
-    from server.code.domain.index import repos
-    from server.code.store import index as store_index
-    from server.core import ch
-    from tests.unit.code_fixtures import repo_config
-
-    repo = AsyncMock()
-    monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
-    monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
-    cfg = repo_config(org="org", namespace="code-x", scip_producer="jvm", indexer="external")
-    monkeypatch.setattr(repos, "configured_repos", lambda: [cfg])
-    monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
-    monkeypatch.setenv("ORG_ARG", "org")
-    monkeypatch.setenv("NS_ARG", "code-x")
+    repo = identity(
+        [repo_config(org="org", namespace="code-x", scip_producer="jvm", indexer="external")]
+    )
 
     with pytest.raises(SystemExit, match=r"^run_jvm_delta: .* is indexed by another Loom"):
         exec(_ident_snippet(), {})
@@ -684,11 +624,6 @@ def test_a_failed_identity_read_stops_the_script_before_indexing(repos) -> None:
 def test_an_unreadable_registry_stops_the_identity_read(monkeypatch) -> None:
     """With the registry unreadable the snippet exits non-zero and names why,
     rather than guessing which entries are configured."""
-    from unittest.mock import AsyncMock
-
-    from server.code.app.index import repo_registry
-    from server.core import ch
-
     monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
     monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=False))
 
@@ -1977,9 +1912,9 @@ def test_a_changed_parent_pom_beside_its_child_re_emits_the_child_s_sources(
     assert "deleted app/src/main/java/A.java" not in calls
 
 
-# Two private-use characters that en_US.UTF-8 collates equal, so `sort -u` in that
-# locale keeps one name of the two.
-_SAME_IN_EN_US = ("", "")
+# Two private-use characters, U+E000 and U+E001, that en_US.UTF-8 collates equal, so
+# `sort -u` in that locale keeps one name of the two.
+_SAME_IN_EN_US = ("\ue000", "\ue001")
 
 
 def test_names_a_locale_collates_equal_both_reach_the_converter(tmp_path: Path) -> None:
