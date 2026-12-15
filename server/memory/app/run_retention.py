@@ -196,9 +196,9 @@ async def apply(
                     factor=demote_factor,
                     floor=demote_floor,
                 )
-                mirrors.append((existing, {"confidence": lowered}))
+                mirrors.append((existing, {"confidence": lowered, "version": version}))
                 return {"confidence": lowered, "version": version}
-            mirrors.append((existing, {"expires_at": expires_at}))
+            mirrors.append((existing, {"expires_at": expires_at, "version": version}))
             return {
                 "expires_at": expires_at,
                 "on_expire": "demote",

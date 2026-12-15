@@ -984,8 +984,11 @@ async def test_label_and_demote_write_version_rows_and_mirror(
 ) -> None:
     reemits: list[tuple[str, dict[str, Any]]] = []
 
-    async def _reemit(items, *, of_content=None):
-        assert of_content is None  # `_row` carries no content hash
+    async def _reemit(items, *, of_content):
+        from server.core.hashing import served_content_sha256
+
+        # `_row` carries no content hash: the value's scopes the copy
+        assert of_content == {k: served_content_sha256(f"v:{k[-1]}") for k, _ in items}
         reemits.extend((key[-1], overrides) for key, overrides in items)
         return 1
 
@@ -1006,7 +1009,8 @@ async def test_label_and_demote_write_version_rows_and_mirror(
     written = ch.inserts[0][1][0]
     assert written["memory_key"] == "a" and written["tags"] == ["q3", "infra", "done"]
     assert ch.executes == []  # No UPDATE on the vector table
-    assert reemits == [("a", {"tags": ["q3", "infra", "done"]})]
+    # at the version row's version: a later write's search row is left as it is
+    assert reemits == [("a", {"tags": ["q3", "infra", "done"], "version": written["version"]})]
 
     ch2 = _CH()
     _stub(
@@ -1027,7 +1031,7 @@ async def test_label_and_demote_write_version_rows_and_mirror(
     assert out.applied == 1 and out.refused == 1  # read_only refuses a value write
     assert ch2.inserts[0][1][0]["confidence"] == 0.4
     assert ch2.executes == []
-    assert reemits[-1] == ("a", {"confidence": 0.4})
+    assert reemits[-1] == ("a", {"confidence": 0.4, "version": ch2.inserts[0][1][0]["version"]})
 
 
 class _Searched(_CH):
@@ -1061,19 +1065,23 @@ class _Searched(_CH):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("set_lands", [False, True], ids=["alone", "a_set_lands_after_the_label"])
-async def test_a_label_mirrors_only_the_search_row_of_the_content_it_read(
-    monkeypatch: pytest.MonkeyPatch, set_lands: bool
+@pytest.mark.parametrize(
+    "later_value",
+    [None, "a later value", "v:a"],
+    ids=["alone", "a_set_of_other_content_lands", "a_set_of_the_same_value_lands"],
+)
+async def test_a_label_mirrors_only_its_own_search_row(
+    monkeypatch: pytest.MonkeyPatch, later_value: str | None
 ) -> None:
     """A set that lands between the label's read and its mirror keeps its own tags on
-    its search row: the label applies to the content the call read."""
+    its search row, whatever its value: the label applies to the row the call read."""
     from server.core.hashing import sha256_value
 
     head = _row("a", content_sha256=sha256_value("v:a"))
     later = _row(
         "a",
-        value="a later value",
-        content_sha256=sha256_value("a later value"),
+        value=later_value,
+        content_sha256=sha256_value(later_value),
         tags=["fresh"],
         version=2 * 10**18,
     )
@@ -1092,7 +1100,7 @@ async def test_a_label_mirrors_only_the_search_row_of_the_content_it_read(
         "version": 200,
         "status": "active",
     }
-    ch = _Searched(search_row, later if set_lands else None)
+    ch = _Searched(search_row, later if later_value is not None else None)
     _stub(monkeypatch, {"a": head}, ch)
     out = await handle_memory_apply(
         MemoryApplyInput(
@@ -1106,10 +1114,13 @@ async def test_a_label_mirrors_only_the_search_row_of_the_content_it_read(
     )
     assert out.applied == 1
     copies = [r for table, rows in ch.inserts if table == "loom.memory_embeddings" for r in rows]
-    if set_lands:
+    if later_value is not None:
         assert copies == []
     else:
-        assert [(r["tags"], r["version"]) for r in copies] == [(["q3", "infra", "done"], 201)]
+        (labelled,) = [r for table, rows in ch.inserts if table == "loom.memory" for r in rows]
+        assert [(r["tags"], r["version"]) for r in copies] == [
+            (["q3", "infra", "done"], labelled["version"])
+        ]
 
 
 # ------------------------------------------------- a demote row's confidence

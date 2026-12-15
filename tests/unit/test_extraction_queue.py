@@ -1716,6 +1716,7 @@ class _RunWorld:
         self.heads: dict[str, Any] = {}
         self.revised: list[list[str]] = []
         self.reemitted: dict[str, list[dict[str, Any]]] = {}
+        self.versions: dict[str, int] = {}  # the version each key's memory row was written at
         self.retention_reads: list[dict[str, Any]] = []
 
     def write(self, n: int, **cols: Any) -> str:
@@ -1772,7 +1773,7 @@ class _RunWorld:
         self.revised.append(list(ids))
         for mid in ids:
             changed = dict(update(self.heads[mid]))
-            assert isinstance(changed.pop("version"), int)
+            self.versions[self.heads[mid].memory_key] = changed.pop("version")
             self.heads[mid] = self.heads[mid].model_copy(update=changed)
         return len(ids)
 
@@ -1780,6 +1781,7 @@ class _RunWorld:
         self, items: list[tuple[tuple[str, ...], dict[str, Any]]], **_: Any
     ) -> int:
         for identity, overrides in items:
+            assert overrides.pop("version") == self.versions[identity[-1]]
             self.reemitted.setdefault(identity[-1], []).append(overrides)
         return len(items)
 
