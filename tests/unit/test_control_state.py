@@ -9,7 +9,7 @@ promises hold on a real Keeper in `tests/integration/test_control_state_live_ch.
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -61,7 +61,7 @@ def _row(rev: int, by: str = "x", gen: str = "g1", **body: Any) -> dict[str, Any
 async def test_a_create_that_finds_the_key_is_false_and_any_other_error_is_raised() -> None:
     ch = _Ch()
     state = cs.KeeperControlState(ch)
-    assert await state.create("f:k", {"n": 0}) is True
+    assert await state.create("f:k", {"n": 0}) == 1
     ch.raises = RuntimeError("Transaction failed (Node exists): Op #0")
     assert await state.create("f:k", {"n": 0}) is False
     ch.raises = RuntimeError("connection reset")
@@ -76,7 +76,7 @@ async def test_a_node_exists_reads_back_its_own_nonce_and_not_someone_elses() ->
     ch = _Ch()
     state = cs.KeeperControlState(ch)
     ch.raises, ch.row, ch.echo_by = RuntimeError("Node exists"), _row(1), True
-    assert await state.create("f:k", {"n": 0}) is True
+    assert await state.create("f:k", {"n": 0}) == 1
     ch.echo_by = False
     assert await state.create("f:k", {"n": 0}) is False
 
@@ -84,7 +84,7 @@ async def test_a_node_exists_reads_back_its_own_nonce_and_not_someone_elses() ->
 async def test_a_create_whose_answer_was_lost_reads_back_as_ours_when_its_nonce_is() -> None:
     ch = _Ch()
     ch.raises, ch.row, ch.echo_by = RuntimeError("timeout"), _row(1), True
-    assert await cs.KeeperControlState(ch).create("f:k", {"n": 0}) is True
+    assert await cs.KeeperControlState(ch).create("f:k", {"n": 0}) == 1
 
 
 async def test_a_lost_insert_retry_under_mutate_creates_the_key_once() -> None:
@@ -264,12 +264,12 @@ class _Keys:
             return None
         return cs.Versioned(key, self.value[0], self.value[1], "w", self.value[2])
 
-    async def create(self, key: str, body: dict[str, Any]) -> bool:
+    async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]:
         self.sends += 1
         if self.value is not None:
             return False
         self.value = (1, "g0", body)
-        return True
+        return 1
 
     async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
         self.sends += 1
@@ -331,7 +331,7 @@ async def test_a_third_writer_superseding_a_landed_write_re_decides_to_one_apply
         async def read(self, key: str) -> cs.Versioned | None:
             return cs.Versioned(key, self.rev, self.gen, "w", dict(self.body))
 
-        async def create(self, key: str, body: dict[str, Any]) -> bool:
+        async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]:
             raise AssertionError("the key exists")
 
         async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
@@ -389,7 +389,7 @@ async def test_a_key_that_keeps_moving_is_overloaded_not_looped_on(
 async def test_a_create_reads_back_its_gen_after_a_later_cas_advanced_the_rev() -> None:
     ch = _Ch()
     ch.raises, ch.row, ch.echo_by = RuntimeError("timeout"), _row(6, by="later-writer"), True
-    assert await cs.KeeperControlState(ch).create("f:k", {"n": 0}) is True
+    assert await cs.KeeperControlState(ch).create("f:k", {"n": 0}) == 1
 
 
 async def test_read_and_read_prefix_skip_tombstones() -> None:
@@ -472,11 +472,49 @@ async def test_a_create_revives_a_tombstone_with_a_new_gen_and_the_next_revision
 
     ch = _Revive()
     state = cs.KeeperControlState(ch)
-    assert await state.create("f:k", {"n": 1}) is True
+    assert await state.create("f:k", {"n": 1}) == 5
     assert ch.sent[-1][0] == cs.REVIVE
     revived = await state.read("f:k")
     assert revived is not None and (revived.rev, revived.body) == (5, {"n": 1})
     assert revived.gen != "old-gen"
+
+
+async def test_a_create_that_revives_and_is_tombstoned_again_reports_the_written_rev() -> None:
+    class _Retombed:
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+            self.row = {
+                "key": "f:k",
+                "rev": 4,
+                "gen": "old-gen",
+                "by": "x",
+                "body": cs.TOMBSTONE_JSON,
+            }
+
+        async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+            params = dict(params or {})
+            self.sent.append(sql)
+            if sql == cs.INSERT:
+                raise RuntimeError("Node exists")
+            assert sql == cs.REVIVE
+            # our revive landed at rev 5, then a third writer tombstoned it at rev 6
+            self.row = {
+                "key": "f:k",
+                "rev": 6,
+                "gen": params["gen"],
+                "by": "third",
+                "body": cs.TOMBSTONE_JSON,
+            }
+
+        async def query_one(
+            self, sql: str, params: dict[str, Any] | None = None
+        ) -> dict[str, Any] | None:
+            return self.row
+
+    ch = _Retombed()
+    state = cs.KeeperControlState(ch)
+    assert await state.create("f:k", {"n": 1}) == 5
+    assert await state.read("f:k") is None
 
 
 async def test_mutate_treats_an_equal_body_as_a_no_op(
@@ -590,7 +628,7 @@ async def test_create_and_cas_reject_the_reserved_tombstone_body() -> None:
 async def test_a_crafted_non_boolean_tombstone_flag_is_an_ordinary_body() -> None:
     ch = _Ch()
     state = cs.KeeperControlState(ch)
-    assert await state.create("f:k", {"__tombstone__": 1}) is True
+    assert await state.create("f:k", {"__tombstone__": 1}) == 1
     ch.row = _row(1, **{"__tombstone__": 1})
     got = await state.read("f:k")
     assert got is not None and got.body == {"__tombstone__": 1}
@@ -622,6 +660,10 @@ async def test_mutate_detects_a_json_type_change_as_a_real_write() -> None:
 
 
 async def test_mutate_reports_the_revive_revision_when_the_revived_key_vanishes() -> None:
+    """A tombstone appears between the outer read and `create`: the create revives it at
+    rev 3, then a third writer tombstones the key again before the read-back. `Done.rev` is
+    the revision the write made (3), not one observed outside the write."""
+
     class _Vanishing:
         def __init__(self) -> None:
             self.sent = 0
@@ -629,12 +671,9 @@ async def test_mutate_reports_the_revive_revision_when_the_revived_key_vanishes(
         async def read(self, key: str) -> cs.Versioned | None:
             return None
 
-        async def _read_raw(self, key: str) -> cs.Versioned | None:
-            return cs.Versioned(key, 10, "old", "x", dict(cs.TOMBSTONE_BODY))
-
-        async def create(self, key: str, body: dict[str, Any]) -> bool:
+        async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]:
             self.sent += 1
-            return True
+            return 3
 
         async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
             raise AssertionError("no cas")
@@ -645,7 +684,7 @@ async def test_mutate_reports_the_revive_revision_when_the_revived_key_vanishes(
         assert cur is None
         return cs.write({"n": 1}, "revived")
 
-    assert await cs.mutate(keys, "f:k", revive) == cs.Done("revived", 11)
+    assert await cs.mutate(keys, "f:k", revive) == cs.Done("revived", 3)
     assert keys.sent == 1
 
 
