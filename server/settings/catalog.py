@@ -927,11 +927,12 @@ class ClickHouseSettings(BaseModel):
     # update_by_id, delete) re-reads once with select_sequential_consistency=1.
     # Costs only on a miss; a no-op on single-node MergeTree.
     ch_read_your_writes: bool = True
-    # Seconds a namespace counts as just written: searches of it (both storage modes), any
-    # read admitted at the Postgres barrier and facts.traverse read it with
-    # select_sequential_consistency. 0 turns the window off; the empty-pool retry and, under
-    # Postgres, the barrier's wait for an owed delivery and the sequential read after it
-    # stay. See docs/architecture/clickhouse.md#read-your-writes.
+    # Seconds a namespace counts as just written: on ClickHouse alone, searches of it read
+    # with select_sequential_consistency and a hit this recent re-reads; in both storage
+    # modes, facts.traverse and identity decisions read that way. Under Postgres a search
+    # reads no window: its barrier decides from the owed deliveries and unconfirmed markers.
+    # 0 turns the window off; the empty-pool retry stays. See
+    # docs/architecture/clickhouse.md#read-your-writes.
     ch_read_your_writes_window_s: float = 20.0
     # Deadline, seconds, for read statements, applied as `max_execution_time` and as a
     # client-side bound that frees the pool slot. 0 = no general read bound.

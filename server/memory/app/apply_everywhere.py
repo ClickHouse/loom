@@ -98,7 +98,7 @@ async def _undo_tags(head: MemoryRow) -> tuple[list[str], UndoRefusal]:
     (`WHOLE_NAMESPACE`), not through memory.history, whose read scope, guards and audit are
     for the text it serves: an undo serves none."""
     # Under the Postgres authority, once ClickHouse holds the namespace's committed rows.
-    await pg_validation.admit(head.org, [head.namespace], owed=pg_memory.MEMORY_ROW, stamps=False)
+    await pg_validation.admit(head.org, [head.namespace], owed=pg_memory.MEMORY_ROW)
     with sequential_reads():  # the versions decide a write
         rows = await memory_repo.list_history(
             memory_repo.Identity(

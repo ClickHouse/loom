@@ -70,8 +70,9 @@ the catalog entry of an object in an S3-compatible bucket, which holds the bytes
 keys (`signing_keys`), admin runtime overrides of rate limits, latency budgets and live
 settings (`runtime_overrides`), sign-in attempt counts (`auth_attempts`), graph-walk
 marks (`graph_projections`: the projections in flight and each namespace's last graph
-write, kept in Postgres instead under the Postgres authority), each namespace's last
-write (`namespace_write_keys`) and the supervisor lease are in ClickHouse too, so a new
+write, kept in Postgres instead under the Postgres authority), the write keys
+(`namespace_write_keys`: when a namespace's identity decisions last changed, and on
+ClickHouse alone its last write) and the supervisor lease are in ClickHouse too, so a new
 Loom pointed at this ClickHouse (and its Postgres, under the Postgres memory authority),
 and the document bucket while rows name objects in it, gets every feature back. On the
 filesystem: the code plane's git mirrors under `var/code_repos`, a cache of the remotes
@@ -2581,8 +2582,9 @@ versions.
   listener, then drops that key while it still holds that nonce, as a lease is released:
   one strict-mode Keeper delete.
 - **Namespace write keys** (`loom.namespace_write_keys`, KeeperMap, only where the server
-  has a Keeper): a write to a memory plane overwrites its namespace's key in the request
-  tail. One Keeper write, no part, no mutation.
+  has a Keeper): on ClickHouse alone a write to a memory plane overwrites its namespace's
+  key in the request tail. One Keeper write, no part, no mutation. Under the Postgres
+  authority no write sets one.
 
 **Classification for erasure.** `server/erasure/store/census.py` puts every table in
 `schemas/schema.sql` in the lists below, and `tests/unit/test_every_table_is_classified.py`
@@ -2761,16 +2763,17 @@ adds `select_sequential_consistency = 1` where it matters:
   `own_write` (`knowledge.citations.check`) does so only under the ClickHouse authority:
   under the Postgres authority the head answers for the write
   ([storage authority](storage-authority.md#knowledge-documents)).
-- **Searches of a namespace written recently** (within
-  `LOOM_CH_READ_YOUR_WRITES_WINDOW_S`, 20 s) run under `sequential_reads()`. An empty pool,
-  or a hit ingested within the window, re-runs the search that way while the wall budget
-  has time left (`LOOM_CH_READ_YOUR_WRITES`); a re-run the budget skips names
-  `memory.search: read_your_writes_unchecked` in `degraded`, as a failed one does. Under
-  the Postgres authority the search barrier's statement reads the write stamp of each
-  namespace the barrier captures, which every searched publication and direct write
-  raises on the Postgres clock ([storage authority](storage-authority.md#search)). A write
-  is also known through `loom.namespace_write_keys`, one Keeper key per namespace that a
-  write sets, stamped by the server's clock, before it answers.
+- **Searches of a namespace written recently** (within `LOOM_CH_READ_YOUR_WRITES_WINDOW_S`,
+  20 s) run under `sequential_reads()` on ClickHouse alone. A write is known through
+  `loom.namespace_write_keys`, one Keeper key per namespace that a write sets, stamped by
+  the server's clock, before it answers. An empty pool, or a hit ingested within the window,
+  re-runs the search that way while the wall budget has time left
+  (`LOOM_CH_READ_YOUR_WRITES`); a re-run the budget skips names
+  `memory.search: read_your_writes_unchecked` in `degraded`, as a failed one does. Under the
+  Postgres authority the search barrier's statement decides instead: the search reads
+  sequentially when a delivery of a namespace it reads is owed or an unconfirmed marker of
+  one stands ([storage authority](storage-authority.md#search)), and only an empty pool
+  re-runs it that way.
 - **A `facts.traverse` of a namespace whose graph was written** within the same window
   walks under `sequential_reads()` and is not kept in the walk memo.
 

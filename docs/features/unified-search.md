@@ -579,11 +579,13 @@ The SDK's `Session.offload` / `Session.fetch` wrap the pair for one session.
 - **Memory fan-out excludes code and tracker namespaces.** The scoped repository's decisions and documents join
   under a code scope; a separate tracker leg searches authorized tracker records. For code, use the code tools, or
   `memory.search` with that namespace.
-- **A decision written moments ago may be missing.** The repository's decision search keeps only the up-front
-  read-your-writes check (a namespace marked as just written is read with sequential consistency). It runs no re-read
-  of its own, and the home search re-reads only the home namespaces, so a decision written through another replica can
-  be missed until replication catches up. Decisions are written rarely; an extra pass on every scoped search would
-  cost more than it saves.
+- **A decision written moments ago may be missing on ClickHouse alone.** The repository's decision search keeps only
+  the up-front read-your-writes check (a namespace marked as just written is read with sequential consistency). It runs
+  no re-read of its own, and the home search re-reads only the home namespaces, so a decision written through another
+  replica can be missed until replication catches up. Decisions are written rarely; an extra pass on every scoped
+  search would cost more than it saves. Under the Postgres authority the decision search waits at the barrier for the
+  repository namespace's owed deliveries and reads sequentially after one or while an unconfirmed marker of it stands,
+  so its legs find a decision whose writer answered ([storage authority](../architecture/storage-authority.md#search)).
 - **One call per question.** Repeating the same question repeats the ranking; call again only with `page`.
 - **Paging handles expire** (`abstain_code="page_expired"`); search again.
 - **Offloaded blobs expire.** A pointer in an old transcript can outlive its blob (`found: false`).
