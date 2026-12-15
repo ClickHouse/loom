@@ -1435,7 +1435,8 @@ the published revision and the draft, with the same escapes and count. A draft i
 or its first characters, finds its document through `--uri`, which matches it against the
 document's drafts of the last 30 days, else through the saved drafts or `loom docs stale`
 listing: `stale` prints `draft waiting (<author>, <age>): loom docs diff <id> --uri
-knowledge:<namespace>/<uri>` under a marked section whose document holds an open draft.
+knowledge:<namespace>/<uri>`, then the `--org`, `--server` and `--profile` the run was
+given, under a marked section whose document holds an open draft.
 `publish`, `reject`, `protect`, `unprotect` and `review-policy --apply` are a person's
 acts: each needs a terminal and asks before it sends anything; under `--json` it prints
 the answer of what it sent, and every other line on standard error. A decision, a

@@ -27,7 +27,7 @@ import difflib
 import json
 import os
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict
@@ -43,7 +43,6 @@ from loom.cli_docs import (
     REPO_HELP,
     Stop,
     add_command,
-    command_line,
     line,
     need_terminal,
     print_text,
@@ -52,6 +51,7 @@ from loom.cli_docs import (
     say_text,
     warn,
 )
+from loom.cli_output import print_notes, session_words, shell_command
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -197,6 +197,7 @@ async def run_drafts(args: argparse.Namespace, agent: Agent) -> int:
                 by=f" by {d['decided_by']}" if d.get("decided_by") else "",
                 note=f": {_invisible.escape(d['note'])}" if d.get("note") else "",
             )
+        print_notes(answer)
     return EXIT_OK
 
 
@@ -225,6 +226,7 @@ async def run_diff(args: argparse.Namespace, agent: Agent) -> int:
         lineterm="",
     ):
         print(line(_invisible.escape(text)))
+    print_notes(read.answer)
     return EXIT_OK
 
 
@@ -276,11 +278,13 @@ async def run_reject(args: argparse.Namespace, agent: Agent) -> int:
 def _done(
     args: argparse.Namespace, answer: Mapping[str, Any], key: str, /, **fields: object
 ) -> None:
-    """The answer on standard output under --json, else the `CLI_TEXT[key]` line."""
+    """The answer on standard output under --json, else the `CLI_TEXT[key]` line and the
+    answer's notes."""
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
     else:
         say(key, **fields)
+        print_notes(answer)
 
 
 async def _decide(
@@ -659,8 +663,9 @@ async def run_review_policy(args: argparse.Namespace, agent: Agent) -> int:
         say_text(
             args,
             "cli.review.policy_apply",
-            cmd=command_line(
-                ["loom", "docs", "review-policy", args.policy, "--apply", "--namespace", namespace]
+            cmd=shell_command(
+                ["loom", "docs", "review-policy", args.policy, "--apply", "--namespace", namespace],
+                session_words(args),
             ),
         )
         return EXIT_OK
@@ -703,12 +708,13 @@ def age_of(seconds: int) -> str:
     return f"{max(seconds, 0)} s"
 
 
-def stale_draft_lines(row: Mapping[str, Any]) -> list[str]:
+def stale_draft_lines(row: Mapping[str, Any], session: Sequence[str]) -> list[str]:
     """The line `loom docs stale` prints under a document's marks for each open draft of
-    it: who wrote it, how long ago, and the diff command, with the full address."""
+    it: who wrote it, how long ago, and the diff command, with the full address and the
+    session options the run was given."""
     out = []
     for d in row.get("open_drafts") or []:
-        cmd = command_line(
+        cmd = shell_command(
             [
                 "loom",
                 "docs",
@@ -716,7 +722,8 @@ def stale_draft_lines(row: Mapping[str, Any]) -> list[str]:
                 d["draft_id"],
                 "--uri",
                 f"{KNOWLEDGE_ADDRESS}{row['namespace']}/{row['source_uri']}",
-            ]
+            ],
+            session,
         )
         author = actor_label(d["author"], d.get("author_kind", ""))
         out.append(

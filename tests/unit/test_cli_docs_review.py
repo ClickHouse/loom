@@ -14,7 +14,8 @@ from loom._person_only import LIMIT_TEXT
 from loom.cli_docs import CLI_TEXT
 from loom.cli_docs_review import actor_label
 
-from tests.unit.docs_cli import ScriptedServer, Wire, docs, terminal, wiring
+from tests.unit.cli_commands import parsed, session_of
+from tests.unit.docs_cli import BASE_URL, ScriptedServer, Wire, docs, terminal, wiring
 from tests.unit.test_cli_docs_stale import doc, mark, page
 
 DRAFT = "3f2a9c1e-0000-4000-8000-000000000001"
@@ -234,7 +235,8 @@ def test_diff_finds_the_document_from_the_stale_listing_or_asks_for_uri(
     server = wired(ScriptedServer(knowledge_list=[page(row)], knowledge_get=[_get()]))
     code, out, _ = docs(capsys, "stale", "--namespace", "team")
     assert code == 0
-    assert f"   draft waiting (ci-bot (agent), 2 h): loom docs diff {DRAFT} --uri {ADDRESS}" in out
+    waiting_line = f"draft waiting (ci-bot (agent), 2 h): loom docs diff {DRAFT} --uri {ADDRESS}"
+    assert f"   {waiting_line} --org acme\n" in out
     code, out, _ = docs(capsys, "diff", DRAFT)
     assert code == 0
     assert server.sent("knowledge.get")[0]["source_uri"] == URI
@@ -336,6 +338,29 @@ def test_review_policy_prints_then_applies_with_the_stored_owner_and_tags(
         "tags": tags,
         "document_review": "agent_drafts",
     }
+
+
+def test_the_printed_commands_carry_the_session_options(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the diff command of a stale row's draft or the command that sets a
+    previewed policy leaves out the `--org` and `--server` the run was given: run as
+    printed, it reads or sets a namespace of the default session's server and org."""
+    waiting = {"draft_id": DRAFT, "author": "process:ci-bot", "author_kind": "agent", "age_s": 60}
+    wired(
+        ScriptedServer(knowledge_list=[page(doc(URI, mark("Wait")) | {"open_drafts": [waiting]})])
+    )
+    code, out, _ = docs(capsys, "stale", "--namespace", "team", "--server", BASE_URL)
+    diff = next(text for text in out.splitlines() if "draft waiting" in text).partition(": ")[2]
+    assert code == 0 and session_of(diff) == ("acme", BASE_URL, None)
+    assert (parsed(diff).draft_id, parsed(diff).uri) == (DRAFT, ADDRESS)
+    stored = {"found": True, "document_rules": {"document_review": "off"}}
+    wired(ScriptedServer(namespace_get=[stored]))
+    argv = ("review-policy", "agent_drafts", "--namespace", "team", "--server", BASE_URL)
+    code, out, _ = docs(capsys, *argv)
+    apply = out.strip().rpartition("to set it, run ")[2]
+    assert code == 0 and session_of(apply) == ("acme", BASE_URL, None)
+    assert parsed(apply).apply is True
 
 
 def test_review_policy_preview_names_the_children_without_agent_drafts(

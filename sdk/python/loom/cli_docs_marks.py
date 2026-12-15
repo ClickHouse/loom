@@ -529,7 +529,7 @@ def _print_rows(
             elif verdict == "predates":
                 commit = str(mark["latest_commit"])[:COMMIT_CHARS]
                 print(line(INDENT + CLI_TEXT["cli.stale_predates"].format(c=commit)))
-            for waiting in stale_draft_lines(row):
+            for waiting in stale_draft_lines(row, session):
                 print(line(INDENT + waiting))
             act = (
                 CLI_TEXT["cli.stale_fixed_confirm"]
