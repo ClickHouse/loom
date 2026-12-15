@@ -40,7 +40,7 @@ DELTA_VERSIONS = (1, 2)
 # (`watermark_key_for` reads an unknown producer as scip-clang), so it refuses it. Only
 # an upload, whose producer names its tier, carries it.
 UPLOAD_DELTA_VERSIONS = (*DELTA_VERSIONS, 3)
-# The last second a ClickHouse DateTime holds (2106-02-07 06:28:15 UTC).
+# not a setting: the last second a ClickHouse DateTime holds (2106-02-07 06:28:15 UTC).
 INDEXED_AT_MAX = 2**32 - 1
 
 
