@@ -904,7 +904,8 @@ def _emit_mcp_event(
     """Mirror the HTTP transport's agent_events emission so MCP calls are
     visible in cost / fleet dashboards alongside HTTP calls. `connection` marks a row
     filed for a connection and not for a call to an op: `raw_args` are then the
-    connection's resolved defaults (`connection_identity`), never a caller's arguments."""
+    connection's resolved defaults (`connection_identity`), never a caller's arguments.
+    They are the row's identity and nothing else, so the row is built from no argument."""
 
     # Shared with the HTTP transport. MCP passes no memory_key /
     # impersonated_by; they default to "" — preserves the MCP event shape.
@@ -927,7 +928,7 @@ def _emit_mcp_event(
         success=success,
         error_code=error_code,
         # What the row holds of the call beside its identity (`ledger_arguments`).
-        raw_args=ledger_arguments(op_name, raw_args, failed=not success),
+        raw_args={} if connection else ledger_arguments(op_name, raw_args, failed=not success),
         result=result,
         error=error,
         server_fault=answered_unverified(),

@@ -24,7 +24,7 @@ from server.core import idempotency, request_work
 from server.identity.app.policy_gate import PolicyForbiddenError
 from server.identity.domain.policy_rules import PolicyDecision
 from server.insights.app import mentor
-from server.observability import ledger
+from server.observability import event_args, ledger
 from server.operations.arguments import known_fields
 from server.operations.base import Operation, Role
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
@@ -452,7 +452,11 @@ def test_a_connection_row_is_filed_under_the_connections_defaults(
     default that is no string or is longer than 1,024 characters. No gate admitted a
     connection, so a scope its request holds is not the row's: one is recorded before
     the row is built, on the request an earlier entry of the batch left for the
-    `mcp.initialize` row and on the call the `loom_activate` row begins itself."""
+    `mcp.initialize` row and on the call the `loom_activate` row begins itself.
+
+    Fails too when the row is built from an argument: the defaults are its identity and
+    nothing else, so its `args` hold no digest, which a restricted namespace keeps of a
+    row's arguments."""
     _, rows = env
     defaults: dict[str, Any] = {"org": "o", "namespace": "n", "agent": "a"}
 
@@ -465,8 +469,13 @@ def test_a_connection_row_is_filed_under_the_connections_defaults(
     async def _primer(*_a: Any, **_k: Any) -> str:
         return "primer"
 
+    class _Restricted:
+        def is_restricted_cached(self, org: str, namespace: str) -> bool:
+            return True
+
     monkeypatch.setattr(mcp_primer, "_caller_defaults", _defaults)
     monkeypatch.setattr(mcp_primer, "_loom_primer_text", _primer)
+    monkeypatch.setattr(event_args, "directory", _Restricted)
 
     async def _after_an_admitted_call() -> None:
         request_work.begin()
@@ -484,6 +493,7 @@ def test_a_connection_row_is_filed_under_the_connections_defaults(
 
     row = _row()
     assert (row.org, row.namespace, row.agent) == ("o", "n", "a")
+    assert "_sha256" not in row.args
     for agent in (["text-canary"], 7, "a" * (ROW_NAME_CHARS + 1)):
         defaults["agent"] = agent
         row = _row()
