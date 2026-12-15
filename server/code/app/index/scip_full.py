@@ -154,8 +154,8 @@ async def full_index(
     filesystem it writes reaches `code_min_free_disk_gb`. `keep_delta` copies the delta
     there before the apply. The run's move lands one version past the watermark it read
     first (`read_watermark`), so a batch that publishes while it runs keeps it. A run whose
-    first apply finds such a batch's row applies nothing (`BuildSuperseded`): the tier
-    holds a later build, and the next run waits the weekly clock, not the retry window,
+    first apply finds the row written since, as such a batch writes it, applies nothing
+    (`BuildSuperseded`), and the next run waits the weekly clock, not the retry window,
     which would build the tree again within hours while uploads keep landing."""
     from server.code.app.index.compiler_tier import read_watermark
 

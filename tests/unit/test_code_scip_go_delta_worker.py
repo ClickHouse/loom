@@ -999,7 +999,7 @@ async def test_a_retry_that_builds_its_module_marks_a_file_whose_row_the_target_
 @pytest.mark.asyncio
 async def test_a_module_listing_git_fails_raises(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="git ls-files exit"):
-        await w._module_dirs(tmp_path)  # no repository: git exits 128
+        await w._module_dirs(tmp_path / "missing")  # git cannot change to it: exit 128
 
 
 @pytest.mark.asyncio
@@ -1010,8 +1010,7 @@ async def test_a_listing_that_fails_after_a_module_did_not_build_keeps_the_water
     hold a changed file, so the pass would mark none of `svc`'s and move past them."""
     state = {"git_head": "c" * 40, "scip_commit_go": "b" * 40}
     listing = w._module_dirs
-    gone = tmp_path / "gone"  # no repository: git exits 128
-    gone.mkdir()
+    gone = tmp_path / "missing"  # git cannot change to it: exit 128
 
     async def module_dirs(checkout: Path) -> list[str]:
         # the retry map's check, the window's modules, then `_mark_unbuilt`'s after the build

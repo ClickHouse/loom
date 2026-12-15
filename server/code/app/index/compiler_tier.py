@@ -166,8 +166,9 @@ async def run_tier[R: TierResult](
         except TierDegraded as e:
             await tier_health.record(repo, cfg.org, cfg.namespace, tier, e)
         except (FileRowsHeld, BuildSuperseded) as e:
-            # Held, or a batch published a later build while the pass built: not failed,
-            # the record stays and the next pass moves the watermark.
+            # Held, or its watermark written since it read it, as a batch that published
+            # while it built writes it: not failed, the record stays and the next pass
+            # moves the watermark.
             result.skipped.append(
                 f"{cfg.namespace}: {FILE_ROWS_HELD if isinstance(e, FileRowsHeld) else e}"
             )

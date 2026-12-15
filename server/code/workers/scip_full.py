@@ -1,11 +1,12 @@
 """C++ full re-index, one entry per pass.
 
 An entry is due when its C++ tier has no `scip_commit` yet (the delta worker
-waits for one) or its last full run that applied, or that a batch's later build
-superseded (`BuildSuperseded`), is `code_scip_full_every_hours` old: the full run heals
-deltas that hit the TU cap and any drift. A run that fails is retried 6 hours after it
-failed; one killed with its pod, 6 hours after it started. It runs under the entry
-lock, so the delta skips that entry meanwhile and every other entry stays fresh.
+waits for one) or its last full run that applied, or that gave its build up for a
+watermark a batch wrote while it built (`BuildSuperseded`), is
+`code_scip_full_every_hours` old: the full run heals deltas that hit the TU cap and any
+drift. A run that fails is retried 6 hours after it failed; one killed with its pod, 6
+hours after it started. It runs under the entry lock, so the delta skips that entry
+meanwhile and every other entry stays fresh.
 """
 
 from __future__ import annotations

@@ -258,8 +258,9 @@ _writing: set[tuple[str, str, str]] = set()
 
 class BuildSuperseded(Exception):
     """A native pass's first apply found its tier's watermark moved past the row the pass
-    built from (`claim_tier_rows`): a batch published a later build while it built. The
-    pass applies nothing, and its next one builds from the batch's watermark."""
+    built from (`claim_tier_rows`): the row was written since the pass read it, as a batch
+    writes it when it publishes while the pass builds, whatever its commit. The pass
+    applies nothing, and its next one builds from the watermark it then finds."""
 
 
 class _RowsClaim:
