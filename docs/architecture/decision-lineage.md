@@ -7,7 +7,8 @@ is a memory row; its lineage edge records the document the row was mined from, t
 section, the quotes the model cited and what happened to the row since. This page
 explains the edges, who writes them, how the extractor and the lineage worker read them,
 when a decision stands behind a person rather than its document, how a decision whose
-document is gone reads, and how an erasure reaches the quotes.
+document is gone reads, how an erasure reaches the quotes, and how a decision's version
+and digests are read.
 
 | Term               | Meaning                                                                                                                                                                              |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -358,6 +359,47 @@ document was removed while it is still to run), before `not_found` (a purged
 document has no row left) and again under the source's claim, so a removal recorded
 during the restore writes nothing back. A deferred removal answers nothing: its document
 restores as any deleted one.
+
+## A decision's version and digests
+
+`server/memory/app/decision_targets.py` is the one read of a decision key's state
+(`key_states`). It is the system's view, read over the whole namespace, and is never
+served as it is.
+
+| Field          | Meaning                                                                                                                                                                                                                                |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Ordinal        | The distinct record ids `loom.memory_record_versions` holds at the key. Each `decision.record` and each `decision.outcome` writes one, a re-record of the same text included.                                                          |
+| Claims digest  | 32 hex of a sha256 over the current record's scenario, outcome and reasoning and its alternatives in sorted order, each NFKC-normalized with every whitespace run one space and case kept (`server/memory/domain/decision_digest.py`). |
+| Outcome digest | The same over the realized outcome and `success`.                                                                                                                                                                                      |
+| Live           | A decision row at the key is standing and neither ended nor expired. Under the Postgres memory authority a head the history does not hold yet counts as live, and the state says it lags.                                              |
+| Departure      | With no row live, how the last live row left: `superseded` (with the successor's key when it is a decision), `retired` or `expired`.                                                                                                   |
+
+Stage, tags, a pin, a verification, the confidence, the decision maker, the run and
+whitespace are outside both digests, so a change to them changes neither. The current
+record is the key's active one, else the last one it held, so a withdrawn or superseded
+decision keeps the digests of its last record. Liveness and departures follow the
+upstream rule (`server/memory/domain/upstream.py`), the one memory notes use: a row that
+lapsed in a span it was live in expired, else the version that ended it superseded or
+retired it. A fingerprint over the versions read (each row version, the Postgres heads,
+the ordinal and the newest record version) changes when a version reaches the history
+after a newer one of the same key, though the newest version stays the same.
+
+A caller is served a decision's text (`reader_view`) only when it holds the viewer role on
+the namespace, a decision row at the key lies in its read scope, and the identity that
+wrote the record served lies in that scope too: a key's one active record may be another
+identity's than the row the reader holds, and no older text is served in its place.
+
+Two reads find what changed in a namespace at the cost of its change rate, whatever number
+of its keys a caller follows:
+
+- `changed_since` answers the decision keys whose rows (`loom.memory_versions`) or records
+  (`loom.memory_record_versions`) took a version after a cursor, oldest first by (version,
+  key). The two statements are cut at their limit independently, and the answer stops at
+  the smaller cut point, so a change only one of them sees is read by the next call. A
+  cut inside one insert's run of equal versions resumes after the last key read.
+- `lapsed_since` reads by range the keys whose live rows' `expires_at`, `valid_to` or
+  `invalid_at` falls in a window, and the next such time after it: nothing writes a row
+  when a stated end or an invalidation passes, so no version marks it.
 
 ## Storage and rolling upgrades
 

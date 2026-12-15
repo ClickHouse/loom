@@ -9,6 +9,10 @@ heads the history must hold for the read to be caught up. The worklist narrows t
 upstream keys it evaluates to those whose rows changed after the first edge into them
 (`changed_upstreams`). `keys_of_ids` finds the key a row named by id is stored at: where
 a moved row went.
+
+`decision_changes_since` and `decision_lapses_since` read a namespace's decision keys
+whose rows or records took a version, or whose live rows lapsed, since a cursor: a check
+costs the namespace's change rate, whatever number of its keys a caller watches.
 """
 
 from __future__ import annotations
@@ -19,13 +23,24 @@ from typing import Any
 from uuid import UUID
 
 from server.core import pg
+from server.core.background import gather_or_cancel
 from server.core.ch_params import chunks_multi, rendered_width
-from server.core.datetimes import as_aware_utc
+from server.core.datetimes import as_aware_utc, to_naive_utc_second
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain import code_change
+from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.delete_marks import AMEND_TRACE, MOVE_MARK, moved_from
-from server.memory.domain.upstream import Version
+from server.memory.domain.temporal_sql import served_status_sql
+from server.memory.domain.upstream import (
+    NO_UNTIL,
+    ChangeCursor,
+    DecisionChanges,
+    DecisionLapses,
+    LapseCursor,
+    Version,
+    merge_change_reads,
+)
 from server.memory.store import pg_memory
 from server.memory.store.past_time import LADDER_VERSIONS, KeyId
 from server.memory.store.rows import version_time
@@ -257,3 +272,154 @@ async def keys_of_ids(
     sql = _ID_KEYS_SQL.replace(_SCOPE, scope_and(scope, params))
     rows = await query_all_sliced(ch or _default_client(), sql, params, "ids")
     return {str(r["id"]): str(r["memory_key"]) for r in rows}
+
+
+# The decision keys of a namespace whose newest row version in [{since}, {until}) comes
+# after the cursor ({since}, {after}) in (version, key) order. PREWHERE reads the `version`
+# column of the namespace's history (the sort-key prefix narrows to the namespace;
+# `created_at`, the partition key, is kept across updates, so no partition is pruned) and
+# `memory_key` only in the granules holding a version in the window. No FINAL: a version
+# read twice names the same key. Oldest first with the key as tiebreak, so a read cut by
+# the limit resumes after its last (version, key).
+_DECISION_ROW_CHANGES_SQL = """
+        SELECT memory_key, max(version) AS newest
+        FROM loom.memory_versions
+        PREWHERE org = {org:String} AND namespace = {ns:String}
+          AND version >= {since:UInt64} AND version < {until:UInt64}
+        WHERE startsWith(memory_key, {prefix:String})
+        GROUP BY memory_key
+        HAVING (newest, memory_key) > ({since:UInt64}, {after:String})
+        ORDER BY newest ASC, memory_key ASC
+        LIMIT {limit:UInt32}
+        """
+
+# The same over the record plane (decision.record and decision.outcome write a record
+# version): the sort-key prefix (org, namespace, schema_name) holds decision records only.
+_DECISION_RECORD_CHANGES_SQL = """
+        SELECT memory_key, max(version) AS newest
+        FROM loom.memory_record_versions
+        PREWHERE org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String}
+          AND version >= {since:UInt64} AND version < {until:UInt64}
+        GROUP BY memory_key
+        HAVING (newest, memory_key) > ({since:UInt64}, {after:String})
+        ORDER BY newest ASC, memory_key ASC
+        LIMIT {limit:UInt32}
+        """
+
+_LIVE_ROW = f"tombstoned_at IS NULL AND {served_status_sql(include_duplicates=True)}"
+
+# The decision keys of a namespace whose live rows lapse (expiry, stated end or
+# invalidation) after the cursor ({at}, {after}) and before {until}: each key once, at its
+# first such lapse, oldest first with the key as tiebreak, so a read cut by the limit
+# resumes after its last (lapse, key). PREWHERE reads the namespace's decision granules
+# (`memory_type`, which the `type_skip` index prunes) and the three lapse columns;
+# `memory_key` and the state columns only in the granules holding a lapse in the window.
+# No FINAL: an older version's lapse names a key whose state then reads unchanged.
+# Nothing writes a row when `valid_to` or `invalid_at` passes (the expiry worker acts on
+# `expires_at` only), so this read, not the version history, finds those lapses.
+_DECISION_LAPSES_SQL = f"""
+        SELECT memory_key, min(t) AS first
+        FROM (
+            SELECT memory_key, arrayJoin([expires_at, valid_to, invalid_at]) AS t
+            FROM loom.memory
+            PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND memory_type = {{schema:String}}
+              AND ((expires_at >= {{at:DateTime}} AND expires_at < {{until:DateTime}})
+                   OR (valid_to >= {{at:DateTime}} AND valid_to < {{until:DateTime}})
+                   OR (invalid_at >= {{at:DateTime}} AND invalid_at < {{until:DateTime}}))
+            WHERE {_LIVE_ROW})
+        WHERE (t > {{at:DateTime}} OR (t = {{at:DateTime}} AND memory_key > {{after:String}}))
+          AND t < {{until:DateTime}}
+        GROUP BY memory_key
+        ORDER BY first ASC, memory_key ASC
+        LIMIT {{limit:UInt32}}
+        """
+
+# The earliest lapse at or after {until} among the namespace's live decision rows (no
+# FINAL, as above: an older version's lapse makes a caller look once for nothing). Each
+# column is NULL when no row has one.
+_DECISION_LAPSE_AHEAD_SQL = f"""
+        SELECT minIf(expires_at, expires_at >= {{until:DateTime}}) AS e,
+               minIf(valid_to, valid_to >= {{until:DateTime}}) AS v,
+               minIf(invalid_at, invalid_at >= {{until:DateTime}}) AS i
+        FROM loom.memory
+        PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND memory_type = {{schema:String}}
+        WHERE {_LIVE_ROW}
+        """
+
+
+async def decision_changes_since(
+    org: str,
+    namespace: str,
+    cursor: ChangeCursor,
+    *,
+    limit: int,
+    until: int = NO_UNTIL,
+    ch: _CHClient | None = None,
+) -> DecisionChanges:
+    """The decision keys whose rows or records took a version after `cursor` and below
+    `until`, each with its newest such version, oldest first, at most `limit`. The two
+    statements run concurrently, each with `limit`, and `merge_change_reads` joins them: a
+    statement is cut when it answers `limit` rows, and the answer's `frontier` is where the
+    next read starts. `limit` 0 reads nothing and answers the cursor as `frontier`."""
+    if limit <= 0:
+        return DecisionChanges([], cursor)
+    ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "since": cursor.version,
+        "after": cursor.key,
+        "until": until,
+        "limit": limit,
+    }
+    reads = await gather_or_cancel(
+        ch.query_all(_DECISION_ROW_CHANGES_SQL, params | {"prefix": f"{SCHEMA_NAME}:"}),
+        ch.query_all(_DECISION_RECORD_CHANGES_SQL, params | {"schema": SCHEMA_NAME}),
+    )
+    return merge_change_reads(
+        [
+            ([(str(r["memory_key"]), int(r["newest"])) for r in rows], len(rows) >= limit)
+            for rows in reads
+        ],
+        limit=limit,
+    )
+
+
+async def decision_lapses_since(
+    org: str,
+    namespace: str,
+    cursor: LapseCursor,
+    *,
+    until: datetime,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> DecisionLapses:
+    """The decision keys whose live rows lapse after `cursor` and before `until`, each at
+    its first such lapse, oldest first, at most `limit`; cut when it answers `limit` rows
+    (`frontier` its last (lapse, key)). Uncut, `ahead` is the earliest lapse at or after
+    `until`, read concurrently. Times are naive UTC to the second; `limit` 0 reads nothing
+    and answers the cursor as `frontier`."""
+    if limit <= 0:
+        return DecisionLapses([], cursor, None)
+    ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "schema": SCHEMA_NAME,
+        "at": to_naive_utc_second(cursor.at),
+        "after": cursor.key,
+        "until": to_naive_utc_second(until),
+        "limit": limit,
+    }
+    rows, ahead = await gather_or_cancel(
+        ch.query_all(_DECISION_LAPSES_SQL, params),
+        ch.query_all(_DECISION_LAPSE_AHEAD_SQL, params),
+    )
+    keys = [(str(r["memory_key"]), r["first"]) for r in rows]
+    if len(rows) >= limit:
+        last_key, last_at = keys[-1]
+        return DecisionLapses(keys, LapseCursor(last_at, last_key), None)
+    nexts = [t for r in ahead for t in (r["e"], r["v"], r["i"]) if t is not None]
+    return DecisionLapses(keys, None, min(nexts, default=None))

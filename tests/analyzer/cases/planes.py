@@ -1632,6 +1632,33 @@ async def _question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _decision_target_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of a decision key's state: its record history, its decision rows inside a
+    read scope, the namespaces holding an active record at it; and a namespace's decision
+    keys whose rows or records took a version after a cut cursor and below a bound, and
+    whose live rows lapse after a cut cursor."""
+    from server.memory.domain.upstream import ChangeCursor, LapseCursor
+    from server.memory.store import records, upstream_reads
+
+    scope = (
+        ReadFilters(scope="own_user", user_id="u1", session_id=None)
+        if c["narrowed"]
+        else WHOLE_NAMESPACE
+    )
+    keys = ["decision:0123456789abcdef", "decision:fedcba9876543210"]
+    await records.decision_record_history(ORG, NS, keys, ch=ch)
+    await records.decision_rows_in_scope(ORG, NS, keys, scope=scope, ch=ch)
+    await records.namespaces_holding(ORG, keys[0], ch=ch)
+    since = 1_700_000_000_000_000_000
+    await upstream_reads.decision_changes_since(
+        ORG, NS, ChangeCursor(since, keys[0]), limit=2_000, until=since + 10**12, ch=ch
+    )
+    at = _dt.datetime(2026, 1, 1)
+    await upstream_reads.decision_lapses_since(
+        ORG, NS, LapseCursor(at, keys[0]), until=at + _dt.timedelta(minutes=10), limit=2_000, ch=ch
+    )
+
+
 async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads that leave a curator pass's row out and that no other drive reaches:
     run.list's ungraded page and its count (a filled input takes the first value of
@@ -3002,6 +3029,14 @@ def cases() -> list[Case]:
     out.append(Case("run_checks.reads", "server.tasks.store.run_checks", _run_check_reads, {}))
     out.append(Case("run_intents.reads", "server.tasks.store.run_intents", _run_intent_reads, {}))
     out.append(Case("questions.reads", "server.tasks.store.questions", _question_reads, {}))
+    out.append(
+        Case(
+            "decision_targets.reads",
+            "server.memory.store.records",
+            _decision_target_reads,
+            {"narrowed": (False, True)},
+        )
+    )
     out.append(
         Case(
             "user_corrections.reads",
