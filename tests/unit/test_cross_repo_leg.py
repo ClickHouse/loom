@@ -629,6 +629,7 @@ USER_ROUTER = [
     "}",
 ]
 U_ID = contracts.route_query_keys("GET /u/{id}")
+U_SITE = '    return route().GET("/u/{id}", h::get).build();'
 
 
 def _router(members: list[str], cls: str = "UserRoutes") -> bytes:
@@ -955,6 +956,28 @@ async def test_a_java_handler_type_must_be_the_only_one_of_its_name() -> None:
             "UserHandler.show",
             [],
         ),
+        # a reference in a comment, after the verb call or inside it
+        (
+            [
+                "@Bean",
+                "RouterFunction<ServerResponse> userRouter(UserHandler h) {",
+                '  return route().GET("/u", req -> ok().build()) // UserHandler::show',
+                "      .build();",
+                "}",
+            ],
+            "UserHandler.show",
+            [],
+        ),
+        (
+            [
+                "@Bean",
+                "RouterFunction<ServerResponse> userRouter(UserHandler h) {",
+                '  return route().GET("/u", /* UserHandler::show */ req -> ok().build()).build();',
+                "}",
+            ],
+            "UserHandler.show",
+            [],
+        ),
     ],
 )
 async def test_a_java_registration_line_names_one_handler(
@@ -972,25 +995,14 @@ async def test_a_java_registration_line_names_one_handler(
     assert await _java_keys(repo, _defined(defs, target)) == want
 
 
-@pytest.mark.parametrize(
-    "lines",
-    [
-        # two `@Bean` methods in one chunk, the site in the second
-        [
-            "  @Bean RouterFunction<ServerResponse> userRouter(UserHandler h) {",
-            '    return route().GET("/u", h::get).build(); }',
-            "  @Bean RouterFunction<ServerResponse> orderRouter(OrderHandler h) {",
-            '    return route().GET("/o", h::list).build(); }',
-        ],
-        # a Javadoc that names the variable: three matches of the count pattern
-        [
-            "  /** @param h the UserHandler h */",
-            "  @Bean RouterFunction<ServerResponse> r(OrderHandler h) {",
-            '    return route().GET("/o", h::list).build(); }',
-        ],
-    ],
-)
-async def test_a_java_variable_named_twice_in_its_chunk_links_nothing(lines: list[str]) -> None:
+async def test_a_java_variable_named_twice_in_its_chunk_links_nothing() -> None:
+    # two `@Bean` methods in one chunk, the site in the second
+    lines = [
+        "  @Bean RouterFunction<ServerResponse> userRouter(UserHandler h) {",
+        '    return route().GET("/u", h::get).build(); }',
+        "  @Bean RouterFunction<ServerResponse> orderRouter(OrderHandler h) {",
+        '    return route().GET("/o", h::list).build(); }',
+    ]
     path = f"{JAVA_WEB}/UserRoutes.java"
     files = {
         f"{JAVA_WEB}/UserHandler.java": _handler("UserHandler", "list"),
@@ -1007,6 +1019,54 @@ async def test_a_java_variable_named_twice_in_its_chunk_links_nothing(lines: lis
     assert await _java_keys(repo, _defined(defs, "OrderHandler.list")) == (
         contracts.route_query_keys("GET /o")
     )
+
+
+@pytest.mark.parametrize(
+    ("lines", "linked"),
+    [
+        # a Javadoc that names the variable, on one line, or over three lines with a `{`
+        # that would otherwise end the parameters
+        (
+            [
+                "  /** @param h the UserHandler h */",
+                "  @Bean RouterFunction<ServerResponse> r(OrderHandler h) {",
+                '    return route().GET("/o", h::list).build(); }',
+            ],
+            "OrderHandler.list",
+        ),
+        (
+            [
+                "  /**",
+                "   * Routes of {@link UserHandler}: UserHandler h",
+                "   */",
+                "  @Bean RouterFunction<ServerResponse> r(OrderHandler h) {",
+                '    return route().GET("/o", h::list).build(); }',
+            ],
+            "OrderHandler.list",
+        ),
+        # a line comment that names a parameter the method does not have: `h` is a field
+        (
+            [
+                "  @Bean // UserHandler h",
+                "  RouterFunction<ServerResponse> r() {",
+                '    return route().GET("/o", h::list).build(); }',
+            ],
+            None,
+        ),
+    ],
+)
+async def test_a_java_comment_declares_no_variable(lines: list[str], linked: str | None) -> None:
+    path = f"{JAVA_WEB}/UserRoutes.java"
+    files = {
+        f"{JAVA_WEB}/UserHandler.java": _handler("UserHandler", "list"),
+        f"{JAVA_WEB}/OrderHandler.java": _handler("OrderHandler", "list"),
+    }
+    repo, defs = _java_namespace(files)
+    repo.sites = [_route(path, len(lines), "GET /o", FUNCTIONAL_CONFIDENCE)]
+    repo.chunks = [_chunk(path, 1, lines)]
+    for target in ("UserHandler.list", "OrderHandler.list"):
+        want = contracts.route_query_keys("GET /o") if target == linked else []
+        assert await _java_keys(repo, _defined(defs, target)) == want
 
 
 @pytest.mark.parametrize(
@@ -1049,21 +1109,27 @@ async def test_a_later_piece_of_a_split_java_method_reads_no_variable(
 
 
 @pytest.mark.parametrize(
-    "lines",
+    ("lines", "keys"),
     [
-        ["UserHandler<" * (2**20 // 12)],
-        ["UserHandler<" * (2**20 // 12), '    return route().GET("/u/{id}", h::get).build();'],
-        ["UserHandler h " * (2**20 // 14), '    return route().GET("/u/{id}", h::get).build();'],
+        (["UserHandler<" * (2**20 // 12)], []),
+        # the run is the parameter text, before the method's `{`
+        (["UserHandler<" * (2**20 // 12) + " {", U_SITE], []),
+        (["UserHandler h " * (2**20 // 14) + " {", U_SITE], []),
+        # linked only once the declaration pattern has read past the run, and the count
+        # pattern over it
+        (["UserHandler<" * (2**20 // 12) + " UserHandler h) {", U_SITE], U_ID),
     ],
-    ids=["site-line", "type-run-above", "declarations-above"],
+    ids=["site-line", "type-run-above", "declarations-above", "declaration-after-the-run"],
 )
-async def test_a_megabyte_java_chunk_reads_in_linear_time(lines: list[str]) -> None:
+async def test_a_megabyte_java_chunk_reads_in_linear_time(
+    lines: list[str], keys: list[str]
+) -> None:
     path = f"{JAVA_WEB}/UserRoutes.java"
     repo, defs = _java_namespace({f"{JAVA_WEB}/UserHandler.java": _handler("UserHandler", "get")})
     repo.sites = [_route(path, len(lines), "GET /u/{id}", FUNCTIONAL_CONFIDENCE)]
     repo.chunks = [_chunk(path, 1, lines)]
     started = time.perf_counter()
-    assert await _java_keys(repo, _defined(defs, "UserHandler.get")) == []
+    assert await _java_keys(repo, _defined(defs, "UserHandler.get")) == keys
     assert time.perf_counter() - started < 1.0
 
 

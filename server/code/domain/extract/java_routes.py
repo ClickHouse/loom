@@ -260,7 +260,8 @@ _LINKS: dict[tuple[str, int], str] = {
 _DECLARING = frozenset({"inferred_parameters", "type_pattern", "record_pattern_component"})
 # The walk's stack entries: a flow position; a routes argument, which may also be a builder
 # lambda; an expression statement of a builder lambda; one call of a read chain; a route
-# predicate
+# predicate. An entry is (kind, node, prefix, role_or_param), the last the link's role or
+# the builder lambda's parameter, and '' for the other kinds
 _FLOW, _ROUTES, _BUILDER, _LINK, _PREDICATE = "flow", "routes", "builder", "link", "predicate"
 
 
@@ -632,13 +633,13 @@ class _RouterWalk:
             return
         self.scope, self.shadowed = scope, _declared(method, self.source)
         stack: list[tuple[str, Any, str, str]] = [(_FLOW, flow, "", "")]
-        for kind, node, prefix, extra in self.out.each(_popping(stack)):
+        for kind, node, prefix, role_or_param in self.out.each(_popping(stack)):
             if kind == _LINK:
-                self._link(node, prefix, extra, stack)
+                self._link(node, prefix, role_or_param, stack)
             elif kind == _PREDICATE:
                 self._route_predicate(node, prefix)
             else:
-                self._flow(kind, node, prefix, extra, stack)
+                self._flow(kind, node, prefix, role_or_param, stack)
 
     def _returned(self, block: Any) -> Any:
         """The expression of a block's one own `return` statement; None when the

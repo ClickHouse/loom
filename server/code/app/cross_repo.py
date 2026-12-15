@@ -88,6 +88,9 @@ _IDL_LANGS = frozenset({"proto", "thrift", "graphql"})
 _IDL_KINDS = ("struct", "enum", "interface", "union", "type")
 # A string literal on one line: a route's path is no handler name.
 _QUOTED = re.compile(r"""'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\\n]|\\.)*`""")
+# Java text that is no code: a string literal on one line, or a comment, a block comment
+# read across lines, so a method reference in either names no handler
+_JAVA_NOT_CODE = re.compile(rf"{_QUOTED.pattern}|//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)")
 # A character of a Java type argument list one level deep: no run of it crosses a bracket,
 # a brace, a parenthesis, `;` or `=`, so a declaration search reads each run once
 _TYPE_ARG = r"[^;{}()=<>]"
@@ -472,26 +475,28 @@ def _java_passes(name: str, owners: Collection[str]) -> Callable[[str, Sequence[
     innermost type of each `.java` target of that name whose owner names one type in the
     namespace). Called with the site's verb (the first word of its facet name), the lines
     of its chunk from the chunk's first line through the site's line, and whether that
-    chunk opens its method. The site's line, string literals removed, must hold exactly
-    one method reference and one call of the verb, since another call of it may be a
-    registration the walk gave up; the reference must follow that call, as an argument of
-    it or of the call whose argument holds it; and it must name `name` with a qualifier
-    that is an owner (`UserHandler::list`) or a parameter of the registering method
-    declared with an owner's type (`UserHandler h` … `h::list`), which the chunk names
-    after a type-like word nowhere else before the reference. The parameters are the text
-    before the first `{` of a chunk that opens its method. A declaration in the method's
-    body is not read: a loop or `catch` variable, a lambda parameter or a block's local
-    may be out of scope at the reference, where a field of another type has its name. A
-    bare word, a call, `this`, a reference through a field or a local, a variable named
-    twice, a variable in a later piece of a method split for its size, and every other
-    line pass nothing."""
+    chunk opens its method. The chunk is read with its string literals and comments
+    removed. The site's line must hold exactly one method reference and one call of the
+    verb, since another call of it may be a registration the walk gave up; the reference
+    must follow that call, as an argument of it or of the call whose argument holds it;
+    and it must name `name` with a qualifier that is an owner (`UserHandler::list`) or a
+    parameter of the registering method declared with an owner's type (`UserHandler h` …
+    `h::list`), which the chunk names after a type-like word nowhere else before the
+    reference. The parameters are the text before the first `{` of a chunk that opens its
+    method. A declaration in the method's body is not read: a loop or `catch` variable, a
+    lambda parameter or a block's local may be out of scope at the reference, where a
+    field of another type has its name. A bare word, a call, `this`, a reference through a
+    field or a local, a variable named twice, a variable in a later piece of a method
+    split for its size, and every other line pass nothing."""
     if not owners:  # an empty alternation would match a declaration of any type
         return lambda _verb, _lines, _opens: False
     reference = re.compile(rf"(?<![\w$.])([A-Za-z_$][\w$]*)\s*::\s*{re.escape(name)}(?![\w$])")
     types = "|".join(re.escape(o) for o in sorted(owners))
 
     def passes(verb: str, lines: Sequence[str], opens: bool) -> bool:
-        line = _QUOTED.sub("", lines[-1]) if lines else ""
+        if not lines:
+            return False
+        *above, line = _JAVA_NOT_CODE.sub(_as_space, "".join(lines)).split("\n")[: len(lines)]
         calls = list(islice(re.finditer(rf"(?<![\w$]){re.escape(verb)}\s*\(", line), 2))
         ref = reference.search(line) if line.count("::") == 1 else None
         if (
@@ -504,7 +509,7 @@ def _java_passes(name: str, owners: Collection[str]) -> Callable[[str, Sequence[
         var = ref[1]
         if var in owners:
             return True
-        before = _QUOTED.sub("", "".join(lines[:-1])) + line[: ref.start()]
+        before = "\n".join([*above, line[: ref.start()]])
         params, brace, _ = before.partition("{")
         # `this` spells no type, even as a receiver parameter; a later piece of a split
         # method, or text with no `{`, shows no parameter list
@@ -518,6 +523,12 @@ def _java_passes(name: str, owners: Collection[str]) -> Callable[[str, Sequence[
         return declared.search(params) is not None and len(list(islice(named, 2))) == 1
 
     return passes
+
+
+def _as_space(removed: re.Match[str]) -> str:
+    """What Java reads a removed literal or comment as: whitespace, keeping its line
+    breaks, so the lines around it keep their numbers and no two words join."""
+    return "\n" * removed[0].count("\n") or " "
 
 
 def _an_argument(between: str) -> bool:
