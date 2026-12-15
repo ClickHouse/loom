@@ -3617,7 +3617,7 @@ module ClickHouse
           call_op("run.grade", body, fields, request_options)
         end
 
-        # `run.intent` (writer, writes, Idempotency-Key, experimental).
+        # `run.intent` (writer, Idempotency-Key, experimental).
         # Record what a run is changing (files, symbols, a diff) and hear of the other active
         # Required: org, namespace.
         def intent(body = nil, request_options: nil, **fields)
