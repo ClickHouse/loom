@@ -623,8 +623,8 @@ async def test_ops_capabilities_lists_every_served_op_with_fields_role_budget_an
     )
     assert by["memory.set"].budget_p99_ms == 250 and by["memory.set"].required_role == "WRITER"
     assert (
-        by["code.search"].mcp_tier == "code" and by["memory.pin"].mcp_tier == "core"
-    )  # pin is core
+        by["code.search"].mcp_tier == "code" and by["blacklist.add"].mcp_tier == "core"
+    )  # blacklist.add is core
     assert all(o.request_fields == sorted(o.request_fields) for o in out.ops)
     assert out.consumer_field == "consumer"
     assert op.required_role.name == "VIEWER" and op.skip_namespace_authz and op.idempotent

@@ -226,13 +226,11 @@ _MCP_CODE_CORE_OPS: frozenset[str] = frozenset(
 # runs through loom_op, since each listed tool is read on every turn.
 _MCP_CORE_OPS: frozenset[str] = frozenset(
     {
-        # Save, revise, forget, keep: the belief-revision verbs.
+        # Save, revise, forget, keep: the belief-revision verbs. Keep is
+        # memory.set with `pinned=true`, the save memory.pin makes; memory.pin
+        # and memory.lock run through loom_op, since agents seldom call them and
+        # their tools cost ~1.4k tokens on every turn.
         "memory.set",
-        # The standing-memory verb: a pinned fact is never evicted by a later
-        # conflicting write. Its description names memory.set as the default
-        # save and pin as the exception, or a model routes every 'remember X'
-        # to it.
-        "memory.pin",
         "memory.update",
         "memory.delete",
         # Refuse: the in-band "never remember X" consent verb.
@@ -241,8 +239,6 @@ _MCP_CORE_OPS: frozenset[str] = frozenset(
         # (memory.history) and a write over many rows (memory.apply) run through
         # loom_op: their schemas are large and agents seldom call them.
         "memory.get",
-        # The per-row lock an agent controls, beside pin and refuse.
-        "memory.lock",
         # One-call task-context loader.
         "context.pack",
     }

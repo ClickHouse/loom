@@ -1701,7 +1701,7 @@ List memory keys under this identity, optionally filtered.
 
 Lock one row, refusing a changed source with retryable 503 `ADMISSION_CONTENDED` without writing a memory version; read the current row before retrying.
 
-`POST /v1/memory.lock` · MCP `loom_memory_lock` · role `writer` · write · audited
+`POST /v1/memory.lock` · MCP `loom_memory_lock` · role `writer` · write · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1874,7 +1874,7 @@ The owner's view of their memory: what they own, who read it, how it was used.
 
 WHAT: Save a standing fact and protect it.
 
-`POST /v1/memory.pin` · MCP `loom_memory_pin` · role `writer` · idempotent
+`POST /v1/memory.pin` · MCP `loom_memory_pin` · role `writer` · idempotent · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

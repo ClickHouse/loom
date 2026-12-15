@@ -12,10 +12,14 @@ FIXTURE = Path("bench/fixtures/op_planning_tasks.jsonl")
 
 
 def _tools(settings_override) -> dict[str, dict]:
-    """The `all` listing plus the two ops the fixture's gold names that no listing
+    """The `all` listing plus the ops the fixture's gold names that no listing
     carries but MCP calls by name, as `--with-tool` adds them."""
     settings_override(mcp_toolset="all")
-    tools = B.load_tools("all", "compact", with_tools=("memory.apply", "memory.history"))
+    tools = B.load_tools(
+        "all",
+        "compact",
+        with_tools=("memory.apply", "memory.history", "memory.pin", "memory.lock"),
+    )
     return {x["name"]: x["input_schema"] for x in tools}
 
 
@@ -490,8 +494,8 @@ def test_archetype_cohort_is_the_tasks_a_toolset_lists_every_gold_tool_of(
     )
     assert {"loom_code_bisect_candidates", "loom_code_pr_check", "loom_code_rename_plan"} <= coding
     assert {t["name"] for t in B.load_tools("coding", "standard", "on")} == coding
-    # 8 ops + loom_search, loom_activate, loom_op
-    assert len(B.load_tools("core", "standard", "off")) == 11
+    # 6 ops + loom_search, loom_activate, loom_op
+    assert len(B.load_tools("core", "standard", "off")) == 9
     # the summary names the arm's settings
     res = {
         "model": "m",

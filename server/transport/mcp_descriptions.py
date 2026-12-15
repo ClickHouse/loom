@@ -102,7 +102,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "one call per fact.\n\n"
         "**Don't search before saving.** A stated fact is a write; the server dedups. "
         + revision_policy("memory.update")
-        + "\n\n**Other writes:** memory.pin guards a fact from later conflicting "
+        + "\n\n**Other writes:** `pinned=true` keeps a fact over later conflicting "
         "writes, memory.lock from change or deletion; memory.apply changes many.\n\n"
         "**Auto-tag** scope words: billing → tags=['billing']. " + REPOSITORY_MEMORY_TAGS + "\n\n"
         "Do NOT save questions, code help, world knowledge, acknowledgements, "

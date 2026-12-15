@@ -171,7 +171,7 @@ def test_coding_listing_is_its_roster_plus_the_code_tools_regardless_of_the_flag
         assert {TOOL_TO_OP[n] for n in names - SYNTHETIC} == _MCP_CODING_OPS | _MCP_CODE_CORE_OPS
     # what the census found no coding client calling is not listed …
     core_only = _names(_listing("core", True)) - _names(_listing("coding", True))
-    assert {"loom_memory_lock", "loom_memory_pin", "loom_blacklist_add"} <= core_only
+    assert "loom_blacklist_add" in core_only
     # … and every one of those stays callable by name (the transport reads the
     # registry, not the roster)
     assert all(
@@ -257,7 +257,7 @@ def test_coding_descriptions_derive_from_the_core_texts():
     # the core tier does not see the coding texts
     core = {t["name"]: t for t in _listing("core", True)}
     assert _shown(core, "core", "loom_memory_set", TOOL_DESCRIPTIONS["memory.set"])
-    assert _shown(core, "core", "loom_memory_pin", TOOL_DESCRIPTIONS["memory.pin"])
+    assert _shown(core, "core", "loom_memory_update", TOOL_DESCRIPTIONS["memory.update"])
 
 
 def test_activation_triggers_are_one_list_on_both_tiers():
@@ -329,8 +329,9 @@ def test_catalogue_carries_the_toolset_membership():
         assert f["toolsets"] == op_toolsets(op.name)
     # ops.capabilities: `toolsets` per op, additive beside mcp_tier
     snap = capability_snapshot()["ops"]
-    assert snap["memory.pin"]["toolsets"] == ["all", "core"]
-    assert snap["memory.pin"]["mcp_tier"] == "core"
+    assert snap["blacklist.add"]["toolsets"] == ["all", "core"]
+    assert snap["blacklist.add"]["mcp_tier"] == "core"
+    assert snap["memory.pin"]["toolsets"] == [] and snap["memory.pin"]["mcp_tier"] == "extended"
     assert snap["memory.search"]["toolsets"] == ["assistant"]
     from server.code.api.models_status import CodeIndexStatusOutput
     from server.code.app.index_status import code_op_catalogue

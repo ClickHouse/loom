@@ -1144,8 +1144,7 @@ def test_marked_fields_are_unlisted_but_still_accepted():
     for op_name, names in keep.items():
         props = set(listed[OPS[op_name].mcp_tool_name]["inputSchema"]["properties"])
         assert names <= props, (op_name, names - props)
-    # memory.pin forces pinned on; memory.set (same model) still lists it
-    assert "pinned" not in listed["loom_memory_pin"]["inputSchema"]["properties"]
+    # a standing fact is memory.set with `pinned`
     assert "pinned" in listed["loom_memory_set"]["inputSchema"]["properties"]
 
 
