@@ -25,7 +25,8 @@ import { trimTrailingSlashes } from "./slashes.js";
 
 /** A credential fetched per request, e.g. a bot's renewing token. */
 export interface TokenProvider {
-  /** The token to send; a fresh one when `refused` is the token the server just answered 401 to. */
+  /** The token to send; a fresh one when `refused` is the token the server just answered 401 to.
+   *  It is sent with its ends trimmed and must be printable ASCII. */
   token(refused?: string): string | Promise<string>;
   /** The token in hand, without fetching; undefined before the first. */
   current?(): string | undefined;

@@ -2134,7 +2134,8 @@ call begins one, and `DELETE /mcp` or the `mcp_session_run_sweep` worker closes
 it (see [MCP](../reference/mcp.md)). A call is run-scoped when its op takes a
 `run_id` (`run.*` and `code.*` apart), or when it is a read that writes a
 [read receipt](../architecture/read-receipts.md), so a session that only reads
-documents has a run too. A write that names no run carries the session's run
+documents has a run too. The startup recall an `initialize` makes begins none, so a
+connection that never calls a tool has no run. A write that names no run carries the session's run
 (`working_memory.*` and `conversation.update` apart, where `run_id` scopes or
 binds the row, and `session.brief_save`, where it names the run whose summary the save
 fills), and a read is labelled with it: its receipts, its request

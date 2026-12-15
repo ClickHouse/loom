@@ -42,7 +42,11 @@ from server.core.ttl_cache import TtlCache
 from server.identity.app.caller_home import home_namespace, search_home
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.budgets import request_time_left_s
-from server.observability.consumer import ASSISTANT_CONSUMER, bind_current_consumer
+from server.observability.consumer import (
+    ASSISTANT_CONSUMER,
+    bind_current_consumer,
+    startup_recall,
+)
 from server.observability.ledger import required_call_exit, run_id_of
 from server.observability.run_context import claimed_run
 from server.operations.base import Operation
@@ -627,6 +631,10 @@ def _stamp_session_run(
         from server.auth.context import current_auth
 
         if not defaults or not _mcp_runs.takes_run(op):
+            return None, False
+        # The startup recall reads for the session before it does anything, so a
+        # connection that never calls a tool opens no run.
+        if startup_recall():
             return None, False
         # An investigation's reads are not the work of a run: an assistant call's session
         # opens none.

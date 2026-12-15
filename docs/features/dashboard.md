@@ -900,16 +900,16 @@ copies the memory. **Edit** and **Delete** are available on a row the reader wro
 [a repository's members write its team rows](../guides/tokens-and-grants.md#namespace-access).
 On another member's row, and for **Pin and decide** (**Unpin**), **This helped** and
 **This misled**, they read "Needs maintainer on acme/shop. A maintainer of it can grant
-that." A maintainer has all of them. **Verify**, **Still true**, **Stewardship…**,
-**Apply everywhere**, **Copy to…**, **Lock…**, sharing, **Rename**, **Runs that read
-this**, **Report a problem…**, **Mark as wrong…**, **Amend**, **Redact**, a version's
-**Bring back**, **Restore**, **Schema check**, settling an upstream change and adding,
-removing or re-pointing a link are not offered there. Deciding a trunk row says it "is
-served before an edit of its files and in searches from a checkout, not at session
-start." A decision read from a pull request's description cites it as
-`pr:<host>/<owner>/<name>#<number>`: the drawer's **Cited source** links to the pull
-request (`/pull/<number>` on GitHub, `/pulls/<number>` on another host) and shows the
-decision's quote under it.
+that." A maintainer has all of them. **Verify**, **Confirm**, **Withdraw my confirmation**,
+**Still true**, **Stewardship…**, **Apply everywhere**, **Copy to…**, **Lock…**,
+sharing, **Rename**, **Runs that read this**, **Report a problem…**,
+**Mark as wrong…**, **Amend**, **Redact**, a version's **Bring back**, **Restore**,
+**Schema check**, settling an upstream change and adding, removing or re-pointing a link
+are not offered there. Deciding a trunk row says it "is served before an edit of its
+files and in searches from a checkout, not at session start." A decision read from a
+pull request's description cites it as `pr:<host>/<owner>/<name>#<number>`: the
+drawer's **Cited source** links to the pull request (`/pull/<number>` on GitHub,
+`/pulls/<number>` on another host) and shows the decision's quote under it.
 
 Two address keys set the list on any Memories page. `stage=proposed` selects **Status →
 Undecided**, and `tag=<tag>` puts `tag:<tag>` in the search, as in
