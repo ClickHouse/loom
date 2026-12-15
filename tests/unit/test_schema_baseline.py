@@ -307,6 +307,7 @@ def test_the_journal_files() -> None:
         "249_code_repair_done.sql",
         "250_document_removals.sql",
         "251_control_state.sql",
+        "252_code_seed_publication_gate.sql",
     ]
 
 

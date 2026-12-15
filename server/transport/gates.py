@@ -559,6 +559,7 @@ async def _readable(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
     verdicts = await asyncio.gather(*(row_reach(org, ns, Role.VIEWER) for org, ns in pairs))
     return [pair for pair, ok in zip(pairs, verdicts, strict=True) if ok]
 
+
 async def _end_with_instead(
     op: Operation, refusal: PermissionError, auth: AuthInfo, target: Target
 ) -> None:

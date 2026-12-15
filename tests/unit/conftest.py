@@ -913,6 +913,7 @@ def _seeding_read_stubbed(request: pytest.FixtureRequest) -> Iterator[None]:
     yield
     common.seeding_each = real
 
+
 @pytest.fixture(autouse=True)
 def _one_clickhouse_server() -> Iterator[None]:
     """Each test starts as a process on one ClickHouse server, whose listing is read: no

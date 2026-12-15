@@ -21,11 +21,13 @@ class FakeControlState:
         hit = self.docs.get(key)
         return None if hit is None else Versioned(key, hit[0], hit[1], "", copy.deepcopy(hit[2]))
 
-    async def read_prefix(self, prefix: str, *, limit: int | None = None) -> list[Versioned]:
+    async def read_prefix(
+        self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+    ) -> list[Versioned]:
         out = [
             Versioned(k, rev, gen, "", copy.deepcopy(body))
             for k, (rev, gen, body) in sorted(self.docs.items())
-            if k.startswith(prefix)
+            if k.startswith(prefix) and (after_key is None or k > after_key)
         ]
         return out if limit is None else out[:limit]
 
