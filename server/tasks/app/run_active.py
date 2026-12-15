@@ -5,7 +5,8 @@ and, by repository, the presence of the active runs of other namespaces.
 One read of `loom.run_state` by the namespaces' key prefix answers the candidate rows,
 newest activity first. With `pr_number`, the candidates are instead the runs linked to
 that pull request (`run_links.for_prs`), each tiered by the presence its link carries, as
-a code answer tiers a linked run, and their live-state rows are read by run. With `repos`
+a code answer tiers a linked run, and their live-state rows are read by run; one shown as
+presence stays listed only while its live state still chooses presence. With `repos`
 or `my_repos`, a second read answers the active runs of every other namespace in those
 repositories whose person chose presence, for each repository the caller maintains (or
 reads, under `LOOM_RUN_PRESENCE_SCOPE=readers`); each is tiered as soon as it is read
@@ -66,6 +67,7 @@ from server.tasks.domain.run_states import (
     Waits,
     check_summaries,
     check_summary_views,
+    known_presence,
     oldest_question,
     state_of,
 )
@@ -237,12 +239,12 @@ async def _linked_rows(input: RunActiveInput, plan: _Plan, scope: PresenceScope)
     (`linked_runs.link_tiers`), read by run whatever their status; a run whose row has
     expired is built from its links (`_from_links`). The task, client and actor filters
     apply as the fleet read binds them. A run in a namespace the caller reads is kept
-    whole, and one it sees as presence as `_found` keeps it, unless the call filters by
-    `task_id`, which presence does not show; any other run is left out and not counted.
-    Of a repository whose code namespace the caller may not read, only the runs that
-    named the pull request themselves are linked to it: the resolver links the others
-    from that repository's PR history, which would tell the caller its pull requests, as
-    `run.get` keeps from it."""
+    whole, and one it sees as presence as `_found` keeps it while its live state still
+    chooses presence, unless the call filters by `task_id`, which presence does not show;
+    any other run is left out and not counted. Of a repository whose code namespace the
+    caller may not read, only the runs that named the pull request themselves are linked
+    to it: the resolver links the others from that repository's PR history, which would
+    tell the caller its pull requests, as `run.get` keeps from it."""
     org, repo = input.org, plan.pr_repo
     links, code_ns = await asyncio.gather(
         run_links.for_prs(org, repo.repo_id, [input.pr_number]),
@@ -261,18 +263,28 @@ async def _linked_rows(input: RunActiveInput, plan: _Plan, scope: PresenceScope)
     states = await state_store.states_of(get_client(), org, list(linked))
     stored = {_pair(row): row for row in states}
     rows = [stored.get(pair) or _from_links(link, repo) for pair, link in linked.items()]
-    return _found([row for row in rows if _passes_filters(row, input, plan)], tiers, False)
+    # A link keeps the presence its run had when it was written, and a begin since may
+    # have turned it off: a run is shown as presence only while its live state says `on`,
+    # as the repository's presence read requires.
+    kept = [
+        row
+        for row in rows
+        if (tiers[_pair(row)] is Tier.FULL or known_presence(row.get("presence")) == "on")
+        and _passes_filters(row, input, plan)
+    ]
+    return _found(kept, tiers, False)
 
 
 def _from_links(link: Mapping[str, Any], repo: RepoRef) -> RunStateRow:
     """The live-state row of a linked run that has none, in the pull request's
-    repository: its person and client as its links on the pull request hold them. Its
-    run row gives its identity, status and times; it has no live signal."""
+    repository: its person, client and presence as its links on the pull request hold
+    them. Its run row gives its identity, status and times; it has no live signal."""
     return {
         "namespace": str(link["namespace"]),
         "run_id": str(link["run_id"]),
         "actor": str(link.get("link_actor") or ""),
         "client": str(link.get("link_client") or ""),
+        "presence": known_presence(link.get("link_presence")),
         "repo_id": repo.repo_id,
         "repo_name": repo.name,
     }

@@ -548,8 +548,10 @@ runs = await agent.run.active(
   listed with `presence_only` true when the caller may see its presence on the pull
   request ([linked-run presence](#linked-run-presence)), with the presence fields of
   [who sees a run](#who-sees-a-run). A closed one is not listed: its presence is in the
-  code answers, which show no branch, state or intents of it. Any other is left out and
-  not counted, so an empty list says nothing about it. A call with `task_id` lists no
+  code answers, which show no branch, state or intents of it. Nor is one begun again
+  since with `presence: off` or off the record, which the repository's presence does not
+  show either. Any other is left out and not counted, so an empty list says nothing
+  about it. A call with `task_id` lists no
   presence row: presence does not show a run's task.
 - **Closed runs.** The runs are filtered as any `run.active` call is: active runs only by
   default, and with `closed_within_seconds` also the runs you read that closed in up to

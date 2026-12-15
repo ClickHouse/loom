@@ -993,6 +993,25 @@ async def test_a_pull_request_filtered_by_task_lists_no_presence(
 
 
 @pytest.mark.asyncio
+async def test_a_pull_requests_run_begun_again_without_presence_shows_none(
+    monkeypatch: pytest.MonkeyPatch, grants: _Grants
+) -> None:
+    """Ben's run reported the pull request with presence on and was begun again with it
+    off: its link still says `on`, its live state `off`. A maintainer who cannot read it
+    gets no row and reads no run row of it, as the repository's presence read, which
+    selects `presence = 'on'`, shows it nothing. A reader of its namespace lists it whole."""
+    grants.admin = {CODE_NS}
+    hushed = _theirs(presence="off")
+    _linked(monkeypatch, [_link(hushed)])
+    ch = _install(monkeypatch, [hushed])
+    out = await _active(repos=["acme/api"], pr_number=PR)
+    assert out.runs == [] and not ch.statements("FROM loom.agent_runs FINAL")
+    grants.unread.discard("other")
+    out = await _active(repos=["acme/api"], pr_number=PR)
+    assert [(r.run_id, r.presence_only) for r in out.runs] == [("ben-run", False)]
+
+
+@pytest.mark.asyncio
 async def test_a_repository_that_names_no_id_reads_no_link(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -23,9 +23,9 @@ Code, Codex, a run of the Loom plugins, a workload agent) or with its output pip
 remembers nothing. `--remember` and `--no-remember` decide either way.
 
 Each pull request is printed under its module with its stored review brief's headline,
-the runs linked to it that you read in full, and those whose presence you see as a
-maintainer of the repository, with their checks and "Details hidden" (the linked runs
-past the server's bounds are counted), its decisions and its runs' checks. Any other run
+the runs linked to it that you read in full, and those whose presence you see (by
+default as a maintainer of the repository), with their checks and "Details hidden" (the
+linked runs past the server's bounds are counted), its decisions and its runs' checks. Any other run
 is not shown or counted. A part of the answer that could not be read is named on
 standard error.
 `--json` prints the server's answer as served.

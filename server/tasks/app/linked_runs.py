@@ -287,7 +287,7 @@ def _requirements(
     that the presence read takes (`requirement_ids`)."""
     if tier is Tier.FULL:
         return requirement_views(head.get("requirements"), checks)
-    ids = [str(rid) for rid in head.get("requirement_ids") or ()]
+    ids = [str(rid) for rid in head["requirement_ids"]]
     covered = coverage(ids, checks)
     return [{"id": rid, "covered": covered[rid]} for rid in ids]
 

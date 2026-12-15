@@ -713,9 +713,13 @@ fleet read's other steps ([the fleet read](#the-fleet-read)):
    names do not narrow the list.
 3. `states_of` reads the live-state rows of the remaining pairs by key, whatever their
    status. A run with no row (it expired 30 days after the run's last write, or the
-   server opened the run and never wrote one) is built from its link group: person and
-   client from `link_actor` and `link_client`, the repository from the call; the run
-   row's status, times and identity, read with `LINKED_HEAD_COLUMNS`, give the rest.
+   server opened the run and never wrote one) is built from its link group: person,
+   client and presence from `link_actor`, `link_client` and `link_presence`, the
+   repository from the call; the run row's status, times and identity, read with
+   `LINKED_HEAD_COLUMNS`, give the rest. A run at PRESENCE whose row says `presence`
+   `off` is dropped and not counted: a link keeps the presence of the run when it was
+   written, and a `run.begin` since, with `presence: off` or off the record, turns the
+   run's presence off, as the repository's presence read (`presence = 'on'`) sees it.
    The task, client and actor filters, which the fleet read binds in SQL, apply to
    these rows in Python. A run at PRESENCE then keeps its `PRESENCE_STATE_COLUMNS`
    alone, with its `WAIT_KEYS` kept apart for the waits read, its run row is read with
@@ -1355,7 +1359,8 @@ by answerer would need a user predicate over decision records that no step has y
   person, client or presence.
 - `run.active` with `pr_number` lists a linked run in full only from a namespace the
   caller reads, as presence only at its tier in the pull request's repository by the
-  presence its link carries, and never as presence under a `task_id` filter; of a
+  presence its link carries and while its live state still says `on`, and never as
+  presence under a `task_id` filter; of a
   repository whose code namespace the caller does not read, only a run that named the
   pull request itself.
 - A code answer lists a linked run in full only to a reader of the run's namespace, as
@@ -1407,7 +1412,8 @@ by answerer would need a user predicate over decision records that no step has y
   `linked_runs`, `linked_runs_in` (the runs a code answer lists), `record_trailers`,
   `mirror_trailers`, `resolve_pending`.
 - `server/tasks/app/linked_runs.py` — `views_for_links`, the one builder of a
-  `LinkedRun`, and `_tiers`, its tiers by link;
+  `LinkedRun`, and `link_tiers`, its tiers by link, which `run.active` with `pr_number`
+  also calls;
   `server/tasks/store/runs.py` — `LINKED_PRESENCE_HEAD_COLUMNS`.
 - `server/code/app/review_brief.py` — `_run_rows`, the rationale's `run_rows`.
 - `server/code/app/why.py` — `handle_code_why`, `ledger_horizon`, `ledger_start`,
