@@ -68,6 +68,10 @@ EXEMPT: dict[str, str] = {
         "is that namespace's, naming only an address here"
     ),
     "loom.document_link_targets": "the reverse index of loom.document_links, filled by its view",
+    "loom.decision_sources": (
+        "an edge belongs to a decision with the matching memory id, whose rows the lookup "
+        "reads; the cited namespace identifies the document on that edge"
+    ),
     "loom.namespace_snapshots": "counts and the source name of a snapshot; its payload is never stored",
     "loom.llm_response_cache": _DERIVED,
     "loom.code_answers": "an answer cache kept with its index's retired registry row; the memory rows it quotes are read",
