@@ -386,18 +386,21 @@ module ClickHouse
       end
 
       # A base URL no request can be sent to builds no client: one URI() refuses, or one
-      # that is no http or https URL with a host. The message holds no part of the value.
-      # Raised after the rescue has ended: URI()'s error, whose message quotes the whole
-      # string, is then not its cause.
+      # that is no http or https URL with a host. Neither does one Logging.server_shown
+      # cannot show: an "@" is left once its user information is cut, and an "@" in a path
+      # is written %40. The message holds no part of the value. Raised after the rescue
+      # has ended, so the error has no cause.
       def check_base_url
         uri = begin
           URI(@base_url)
         rescue URI::InvalidURIError
           nil
         end
-        return if uri.is_a?(URI::HTTP) && !uri.host.to_s.empty?
+        refusal = "Client: base_url must be an http(s) URL with a host"
+        raise ArgumentError, refusal unless uri.is_a?(URI::HTTP) && !uri.host.to_s.empty?
+        return unless Logging.server_shown(@base_url) == Logging::SERVER_PLACEHOLDER
 
-        raise ArgumentError, "Client: base_url must be an http(s) URL with a host"
+        raise ArgumentError, "#{refusal}; an @ in its path is written %40"
       end
 
       # The credential, first found wins: the token_provider: argument, the api_key:
@@ -574,8 +577,8 @@ module ClickHouse
       end
 
       # Where +op+ is posted. The base URL parsed when the client was built, so an address
-      # URI() refuses here is refused for the op name; the error names the op alone and has
-      # no cause, because URI()'s own message quotes the base URL.
+      # URI() refuses here is refused for the op name. Raised with no cause, so the op name
+      # is all the error names.
       def request_uri(op)
         URI("#{@base_url}/v1/#{op}")
       rescue URI::InvalidURIError

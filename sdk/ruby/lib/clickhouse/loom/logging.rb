@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "uri"
+
 module ClickHouse
   module Loom
     # Logging with one redaction point, the same lines and rules as the TypeScript

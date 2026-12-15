@@ -356,6 +356,22 @@ class ClientTest < LoomTest
     end
   end
 
+  def test_a_base_url_with_an_at_sign_left_in_its_path_builds_no_client_and_is_not_repeated
+    ["https://ci:8443/made-up@loom.example", "https://loom.example/@team"].each do |given|
+      error = assert_raises(ArgumentError, given) { Loom::Client.new(base_url: given) }
+
+      assert_equal "Client: base_url must be an http(s) URL with a host; an @ in its path is written %40",
+                   error.message
+      assert_nil error.cause, given
+    end
+  end
+
+  def test_a_base_url_whose_path_writes_an_at_sign_as_percent_40_builds_a_client
+    ["https://loom.example/%40team", "https://ci:made-up@loom.example/base"].each do |given|
+      assert_equal given, Loom::Client.new(base_url: given).base_url
+    end
+  end
+
   def test_a_base_url_with_user_information_or_a_query_or_an_underscore_in_its_host_builds_a_client
     ["http://ci:made-up@127.0.0.1:7777", "http://127.0.0.1:7777/base?key=word", "http://loom_server:7777"].each do |given|
       assert_equal given, Loom::Client.new(base_url: given).base_url
@@ -368,6 +384,7 @@ class ClientTest < LoomTest
     client(base_url: @server.base_url.sub("://", "://ci:made-up@")).get("k")
 
     assert_equal "/v1/memory.get", sent.path
+    assert_nil sent.headers["authorization"]
   end
 
   def test_an_op_name_no_request_can_carry_is_an_argument_error_that_names_no_part_of_the_base_url

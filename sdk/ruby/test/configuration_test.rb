@@ -72,7 +72,28 @@ class ConfigurationTest < LoomTest
     assert_equal "#<ClickHouse::Loom::Client #{@server.base_url}/base org=dev namespace=local agent=assistant>",
                  loom.inspect
     assert_equal given, loom.base_url
-    assert_equal "#<ClickHouse::Loom::Client <server-url> org=dev namespace=local agent=assistant>",
-                 client(base_url: "https://loom.example/@team").inspect
+  end
+
+  def test_a_configuration_s_inspect_names_the_server_and_the_identity_and_never_the_key
+    given = "https://ci:made-up@loom.example/base?key=word#frag"
+    config = Loom.configure do |c|
+      c.base_url = given
+      c.api_key = "secret-token"
+      c.token_provider = Struct.new(:secret) { def token(_) = secret }.new("provider-token")
+      c.org = "acme"
+      c.namespace = "support"
+      c.agent = "triage"
+    end
+
+    text = config.inspect
+
+    assert_equal "#<ClickHouse::Loom::Configuration https://loom.example/base org=acme namespace=support agent=triage>",
+                 text
+    assert_includes text, Loom::Logging.server_shown(given)
+    ["ci:", "made-up", "@", "key=word", "frag", "secret-token", "provider-token"].each do |part|
+      refute_includes text, part
+    end
+    assert_equal given, config.base_url
+    assert_equal "#<ClickHouse::Loom::Configuration>", Loom::Configuration.new.inspect
   end
 end

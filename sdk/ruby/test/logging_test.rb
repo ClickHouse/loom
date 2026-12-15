@@ -185,7 +185,7 @@ class LoggingTest < LoomTest
     end
   end
 
-  def test_the_debug_line_names_the_request_without_the_query_of_the_base_url
+  def test_the_debug_line_names_the_server_without_the_query_of_the_base_url
     respond_json(200, {})
     client(base_url: "#{@server.base_url}/?key=word", logger: @log, log_level: :debug).memory.get(memory_key: "k")
 
