@@ -98,8 +98,8 @@ class CodeCompilerTier(BaseModel):
     configured for; the others are tiers whose watermark is set (a C++ tree with a
     Python tier)."""
 
-    producer: str  # clang | typescript | go | python
-    tool: str  # scip-clang | scip-typescript | scip-go | scip-python
+    producer: str  # clang | typescript | go | python | jvm
+    tool: str  # scip-clang | scip-typescript | scip-go | scip-python | scip-java
     label: str  # "C++", "TypeScript / JavaScript", …
     watermark_key: str  # the code_index_state key the producer advances
     commit: str = ""

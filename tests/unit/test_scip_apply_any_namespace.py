@@ -244,15 +244,15 @@ async def test_an_indexed_at_past_the_apply_time_writes_the_apply_time(monkeypat
     current: a later indexed_at than the apply is the apply time."""
     from datetime import UTC, datetime
 
+    now = datetime(2026, 6, 1, 12, 0, 0)
+    monkeypatch.setattr(w, "naive_utc_now", lambda: now)
     batch = _batch("code-jvm", "b1")
     batch["producer"] = "scip-jvm"
-    ahead = int(datetime(2100, 1, 1, tzinfo=UTC).timestamp())
+    ahead = int(now.replace(tzinfo=UTC).timestamp()) + 3600
     repo = _Repo([batch], {"b1": _delta(3, "c" * 40, indexed_at=ahead)})
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
     _applying(monkeypatch, [])
-    before = datetime.now(UTC).replace(tzinfo=None)
     result = w.CodeScipApplyResult()
     await w._run(result)
     assert result.batches_applied == 1
-    ((key, at),) = repo.states_at
-    assert key == "scip_commit_jvm" and before <= at <= datetime.now(UTC).replace(tzinfo=None)
+    assert repo.states_at == [("scip_commit_jvm", now)]

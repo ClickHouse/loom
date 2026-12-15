@@ -104,11 +104,13 @@ class ScipDelta(BaseModel):
     delta_version: int = DELTA_VERSION
     # a commit is a sha (40 or 64 hex); the header stays small for the whole apply
     commit: str = Field(max_length=64)
-    # Unix seconds, on the store's clock, when the fast tier reached `commit` (the JVM
-    # harness reads it with git_head); 0 for none. The apply writes it as the
-    # watermark's time: a fast-tier file rewritten for a later commit while the build
-    # ran reads as stale against it (`scip_stale_paths`). Bounded by the DateTime
-    # column that holds it, so a value it cannot hold fails the parse, before a row.
+    # Unix seconds when the fast tier reached `commit`, on the clock of the server
+    # process that wrote the fast tier's rows, the one that also stamps
+    # `code_files.created_at` (the JVM harness reads it with git_head); 0 for none.
+    # The apply writes it as the watermark's time: a fast-tier file rewritten for a
+    # later commit while the build ran reads as stale against it (`scip_stale_paths`).
+    # Bounded by the DateTime column that holds it, so a value it cannot hold fails
+    # the parse, before a row.
     indexed_at: int = Field(default=0, ge=0, le=INDEXED_AT_MAX)
     base: str = Field(default="", max_length=64)
     files: list[ScipFile] = Field(default_factory=list)

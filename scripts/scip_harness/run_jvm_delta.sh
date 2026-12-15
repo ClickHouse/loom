@@ -70,13 +70,14 @@ else
   # (the commit this pass indexes — the checkout's own HEAD says nothing
   # about it), the entry's bare clone, whether the entry opts in to the jvm
   # tier (an entry whose own producer has a worker and names no jvm tier
-  # gets no pass), and when the fast tier reached git_head, on the store's
-  # clock. That time is the delta's indexed_at, which the apply writes as the
-  # watermark's time: a file the fast tier rewrites for a later commit while
-  # the build runs reads as stale against it. "-" stands for an empty field
-  # so `read` keeps the columns aligned. An entry another Loom instance
-  # indexes ends the read with a non-zero exit, and with it the script: this
-  # host fetches nothing for it.
+  # gets no pass), and when the fast tier reached git_head, on the clock of
+  # the server process that wrote the fast tier's rows (the one that also
+  # stamps code_files.created_at). That time is the delta's indexed_at, which
+  # the apply writes as the watermark's time: a file the fast tier rewrites
+  # for a later commit while the build runs reads as stale against it. "-"
+  # stands for an empty field so `read` keeps the columns aligned. An entry
+  # another Loom instance indexes ends the read with a non-zero exit, and with
+  # it the script: this host fetches nothing for it.
   IDENT=$(
     cd "$LOOM_ROOT" && ORG_ARG="$ORG_ARG" NS_ARG="$NS_ARG" "$PYTHON" - <<PYEOF
 import asyncio, os
@@ -219,8 +220,8 @@ GIT_COMMON=$(cd "$CHECKOUT" && cd "$(git rev-parse --git-common-dir)" && pwd)
 
 # A window with no JVM change at all: no module would contribute, and without
 # a batch the watermark never reaches head — each pass would rebuild the root
-# build again. The pass uploads one empty delta (the python tier's
-# mechanism); the worker advances the watermark itself.
+# build again. An upload carries one empty delta (the python tier's
+# mechanism), whose apply moves the watermark; offline output writes none.
 if [[ -n "$BASE" ]]; then
   (cd "$TREE" && window_files "$WORK" "$BASE" "$HEAD_SHA" '*.java' '*.scala' 'pom.xml' '**/pom.xml')
   if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" ]]; then
@@ -295,7 +296,8 @@ if [[ -n "$BASE" ]]; then
       echo ">> deletions only in $BASE..$HEAD_SHA — tombstones, no rebuild"
     else
       echo ">> no jvm source changes in $BASE..$HEAD_SHA — advancing watermark via empty delta"
-      if [[ -n "${DELTA_OUT:-}" ]]; then exit 0; fi # the worker advances the watermark itself
+      # offline output: no delta, and nothing advances
+      if [[ -n "${DELTA_OUT:-}" ]]; then exit 0; fi
     fi
     : >"$WORK/index.scip"
     convert_delta --indexed-at "$INDEXED_AT" --index "$WORK/index.scip" --commit "$HEAD_SHA" --base "$BASE" \

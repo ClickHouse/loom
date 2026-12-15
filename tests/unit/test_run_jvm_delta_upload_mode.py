@@ -327,8 +327,9 @@ def test_the_manual_jvm_pass_goes_where_the_entry_says(
 
 
 def test_the_identity_read_gives_when_the_fast_tier_reached_git_head(monkeypatch, capsys) -> None:
-    """The delta's indexed_at is git_head's write time on the store's clock, not the
-    host's: the watermark's time then says which fast-tier rows the build saw."""
+    """The delta's indexed_at is git_head's write time on the clock of the server that
+    wrote it, not the harness host's: the watermark's time then says which fast-tier
+    rows the build saw."""
     from datetime import datetime
     from unittest.mock import AsyncMock
 
@@ -552,16 +553,16 @@ def test_a_window_without_jvm_changes_advances_the_watermark_with_an_empty_delta
     assert "changed " not in calls
 
 
-def test_a_window_without_jvm_changes_writes_no_delta_in_worker_mode(docs_repos) -> None:
+def test_a_window_without_jvm_changes_writes_no_delta_in_offline_mode(docs_repos) -> None:
+    """Offline output reads no watermark and advances none: a window with no JVM
+    change writes no delta at all."""
     r = docs_repos
-    # the worker's mode: the caller has already brought the checkout to head
-    checkout = Path(str(r["checkout"]))
-    _git(checkout, "fetch", "-q", "origin")
-    _git(checkout, "checkout", "-q", "--force", str(r["c2"]))
+    # offline output needs the head commit in the checkout, not the checkout at it
+    _git(Path(str(r["checkout"])), "fetch", "-q", "origin")
     delta = Path(str(r["calls"])).parent / "delta.json"
     done = _script(r, str(r["checkout"]), str(r["c1"]), str(r["c2"]), DELTA_OUT=str(delta))
     done.check_returncode()
-    assert not delta.exists()  # the worker advances the watermark itself
+    assert not delta.exists()
     calls = Path(str(r["calls"]))
     assert not calls.exists() or calls.read_text() == ""
 
