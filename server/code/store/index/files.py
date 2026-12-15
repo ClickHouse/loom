@@ -637,23 +637,22 @@ class FilesMixin(CodeRepoBase):
 
     async def definition_capture(
         self, org: str, ns: str, paths: list[str], embedding_model: str, tier: str
-    ) -> tuple[dict[str, str], tuple[str, ...]]:
+    ) -> tuple[dict[str, str], dict[str, set[str]]]:
         """What the definitions of `paths` are read from, captured: per path a digest of the
         live rows (`code_chunks` under `embedding_model` by chunk id and content hash,
         `code_symbols` of `tier` by id, name, kind, span and signature), and every commit
-        those rows name. `code.branch.diff` reads it in the same pass as the definitions and
-        again after them: rows that moved in between are another commit's, whatever clock
-        their writer stamped them with, and rows whose commit the head does not contain were
-        another commit's before the read began — the digest closes the window the read
-        spans, the commits the window it does not. Content only (a row rewritten with the
+        those rows name with the paths they contributed. `code.branch.diff` reads the
+        capture with the definitions and again after them. A changed digest detects writes
+        during the read. An outside commit with different bytes at a captured path detects
+        writes before the read. Content only (a row rewritten with the
         same text leaves it equal) and a path no live row stands for is absent. Two reads
         per 500 paths: a range of the chunks key, and the namespace's tree-sitter scan
         `rows_after_head` already counts.
         """
         digests: dict[str, str] = {}
-        commits: set[str] = set()
+        origins: dict[str, set[str]] = {}
         if not paths:
-            return digests, ()
+            return digests, origins
         table = _chunk_table(embedding_model)
         for batch in _batched(sorted(set(paths)), 500):
             chunk_rows = await self._ch.query_all(
@@ -692,13 +691,15 @@ class FilesMixin(CodeRepoBase):
             held: dict[str, list[str]] = {}
             for r in chunk_rows:
                 held.setdefault(str(r["path"]), ["-", "-"])[0] = f"{r['n']}:{r['d']}"
-                commits.update(c for c in r["commits"] if c)
+                for commit in filter(None, r["commits"]):
+                    origins.setdefault(commit, set()).add(str(r["path"]))
             for r in symbol_rows:
                 held.setdefault(str(r["path"]), ["-", "-"])[1] = f"{r['n']}:{r['d']}"
-                commits.update(c for c in r["commits"] if c)
+                for commit in filter(None, r["commits"]):
+                    origins.setdefault(commit, set()).add(str(r["path"]))
             for path, (chunks, symbols) in held.items():
                 digests[path] = f"{chunks}:{symbols}"
-        return digests, tuple(sorted(commits))
+        return digests, origins
 
     async def file_rows_for_paths(
         self, org: str, ns: str, paths: list[str]

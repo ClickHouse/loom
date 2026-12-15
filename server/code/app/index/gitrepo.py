@@ -20,11 +20,11 @@ import signal
 import struct
 import tempfile
 import time
-from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from itertools import batched
 from pathlib import Path
-from typing import BinaryIO, TypedDict
+from typing import TypedDict
 
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
 from server.settings import settings
@@ -282,7 +282,6 @@ async def _git(
     stdin: bytes | None = None,
     index_file: str = "",
     proxy_identity: str = "",
-    stdout_file: BinaryIO | None = None,
 ) -> str:
     """A git command on the bare clone. With `remote` it talks to that remote, so it
     runs as a repository job (sandbox.run_job): the network only through the egress
@@ -314,7 +313,7 @@ async def _git(
         proc = await asyncio.create_subprocess_exec(
             *argv,
             stdin=asyncio.subprocess.PIPE if stdin is not None else None,
-            stdout=stdout_file if stdout_file is not None else asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             env=env,
         )
@@ -915,18 +914,33 @@ async def tree_blobs_at(
     listing = ["ls-tree", "-r", "-z", "--end-of-options", _rev(rev)]
     if scope and len(os.fsencode(scope)) + overhead <= TREE_PATHSPEC_BYTES:
         listing += ["--", f":(literal){scope}"]
-    # Git can walk the whole tree when the paths share no directory.
-    with tempfile.TemporaryFile() as listing_file:
-        await _git(git_dir, *listing, timeout_s=timeout_s, stdout_file=listing_file)
-        listing_file.seek(0)
-        return await asyncio.to_thread(_tree_blob_rows, _tree_records(listing_file), wanted)
+    return await _stream_tree_blobs(git_dir, tuple(listing), wanted, timeout_s=timeout_s)
 
 
-def _tree_records(listing: BinaryIO) -> Iterator[str]:
+async def _stream_tree_blobs(
+    git_dir: str, args: tuple[str, ...], wanted: set[str], *, timeout_s: float | None
+) -> dict[str, str]:
+    """Keep requested blobs and at most one partial `ls-tree -z` record."""
+    blobs: dict[str, str] = {}
     tail = b""
-    while block := listing.read(65536):
-        *records, tail = (tail + block).split(b"\0")
-        yield from (r.decode("utf-8", "replace") for r in records)
+
+    def take(piece: bytes) -> bool:
+        nonlocal tail
+        *records, tail = (tail + piece).split(b"\0")
+        blobs.update(_tree_blob_rows((r.decode("utf-8", "replace") for r in records), wanted))
+        return False
+
+    budget = settings.code_git_timeout_s if timeout_s is None else timeout_s
+    try:
+        async with asyncio.timeout(budget):
+            _stopped, returncode, err = await _read_until(git_dir, args, take, timeout_s=budget)
+    except TimeoutError:
+        raise GitTimedOut("git ls-tree timed out") from None
+    if returncode != 0:
+        raise _git_error(returncode, err)
+    if tail:
+        raise GitError("git ls-tree ended mid-record")
+    return blobs
 
 
 def _tree_blob_rows(records: Iterable[str], wanted: set[str]) -> dict[str, str]:
@@ -1050,33 +1064,6 @@ async def commits_outside(
         timeout_s=left,
     )
     return set(present) & set(listed.split())
-
-
-async def commits_with_same_tree(
-    git_dir: str, head: str, commits: set[str], *, timeout_s: float
-) -> set[str]:
-    """The supplied commits Git can prove have the pinned head's exact tree."""
-    wanted = sorted(c for c in commits if _SHA40.fullmatch(c))
-    if not wanted or not _SHA40.fullmatch(head):
-        return set()
-    out = await _git(
-        git_dir,
-        "log",
-        "--no-walk=unsorted",
-        "--format=%H%x20%T",
-        "--stdin",
-        "--end-of-options",
-        head,
-        stdin=("\n".join(wanted) + "\n").encode("ascii"),
-        timeout_s=timeout_s,
-    )
-    trees = {}
-    for line in out.splitlines():
-        commit, _, tree = line.partition(" ")
-        if _SHA40.fullmatch(commit) and _SHA40.fullmatch(tree):
-            trees[commit] = tree
-    pinned = trees.get(head)
-    return {commit for commit in wanted if pinned and trees.get(commit) == pinned}
 
 
 async def branch_tip(git_dir: str, branch: str) -> str:

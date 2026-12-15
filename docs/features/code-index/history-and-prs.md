@@ -1347,12 +1347,14 @@ of the tombstones it wrote. The branch diff settles those rows at that head. A r
 that writes no tombstones leaves earlier unverified tombstones unsettled.
 
 The git checks compare captured commits with the pinned head and file blobs with its
-tree. A commit with the same full tree as the pinned head can supply unchanged rows
-after a history rewrite. The file check includes tombstones within the request's prefix, and limits a
-sibling's check to the overlap paths. A tombstone scan that reaches its file limit
-leaves `heads_stable` false. The tree check skips a missing mirror or a head it has yet to fetch. A tree
-listing that exceeds its budget sets `heads_stable` to false, as does a read of the
-branch's ignore file or `.gitattributes` that does not finish inside the same budget.
+tree. After a history rewrite, a commit outside the pinned head's ancestry can supply
+unchanged definitions when the blob at every captured path matches the pinned tree.
+The file check includes tombstones within the request's prefix, and limits a sibling's
+check to the overlap paths. When the mirror holds the head, a tombstone scan that
+exceeds its file limit leaves `heads_stable` false. The tree check skips a missing
+mirror or a head it has yet to fetch. A tree listing that exceeds its budget sets
+`heads_stable` to false, as does a read of the branch's ignore file or `.gitattributes`
+that does not finish inside the same budget.
 The index reads use sequential consistency, and a provenance lookup that runs past
 the Git read budget leaves its `as_of` block empty. A true result reports
 agreement of the available checks. An older worker can publish without a cursor,

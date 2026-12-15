@@ -476,6 +476,39 @@ async def test_rows_of_a_commit_the_head_does_not_name_make_the_pair_unstable(
     assert (await handle_code_branch_diff(ask)).heads_stable
 
 
+async def test_amended_head_can_reuse_definitions_from_unchanged_paths(
+    ch_client, tmp_path, monkeypatch
+) -> None:
+    from server.code.api.models_branch import CodeBranchDiffInput
+    from server.code.app.branch_diff import _chunk_model, handle_code_branch_diff
+    from server.code.domain.index import repos as repos_mod
+    from server.code.store.index import CodeRepo
+    from server.core.ch import get_client
+
+    await get_client().connect()
+    root, commits = await _two_branches(tmp_path, "amend", "\n\ndef added():\n    return 8\n")
+    ns = await _index_branches(monkeypatch, root, "amend", commits)
+    _all_readable(monkeypatch)
+    ask = CodeBranchDiffInput(org=ORG, namespace=ns["feature"], against=ns["main"])
+    assert (await handle_code_branch_diff(ask)).heads_stable
+
+    _git(root, "checkout", "-q", "feature")
+    (root / "README.md").write_text("Amended description\n")
+    _git(root, "add", "README.md")
+    _git(root, "commit", "--amend", "--no-edit")
+    amended = _git(root, "rev-parse", "HEAD")
+    cfg = next(c for c in repos_mod.configured_repos() if c.namespace == ns["feature"])
+    assert await _backfill(monkeypatch, cfg, amended) == 0
+    _, commits_by_row = await CodeRepo().definition_capture(
+        ORG, ns["feature"], ["src/lib.py"], _chunk_model(), "treesitter"
+    )
+    assert commits_by_row[commits["feature"]] == {"src/lib.py"}
+
+    out = await handle_code_branch_diff(ask)
+    assert out.head.git_head == amended and out.heads_stable
+    assert "src/lib.py" in out.files_changed and out.definitions
+
+
 async def test_the_definition_capture_is_the_digest_of_the_rows_the_reads_use(
     ch_client, tmp_path, monkeypatch
 ) -> None:
@@ -522,7 +555,7 @@ async def test_the_definition_capture_is_the_digest_of_the_rows_the_reads_use(
         ORG, ns["main"], paths, model, "treesitter"
     )
     assert grown != first
-    assert "e" * 40 in grown_commits
+    assert grown_commits["e" * 40] == {"src/lib.py"}
 
     # the same row at a newer version is a heal: the digest and the commits do not move
     await repo.insert_rows("code_symbols", [later(version_now() + 10**9)])

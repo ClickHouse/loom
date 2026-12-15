@@ -10,7 +10,8 @@ merge-base and ahead/behind counts from the shared git mirror when this process 
 `heads_stable` is false when a head or its commit cursor moves, the definition reads
 disagree, or the rows supply evidence of an unfinished publish. The fence re-reads the
 definition capture, symbols and fingerprints for the paths the diff compared. A commit
-outside the pinned head's history or a file blob outside its tree is also evidence.
+outside the pinned head's history with a different blob at the definition's path, or a
+file blob outside its tree, is also evidence.
 An earlier writer can start a delete before the request with no cursor: a live file row
 that records chunks over an entirely tombstoned cohort exposes that window even with
 no mirror. A stable result reports agreement of the available checks.
@@ -319,19 +320,20 @@ def _holds_tree(
 
 class _Captured(NamedTuple):
     """What a side's definition read was founded on: a digest of the live rows per path (a
-    path with no row has none), every commit those rows name, the paths it asked about, and
+    path with no row has none), the paths each named commit contributed, the paths the read
+    asked about, and
     a digest of the definitions the diff itself was built from — the `code_symbols` rows it
     paired and the `definition_fingerprints` it weighed their text by (see
     `definitions_read_digest`). All of it is read again after the reads, over the same
     paths: the capture's digest and the diff's own, because a row that moved in between is
     another commit's, and a publish can change what a path lists without moving a row the
     capture digests — a definition retied to another chunk that capture already counted
-    leaves it identical. The commits are asked of git against the head, because a row that
-    names a commit the head does not contain was another commit's before the read began.
+    leaves it identical. Git checks whether commits outside the head's ancestry had
+    different file contents at the paths the captured rows name.
     None of the questions is put to a clock."""
 
     rows: dict[str, str]
-    commits: tuple[str, ...]
+    origins: dict[str, set[str]]
     paths: tuple[str, ...]
     definitions: dict[str, str]
     # paths the diff names that this side's definitions were not read for, asked only for a
@@ -340,35 +342,44 @@ class _Captured(NamedTuple):
     retirement_only: tuple[str, ...] = ()
 
 
-async def _commits_outside(org: str, ns: str, head: str, commits: tuple[str, ...]) -> set[str]:
-    """The commits a side's definitions name that `head` does not contain, read from the
-    mirror this process holds: rows of a commit the head does not name yet, whatever version
-    their writer stamped them with. Empty when there is nothing to ask, when the process
-    holds no mirror or git cannot read the head (the fence then keeps the evidence it has),
-    and empty for a commit the mirror does not hold, which is unverifiable and not evidence."""
-    if not commits:
-        return set()
+async def _definitions_outside_head(
+    org: str, ns: str, head: str, origins: dict[str, set[str]]
+) -> bool:
+    """Check captured definitions from outside the pinned head's ancestry. Ingest can
+    retain rows for files whose bytes were unchanged by a history rewrite. When there is
+    no usable mirror, the fence keeps its other evidence."""
+    if not origins:
+        return False
     from server.code.app.index import gitrepo, mirrors
     from server.code.domain.index.repos import repo_for_namespace
 
     git_dir = await mirrors.present_dir(repo_for_namespace(org, ns))
     if not git_dir:
-        return set()
+        return False
     loop = asyncio.get_running_loop()
     timeout_s = settings.code_branch_diff_divergence_timeout_s
     deadline = loop.time() + timeout_s
     try:
-        outside = await gitrepo.commits_outside(git_dir, head, commits, timeout_s=timeout_s)
+        outside = await gitrepo.commits_outside(git_dir, head, list(origins), timeout_s=timeout_s)
     except gitrepo.GitError as e:
         logger.debug("code.branch.diff: ancestry of %s at %s: %s", ns, head[:12], e)
-        return set()
-    left = deadline - loop.time()
-    if outside and left > 0:
-        try:
-            outside -= await gitrepo.commits_with_same_tree(git_dir, head, outside, timeout_s=left)
-        except gitrepo.GitError as e:
-            logger.debug("code.branch.diff: tree IDs of %s at %s: %s", ns, head[:12], e)
-    return outside
+        return False
+    if not outside:
+        return False
+    try:
+        async with asyncio.timeout_at(deadline):
+            paths = sorted({path for commit in outside for path in origins[commit]})
+            pinned = await gitrepo.tree_blobs_at(git_dir, head, paths)
+            if len(pinned) != len(paths):
+                return True
+            for commit in sorted(outside):
+                held = await gitrepo.tree_blobs_at(git_dir, commit, sorted(origins[commit]))
+                if any(held.get(path) != pinned[path] for path in origins[commit]):
+                    return True
+    except (gitrepo.GitError, TimeoutError) as e:
+        logger.debug("code.branch.diff: definition source blobs of %s at %s: %s", ns, head[:12], e)
+        return True
+    return False
 
 
 async def _definition_reads(
@@ -428,7 +439,7 @@ async def _settled(
             if digests != captured.rows or definitions != captured.definitions:
                 return False
         unfinished = await asyncio.gather(
-            *(_commits_outside(org, n, heads[n], held.commits) for n, held in sides),
+            *(_definitions_outside_head(org, n, heads[n], held.origins) for n, held in sides),
             *(
                 repo.has_retired_file_chunks(org, n, held.paths + held.retirement_only, model)
                 for n, held in captures.items()
@@ -489,7 +500,7 @@ async def _tree_holds(
         org, ns, prefix=prefix, paths=paths, limit=cap + 1, deleted=True
     )
     overflow = len(deleted) > cap
-    wanted = list(manifest)[:1] if overflow else sorted({*manifest, *deleted})
+    wanted = [next(iter(deleted))] if overflow else sorted({*manifest, *deleted})
     try:
         tree = await _head_tree(org, ns, head, wanted)
     except gitrepo.GitError as e:

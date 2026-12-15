@@ -96,13 +96,13 @@ class _Store:
 
     async def definition_capture(
         self, org: str, ns: str, paths: list[str], model: str = "", tier: str = "treesitter"
-    ) -> tuple[dict[str, str], tuple[str, ...]]:
+    ) -> tuple[dict[str, str], dict[str, set[str]]]:
         self.captures += 1
         if self.retire_after and self.captures > self.retire_after[0]:
             self.tombstone(self.retire_after[1])
             self.retire_after = None
         digests: dict[str, str] = {}
-        commits: set[str] = set()
+        origins: dict[str, set[str]] = {}
         for path in sorted(set(paths)):
             tagged = [
                 c
@@ -128,9 +128,10 @@ class _Store:
                     else "-",
                 ]
             )
-            commits.update(c["commit"] for c in tagged)
-            commits.update(s["commit"] for s in symbols)
-        return digests, tuple(sorted(c for c in commits if c))
+            for row in (*tagged, *symbols):
+                if commit := row["commit"]:
+                    origins.setdefault(commit, set()).add(path)
+        return digests, origins
 
     async def live_symbols_for_paths(
         self, org: str, ns: str, paths: list[str], tier: str = "treesitter"

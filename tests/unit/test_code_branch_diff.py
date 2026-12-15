@@ -174,7 +174,7 @@ class FakeRepo:
         and its text is the fingerprints' read, not this one."""
         self.reads.append(f"capture:{ns}")
         out: dict[str, str] = {}
-        commits: set[str] = set()
+        origins: dict[str, set[str]] = {}
         for p in sorted(set(paths)):
             rows = self.symbols.get(ns, {}).get(p, [])
             syms = sorted(
@@ -182,11 +182,13 @@ class FakeRepo:
                 f"{r['start_line']}-{r['end_line']}|{r['signature']}"
                 for r in rows
             )
-            commits.update(r["indexed_commit"] for r in rows if r["indexed_commit"])
+            for row in rows:
+                if commit := row["indexed_commit"]:
+                    origins.setdefault(commit, set()).add(p)
             if not syms:
                 continue
             out[p] = f"{len(syms)}:{hashlib.sha256(';'.join(syms).encode()).hexdigest()}"
-        return out, tuple(sorted(commits))
+        return out, origins
 
     async def file_manifest(self, org, ns, *, prefix="", paths=None, limit=0, deleted=False):
         self.reads.append(f"deleted:{ns}" if deleted else f"files:{ns}")
@@ -1261,10 +1263,10 @@ async def test_a_row_that_names_a_commit_the_head_does_not_hold_is_fenced(
         sym("lib.py", "unpublished", 30, 34, commit="e" * 40),
     ]
 
-    async def outside(org: str, ns: str, head: str, commits: tuple[str, ...]) -> set[str]:
-        return {"e" * 40} if ns == TRUNK and "e" * 40 in commits else set()
+    async def outside(org: str, ns: str, head: str, origins: dict[str, set[str]]) -> bool:
+        return ns == TRUNK and origins.get("e" * 40) == {"lib.py"}
 
-    monkeypatch.setattr(branch_diff, "_commits_outside", outside)
+    monkeypatch.setattr(branch_diff, "_definitions_outside_head", outside)
     out = await branch_diff.handle_code_branch_diff(call())
     assert any(d.qualified_name.endswith("unpublished") for d in out.definitions)
     assert not out.heads_stable
@@ -1289,10 +1291,10 @@ async def test_a_row_that_names_the_head_itself_leaves_the_pair_stable(world, mo
         sym("lib.py", "healed", 30, 34, commit=H[TRUNK]),
     ]
 
-    async def outside(org: str, ns: str, head: str, commits: tuple[str, ...]) -> set[str]:
-        return {c for c in commits if c != head}
+    async def outside(org: str, ns: str, head: str, origins: dict[str, set[str]]) -> bool:
+        return bool(origins.keys() - {head})
 
-    monkeypatch.setattr(branch_diff, "_commits_outside", outside)
+    monkeypatch.setattr(branch_diff, "_definitions_outside_head", outside)
     out = await branch_diff.handle_code_branch_diff(call())
     assert out.heads_stable
 
@@ -1752,6 +1754,16 @@ async def test_a_head_the_mirror_lacks_leaves_the_divergence_unknown(mirror) -> 
 
 
 @pytest.mark.asyncio
+async def test_a_missing_head_can_skip_tombstone_overflow_with_no_live_files(
+    mirror, monkeypatch
+) -> None:
+    fake, _ = mirror
+    fake.deleted[FEATURE] = {"gone.py": blob("gone"), "retired.py": blob("retired")}
+    monkeypatch.setattr(settings, "code_branch_diff_max_manifest_files", 1)
+    assert await branch_diff._tree_holds(fake, ORG, FEATURE, "f" * 40, {}, "", None)
+
+
+@pytest.mark.asyncio
 async def test_without_a_mirror_the_divergence_is_unknown_and_the_call_answers(world) -> None:
     out = await branch_diff.handle_code_branch_diff(call())
     assert out.divergence.state == "unknown"
@@ -1905,6 +1917,8 @@ def test_the_head_blobs_are_read_for_exactly_the_paths_asked(tmp_path) -> None:
         assert git("rev-parse", f"{head}:{path}").strip() == blob
     # a path not asked for is not read, whatever the tree holds
     assert "d" not in blobs and "d/" not in blobs
+    wide = asked + [f"absent-{i}.py" for i in range(gitrepo.TREE_PATHSPEC_MAX)]
+    assert asyncio.run(gitrepo.tree_blobs_at(str(work / ".git"), head, wide)) == blobs
     assert asyncio.run(gitrepo.tree_blobs_at(str(work / ".git"), head, [])) == {}
     with pytest.raises(gitrepo.GitError):
         asyncio.run(gitrepo.tree_blobs_at(str(work / ".git"), "e" * 40, asked))
@@ -1939,15 +1953,15 @@ def test_a_lookup_that_exceeds_the_pathspec_budget_is_scoped(monkeypatch, wide) 
 
     calls: list[tuple[str, ...]] = []
 
-    async def spy(
-        git_dir: str, *args: str, timeout_s: float | None = None, stdout_file=None
-    ) -> str:
+    async def spy(git_dir: str, args: tuple[str, ...], take, *, timeout_s=None):
         calls.append(args)
-        assert stdout_file is not None
-        stdout_file.write(f"100644 blob {'a' * 40}\t{asked[0]}\0".encode())
-        return ""
+        assert timeout_s == 7.0
+        record = f"100644 blob {'a' * 40}\t{asked[0]}\0".encode()
+        take(record[:53])
+        take(record[53:] + f"100644 blob {'c' * 40}\tunrelated.py\0".encode())
+        return False, 0, b""
 
-    monkeypatch.setattr(gitrepo, "_git", spy)
+    monkeypatch.setattr(gitrepo, "_read_until", spy)
     if wide:
         folder = "/".join(["é" * 100] * 6)
         asked = [f"d/{folder}/f{i}.py" for i in range(64)]
@@ -1955,7 +1969,8 @@ def test_a_lookup_that_exceeds_the_pathspec_budget_is_scoped(monkeypatch, wide) 
     else:
         asked = [f"d/f{i}.py" for i in range(gitrepo.TREE_PATHSPEC_MAX + 1)]
         scope = "d"
-    assert asyncio.run(gitrepo.tree_blobs_at("/x", "b" * 40, asked)) == {asked[0]: "a" * 40}
+    blobs = asyncio.run(gitrepo.tree_blobs_at("/x", "b" * 40, asked, timeout_s=7.0))
+    assert blobs == {asked[0]: "a" * 40}
     [args] = calls
     assert "-r" in args and args[-2:] == ("--", f":(literal){scope}")
 
@@ -2084,13 +2099,6 @@ def test_ancestry_git_cannot_read_is_unknown_and_one_call_decides_the_rest(
     assert [c[0] for c in calls].count("rev-list") == 1
     assert set(revisions[0].decode().splitlines()) == {*commits, side}
     assert not any(c[0] == "merge-base" for c in calls)
-    git("checkout", "-q", "main")
-    git("commit", "--amend", "-qm", "different message")
-    amended = git("rev-parse", "HEAD").strip()
-    assert amended != commits[-1]
-    assert asyncio.run(
-        gitrepo.commits_with_same_tree(git_dir, amended, {commits[-1], side}, timeout_s=2)
-    ) == {commits[-1]}
 
 
 def test_the_index_must_hold_the_head_tree() -> None:
