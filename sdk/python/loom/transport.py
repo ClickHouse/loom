@@ -130,7 +130,8 @@ def token_from_file(path: Path | None = None) -> str | None:
     never overrides either."""
     target = (path or TOKEN_FILE).expanduser()
     try:
-        text = target.read_text(encoding="utf-8")
+        # A byte order mark an editor saved at the start of the file is no part of the token.
+        text = target.read_text(encoding="utf-8-sig")
     except (OSError, ValueError):
         return None
     token = text.strip().splitlines()[0].strip() if text.strip() else ""
@@ -351,8 +352,8 @@ class Transport:
             # part of the key.
             bad = LoomError(
                 "Transport: api_key (the argument, LOOM_API_KEY or ~/.loom/token) must be "
-                "printable ASCII: it holds a line break or another character a header "
-                "cannot carry"
+                "printable ASCII: it holds a line break or another character outside "
+                "printable ASCII"
             )
             _set_sdk_class(bad, "input", False)
             raise bad

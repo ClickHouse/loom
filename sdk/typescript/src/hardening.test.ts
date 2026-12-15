@@ -4,8 +4,11 @@
  * HTTP-date, and postWithMeta / callWithResponse return the response metadata.
  */
 
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { inspect } from "node:util";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ASSISTANT_ROUTE } from "./assistant.js";
 import { LoomClient, readEnv } from "./client.js";
 import { AuthError, LoomError, RateLimited } from "./errors.js";
@@ -196,7 +199,7 @@ describe("credential hygiene", () => {
         expect([refused.name, refused.category, refused.retryable]).toEqual(["LoomError", "input", false]);
         expect(refused.message).toBe(
           "Transport: apiKey (or LOOM_API_KEY) must be printable ASCII: " +
-            "it holds a line break or another character a header cannot carry",
+            "it holds a line break or another character outside printable ASCII",
         );
         expect(refused.cause).toBeUndefined();
         holdsNone(inspect(refused, { depth: 5, showHidden: true }), KEY_PARTS);
@@ -234,7 +237,7 @@ describe("credential hygiene", () => {
       const refused = err as AuthError;
       expect([refused.category, refused.retryable, refused.op]).toEqual(["auth", false, op]);
       expect(refused.message).toBe(
-        "the token from bot:made holds a line break or another character a header cannot carry",
+        "the token from bot:made must be printable ASCII: it holds a line break or another character outside printable ASCII",
       );
       expect(refused.cause).toBeUndefined();
       holdsNone(inspect(refused, { depth: 5, showHidden: true }), KEY_PARTS);
@@ -257,7 +260,8 @@ describe("credential hygiene", () => {
     const err = (await t.post("memory.get", {}).catch((e: unknown) => e)) as AuthError;
     expect(err).toBeInstanceOf(AuthError);
     expect(err.message).toBe(
-      "the token from the token provider holds a line break or another character a header cannot carry",
+      "the token from the token provider must be printable ASCII: " +
+        "it holds a line break or another character outside printable ASCII",
     );
     expect(f.calls).toEqual([]);
   });
@@ -300,28 +304,144 @@ describe("credential hygiene", () => {
   });
 
   it.each([
+    ["post", (t: Transport) => t.post("memory.get", {})],
+    ["stream", (t: Transport) => t.stream(ASSISTANT_ROUTE, {})],
+  ])("%s sends the request with no Authorization header for a provider that hands no token", async (_, call) => {
+    for (const nothing of [undefined, null]) {
+      const f = fakeFetch([{ status: 200, body: {} }]);
+      const t = new Transport({
+        baseUrl: "http://x",
+        // A JavaScript provider, or one cast to the declared type, can hand no value.
+        tokenProvider: { token: () => nothing as unknown as string },
+        fetch: f.fetch,
+        logLevel: "off",
+      });
+      await call(t);
+      expect(f.calls).toHaveLength(1);
+      expect("Authorization" in f.calls[0].headers).toBe(false);
+    }
+  });
+
+  it.each([
+    [
+      "post",
+      (t: Transport) => t.post("memory.set", { memory_key: "k", value: "v" }),
+      "memory.set",
+      [/^memory\.set failed after \d+ ms: AuthError \(rid=/],
+    ],
+    ["stream", (t: Transport) => t.stream(ASSISTANT_ROUTE, {}), ASSISTANT_ROUTE, []],
+  ])(
+    "refuses a provider's token that is not a string before %s builds a request, naming the provider and not the value",
+    async (_, call, op, errorLines) => {
+      const f = runtimeFetch();
+      const kept = keptLines();
+      const t = new Transport({
+        baseUrl: "http://x",
+        tokenProvider: { token: () => 7654321 as unknown as string, label: "bot:made" },
+        fetch: f.fetch,
+        logger: kept.logger,
+        logLevel: "debug",
+        sleep: async () => {},
+      });
+      const err = await call(t).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(AuthError);
+      const refused = err as AuthError;
+      expect([refused.category, refused.retryable, refused.op]).toEqual(["auth", false, op]);
+      expect(refused.message).toBe(
+        "the token from bot:made must be a string of printable ASCII: the provider handed a value of another type",
+      );
+      expect(refused.cause).toBeUndefined();
+      holdsNone(inspect(refused, { depth: 5, showHidden: true }), ["7654321"]);
+      holdsNone(inspect(kept.lines, { depth: 5 }), ["7654321"]);
+      expect(kept.lines.map((l) => l.level)).toEqual(errorLines.map(() => "error"));
+      for (const [i, line] of errorLines.entries()) expect(kept.lines[i].message).toMatch(line);
+      expect(f.calls).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["post", (t: Transport) => t.post("memory.get", {}), "memory.get"],
+    ["stream", (t: Transport) => t.stream(ASSISTANT_ROUTE, {}), ASSISTANT_ROUTE],
+  ])(
+    "%s refuses the token a provider hands after a 401 when it holds a line break, and makes no second request",
+    async (_, call, op) => {
+      const f = fakeFetch([{ status: 401, body: { detail: { code: "AUTH_INVALID", message: "refused" } } }]);
+      const kept = keptLines();
+      const token = (refused?: string) => (refused === undefined ? "first-token-0001" : "sk-made\nup-key");
+      const t = new Transport({
+        baseUrl: "http://x",
+        tokenProvider: { token, label: "bot:made" },
+        fetch: f.fetch,
+        logger: kept.logger,
+        logLevel: "debug",
+        sleep: async () => {},
+      });
+      const err = await call(t).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(AuthError);
+      const refused = err as AuthError;
+      expect([refused.category, refused.retryable, refused.op]).toEqual(["auth", false, op]);
+      expect(refused.message).toBe(
+        "the token from bot:made must be printable ASCII: it holds a line break or another character outside printable ASCII",
+      );
+      expect(refused.cause).toBeUndefined();
+      holdsNone(inspect(refused, { depth: 5, showHidden: true }), KEY_PARTS);
+      holdsNone(inspect(kept.lines, { depth: 5 }), KEY_PARTS);
+      expect(f.calls.map((c) => c.headers.Authorization)).toEqual(["Bearer first-token-0001"]);
+    },
+  );
+
+  it.each([
     [
       "a value of the headers option",
       { headers: { "X-Api-Key": WORDS } },
       (t: Transport) => t.post("memory.set", {}),
       "memory.set",
+      "a header of the headers option holds a character it cannot carry",
     ],
-    ["onBehalfOf", { onBehalfOf: WORDS }, (t: Transport) => t.post("memory.set", {}), "memory.set"],
+    [
+      "a header name of the headers option",
+      { headers: { "word-a x": "word-b" } },
+      (t: Transport) => t.post("memory.set", {}),
+      "memory.set",
+      "a header of the headers option holds a character it cannot carry",
+    ],
+    [
+      "onBehalfOf",
+      { onBehalfOf: WORDS },
+      (t: Transport) => t.post("memory.set", {}),
+      "memory.set",
+      "the onBehalfOf option holds a character a header cannot carry",
+    ],
     [
       "a call's idempotencyKey",
       {},
       (t: Transport) => t.post("memory.set", {}, { idempotencyKey: WORDS }),
       "memory.set",
+      "the idempotencyKey option holds a character a header cannot carry",
     ],
     [
-      "a header of a stream",
+      "the namespace header of a stream",
       {},
       (t: Transport) => t.stream(ASSISTANT_ROUTE, {}, { headers: { "X-Loom-Namespace": WORDS } }),
       ASSISTANT_ROUTE,
+      "the namespace option holds a character a header cannot carry",
+    ],
+    [
+      "another header of a stream",
+      {},
+      (t: Transport) => t.stream(ASSISTANT_ROUTE, {}, { headers: { "X-Team": WORDS } }),
+      ASSISTANT_ROUTE,
+      "a header of the headers option holds a character it cannot carry",
     ],
   ])(
-    "does not send a request with %s that the runtime refuses, and the error and the message text of each log line hold no part of the value",
-    async (_, opts, call, op) => {
+    "does not send a request with %s that the runtime refuses: the error names the option to fix, and it and the message text of each log line hold no part of the header",
+    async (_, opts, call, op, said) => {
       const f = runtimeFetch();
       const kept = keptLines();
       const t = new Transport({
@@ -340,9 +460,7 @@ describe("credential hygiene", () => {
       expect(err).toBeInstanceOf(LoomError);
       const refused = err as LoomError;
       expect([refused.name, refused.category, refused.retryable]).toEqual(["LoomError", "input", false]);
-      expect(refused.message).toBe(
-        `${op}: not sent: a header of this request holds a character it cannot carry (TypeError)`,
-      );
+      expect(refused.message).toBe(`${op}: not sent: ${said} (TypeError)`);
       expect(refused.cause).toBeUndefined();
       holdsNone(inspect(refused, { depth: 5, showHidden: true }), WORD_PARTS);
       // The message text of each line; the debug line's header argument is `redactHeaders`' to prepare.
@@ -367,6 +485,97 @@ describe("credential hygiene", () => {
     const t = new Transport({ baseUrl: "http://x", apiKey: KEY, headers: { "X-Team": "café" }, fetch: f.fetch });
     await t.post("memory.get", {});
     expect(f.calls.map((c) => c["X-Team"])).toEqual(["café"]);
+  });
+
+  describe("a built-in provider", () => {
+    let home = "";
+
+    beforeEach(() => {
+      home = mkdtempSync(join(tmpdir(), "loom-hardening-"));
+      vi.stubEnv("HOME", home);
+      vi.stubEnv("USERPROFILE", home);
+      for (const name of [
+        "LOOM_API_KEY",
+        "LOOM_BASE_URL",
+        "LOOM_PROFILE",
+        "LOOM_CLIENT_ID",
+        "LOOM_CLIENT_KEY",
+        "LOOM_CLIENT_KEY_FILE",
+        "LOOM_CLIENT_KEY_SECRET",
+        "LOOM_WORKLOAD_TOKEN",
+        "LOOM_WORKLOAD_TOKEN_FILE",
+      ])
+        vi.stubEnv(name, "");
+      mkdirSync(join(home, ".loom"), { mode: 0o700 });
+    });
+    afterEach(() => {
+      rmSync(home, { recursive: true, force: true });
+    });
+
+    it.each([
+      [
+        "a bot's token with a line break inside",
+        "bot:made",
+        () => {
+          vi.stubEnv("LOOM_CLIENT_ID", "made");
+          vi.stubEnv("LOOM_WORKLOAD_TOKEN", "workload-word");
+        },
+      ],
+      [
+        "a stored login's token with a line break inside",
+        "login:default",
+        () => {
+          const entry = {
+            server: "http://x",
+            session: "s0",
+            marked: true,
+            access_token: "sk-made\nup-key",
+            refresh_token: "r0",
+            expires_at: Math.floor(Date.now() / 1000) + 3600,
+          };
+          writeFileSync(join(home, ".loom", "credentials"), JSON.stringify({ profiles: { default: entry } }), {
+            mode: 0o600,
+          });
+        },
+      ],
+      [
+        "a ~/.loom/token whose first line holds a tab",
+        "~/.loom/token",
+        () => writeFileSync(join(home, ".loom", "token"), "sk-made\tup-key\n", { mode: 0o600 }),
+      ],
+    ])("refuses %s before a request is built, naming %s and no part of the token", async (_, label, arrange) => {
+      arrange();
+      const ops: string[] = [];
+      const fetch = async (url: string, init: RequestInit): Promise<Response> => {
+        // The bot's sign-in answers its token; any other request is the op's.
+        if (url === "http://x/oauth/token") return Response.json({ access_token: "sk-made\nup-key", expires_in: 3600 });
+        ops.push(url);
+        new Request(url, init);
+        return new Response("{}");
+      };
+      const kept = keptLines();
+      const t = new Transport({
+        ...readEnv({ baseUrl: "http://x", fetch }),
+        fetch,
+        logger: kept.logger,
+        logLevel: "debug",
+        sleep: async () => {},
+      });
+      const err = await t.post("memory.get", {}).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(AuthError);
+      const refused = err as AuthError;
+      expect([refused.category, refused.retryable, refused.op]).toEqual(["auth", false, "memory.get"]);
+      expect(refused.message).toBe(
+        `the token from ${label} must be printable ASCII: it holds a line break or another character outside printable ASCII`,
+      );
+      expect(refused.cause).toBeUndefined();
+      holdsNone(inspect(refused, { depth: 5, showHidden: true }), KEY_PARTS);
+      holdsNone(inspect(kept.lines, { depth: 5 }), KEY_PARTS);
+      expect(ops).toEqual([]);
+    });
   });
 });
 

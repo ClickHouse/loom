@@ -161,21 +161,44 @@ function runLabel(runId: string | undefined): string | undefined {
   return id && id !== "-" && HEADER_TEXT.test(id) ? id : undefined;
 }
 
+/** The option behind each header the SDK builds from one. */
+const HEADER_OPTION: ReadonlyMap<string, string> = new Map([
+  ["X-Loom-On-Behalf-Of", "onBehalfOf"],
+  ["Idempotency-Key", "idempotencyKey"],
+  ["X-Loom-Namespace", "namespace"],
+]);
+
+/**
+ * What a refusal says of the first of `headers` the runtime refuses alone: the option to
+ * fix for a header the SDK builds from one, else the `headers` option. Never a header
+ * name a caller wrote, and never a value.
+ */
+function refusedHeader(headers: Record<string, string>): string {
+  for (const entry of Object.entries(headers)) {
+    try {
+      new Headers([entry]);
+    } catch {
+      const option = HEADER_OPTION.get(entry[0]);
+      return option
+        ? `the ${option} option holds a character a header cannot carry`
+        : "a header of the headers option holds a character it cannot carry";
+    }
+  }
+  return "a header of this request holds a character it cannot carry";
+}
+
 /**
  * Refuse a request whose headers the runtime's own `Headers` cannot carry, before
- * `fetch` is handed them. The error names the type of the runtime's error alone and
- * has no cause, so it holds no header name or value.
+ * `fetch` is handed them. The error names the option to fix and the type of the
+ * runtime's error and has no cause, so it holds no header name a caller wrote and no
+ * value.
  */
 function checkHeaders(op: string, headers: Record<string, string>): void {
   try {
     new Headers(headers);
   } catch (e) {
     const kind = e instanceof Error ? e.name : "Error";
-    throw classed(
-      new LoomError(`${op}: not sent: a header of this request holds a character it cannot carry (${kind})`, { op }),
-      "input",
-      false,
-    );
+    throw classed(new LoomError(`${op}: not sent: ${refusedHeader(headers)} (${kind})`, { op }), "input", false);
   }
 }
 
@@ -284,7 +307,7 @@ export class Transport {
       throw classed(
         new LoomError(
           "Transport: apiKey (or LOOM_API_KEY) must be printable ASCII: " +
-            "it holds a line break or another character a header cannot carry",
+            "it holds a line break or another character outside printable ASCII",
         ),
         "input",
         false,
@@ -439,16 +462,16 @@ export class Transport {
       let bearer = "";
       if (this.#apiKey) headers.Authorization = `Bearer ${this.#apiKey}`;
       else if (provider) {
-        bearer = await this.providerBearer(
+        const token = await this.providerBearer(
           provider,
           url,
           path,
-          (token) => untilAborted(token(), opts.signal, aborted),
+          (handed) => untilAborted(handed(), opts.signal, aborted),
           refused,
           refusal,
         );
-        const sent = bearer.trim();
-        if (sent) headers.Authorization = `Bearer ${sent}`;
+        bearer = token.bearer;
+        if (token.sent) headers.Authorization = `Bearer ${token.sent}`;
       }
       if (automatic) await boundProtection(requireAutomaticAllowed(roots, true), roots, this.timeoutMs, opts.signal);
       requireAutomaticLocallyAllowed(roots, automatic);
@@ -635,29 +658,32 @@ export class Transport {
     const provider = this.#provider;
     if (!provider) return;
     // The caller may give up on its wait, or time out; a renewal other calls share goes on.
-    ctx.bearer = await this.providerBearer(
+    const token = await this.providerBearer(
       provider,
       ctx.url,
       ctx.op,
-      (token) => {
+      (handed) => {
         throwIfAborted(ctx);
-        return untilTimeoutOrAbort(token(), timeoutMs, ctx);
+        return untilTimeoutOrAbort(handed(), timeoutMs, ctx);
       },
       ctx.refused,
       ctx.refusal,
     );
+    ctx.bearer = token.bearer;
     ctx.refused = undefined;
     // A provider with nothing to send (no stored login, no token file) sends no header.
-    const sent = ctx.bearer.trim();
-    if (sent) ctx.headers.Authorization = `Bearer ${sent}`;
+    if (token.sent) ctx.headers.Authorization = `Bearer ${token.sent}`;
     else delete ctx.headers.Authorization;
   }
 
   /**
-   * The provider's token for a request to `url`, as the provider handed it, never sent
-   * to another origin; `wait` bounds the provider's answer. After a 401 (`refused`, and
-   * its error `refusal`), a fresh token, or the 401 stands when there is none to send.
-   * A token that is not printable ASCII once its ends are trimmed is refused.
+   * The provider's token for a request to `url`, never sent to another origin: `bearer`
+   * as the provider handed it, which a 401 is compared with and handed back, and `sent`,
+   * its ends trimmed, the one form that goes on a header. `wait` bounds the provider's
+   * answer. After a 401 (`refused`, and its error `refusal`), a fresh token, or the 401
+   * stands when there is none to send. A provider that hands no value has nothing to
+   * send; a value that is not a string, or a token that is not printable ASCII once its
+   * ends are trimmed, is refused.
    */
   private async providerBearer(
     provider: TokenProvider,
@@ -666,22 +692,29 @@ export class Transport {
     wait: (token: () => string | Promise<string>) => Promise<string>,
     refused: string | undefined,
     refusal: LoomError | undefined,
-  ): Promise<string> {
+  ): Promise<{ bearer: string; sent: string }> {
     if (provider.origin && new URL(url).origin !== provider.origin)
       throw new AuthError(`refusing to send ${provider.label ?? "the provider"}'s token to ${new URL(url).host}`, {
         op,
       });
-    const bearer = await wait(() => provider.token(refused));
+    // The declared type is a string; a provider written in JavaScript can hand anything.
+    const handed: unknown = await wait(() => provider.token(refused));
+    const bearer = handed ?? "";
+    const from = `the token from ${provider.label ?? "the token provider"}`;
+    if (typeof bearer !== "string")
+      throw new AuthError(`${from} must be a string of printable ASCII: the provider handed a value of another type`, {
+        op,
+      });
     // No fresh token to send (a token file, a key that cannot renew): the 401 stands.
     if (refused !== undefined && bearer === refused && refusal) throw refusal;
     // Refused before a request is built on it; the refusal holds no part of the token.
     const sent = bearer.trim();
     if (sent && !HEADER_TEXT.test(sent))
       throw new AuthError(
-        `the token from ${provider.label ?? "the token provider"} holds a line break or another character a header cannot carry`,
+        `${from} must be printable ASCII: it holds a line break or another character outside printable ASCII`,
         { op },
       );
-    return bearer;
+    return { bearer, sent };
   }
 
   private recordRate(op: string, r: Response): void {
