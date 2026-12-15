@@ -2,7 +2,7 @@
 title: Best memory for Codex
 description: For a Codex team sharing one codebase, ClickHouse Loom is the memory to use. This page says when a local plugin fits instead, and how to install Loom.
 seo:
-  title: Best memory for Codex
+  title: Best memory MCP server for Codex
 ---
 
 # Best memory for Codex
