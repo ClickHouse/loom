@@ -11,6 +11,8 @@ from typing import Any
 import pytest
 
 from server.code.app.symbol import dispatch
+from server.code.store.index import CodeRepo
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 JAVA = "src/main/java/com/acme/Impl.java"
 
@@ -196,3 +198,46 @@ def test_record_folds_and_walks() -> None:
         dispatch._dispatch_seeds(repo, "o", "n", [_seed("pkg.mod::R::run", "pkg/mod.py")])  # type: ignore[arg-type]
     )
     assert out == [{**base, "via": "inherits"}]
+
+
+# (tier, qualified name, kind, signature) of rows of one `.java` file: its class, the
+# Java lane's members, a compiler-tier method and field, and what the SQL the file runs
+# writes under the same scope (`CREATE TABLE Analytics.events`, `CREATE FUNCTION
+# Analytics.refresh`, `CREATE TABLE Analytics (id …)`)
+_ANALYTICS = [
+    ("treesitter", "m::Analytics", "class", "class Analytics"),
+    ("treesitter", "m::Analytics.run", "function", "(Statement stmt)"),
+    ("treesitter", "m::Analytics.Inner", "class", "class Inner"),
+    ("treesitter", "m::Analytics.Inner.go", "function", "()"),
+    ("scip", "m::Analytics.main", "function", "com/acme/Analytics#main()."),
+    ("scip", "m::Analytics.count", "field", "com/acme/Analytics#count."),
+    ("treesitter", "m::Analytics.events", "table", "table Analytics.events"),
+    ("treesitter", "m::Analytics.events.id", "column", "column Analytics.events.id UInt64"),
+    ("treesitter", "m::Analytics.refresh", "function", "function Analytics.refresh"),
+    ("treesitter", "m::Analytics.id", "column", "column Analytics.id UInt64"),
+]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.asyncio
+async def test_a_java_files_sql_is_no_member_of_its_class() -> None:
+    """Fails when the `.` arm of `members_of` takes a table, a column or a SQL function the
+    file's SQL creates for a member of the same-named class, or drops a Java type or
+    method of either tier."""
+    path = "src/main/java/com/acme/Analytics.java"
+    values = ", ".join(
+        f"('o', 'ns', '{tier}', '{qn}', 'id:{tier}:{qn}', '{qn.rpartition('.')[2]}', "
+        f"'{kind}', '{sig}', '{path}', {line})"
+        for line, (tier, qn, kind, sig) in enumerate(_ANALYTICS, start=3)
+    )
+    ch = LocalCH(
+        ddl("code_symbols"),
+        "INSERT INTO loom.code_symbols (org, namespace, tier, qualified_name, symbol_id, name,"
+        f" kind, signature, path, start_line) VALUES {values}",
+    )
+    rows = await CodeRepo(ch).members_of("o", "ns", ["m::Analytics"])  # type: ignore[arg-type]
+    assert sorted(r["qualified_name"] for r in rows) == [
+        "m::Analytics.Inner",
+        "m::Analytics.main",
+        "m::Analytics.run",
+    ]

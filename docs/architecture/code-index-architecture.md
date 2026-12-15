@@ -445,9 +445,12 @@ method name or signature on an unrelated class does not establish virtual dispat
 A Java row spells a member after a `.` (`Type.member`, as in
 `src.main.java.com.acme.Impl::Impl.run`), so for a `.java` path the readers that split a
 method from its class, and the member fold of `code.callers` on a class, split at the
-last `.` after the `::`. The walk from a JVM class reads the class by qualified name in
-both tiers and follows both tiers' `inherits` edges, and reads a base method under both
-member spellings, because Java and Kotlin classes extend each other's.
+last `.` after the `::`. The fold takes only the file's types and methods: the tables,
+columns and SQL functions that a Java file's SQL strings create are named under the same
+scope (`Analytics.events`) and are never members of a class. The walk from a JVM class
+reads the class by qualified name in both tiers and follows both tiers' `inherits` edges,
+and reads a base method under both member spellings, because Java and Kotlin classes
+extend each other's.
 Missing relationships leave the graph answer a lower bound, with the missing-dispatch
 cause disclosed when the compiler tier cannot rule it out.
 

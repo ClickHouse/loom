@@ -192,8 +192,8 @@ def test_truncated_source_still_yields_sites_before_the_break() -> None:
     pf = _pf("package com.acme.a;\nclass Outer extends Base { static class Inner extends Base {} }")
     assert pf.tree is not None
     root = pf.tree.root_node
-    children = [_Nameless(c) if c.type == "class_declaration" else c for c in root.children]
-    pf.tree = SimpleNamespace(root_node=SimpleNamespace(children=children, type=root.type))
+    children = [_Nameless(c) if c.type == "class_declaration" else c for c in root.named_children]
+    pf.tree = SimpleNamespace(root_node=SimpleNamespace(named_children=children, type=root.type))
     assert _owners(pf) == [f"{T}::Outer.Inner"]
 
 

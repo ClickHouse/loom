@@ -38,6 +38,12 @@ STALE_SHOWN = 3
 STALE_SAMPLE = STALE_SHOWN + 1
 # Paths whose rows spell a member after a `.` (Java's `<scope>::Type.member`)
 _DOT_MEMBER_PATH = r"\.java$"
+# The kinds of a `.` member there, the Java lane's: the objects and columns a Java file's
+# SQL creates are named under the file's scope too (`<scope>::Analytics.events`). A SQL
+# `CREATE FUNCTION` is a `function` too, but its signature is `function <name>`, where a
+# Java method's is its parameter list, or its JVM descriptor on the compiler tier, which
+# reads no SQL
+_DOT_MEMBER_KINDS = ("class", "interface", "enum", "record", "function")
 
 
 def _marks_in_force(keys: str) -> str:
@@ -958,10 +964,12 @@ class SymbolsMixin(CodeRepoBase):
         """Direct members of container symbols: rows whose qualified name extends a
         seed's by exactly one `::` segment, or for a Java row one `.` member (a nested
         type `m::Outer.Inner` is a member of `m::Outer`, its method `m::Outer.Inner.run`
-        is not). The key starts `(org, namespace, tier, qualified_name)`, so each seed is
-        a range read per tier, never a namespace scan; the path pattern runs only on rows
-        in that range. The pattern is bound, never interpolated (ClickHouse string
-        literals eat backslashes)."""
+        is not). A `.` member is a type or a method the Java lane or the compiler tier
+        wrote, never an object or a column of the file's SQL (`_DOT_MEMBER_KINDS`). The
+        key starts `(org, namespace, tier, qualified_name)`, so each seed is a range read
+        per tier, never a namespace scan; the path pattern runs only on rows in that
+        range. The pattern is bound, never interpolated (ClickHouse string literals eat
+        backslashes)."""
         if not qualified_names:
             return []
         rows = await self._ch.query_all(
@@ -973,6 +981,9 @@ class SymbolsMixin(CodeRepoBase):
                     q -> (startsWith(qualified_name, concat(q, '::'))
                           AND position(substring(qualified_name, length(q) + 3), '::') = 0)
                          OR (match(path, {dot_member_path:String})
+                             AND has({dot_member_kinds:Array(String)}, kind)
+                             AND (kind != 'function' OR tier = 'scip'
+                                  OR startsWith(signature, '('))
                              AND startsWith(qualified_name, concat(q, '.'))
                              AND position(substring(qualified_name, length(q) + 2), '.') = 0),
                     {qns:Array(String)})
@@ -985,6 +996,7 @@ class SymbolsMixin(CodeRepoBase):
                 "qns": qualified_names[:8],
                 "limit": int(limit),
                 "dot_member_path": _DOT_MEMBER_PATH,
+                "dot_member_kinds": list(_DOT_MEMBER_KINDS),
             },
         )
         return _prefer_scip(rows)

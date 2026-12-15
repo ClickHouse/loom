@@ -387,9 +387,11 @@ def heritage_sites(pf: ParsedFile) -> list[HeritageSite]:
             owner.setdefault((s.start_line, s.name), []).append(i)
     out: list[HeritageSite] = []
     stack = [pf.tree.root_node]
-    while stack:  # pre-order, children in source order: the order `parse_java` declares in
+    # pre-order, children in source order: the order `parse_java` declares in. Named
+    # children only: a type declaration is a named node, and an anonymous one is a token
+    while stack:
         n = stack.pop()
-        stack.extend(reversed(n.children))
+        stack.extend(reversed(n.named_children))
         name = n.child_by_field_name("name") if n.type in _TYPE_KINDS else None
         if name is None:
             continue
