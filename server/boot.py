@@ -446,12 +446,13 @@ async def require_storage_authority(ch: Any) -> None:
 
 async def carry_clickhouse_only_rows(ch: Any) -> None:
     """The rows an earlier build kept in ClickHouse, moved into Postgres before this
-    process or a worker it leads serves them from Postgres alone: the regression suites,
-    instance transfers and conversation threads a ClickHouse-only deployment left, the
-    document sources' sync rows, which 1.4 kept in ClickHouse under the Postgres
-    authority too, the KeeperMap mirror latch an earlier build left, then each one-time
-    step's copy. Under ClickHouse-only each returns before any statement. Runs before
-    `require_session_protection`, whose `ensure` reads the Postgres latch alone."""
+    process or a worker it leads serves them from Postgres alone: the regression suites
+    and instance transfers a ClickHouse-only deployment left, the conversation threads
+    every earlier build kept in ClickHouse alone, the document sources' sync rows, which
+    1.4 kept in ClickHouse under the Postgres authority too, the KeeperMap mirror latch an
+    earlier build left, then each one-time step's copy. Under ClickHouse-only each returns
+    before any statement. Runs before `require_session_protection`, whose `ensure` reads
+    the Postgres latch alone."""
     from server.identity.app import transfers_boot
     from server.knowledge.app import latch_boot, source_states_boot, suites_boot, threads_boot
 
