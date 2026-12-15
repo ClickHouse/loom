@@ -665,7 +665,8 @@ arguments."` followed by each field error, every unknown key with the field
   ```
 
   `structuredContent` carries the same parts: `errors`, `op`, `required`,
-  `optional`, `unknown` (key → suggestion) and `example`. An op that changes
+  `optional`, `unknown` (key → suggestion) and `example`. The example is left
+  out when it cannot be written as UTF-8. An op that changes
   state (any op that is not read-only) given a near-miss key is refused before
   validation (`UNKNOWN_ARGUMENT`, nothing written) with `did_you_mean` and the
   op's arguments. Any op given an argument that nests more than 100 arrays and
@@ -699,7 +700,16 @@ arguments."` followed by each field error, every unknown key with the field
   carries `INTERNAL_ERROR` and a `next` step to share the request ID with a
   Loom administrator. For an operation that can change state, it also sets
   `outcome_unknown: true` and asks the caller to verify what was saved before retrying.
-  The server logs the traceback under the request ID.
+  The server logs the traceback under the request ID. A request's `id` is a string of
+  at most 4,096 bytes as JSON that is valid UTF-8, or an integer of at most 128 bits
+  written without a fraction or an exponent. A request with any other `id` answers
+  invalid request `-32600` under the id `loom-transport`, as a body that is not JSON
+  does, and runs nothing. An error names a method, tool, op, prompt, resource or
+  protocol version the caller sent only when the name is not empty, is valid UTF-8 and
+  is at most 2,046 bytes (the bound of
+  [unknown fields](./http-api.md#unknown-and-removed-fields)), and says
+  `(name not shown)` otherwise; an unsupported protocol version that cannot be named
+  has no `requested` field.
 
 Every refusal body with a `code` and every fault's `error.data` also carries `category`
 and `retryable`, as the HTTP envelope does. A tool's refusal text ends with the same class

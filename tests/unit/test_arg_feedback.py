@@ -234,6 +234,23 @@ def test_the_example_does_not_repeat_a_rejected_value(
     assert "example" not in detail
 
 
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [("deploy_window", {"memory_key": "deploy_window"}), ("deploy\ud800", None)],
+    ids=["utf8", "lone-surrogate"],
+)
+def test_the_example_is_shown_only_when_utf8_can_encode_it(
+    value: str, shown: dict[str, str] | None
+) -> None:
+    op = OPERATIONS_BY_NAME["memory.get"]
+    arguments = {"org": "o", "namespace": "n", "agent": "a", "key": value}
+    missing = [{"type": "missing", "loc": ("memory_key",), "msg": "Field required"}]
+    message, data = feedback(op, arguments, missing)
+    assert data["unknown"] == {"key": "memory_key"}
+    assert data.get("example") == shown
+    assert ("example:" in message) is (shown is not None)
+
+
 def test_hidden_and_filled_identity_fields_are_never_named() -> None:
     for op in OPERATIONS_BY_NAME.values():
         names = set(required_args(op)) | set(optional_args(op))

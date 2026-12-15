@@ -51,7 +51,7 @@ from server.observability.run_context import clean_run_id, set_claimed_run
 from server.operations.base import Operation
 from server.transport import gates, mcp_skills
 from server.transport import mcp_runs as _mcp_runs
-from server.transport.arg_check import unencodable_identity
+from server.transport.arg_check import quoted_name, shown_name, unencodable_identity
 from server.transport.assistant_call import set_answer_run
 from server.transport.mcp_auth import (
     _echo_request_id,
@@ -97,8 +97,8 @@ from server.transport.mcp_identity import (
 from server.transport.mcp_ledger import emit_token_refusal
 from server.transport.mcp_op import (
     LOOM_OP_TOOL_NAME,
-    PRIVATE_REQUEST_ID_ERROR,
-    invalid_private_request_id,
+    REQUEST_ID_ERROR,
+    invalid_request_id,
     op_of,
     private_op_name,
 )
@@ -217,9 +217,9 @@ async def _gate_and_observe(
     # A notification gets no answer, and a read nobody receives is not run.
     if "id" not in payload and private_op_name(payload) is not None:
         return None
-    # Before any refusal that echoes the id: a private op's id is bounded first.
-    if invalid_private_request_id(payload):
-        return _err(_TRANSPORT_ERROR_ID, INVALID_REQUEST, PRIVATE_REQUEST_ID_ERROR)
+    # Before anything runs and any answer that repeats the id: an id no answer can return.
+    if invalid_request_id(payload):
+        return _err(_TRANSPORT_ERROR_ID, INVALID_REQUEST, REQUEST_ID_ERROR)
     refusal = _version_refusal(payload)
     if payload.get("method") != "tools/call":
         return refusal if refusal is not None else await dispatch(payload)
@@ -280,7 +280,11 @@ async def _dispatch_request(
     if params is None:
         params = {}
     elif not isinstance(params, dict):
-        return _err(req_id, INVALID_PARAMS, f"{method} 'params' must be an object")
+        return _err(
+            req_id,
+            INVALID_PARAMS,
+            f"{shown_name(method) or 'The request'} 'params' must be an object",
+        )
 
     if method == "server/discover":
         return _ok(
@@ -360,7 +364,7 @@ async def _dispatch_request(
     if method == "resources/read":
         return await _read_resource(req_id, params, auth, toolset, schema_profile)
 
-    return _err(req_id, METHOD_NOT_FOUND, f"Method not found: {method!r}")
+    return _err(req_id, METHOD_NOT_FOUND, f"Method not found: {quoted_name(method)}")
 
 
 async def _list_result(
@@ -474,11 +478,11 @@ async def _dispatch_batch(
                 # Refused for its framing before any dispatch, so like a single live
                 # notification or bad request id it writes no ledger row.
                 if "id" in req:
-                    req_id = _TRANSPORT_ERROR_ID if invalid_private_request_id(req) else req["id"]
+                    req_id = _TRANSPORT_ERROR_ID if invalid_request_id(req) else req["id"]
                     responses.append(_err(req_id, INVALID_REQUEST, _SEND_ALONE))
                 continue
             request_work.begin()
-            method = str(req.get("method", "") or "") if isinstance(req, dict) else ""
+            method = (shown_name(req.get("method")) or "") if isinstance(req, dict) else ""
             with request_tail.publication_group() as publication:
                 with otel.traced("mcp.batch.entry", rpc_method=method, batch_index=i):
                     resp = await dispatch(req)
@@ -538,11 +542,12 @@ def _busy_answer(req: Any, e: ServerBusyError) -> dict[str, Any] | None:
 
 
 def _tool_name(req: dict[str, Any], op: Operation | None) -> str:
-    """The name a `tools/call` refusal is ledgered under: its op's, else the tool's."""
+    """The name a `tools/call` refusal is ledgered under: its op's, else the call's label
+    (`_call_label`). Never the caller's text: a tool no op answers to is `tools/call`."""
     if op is not None:
         return op.name
     params = req.get("params")
-    return str(params.get("name") or "") if isinstance(params, dict) else ""
+    return _call_label(params if isinstance(params, dict) else {})
 
 
 def _early_refused(
@@ -581,7 +586,7 @@ async def _charged_call(
     op, args = op_of(req)
     charge = gates.charge_call(op.name if op is not None else "", auth, args)
     if charge.refused:
-        name = _tool_name(req, op) or "tools/call"
+        name = _tool_name(req, op)
         error = RateLimitedError(f"{name} rate limit exceeded", retry_after_s=charge.retry_after_s)
         return _early_refused(req, op, auth, error)
     with ExitStack() as slots:

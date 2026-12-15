@@ -33,7 +33,7 @@ from server.memory.domain.request_repo import (
 )
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
-from server.transport.arg_check import SEARCH_NAMESPACE_DROPPED
+from server.transport.arg_check import SEARCH_NAMESPACE_DROPPED, shown_name
 from server.transport.mcp_config import (
     _LOOM_SEARCH_TOOL_NAME,
     _TRANSPORT_ERROR_ID,
@@ -42,7 +42,7 @@ from server.transport.mcp_config import (
     _err,
     _ok,
 )
-from server.transport.mcp_op import invalid_private_request_id
+from server.transport.mcp_op import invalid_request_id
 from server.transport.mcp_schemas import set_tool_loading
 
 if TYPE_CHECKING:
@@ -383,7 +383,8 @@ def _echo_request_id(payload: Any) -> str | int:
     TypeScript SDK's `JSONRPCMessageSchema.parse` rejects an `id: null` frame
     with a zod union error and the client never shows our message. Echo the
     first id the payload carried; fall back to a fixed string when it had none
-    (a notification, or a body that isn't JSON-RPC at all).
+    (a notification, or a body that isn't JSON-RPC at all) or one no answer can
+    return (`invalid_request_id`).
     """
     reqs = payload if isinstance(payload, list) else [payload]
     for req in reqs:
@@ -391,17 +392,18 @@ def _echo_request_id(payload: Any) -> str | int:
             continue
         rid = req.get("id")
         if isinstance(rid, (str, int)) and not isinstance(rid, bool):
-            return _TRANSPORT_ERROR_ID if invalid_private_request_id(req) else rid
+            return _TRANSPORT_ERROR_ID if invalid_request_id(req) else rid
     return _TRANSPORT_ERROR_ID
 
 
 def _first_method_requiring_auth(payload: Any, mode: str) -> str | None:
-    """The first method in the payload that `mode` gates, or None."""
+    """The first method in the payload that `mode` gates, as the words the refusal names it
+    by (the method when it can be listed, else `the request`), or None."""
     reqs = payload if isinstance(payload, list) else [payload]
     for req in reqs:
-        method = str(req.get("method", "") or "") if isinstance(req, dict) else ""
-        if _requires_auth(method, mode):
-            return method
+        method = req.get("method", "") if isinstance(req, dict) else ""
+        if _requires_auth(str(method or ""), mode):
+            return shown_name(method) or "the request"
     return None
 
 

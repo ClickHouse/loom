@@ -35,7 +35,12 @@ from server.observability import invocation
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME, retains_no_payload
 from server.operations.toolsets import hidden_from_mcp, resolve_toolset
-from server.transport.arg_check import bounded_json_string_size, names_fit
+from server.transport.arg_check import (
+    bounded_json_string_size,
+    names_fit,
+    quoted_name,
+    shown_name,
+)
 from server.transport.mcp_config import _ok
 from server.transport.mcp_ledger import emit_token_refusal
 
@@ -451,9 +456,11 @@ def _result(req_id: Any, body: dict[str, Any], *, error: bool = False) -> dict[s
     )
 
 
-# not a setting: the fixed request ID allowance for an op that retains no payload.
-_MAX_PRIVATE_REQUEST_ID_BYTES = 4096
-PRIVATE_REQUEST_ID_ERROR = "Request ID is invalid or too large for this operation"
+# not a setting: the fixed allowance for a request's ID, which every answer to it repeats.
+_MAX_REQUEST_ID_BYTES = 4096
+REQUEST_ID_ERROR = (
+    "The request id must be a string of at most 4,096 bytes or an integer of at most 128 bits"
+)
 
 
 def private_op_name(req: dict[str, Any]) -> str | None:
@@ -480,15 +487,17 @@ def private_op_name(req: dict[str, Any]) -> str | None:
     return None
 
 
-def invalid_private_request_id(req: dict[str, Any]) -> bool:
-    """Check calls that need a bounded ID before routing or refusal."""
-    if private_op_name(req) is None or "id" not in req:
+def invalid_request_id(req: dict[str, Any]) -> bool:
+    """Whether no answer can return the request's ID: it is not a string that encodes as
+    UTF-8 within `_MAX_REQUEST_ID_BYTES` as JSON, nor an integer of at most 128 bits.
+    Checked before routing or any refusal that repeats the ID."""
+    if "id" not in req:
         # A notification has no ID to bound and gets no response.
         return False
 
     request_id = req.get("id")
     if isinstance(request_id, str):
-        return bounded_json_string_size(request_id, _MAX_PRIVATE_REQUEST_ID_BYTES) is None
+        return bounded_json_string_size(request_id, _MAX_REQUEST_ID_BYTES) is None
     if type(request_id) is int:
         return request_id.bit_length() > 128
     return True
@@ -556,9 +565,11 @@ def route(
         if op is not None:  # a write on a read-only connection
             emit_token_refusal(op.name, auth, error_code=UNKNOWN_OP)
         routed = [o.name for o in ALL_OPERATIONS if _routed(o, writes)]
-        near = difflib.get_close_matches(name, routed, n=5, cutoff=0.6)
+        # The search is linear in the name: it runs only on a name the answer can repeat.
+        searched = shown_name(name) is not None
+        near = difflib.get_close_matches(name, routed, n=5, cutoff=0.6) if searched else []
         body = {
-            "error": f"no op {name!r} reachable here"
+            "error": f"no op {quoted_name(name)} reachable here"
             + (" on a read-only connection" if op is not None else ""),
             "code": UNKNOWN_OP,
             "did_you_mean": near,
