@@ -306,6 +306,22 @@ def test_demo_unreachable_server_points_at_loom_up(repo: Path, serve, capsys) ->
     assert "cannot reach http://localhost:7777" in err and "`loom up` boots it" in err
 
 
+def test_demo_names_the_server_without_a_credential(repo: Path, serve, capsys) -> None:
+    """Fails when the line that names the server of a run, or the line for a server
+    that cannot be reached, holds the `user:password@`, the query or the fragment of
+    the server's address."""
+    address = "https://robot:s3cret@loom.example/base?key=word#frag"
+    serve(fake_llm=True, fail={"health": (0, {"detail": "URLError: refused"})})
+    assert demo._cmd_demo(_args(base_url=address)) == 1
+    err = capsys.readouterr().err
+    assert "cannot reach https://loom.example/base (URLError: refused)" in err
+    serve(fake_llm=True)
+    assert demo._cmd_demo(_args(base_url="https://robot:s3cret@loom.example")) == 0
+    out = capsys.readouterr().out
+    assert "→ https://loom.example  org=dev namespace=local " in out
+    assert not any(mark in out + err for mark in ("robot", "s3cret", "key=word", "frag"))
+
+
 def test_demo_401_says_where_the_token_goes(repo: Path, serve, capsys) -> None:
     fake = serve(fake_llm=True, fail={"knowledge.upload": (401, {"detail": "missing bearer"})})
     assert demo._cmd_demo(_args()) == 1

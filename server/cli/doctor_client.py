@@ -41,7 +41,6 @@ from server.cli._client import (
     AGENT_SOURCE,
     CONFIG_SOURCE,
     DEFAULT_BASE_URL,
-    SERVER_PLACEHOLDER,
     TOKEN_PLACEHOLDER,
     agent_mode,
     jwt_claims,
@@ -51,6 +50,7 @@ from server.cli._client import (
     resolve_server_url,
     resolve_token,
     server_shown,
+    server_stored,
 )
 from server.cli.install import printed_server, printed_token
 from server.cli.install_hooks import (
@@ -106,12 +106,6 @@ class Carried:
 
 # What a check called on its own carries: its fixes name no option.
 _NOTHING = Carried()
-
-
-def _stored(base_url: str) -> str:
-    """The address as a line another program stores names it: whole, or
-    `SERVER_PLACEHOLDER` for one that cannot be shown whole."""
-    return base_url if server_shown(base_url) == base_url else SERVER_PLACEHOLDER
 
 
 def _exchange_call(base_url: str) -> str:
@@ -618,7 +612,7 @@ def claude_code_checks(
 ) -> list[Check]:
     if not claude_dir(home, env).is_dir():
         return []
-    shown, endpoint = server_shown(base_url), plugin_endpoint(_stored(base_url))
+    shown, endpoint = server_shown(base_url), plugin_endpoint(server_stored(base_url))
     out: list[Check] = []
     servers: dict[str, Any] = {}
     claude_json, claude_json_label = _claude_config_file(home, env, ".claude.json")

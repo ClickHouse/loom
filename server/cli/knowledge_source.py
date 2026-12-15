@@ -45,7 +45,6 @@ from typing import Any
 from urllib.parse import urljoin
 
 from server.cli._client import (
-    SDK_OPTIONS,
     UNDECLARED_HINT,
     add_client_options,
     connect,
@@ -58,6 +57,7 @@ from server.cli._client import (
     print_notes,
     printed_command,
     refused_for_agent,
+    sdk_words,
     session_words,
     typed_command,
 )
@@ -774,13 +774,13 @@ def _held_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
 
 
 def _record_results(args: argparse.Namespace) -> str:
-    """The command that records results for a held file, in the run's namespace and with
-    the options the run was given: a `loom call` that names no namespace writes to the
+    """The command that records results for a held file, in the run's namespace and on
+    the run's server (`sdk_words`): a `loom call` that names no namespace writes to the
     token's first."""
     call = ["loom", "call", "knowledge.suites.submit_results"]
     command = printed_command(
         [*call, *option("--namespace", args.namespace)],
-        session_words(args, SDK_OPTIONS),
+        sdk_words(args),
         ["--data", "@results.json"],
     )
     return (

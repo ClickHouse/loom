@@ -22,6 +22,7 @@ from server.cli._client import (
     refused_for_agent,
     renewed,
     run_notes,
+    server_shown,
 )
 from server.cli._ingest_http import check_op
 from server.cli._ingest_sessions import (
@@ -74,8 +75,9 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
             try:
                 r = await _search_post(client, args.server_url, body, headers, token)
             except httpx.HTTPError as e:  # refused, timed out, dropped
+                shown = server_shown(args.server_url)
                 print(
-                    f"  ✗ memory.search: no answer from {args.server_url} ({type(e).__name__})",
+                    f"  ✗ memory.search: no answer from {shown} ({type(e).__name__})",
                     file=sys.stderr,
                 )
                 return 1
@@ -90,8 +92,9 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
             except ValueError:
                 data = None
             if not isinstance(data, dict):
+                shown = server_shown(args.server_url)
                 print(
-                    f"  ✗ memory.search: {args.server_url} did not answer a JSON object",
+                    f"  ✗ memory.search: {shown} did not answer a JSON object",
                     file=sys.stderr,
                 )
                 return 1

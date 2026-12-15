@@ -2796,6 +2796,34 @@ def _session_send(sender: str, base: str, headers: dict[str, str]) -> tuple[int,
     )
 
 
+def test_a_call_that_fails_names_the_server_without_a_credential(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the line of a call that got no answer, or of a server that lacks an
+    op, holds the `user:password@`, the query or the fragment of the server's address."""
+    base = "https://robot:s3cret@loom.example/base?key=word#frag"
+    headers = {"Content-Type": "application/json"}
+
+    def urlopen(req: Any, timeout: float = 0) -> Any:
+        if not req.full_url.endswith("/ops.capabilities"):
+            raise TimeoutError("timed out")
+        reply = io.BytesIO(b'{"ops": []}')
+        reply.status = 200  # type: ignore[attr-defined]
+        return reply
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    reply = _ingest_http.post_op(base, headers, "run.list", {}, timeout=1)
+    assert reply.error == "no answer from https://loom.example/base within 1 s (TimeoutError)"
+    assert _session_send("post_turn", base, headers) == (1, {})
+    assert _ingest_http.checked_ops(base, headers, "run.list", "listing runs") == (4, {})
+    assert capsys.readouterr().err.splitlines() == [
+        "ERROR: thread t turn 0: no answer from https://loom.example/base "
+        "(TimeoutError: timed out); 0 turn(s) were written before it",
+        "ERROR: server at https://loom.example/base does not support run.list; upgrade the "
+        "server before listing runs",
+    ]
+
+
 @pytest.mark.parametrize("sender", ["post_op", "post_turn"])
 def test_a_sessions_401_is_refreshed_once_and_the_headers_keep_the_new_token(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sender: str

@@ -43,6 +43,8 @@ Commands fall into two kinds:
     address that holds a `user:password@` part, a query or a fragment is printed as
     `--server-url '<server-url>'`. `loom install` refuses each of the two placeholders
     (exit 2) before it writes anything: write the token and the address in their place.
+    `loom init`, which takes no `--token`, refuses the address placeholder (exit 2) before
+    it signs anything up.
   - `memory-search`, `ingest-transcript`, `import-native-memory`, `export-okf`, `import-okf`,
     `workers status` and the `knowledge source`, `knowledge vector-search`,
     `knowledge schema-checks` and `knowledge query-history` commands take `--server-url` (also
@@ -55,7 +57,9 @@ Commands fall into two kinds:
     then, with `LOOM_API_KEY_FILE` unset, `~/.loom/token`. `--profile NAME` signs the call with
     that profile's session on the server it signed in to, ahead of the environment and of
     saved tokens; the command refuses (exit 2) a profile that is not signed in, `--profile`
-    with `--token`, and `--profile` with a `--server-url` that names another server. A
+    with `--token`, and `--profile` with a `--server-url` that names another server. Given
+    `--server-url '<server-url>'` or `--token '<token>'`, the placeholders a printed command
+    holds, the command refuses (exit 2) before it reads a session or sends a request. A
     session's token is sent only to the server it signed in to, and is refreshed once when
     that server answers 401. A stored session that cannot give a token ends the command
     (exit 1): no saved token stands in for it. The session is read through the Python SDK
@@ -78,10 +82,14 @@ Commands fall into two kinds:
     it, follows them. A command one of these prints for you to run next carries the
     `--server-url`, `--profile` and `--org` you gave; a `loom call` or `loom proposals` line
     carries them as `--server`, `--profile` and, where the call names no org in a field,
-    `--org`, and a `loom login` line `--server` and `--profile` only. Such a command never
-    carries `--token`: it resolves its token as any run does. The address is printed without
-    any `user:password@`, query or fragment, and as `<server-url>` when it cannot be shown
-    without one. An undo line names the server the import wrote to.
+    `--org`, and a `loom login` line `--server` and `--profile` only. A `loom call`,
+    `loom proposals` or `loom login` line also names, as `--server`, the server the run
+    reached when that command, given none, would resolve another: these read no
+    `~/.loom/config.json`, and `loom login` no stored session. Such a command never
+    carries `--token`: it resolves its token as any run does. Every line that names the
+    server shows the address without any `user:password@`, query or fragment, and as
+    `<server-url>` when it cannot be shown without one. An undo line names the server the
+    import wrote to.
 
   For an agent (`LOOM_CLIENT_ID` with a workload token) they use only `--token` or
   `LOOM_API_KEY`, never a saved token or a `loom login` session, and refuse (exit 2) without

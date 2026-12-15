@@ -4,7 +4,9 @@ report a failed call, and the lines a command that words an answer prints on sta
 error for what the server did not apply and what the answer is missing (`print_notes`);
 a command that sends many calls and prints counts ends with each distinct line and the
 number of calls that carried it (`run_notes`, `count_notes`); and a command line printed
-for the person to run next (`printed_command`, `session_words`)."""
+for the person to run next (`printed_command`, `session_words`, `sdk_words`,
+`login_words`), a server address as a line shows it (`server_shown`, `server_stored`), and
+the refusal of a placeholder left as a value (`placeholder_left`)."""
 
 from __future__ import annotations
 
@@ -289,13 +291,18 @@ def connect(args: argparse.Namespace) -> tuple[str, str]:
     `LOOM_API_KEY_FILE` names, that profile's session when it signed in to the resolved
     server (`SESSION_SOURCE`), the config file's `token`, `~/.loom/token`.
 
-    Exits 2 on a `--profile` that cannot be used, and 1 when a stored session cannot give
-    a token: no saved token stands in for a session that ended. An agent and an install
-    without the SDK read no session."""
+    Exits 2 when `--server-url` or `--token` is the placeholder a printed command holds
+    in its place (`placeholder_left`), before a session is read, and on a `--profile`
+    that cannot be used; exits 1 when a stored session cannot give a token: no saved
+    token stands in for a session that ended. An agent and an install without the SDK
+    read no session."""
     url, token = getattr(args, "server_url", None), getattr(args, "token", None)
     if not hasattr(args, "server_url_given"):
-        # What a printed command repeats (`session_words`): a second call reads the
-        # resolved server in `server_url`.
+        # The first call alone holds the flag's value: a second one reads the resolved
+        # server in `server_url`, which the environment can have supplied.
+        if placeholder_left(args):
+            raise SystemExit(2)
+        # What a printed command repeats (`session_words`).
         args.server_url_given = url
     profile = getattr(args, "profile", None)
     if profile:
@@ -360,7 +367,7 @@ def _profile_session(profile: str, url: str | None, token: str | None) -> tuple[
     if url and not _same_server(sessions, url, stored):
         # The flag's value is not echoed: it can be a URL that carries a credential.
         _refuse(
-            f"profile {profile!r} is a session for {stored}; "
+            f"profile {profile!r} is a session for {server_shown(str(stored))}; "
             "pass --profile or --server-url, not both"
         )
     server = str(url or stored).rstrip("/")
@@ -522,23 +529,26 @@ def print_notes(*answers: object) -> None:
 # into the words of a command the parser takes, and it carries the options the printing
 # run was given that select where the printed command acts: run as printed, it acts
 # where that run acted. What the run read from the environment, a stored session or the
-# config file is not printed. Run next in the same shell, a command of this package that
-# calls `connect` reads all three again, and `loom install`, `loom init` and
-# `loom doctor` read the environment and the config file. A command of the SDK
-# (`loom call`, `loom proposals`) reads the environment and the stored session and no
-# config file, and `loom login` reads the environment alone. A token is never printed,
-# and a printed command resolves its token as any run does: none carries `--token` but a
-# `loom install` line, which holds `TOKEN_PLACEHOLDER` for it. The rules are
-# `loom.cli_output`'s, and the address rule `loom._address`'s, written here because
-# this package installs without the SDK; a test holds the two equal.
+# config file is not printed where the printed command reads it again: run next in the
+# same shell, a command of this package that calls `connect` reads all three, and
+# `loom install`, `loom init` and `loom doctor` read the environment and the config
+# file. A command of the SDK (`loom call`, `loom proposals`) reads the environment and
+# the stored session and no config file, and `loom login` reads the environment alone,
+# so a printed one names the server its run reached when it would resolve another
+# (`sdk_words`, `login_words`). A token is never printed, and a printed command resolves
+# its token as any run does: none carries `--token` but a `loom install` line, which
+# holds `TOKEN_PLACEHOLDER` for it. The rules are `loom.cli_output`'s, and the address
+# rule `loom._address`'s, written here because this package installs without the SDK; a
+# test holds the two equal.
 
 # The options a printed command of this package repeats, with the name each has on the
 # parsed arguments.
 OWN_OPTIONS: Final = (("--server-url", "server_url"), ("--profile", "profile"), ("--org", "org"))
-# The same three as a command of the SDK takes them (`loom call`, `loom proposals`).
+# The same three as a command of the SDK takes them (`loom call`, `loom proposals`),
+# printed through `sdk_words`.
 SDK_OPTIONS: Final = (("--org", "org"), ("--server", "server_url"), ("--profile", "profile"))
-# For a printed command that takes no `--org` as the org of a call: `loom login`, where
-# it selects a cell, and a `loom call` whose fields name the org.
+# For a printed command that takes no `--org` as the org of a call: `loom login`
+# (`login_words`), where it selects a cell, and a `loom call` whose fields name the org.
 SDK_SERVER_OPTIONS: Final = SDK_OPTIONS[1:]
 # The rows that carry a server address, by either side of the row: the option's
 # spellings, and the names a command's parsed arguments hold a server under.
@@ -555,6 +565,26 @@ TOKEN_PLACEHOLDER: Final = "<token>"
 # Where a credential can ride in a server address: before an `@`, in a query, in a
 # fragment.
 _CREDENTIAL_MARKS = "@?#"
+# The options a printed command holds a placeholder for, with the name each has on the
+# parsed arguments, the placeholder and what the person writes in its place.
+_PLACEHOLDERS = (
+    ("--server-url", "server_url", SERVER_PLACEHOLDER, "the server's address"),
+    ("--token", "token", TOKEN_PLACEHOLDER, "your Loom token"),
+)
+
+
+def placeholder_left(args: object) -> bool:
+    """Whether `--server-url` or `--token` is the placeholder a printed command holds in
+    its place, with the line that says so on standard error. The comparison is with the
+    two words exactly; no other value is judged here."""
+    left = [
+        f"{flag} is the placeholder {word}: write {what} in its place"
+        for flag, name, word, what in _PLACEHOLDERS
+        if getattr(args, name, None) == word
+    ]
+    if left:
+        print(f"ERROR: {'; '.join(left)}. Nothing was written.", file=sys.stderr)
+    return bool(left)
 
 
 def option(flag: str, value: str) -> list[str]:
@@ -585,19 +615,70 @@ def server_shown(server: str) -> str:
     return SERVER_PLACEHOLDER if "@" in shown else re.split("[?#]", shown, maxsplit=1)[0]
 
 
-def session_words(args: object, options: Sequence[tuple[str, str]] = OWN_OPTIONS) -> list[str]:
-    """Each option of `options` the run was given, as a printed command repeats it, in
-    the table's order. The server is the one the run was given, which `connect` keeps
-    when it resolves another into `server_url`, shown as `server_shown` shows it."""
+def server_stored(server: str) -> str:
+    """A server address as a line that hands it to another program to store names it:
+    whole, or `SERVER_PLACEHOLDER` for one that cannot be shown whole."""
+    return server if server_shown(server) == server else SERVER_PLACEHOLDER
+
+
+def _words(args: object, options: Sequence[tuple[str, str]], reached: str | None) -> list[str]:
+    """`session_words`, with `reached` as the server of a run that was given none."""
     words: list[str] = []
     for flag, name in options:
         value = getattr(args, name, None)
         if name == "server_url":
-            value = getattr(args, "server_url_given", value)
+            value = getattr(args, "server_url_given", value) or reached
         if value:
             server = flag in _SERVER_FLAGS or name in _SERVER_NAMES
             words += option(flag, server_shown(str(value)) if server else str(value))
     return words
+
+
+def session_words(args: object, options: Sequence[tuple[str, str]] = OWN_OPTIONS) -> list[str]:
+    """Each option of `options` the run was given, as a printed command repeats it, in
+    the table's order. The server is the one the run was given, which `connect` keeps
+    when it resolves another into `server_url`, shown as `server_shown` shows it."""
+    return _words(args, options, None)
+
+
+def _sdk_server(*, session: bool) -> str:
+    """The server a command of the SDK given no server option resolves in this shell:
+    `LOOM_BASE_URL` when it holds any value, then with `session` the server the profile
+    `LOOM_PROFILE` (else `default`) signed in to, for an agent too, then the default.
+    `loom login` reads no stored session."""
+    from_env = os.environ.get("LOOM_BASE_URL")
+    sessions = None if from_env or not session else _sessions()
+    signed_in = sessions.signed_in_server() if sessions is not None else None
+    return str(from_env or signed_in or DEFAULT_BASE_URL).rstrip("/")
+
+
+def _reached(args: object, *, session: bool) -> str | None:
+    """The server `connect` resolved for a run given no `--server-url`, when a command of
+    the SDK given no server option resolves another (`_sdk_server`). None otherwise, and
+    for arguments `connect` never resolved."""
+    if not hasattr(args, "server_url_given") or getattr(args, "server_url_given", None):
+        return None
+    reached = str(getattr(args, "server_url", None) or "").rstrip("/")
+    return reached if reached and reached != _sdk_server(session=session) else None
+
+
+def sdk_words(args: object, options: Sequence[tuple[str, str]] = SDK_OPTIONS) -> list[str]:
+    """`session_words` for a printed `loom call` or `loom proposals`. A run given neither
+    `--server-url` nor `--profile` also names the server `connect` resolved when that
+    command, given no `--server`, resolves another: it reads `LOOM_BASE_URL`, the stored
+    session and the default, and no config file. A run given `--profile` names the
+    profile, whose session names its server."""
+    if getattr(args, "profile", None):
+        return session_words(args, options)
+    return _words(args, options, _reached(args, session=True))
+
+
+def login_words(args: object) -> list[str]:
+    """`session_words` for a printed `loom login`: `--server` and `--profile`, never
+    `--org`. A run given no `--server-url` also names the server `connect` resolved when
+    a `loom login` given no `--server` signs in elsewhere: it reads `LOOM_BASE_URL` and
+    the default, and neither a stored session nor the config file."""
+    return _words(args, SDK_SERVER_OPTIONS, _reached(args, session=False))
 
 
 def printed_command(
@@ -625,8 +706,9 @@ def typed_command(words: Sequence[str], answered: Sequence[str] = ()) -> str:
 
 def not_signed_in(args: object) -> str:
     """What a command says when it found no token, or after a 401 to a call it sent
-    without one: the `loom login` that signs in to the server the run was given."""
-    login = printed_command(["loom", "login"], session_words(args, SDK_SERVER_OPTIONS))
+    without one: the `loom login` that signs in to the server the run reached
+    (`login_words`)."""
+    login = printed_command(["loom", "login"], login_words(args))
     return f"not signed in; run `{login}`"
 
 

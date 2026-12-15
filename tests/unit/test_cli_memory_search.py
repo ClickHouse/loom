@@ -308,6 +308,38 @@ def test_memory_search_failures_are_one_line_without_the_body(
     assert "secret query text" not in err[0]
 
 
+@pytest.mark.parametrize(
+    ("answer", "line"),
+    [
+        (None, "  ✗ memory.search: no answer from https://loom.example/base (ConnectError)"),
+        (
+            (200, b"<html>sign in</html>"),
+            "  ✗ memory.search: https://loom.example/base did not answer a JSON object",
+        ),
+    ],
+    ids=["no answer", "no JSON object"],
+)
+def test_a_memory_search_failure_names_the_server_without_a_credential(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    answer: tuple[int, bytes] | None,
+    line: str,
+) -> None:
+    """Fails when the line of a search that got no answer, or no JSON object, holds the
+    `user:password@`, the query or the fragment of the server's address."""
+    import httpx
+
+    async def _post(self: Any, url: str, json: dict[str, Any], headers: Any) -> httpx.Response:
+        if answer is None:
+            raise httpx.ConnectError("refused")
+        return httpx.Response(answer[0], content=answer[1])
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", _post)
+    address = "https://robot:s3cret@loom.example/base?key=word#frag"
+    assert shell._cmd_memory_search(_search_args(server_url=address)) == 1
+    assert capsys.readouterr().err == line + "\n"
+
+
 def test_reviewed_only_is_sent(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

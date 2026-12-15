@@ -330,6 +330,72 @@ def test_cli_no_files_json_is_one_parseable_document(
     assert json.loads(capsys.readouterr().out) == reply
 
 
+_CREDENTIAL = "https://robot:s3cret@loom.example/base?key=word#frag"
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "line"),
+    [
+        (
+            0,
+            {"detail": "refused"},
+            "could not reach https://loom.example/base: refused. Is the server up? "
+            "(`loom up`, or --server-url)",
+        ),
+        (
+            404,
+            {"detail": {"code": "SELF_SIGNUP_DISABLED", "message": "off"}},
+            "https://loom.example/base does not accept agent sign-ups (SELF_SIGNUP_DISABLED): "
+            "off. Ask the operator for a token (`loom mint-token --save`) or to set "
+            "LOOM_SELF_SIGNUP=open.",
+        ),
+        (
+            404,
+            {"detail": "Not Found"},
+            "https://loom.example/base has no agent-signup route (check --server-url): Not Found",
+        ),
+    ],
+)
+def test_a_failed_sign_up_names_the_server_without_a_credential(
+    status: int, body: dict[str, Any], line: str
+) -> None:
+    """Fails when the line of a sign-up that failed holds the `user:password@`, the
+    query or the fragment of the server's address, or changes an address that holds
+    none."""
+    import server.cli.init as ci
+
+    assert ci.explain_failure(status, body, _CREDENTIAL) == line
+    plain = "http://[::1]:7777/base"
+    assert ci.explain_failure(status, body, plain) == line.replace(
+        "https://loom.example/base", plain
+    )
+
+
+def test_the_connect_block_hands_an_address_on_whole_or_as_the_placeholder() -> None:
+    """Fails when a line of a sign-up that hands the server's address to a shell or to
+    another program to store holds part of an address that cannot be shown whole, when
+    a plain address is changed, or when the claim page is not the one the server
+    answered."""
+    import server.cli.init as ci
+
+    out = {"namespace": "agent-x", "org": "dev", "subject": "sa:x", "claim_code": "C"}
+    claim = " and enter name 'agent-x' and code C where it asks"
+    lines = ci.connect_lines(out, base_url="https://h", token_path="t", config_path="c")
+    assert "    export LOOM_BASE_URL=https://h\n" in lines
+    assert lines.count(f'"https://h/mcp?toolset={ci.CODING_TOOLSET}"') == 2
+    assert f"    open https://h/{claim}\n" in lines
+
+    lines = ci.connect_lines(out, base_url=_CREDENTIAL, token_path="t", config_path="c")
+    assert "    export LOOM_BASE_URL='<server-url>'\n" in lines
+    assert lines.count(f'"<server-url>/mcp?toolset={ci.CODING_TOOLSET}"') == 2
+    assert f"    open https://loom.example/base/{claim}\n" in lines
+    assert not any(mark in lines for mark in ("robot", "s3cret", "key=word", "frag"))
+
+    answered = {**out, "claim_url": "https://claim.example/c?next=1"}
+    lines = ci.connect_lines(answered, base_url=_CREDENTIAL, token_path="t", config_path="c")
+    assert f"    open https://claim.example/c?next=1{claim}\n" in lines
+
+
 def test_cli_explains_each_refusal(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

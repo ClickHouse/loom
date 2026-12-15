@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from email.message import Message
 from typing import Any, Final
 
-from server.cli._client import count_notes, error_line, renewed
+from server.cli._client import count_notes, error_line, renewed, server_shown
 from server.cli._ingest_off_record import LedgerMark
 
 # not a setting: a 429 is refused before any work, so a resend is safe
@@ -105,8 +105,9 @@ def post_op(
     except urllib.error.URLError as e:  # before OSError: it is one
         return OpReply(0, {}, f"network error: {e.reason}", 7)
     except OSError as e:  # a read timeout, a dropped connection
+        shown = server_shown(base)
         return OpReply(
-            0, {}, f"no answer from {base} within {timeout:.0f} s ({type(e).__name__})", 1
+            0, {}, f"no answer from {shown} within {timeout:.0f} s ({type(e).__name__})", 1
         )
     try:
         parsed = json.loads(raw or b"{}")
@@ -136,8 +137,9 @@ def checked_ops(
         print(f"ERROR: could not check server capabilities: {r.error}", file=sys.stderr)
         return r.rc, {}
     if op not in fields:
+        shown = server_shown(base)
         print(
-            f"ERROR: server at {base} does not support {op}; upgrade the server before {purpose}",
+            f"ERROR: server at {shown} does not support {op}; upgrade the server before {purpose}",
             file=sys.stderr,
         )
         return 4, {}
@@ -184,7 +186,7 @@ def post_turn(
         return 7, {}
     except OSError as e:  # a read timeout or a dropped connection after connect
         print(
-            f"ERROR: {where}: no answer from {base} ({type(e).__name__}: {e}); "
+            f"ERROR: {where}: no answer from {server_shown(base)} ({type(e).__name__}: {e}); "
             f"{written} turn(s) were written before it",
             file=sys.stderr,
         )
