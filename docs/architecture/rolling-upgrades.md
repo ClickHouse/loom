@@ -5792,7 +5792,60 @@ full stop covers it.
      links in its scope too: once N serves again, file again every erasure N-1 ran since
      the rollback. The mixed-version gate does not check this rule.
 
-299. **The compiler tiers a head's tree calls for** (`tree_producers` in
+299. **The one-time identity pass** (the `entity_redecide` worker; no migration): gated
+     on rule 290's migration. Its walk starts only once every live replica, in every
+     deployment, runs migration 240 or later (`fleet_at`), so no process that maps a name
+     without keys or stores a canonical name writes beside it, and the walk sees every row
+     N-1 wrote. Two N processes may both run it during a lease handover: every row it
+     writes is keyed by its content or a fixed id, a resumed pass starts from the
+     furthest cursor either left, and a second runner's delete waits behind the first's
+     unfinished mutation. `memory.health` answers `identity` on N; N-1 does not send the
+     field, which a client reads as null. A rollback leaves what the pass wrote. A build of
+     rule 290 or later reads the flattened and variant map rows and the re-derived links
+     as N does, and every build reads past the `upgrade_separated` entries; an older build
+     can re-point a map row the pass healed, and the pass, which runs once, does not heal
+     it again: a walk that starts over once its cursor expires with the status rows, as
+     after a rollback longer than their retention, passes every namespace it has swept.
+
+300. **Runs by PR are served by N only; clients check `ignored_args`** (`run.active`, no
+     migration): N-1 does not know `pr_number`, so it answers the call as a fleet read of
+     the namespaces named, with runs that are not the pull request's, and names
+     `pr_number` in `ignored_args`. A client checks `ignored_args` before it shows the
+     list as the pull request's runs; `APPLIED_FIELDS` names the field, so the Python and
+     TypeScript SDKs raise `NotAppliedError`, and a client sends `pr_number` only above 0.
+     N-1 refuses `closed_within_seconds` above a day without `task_id` with 422, so such a
+     call lists nothing there. Nothing is written, so a rollback leaves nothing behind.
+     The mixed-version gate does not check this rule.
+
+301. **Discussion documents keep a turn map** (`loom.discussion_turns`, migration
+     `247_discussion_turns.sql`): nothing is gated. N writes a turn map for each meeting
+     document it publishes (a Zoom transcript, a recognized Meet export), under the
+     source's claim, after the document's row; N-1 writes none and reads none. A document
+     N-1 wrote has no map for its revision: N's reads answer `time_precision: "section"`
+     and no turns. It stays so until its item changes in the store and a sync writes it
+     again, which may be never: a sync writes nothing for an unchanged item (a stored
+     Zoom transcript is not fetched again, and a Drive export is written again only when
+     its `modifiedTime` changes). N's `knowledge.get` takes `include_turns` and
+     `turns_cursor`, which N-1 ignores and names in `ignored_args` (`APPLIED_FIELDS`
+     names both, so the SDKs raise `NotAppliedError`); its answer's `discussion` is
+     absent from N-1's. A same-text rewrite N-1 runs (a reindex, `loom rechunk`) writes
+     a new revision without the map, and N's later same-text rewrites of it carry none,
+     so it too reads `section` until its item changes and is written again. N-1's
+     erasure has no step for the table:
+     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes the rows
+     in its scope written before the census. N-1's retired-version purge leaves the maps
+     of retired revisions; N's purge deletes those whose chunks N-1 has not purged yet,
+     and the rest stay, unserved, until the document is written again or erased. A
+     rollback leaves the table, which N-1 ignores.
+
+302. **Linked runs on history and briefs come from N only** (`code.history`,
+     `code.review_brief`, no migration): N-1 answers `code.history` rows with no `runs`
+     and review briefs with no `runs` and no `run_rows` in the rationale section, which a
+     client reads as no linked run, whatever the links hold; the brief's verdict is the
+     same on both builds. Nothing is written, so a rollback leaves nothing behind and no
+     erasure is affected. The mixed-version gate does not check this rule.
+
+303. **The compiler tiers a head's tree calls for** (`tree_producers` in
      `code_index_state`; no migration): N's ingest pass publishes the row right after
      `git_head` names a commit, from that commit's tree in the mirror, with a digest of
      the entry's prefixes and denylist settings. N's status, `commit_coverage`, coverage

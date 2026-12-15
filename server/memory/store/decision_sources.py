@@ -82,7 +82,7 @@ _PREFIX: Final = (
     "org = {org:String} AND namespace = {ns:String} AND agent = 'loom-decisions'"
     " AND user_id = '-' AND session_id = '-'"
 )
-# A read of a document's edges that answers more is a defect, not a page to continue.
+# not a setting: a read of a document's edges that answers more is a defect, not a page.
 _DOCUMENT_EDGES_MAX: Final = 100_000
 
 EdgeKey = tuple[str, str, str, str, str, str, str]

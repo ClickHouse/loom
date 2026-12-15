@@ -224,8 +224,7 @@ async def removal_effects(
         if e.state in _SERVED_EDGES:
             mined[e.key].append(e)
     readable = {
-        ns: await row_in_scope(org, ns, Role.VIEWER, hides_answer=False)
-        for ns in sorted({k[0] for k in mined})
+        ns: await row_in_scope(org, ns, Role.VIEWER) for ns in sorted({k[0] for k in mined})
     }
     keys = [k for k in mined if readable[k[0]]]
     heads = await _served_heads(org, keys)

@@ -754,6 +754,11 @@ class CodeHistoryInput(_CodeIdentity):
 class CodeHistoryOutput(BaseModel):
     # Merged PRs, newest first: {pr_number, title, author, merged_at, labels, body_excerpt}
     # plus `reviews` / `review_count` when asked; number lookups return the history rows.
+    # Each row has `runs`: up to 5 runs linked to the PR in namespaces the caller reads,
+    # ordered by start, each {run_id, namespace, pr_number, agent, client, started_by,
+    # started_at, outcome, presence_only, link_source, goal (its first 200 characters)};
+    # [] for a token narrowed below the namespace, for a namespace with no repository
+    # configured, and on every row when the read failed (`degraded` names `runs_unread`).
     prs: list[dict[str, Any]]
     # The files the PRs were read for; for number lookups, the files the returned PRs touched.
     paths: list[str]

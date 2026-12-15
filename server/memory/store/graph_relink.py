@@ -81,7 +81,7 @@ async def namespaces_from(
     return [(str(r["org"]), str(r["namespace"])) for r in rows]
 
 
-def _past(columns: Sequence[str]) -> str:
+def past_sql(columns: Sequence[str]) -> str:
     """`columns` past `{after_0}`, `{after_1}`, ... in the tables' order, spelled as
     `a > x OR (a = x AND (...))` so the read starts at that place in the sort key."""
     cond = ""
@@ -192,7 +192,7 @@ async def unlinked_page(
     inside = placed and bool(after[-1])
     if placed:
         params.update({f"after_{i}": value for i, value in enumerate(after[:-1])})
-        keys_where = f"AND ({_past(columns)})"
+        keys_where = f"AND ({past_sql(columns)})"
     if inside:
         # The rest of one key link's rows.
         same = " AND ".join(f"{col} = {{after_{i}:String}}" for i, col in enumerate(columns))
@@ -349,7 +349,7 @@ async def retired_page(
     params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit}
     where = written = ""
     if len(after) == len(columns):
-        where = f"AND ({_past(columns)})"
+        where = f"AND ({past_sql(columns)})"
         params.update({f"after_{i}": value for i, value in enumerate(after)})
     if since is not None:
         # A retirement carries `updated_at` forward. A duplicate's stamps `invalid_at`,

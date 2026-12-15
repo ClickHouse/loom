@@ -1020,6 +1020,14 @@ Tables there that differ otherwise were changed on one side since (an approval, 
 clarification), which cannot be told from a change on the other: that copy, like one whose
 text or metadata was edited, is another document and answers `exists`.
 
+A meeting's or chat's turn map ([discussion contract](discussion-contract.md)) is written
+at the copy's own key after the copy's row, under both claims; a failure of that write
+takes the copy back like any other part of it. An earlier move's whole copy left without
+its map (the process stopped between the row and the map) gets the source revision's map
+before the source's delete, read under sequential reads so a lagging replica cannot hide
+a map already written; when that write fails the source stays live, and a retry writes
+the map, then deletes the source. A take-back deletes the copy's map with its row.
+
 Anything that does not land whole, or a write that took either place before the delete,
 takes back what the move wrote where it goes, and that source answers `busy`. The take-back
 runs to its end before the claims are given up, however often the request is cancelled

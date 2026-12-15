@@ -14,7 +14,6 @@ deployment's one sign-in method: the platform identity provider under
 
 from __future__ import annotations
 
-import functools
 import html
 import logging
 import time
@@ -476,17 +475,16 @@ def _refusal(e: HTTPException) -> Response:
 
 
 async def _account_exists(org: str, namespace: str) -> bool:
-    from server.auth.directory import directory
+    from server.auth import jit
     from server.core.ch import get_client, sequential_reads
 
-    ch = get_client()
     with sequential_reads():
-        row = await ch.query_one(
+        row = await get_client().query_one(
             "SELECT 1 AS x FROM loom.namespaces FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
             params={"org": org, "ns": namespace},
         )
-        return row is not None or await directory().in_use(org, namespace, ch=ch)
+    return row is not None or await jit.holds_state(org, namespace)
 
 
 def _no_free_name() -> Response:
@@ -755,9 +753,8 @@ async def _redeem_for_email(
             "another email. Nothing was spent: the claim still works.</p>",
             409,
         )
-    # `_redeem_new_account` refuses a name holding data with no registry row too.
-    held = functools.partial(_account_exists, org)
-    walked, name = await jit.free_name(org, ident, jit.account_name(ident), held=held)
+    # JIT's walk, so both give the email the same name.
+    walked, name = await jit.free_name(org, ident, jit.account_name(ident))
     if walked is jit.Name.THEIRS:
         return _try_again(nothing_spent=True)  # as above, written since the accounts read
     if walked is jit.Name.NONE_FREE:

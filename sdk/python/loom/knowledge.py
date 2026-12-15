@@ -408,6 +408,8 @@ class KnowledgeClient:
         known_as_of: datetime | str | None = None,
         revision: int | None = None,
         include_hidden: bool = False,
+        include_turns: bool = False,
+        turns_cursor: str | None = None,
     ) -> dict[str, Any] | None:
         """Fetch a single document by source_uri. Returns None when missing, unless a
         live document replaces the address (a rename): then the answer, with
@@ -426,7 +428,16 @@ class KnowledgeClient:
         two together, and either one with `include_superseded` or `lines`.
 
         `include_hidden` also returns the passages the original file hid (a person's
-        token over HTTP only; anyone else gets a 403)."""
+        token over HTTP only; anyone else gets a 403).
+
+        A meeting or chat document answers `discussion`: its kind, item time, time
+        precision and participants. `include_turns=True` adds a page of 200 turns to
+        `discussion.turns` with `discussion.next_turns_cursor`; pass it back as
+        `turns_cursor`. The server refuses `include_turns` or `turns_cursor` with
+        `known_as_of` or `revision` (`PAST_TIME_UNSUPPORTED`: turns are read as the
+        document is now) and with `lines` (turn ranges count the whole text), and
+        `turns_cursor` without `include_turns`. Raises `NotAppliedError` when the server
+        that answered does not know `include_turns`."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
@@ -440,6 +451,10 @@ class KnowledgeClient:
             payload["revision"] = revision
         if include_hidden:
             payload["include_hidden"] = True
+        if include_turns:
+            payload["include_turns"] = True
+        if turns_cursor is not None:
+            payload["turns_cursor"] = turns_cursor
         result = await self._agent.transport.post("/v1/knowledge.get", payload)
         at_a_time = known_as_of is not None or revision is not None
         if not result.get("found") and not at_a_time and not result.get("replaced_by"):

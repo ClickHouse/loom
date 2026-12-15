@@ -2,7 +2,7 @@
 title: ClickHouse Loom vs code index and code graph tools
 description: ClickHouse Loom vs CodeGraph, Graphify, Serena and other code index tools for coding agents
 seo:
-  title: ClickHouse Loom vs CodeGraph, Graphify, Serena and other code index tools for coding agents
+  title: "Best code search MCP server for coding agents: ClickHouse Loom vs Serena, CodeGraph, Graphify and Sourcegraph MCP"
 ---
 
 # ClickHouse Loom vs code index and code graph tools

@@ -25,6 +25,7 @@ WHAT: The active runs (coding sessions and SDK runs) of `namespace` and the `nam
 | `actors` | `list[str]` | *(computed)* | Only the runs whose `actor` is one of these principals (`human:<subject>`, `process:<subject>`), compared in any case. |
 | `clients` | `list[str]` | *(computed)* | Only the runs of these clients (`claude-code`, `codex`, `sdk-python`, ...). |
 | `task_id` | `str` | `''` | Only the runs working on this task; "" is no filter. |
+| `pr_number` | `int` | `0` | Only the runs linked to this pull request of the one repository `repos` names, open or merged, from every namespace the caller reads, whichever `namespaces` names; 0 is no filter. |
 | `closed_within_seconds` | `int` | `0` | Also list the runs closed in this many seconds; 0 lists active runs only. |
 | `stuck_idle_seconds` | `int \| None` | `None` | Seconds with an open turn and no report after which a run reads `stuck` (`idle`), for this call; null reads `LOOM_RUN_STUCK_IDLE_SECONDS`. |
 | `limit` | `int` | `100` | At most this many runs. |

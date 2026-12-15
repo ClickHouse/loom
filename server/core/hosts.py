@@ -19,6 +19,8 @@ import dns.asyncresolver
 import dns.exception
 import dns.resolver
 
+from server.core.errors import caller_text
+
 # The NAT64 well-known prefix: its low 32 bits are the IPv4 address a packet reaches
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
@@ -107,7 +109,7 @@ async def txt_records(name: str, *, timeout_s: float) -> list[str]:
     except dns.resolver.NXDOMAIN:
         return []
     except dns.exception.DNSException as e:
-        raise DnsError(f"the TXT lookup of {name} failed: {e!r}") from e
+        raise DnsError(f"the TXT lookup of {name} failed: {caller_text(e)}") from e
     return [b"".join(record.strings).decode("utf-8", "replace") for record in answer]
 
 

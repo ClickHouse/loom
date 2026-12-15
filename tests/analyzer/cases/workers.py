@@ -433,9 +433,11 @@ async def _held_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The retired-version purge's statements: the keyset walk over the retired versions,
     the documents of a namespace whose versions may go, whether it holds a posting, the
-    deletes of chunks, postings and retirement rows, and the read of unfinished mutations."""
+    deletes of chunks, postings and retirement rows, the read of unfinished mutations, and
+    the read and delete of the turn maps of revisions no longer served."""
     from datetime import datetime
 
+    from server.knowledge.store import discussion_turns
     from server.knowledge.store import retired_purge as store
 
     before = datetime(2031, 5, 1)
@@ -450,6 +452,9 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.delete_postings(ch, ORG, NS, versions)
     await store.delete_supersessions(ch, ORG, NS, versions)
     await store.unfinished_mutations(ch)
+    # the turn maps of the revisions the batch's documents no longer serve
+    await discussion_turns.revisions_of(ch, ORG, NS, ["doc://a"])
+    await discussion_turns.delete_revisions(ch, ORG, NS, [("doc://a", 2)])
 
 
 def _relink_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:

@@ -10,8 +10,8 @@ update that adds channels needs `--members-notified`: without it the command pri
 notice to post in each channel and the command that confirms it, and writes nothing; a
 field an older server did not apply ends the command with 1. `update --pause` and
 `--resume` pause and resume a worker source. `sync-now` records a sync request and
-prints when its turn starts; `list` names on stderr each source whose turn held a
-retirement, which `sync-now --accept-absent` accepts. `assign` names the worker subject
+prints when its sync pass starts; `list` names on stderr each source whose sync pass held
+a retirement, which `sync-now --accept-absent` accepts. `assign` names the worker subject
 that syncs a source and takes no credential; with `--dry-run` it previews the assignment
 in words and writes nothing. `exclude` keeps documents out of a source by their
 addresses, and with `--remove` lets them back in. `remove` retires a source of any kind and sends
@@ -71,8 +71,8 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     _register_update(ssub)
     p_sync = ssub.add_parser(
         "sync-now",
-        help="Record a request to sync a source and print when its turn starts; nothing is "
-        "fetched on the request (knowledge.source.sync_now).",
+        help="Record a request to sync a source and print when its sync pass starts; nothing "
+        "is fetched on the request (knowledge.source.sync_now).",
     )
     _common(p_sync)
     p_sync.add_argument("--name", required=True, help="The source's name in the namespace")
@@ -84,7 +84,7 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     p_sync.add_argument(
         "--accept-absent",
         action="store_true",
-        help="Run a full turn that may retire every document the source no longer lists. "
+        help="Run a full sync pass that may retire every document the source no longer lists. "
         "Use after `loom knowledge source list` shows a held retirement you have checked.",
     )
     p_sync.set_defaults(func=_cmd_sync_now)
@@ -182,9 +182,9 @@ def _register_reads(ssub: Any) -> None:
 def _register_exclude(ssub: Any) -> None:
     text = (
         "Keep documents of this source out of search: each copy is retired, and the source's "
-        "turns store the document no more. --id is a "
+        "sync passes store the document no more. --id is a "
         "document's address, its source_uri as `loom knowledge source inspect` and a search "
-        "hit show it. With --remove the documents return at the next full turn "
+        "hit show it. With --remove the documents return at the next full sync pass "
         "(knowledge.source.exclude)."
     )
     p_exclude = ssub.add_parser("exclude", help=text, description=text)
@@ -743,7 +743,7 @@ def _call(
 
 
 def _held_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
-    """One line for each listed source whose last full turn held a retirement: how many
+    """One line for each listed source whose last full sync pass held a retirement: how many
     of its copies the listing no longer named, and the command that accepts the loss.
     An answer without the fields, an older server's, names none."""
     lines = []
@@ -993,12 +993,12 @@ def _control_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]
 
 def _show_sync_request(out: dict[str, Any], *, accepts: bool = False) -> None:
     """A recorded sync request: the source, whether the server runs the sync worker, and
-    when the turn starts. `starts_after` is the earliest time the request worker starts
-    the turn; an empty one, and an older server's answer without the field, is a request
-    that waits for a pass. A deployment with sync off starts nothing, whatever time it
-    answered. A worker source's answer also says what becomes of its stored copies;
+    when the sync pass starts. `starts_after` is the earliest time the request worker
+    starts the sync pass; an empty one, and an older server's answer without the field,
+    is a request that waits for a pass. A deployment with sync off starts nothing,
+    whatever time it answered. A worker source's answer also says what becomes of its stored copies;
     with `accepts`, a request that accepts a held retirement, it says what the accepted
-    turn of an assigned source retires, and that a registration keeps its copies, in
+    sync pass of an assigned source retires, and that a registration keeps its copies, in
     place of the sentence that the copies are kept."""
     enabled = out.get("enabled") is True
     if not enabled:
@@ -1024,8 +1024,8 @@ def _show_sync_request(out: dict[str, Any], *, accepts: bool = False) -> None:
     # none. A source the sync worker lists itself answers no word.
     if accepts and not ignored and out.get("copies") == "kept":
         sentence = (
-            "An assigned source's next full turn retires every copy its listing no longer "
-            "names; a source worker's registration keeps its copies."
+            "An assigned source's next full sync pass retires every copy its listing no "
+            "longer names; a source worker's registration keeps its copies."
         )
     if sentence:
         print(sentence)

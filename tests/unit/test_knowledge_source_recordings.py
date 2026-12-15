@@ -21,6 +21,7 @@ from server.clients import recording
 from server.core.errors import BadConfigError
 from server.core.secrets_at_rest import seal
 from server.knowledge.app import source_probes, source_sync, source_sync_recording
+from server.knowledge.domain import source_fields
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.domain.transcripts import Entry, parse_vtt, transcript_markdown
@@ -340,6 +341,53 @@ def test_zoom_transcripts_keep_import_metadata_and_a_recent_one_is_checked_again
     assert _detail(world, "calls")["unconverted_reasons"] == {}
 
 
+def test_a_zoom_transcript_is_written_with_its_turn_map_and_dated_by_its_start(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+) -> None:
+    world.sources = [_source("zoom", [MEETING], ZOOM_KEY)]
+    started = _ago(5)
+    stores.instances = [{"uuid": "rec1", "start_time": started}]
+    stores.recordings = {"rec1": _zoom_recording(recording_start="2026-11-03T14:00:00Z")}
+    asyncio.run(source_sync.run_sync())
+    ((inp, _actor),) = world.upserts
+    # The text is the transcript as before, byte for byte.
+    assert inp.content == transcript_markdown(parse_vtt(VTT))
+    tm = world.turn_maps[inp.source_uri]
+    assert (tm.kind, tm.time_precision, tm.recording_files) == ("meeting", "turn", 1)
+    assert tm.recording_start == datetime(2026, 11, 3, 14, 0, tzinfo=UTC)
+    assert [(t.speaker, t.offset_start_ms) for t in tm.turns] == [
+        ("Ana Lima", 1000),
+        ("Ben Ode", 370000),
+    ]
+    assert [inp.content[t.char_start : t.char_end] for t in tm.turns] == [
+        "Ana Lima: We keep the hash join. The planner pass moves later.",
+        "Ben Ode: # not a heading, a hash sign",
+    ]
+    assert tm.turns[1].said_at == datetime(2026, 11, 3, 14, 6, 10, tzinfo=UTC)
+    assert tm.item_time == datetime.fromisoformat(started)
+    # The item's start dates the document.
+    assert inp.source_modified_at == source_fields.stored_date(started)
+
+
+def test_the_listing_says_what_an_instance_is_before_its_transcript() -> None:
+    meta = source_sync_recording.listing_meta(
+        {
+            "id": "rec1",
+            "uri": "https://api.zoom.us/v2/meetings/rec1/recordings",
+            "name": "Meeting 1",
+            "modifiedTime": "2026-11-03T14:00:00Z",
+            "meeting_id": MEETING,
+        }
+    )
+    assert (meta.item_time, meta.starts_at) == (datetime(2026, 11, 3, 14, 0, tzinfo=UTC),) * 2
+    assert (meta.meeting_id, meta.participants_known, meta.item_type) == (
+        MEETING,
+        False,
+        "meeting_transcript",
+    )
+
+
 @pytest.mark.parametrize("provider", ["meet", "unknown", ""])
 def test_retired_or_unknown_provider_refuses_every_dispatch_before_transport(
     stores: _Stores, provider: str
@@ -553,8 +601,10 @@ def test_a_vtt_speaker_name_reads_as_one_line(stores: _Stores) -> None:
     stores.vtt = "WEBVTT\n\n00:00:05.000 --> 00:00:06.000\n<v Ana\n  # Lima>Hello.</v>\n"
     stores.recordings = {"rec1": _zoom_recording()}
     session = source_sync_recording.Session("zoom", "tok")
-    text = asyncio.run(source_sync_recording.transcript(session, {"id": "rec1"}, max_bytes=1000))
-    assert text.split("\n\n") == ["# 00:05–00:06: Hello.", "Ana # Lima: Hello."]
+    got = asyncio.run(source_sync_recording.transcript(session, {"id": "rec1"}, max_bytes=1000))
+    assert isinstance(got, source_sync_recording.RecordingTranscript)
+    assert got.text.split("\n\n") == ["# 00:05–00:06: Hello.", "Ana # Lima: Hello."]
+    assert [t.speaker for t in got.turn_map.turns] == ["Ana # Lima"]
 
 
 def test_a_meeting_the_account_may_not_read_is_lost_not_a_refused_credential(
@@ -618,8 +668,8 @@ def test_a_zoom_transcript_keeps_its_download_size_bound(stores: _Stores) -> Non
     stores.recordings = {"rec1": _zoom_recording()}
     session = source_sync_recording.Session("zoom", "tok")
     size = len(stores.vtt.encode())
-    text = asyncio.run(source_sync_recording.transcript(session, {"id": "rec1"}, max_bytes=size))
-    assert "Ana: " + "a" * 1200 in text
+    got = asyncio.run(source_sync_recording.transcript(session, {"id": "rec1"}, max_bytes=size))
+    assert "Ana: " + "a" * 1200 in got.text
     with pytest.raises(recording.TooLarge):
         asyncio.run(source_sync_recording.transcript(session, {"id": "rec1"}, max_bytes=size - 1))
 

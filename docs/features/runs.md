@@ -202,6 +202,7 @@ leaves the run. A `namespace` erasure deletes both
 | Live state of a run                            | A Loom token and a client that calls `run.progress`: the Claude Code and Codex plugins, the Python SDK's `run.scope`, or your own calls                                                                            | A run that reports none reads `unknown` (`no_live_signal`) whatever its age                                                                                                                    |
 | Radius overlaps and `changed_on_trunk`         | The repository in the code index, and a token that reads its code namespace                                                                                                                                        | `run.intent` answers same-path and same-symbol overlaps in namespaces you read, none placed by the code index, with `cause: repo_not_indexed`; `run.get` lists no intent the code index placed |
 | Commits and PRs linked to merged pull requests | A client that reports `commits` or `pr_number` (the Python SDK, a CI job or your own calls) for a run with a repository, and the `code_pr_history` worker (`LOOM_CODE_PR_HISTORY_ENABLED`) syncing that repository | The commits stay `pending` in `run.get`'s `code`, with the cause                                                                                                                               |
+| Runs of a PR by number                         | A run that reported the pull request itself, or links the `code_pr_history` worker resolved in a repository whose code index you read                                                                              | `run.active` with `pr_number` does not list the run                                                                                                                                            |
 
 ## Live state
 
@@ -447,7 +448,7 @@ orchestrator or a board can poll it. Every filter it is sent keeps the runs that
 | `actors`                | the runs of up to 20 principals, compared in any case                                                                                                                                                    |
 | `clients`               | the runs of up to 10 clients (`claude-code`, `codex`, `sdk-python`, ...)                                                                                                                                 |
 | `task_id`               | the runs working on this task                                                                                                                                                                            |
-| `closed_within_seconds` | also the runs closed in that many seconds (0, the default, lists none). Above 86,400 it needs `task_id`, up to 30 days; without one it answers 422                                                       |
+| `closed_within_seconds` | also the runs closed in that many seconds (0, the default, lists none). Above 86,400 it needs `task_id` or `pr_number`, up to 30 days; without one it answers 422                                        |
 
 `stuck_idle_seconds` (60 to 86,400) replaces `LOOM_RUN_STUCK_IDLE_SECONDS` for the
 call, and `limit` (1 to 500, 100 by default) caps the runs listed.
@@ -473,6 +474,42 @@ a check name, as `run.get` answers them) and `own`; the caller's own runs also c
 The answer also carries `namespaces_read` (the namespace and each named one read) and
 `generated_at`. The Python SDK calls it as `agent.run.active(...)`; a server that
 predates the op answers 404.
+
+### Runs of a pull request
+
+`run.active` with `pr_number` and exactly one entry in `repos` lists the runs linked to
+that pull request, open or merged ([commits and pull requests](#commits-and-pull-requests)):
+
+```python
+runs = await agent.run.active(
+    repos=["github.com/acme/api"], pr_number=851, closed_within_seconds=2_592_000
+)
+```
+
+- **One repository.** `pr_number` with no entry in `repos`, or with several, answers 422
+  `ONE_REPO_REQUIRED`. A reference that names no repository id lists no run.
+- **Every namespace you read.** The runs come from every namespace the caller reads,
+  whichever `namespaces` names; `namespaces_read` still lists the namespace and the named
+  ones read. A run in a namespace the caller cannot read is left out and not counted, so
+  an empty list says nothing about it.
+- **Closed runs.** The runs are filtered as any `run.active` call is: active runs only by
+  default, and with `closed_within_seconds` those closed in up to 30 days, which needs no
+  `task_id` here. `states`, `mine`, `actors`, `clients` and `task_id` keep the runs that
+  match.
+- **Links you may see.** In a repository whose code index the caller reads, every link
+  counts, those the `code_pr_history` worker resolved included. In any other, only a run
+  that reported the pull request itself (`pr_number` on `run.progress` or
+  `run.complete`) is listed, as `run.get` shows it: the worker's links come from that
+  repository's PR history.
+- **No live state left.** A run with no live-state row, which expires 30 days after the
+  run's last report, takes its person and client from its links and its identity and
+  status from its run row, with no branch.
+
+Each run carries `pr_numbers`, the pull request asked for; a call without `pr_number`
+answers runs without it. A server that does not filter by pull request answers every run
+of the namespaces read and names `pr_number` in `ignored_args`: a client checks
+`ignored_args` before it shows the list as the pull request's, and the Python and
+TypeScript SDKs raise `NotAppliedError`.
 
 ## Intents and overlaps
 
@@ -672,6 +709,10 @@ read, and its links must not tell them that repository's pull requests.
 A link read that fails leaves `code` empty and lists `run_get: code_failed` in
 `degraded`; a PR history read that fails answers the merge facts the links recorded
 and lists `run_get: code_merges_failed`.
+
+From the pull request's side, `code.history` rows and review briefs list the runs linked
+to it that the caller reads, a brief with each run's checks, requirement coverage and
+decisions ([runs linked to a PR](code-index/history-and-prs.md#runs-linked-to-a-pr)).
 
 ## Recalled is not relied on
 
@@ -1991,6 +2032,7 @@ One row an action, one column a surface. A cell that names no way to take the ac
 | List active runs with their state                            | `run.active` with `namespaces`, `repos`, `states`, `mine`, `actors`, `clients`, `task_id`, `closed_within_seconds`, `stuck_idle_seconds`                                   | `loom_run_active` on the `tasks` toolset; `loom_op` with `op="run.active"`                                     | `RunClient.active(...)`                                                    | `client.run.active(...)`                       | `loom call run.active`                                                                                                                     | None: the Runs page lists no live state.                                     | None: the plugin reads no run.                                                                                                                                                                                                                                                          | None: the plugin reads no run.                                                                                                  |
 | Change the deployment's run settings                         | `/v1/admin/settings.set` with `run_stuck_idle_seconds` or `run_stuck_fail_streak`, as a platform admin                                                                     | None: MCP serves no admin route.                                                                               | `DeploymentClient.set_setting(...)`                                        | None: the TypeScript SDK sends no admin route. | `loom settings set run_stuck_idle_seconds <seconds>`, `loom settings set run_stuck_fail_streak <n>`, run with the deployment's environment | Deployment settings (`/admin/settings`), for a platform admin                | None: the plugin changes no setting.                                                                                                                                                                                                                                                    | None: the plugin changes no setting.                                                                                            |
 | Record what a run is changing and hear of overlaps           | `run.intent` with `paths`, `symbols`, `diff`, `source`, `summary`, `repo`, `branch`, `run_id`                                                                              | `loom_op` with `op="run.intent"`, which takes the run from the `X-Loom-Run-Id` header when the call names none | `RunClient.intent(...)`, `RunScope.intent(...)`                            | `client.run.intent(...)`                       | `loom call run.intent`                                                                                                                     | None: the Runs page shows no intents.                                        | None: the plugin records no intents.                                                                                                                                                                                                                                                    | None: the plugin records no intents.                                                                                            |
+| Find the runs of a pull request                              | `run.active` with one entry in `repos`, `pr_number`, `closed_within_seconds`                                                                                               | `loom_run_active` on the `tasks` toolset; `loom_op` with `op="run.active"`                                     | `RunClient.active(...)`                                                    | `client.run.active(...)`                       | `loom call run.active`                                                                                                                     | None: the Runs page lists no live state.                                     | None: the plugin reads no run.                                                                                                                                                                                                                                                          | None: the plugin reads no run.                                                                                                  |
 
 ## Operations
 
@@ -2103,7 +2145,7 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
   each name over its 50 newest results.
 - `run.active` takes at most 20 names in `namespaces`, 10 `repos`, 20 `actors` and 10
   `clients`, reads at most 5,000 runs a call and lists at most 500. Closed runs are
-  listed for at most a day, or 30 days with `task_id`.
+  listed for at most a day, or 30 days with `task_id` or `pr_number`.
 - `run.intent` takes at most 200 `paths` of 512 characters, 50 `symbols` of 300, a
   `diff` of 200,000 characters and a `summary` of 200. A call writes at most 200 path
   rows, 250 symbol rows and 500 radius rows, and answers at most 20 overlaps, five

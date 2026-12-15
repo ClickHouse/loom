@@ -5272,7 +5272,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "Run a full turn that may retire every document the source no longer lists. Use after `loom knowledge source list` shows a held retirement you have checked.",
+               "help": "Run a full sync pass that may retire every document the source no longer lists. Use after `loom knowledge source list` shows a held retirement you have checked.",
                "metavar": null
               }
              ]
@@ -5775,7 +5775,7 @@
             "exclude": {
              "prog": "loom knowledge source exclude",
              "usage": null,
-             "description": "Keep documents of this source out of search: each copy is retired, and the source's turns store the document no more. --id is a document's address, its source_uri as `loom knowledge source inspect` and a search hit show it. With --remove the documents return at the next full turn (knowledge.source.exclude).",
+             "description": "Keep documents of this source out of search: each copy is retired, and the source's sync passes store the document no more. --id is a document's address, its source_uri as `loom knowledge source inspect` and a search hit show it. With --remove the documents return at the next full sync pass (knowledge.source.exclude).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -9558,7 +9558,7 @@
             },
             {
              "dest": "sync-now",
-             "help": "Record a request to sync a source and print when its turn starts; nothing is fetched on the request (knowledge.source.sync_now).",
+             "help": "Record a request to sync a source and print when its sync pass starts; nothing is fetched on the request (knowledge.source.sync_now).",
              "metavar": "sync-now"
             },
             {
@@ -9573,7 +9573,7 @@
             },
             {
              "dest": "exclude",
-             "help": "Keep documents of this source out of search: each copy is retired, and the source's turns store the document no more. --id is a document's address, its source_uri as `loom knowledge source inspect` and a search hit show it. With --remove the documents return at the next full turn (knowledge.source.exclude).",
+             "help": "Keep documents of this source out of search: each copy is retired, and the source's sync passes store the document no more. --id is a document's address, its source_uri as `loom knowledge source inspect` and a search hit show it. With --remove the documents return at the next full sync pass (knowledge.source.exclude).",
              "metavar": "exclude"
             },
             {
@@ -20795,7 +20795,7 @@
        "nargs": null,
        "type": "server.cli.hygiene:_utc_instant",
        "required": false,
-       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran, and any erasure whose census a read receipt landed after. Four things are counted: their orphan row links (entity_triple_rows, entity_edge_rows, entity_type_rows and memory_event_refs rows whose memory has no live row and no row written since the census), the read receipts that landed after the census (a namespace's stamped before the second the census finished in, a user's stamped up to the second the erasure was recorded in), the shared_versions rows of the scope stamped before that second, and the document_parses, document_anchors, document_open_marks, document_marks and document_mark_events rows of the scope written before the census, which a build without those tables left; --resume deletes them",
+       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran, and any erasure whose census a read receipt landed after. Four things are counted: their orphan row links (entity_triple_rows, entity_edge_rows, entity_type_rows and memory_event_refs rows whose memory has no live row and no row written since the census), the read receipts that landed after the census (a namespace's stamped before the second the census finished in, a user's stamped up to the second the erasure was recorded in), the shared_versions rows of the scope stamped before that second, and the document_parses, document_anchors, document_open_marks, document_marks, document_mark_events and discussion_turns rows of the scope written before the census, which a build without those tables left; --resume deletes them",
        "metavar": "ISO_TIMESTAMP"
       },
       {

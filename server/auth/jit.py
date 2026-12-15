@@ -1,6 +1,7 @@
 """Just-in-time accounts for OIDC sign-in: a verified email with no account
 in `oidc_jit_org` gets a personal namespace, and an existing one is never
-rebuilt (that would hand back its data and an admin grant). An org's own sign-in
+rebuilt (that would hand back its data and an admin grant). A name holding
+state with no account is passed over for the same reason. An org's own sign-in
 connection provisions in its own org, for the domains it lists, and tags the account
 `sso_links.ORG_SSO_TAG`; the deployment's IdP provisions in no org with a serving
 connection. A sign-in on an org host names its org (`platform_org`): under
@@ -23,10 +24,10 @@ import itertools
 import logging
 import secrets
 import time
-from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from server.auth import login
+from server.auth.directory import directory
 from server.core import leases, write_deadline
 from server.core.ch import get_client
 from server.core.naming import SSO_NAMESPACE_PREFIX
@@ -359,32 +360,32 @@ async def refuses_new_account(org: str, ident: str, accounts: list[dict[str, Any
     return False
 
 
-async def free_name(
-    org: str,
-    ident: str,
-    base: str,
-    *,
-    held: Callable[[str], Awaitable[bool]] | None = None,
-    admin: bool = False,
-) -> tuple[Name, str]:
+async def free_name(org: str, ident: str, base: str, *, admin: bool = False) -> tuple[Name, str]:
     """The first name free for a new account: `base`, `base-2` and on, then
     random suffixes, so taking every predictable name cannot lock the person
     out. A taken name is never rebuilt: that would hand back its data and an
-    admin grant. Nor is a name holding a live org admin row taken: its account
-    would sign in as that org's admin. With `admin` the new account becomes the
-    org's admin anyway (a personal org's owner), so such a row is no obstacle,
-    and a retry takes the name and row its failed write left. With `held`, a
-    name with no registry row that `held` answers True for is passed too."""
+    admin grant. Nor is a name with no registry row taken when a live org admin
+    row names it (its account would sign in as that org's admin) or it holds
+    state (`holds_state`) its account would inherit. With `admin` the new account
+    becomes the org's admin anyway (a personal org's owner), so an admin row is
+    no obstacle, and a retry takes the name and row its failed write left."""
     predictable = [base, *(f"{base}-{n}" for n in range(2, _JIT_SUFFIX_TRIES + 2))]
     random_names = (f"{base}-{secrets.token_hex(4)}" for _ in range(_JIT_RANDOM_TRIES))
     for ns in itertools.chain(predictable, random_names):
         row = await registry_row(org, ns)
         if row is None:
-            if (admin or not await admin_row_live(org, ns)) and not (held and await held(ns)):
+            if (admin or not await admin_row_live(org, ns)) and not await holds_state(org, ns):
                 return Name.FREE, ns
         elif is_their_account(row, ident):
             return Name.THEIRS, ns
     return Name.NONE_FREE, ""
+
+
+async def holds_state(org: str, namespace: str) -> bool:
+    """Whether `namespace`, which has no registry row, holds state a new account under it
+    would inherit: data, a live grant on it, a webhook, an open erasure and the like
+    (`NamespaceDirectory.in_use`). Raises when that cannot be read."""
+    return await directory().in_use(org, namespace)
 
 
 def is_their_account(row: dict[str, Any] | None, ident: str) -> bool:

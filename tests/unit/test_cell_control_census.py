@@ -285,7 +285,9 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_scrub_link_cursors", "DELETE FROM", "{_CURSORS}"): 1,
     },
     "server/erasure/store/steps_living_documents.py": {
-        ("scrub_anchor_cursors", "DELETE FROM", "{_INDEX_STATE}"): 1
+        ("scrub_anchor_cursors", "DELETE FROM", "{_INDEX_STATE}"): 1,
+        # A user erasure's document scrub: an UPDATE of loom.documents' person columns.
+        ("scrub_document_people", "UPDATE", "{erased}"): 1,
     },
     "server/erasure/store/steps_principals.py": {
         ("rewrite_live_rows", "INSERT INTO", "{table}"): 1
@@ -353,6 +355,11 @@ GENERIC_SQL_EXCLUSIONS = {
         ("copy_snapshot", "INSERT INTO", "{ROWS}"): 1,
         ("forget_snapshot", "DELETE FROM", "{ROWS}"): 1,
     },
+    # The turn maps of revisions no document serves: a retired version's, a failed move's copy.
+    "server/knowledge/store/discussion_turns.py": {
+        ("delete_revisions", "DELETE FROM", "{TABLE}"): 1
+    },
+    "server/knowledge/store/document_drafts.py": {("delete", "DELETE FROM", "{TABLE}"): 1},
     "server/knowledge/store/gaps.py": {
         ("delete_miss", "DELETE FROM", "{MISSES}"): 1,
         ("delete_build", "DELETE FROM", "{GAPS}"): 1,

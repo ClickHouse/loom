@@ -799,6 +799,19 @@
             ]
           }
         },
+        "entity": {
+          "class": "EntityOps",
+          "methods": {
+            "decide": [
+              "body",
+              "options"
+            ],
+            "history": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "erasure": {
           "class": "ErasureOps",
           "methods": {
@@ -3395,7 +3408,9 @@
           "lines",
           "known_as_of",
           "revision",
-          "include_hidden"
+          "include_hidden",
+          "include_turns",
+          "turns_cursor"
         ],
         "grep": [
           "pattern",
@@ -4345,6 +4360,7 @@
           "actors",
           "clients",
           "task_id",
+          "pr_number",
           "closed_within_seconds",
           "stuck_idle_seconds",
           "limit"

@@ -331,7 +331,7 @@
     },
     "sdk/python/loom/run.py:run.active:4f5700241ef0f5851008:1": {
       "category": "explicit",
-      "reason": "Implements an explicit read of the active runs: the namespaces, repositories, states, actors, clients and task the caller names, a closed-run window, an idle window and a limit, no session content."
+      "reason": "Implements an explicit read of the active runs: the namespaces, repositories, states, actors, clients, task and pull request the caller names, a closed-run window, an idle window and a limit, no session content."
     },
     "sdk/python/loom/run.py:run.compare_revisions:09033e8a5ff5407df22b:1": {
       "category": "explicit",
@@ -470,7 +470,7 @@
     "integrations/claude-code-plugin/hooks/loom-flush.mjs": "760e7451a817f94c91bd78ca392a00d4dabc70026cd3c44459896e56faf86b77",
     "integrations/claude-code-plugin/hooks/loom-namespace-health.mjs": "90985b953c612679ca3f9837466c6c0fc356210634119b1966e02a8fee350d1e",
     "integrations/claude-code-plugin/hooks/loom-prompt-pack.mjs": "d3bdf26430afd71b04cd4ae61886476bcb3a5752446f05e75f9c2b8fe508e9b7",
-    "integrations/claude-code-plugin/hooks/loom-session-start.mjs": "eb5517e154e7f8fa0fa0615614bc8e041b6c1ac51081ac9fc9b544ae3adbea99",
+    "integrations/claude-code-plugin/hooks/loom-session-start.mjs": "f544c83977ee4dac1c0acb4f51d5e17c268bcf7fa5aa393751f665daa433a5d0",
     "integrations/claude-code-plugin/lib/capture-review.mjs": "971ceaa46be932fe5a46c3c029cb05cf3dbd50b67a9ba3ee7e5436738991171e",
     "integrations/claude-code-plugin/lib/code-policy.mjs": "7fd2d45993d53debe3a889666afc714a9cdce9e500dd1a91fabdb532de0d0987",
     "integrations/claude-code-plugin/lib/collections-line.mjs": "4415df00d8af1cbb64f5bc25fa1ba1176433b122c1ae35f809b3981f4439c8c9",
@@ -493,7 +493,7 @@
     "integrations/codex-plugin/hooks/loom-flush.mjs": "760e7451a817f94c91bd78ca392a00d4dabc70026cd3c44459896e56faf86b77",
     "integrations/codex-plugin/hooks/loom-namespace-health.mjs": "90985b953c612679ca3f9837466c6c0fc356210634119b1966e02a8fee350d1e",
     "integrations/codex-plugin/hooks/loom-prompt-pack.mjs": "d3bdf26430afd71b04cd4ae61886476bcb3a5752446f05e75f9c2b8fe508e9b7",
-    "integrations/codex-plugin/hooks/loom-session-start.mjs": "eb5517e154e7f8fa0fa0615614bc8e041b6c1ac51081ac9fc9b544ae3adbea99",
+    "integrations/codex-plugin/hooks/loom-session-start.mjs": "f544c83977ee4dac1c0acb4f51d5e17c268bcf7fa5aa393751f665daa433a5d0",
     "integrations/codex-plugin/lib/capture-review.mjs": "971ceaa46be932fe5a46c3c029cb05cf3dbd50b67a9ba3ee7e5436738991171e",
     "integrations/codex-plugin/lib/code-policy.mjs": "7fd2d45993d53debe3a889666afc714a9cdce9e500dd1a91fabdb532de0d0987",
     "integrations/codex-plugin/lib/collections-line.mjs": "4415df00d8af1cbb64f5bc25fa1ba1176433b122c1ae35f809b3981f4439c8c9",
@@ -523,7 +523,7 @@
     "sdk/python/loom/integrations/llamaindex.py": "ab722cff3a182cf35548e24bcb26cd15a918171732dc2562e4803066596f0e1a",
     "sdk/python/loom/integrations/openai_agents.py": "143fe1df060b96550a33f77fa44416e291c2154552e433f8309275f61c8fca2a",
     "sdk/python/loom/memory.py": "92f77ea323482467134412fc0bd1ac6b08f426335cf5a144754e4ff7652f03b5",
-    "sdk/python/loom/run.py": "578a2535f643af2ee911183a1394770c3eb6835f2d5618d2f3a6580e8a066021",
+    "sdk/python/loom/run.py": "0fd939a8f7cdc7655c17de9460b33e581e4f423d2ac4a2a28aee44ffcfa56733",
     "sdk/python/loom/session.py": "2f09ea7fe5dbc7f3b78ce50006c197a3271d939baeb310fe43c7e322906a72ba",
     "sdk/typescript/src/integrations/claude-memory.ts": "c846f0011d7cf1ba4b30e99fbfd8adb6b29abff56856d0dbe14fba620007f6bc",
     "sdk/typescript/src/integrations/google-adk.ts": "26035863d6a81630e1a10c2045128b4483151ad9e4d13e9202d9c90054cf62d6",

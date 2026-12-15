@@ -565,6 +565,19 @@ def test_the_dashboard_referer_fallback_follows_the_org_host() -> None:
     assert _from_own_origin(page(f"{OWN}/memories"))
 
 
+def test_a_drafts_review_link_opens_on_the_host_the_write_came_in_on() -> None:
+    """Fails when the link an agent's write answers points a person on an org host at
+    the deployment's own host, where their dashboard session is not."""
+    from server.knowledge.app.drafts import review_link
+
+    assert review_link("ns", "a.md", "d1").startswith(f"{OWN}/")
+    bound = org_host.bind("acme")
+    try:
+        assert review_link("ns", "a.md", "d1").startswith(f"{ACME}/")
+    finally:
+        org_host.unbind(bound)
+
+
 # ── the org host as an OAuth issuer ───────────────────────────────────────
 def test_with_password_sign_in_the_org_host_is_its_issuer() -> None:
     c = _client()
@@ -881,6 +894,7 @@ CENSUS = {
     "server/knowledge/app/connection_routes.py:worker_start": "c",
     "server/knowledge/app/connections.py:handle_connection_list": "c",
     "server/knowledge/app/connected_accounts.py:client": "c",
+    "server/knowledge/app/drafts.py:review_link": "b",
     "server/knowledge/app/mcp_worker_setup_accounts.py:_choice": "c",
     "server/identity/app/admin_account_routes.py:sso_password_link": "b",
     "server/identity/app/me_service_accounts.py:_create_token": "b",

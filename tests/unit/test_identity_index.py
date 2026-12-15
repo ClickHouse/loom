@@ -257,6 +257,7 @@ def personal_jit(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(login, "resolve_identity_for_email", resolve)
     monkeypatch.setattr(jit, "accounts_naming", AsyncMock(return_value=[]))
     monkeypatch.setattr(jit, "registry_row", AsyncMock(return_value=None))
+    monkeypatch.setattr(jit, "holds_state", AsyncMock(return_value=False))
     monkeypatch.setattr(org_admins, "is_admin", AsyncMock(return_value=False))
     monkeypatch.setattr(org_admins, "grant", grant)
     monkeypatch.setattr(org_admins, "revoke", revoke)
@@ -299,6 +300,23 @@ async def test_a_personal_orgs_owner_gets_its_first_account_and_admin_row(
     assert account["contact_email"] == "bob@acme.com" and account["tags"] == [jit.JIT_TAG]
     assert personal_jit["granted"] == [("u-abcdefghijkl", account["namespace"])]
     assert personal_jit["resolved_in"] == "u-abcdefghijkl"
+
+
+async def test_a_personal_orgs_owner_passes_a_name_that_holds_state(
+    monkeypatch: pytest.MonkeyPatch, personal_jit: dict[str, Any]
+) -> None:
+    """The owner may take a name its own admin row names, but not one holding state with no
+    account: a grant on it, a webhook or an open erasure would come with the name."""
+    _admits(monkeypatch, owner=True, held=False, granted=False)
+    base = jit.account_name("bob@acme.com")
+
+    async def holds_state(org: str, namespace: str) -> bool:
+        return namespace == base
+
+    monkeypatch.setattr(jit, "holds_state", holds_state)
+    assert await jit.jit_provision_for_email("bob@acme.com", platform_org="u-abcdefghijkl")
+    assert personal_jit["account"]["namespace"] == f"{base}-2"
+    assert personal_jit["granted"] == [("u-abcdefghijkl", f"{base}-2")]
 
 
 async def test_an_owner_row_admits_nobody_into_an_org_that_holds_an_account_row(

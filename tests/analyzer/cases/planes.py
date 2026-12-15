@@ -1540,14 +1540,15 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _run_story_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The run reads no handler drive here reaches: a run's row with its version (the
     summary fill of a session brief), the heads of several runs in one read, in full and
-    as run.active reads them, and the keys of the decisions each of several runs
-    recorded."""
+    as run.active reads them, of a namespace and of a pull request, and the keys of the
+    decisions each of several runs recorded."""
     from server.memory.store import records
     from server.tasks.store import runs
 
     await runs.fetch_run(ch, ORG, NS, "r1", versioned=True)
     await runs.run_heads(ch, ORG, [(NS, "r1"), ("team", "r2")])
     await runs.run_heads(ch, ORG, [(NS, "r1"), ("team", "r2")], columns=runs.ACTIVE_HEAD_COLUMNS)
+    await runs.run_heads(ch, ORG, [(NS, "r1"), ("team", "r2")], columns=runs.LINKED_HEAD_COLUMNS)
     await records.decision_keys_for_runs(ORG, NS, ["r1", "r2"], per_run=50, ch=ch)
 
 
@@ -2211,6 +2212,18 @@ async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     claims = [("k1", "a" * 64), ("k2", "b" * 64)]
     await store.open_on_memory_claims(ORG, NS, claims, reporter=None, per_claim=21, ch=ch)
     await store.open_on_memory_claims(ORG, NS, claims, reporter="alice", per_claim=21, ch=ch)
+
+
+async def _discussion_turn_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The turn-map reads by key: the maps of several revisions with their turns and with
+    the header columns only (`knowledge.get` without include_turns), then whether any
+    version of a map is stored at one key (`knowledge.move`'s whole-copy branch)."""
+    from server.knowledge.store import discussion_turns as store
+
+    keys = [(NS, "doc://a", 3), (NS, "doc://b", 1)]
+    await store.turn_maps_many(ORG, keys, ch=ch)
+    await store.turn_maps_many(ORG, keys, with_turns=False, ch=ch)
+    await store.has_turn_map(ORG, NS, "doc://a", 3, ch=ch)
 
 
 async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3064,6 +3077,14 @@ def cases() -> list[Case]:
             {},
             # The count is an aggregate that unpacks exactly one row.
             rows=lambda sql, params: [{}],
+        )
+    )
+    out.append(
+        Case(
+            "discussion_turns.reads",
+            "server.knowledge.store.discussion_turns",
+            _discussion_turn_reads,
+            {},
         )
     )
     out.append(

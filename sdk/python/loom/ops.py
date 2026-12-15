@@ -1508,7 +1508,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "viewer",
         "stable",
-        300,
+        400,
         False,
         True,
     ),
@@ -7472,7 +7472,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "entries[].replaces": "replaces_linked",
     },
     "knowledge.delete": {"expected_revision": "outcome"},
-    "knowledge.get": {"draft": "", "draft_id": "", "include_hidden": "", "lines": ""},
+    "knowledge.get": {
+        "draft": "",
+        "draft_id": "",
+        "include_hidden": "",
+        "include_turns": "",
+        "lines": "",
+        "turns_cursor": "",
+    },
     "knowledge.grep": {"include_hidden": ""},
     "knowledge.inspect": {
         "check_texts": "",
@@ -7518,6 +7525,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.link": {"reaffirm": "", "successor_key": ""},
     "memory.set_from_messages": {"source_class": ""},
     "namespace.worklist": {"upstream_key": ""},
+    "run.active": {"pr_number": ""},
 }
 
 
@@ -10792,6 +10800,73 @@ class CodeReviewBriefOutput(TypedDict, total=False):
     sections: NotRequired[dict[str, dict[str, Any]]]
     trace_run_id: NotRequired[str]
     order: NotRequired[Literal["stored", "reading"]]
+    runs: NotRequired[list["LinkedRun"]]
+
+
+class LinkedRun(TypedDict, total=False):
+    "A run linked to a pull request or a direct push, as a code answer lists it."
+
+    run_id: Required[str]
+    namespace: Required[str]
+    pr_number: NotRequired[int]
+    agent: NotRequired[str]
+    client: NotRequired[str]
+    started_by: NotRequired[str]
+    started_at: NotRequired[str]
+    outcome: NotRequired[str]
+    presence_only: NotRequired[bool]
+    link_source: NotRequired[str]
+    goal: NotRequired[Optional[str]]
+    summary: NotRequired[Optional["RunSummary"]]
+    requirements: NotRequired[Optional[list["LinkedRequirement"]]]
+    checks: NotRequired[Optional[list["CheckSummaryView"]]]
+    decisions: NotRequired[Optional[list["DecisionRow"]]]
+
+
+class RunSummary(TypedDict, total=False):
+    done: NotRequired[str]
+    dropped: NotRequired[list[str]]
+
+
+class LinkedRequirement(TypedDict, total=False):
+    "A requirement of a linked run and whether it is covered."
+
+    id: Required[str]
+    covered: Required[bool]
+    text: NotRequired[Optional[str]]
+
+
+class CheckSummaryView(TypedDict, total=False):
+    "One check name of a run: its newest result and how many in a row ended the same."
+
+    name: Required[str]
+    latest: Required[str]
+    streak: Required[int]
+    failures: NotRequired[Optional[int]]
+    last_ran_at: NotRequired[Optional[str]]
+    requirements: NotRequired[Optional[list[str]]]
+
+
+class DecisionRow(TypedDict, total=False):
+    memory_key: Required[str]
+    namespace: NotRequired[str]
+    category: NotRequired[str]
+    scenario: NotRequired[str]
+    reasoning: NotRequired[str]
+    outcome: NotRequired[str]
+    alternatives: NotRequired[list[str]]
+    confidence: NotRequired[Optional[float]]
+    decision_maker: NotRequired[str]
+    run_id: NotRequired[str]
+    realized_outcome: NotRequired[str]
+    success: NotRequired[Optional[bool]]
+    made_at: NotRequired[str]
+    stage: NotRequired[Literal["decided", "proposed"]]
+    similarity: NotRequired[float]
+    answered_via: NotRequired[str]
+    addressed_to: NotRequired[str]
+    question_id: NotRequired[str]
+    record_id: NotRequired[str]
 
 
 class CodeScipIngestInput(TypedDict, total=False):
@@ -13521,28 +13596,6 @@ class DecisionChainOutput(TypedDict, total=False):
     seed: Required[str]
     seed_decision: NotRequired[Optional["DecisionRow"]]
     nodes: Required[list["ChainNodeRow"]]
-
-
-class DecisionRow(TypedDict, total=False):
-    memory_key: Required[str]
-    namespace: NotRequired[str]
-    category: NotRequired[str]
-    scenario: NotRequired[str]
-    reasoning: NotRequired[str]
-    outcome: NotRequired[str]
-    alternatives: NotRequired[list[str]]
-    confidence: NotRequired[Optional[float]]
-    decision_maker: NotRequired[str]
-    run_id: NotRequired[str]
-    realized_outcome: NotRequired[str]
-    success: NotRequired[Optional[bool]]
-    made_at: NotRequired[str]
-    stage: NotRequired[Literal["decided", "proposed"]]
-    similarity: NotRequired[float]
-    answered_via: NotRequired[str]
-    addressed_to: NotRequired[str]
-    question_id: NotRequired[str]
-    record_id: NotRequired[str]
 
 
 class ChainNodeRow(TypedDict, total=False):
@@ -16565,6 +16618,8 @@ class KnowledgeGetInput(TypedDict, total=False):
     revision: NotRequired[Optional[int]]
     lines: NotRequired[Optional["LineRange"]]
     include_hidden: NotRequired[bool]
+    include_turns: NotRequired[bool]
+    turns_cursor: NotRequired[Optional[str]]
     draft: NotRequired[Optional[Literal["mine"]]]
     draft_id: NotRequired[Optional[str]]
 
@@ -16587,6 +16642,8 @@ class KnowledgeGetBody(TypedDict, total=False):
     revision: NotRequired[Optional[int]]
     lines: NotRequired[Optional["LineRange"]]
     include_hidden: NotRequired[bool]
+    include_turns: NotRequired[bool]
+    turns_cursor: NotRequired[Optional[str]]
     draft: NotRequired[Optional[Literal["mine"]]]
     draft_id: NotRequired[Optional[str]]
 
@@ -16637,6 +16694,7 @@ class KnowledgeGetOutput(TypedDict, total=False):
     hidden_omitted: NotRequired[int]
     hidden_note: NotRequired[str]
     hidden_passages: NotRequired[list["HiddenPassageOut"]]
+    discussion: NotRequired[Optional["DiscussionDocument"]]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
 
@@ -16673,6 +16731,53 @@ class HiddenPassageOut(TypedDict, total=False):
     start: Required[int]
     end: Required[int]
     excluded: Required[bool]
+
+
+class DiscussionDocument(TypedDict, total=False):
+    "A meeting's or chat's fields on a document read."
+
+    kind: Required[Literal["meeting", "chat"]]
+    title: NotRequired[str]
+    topic: NotRequired[str]
+    item_time: NotRequired[Optional[str]]
+    recording_link: NotRequired[Optional[str]]
+    recording_files: NotRequired[int]
+    time_precision: Required[Literal["turn", "marker", "section"]]
+    confidence_available: NotRequired[bool]
+    low_confidence_spans: NotRequired[list["LowConfidenceSpan"]]
+    participants: NotRequired[list["DiscussionParticipant"]]
+    turns: NotRequired[list["Turn"]]
+    next_turns_cursor: NotRequired[Optional[str]]
+
+
+class LowConfidenceSpan(TypedDict, total=False):
+    "Words a transcript's vendor heard with low confidence."
+
+    char_start: Required[int]
+    char_end: Required[int]
+    asr_confidence: Required[float]
+    offset_ms: NotRequired[int]
+
+
+class DiscussionParticipant(TypedDict, total=False):
+    "A person who took part in a meeting or chat."
+
+    name: Required[str]
+    email: NotRequired[Optional[str]]
+
+
+class Turn(TypedDict, total=False):
+    "One turn of a meeting or chat: one speaker's contiguous speech, or one message."
+
+    turn_id: Required[int]
+    speaker: NotRequired[str]
+    offset_start_ms: NotRequired[Optional[int]]
+    offset_end_ms: NotRequired[Optional[int]]
+    recording_file: NotRequired[int]
+    said_at: NotRequired[Optional[str]]
+    permalink: NotRequired[str]
+    char_start: Required[int]
+    char_end: Required[int]
 
 
 class KnowledgeGrepInput(TypedDict, total=False):
@@ -18583,6 +18688,8 @@ class KnowledgeSearchInput(TypedDict, total=False):
     rerank: NotRequired[str]
     brute_force: NotRequired[bool]
     known_as_of: NotRequired[Optional[str]]
+    glossary: NotRequired[bool]
+    glossary_namespaces: NotRequired[list[str]]
     live_sources: NotRequired[list["LiveSourceRef"]]
     include_hidden: NotRequired[bool]
 
@@ -18622,6 +18729,8 @@ class KnowledgeSearchBody(TypedDict, total=False):
     rerank: NotRequired[str]
     brute_force: NotRequired[bool]
     known_as_of: NotRequired[Optional[str]]
+    glossary: NotRequired[bool]
+    glossary_namespaces: NotRequired[list[str]]
     live_sources: NotRequired[list["LiveSourceRef"]]
     include_hidden: NotRequired[bool]
 
@@ -18640,6 +18749,7 @@ class KnowledgeSearchOutput(TypedDict, total=False):
     live: NotRequired[Optional["KnowledgeLiveResults"]]
     coverage: NotRequired[Optional["Coverage"]]
     code_note: NotRequired[str]
+    glossary: NotRequired[Optional["GlossaryResult"]]
 
 
 class SearchHit(TypedDict, total=False):
@@ -18673,6 +18783,7 @@ class SearchHit(TypedDict, total=False):
     block_type: NotRequired[str]
     locator: NotRequired[Optional[dict[str, Any]]]
     keys_matched: NotRequired[list[str]]
+    glossary_name: NotRequired[str]
     noise: NotRequired[bool]
     synced_from: NotRequired[Optional["SyncedFrom"]]
     code_state: NotRequired[
@@ -18750,6 +18861,19 @@ class LiveSourceOutcome(TypedDict, total=False):
     status: Required[Literal["searched", "skipped", "unavailable", "cut_off", "not_found"]]
     hits: NotRequired[int]
     reason: NotRequired[Literal["", "kind", "owner", "inactive", "limit", "hits", "time"]]
+
+
+class GlossaryResult(TypedDict, total=False):
+    status: Required[Literal["expanded", "no_match", "ambiguous", "capped", "timed_out", "failed"]]
+    definitions: NotRequired[list["GlossaryDefinition"]]
+
+
+class GlossaryDefinition(TypedDict, total=False):
+    namespace: Required[str]
+    memory_key: Required[str]
+    version: Required[int]
+    promotion_event: Required[str]
+    content_sha256: Required[str]
 
 
 class KnowledgeSourceAddInput(TypedDict, total=False):
@@ -23402,6 +23526,7 @@ class MemoryHealthOutput(TypedDict, total=False):
     conflicted: NotRequired[Optional[int]]
     store_writes: NotRequired[Optional["MemoryHealthStoreWrites"]]
     user_corrections: NotRequired[Optional["UserCorrectionRate"]]
+    identity: NotRequired[Optional["MemoryHealthIdentity"]]
 
 
 class MemoryHealthTypeRow(TypedDict, total=False):
@@ -23489,6 +23614,18 @@ class UserCorrectionWeek(TypedDict, total=False):
     corrections: Required[int]
     per_100_turns: NotRequired[Optional[float]]
     per_session: NotRequired[Optional[float]]
+
+
+class MemoryHealthIdentity(TypedDict, total=False):
+    "Where the one-time identity pass stands in the namespace, and what it changed."
+
+    pass_state: Required[Literal["pending", "swept", "not_needed"]]
+    healed: NotRequired[Optional[int]]
+    variant_groups: NotRequired[Optional[int]]
+    repaired_rows: NotRequired[Optional[int]]
+    not_rederived: NotRequired[Optional[int]]
+    residue_rows: NotRequired[Optional[int]]
+    swept_at: NotRequired[Optional[str]]
 
 
 class MemoryHistoryInput(TypedDict, total=False):
@@ -29760,6 +29897,7 @@ class RunActiveInput(TypedDict, total=False):
     actors: NotRequired[list[str]]
     clients: NotRequired[list[str]]
     task_id: NotRequired[str]
+    pr_number: NotRequired[int]
     closed_within_seconds: NotRequired[int]
     stuck_idle_seconds: NotRequired[Optional[int]]
     limit: NotRequired[int]
@@ -29787,6 +29925,7 @@ class RunActiveBody(TypedDict, total=False):
     actors: NotRequired[list[str]]
     clients: NotRequired[list[str]]
     task_id: NotRequired[str]
+    pr_number: NotRequired[int]
     closed_within_seconds: NotRequired[int]
     stuck_idle_seconds: NotRequired[Optional[int]]
     limit: NotRequired[int]
@@ -29830,17 +29969,7 @@ class ActiveRun(TypedDict, total=False):
     closed_at: NotRequired[Optional[str]]
     own: NotRequired[Optional[bool]]
     cwd: NotRequired[Optional[str]]
-
-
-class CheckSummaryView(TypedDict, total=False):
-    "One check name of a run: its newest result and how many in a row ended the same."
-
-    name: Required[str]
-    latest: Required[str]
-    streak: Required[int]
-    failures: NotRequired[Optional[int]]
-    last_ran_at: NotRequired[Optional[str]]
-    requirements: NotRequired[Optional[list[str]]]
+    pr_numbers: NotRequired[Optional[list[int]]]
 
 
 class RunBeginInput(TypedDict, total=False):
@@ -30067,11 +30196,6 @@ class RunReflection(TypedDict, total=False):
     confidence: NotRequired[float]
     evidence: NotRequired[list[str]]
     expires_in_days: NotRequired[int]
-
-
-class RunSummary(TypedDict, total=False):
-    done: NotRequired[str]
-    dropped: NotRequired[list[str]]
 
 
 class CheckIn(TypedDict, total=False):

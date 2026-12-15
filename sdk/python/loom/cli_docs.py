@@ -248,6 +248,9 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.files.replaced_unreadable": (
         "loom docs cat: {address}: replaced by a document you cannot read"
     ),
+    "cli.files.turns_alone": "loom docs cat: --turns takes no --lines or -n",
+    "cli.files.no_turns": "loom docs cat: {address}: no turns (time_precision: {precision})",
+    "cli.files.not_discussion": "loom docs cat: {address}: not a meeting or chat document",
     "cli.files.grep_stopped": (
         "loom docs grep: stopped after {n} lines; narrow the pattern or the prefix, or raise "
         "--limit"
