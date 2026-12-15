@@ -147,6 +147,22 @@ def test_drift_is_a_health_problem() -> None:
     assert not [p for p in collect_problems(settings, HealthState()) if p.code == "config_drift"]
 
 
+def test_drift_recovery_distinguishes_one_server_from_replicas() -> None:
+    from server.observability.problems import HealthState, collect_problems
+
+    change = ("LOOM_EMBEDDING_MODEL differs",)
+    problems = collect_problems(settings, HealthState(config_drift=change))
+    [problem] = [p for p in problems if p.code == "config_drift"]
+    assert "one server" in problem.fix and "replicas" in problem.fix
+    assert "loom deployment publish --yes" in problem.fix
+    assert "loom reembed" in problem.fix
+
+    mismatch = HealthState(config_drift=change, width_mismatches={"embedding": (384, 3072)})
+    [problem] = [p for p in collect_problems(settings, mismatch) if p.code == "config_drift"]
+    assert "Models & keys" in problem.fix
+    assert "publish --yes" not in problem.fix
+
+
 # ---- publish --------------------------------------------------------------
 
 

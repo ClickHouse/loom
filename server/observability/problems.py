@@ -752,15 +752,26 @@ def _drift_problems(state: HealthState) -> list[Problem]:
     deployment's: it is not ready, so the load balancer sends it nothing."""
     if not state.config_drift:
         return []
+    if state.width_mismatches:
+        single = (
+            "On one server, restore the published environment and recreate the container. "
+            "Change vector width in Settings → Models & keys so Loom rebuilds the tables. "
+        )
+    else:
+        single = (
+            "On one server, if only the embedding settings differ and you intended the change, "
+            "run `loom deployment publish --yes` inside the recreated loom container, "
+            "then `loom reembed` for stored memories. Otherwise restore the published "
+            "environment, including LOOM_JWT_SECRET, and restart. "
+        )
     return [
         Problem(
             "config_drift",
             "error",
             "This process's configuration differs from the deployment's published one: "
             + "; ".join(state.config_drift),
-            "Give every replica the same env (LOOM_JWT_SECRET, LOOM_EMBEDDING_MODEL, "
-            'LOOM_EMBEDDING_DIM) and restart this one — "Running N replicas" in '
-            "docs/operations/replicas.md.",
+            single + "For multiple replicas, restore the same environment on every replica "
+            "or stop them all before publishing a change (docs/operations/replicas.md).",
             source="runtime",
         )
     ]
