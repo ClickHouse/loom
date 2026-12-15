@@ -53,7 +53,8 @@ _PER_ORG = "per-org: one entry per org this process served"
 _PER_MIRROR = "per-mirror: keyed by a mirror directory on this host"
 _OWED = "owed: an entry is work still to do, and leaves when its flush does it"
 _PRUNED = "in-flight: a wait, refusal or scan of the leader's pass, pruned at each pass once over"
-TAGS = ("in-flight:", "owed:", "code-keyed:", "per-org:", "per-mirror:")
+_REPLACED = "replaced: a worker's last good read, replaced whole by its next one"
+TAGS = ("in-flight:", "owed:", "code-keyed:", "per-org:", "per-mirror:", "replaced:")
 
 # Census 2. A map keyed by a namespace, subject, consumer, session, agent, query or
 # commit fits no tag, so it is a TtlCache instead.
@@ -161,9 +162,7 @@ UNBOUNDED: dict[str, str] = {
     "server/memory/app/blacklist_guard.py::_org_slots": _PER_ORG,
     "server/memory/app/blacklist_guard.py::_pending_hits": _OWED,
     "server/memory/app/code_grounding.py::_WARNED": _CODE_KEYED,
-    "server/memory/app/decision_cascade.py::_DISCOVERED": (
-        "in-flight: the namespaces of the last good discovery, replaced whole by the next"
-    ),
+    "server/memory/app/decision_cascade.py::_DISCOVERED": _REPLACED,
     "server/memory/app/definition_disputes.py::_locating": _IN_FLIGHT,
     "server/memory/app/graph_settle.py::_owed": _OWED,
     "server/memory/app/graph_settle.py::_settling": _IN_FLIGHT,

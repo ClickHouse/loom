@@ -33,11 +33,11 @@ TRAILER_IDS = 5
 COMMITS_PER_CALL = 50
 # A commit subject's bound.
 SUBJECT_CHARS = 200
-# The largest PR number a link takes: the column is UInt32, and a client's JSON integer
-# stays signed.
-PR_NUMBER_MAX = 2_147_483_647  # not a setting: the column's and a signed JSON integer's bound
+# The largest PR number a link takes.
+# not a setting: the column is UInt32, and a client's JSON integer stays signed.
+PR_NUMBER_MAX = 2_147_483_647
 # How far back the resolver reads pending commits: older ones stay pending.
-# not a setting: a 30-day scan reads at most two of the table's monthly partitions
+# not a setting: the scan of 30 days reads the last two or three monthly partitions
 PENDING_DAYS = 30
 # How far from its report a commit's own time may lie: one outside reads as unknown, so a
 # client's zero or skewed clock cannot widen the resolver's reads to the whole history.
