@@ -87,7 +87,7 @@ class SearchInput(BaseModel):
     # Every section unwithheld, and the ranking terms of each memory hit.
     explain: bool = False
     # Search the asker's connected sources without storing their results; off by default.
-    # Not run with tags, `since`, `until` or a page.
+    # Not run with tags, `since`, `until`, `reviewed_only` or a page.
     live: StrictBool = False
     # Keep only memory rows that a person other than their writer attested at their current
     # content. Only the memory section answers; `knowledge`, `profile` and `conversations`

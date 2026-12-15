@@ -7593,11 +7593,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "replaces": "",
     },
     "memory.for_file": {"include_documents": ""},
+    "memory.search": {"since": "", "until": ""},
     "memory.link": {"reaffirm": "", "successor_key": ""},
     "memory.set_from_messages": {"source_class": ""},
     "namespace.worklist": {"upstream_key": ""},
     "run.active": {"my_repos": "", "pr_number": ""},
-    "search.query": {"include_turns": ""},
+    "search.query": {"include_turns": "", "since": "", "until": ""},
     "task.counts": {"question_namespaces": ""},
     "task.list": {"for_me": ""},
 }

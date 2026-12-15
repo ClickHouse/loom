@@ -480,9 +480,11 @@ class MemorySearchInput(BaseModel):
     # With a time field: drop a hit whose world start was not stated by its writer (the
     # coverage counts it). Refused without a time field.
     stated_dates_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
-    # Keep only rows dated at or after this time, ISO 8601 with an offset: a row's date is
-    # its valid_at (when the fact or decision happened; a meeting decision's said time),
-    # or its write time when it has none. Unset = no lower bound.
+    # Keep only memory rows dated at or after this time, ISO 8601 with an offset: a row's
+    # date is its valid_at (when the fact or decision happened; a meeting decision's said
+    # time), or its write time when it has none. Chunks, digests, summaries, computed rows
+    # and promoted shared rows are not served. Not combinable with `recent_first`,
+    # `anchor_first` or `scope` "shared". Unset = no lower bound.
     since: AwareDatetime | None = None
     # Keep only rows dated at or before this time, by the date `since` compares; one
     # earlier than `since` is refused (DATE_RANGE_EMPTY). Unset = no upper bound.

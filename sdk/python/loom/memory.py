@@ -2825,7 +2825,8 @@ class MemoryClient:
         window, both bounds inclusive: a row's date is its `valid_at` (when the
         fact or decision happened; a meeting decision's said time), else when it
         was written. `until` earlier than `since` is refused (422
-        DATE_RANGE_EMPTY).
+        DATE_RANGE_EMPTY). Raises `NotAppliedError` when the server names
+        `since` or `until` in `ignored_args`: it answered hits of any date.
 
         Above `top_k` 15 an unpinned `bodies` serves the excerpt tier and hits
         carry no `explanation` / `score_components`; `bodies="full"` and/or

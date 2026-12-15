@@ -519,12 +519,12 @@ recording 2 of 2" since the recording opens at its start, "Open transcript in Dr
 shows "Source gone: the document this decision was mined from was removed. A person stood behind the decision, so it
 stays."
 
-A decision is dated by when it was made: `made_at` on each decision `decision.precedents`,
-`decision.chain` and `run.get` serve is its `valid_at`, else the time it was recorded. A decision mined from a meeting
-or a chat has the time its outcome was said as its `valid_at` (**Said time** below), so one mined today from last
-week's meeting reads last week. The dashboard shows the date on a run's decisions and on a question's precedents as
-"Said Nov 3, 2026" for a meeting or chat decision and "Decided Nov 3, 2026" for any other, with the UTC time on hover. `memory.search` and `search.query`
-filter by the same date with `since` and `until`
+A decision is dated by when it was made. The `made_at` that `decision.precedents`, `decision.chain` and `run.get` serve
+on each decision is its `valid_at`, else the time it was recorded. A decision mined from a meeting or a chat has the
+time its outcome was said as its `valid_at` (**Said time** below), so one mined today from last week's meeting reads
+last week. The dashboard shows the date on a run's decisions and on a question's precedents as "Said Nov 3, 2026" for a
+meeting or chat decision and "Decided Nov 3, 2026" for any other, with the UTC time on hover. `memory.search` and
+`search.query` filter by the same date with `since` and `until`
 ([a date window](./memory/search-and-ask.md#a-date-window)).
 
 An agent's `context.pack` decision line names where a mined decision's outcome was said, with the labels a meeting's

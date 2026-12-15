@@ -14,7 +14,6 @@ from server.core.errors import ValidationError
 from server.core.past_time import Instants, Kind
 from server.core.request_work import mirror_marked
 from server.knowledge.app import live_search
-from server.knowledge.domain.date_range import date_range
 from server.memory.api.models_loom_search import (
     LiveSearchHit,
     LiveSearchResults,
@@ -25,6 +24,7 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import past_time
 from server.memory.app.loom_search.fanout import SERVED_MEMORY_HITS, search_sections
 from server.memory.app.loom_search.tracker_leg import prepare_tracker_search
+from server.memory.app.search import date_window
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
@@ -82,7 +82,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         # Refused before any read: a unit body is document text, which no review covers.
         raise ValidationError("reviewed_only cannot be combined with bodies")
     # Refused before any leg runs, so no section answers it as its own error.
-    date_range(input.since, input.until)  # refuses `until` earlier than `since`
+    date_window.window(input)  # refuses `until` earlier than `since`
     # A time field reads the version history of the addressed namespace by its own
     # short path: nothing below serves a request that carries one.
     instants = past_time.instants_of(
@@ -130,8 +130,9 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         await narrow_to(tracker_plan.org, list(tracker_plan.namespaces))
     live_task = None
     # A live hit is undated: under a window the live sources are not asked either.
-    dated = input.since is not None or input.until is not None
-    if input.live and not (input.reviewed_only or dated or input.page.strip() or input.tags):
+    if input.live and not (
+        input.reviewed_only or date_window.asked(input) or input.page.strip() or input.tags
+    ):
         live_task = asyncio.create_task(
             live_search.search(
                 input.org,
@@ -206,7 +207,7 @@ def _record_gap_miss(input: SearchInput, payload: dict[str, Any], repo_namespace
 
     if not settings.knowledge_gaps_enabled:
         return
-    if input.reviewed_only or input.since is not None or input.until is not None:
+    if input.reviewed_only or date_window.asked(input):
         return  # a filtered search that finds nothing is no gap in the namespace
     if payload.get("live"):
         return  # a live answer must not become a persisted unanswered-query contribution

@@ -272,6 +272,31 @@ async def test_a_window_is_refused_beside_a_time_field(world: _World) -> None:
         await _search(since=LAST_MONDAY, as_of=YESTERDAY)
 
 
+@pytest.mark.parametrize(
+    ("field", "named"),
+    [
+        ({"recent_first": 3}, "recent_first"),
+        ({"anchor_first": 2}, "anchor_first"),
+        ({"scope": "shared"}, 'scope "shared"'),
+    ],
+)
+@pytest.mark.parametrize("bound", [{"since": LAST_MONDAY}, {"until": YESTERDAY}])
+async def test_a_window_is_refused_beside_rows_it_cannot_date(
+    world: _World, field: dict[str, Any], named: str, bound: dict[str, Any]
+) -> None:
+    """Fails when a window is served beside a tier or the shared scope. The tiers place
+    rows after the date check, which the last guard drops along with the ranked rows
+    inside the window they displaced; the shared scope reads only promoted shared rows,
+    which carry no date the check reads. Either would serve fewer rows than the window
+    holds and say nothing of it."""
+    world.row("inside", 0.9, valid_at=SAID)
+    with pytest.raises(ValidationError, match=f"^since and until cannot be combined with {named}$"):
+        await _search(top_k=10, **field, **bound)
+    assert world.reads == []
+    # The field alone is served: the refusal is the window's.
+    await _search(top_k=10, **field)
+
+
 async def test_a_page_keeps_its_first_pages_window(world: _World) -> None:
     for i in range(4):
         world.row(f"inside-{i}", 0.9 - i / 10, valid_at=SAID)

@@ -8,7 +8,8 @@ each row, before the page is cut, and `taken_up` makes it on the taken-up hits. 
 closed: a hit that names no stored row (a chunk, digest, summary, computed row or shared
 copy) is dropped while a window is set, and so is every row of a read that failed. A row
 inside the window is stamped; `keep_stamped` serves no hit without the stamp, so a stage
-that adds rows after the check cannot pass the window.
+that adds rows after the check cannot pass the window. A request whose rows the check
+would drop by construction is refused instead (`refuse_combinations`).
 """
 
 from __future__ import annotations
@@ -18,8 +19,9 @@ import logging
 from collections.abc import Sequence
 from typing import Any
 
+from server.core.errors import ValidationError
 from server.knowledge.domain.date_range import DateRange, date_range
-from server.memory.api.models_search import _MemorySearchHit
+from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.pg_validation import doc_key
 from server.memory.app.search.review_filter import stored_row_hit
@@ -39,6 +41,22 @@ def window(input: Any) -> DateRange | None:
     """The window a search names, as the statements bind it; None without one.
     DATE_RANGE_EMPTY for an `until` earlier than `since`."""
     return date_range(getattr(input, "since", None), getattr(input, "until", None))
+
+
+def refuse_combinations(input: MemorySearchInput) -> None:
+    """Refuse `until` earlier than `since` (DATE_RANGE_EMPTY), and by name the fields a
+    window cannot hold beside it: the tiers, which place rows from outside the ranked pool
+    after the check, and the shared scope, whose promoted rows carry no date it reads."""
+    if window(input) is None:
+        return
+    refused = {
+        "recent_first": input.recent_first > 0,
+        "anchor_first": input.anchor_first > 0,
+        'scope "shared"': input.scope == "shared",
+    }
+    for field, sent in refused.items():
+        if sent:
+            raise ValidationError(f"since and until cannot be combined with {field}")
 
 
 def parked_window(input: Any) -> list[str | None] | None:

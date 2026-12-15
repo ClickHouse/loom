@@ -318,7 +318,8 @@ leg runs, and a window beside `known_as_of` or `as_of` answers 422
 `PAST_TIME_UNSUPPORTED`. A search that finds nothing inside a window records no
 [knowledge gap](../architecture/knowledge-gaps.md). The coding tier's `loom_search`
 schema does not list the fields; a call that sends them is served. A server that does
-not know them answers every section unfiltered and names them in `ignored_args`.
+not know them answers every section unfiltered and names them in `ignored_args`, and the
+Python and TypeScript SDKs raise `NotAppliedError` on such an answer.
 
 ```bash
 curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \

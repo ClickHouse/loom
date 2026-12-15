@@ -217,7 +217,7 @@ async def handle_memory_search(input: MemorySearchInput) -> MemorySearchOutput:
 
 async def _memory_search(input: MemorySearchInput) -> MemorySearchOutput:
     review_filter.refuse_combinations(input)
-    date_window.window(input)  # refuses `until` earlier than `since`
+    date_window.refuse_combinations(input)
     # A time field reads the version history by its own short path: nothing below
     # serves a request that carries one.
     instants = past_time.asked("memory.search", input)
