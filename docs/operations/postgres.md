@@ -362,13 +362,14 @@ synchronous_standby_names = 'FIRST 1 (loom_standby)'
 
 ## What the boot checks
 
-| Check      | Refuses to start when                                                                                                                                                                                                                                                                           |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Connection | `LOOM_PG_DSN` is empty or Postgres does not answer                                                                                                                                                                                                                                              |
-| Migrations | an applied file of `schemas/pg_migrations/` was edited, or one this build lacks is older than its last; the role may not create temporary tables (the boot names the `GRANT`)                                                                                                                   |
-| Durability | with `LOOM_PG_DURABILITY=synchronous`, `synchronous_standby_names` is empty; under any value, the role may not run `pg_logical_emit_message`                                                                                                                                                    |
-| Authority  | the deployment recorded the ClickHouse authority, this ClickHouse holds memory under it, or this Postgres belongs to another deployment                                                                                                                                                         |
-| Cell state | the first read of the cell state rows (`loom.cell_first`, `loom.tenancy_mode`, `loom.cell_self`, `loom.tenancy`) fails; with Postgres migrations pending the process boots gated and unready until a read lands ([troubleshooting](troubleshooting.md#a-process-with-loom_cell-unset-is-gated)) |
+| Check      | Refuses to start when                                                                                                                                                                                                                                                                                                                                   |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Connection | `LOOM_PG_DSN` is empty or Postgres does not answer                                                                                                                                                                                                                                                                                                      |
+| Migrations | an applied file of `schemas/pg_migrations/` was edited, or one this build lacks is older than its last; the role may not create temporary tables (the boot names the `GRANT`)                                                                                                                                                                           |
+| Durability | with `LOOM_PG_DURABILITY=synchronous`, `synchronous_standby_names` is empty; under any value, the role may not run `pg_logical_emit_message`                                                                                                                                                                                                            |
+| Authority  | the deployment recorded the ClickHouse authority, this ClickHouse holds memory under it, or this Postgres belongs to another deployment                                                                                                                                                                                                                 |
+| Replicas   | `loom.memory` is Replicated or Shared and `LOOM_CH_CLUSTER` is unset, lists no host in `system.clusters`, lists fewer hosts than a Replicated `loom.memory` has replicas, or holds more than one shard: a write is published once every replica it lists shows it ([confirmed publication](../architecture/storage-authority.md#confirmed-publication)) |
+| Cell state | the first read of the cell state rows (`loom.cell_first`, `loom.tenancy_mode`, `loom.cell_self`, `loom.tenancy`) fails; with Postgres migrations pending the process boots gated and unready until a read lands ([troubleshooting](troubleshooting.md#a-process-with-loom_cell-unset-is-gated))                                                         |
 
 A migration file and the key and predicate check of an online index with a jsonb field key
 or a predicate each wait at most 5 s for a lock and are tried five times; the check waits
@@ -511,6 +512,37 @@ An audit row retried by the `loom.memory_deliveries` or the `loom.audit_outbox` 
 keeps the time of its first commit, in a window the audit verifier may have passed: its
 publisher queues that window to be verified again
 ([verifier](../features/observability/audit.md#the-verifier-worker)).
+
+## A ClickHouse replica that does not answer
+
+On a replicated ClickHouse a write is published once every replica of the cluster
+`LOOM_CH_CLUSTER` names shows it
+([confirmed publication](../architecture/storage-authority.md#confirmed-publication)). A
+listed replica that is down or unreachable fails every confirm: the publication lanes clear
+their sends with unconfirmed markers, their sweeps delete none, and
+`loom.pg.unconfirmed_oldest_age_s` grows. On self-managed replicas a search of a namespace
+that holds markers waits `LOOM_PG_PROJECTION_WAIT_MS`, then answers 503 `PROJECTION_BEHIND`
+with `a replica the cluster lists did not answer in time`, or with
+`not on every replica yet` when a replica hangs and the wait ends before the confirm fails.
+A search that answers 503 after a failed confirm logs one warning with its ClickHouse error
+code; the lanes log `unconfirmed markers not swept`. A rolling restart of the ClickHouse
+servers does the same while each one is down. On SharedMergeTree a search with markers reads
+sequentially instead, and waits on no replica.
+
+To serve searches while a replica is out:
+
+1. Take it out of the load balancer, so no read reaches it.
+2. Remove it from the cluster's `remote_servers` entry on every ClickHouse server, which
+   reloads the file without a restart. A confirm reads the cluster's list each time, so
+   searches and sweeps confirm on the other replicas from then on.
+3. Once it is back and has caught up (`system.replicas`: `queue_size` and `absolute_delay` 0
+   for the `loom` tables), list it again, then return it to the load balancer.
+
+While the list holds fewer hosts than `loom.memory` has replicas, a Loom process that starts
+refuses to boot ([what the boot checks](#what-the-boot-checks)); drop a replica gone for
+good from Keeper (`SYSTEM DROP REPLICA`) instead. A Replicated database's own cluster always
+lists every replica of the database, so taking one out this way needs `LOOM_CH_CLUSTER` to
+name a `remote_servers` cluster of the same replicas.
 
 ## Vacuum and wraparound
 

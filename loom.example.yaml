@@ -6552,6 +6552,12 @@ settings:
   # process holds at most this many divided by the live processes, rounded up. [restart]
   # pg_publish_lanes: 2
 
+  # On a replicated ClickHouse, ms a publication lane waits for every replica to show
+  # its send before it clears the deliveries with unconfirmed markers, which a read in
+  # their namespace waits on (self-managed replicas) or reads sequentially past
+  # (shared). [live]
+  # pg_publish_confirm_budget_ms: 1000
+
   # Seconds the delivery workers hold a memory revision's or a knowledge document's
   # delivery before another may take it; also how long the conflict resolver sets aside
   # a row whose flagged peer is not yet in ClickHouse. [restart]

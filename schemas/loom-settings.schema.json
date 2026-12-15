@@ -7070,6 +7070,12 @@
           "type": "integer",
           "description": "Milliseconds a read or a check waits for earlier commits in its scope to reach search before answering 503 PROJECTION_BEHIND; a diagnostic report waits as long, then reads on and names `projection` in `skipped`. A write's wait to measure its gap on ClickHouse's copy ends at LOOM_PG_ADMISSION_DEADLINE_MS instead."
         },
+        "pg_publish_confirm_budget_ms": {
+          "default": 1000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "On a replicated ClickHouse, ms a publication lane waits for every replica to show its send before it clears the deliveries with unconfirmed markers, which a read in their namespace waits on (self-managed replicas) or reads sequentially past (shared)."
+        },
         "pg_publish_interval_ms": {
           "default": 250,
           "maximum": 2000,
