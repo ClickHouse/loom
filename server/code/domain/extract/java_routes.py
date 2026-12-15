@@ -84,6 +84,8 @@ SPRING_FUNCTIONAL: tuple[str, ...] = (
 _FRAMEWORKS = (SPRING_WEB, JAX_RS, MICRONAUT, SPRING_FUNCTIONAL)
 # not a setting: a functional route is a value that may be composed elsewhere
 FUNCTIONAL_CONFIDENCE = 0.9
+# One request mapping of a method, as `mappings` reads it
+Mapping = tuple[list[str], list[str | None], int]
 
 _SPRING_VERBS = {
     "GetMapping": "GET",
@@ -391,12 +393,12 @@ class _JavaRoutes:
 
 def mappings(
     anns: list[Annotation], framework: tuple[str, ...], source: bytes, scope: TypeScope
-) -> list[tuple[list[str], list[str | None], int]]:
+) -> list[Mapping]:
     """The request mappings of one method among its annotations that count for
     `framework`: each one's verbs (none for a Spring mapping that names no `method`), its
     paths as written (None for one not read) and its annotation's line. A JAX-RS `@Path`
     with no verb maps nothing: a sub-resource locator's routes depend on its caller."""
-    out: list[tuple[list[str], list[str | None], int]] = []
+    out: list[Mapping] = []
     if framework == SPRING_WEB:
         for a in anns:
             if a.name in _SPRING_VERBS:
@@ -840,6 +842,7 @@ __all__ = [
     "FUNCTIONAL_CONFIDENCE",
     "JAX_RS",
     "MICRONAUT",
+    "Mapping",
     "SPRING_FUNCTIONAL",
     "SPRING_WEB",
     "mappings",
