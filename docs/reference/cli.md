@@ -45,6 +45,12 @@ Commands fall into three kinds:
     address that holds a `user:password@` part, a query or a fragment is printed as
     `--server-url '<server-url>'`. `loom install` refuses each of the two placeholders
     (exit 2) before it writes anything: write the token and the address in their place.
+    `loom init`, which takes no `--token`, refuses the address placeholder, and the token
+    placeholder as its `--token-path`, which is how its parser reads `--token` (exit 2),
+    before it signs anything up. Both commands also judge the address they read from
+    `LOOM_BASE_URL` or the config file's `url`, and name it as `--server-url`. A value is
+    judged as the command uses it: without the white space around it and, for the address,
+    without its trailing slashes.
   - `memory-search`, `ingest-transcript`, `import-native-memory`, `export-okf`, `import-okf`,
     `workers status` and the `knowledge source`, `knowledge vector-search`,
     `knowledge schema-checks` and `knowledge query-history` commands take `--server-url` (also
@@ -57,12 +63,15 @@ Commands fall into three kinds:
     then, with `LOOM_API_KEY_FILE` unset, `~/.loom/token`. `--profile NAME` signs the call with
     that profile's session on the server it signed in to, ahead of the environment and of
     saved tokens; the command refuses (exit 2) a profile that is not signed in, `--profile`
-    with `--token`, and `--profile` with a `--server-url` that names another server. A
-    session's token is sent only to the server it signed in to, and is refreshed once when
-    that server answers 401. A stored session that cannot give a token ends the command
-    (exit 1): no saved token stands in for it. The session is read through the Python SDK
-    (`pip install clickhouse-loom`); without it these commands resolve in the hooks' order
-    and refuse `--profile`. `memory-search` and the `knowledge source`,
+    with `--token`, and `--profile` with a `--server-url` that names another server. Given
+    `--server-url '<server-url>'` or `--token '<token>'`, the placeholders a printed command
+    holds, the command refuses (exit 2) before it reads a session or sends a request; a run
+    that resolves no server, the `--dry-run` or `--list` of `ingest-transcript --file`, is
+    not refused. A session's token is sent only to the server it signed in to, and is
+    refreshed once when that server answers 401. A stored session that cannot give a token
+    ends the command (exit 1): no saved token stands in for it. The session is read through
+    the Python SDK (`pip install clickhouse-loom`); without it these commands resolve in
+    the hooks' order and refuse `--profile`. `memory-search` and the `knowledge source`,
     `knowledge vector-search`, `knowledge schema-checks` and `knowledge query-history`
     commands print after their text, on standard error,
     `not applied by the server: <field>, ...` for a field the server served the call without
@@ -80,10 +89,24 @@ Commands fall into three kinds:
     it, follows them. A command one of these prints for you to run next carries the
     `--server-url`, `--profile` and `--org` you gave; a `loom call` or `loom proposals` line
     carries them as `--server`, `--profile` and, where the call names no org in a field,
-    `--org`, and a `loom login` line `--server` and `--profile` only. Such a command never
-    carries `--token`: it resolves its token as any run does. The address is printed without
-    any `user:password@`, query or fragment, and as `<server-url>` when it cannot be shown
-    without one. An undo line names the server the import wrote to.
+    `--org`, and a `loom login` line `--server` and `--profile` only. For a run given
+    neither `--server-url` nor `--profile`, a `loom call` or `loom proposals` line is left
+    without a server only when the run read neither `LOOM_BASE_URL` nor `LOOM_PROFILE` and
+    reached the server the `default` profile signed in to or, with no session stored,
+    `http://localhost:7777`; a `loom login` line, only when the run read no `LOOM_BASE_URL`
+    and reached `http://localhost:7777`, since `loom login` reads no stored session. The
+    line of any other such run names, as `--server`, the server the run reached: these
+    commands read no `~/.loom/config.json` and no `.env` file, and the shell the line is
+    run in need not hold a variable the run was given. A run given no `--profile` that
+    signed its call with the session of the profile it read from `LOOM_PROFILE` names that
+    profile, as `--profile`, on a `loom call` or `loom proposals` line: in place of the
+    server when it was given no `--server-url`, and beside the address when it was given
+    one. A `loom login` line of a run given no `--profile` names the profile the run read
+    from `LOOM_PROFILE` beside the server. Such a
+    command never carries `--token`: it resolves its token as any run does. Every line
+    that names the server shows the address without any `user:password@`, query or
+    fragment, and as `<server-url>` when it cannot be shown without one. An undo line
+    names the server the import wrote to.
 
   For an agent (`LOOM_CLIENT_ID` with a workload token) they use only `--token` or
   `LOOM_API_KEY`, never a saved token or a `loom login` session, and refuse (exit 2) without

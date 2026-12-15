@@ -6283,7 +6283,17 @@ full stop covers it.
      stop's restore: the checks N left owed are in Postgres jobs alone, which N-1 does not
      read. The mixed-version gate does not check this rule.
 
-324. **A validation refusal's error list is bounded by N only** (no migration, no stored
+324. **An MCP `decision.record` carries the caller's claimed run** (no migration): N
+     stamps a `decision.record` that names no run with the run the `X-Loom-Run-Id`
+     header claims, when that run is an active run of the caller in the connection's
+     default namespace; N-1 stamps the MCP session's `mcp-` run. A decision recorded
+     through an N-1 replica belongs to the session's run, so the plugin run's
+     `run.get` leaves it out until it is recorded again through N. N's `coding`
+     listing carries `decision.record` and not `tracker.duplicate_check`, and N-1's
+     the other way round; both run either through `loom_op`. Nothing is stored that
+     N-1 does not read, and the mixed-version gate does not check this rule.
+
+325. **A validation refusal's error list is bounded by N only** (no migration, no stored
      form): N lists the first 20 errors of a 422 `VALIDATION_FAILED` in `detail.errors`,
      of the MCP tool error of the same call in `structuredContent.errors` and of a
      route's own 422 in `detail`. Each has `type`, `loc`, `msg` and the scalar values of

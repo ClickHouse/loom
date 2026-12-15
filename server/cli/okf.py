@@ -47,7 +47,6 @@ from pathlib import Path
 from typing import Any
 
 from server.cli._client import (
-    SDK_OPTIONS,
     add_client_options,
     connect,
     count_notes,
@@ -57,7 +56,7 @@ from server.cli._client import (
     refused_for_agent,
     renewed,
     run_notes,
-    session_words,
+    sdk_words,
 )
 from server.cli._proposed import stored_as_proposal, waiting_lines
 from server.core.datetimes import naive_utc_now as _now
@@ -1314,7 +1313,8 @@ def _print_import_summary(
         if n["prune_failed"]:
             notes.append(f"{n['prune_failed']} failed")
         parts.append(f"{n['pruned']}{would} pruned" + (f" ({', '.join(notes)})" if notes else ""))
-    for line in waiting_lines(waiting, args.namespace, session_words(args, SDK_OPTIONS)):
+    # The words of the line are built, from the stored sessions, only when it is printed.
+    for line in waiting_lines(waiting, args.namespace, sdk_words(args)) if waiting else ():
         print(line)
     print(", ".join(parts))
 

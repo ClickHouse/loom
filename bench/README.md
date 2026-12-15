@@ -255,6 +255,12 @@ External harnesses with loom plugged in live in their own folders:
   tools and instructions, an optional Loom Python SDK code binding, and separate
   external patch grading. [Protocol and artifact schema](../docs/benchmarks/sdk-issue-resolution.md).
 
+- **`issue_fix_long/preregistration.txt`** — what a paired long-task issue-fix comparison
+  (a coding agent with the Loom plugin against the same agent without it) fixed before any
+  session ran: tasks, arms, server settings, measures and decision rule. Committed byte for
+  byte; its last line is the SHA-256 of the full text published with the results. The sentences
+  of it that its last check found wrong are corrected in `issue_fix_long/preregistration-errata.txt`.
+
 - **`op_planning.py`** — did the agent pick the right loom operation (tool,
   required args, literal args, no extras), and does the gold plan leave the
   store in the right state? Tasks in `fixtures/op_planning_tasks.jsonl`, or

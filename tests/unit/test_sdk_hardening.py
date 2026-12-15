@@ -134,14 +134,15 @@ def _shows_the_address_alone(text: str) -> bool:
     return _SHOWN in text and not any(mark in text for mark in marks)
 
 
-def _reads_an_address(value: ast.expr) -> bool:
-    """A bare name, an attribute or a string key that is one of `_ADDRESS_NAMES`."""
+def _reads_an_address(value: ast.expr, names: frozenset[str] = _ADDRESS_NAMES) -> bool:
+    """A bare name, an attribute or a string key that is one of `names`: by default the
+    names the SDK reads a server address under."""
     if isinstance(value, ast.Name):
-        return value.id in _ADDRESS_NAMES
+        return value.id in names
     if isinstance(value, ast.Attribute):
-        return value.attr in _ADDRESS_NAMES
+        return value.attr in names
     if isinstance(value, ast.Subscript) and isinstance(value.slice, ast.Constant):
-        return value.slice.value in _ADDRESS_NAMES
+        return value.slice.value in names
     return False
 
 
