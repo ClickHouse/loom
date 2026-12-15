@@ -1,9 +1,15 @@
-import type { Browser, Locator, Page, TestInfo } from "@playwright/test";
+import type { Browser, Locator, Page, Route, TestInfo } from "@playwright/test";
 
 /** A plain JSON object: not null and not an array. Same body as src/lib/guards.ts, which sits
  *  outside the e2e project; request bodies and nested values narrow through this, not a cast. */
 export function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** A routed request's JSON body, or an empty object when it has none. */
+export function posted(route: Route): Record<string, unknown> {
+  const body: unknown = route.request().postDataJSON();
+  return isRecord(body) ? body : {};
 }
 
 /** The value as a string array, or null when it is not an array of strings. */

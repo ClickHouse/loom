@@ -1,5 +1,5 @@
-import { expect, test, type Page, type Route } from "@playwright/test";
-import { installApi, isRecord } from "./fixtures";
+import { expect, test, type Page } from "@playwright/test";
+import { installApi, posted } from "./fixtures";
 
 // How many memories rest on a key, said before a person changes it: in the drawer's edit
 // Alert and Delete confirm and under each side of a conflict. Each count is memory.backlinks
@@ -7,11 +7,6 @@ import { installApi, isRecord } from "./fixtures";
 
 // The first row the fixture's Memories list holds, which its memory.get answers.
 const ROW = "alerts/2026-09-19/0000";
-
-const posted = (route: Route): Record<string, unknown> => {
-  const body: unknown = route.request().postDataJSON();
-  return isRecord(body) ? body : {};
-};
 
 /** The probe says whether the namespace may hold a watched edge (`edges`); every count
  *  answers 12. The bodies of the memory.backlinks calls are returned. */
@@ -104,7 +99,7 @@ test("the edit Alert, the Delete confirm and each side of a conflict say how man
   await expect(page.getByText("12 memories rest on this", { exact: true })).toHaveCount(2);
   // One count per key, each reading one link of each list.
   expect(counts.map((c) => c.memory_key).sort()).toEqual([ROW, "decisions/db", "decisions/db-old"].sort());
-  expect(counts.every((c) => c.limit === 1 && c.agent === "-")).toBe(true);
+  for (const c of counts) expect(c).toMatchObject({ limit: 1, agent: "-" });
 });
 
 test("where the namespace holds no watched edge, no surface reads a count", async ({ page }) => {

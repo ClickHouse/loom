@@ -1,6 +1,6 @@
-import { expect, test, type Route } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { violations } from "./axe";
-import { installApi, isRecord, memoryDetail, mineAs, upstreamChange } from "./fixtures";
+import { installApi, memoryDetail, mineAs, posted, upstreamChange } from "./fixtures";
 
 // The memory drawer's Upstream changes section against a mocked API: the upstreams that
 // changed under a row, Still true settling every note on it (a re-read a lagging replica
@@ -18,11 +18,6 @@ const EXPIRED = upstreamChange(KEY, {
   changed_at: "2026-12-10 00:00:00",
   version_now: null,
 });
-
-const posted = (route: Route): Record<string, unknown> => {
-  const body: unknown = route.request().postDataJSON();
-  return isRecord(body) ? body : {};
-};
 
 test("the drawer lists the upstreams that changed under a row; after Still true a re-read from before it does not bring their notes back", async ({
   page,

@@ -1,19 +1,19 @@
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
 import {
   installApi,
-  isRecord,
   memoryDetail,
   mineAs,
   NAMESPACE,
+  posted,
   type UpstreamChangeFixture,
   upstreamChange,
 } from "./fixtures";
 
 // The Review queue's Upstream changes tab against a mocked API: when the tab shows, what a
-// settle does to the list and the focus, a re-list a lagging replica answers from before the
-// settle, one upstream's 100 rows settled together, the paging across upstreams, superseded
-// and expired upstreams, a viewer's view, and an Edit from one group that settles the row's
+// settle does to the list and the focus, a re-list that started before a settle, one
+// upstream's 100 rows settled together, the paging across upstreams, superseded and expired
+// upstreams, a removal, a viewer's view, and an Edit from one group that settles the row's
 // other note too.
 
 const TAB = "/admin/review_queue?tab=upstream";
@@ -21,11 +21,6 @@ const KIND = "upstream_changed";
 const LOADING = "Loading upstream changes";
 /** The tab's polite live region, which announces a settle's progress and result. */
 const LIVE = "p[aria-live='polite']";
-
-const posted = (route: Route): Record<string, unknown> => {
-  const body: unknown = route.request().postDataJSON();
-  return isRecord(body) ? body : {};
-};
 
 interface Entry {
   kind: string;
@@ -149,7 +144,7 @@ for (const [when, staleness, query, shown] of PROBES) {
   });
 }
 
-test("a settle removes its row at once and puts the focus on the next row's Open; a re-list answered from before the settle does not bring the row back", async ({
+test("a settle removes its row at once and puts the focus on the next row's Open; a re-list that started before a settle does not bring its row back", async ({
   page,
 }) => {
   await installApi(page);
@@ -157,14 +152,16 @@ test("a settle removes its row at once and puts the focus on the next row's Open
   // Flagged since, and carried only by the re-list after the settle: its row shows once that
   // re-list has landed.
   const later = entry("decisions/plan", { key: "assumption/region", memory_id: "up-region" });
-  let release = () => {};
-  const held = new Promise<void>((r) => (release = r));
+  let releaseFirst = () => {};
+  const first = new Promise<void>((r) => (releaseFirst = r));
+  let releaseRelist = () => {};
+  const relisted = new Promise<void>((r) => (releaseRelist = r));
   const { reads, links } = await serveTab(
     page,
     async (n) => {
-      // The first read is held so its skeleton shows. Every read answers as a replica that
-      // has not seen the settle.
-      if (n === 1) await held;
+      // The first read and the re-list are each held, so what shows while they run can be
+      // read. Every read answers as a replica that has seen no settle.
+      await (n === 1 ? first : relisted);
       return worklist(n === 1 ? before : [...before, later]);
     },
     before,
@@ -172,7 +169,7 @@ test("a settle removes its row at once and puts the focus on the next row's Open
   await page.goto(TAB);
   const panel = panelOf(page);
   await expect(panel.getByRole("status", { name: LOADING })).toBeVisible();
-  release();
+  releaseFirst();
   await expect(panel.getByText("Memories that rest on a memory that changed.")).toBeVisible();
   await expect(
     panel.getByRole("heading", { name: "assumption/pg was revised on 12 Dec by bob; 2 memories rest on it" }),
@@ -199,15 +196,30 @@ test("a settle removes its row at once and puts the focus on the next row's Open
   });
   expect(links[0]).not.toHaveProperty("successor_key");
 
-  // The re-list runs in the background, without the skeleton, and still names the settled row.
-  await expect(panel.getByRole("button", { name: "Open decisions/plan" })).toBeVisible();
-  expect(reads).toHaveLength(2);
+  // The re-list runs in the background: while it is held the list stays, with no skeleton,
+  // and keeps the focus.
+  await expect.poll(() => reads.length).toBe(2);
   await expect(panel.getByRole("status", { name: LOADING })).toHaveCount(0);
-  await expect(panel.getByRole("button", { name: "Open decisions/db" })).toHaveCount(0);
   await expect(panel.getByRole("button", { name: "Open decisions/cache" })).toBeFocused();
+  // The last row is settled after the re-list started; its group leaves, and the empty line
+  // takes the focus.
+  await panel
+    .getByRole("button", { name: "Still holds after this change: decisions/cache, upstream assumption/pg" })
+    .click();
+  await expect(panel.getByText("Nothing here rests on a change any more")).toBeFocused();
+  expect(links.map((l) => l.from_key)).toEqual(["decisions/db", "decisions/cache"]);
+
+  // The re-list answers with both settled rows; neither comes back, and the row flagged since
+  // shows.
+  releaseRelist();
+  await expect(panel.getByRole("button", { name: "Open decisions/plan" })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Open decisions/db" })).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "Open decisions/cache" })).toHaveCount(0);
 });
 
-test("a viewer lists the changes, compares and opens a row, and has no live settle button", async ({ page }) => {
+test("a viewer lists the changes, compares, opens the upstream at the two compared versions and opens a row, and has no live settle button", async ({
+  page,
+}) => {
   await installApi(page, { viewer: true, mine: mineAs("viewer") });
   const rows = [entry("decisions/db")];
   const { links } = await serveTab(page, () => worklist(rows), rows);
@@ -219,6 +231,33 @@ test("a viewer lists the changes, compares and opens a row, and has no live sett
     const value = body.version === "100" ? "Writers take a row lock per event." : "Writers take an advisory lock.";
     return r.fulfill({ json: memoryDetail(key, { memory_id: "up-pg", value }) });
   });
+  // The upstream's History: the current version, one between, and the one the row stood behind.
+  const version = (n: number, day: string, value: string) => ({
+    memory_id: "up-pg",
+    version: n,
+    version_text: String(n),
+    value,
+    content_sha256: `s${n}`,
+    created_at: "2026-12-03T09:00:00Z",
+    written_at: `2026-12-${day}T09:00:00Z`,
+    tombstoned_at: null,
+    redacted_at: null,
+    source_trace: "",
+    status: "active",
+    conflict_with: [],
+    tags: [],
+  });
+  await page.route("**/v1/memory.history", (r) =>
+    r.fulfill({
+      json: {
+        rows: [
+          version(200, "12", "Writers take an advisory lock."),
+          version(150, "07", "Writers take a table lock."),
+          version(100, "03", "Writers take a row lock per event."),
+        ],
+      },
+    }),
+  );
   await page.goto(TAB);
   const panel = panelOf(page);
   const still = panel.getByRole("button", {
@@ -235,6 +274,18 @@ test("a viewer lists the changes, compares and opens a row, and has no live sett
   await expect(compared.getByTestId("revision-compare-header").last()).toContainText("the text of 12 Dec by bob");
   await expect(compared.getByText("Writers take a row lock per event.")).toBeVisible();
   await expect(compared.getByText("Writers take an advisory lock.")).toBeVisible();
+
+  // Open upstream opens the upstream's History with the step's two versions ticked: the
+  // current one and the one the row stood behind, not the one between.
+  await panel.getByRole("button", { name: "Open upstream assumption/pg" }).click();
+  const upstream = page.getByRole("dialog", { name: "assumption/pg" });
+  const ticks = upstream.getByRole("checkbox", { name: /^Compare / });
+  await expect(ticks).toHaveCount(3);
+  await expect(ticks.nth(0)).toBeChecked();
+  await expect(ticks.nth(1)).not.toBeChecked();
+  await expect(ticks.nth(2)).toBeChecked();
+  await expect(upstream.getByTestId("revision-compare")).toContainText("Writers take a row lock per event.");
+  await upstream.getByRole("button", { name: "Close inspector" }).click();
 
   await panel.getByRole("button", { name: "Open decisions/db" }).click();
   await expect(page.getByRole("dialog", { name: "decisions/db" })).toContainText(
@@ -402,7 +453,7 @@ test("a superseded upstream names its replacement, compares against it, offers r
   ]);
 });
 
-test("an expired upstream names no writer and has no Compare; a replacement the reader cannot read leaves only Still holds", async ({
+test("an expired upstream names no writer, has no Compare and removes its link after a confirm; a replacement the reader cannot read leaves only Still holds, which asks first when another writer's row shares the key", async ({
   page,
 }) => {
   await installApi(page);
@@ -421,9 +472,10 @@ test("an expired upstream names no writer and has no Compare; a replacement the 
       change: "superseded",
       changed_at: "2026-12-09 12:00:00",
       version_now: null,
+      also_settles_other_writers: 1,
     }),
   ];
-  await serveTab(page, () => worklist(rows), rows);
+  const { links } = await serveTab(page, () => worklist(rows), rows);
   await page.route("**/v1/memory.get", (r) =>
     r.fulfill({ json: memoryDetail(String(posted(r).memory_key), { value: "Nightly batch loads." }) }),
   );
@@ -435,7 +487,26 @@ test("an expired upstream names no writer and has no Compare; a replacement the 
   });
   await expect(expired.getByText("The text did not change; it stopped being valid on 10 Dec.")).toBeVisible();
   await expect(expired.getByRole("button", { name: "Compare assumption/region" })).toHaveCount(0);
-  await expect(expired.getByRole("button", { name: "No longer rests on assumption/region: plans/q1" })).toBeVisible();
+
+  // A removal asks first, even for one row with no other writer's row at its key.
+  await expired.getByRole("button", { name: "No longer rests on assumption/region: plans/q1" }).click();
+  const removal = page.getByRole("dialog", { name: "No longer rests on assumption/region?" });
+  await expect(removal).toContainText(
+    "The link to assumption/region goes for every row at this key: 1 row, 0 of them written by others",
+  );
+  expect(links).toEqual([]);
+  await removal.getByRole("button", { name: "Remove the link" }).click();
+  await expect(expired).toHaveCount(0);
+  await expect(panel.locator(LIVE)).toHaveText("1 removed");
+  expect(links).toHaveLength(1);
+  expect(links[0]).toMatchObject({
+    namespace: NAMESPACE,
+    from_key: "plans/q1",
+    to_key: "assumption/region",
+    relation: "depends_on",
+    tombstone: true,
+  });
+  expect(links[0]).not.toHaveProperty("reaffirm");
 
   const gone = panel.getByRole("region", {
     name: "assumption/old was superseded on 9 Dec by bob; 1 memory rests on it",
@@ -448,10 +519,21 @@ test("an expired upstream names no writer and has no Compare; a replacement the 
       "Replaced by a memory that is gone or that you cannot read; this link keeps resting on assumption/old.",
     ),
   ).toBeVisible();
-  await expect(
-    gone.getByRole("button", { name: "Still holds after this change: decisions/old, upstream assumption/old" }),
-  ).toBeVisible();
   await expect(gone.getByRole("button", { name: /^Rest on |keep resting on/ })).toHaveCount(0);
+
+  // Its one row's key holds another writer's row, so its Still holds asks first.
+  await expect(gone.getByText("+1 row of other writers at this key")).toBeVisible();
+  await gone
+    .getByRole("button", { name: "Still holds after this change: decisions/old, upstream assumption/old" })
+    .click();
+  const confirm = page.getByRole("dialog", { name: "Still holds after this change?" });
+  await expect(confirm).toContainText(
+    "This settles the note on every row at this key: 2 rows, 1 of them written by others.",
+  );
+  expect(links).toHaveLength(1);
+  await confirm.getByRole("button", { name: "Still holds", exact: true }).click();
+  await expect(gone).toHaveCount(0);
+  expect(links[1]).toMatchObject({ from_key: "decisions/old", to_key: "assumption/old", reaffirm: true });
 });
 
 test("Still holds in one upstream's group leaves the row's note from its other upstream", async ({ page }) => {
