@@ -4154,7 +4154,7 @@ module ClickHouse
 
       # The `usage.*` operations.
       class UsageOps < OpGroup
-        # `usage.month` (platform_admin, writes, Idempotency-Key, experimental).
+        # `usage.month` (platform_admin, Idempotency-Key, experimental).
         # Required: month.
         def month(body = nil, request_options: nil, **fields)
           call_op("usage.month", body, fields, request_options)
