@@ -1,20 +1,31 @@
-"""`decisions_for_runs`: the decisions recorded under each of several runs, read with one
-key statement, one record statement and one read of the writers' rows for a namespace,
-whatever the number of runs."""
+"""`decisions_for_runs`: the decisions recorded under each of several runs, read with the
+runs' run-id field rows, those records' states, one record statement and one read of the
+writers' rows for a namespace, whatever the number of runs. And how the field rows and
+states group into each run's current and departed keys."""
 
 from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
 from server.memory.app.decision import decisions_for_runs
+from server.memory.store import records
 from tests.unit.ch_fake import RecordingCH
 
-KEYS_BY_RUN = "JSONExtractString(record_json, 'run_id') IN"
+FIELD_ROWS = "FROM loom.memory_record_fields"
+STATES = "AS current"
+
+
+def _run_keys(store: RecordingCH, made: list[tuple[str, str, datetime]]) -> RecordingCH:
+    """`store` answering the two key reads with one current record for each `(run, key,
+    made)`."""
+    return store.on(FIELD_ROWS, [{"rec": f"rec-{k}", "rid": r} for r, k, _ in made]).on(
+        STATES, [{"rec": f"rec-{k}", "memory_key": k, "made": m, "current": 1} for _, k, m in made]
+    )
 
 
 def _record(key: str, run_id: str, minute: int) -> dict[str, Any]:
@@ -47,15 +58,14 @@ def heads(monkeypatch: pytest.MonkeyPatch) -> list[list[tuple[str, ...]]]:
 
 @pytest.fixture
 def ch(monkeypatch: pytest.MonkeyPatch, heads: list[list[tuple[str, ...]]]) -> RecordingCH:
-    store = RecordingCH()
-    store.on(
-        KEYS_BY_RUN,
+    store = _run_keys(
+        RecordingCH(),
         [
-            {"rid": "r1", "memory_key": "d3", "made": datetime(2026, 9, 11, 12, 3)},
-            {"rid": "r2", "memory_key": "d2", "made": datetime(2026, 9, 11, 12, 2)},
-            {"rid": "r1", "memory_key": "d1", "made": datetime(2026, 9, 11, 12, 1)},
+            ("r1", "d3", datetime(2026, 9, 11, 12, 3)),
+            ("r2", "d2", datetime(2026, 9, 11, 12, 2)),
+            ("r1", "d1", datetime(2026, 9, 11, 12, 1)),
             # A key whose record is no longer active by the time it is read.
-            {"rid": "r2", "memory_key": "gone", "made": datetime(2026, 9, 11, 12, 0)},
+            ("r2", "gone", datetime(2026, 9, 11, 12, 0)),
         ],
     )
     store.on(
@@ -73,12 +83,19 @@ def test_each_run_gets_its_decisions_newest_first(
         "r2": ["d2"],
     }
     assert found["r1"][0].outcome == "o-d3" and found["r1"][0].run_id == "r1"
-    # One statement each for the keys and the records, for every run of the namespace.
-    (keys,) = ch.statements(KEYS_BY_RUN)
-    assert keys.params["rids"] == ["r1", "r2", "r3"] and keys.params["per"] == 10
-    assert (keys.params["org"], keys.params["ns"], keys.params["schema"]) == ("o", "n", "decision")
-    (records,) = ch.statements("AS proposed")
-    assert records.params["keys"] == ["d3", "d2", "d1", "gone"]
+    # One statement each for the field rows, their states and the records, for every run
+    # of the namespace.
+    (fields,) = ch.statements(FIELD_ROWS)
+    assert fields.params["rids"] == ["r1", "r2", "r3"]
+    assert (fields.params["org"], fields.params["ns"], fields.params["schema"]) == (
+        "o",
+        "n",
+        "decision",
+    )
+    (states,) = ch.statements(STATES)
+    assert states.params["ids"] == ["rec-d3", "rec-d2", "rec-d1", "rec-gone"]
+    (read,) = ch.statements("AS proposed")
+    assert read.params["keys"] == ["d3", "d2", "d1", "gone"]
     assert heads == [[("o", "n", "a", "-", "-", k) for k in ("d1", "d2", "d3")]]
 
 
@@ -93,13 +110,9 @@ def test_a_runs_decisions_are_dated_and_ordered_by_when_they_were_made(
     """A decision recorded last but said earlier (a mined meeting decision's valid_at) is
     dated by when it was said and sorts after the decisions made since."""
     said = datetime(2026, 9, 1, 9, 30)
-    store = RecordingCH()
-    store.on(
-        KEYS_BY_RUN,
-        [
-            {"rid": "r1", "memory_key": "d3", "made": datetime(2026, 9, 11, 12, 3)},
-            {"rid": "r1", "memory_key": "d1", "made": datetime(2026, 9, 11, 12, 1)},
-        ],
+    store = _run_keys(
+        RecordingCH(),
+        [("r1", "d3", datetime(2026, 9, 11, 12, 3)), ("r1", "d1", datetime(2026, 9, 11, 12, 1))],
     )
     store.on("AS proposed", [_record("d1", "r1", 1), {**_record("d3", "r1", 3), "valid_at": said}])
     store.install(monkeypatch, "server.memory.app.decision")
@@ -108,3 +121,52 @@ def test_a_runs_decisions_are_dated_and_ordered_by_when_they_were_made(
         ("d1", datetime(2026, 9, 11, 12, 1).isoformat()),
         ("d3", said.isoformat()),
     ]
+
+
+T = datetime(2026, 9, 11, 12, 0)
+# r1 recorded k1 and revised it, stating an earlier time; recorded k3 before; and
+# recorded k2, which r2 revised.
+FIELDS = [
+    {"rec": "a", "rid": "r1"},
+    {"rec": "a2", "rid": "r1"},
+    {"rec": "b", "rid": "r1"},
+    {"rec": "c", "rid": "r2"},
+    {"rec": "d", "rid": "r1"},
+    {"rec": "a", "rid": "r1"},  # a field row read twice
+]
+STATE_ROWS = [
+    {"rec": "a", "memory_key": "k1", "made": T + timedelta(minutes=5), "current": 0},
+    {"rec": "a2", "memory_key": "k1", "made": T + timedelta(minutes=1), "current": 1},
+    {"rec": "b", "memory_key": "k2", "made": T + timedelta(minutes=2), "current": 0},
+    {"rec": "c", "memory_key": "k2", "made": T + timedelta(minutes=3), "current": 1},
+    {"rec": "d", "memory_key": "k3", "made": T - timedelta(minutes=1), "current": 1},
+    {"rec": "x", "memory_key": "k4", "made": T, "current": 1},  # no field row names it
+]
+
+
+def test_keys_by_run_groups_current_and_departed() -> None:
+    """A run keeps a key while one of its records there is current, made when its newest
+    current record was; a key revised under another run has departed from the first."""
+    current = records._keys_by_run(FIELDS, STATE_ROWS, current=True, per_run=50)
+    assert current == [("r2", "k2"), ("r1", "k1"), ("r1", "k3")]
+    departed = records._keys_by_run(FIELDS, STATE_ROWS, current=False, per_run=50)
+    assert departed == [("r1", "k2")]
+    # The newest made a run is kept.
+    newest = records._keys_by_run(FIELDS, STATE_ROWS, current=True, per_run=1)
+    assert newest == [("r2", "k2"), ("r1", "k1")]
+
+
+def test_departed_keys_read_the_field_rows_then_their_states() -> None:
+    ch = RecordingCH().on(FIELD_ROWS, FIELDS).on(STATES, STATE_ROWS)
+    found = asyncio.run(
+        records.departed_decision_keys_for_runs("o", "n", ["r1", "r2"], per_run=5, ch=ch)
+    )
+    assert found == [("r1", "k2")]
+    (states,) = ch.statements(STATES)
+    assert states.params["ids"] == ["a", "a2", "b", "c", "d"]
+    empty = RecordingCH()
+    assert (
+        asyncio.run(records.departed_decision_keys_for_runs("o", "n", [], per_run=5, ch=empty))
+        == []
+    )
+    assert empty.calls == []

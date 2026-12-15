@@ -183,10 +183,10 @@ stored empty, and a `dropped` item so emptied is left out.
 **Reading.** `run.get` answers `summary` (null when the run has none), `requirements` in
 the order given, each with `covered`: true when a check naming it passed and no later
 check of the same name failed or errored ([checks](#checks)), and `decisions`: the
-decisions recorded with the run's `run_id`, newest first, at most 50. A decision record names its run only in its fields, so finding a
-run's decisions reads every active decision record of the namespace; a value that does
-not parse reads as none, and a decision read that fails leaves `decisions` empty and
-lists `run_get: decisions_failed` in `degraded`.
+decisions recorded with the run's `run_id`, newest first, at most 50. A run's decisions
+are found through the run-id field of their records, without reading the text of the
+namespace's other decision records; a decision read that fails leaves `decisions` empty
+and lists `run_get: decisions_failed` in `degraded`.
 
 **Erasure.** The summary and requirements live on the run's row and leave with it. A
 `user_id` erasure deletes the runs filed under that user id; a run filed under no user,
