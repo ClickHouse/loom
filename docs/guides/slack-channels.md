@@ -217,6 +217,14 @@ Edits of replies are read again within about 20 hours for threads with a message
 last 7 days, and within 7 days for older threads. The dashboard's source details, and
 `loom knowledge source list` on standard error, say up to when Slack's deletions and
 edits are reflected; the Sources row warns once that time is more than 26 hours old.
+`knowledge.source.list` and `knowledge.source.inspect` answer the same times in the
+source's `sync` block, each '' until it is first known:
+
+| Field                                | Every change made in Slack before it is reflected                        |
+| ------------------------------------ | ------------------------------------------------------------------------ |
+| `slack_changes_reflected_at`         | deletions and edits a channel's history shows, in every readable channel |
+| `slack_reply_edits_reflected_at`     | reply edits in threads with a message in the last 7 days                 |
+| `slack_old_reply_edits_reflected_at` | reply edits in older threads                                             |
 
 When Slack asks Loom to wait, the turn ends `rate_limited`, the source shows the time
 its next request goes out, and the next turn sends nothing before then.
@@ -250,6 +258,8 @@ prints the notice and the command to run once it is posted, ending in
 `--members-notified`. Over HTTP, send `read_again: ["C0123ABCD"]` with
 `members_notified: true` to `knowledge.source.update`. A channel still private, shared,
 deleted, archived or without the app is refused with `SOURCE_UNREACHABLE`, naming it.
+After Read again, Loom still follows deletions in Slack of the threads it kept from
+before.
 
 ## Sizing
 
@@ -270,5 +280,7 @@ A channel's daily read lists every message since the channel was added, so an ol
 source needs more turns for it as it ages. Writes count against
 `knowledge_source_sync_documents_per_pass` (40 by default) with every other source's: a
 busy thread is rewritten at most once an hour, and the first reading of a channel's
-earlier threads writes them all. When sources stop at the per-pass document limit
-(`cut_reason` `documents`), raise it.
+earlier threads writes them all. Set it to what the other sources need plus about 20
+for each busy Slack source, and about N / 60 more while the first reading of N earlier
+threads and days runs. When sources stop at the per-pass document limit (`cut_reason`
+`documents`), raise it.

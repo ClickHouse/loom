@@ -2267,8 +2267,9 @@ document is removed as `store_deleted` only when Slack answers twice that it is 
 rewrite that drops a message purges the document's older versions within the hour, so
 no older version keeps a message Slack deleted. A reply to an unthreaded message moves it
 into its thread: the day is rewritten without it, or retired and purged when every
-message of the day moved. An item over 5,000 messages is given up (`too_large`). Other
-given-up items are tried again at each daily read.
+message of the day moved. An item over 5,000 messages is given up (`too_large`), as is a
+day whose messages alone fill a daily read's 20 pages, so the read goes on below it.
+Other given-up items are tried again at each daily read.
 
 `knowledge.source.list` and `inspect` answer how far a source follows Slack in its
 `sync` block: `slack_changes_reflected_at` (every deletion and edit history shows made

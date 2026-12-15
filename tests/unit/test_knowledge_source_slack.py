@@ -670,7 +670,8 @@ def test_read_again_restarts_the_channel_from_now_keeping_when_it_stopped(
     world.store.states["eng-slack"]["detail"] = json.dumps({"slack_channels": {DESIGN: entry}})
     later = T0 + timedelta(days=3)
     monkeypatch.setattr(slack_sources, "utc_now", lambda: later)
-    body = _update(read_again=[DESIGN], members_notified=True)
+    # Sent padded and lower-cased: read again, and recorded, as the id the source holds.
+    body = _update(read_again=[f" {DESIGN.lower()} ", DESIGN], members_notified=True)
     out = asyncio.run(app.handle_knowledge_source_update(body))
     assert out.items == [{"type": "channel", "id": DESIGN, "read_from": later.isoformat()}]
     assert out.added == [] and [(c.id, c.status) for c in out.channels] == [(DESIGN, "ok")]
@@ -833,12 +834,14 @@ def test_list_and_inspect_answer_channels_backfill_and_notice(world: _World) -> 
 # ---- the sync turn ----------------------------------------------------------------------
 
 
-def _turn(world: _World, src: KnowledgeSource, monkeypatch: pytest.MonkeyPatch) -> Any:
+def _turn(
+    world: _World, src: KnowledgeSource, monkeypatch: pytest.MonkeyPatch, *, left: int = 40
+) -> Any:
     monkeypatch.setattr(source_sync_slack.source_ops, "credential_of", lambda s: TOKEN)
     state = world.store.states.get(src.name) or {}
     world.slack.requests.clear()
     start = time.monotonic()
-    run = source_sync.Pass(budget=PassBudget(start, start + 450.0), left=40)
+    run = source_sync.Pass(budget=PassBudget(start, start + 450.0), left=left)
     result = asyncio.run(source_sync_slack.turn(src, state, run))
     detail = json.loads(state.get("detail") or "{}") | result.kind_state
     world.store.states[src.name] = {"state_value": "", "detail": json.dumps(detail)}

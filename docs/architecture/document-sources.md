@@ -2692,16 +2692,36 @@ A readable channel has two legs, each listing whole UTC days of `conversations.h
 
 - **Leg 1** lists today and the two UTC days before on every turn. A thread parent whose
   reply count or last reply changed is fetched (`conversations.replies`) and written as a
-  thread; the day's unthreaded messages are written as one channel-day. A listing whose
-  messages, edits and reply counts hash as the stored copy's (`listing_sha256`) writes
-  nothing. An item that only grew is rewritten at most once an hour (`REWRITE_MIN_S`), so
-  a busy thread costs one write an hour.
+  thread; the day's unthreaded messages are written as one channel-day. A channel-day
+  whose listing key equals the stored copy's (`listing_sha256`: the title and each
+  written message's ts, author id, bot name, raw text and file names; no display name,
+  edit mark, reaction or reply count) writes nothing and looks up no name. A thread's
+  reply count is compared on its own, and an edit shows as a changed text. An item that
+  only grew is rewritten at most once an hour (`REWRITE_MIN_S`), so a busy thread costs
+  one write an hour.
 - **The walk** lists every day before today down to the read floor (`read_from` less
   `backfill_days`, or the oldest stored day after a Read again moved `read_from` up) once
   every `knowledge_source_sync_full_interval_seconds`, resumable at a day boundary across
-  turns (`since`, `before`, `walk_started_at`). A finished walk stamps its start as the
-  channel's `walked_at`, and the oldest of those over the readable channels is the
-  source's served `slack_changes_reflected_at`.
+  turns (`since`, `before`, `walk_started_at`). A day whose messages alone fill a
+  listing's 20 pages is given up as `too_large` (its channel-day would pass 5,000
+  messages too) and the walk goes on below it, so one busy day never keeps a walk from
+  finishing. A finished walk stamps its start as the channel's `walked_at`, and the
+  oldest of those over the readable channels is the source's served
+  `slack_changes_reflected_at`.
+
+Every write goes through one funnel, `discussion_writes.write_item`, which stores the text
+with its turn map (a speaker, time and permalink per message) and is where a suppressor
+hooks in. The revision `sync_item` compares is the newest reply's time for a thread and
+the last message's time for a channel-day; the item time stored as the source date is the
+last written message's. The description is a fixed sentence, `Slack thread in #<channel>`
+or `Slack messages in #<channel>`: one taken from the text would hold the first message
+and its author. The metadata holds ids, counts and keys, never text, a first line or a
+person: `source_item_type` (`slack_thread` or `slack_channel_day`), `source_team_id`,
+`source_channel_id`, `source_channel_name`, `source_thread_ts` or `source_day`,
+`source_first_message_at`, `source_message_count`, `source_last_message_ts`,
+`source_reply_count`, `source_listing_sha256`, `read_at` and `text_sha256`. `every_copy`
+reads them back, so the next turn compares a listing with the stored copy without reading
+its text.
 
 Both legs compare each completed day with the stored copies of that day: a stored thread
 or channel-day the listing no longer shows is looked up once more (`conversations.replies`
@@ -2741,6 +2761,20 @@ with a quarter left, and the walks take the rest. Writes count against
 its legs, not the turn's, and the turn's state (cursors, rounds, purge queues) is written
 however the turn ends. Names come from `users.info` through a per-process cache (6 hours,
 10,000 members), never stored beside the token.
+
+A Slack turn never sets `TurnResult.full`: no single listing covers the source, since each
+channel's walk is its own and resumes across turns. It writes `full_listed_at` as the
+oldest finished walk's start, and `complete` says whether it served the request: a plain
+request once leg 1 ran, a full one (`sync_now(full=true)`) once every readable channel's
+walk started after it. A generic `complete` would never settle while one channel lacks
+the app.
+
+Within the turn only a channel change and a deleted item remove a document, each on
+Slack's own answers. A turn evaluates no document rule and no retention period: it sees
+one share-bounded listing of a channel at a time, and a removal on a rule or an age needs
+every stored copy, never part of a channel. The turn records no `blocked` state of its
+own either: unreadable holds skip only the removal legs, the one act a hold can forbid,
+while listing and writing go on.
 
 ### Token lanes
 

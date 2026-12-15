@@ -27,7 +27,7 @@ from urllib.parse import parse_qs, urlsplit
 from server.knowledge.domain.discussion import ItemMeta, Participant, Turn, TurnMap
 
 ADDRESS_PREFIX = "slack://"
-QUIET_S = 6 * 3600  # not a setting: R-S7's quiet period before a document is mined
+QUIET_S = 6 * 3600  # not a setting: how long a conversation stays quiet before it is mined
 RELIST_S = 2 * 86400  # not a setting: leg 1 lists the last two UTC days again every turn
 CHANNEL_STATUSES = (
     "ok",
@@ -294,6 +294,11 @@ def aware(stored: Any) -> datetime | None:
     return at.astimezone(UTC) if at.tzinfo is not None else None
 
 
+def iso_second(at: datetime) -> str:
+    """A time as the Slack items and sync state store it: ISO UTC to the second."""
+    return at.astimezone(UTC).replace(microsecond=0).isoformat()
+
+
 def day_start(day: date) -> datetime:
     return datetime(day.year, day.month, day.day, tzinfo=UTC)
 
@@ -349,8 +354,9 @@ class Rendered:
     newest_edit: datetime | None
 
 
-def _ts_key(ts: str) -> tuple[int, int]:
-    """A ts in exact order; '' and anything unparsable first."""
+def ts_key(ts: str) -> tuple[int, int]:
+    """A ts in exact order, (seconds, microseconds), never a float or a string; '' and
+    anything unparsable first."""
     m = _TS_RE.fullmatch(ts)
     return (int(m.group(1)), int(m.group(2))) if m else (-1, -1)
 
@@ -378,7 +384,7 @@ _BLOCK_START = ("#", "<", "=", "-", ">", "```", "~~~")
 
 
 def _written(messages: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    return sorted((m for m in messages if readable(m)), key=lambda m: _ts_key(_ts(m)))
+    return sorted((m for m in messages if readable(m)), key=lambda m: ts_key(_ts(m)))
 
 
 def mentioned(messages: Sequence[Mapping[str, Any]]) -> set[str]:
@@ -581,14 +587,6 @@ def listing_sha256(title: str, messages: Sequence[Mapping[str, Any]]) -> str:
     return digest.hexdigest()
 
 
-def _stamp_time(stamp: str) -> datetime | None:
-    try:
-        at = datetime.fromisoformat(stamp)
-    except ValueError:
-        return None
-    return at if at.tzinfo is not None else None
-
-
 def lost_content(
     *,
     prior_count: int,
@@ -601,7 +599,7 @@ def lost_content(
     """Whether a rewrite lost what the stored version held: true unless it only
     appended. A stored message now a thread parent (`moved`) counts as kept: its text
     lives on in its thread. Unknown stored figures answer true, the side that purges."""
-    last, read = parse_ts(prior_last_ts), _stamp_time(prior_read_at)
+    last, read = parse_ts(prior_last_ts), aware(prior_read_at)
     if last is None or read is None:
         return True
     kept = sum(1 for ts in message_ts if (at := parse_ts(ts)) is not None and at <= last)
@@ -628,7 +626,7 @@ def stored_ts(turn_map: TurnMap) -> frozenset[str] | None:
 def quiet_enough(revision: str, now: datetime) -> bool:
     """Whether a document's last message (its revision stamp) is QUIET_S old: mined only
     then. A stamp that does not parse does not wait."""
-    at = _stamp_time(revision)
+    at = aware(revision)
     return at is None or (now - at).total_seconds() >= QUIET_S
 
 
@@ -721,6 +719,7 @@ __all__ = [
     "day_meta",
     "day_start",
     "day_title",
+    "iso_second",
     "listing_sha256",
     "lost_content",
     "mentioned",
@@ -741,6 +740,7 @@ __all__ = [
     "stored_ts",
     "thread_address",
     "thread_title",
+    "ts_key",
     "ts_of",
     "utc_day",
 ]

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -536,6 +537,12 @@ def _project_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
     if not _PROJECT_ID_RE.fullmatch(value):
         raise BadConfigError(f"{where}.id: {shown(project)} is not a project id (a UUID)")
     return {"type": "project", "id": value}
+
+
+def channel_ids(values: Iterable[str]) -> list[str]:
+    """Slack channel ids as a source's items hold them: stripped, upper-cased, each once,
+    in the order given."""
+    return list(dict.fromkeys(v.strip().upper() for v in values))
 
 
 def _channel_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
@@ -1069,6 +1076,7 @@ __all__ = [
     "KnowledgeSource",
     "WorkerSourceHistory",
     "access_rule",
+    "channel_ids",
     "check_filters",
     "config_from_items",
     "fits_id_list",

@@ -18,7 +18,7 @@ import dataclasses
 import logging
 import math
 from collections.abc import Iterable
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.auth import machines
@@ -222,13 +222,8 @@ async def add_answer(
 def stamp(items: list[dict[str, Any]], now: datetime) -> list[dict[str, Any]]:
     """Channel items as stored: each read from `now`, ISO UTC to the second. A caller's
     `read_from` is never kept."""
-    at = _read_from(now)
+    at = slack_domain.iso_second(now)
     return [{"type": "channel", "id": i["id"], "read_from": at} for i in items]
-
-
-def _read_from(now: datetime) -> str:
-    """When a channel added or read again at `now` reads from: ISO UTC to the second."""
-    return now.astimezone(UTC).replace(microsecond=0).isoformat()
 
 
 def initial_state(
@@ -397,7 +392,7 @@ async def _change(src: KnowledgeSource, input: KnowledgeSourceUpdateInput) -> _C
     absent = [i["id"] for i in removed if i["id"] not in held]
     if absent:
         raise BadConfigError(f"not a channel of the source: {absent[0]}")
-    again = list(dict.fromkeys(i.strip().upper() for i in input.read_again))
+    again = domain.channel_ids(input.read_again)
     if unknown := [i for i in again if i not in held]:
         raise BadConfigError(f"read_again: {unknown[0]} is not a channel of this source")
     if both := [i for i in again if i in gone]:
@@ -517,7 +512,7 @@ async def update(
     title = await _attested_title(src.org, src.namespace, input.members_notified is True)
     now = utc_now()
     stamped = stamp(change.new, now)
-    at = _read_from(now)
+    at = slack_domain.iso_second(now)
     items = [{**i, "read_from": at} if i["id"] in change.again else i for i in change.kept]
     items += stamped
     updated, detail = await _write(src, input, change, items, stamped)

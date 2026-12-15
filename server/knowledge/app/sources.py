@@ -2500,7 +2500,7 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
         if input.members_notified:
             attested["notice_sha256"] = sha256_text(response["notice"])
     if input.read_again:
-        attested["read_again"] = list(input.read_again)
+        attested["read_again"] = domain.channel_ids(input.read_again)  # as the update applied them
     return {
         "org": input.org,
         "namespace": input.namespace,

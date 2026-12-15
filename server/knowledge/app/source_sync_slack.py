@@ -12,7 +12,8 @@ two legs, each listing whole UTC days of its history, newest first:
 - leg 1 lists today and the two days before every turn, so a message, thread or day of
   the last two days that was posted, edited or deleted is followed at the next turn;
 - leg 2, the walk, lists every day before today down to the read floor (or the oldest
-  stored day after a Read again) once a day, resumable at day boundaries.
+  stored day after a Read again) once a day, resumable at day boundaries; a day whose
+  messages alone fill a listing's pages is given up as too large.
 
 A thread parent whose replies changed is fetched again and written as a thread; a day's
 unthreaded messages are written as one channel-day. A reply edit is the one change
@@ -194,8 +195,8 @@ class _Turn:
     owed: dict[str, list[str] | None] = field(default_factory=dict)
     stored: dict[str, dict[str, str]] = field(default_factory=dict)
     by_day: dict[tuple[str, date], list[dict[str, str]]] = field(default_factory=dict)
-    # Threads whose replies this turn read, and threads leg 1 left to grow (D34): the
-    # rotation skips them.
+    # Threads whose replies this turn read, and threads leg 1 left to grow (rewritten at
+    # most once an hour): the reply rotation skips them.
     fetched: set[str] = field(default_factory=set)
     waiting: set[str] = field(default_factory=set)
     # Items a listing handed on this turn: a walk over the days leg 1 listed skips them.
@@ -250,7 +251,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     config = slack_sources.config_of(src, detail)
     result.kind_state["slack_config"] = _config_copy(config)
     now = utc_now()
-    due = _stored_time(detail.get("next_due_at"))
+    due = slack_domain.aware(detail.get("next_due_at"))
     if due is not None and due > now:
         # Slack asked this token to wait: nothing is sent before then.
         result.fail("rate_limited", "rate_limited")
@@ -309,7 +310,7 @@ def _turn_of(
         entries=result.kind_state["slack_channels"],
         purge_below=_queue(detail.get("slack_purge_below"), int),
         purge_whole=_queue(detail.get("slack_purge_whole"), str),
-        full_asked=_stored_time(detail.get("requested_at")) if detail.get("full") else None,
+        full_asked=slack_domain.aware(detail.get("requested_at")) if detail.get("full") else None,
         channel_cursor=str(detail.get("slack_channel_cursor") or ""),
         walk_cursor=str(detail.get("slack_walk_cursor") or ""),
         rounds={k: _round_state(detail.get(k)) for k in (RECENT, OLDER)},
@@ -328,7 +329,7 @@ def _queue(stored: Any, kind: type) -> dict[str, list[Any]]:
         if isinstance(entry, list)
         and len(entry) == 2
         and isinstance(entry[0], kind)
-        and _stored_time(entry[1]) is not None
+        and slack_domain.aware(entry[1]) is not None
     }
 
 
@@ -371,7 +372,9 @@ async def _legs(t: _Turn) -> None:
     except (sync.SourceGone, leases.LeaseLost):
         raise
     except Exception as e:  # noqa: BLE001 — the turn's state (cursors, walk positions, rounds, purge queue) must outlive one failure
-        log.warning("slack source %s/%s: turn failed: %s", t.src.namespace, t.src.name, type(e))
+        log.warning(
+            "slack source %s/%s: turn failed: %s", t.src.namespace, t.src.name, type(e).__name__
+        )
         t.result.fail("failed", type(e).__name__)
         t.stopped = True
     finally:
@@ -381,7 +384,10 @@ async def _legs(t: _Turn) -> None:
             await _flush_removals(t)
         except Exception as e:  # noqa: BLE001 — the next walk finds these again; the turn's state must still be written
             log.warning(
-                "slack source %s/%s: removals failed: %s", t.src.namespace, t.src.name, type(e)
+                "slack source %s/%s: removals failed: %s",
+                t.src.namespace,
+                t.src.name,
+                type(e).__name__,
             )
 
 
@@ -406,15 +412,6 @@ async def _read_channels(t: _Turn) -> None:
 
 def _config_copy(config: dict[str, Any]) -> dict[str, Any]:
     return {"team_id": str(config.get("team_id") or ""), "backfill_days": config["backfill_days"]}
-
-
-def _stored_time(value: Any) -> datetime | None:
-    """A stored ISO time with its offset; None for anything else."""
-    return slack_domain.aware(value)
-
-
-def _iso(at: datetime) -> str:
-    return at.astimezone(UTC).replace(microsecond=0).isoformat()
 
 
 def _limited(result: sync.TurnResult, e: slack.Throttled, now: datetime) -> None:
@@ -475,7 +472,7 @@ def _turn_gap(detail: dict[str, Any], now: datetime) -> float:
     """The measured spacing of the source's turns: seconds since the last one, within
     the sync interval and the recent round."""
     least = float(settings.knowledge_source_sync_interval_seconds)
-    last = _stored_time(detail.get("last_synced_at"))
+    last = slack_domain.aware(detail.get("last_synced_at"))
     gap = (now - last).total_seconds() if last is not None else least
     return min(max(gap, least), float(RECHECK_ROUND_S))
 
@@ -502,7 +499,7 @@ def _request_served(t: _Turn) -> bool:
         return True
     ok = [e for cid, e in t.entries.items() if cid in t.items and e["status"] == "ok"]
     asked = t.full_asked
-    return all((at := _stored_time(e["walked_at"])) is not None and at >= asked for e in ok)
+    return all((at := slack_domain.aware(e["walked_at"])) is not None and at >= asked for e in ok)
 
 
 def _by_day(stored: Any) -> dict[tuple[str, date], list[dict[str, str]]]:
@@ -520,12 +517,15 @@ def _by_day(stored: Any) -> dict[tuple[str, date], list[dict[str, str]]]:
 
 
 def _rotation(t: _Turn, cursor: str) -> list[str]:
-    """The readable channels in item order from `cursor`, wrapping."""
-    ids = [c for c in t.items if t.entries[c]["status"] == "ok" and c not in t.unreadable]
-    if cursor in ids:
-        i = ids.index(cursor)
-        ids = ids[i:] + ids[:i]
-    return ids
+    """The readable channels in item order from `cursor`'s place among the items,
+    wrapping: a cursor naming a channel that stopped or failed this turn starts at the
+    next readable one, never back at the first, so a channel that spends every phase
+    cannot keep the ones after it waiting."""
+    order = list(t.items)
+    i = order.index(cursor) if cursor in order else 0
+    return [
+        c for c in order[i:] + order[:i] if t.entries[c]["status"] == "ok" and c not in t.unreadable
+    ]
 
 
 def _next_channel(t: _Turn, cid: str) -> str:
@@ -576,7 +576,7 @@ async def _probe_channels(t: _Turn) -> None:
     result = t.result
     looked_up = [c for c in t.items if t.entries[c]["status"] not in slack_domain.STOPPED]
     listed = await _app_channels(t.token) if looked_up else {}
-    stopped_at = _iso(t.now)
+    stopped_at = slack_domain.iso_second(t.now)
     for channel in t.items:
         entry = t.entries[channel]
         if entry["status"] in slack_domain.STOPPED:
@@ -791,14 +791,6 @@ def _walk_floor(t: _Turn, cid: str) -> datetime:
     return min(floor, slack_domain.day_start(oldest)) if oldest is not None else floor
 
 
-def _ts_key(ts: str) -> tuple[int, int]:
-    """A ts in exact order: (seconds, microseconds), '' and anything unparsable first."""
-    if slack_domain.parse_ts(ts) is None:
-        return (-1, -1)
-    seconds, micros = ts.split(".")
-    return (int(seconds), int(micros))
-
-
 async def _recent_legs(t: _Turn) -> None:
     """Leg 1 of each readable channel, from the channel cursor, under its phase."""
     phase = t.budget.phase(RECENT_SHARE_LEFT)
@@ -835,19 +827,19 @@ def _hand_to_walk(t: _Turn, cid: str, *, top: datetime) -> None:
     entry = t.entries[cid]
     if not entry["before"]:
         _begin_walk(t, cid)
-    entry["before"] = max(entry["before"], slack_domain.ts_of(top), key=_ts_key)
+    entry["before"] = max(entry["before"], slack_domain.ts_of(top), key=slack_domain.ts_key)
 
 
 def _begin_walk(t: _Turn, cid: str) -> None:
     """Start a channel's walk; each of its given-up items gets one more try."""
-    t.entries[cid]["walk_started_at"] = _iso(t.now)
+    t.entries[cid]["walk_started_at"] = slack_domain.iso_second(t.now)
     sync.grant_retries(
         t.result, lambda file_id, reason: file_id.startswith(f"{cid}/") and reason != "too_large"
     )
 
 
 def _walk_due(t: _Turn, entry: dict[str, Any]) -> bool:
-    walked = _stored_time(entry["walked_at"])
+    walked = slack_domain.aware(entry["walked_at"])
     if walked is None or (t.full_asked is not None and walked < t.full_asked):
         return True
     full_s = float(settings.knowledge_source_sync_full_interval_seconds)
@@ -859,7 +851,7 @@ def _start_walk_if_due(t: _Turn, cid: str) -> None:
     it lists every day before today down to the walk floor."""
     entry = t.entries[cid]
     if entry["before"]:
-        started = _stored_time(entry["walk_started_at"])
+        started = slack_domain.aware(entry["walk_started_at"])
         if t.full_asked is None or (started is not None and started >= t.full_asked):
             return
     elif not _walk_due(t, entry):
@@ -889,18 +881,31 @@ async def _walk(t: _Turn, cid: str) -> str:
     entry = t.entries[cid]
     lo = _walk_floor(t, cid)
     bound = slack_domain.ts_of(lo)
-    while _ts_key(entry["before"]) > _ts_key(bound):
+    while slack_domain.ts_key(entry["before"]) > slack_domain.ts_key(bound):
         got = await _list_range(t, cid, lo, latest=entry["before"], phase=t.budget)
         if got.done:
             entry["before"] = bound
             break
-        moved = bool(got.committed_before) and got.committed_before != entry["before"]
-        if got.committed_before:
-            entry["before"] = got.committed_before
-        if got.why != "pages" or not moved:
+        if got.why != "pages":
+            if got.committed_before:
+                entry["before"] = got.committed_before
             return "stop" if got.why == "stop" else "bound"
-    entry.update(before="", walked_at=entry["walk_started_at"] or _iso(t.now), walk_started_at="")
+        # The page bound: go on below the days it completed, or past one day whose
+        # messages alone fill every page.
+        entry["before"] = got.committed_before or _give_up_day(t, cid, entry["before"], lo)
+    walked = entry["walk_started_at"] or slack_domain.iso_second(t.now)
+    entry.update(before="", walked_at=walked, walk_started_at="")
     return "done"
+
+
+def _give_up_day(t: _Turn, cid: str, before: str, lo: datetime) -> str:
+    """Give up the day just below `before`, whose messages fill more pages than one
+    listing reads (its channel-day would pass MAX_ITEM_MESSAGES too), so the walk goes
+    on below it and finishes; answers the walk's position past it."""
+    top = slack_domain.parse_ts(before) or lo
+    d = slack_domain.utc_day(top - timedelta(microseconds=1))
+    sync.give_up({"id": f"{cid}/day/{d.isoformat()}", "modifiedTime": ""}, t.result, "too_large")
+    return slack_domain.ts_of(max(slack_domain.day_start(d), lo))
 
 
 def _parent(m: Mapping[str, Any]) -> bool:
@@ -1011,7 +1016,7 @@ async def _list_range(
 
 def _in_span(prior: dict[str, str], at: datetime) -> bool:
     """Whether a message time falls inside a stored day's span of messages."""
-    first = _stored_time(prior.get("first_message_at"))
+    first = slack_domain.aware(prior.get("first_message_at"))
     last = slack_domain.parse_ts(prior.get("last_message_ts") or "")
     return first is not None and last is not None and first <= at <= last
 
@@ -1028,7 +1033,7 @@ def _day_messages(
         at = slack_domain.parse_ts(str(m.get("ts") or ""))
         if at is not None and (at >= floor or (prior is not None and _in_span(prior, at))):
             kept.append(m)
-    return sorted(kept, key=lambda m: _ts_key(str(m["ts"])))
+    return sorted(kept, key=lambda m: slack_domain.ts_key(str(m["ts"])))
 
 
 async def _complete_day(listing: _Range, d: date, messages: list[dict[str, Any]]) -> str:
@@ -1057,20 +1062,12 @@ def _edited_after(message: Mapping[str, Any], prior: dict[str, str] | None) -> b
     edited = message.get("edited")
     raw = str(edited.get("ts") or "") if isinstance(edited, Mapping) else ""
     at = slack_domain.parse_ts(raw)
-    read = _stamp_time(prior.get("read_at", "")) if prior else None
+    read = slack_domain.aware(prior.get("read_at", "")) if prior else None
     return at is not None and (read is None or at > read)
 
 
-def _stamp_time(stamp: str) -> datetime | None:
-    try:
-        at = datetime.fromisoformat(stamp)
-    except ValueError:
-        return None
-    return at if at.tzinfo is not None else None
-
-
 def _written_lately(t: _Turn, prior: dict[str, str]) -> bool:
-    read = _stamp_time(prior.get("read_at", ""))
+    read = slack_domain.aware(prior.get("read_at", ""))
     return read is not None and (t.now - read).total_seconds() < REWRITE_MIN_S
 
 
@@ -1104,7 +1101,9 @@ async def _thread(
     prior = t.stored.get(f"{cid}/{ts}")
     if at is None or uri in t.deferred or (at < t.floor(cid) and prior is None):
         return True
-    f = _thread_item(t, cid, ts, max(ts, str(parent.get("latest_reply") or ts), key=_ts_key))
+    f = _thread_item(
+        t, cid, ts, max(ts, str(parent.get("latest_reply") or ts), key=slack_domain.ts_key)
+    )
     if f["id"] in t.handled:
         return True
     t.handled.add(f["id"])
@@ -1343,7 +1342,7 @@ async def _missing(t: _Turn, cid: str, d: date, listing: _Range) -> str:
 def _from(copy: dict[str, str], a: slack_domain.SlackAddress, lo: datetime) -> bool:
     """Whether a stored copy's first message is at or after `lo`."""
     first = slack_domain.parse_ts(a.thread_ts) if a.thread_ts else None
-    first = first or _stored_time(copy.get("first_message_at"))
+    first = first or slack_domain.aware(copy.get("first_message_at"))
     return first is None or first >= lo
 
 
@@ -1585,14 +1584,14 @@ async def _queue_purge(t: _Turn, uri: str) -> None:
     if facts is None or facts.deleted:
         return
     prev = t.purge_below.get(uri)
-    t.purge_below[uri] = [facts.revision, prev[1] if prev else _iso(t.now)]
+    t.purge_below[uri] = [facts.revision, prev[1] if prev else slack_domain.iso_second(t.now)]
 
 
 # ---- the reply rotation -----------------------------------------------------------------
 
 
 def _revision_time(d: dict[str, str]) -> datetime | None:
-    return _stamp_time(d.get("source_revision", ""))
+    return slack_domain.aware(d.get("source_revision", ""))
 
 
 def _rechecked(t: _Turn) -> list[dict[str, str]]:
@@ -1642,7 +1641,7 @@ def _quota(
     spacing."""
     r = t.rounds[key]
     rest = sum(1 for d in queue if d["source_uri"] > r["after"])
-    started = _stored_time(r["started"]) or t.now
+    started = slack_domain.aware(r["started"]) or t.now
     remaining = target_s - (t.now - started).total_seconds()
     return min(rest, max(least, math.ceil(rest * t.gap_s / max(remaining, t.gap_s))))
 
@@ -1651,10 +1650,16 @@ async def _round(t: _Turn, queue: list[dict[str, str]], n: int, phase: PassBudge
     """Re-read up to `n` threads of a round from its cursor; answers how many."""
     r = t.rounds[key]
     if not queue:
-        r.update(after="", started="", marks=[], prev_started=_iso(t.now), prev_marks=[])
+        r.update(
+            after="",
+            started="",
+            marks=[],
+            prev_started=slack_domain.iso_second(t.now),
+            prev_marks=[],
+        )
         return 0
     if not r["after"] and not r["started"]:
-        r["started"] = _iso(t.now)
+        r["started"] = slack_domain.iso_second(t.now)
     rest = [d for d in queue if d["source_uri"] > r["after"]]
     done = 0
     for d in rest[: max(n, 0)]:
@@ -1665,9 +1670,9 @@ async def _round(t: _Turn, queue: list[dict[str, str]], n: int, phase: PassBudge
         r["after"] = d["source_uri"]
         done += 1
     if done:
-        _mark(r["marks"], r["after"], _iso(t.now))
+        _mark(r["marks"], r["after"], slack_domain.iso_second(t.now))
     if done == len(rest):
-        prev = r["started"] or _iso(t.now)
+        prev = r["started"] or slack_domain.iso_second(t.now)
         r.update(prev_started=prev, prev_marks=r["marks"], after="", started="", marks=[])
     return done
 
@@ -1725,7 +1730,9 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
     if rendered is None:
         t.remove(uri, cause="store_deleted")
         return "removed"
-    f = _thread_item(t, cid, ts, max(ts, str(messages[0].get("latest_reply") or ts), key=_ts_key))
+    f = _thread_item(
+        t, cid, ts, max(ts, str(messages[0].get("latest_reply") or ts), key=slack_domain.ts_key)
+    )
     replies = _reply_count(messages)
     if d["text_sha256"] == _hash(f, rendered) and d["reply_count"] == str(replies):
         return "unchanged"
@@ -1757,11 +1764,11 @@ def _batch(t: _Turn, queue: dict[str, list[Any]], held: HeldSet | None = None) -
         return []
     order = sorted(
         (u for u in queue if held is None or not held.covers(t.src.name, u)),
-        key=lambda u: _stored_time(queue[u][1]) or t.now,
+        key=lambda u: slack_domain.aware(queue[u][1]) or t.now,
     )
     if not order:
         return []
-    oldest = _stored_time(queue[order[0]][1]) or t.now
+    oldest = slack_domain.aware(queue[order[0]][1]) or t.now
     if len(order) < PURGE_PER_TURN and (t.now - oldest).total_seconds() < PURGE_MIN_AGE_S:
         return []
     return order[:PURGE_PER_TURN]
@@ -1780,7 +1787,7 @@ async def _purge_below(t: _Turn) -> None:
             vectors="window",
         )
     except Exception as e:  # noqa: BLE001 — a failed purge must not lose the turn's listing state; the queue stays
-        log.warning("slack purge of %s failed: %s", "older versions", type(e).__name__)
+        log.warning("slack purge of older versions failed: %s", type(e).__name__)
         return
     for uri in res.done:
         t.purge_below.pop(uri, None)
@@ -1792,7 +1799,7 @@ async def _purge_whole(t: _Turn, held: HeldSet) -> None:
         return
     # Naive UTC, as a ClickHouse time reads: the rows written before the retire go.
     removed_at = {
-        u: (_stored_time(t.purge_whole[u][1]) or t.now).astimezone(UTC).replace(tzinfo=None)
+        u: (slack_domain.aware(t.purge_whole[u][1]) or t.now).astimezone(UTC).replace(tzinfo=None)
         for u in uris
     }
     try:
@@ -1805,7 +1812,7 @@ async def _purge_whole(t: _Turn, held: HeldSet) -> None:
             vectors="window",
         )
     except Exception as e:  # noqa: BLE001 — a failed purge must not lose the turn's listing state; the queue stays
-        log.warning("slack purge of %s failed: %s", "moved days", type(e).__name__)
+        log.warning("slack purge of moved days failed: %s", type(e).__name__)
         return
     for uri in res.done:
         t.purge_whole.pop(uri, None)
@@ -1821,7 +1828,7 @@ async def _purge_whole(t: _Turn, held: HeldSet) -> None:
 def _changes_reflected(t: _Turn) -> str:
     """The oldest finished walk's start of the readable channels; '' while one has none."""
     ok = [e for cid, e in t.entries.items() if cid in t.items and e["status"] == "ok"]
-    times = [(at, e["walked_at"]) for e in ok if (at := _stored_time(e["walked_at"]))]
+    times = [(at, e["walked_at"]) for e in ok if (at := slack_domain.aware(e["walked_at"]))]
     if not ok or len(times) < len(ok):
         return ""
     return str(min(times)[1])
@@ -1831,7 +1838,7 @@ def _bounded(queue: dict[str, list[Any]], now: datetime) -> dict[str, list[Any]]
     """At most PURGE_QUEUE_MAX entries, the newest kept."""
     if len(queue) <= PURGE_QUEUE_MAX:
         return queue
-    newest = sorted(queue, key=lambda u: _stored_time(queue[u][1]) or now, reverse=True)
+    newest = sorted(queue, key=lambda u: slack_domain.aware(queue[u][1]) or now, reverse=True)
     return {u: queue[u] for u in newest[:PURGE_QUEUE_MAX]}
 
 

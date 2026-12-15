@@ -6338,6 +6338,33 @@ full stop covers it.
      and `tests/unit/test_erasure_holds.py` check the gates; the mixed-version gate does not
      check this rule.
 
+328. **A Slack source reads its channels** (no migration): N writes each thread and
+     channel-day with its turn map, and keeps new keys in the source's sync state: each
+     channel entry's `since`, `before`, `walk_started_at` and `walked_at`, and
+     `slack_channel_cursor`, `slack_walk_cursor`, `slack_recheck_recent`,
+     `slack_recheck_older`, `slack_purge_below`, `slack_purge_whole` and the three follow
+     times. An N-1 replica of rule 284's build beside N:
+     - runs a Slack turn that checks the token and the channels and reads no message.
+       Its `channel_entry` and `_write_state` keep the keys it does not know, so N's next
+       turn goes on with the walks, reply rounds and purge queues N left. A request that
+       turn serves is settled with nothing read; N's leg 1 lists the last two days at
+       its next turn and its daily walk the rest, so the request costs one turn of
+       freshness and drops nothing.
+     - names `read_again` in `ignored_args`. `APPLIED_FIELDS` names it, so the SDKs raise
+       `NotAppliedError`, the server CLI exits 1 and the dashboard's Read again says an
+       older build ignored it; no channel is read again and nothing is written.
+     - mines a Slack document N wrote without the six quiet hours. The mined revision is
+       recorded as for any document, and N mines the document again at its next
+       revision, so a conversation still going is mined once early, never left unmined.
+     - has no `("slack", "store_deleted")` or `("slack", "channel_change")` evaluator in
+       its release leg, and a cause with no evaluator keeps its records
+       (`hold_release`): a Slack removal a released hold deferred stays deferred until a
+       leg on N runs. Nothing is removed by guesswork.
+
+     A rollback to N-1 leaves the Slack documents and turn maps searchable and the state
+     keys unread: Slack edits, deletions and stopped channels are followed again once N
+     serves. The mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
