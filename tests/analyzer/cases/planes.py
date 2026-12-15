@@ -1540,8 +1540,8 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _run_story_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The run reads no handler drive here reaches: a run's row with its version (the
     summary fill of a session brief), the heads of several runs in one read, in full and
-    as run.active reads them, of a namespace and of a pull request, and the keys of the decisions each of several runs
-    recorded."""
+    as run.active reads them, of a namespace and of a pull request, and the keys of the
+    decisions each of several runs recorded."""
     from server.memory.store import records
     from server.tasks.store import runs
 

@@ -17,7 +17,7 @@ from server.core.errors import OneRepoRequiredError, ValidationError
 from server.operations.base import Role
 from server.settings import settings
 from server.tasks.api.models_run import RunActiveInput, RunActiveOutput
-from server.tasks.app import repo_ref, run_active
+from server.tasks.app import linked_runs, repo_ref, run_active
 from server.tasks.domain.repo_ref import NO_REPO, RepoRef
 from server.tasks.store import run_state as state_store
 from tests.unit.ch_fake import RecordingCH
@@ -438,7 +438,7 @@ def _linked(
     monkeypatch.setattr(repo_ref, "resolve", resolve)
     monkeypatch.setattr(repo_ref, "readable_code_namespace", readable_code)
     monkeypatch.setattr(run_links, "for_prs", for_prs)
-    monkeypatch.setattr(run_active, "row_in_scope", in_scope)
+    monkeypatch.setattr(linked_runs, "row_in_scope", in_scope)
     return read
 
 

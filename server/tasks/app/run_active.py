@@ -21,7 +21,6 @@ from typing import Any
 
 from pydantic import TypeAdapter
 
-from server.auth.authz import row_in_scope
 from server.code.app import run_links
 from server.code.app.call_identity import own_actor_spellings
 from server.core.ch import get_client
@@ -30,10 +29,9 @@ from server.core.errors import OneRepoRequiredError, ValidationError
 from server.knowledge.app.readable import readable_subset
 from server.memory.domain.trust import fold_principal
 from server.observability import metrics
-from server.operations.base import Role
 from server.settings import settings
 from server.tasks.api.models_run import ActiveRun, RunActiveInput, RunActiveOutput
-from server.tasks.app import repo_ref
+from server.tasks.app import linked_runs, repo_ref
 from server.tasks.app.run_progress import state_facts
 from server.tasks.domain.repo_ref import NO_REPO, RepoRef
 from server.tasks.domain.run_states import (
@@ -180,9 +178,7 @@ async def _linked_rows(input: RunActiveInput, plan: _Plan) -> list[RunStateRow]:
     )
     if not code_ns:
         links = [link for link in links if link["link_source"] == "explicit"]
-    spaces = sorted({str(link["namespace"]) for link in links})
-    verdicts = await asyncio.gather(*(row_in_scope(org, ns, Role.VIEWER) for ns in spaces))
-    readable = {ns for ns, ok in zip(spaces, verdicts, strict=True) if ok}
+    readable = await linked_runs.readable_of(org, (str(link["namespace"]) for link in links))
     linked = {_pair(link): link for link in links if link["namespace"] in readable}
     if not linked:
         return []

@@ -508,8 +508,8 @@ runs = await agent.run.active(
 Each run carries `pr_numbers`, the pull request asked for; a call without `pr_number`
 answers runs without it. A server that does not filter by pull request answers every run
 of the namespaces read and names `pr_number` in `ignored_args`: a client checks
-`ignored_args` before it shows the list as the pull request's, and the Python SDK raises
-`NotAppliedError`.
+`ignored_args` before it shows the list as the pull request's, and the Python and
+TypeScript SDKs raise `NotAppliedError`.
 
 ## Intents and overlaps
 
@@ -2141,7 +2141,7 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
   each name over its 50 newest results.
 - `run.active` takes at most 20 names in `namespaces`, 10 `repos`, 20 `actors` and 10
   `clients`, reads at most 5,000 runs a call and lists at most 500. Closed runs are
-  listed for at most a day, or 30 days with `task_id`.
+  listed for at most a day, or 30 days with `task_id` or `pr_number`.
 - `run.intent` takes at most 200 `paths` of 512 characters, 50 `symbols` of 300, a
   `diff` of 200,000 characters and a `summary` of 200. A call writes at most 200 path
   rows, 250 symbol rows and 500 radius rows, and answers at most 20 overlaps, five

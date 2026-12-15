@@ -413,7 +413,7 @@ first, then `STATE_ORDER` (waiting on a person, stuck, working, unknown, closed)
 newest activity first. Only the runs that the cut to `limit` keeps are built into
 answers. Only own rows carry `cwd`. `mine` with no spelling, or `repos`
 that resolve to no id, match no run and send no statement. Closed runs are listed for
-at most a day (`CLOSED_WITHIN_ANY`), or 30 days for one task's.
+at most a day (`CLOSED_WITHIN_ANY`), or 30 days for one task's or one pull request's.
 
 ## Links from commits to runs
 
@@ -563,7 +563,8 @@ fleet read's other steps ([the fleet read](#the-fleet-read)):
    others from the repository's PR history, items and mirror, and a run's writers can
    name a repository they cannot read, so listing those runs would tell them its pull
    requests, which `run.get` withholds from them too (`_as_recorded`).
-2. Each distinct namespace of the links is checked once with
+2. `linked_runs.readable_of`, the rule the code answers' linked runs follow too, checks
+   each distinct namespace of the links once with
    `row_in_scope(org, namespace, VIEWER)`; a run in a namespace that fails is dropped and
    not counted, and a check that cannot be verified fails closed. The namespaces the call
    names do not narrow the list.
