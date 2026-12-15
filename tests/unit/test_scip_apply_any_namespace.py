@@ -24,8 +24,9 @@ def _batch(ns: str, batch_id: str) -> dict:
 
 
 class _Repo:
-    def __init__(self, batches: list[dict]) -> None:
+    def __init__(self, batches: list[dict], payloads: dict[str, str] | None = None) -> None:
         self.batches = batches
+        self.payloads = payloads or {}  # batch_id -> its one part's payload
         self.polls: list[dict] = []
         self.upserts: list[tuple[str, str, str]] = []
         self.states: list[tuple[str, str, str]] = []
@@ -36,7 +37,7 @@ class _Repo:
         return self.batches
 
     async def scip_parts(self, org, ns, batch_id):
-        return [{"seq": 0, "payload": "{}", "payload_hash": b""}]
+        return [{"seq": 0, "payload": self.payloads.get(batch_id, "{}"), "payload_hash": b""}]
 
     async def upsert_scip_batch(self, org, ns, batch_id, **kw):
         if kw["status"] == "failed" and batch_id in self.fail_mark:
@@ -103,142 +104,117 @@ def test_the_poll_caps_batches_per_namespace_in_the_statement() -> None:
     assert "parts.org = b.org AND parts.namespace = b.namespace" in src
 
 
+def _delta(version: int, commit: str, **fields: object) -> str:
+    """A serialized delta, as the converter uploads it."""
+    from server.code.app.index.scip_delta import ScipDelta
+
+    return ScipDelta(delta_version=version, commit=commit, **fields).model_dump_json()
+
+
+def _applying(monkeypatch, applied: list) -> None:
+    """The real delta parse and version gate; the apply records what reached it."""
+    import server.code.app.index.scip_delta as sd
+
+    async def record(repo_, org, ns, delta, *, tier, **_):
+        applied.append((ns, delta.delta_version, delta.commit, tier))
+        return SimpleNamespace(files=0, symbols_new=0, edges_new=0)
+
+    monkeypatch.setattr(sd, "apply_delta", record)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "producer,version,key",
+    "producer,version,key,tier",
     [
-        ("scip-jvm", 2, "scip_commit_jvm"),
-        ("scip-java", 2, "scip_commit_jvm"),
-        ("scip-clang", 1, "scip_commit"),
-        ("scip-python", 1, "scip_commit_py"),
+        ("scip-jvm", 3, "scip_commit_jvm", "jvm"),
+        ("scip-java", 3, "scip_commit_jvm", "jvm"),
+        ("scip-clang", 1, "scip_commit", "clang"),
+        ("scip-clang", 2, "scip_commit", "clang"),  # it lists skipped files
+        ("scip-python", 1, "scip_commit_py", "python"),
     ],
 )
-async def test_a_version_2_batch_applies_and_advances_only_its_own_watermark(
-    monkeypatch, producer: str, version: int, key: str
+async def test_each_delta_version_applies_and_advances_only_its_producer_s_watermark(
+    monkeypatch, producer: str, version: int, key: str, tier: str
 ) -> None:
-    """The JVM producer writes version 2 deltas: an older apply worker
-    rejects them (its v1-only gate) during a mixed-version rollout, so it
-    cannot advance the C++ watermark on a batch it does not understand.
-    The new worker accepts both versions and keys the watermark by producer."""
+    """The JVM producer writes version 3 deltas: a build that applies versions 1 and
+    2 only refuses them during a rolling upgrade, so it cannot advance the C++
+    watermark on a batch it would apply as C++. This build applies each version
+    and keys the watermark and the tier by producer."""
     batch = _batch("code-x", "b1")
     batch["producer"] = producer
-    repo = _Repo([batch])
+    commit = w._fixed_str(batch["commit_sha"])
+    repo = _Repo([batch], {"b1": _delta(version, commit)})
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
-    import server.code.app.index.scip_delta as sd
-
-    monkeypatch.setattr(
-        sd.ScipDelta,
-        "model_validate_json",
-        classmethod(lambda cls, payload, v=version: SimpleNamespace(delta_version=v)),
-    )
-
-    async def fake_apply(repo_, org, ns, delta, **_):
-        return SimpleNamespace(files=0, symbols_new=0, edges_new=0)
-
-    monkeypatch.setattr(sd, "apply_delta", fake_apply)
+    applied: list = []
+    _applying(monkeypatch, applied)
     result = w.CodeScipApplyResult()
     await w._run(result)
-    assert result.batches_applied == 1
-    assert repo.states_at[0][1] is None  # no indexed_at: the apply time stands
-    assert repo.states == [("code-x", key, w._fixed_str(batch["commit_sha"]))]
+    assert (result.batches_applied, result.errors) == (1, [])
+    assert applied == [("code-x", version, commit, tier)]
+    assert repo.states == [("code-x", key, commit)]
+    assert repo.states_at == [(key, None)]  # no indexed_at: the apply time stands
 
 
 @pytest.mark.asyncio
-async def test_a_mixed_build_poll_orders_v1_and_v2_batches_without_crossing_watermarks(
+async def test_a_mixed_build_poll_applies_v1_and_v3_batches_without_crossing_watermarks(
     monkeypatch,
 ) -> None:
-    """A new worker polls one queue holding both a v1 batch from an older
-    producer and a v2 JVM batch: each applies and advances only its own key,
-    so a mixed rollout cannot let the JVM batch move the C++ watermark."""
-    v1 = _batch("code-cpp", "b1")  # producer scip-python in the helper, override
+    """One poll holds a version-1 C++ batch and a version-3 JVM batch: each applies
+    at its own version and tier and advances only its own key, so a mixed rollout
+    cannot let the JVM batch move the C++ watermark."""
+    v1 = _batch("code-cpp", "b1")
     v1["producer"] = "scip-clang"
-    v2 = _batch("code-jvm", "b2")
-    v2["producer"] = "scip-jvm"
-    repo = _Repo([v1, v2])
+    v3 = _batch("code-jvm", "b2")
+    v3["producer"] = "scip-jvm"
+    v3["commit_sha"] = b"d" * 40
+    repo = _Repo([v1, v3], {"b1": _delta(1, "c" * 40), "b2": _delta(3, "d" * 40)})
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
-    import server.code.app.index.scip_delta as sd
-
-    versions = {"b1": 1, "b2": 2}
-
-    def validate(payload, version=None):
-        return SimpleNamespace(delta_version=versions[payload or "b1"])
-
-    monkeypatch.setattr(
-        sd.ScipDelta,
-        "model_validate_json",
-        classmethod(
-            lambda cls, payload: SimpleNamespace(delta_version=versions.get(str(payload), 1))
-        ),
-    )
-
-    async def fake_apply(repo_, org, ns, delta, **_):
-        return SimpleNamespace(files=0, symbols_new=0, edges_new=0)
-
-    monkeypatch.setattr(sd, "apply_delta", fake_apply)
+    applied: list = []
+    _applying(monkeypatch, applied)
     result = w.CodeScipApplyResult()
     await w._run(result)
-    assert result.batches_applied == 2
-    assert ("code-cpp", "scip_commit", w._fixed_str(v1["commit_sha"])) in repo.states
-    assert ("code-jvm", "scip_commit_jvm", w._fixed_str(v2["commit_sha"])) in repo.states
-    assert not any(k == "scip_commit" and ns == "code-jvm" for ns, k, _ in repo.states)
+    assert (result.batches_applied, result.errors) == (2, [])
+    assert applied == [("code-cpp", 1, "c" * 40, "clang"), ("code-jvm", 3, "d" * 40, "jvm")]
+    assert repo.states == [
+        ("code-cpp", "scip_commit", "c" * 40),
+        ("code-jvm", "scip_commit_jvm", "d" * 40),
+    ]
 
 
 @pytest.mark.asyncio
-async def test_a_delta_written_while_the_build_ran_advances_the_watermark_at_build_start(
+async def test_a_delta_version_this_build_does_not_know_fails_without_an_apply(
     monkeypatch,
 ) -> None:
-    """A fast-tier file written WHILE a compiler-tier build runs must read as
-    stale, not current. The watermark's time is the build's start time
-    (delta.indexed_at), not the apply time."""
+    batch = _batch("code-jvm", "b1")
+    batch["producer"] = "scip-jvm"
+    repo = _Repo([batch], {"b1": _delta(4, "c" * 40)})
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
+    applied: list = []
+    _applying(monkeypatch, applied)
+    result = w.CodeScipApplyResult()
+    await w._run(result)
+    assert result.batches_failed == 1 and "unsupported delta_version 4" in result.errors[0]
+    assert applied == [] and repo.states == []
+    assert repo.upserts == [("code-jvm", "b1", "failed")]
+
+
+@pytest.mark.asyncio
+async def test_a_delta_s_indexed_at_is_the_watermark_s_time(monkeypatch) -> None:
+    """A fast-tier file rewritten for a later commit while the build ran must read as
+    stale: the watermark's time is the delta's indexed_at, when the fast tier reached
+    the indexed commit, not the apply time."""
+    from datetime import UTC, datetime
 
     batch = _batch("code-jvm", "b1")
     batch["producer"] = "scip-jvm"
-    repo = _Repo([batch])
+    reached = 1_760_000_000
+    repo = _Repo([batch], {"b1": _delta(3, "c" * 40, indexed_at=reached)})
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
-    import server.code.app.index.scip_delta as sd
-
-    build_start = 1_760_000_000  # a build that started then
-    monkeypatch.setattr(
-        sd.ScipDelta,
-        "model_validate_json",
-        classmethod(lambda cls, payload: SimpleNamespace(delta_version=2, indexed_at=build_start)),
-    )
-
-    async def fake_apply(repo_, org, ns, delta, **_):
-        return SimpleNamespace(files=0, symbols_new=0, edges_new=0)
-
-    monkeypatch.setattr(sd, "apply_delta", fake_apply)
+    _applying(monkeypatch, [])
     result = w.CodeScipApplyResult()
     await w._run(result)
     assert result.batches_applied == 1
-    # the watermark's `at` is the build's start time, not the apply time
-    from datetime import UTC, datetime
-
-    assert repo.states[0][2] == w._fixed_str(batch["commit_sha"])
-    assert repo.states_at[0][1] == datetime.fromtimestamp(build_start, tz=UTC).replace(tzinfo=None)
-
-
-@pytest.mark.asyncio
-async def test_a_delta_without_indexed_at_writes_the_apply_time(monkeypatch) -> None:
-    """An older delta carries no indexed_at; the watermark keeps the apply
-    time (the apply is the freshest signal it has)."""
-    batch = _batch("code-x", "b1")
-    batch["producer"] = "scip-python"
-    repo = _Repo([batch])
-    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
-    import server.code.app.index.scip_delta as sd
-
-    monkeypatch.setattr(
-        sd.ScipDelta,
-        "model_validate_json",
-        classmethod(lambda cls, payload: SimpleNamespace(delta_version=1, indexed_at=0)),
-    )
-
-    async def fake_apply(repo_, org, ns, delta, **_):
-        return SimpleNamespace(files=0, symbols_new=0, edges_new=0)
-
-    monkeypatch.setattr(sd, "apply_delta", fake_apply)
-    result = w.CodeScipApplyResult()
-    await w._run(result)
-    assert result.batches_applied == 1
-    assert repo.states_at[0][1] is None  # no indexed_at: the apply time stands
+    assert repo.states == [("code-jvm", "scip_commit_jvm", "c" * 40)]
+    assert repo.states_at == [
+        ("scip_commit_jvm", datetime.fromtimestamp(reached, tz=UTC).replace(tzinfo=None))
+    ]
