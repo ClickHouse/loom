@@ -4,11 +4,11 @@ same code.
 A call names files, symbols or a diff. The rows are written first, then read back with
 every other run's rows on the same keys, so of two runs that write the same file at the
 same moment at least one sees the other
-(docs/architecture/run-coordination.md#intents-and-overlaps). A
-row is keyed by the file's repository: a caller's file in another repository of the run's
-repository group is keyed by that repository. What the code index adds (the definitions a
-diff touches, their callers, the files changed on trunk) is optional: each read has its
-own deadline, and a read that misses it answers without that part.
+(docs/architecture/run-coordination.md#intents-and-overlaps). A row is keyed by the
+file's repository: a caller's file in another repository of the run's repository group
+is keyed by that repository. What the code index adds (the definitions a diff touches,
+their callers, the files changed on trunk) is optional: each read has its own deadline,
+and a read that misses it answers without that part.
 """
 
 from __future__ import annotations
@@ -53,6 +53,7 @@ from server.tasks.domain.intents import (
     RepoPath,
     classify,
     excluded,
+    from_code_index,
     normal_path,
     normal_symbol,
     rank,
@@ -150,6 +151,7 @@ async def handle_run_intent(input: RunIntentInput) -> RunIntentOutput:
             caller=caller,
             person=str((stored or {}).get("actor") or "") or caller.actor,
             started=to_naive_utc((stored or {}).get("started_at") or run.get("started_at")),
+            indexed=bool(code_ns),
         )
         if trunk is not None:
             out.changed_on_trunk = [TrunkChange(**c) for c in await trunk]
@@ -324,11 +326,14 @@ async def _overlaps(
     caller: RunCaller,
     person: str,
     started: datetime | None,
+    indexed: bool,
 ) -> tuple[list[Overlap], bool]:
     """The overlaps of run `(ns, run_id)`'s `rows` with other live runs the caller may
     see, the closest first, at most `OVERLAPS`, and whether the overlap read was cut.
     Another run of `person` (this run's person) on the same branch that is silent since
-    `started` is left out (`_quiet_twin`)."""
+    `started` is left out (`_quiet_twin`). Unless the caller reads the repository's code
+    index (`indexed`), the rows only a read of that index writes are left out: any of
+    them would show that the repository is indexed."""
     if not rows:
         return [], False
     # The files `classify` matches: each row's own (repo_id, path).
@@ -343,6 +348,8 @@ async def _overlaps(
         )
     if cut:
         degradations.partial("run_intent", "overlap_rows_cut")
+    if not indexed:
+        found = [r for r in found if not from_code_index(str(r["kind"]), str(r["path"]))]
     hits = [_hit(r) for r in found]
     pairs = classify(intent.mine, hits)
     if not pairs:

@@ -198,7 +198,7 @@ Replay one run: goal, status, final response, the memories it relied on, the mem
 | `checks` | `list[CheckSummaryView]` | Each check name the run reported, by name, with its newest result and streak; empty when the checks cannot be read (`run_get: checks_failed` in `degraded`). |
 | `check_runs` | `list[CheckRowView]` | The run's newest checks, at most 200, newest first. |
 | `intents` | `list[IntentView]` | What the run reported changing in its repository (run.intent), the most recently reported first, at most 500. |
-| `intents_expired` | `bool` | True when the run began more than 30 days ago and lists no intents: they expired. |
+| `intents_expired` | `bool` | True when the run's live state names a repository, the run began more than 30 days ago, longer than intents are kept, and it lists none: any it reported have expired. |
 
 ## `run.grade`
 

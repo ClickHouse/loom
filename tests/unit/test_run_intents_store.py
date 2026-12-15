@@ -117,6 +117,41 @@ async def test_repeated_reports_merge_into_their_key(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_two_principals_reports_of_one_key_read_as_one(tmp_path: Path) -> None:
+    """A service run's key reported by two principals stays two rows through a merge,
+    and both reads answer it once: the earliest first report, the latest last one, and
+    the summary seen last."""
+    ch = await _kept(tmp_path, _state("mine"), _state("svc"))
+    late = naive_utc_now_ms().replace(microsecond=0) - timedelta(minutes=5)
+    early = late - timedelta(minutes=30)
+    for actor, summary, at in (
+        ("human:ben@x.io", "plan B", late),
+        ("process:orch", "plan A", early),
+    ):
+        await store.insert(
+            ch,
+            [
+                _intent(
+                    "svc",
+                    "src/a.py",
+                    source="declared",
+                    actor=actor,
+                    summary=summary,
+                    first_seen=at,
+                    last_seen=at,
+                )
+            ],
+        )
+    await ch.execute("OPTIMIZE TABLE loom.run_intents FINAL")
+    assert len(await ch.query_all("SELECT actor FROM loom.run_intents")) == 2
+    (listed,) = await store.for_run(ch, ORG, REPO, NS, "svc")
+    assert (listed["path"], listed["seen_first"], listed["seen_last"]) == ("src/a.py", early, late)
+    (hit,), cut = await _hits(ch)
+    assert not cut
+    assert (hit["run_id"], hit["o_summary"], hit["seen_last"]) == ("svc", "plan B", late)
+
+
+@pytest.mark.asyncio
 async def test_the_overlap_read_returns_other_live_runs_on_the_bound_keys(
     tmp_path: Path,
 ) -> None:

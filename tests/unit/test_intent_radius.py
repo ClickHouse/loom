@@ -180,8 +180,8 @@ def pr_history(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
     """PR history on; the mirror's coverage records what it is asked."""
     coverage: list[tuple[Any, ...]] = []
 
-    async def mirror(cfg: Any, *, clone: bool) -> tuple[str, int]:
-        return "/mirror.git", 0
+    async def mirror(cfg: Any, *, clone: bool) -> tuple[str, str]:
+        return "/mirror.git", ""
 
     async def covered(*args: Any) -> dict[str, Any]:
         coverage.append(args)
@@ -245,4 +245,4 @@ async def test_a_base_the_ledger_does_not_hold_falls_to_the_mirror(
     got = await radius.trunk_changes("o", APP, "a" * 40, ["src/a.py"])
     assert got == [{"path": "src/a.py", "pr_number": 0, "merged_at": ""}]
     assert ledger.windows == []
-    assert pr_history == [("/mirror.git", "a" * 40, "f" * 40, [], ["src/a.py"], 0)]
+    assert pr_history == [("/mirror.git", "a" * 40, "f" * 40, [], ["src/a.py"], "")]

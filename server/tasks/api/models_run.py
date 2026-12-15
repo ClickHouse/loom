@@ -886,7 +886,8 @@ class RunGetOutput(BaseModel):
     # What the run reported changing in its repository (run.intent), the most recently
     # reported first, at most 500.
     intents: list[IntentView] = Field(default_factory=list)
-    # True when the run began more than 30 days ago and lists no intents: they expired.
+    # True when the run's live state names a repository, the run began more than 30 days
+    # ago, longer than intents are kept, and it lists none: any it reported have expired.
     intents_expired: bool = False
 
 

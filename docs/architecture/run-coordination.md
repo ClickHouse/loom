@@ -509,7 +509,10 @@ record version it reads.
 6. It classifies each row against the call's own (`classify`), keeps the overlaps with
    live runs, drops the caller's own quiet twin, keeps the runs of namespaces the caller
    reads (`row_reach` at the viewer role, `_readable`), ranks them (`rank`) and answers the
-   first 20.
+   first 20. On a `repo_not_indexed` call it first drops the rows that only a read of the
+   code index writes (`from_code_index`): another run's radius rows and its symbols
+   placed at their files. Any of them would show the caller that the repository is
+   indexed.
 
 A token narrowed below the namespace (`read_scope`, `read_user_id`) is refused the op at
 admission (403, `honours_read_scope`): `run.intent` is in neither `SCOPED_OPS` nor
@@ -587,7 +590,9 @@ and a call's own symbol without a file binds no file to the path statement. So w
 stores `pkg.Foo` with no file (it cannot read the repository's code namespace, or its
 radius read missed the deadline) and another stores `pkg.Foo` at its definition file, the
 second run's call reads the first run's row, and the first run's call reads the second's
-only when it also names that file. Reading every row of a name would need a second
+only when it also names that file and reads the code namespace. Without that read the
+row is dropped, and only a path row of the second run on the file meets it, as
+`same_path`. Reading every row of a name would need a second
 statement on `symbol` alone, which is not a key prefix.
 
 A call writes at most 200 path rows, 250 symbol rows and 500 radius rows (`PATH_ROWS`,
@@ -598,8 +603,8 @@ carries the run's identity tuple from its `agent_runs` row, the caller's princip
 cut to 200 characters and checked against the namespace's blacklist as a run's other texts
 are (`masked`). `run.get` lists a run's intents in the repository of its live state
 (`for_run`: the repository prefix, then the `run_id` bloom index), at most 500, and
-`intents_expired` says that a run begun more than 30 days ago lists none because they
-expired.
+`intents_expired` says that a run whose live state names a repository, begun more than
+30 days ago, lists none: any intents it reported have expired.
 
 `settings.run_intent_hook_enabled` is advertised in `GET /v1/health` as
 `run_intent_hook`, for a coding plugin to read at session start and call `run.intent`

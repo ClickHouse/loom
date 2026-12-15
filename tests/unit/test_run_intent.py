@@ -480,11 +480,25 @@ async def test_trunk_changes_answer_a_declared_call_of_a_code_index_reader(
 async def test_an_unreadable_code_index_answers_as_an_unindexed_repository(
     world: _World,
 ) -> None:
+    """No read of the index is made, and the other runs' rows that only such a read
+    writes (a caller of their symbol in my file, their symbol placed in my file) are not
+    answered: either would show that the repository is indexed."""
     world.code_ns = ""
+    world.other(
+        "r2",
+        _hit("r2", "src/a.py", "pkg.render", "radius"),
+        _hit("r2", "src/a.py", "pkg.f", "symbol"),
+    )
+    world.other("r3", _hit("r3", "src/a.py"), _hit("r3", "", "pkg.f", "symbol"))
     out = await _call(paths=["src/a.py"], symbols=["pkg.f"], diff="--- a/x\n")
     assert (out.cause, out.recorded) == ("repo_not_indexed", 2)
     assert world.radius_calls == []
     assert world.keys() == [(REPO, "src/a.py", "", "path"), (REPO, "", "pkg.f", "symbol")]
+    got = sorted((o.run_id, o.kind, o.direction, o.path, o.symbol) for o in out.overlaps)
+    assert got == [
+        ("r3", "same_path", "", "src/a.py", ""),
+        ("r3", "same_symbol", "", "", "pkg.f"),
+    ]
 
 
 @pytest.mark.asyncio

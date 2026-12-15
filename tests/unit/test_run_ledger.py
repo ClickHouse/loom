@@ -1025,8 +1025,26 @@ def test_get_lists_the_runs_intents_in_its_repository(env, monkeypatch) -> None:
     assert asked == [("o", "aaaaaaaaaa", "n", "r1")]
 
 
-@pytest.mark.parametrize(("days", "expired"), [(40, True), (1, False)])
-def test_a_run_older_than_its_intents_says_they_expired(env, days: int, expired: bool) -> None:
+@pytest.mark.parametrize(
+    ("days", "repo_id", "expired"),
+    [(40, "aaaaaaaaaa", True), (1, "aaaaaaaaaa", False), (40, "", False)],
+    ids=["older", "younger", "no-repository"],
+)
+def test_a_run_older_than_its_intents_says_they_expired(
+    env, monkeypatch, days: int, repo_id: str, expired: bool
+) -> None:
+    """run.get lists no intents of a run whose state names no repository, so none of
+    them reads as expired."""
+    from server.tasks.app import run_progress
+
+    async def state(ch: Any, org: str, ns: str, run_id: str) -> dict[str, Any]:
+        return {"repo_id": repo_id, "actor": ""}
+
+    async def for_run(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(run_progress.state_store, "fetch_state", state)
+    monkeypatch.setattr(run_progress.intent_store, "for_run", for_run)
     started = naive_utc_now_ms() - timedelta(days=days)
     out = _get_with(env, _run_row(started_at=started), cost=0.0)
     assert out.intents == [] and out.intents_expired is expired

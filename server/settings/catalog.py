@@ -8016,6 +8016,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # recalled, concurrent; then its cost.
     "run.get": 400,
     "run.grade": 800,
+    # Two point reads with sequential consistency (the run row and its live state), one
+    # batched insert, then two concurrent overlap reads with sequential consistency over
+    # the repository's leading key and the live state of the runs holding rows on those
+    # keys; the code-index reads stop at their own 0.38 s deadline.
+    "run.intent": 400,
     "run.list": 200,
     # Two point reads with sequential consistency (the run row and its live state,
     # concurrent; two Keeper transactions each); with checks, one count of the run's check
@@ -8023,11 +8028,6 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # replicated and its own Keeper, p99 was 127 ms at 50 reports a second on one namespace
     # and 361 ms at 250 a second over ten (bench/run_coordination_seed.py --progress-rate).
     "run.progress": 400,
-    # Two point reads with sequential consistency (the run row and its live state), one
-    # batched insert, then two concurrent overlap reads with sequential consistency over
-    # the repository's leading key and the live state of the runs holding rows on those
-    # keys; the code-index reads stop at their own 0.38 s deadline.
-    "run.intent": 400,
     # Without `include_content`: one point read, one keyed read of whether receipts were
     # kept when the run began, and one grouped read by the run_id index over the run's
     # namespace and the others the call names (up to 101). A call with `include_content`

@@ -15,6 +15,7 @@ from server.tasks.domain.intents import (
     OverlapPair,
     classify,
     excluded,
+    from_code_index,
     normal_path,
     normal_symbol,
     rank,
@@ -86,6 +87,21 @@ def test_lockfiles_generated_and_vendored_files_are_excluded(path: str, want: bo
         return p.startswith("vendor/")
 
     assert excluded(path, generated=generated, vendored=vendored) is want
+
+
+@pytest.mark.parametrize(
+    ("kind", "path", "want"),
+    [
+        ("radius", "src/a.py", True),
+        ("symbol", "src/a.py", True),
+        ("symbol", "", False),
+        ("path", "src/a.py", False),
+    ],
+)
+def test_callers_and_placed_symbols_come_only_from_the_code_index(
+    kind: str, path: str, want: bool
+) -> None:
+    assert from_code_index(kind, path) is want
 
 
 @pytest.mark.parametrize("name", sorted(LOCKFILES))

@@ -721,7 +721,8 @@ async def run_story(ch: Any, run: RunLedgerRow, input: RunGetInput) -> RunStory:
     state, own, intents = live.result()
     requirements = _stored(_REQUIREMENTS, run.get("requirements"), [])
     covered = coverage((r.id for r in requirements), found.summaries)
-    # Not when a read failed: a failed read says nothing of their expiry.
+    # Not when a read failed or the state names no repository: neither says anything of
+    # their expiry.
     started = to_naive_utc(run.get("started_at"))
     kept_from = naive_utc_now_ms() - INTENTS_KEPT
     expired = intents == [] and started is not None and started < kept_from
@@ -744,7 +745,8 @@ async def _live(
     """The live state of the run `run`, computed with its `checks` once they are read,
     whether it is the caller's own, and its intents in the repository its state names,
     from one read of the state. An MCP session's run and a curator's have no live state
-    and record no intents: None for both. Intents that could not be read are None too."""
+    and record no intents: None for both. Intents that could not be read, or of a run
+    whose state names no repository, are None too: none of them can have expired."""
     if is_reserved_run_id(str(run["run_id"])):
         return None, False, None
     org, ns, run_id = str(run["org"]), str(run["namespace"]), str(run["run_id"])
@@ -756,9 +758,9 @@ async def _live(
     return _view(run, stored, (await checks).summaries), own, intents
 
 
-async def _intents(ch: Any, run: RunLedgerRow, repo_id: str) -> list[IntentView]:
+async def _intents(ch: Any, run: RunLedgerRow, repo_id: str) -> list[IntentView] | None:
     if not repo_id:
-        return []
+        return None
     rows = await intent_store.for_run(
         ch, str(run["org"]), repo_id, str(run["namespace"]), str(run["run_id"])
     )

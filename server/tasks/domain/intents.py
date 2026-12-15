@@ -99,6 +99,13 @@ def excluded(
     return posixpath.basename(path) in LOCKFILES or generated(path) or vendored(path)
 
 
+def from_code_index(kind: str, path: str) -> bool:
+    """Whether only a read of the code index writes a row of `kind` at `path`: a radius
+    row (a file that calls a symbol the run changes), or a symbol row at its definition
+    file. A run that cannot read the code index writes neither."""
+    return kind == "radius" or (kind == "symbol" and bool(path))
+
+
 RepoPath = tuple[str, str]  # (repo_id, path)
 RepoSymbol = tuple[str, str]  # (repo_id, qualified name)
 

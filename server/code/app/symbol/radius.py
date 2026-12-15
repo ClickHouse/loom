@@ -74,17 +74,14 @@ async def intent_radius(
         }
         for name in symbols:
             touched.setdefault(name, defined.get(name, ""))
-    seed = list(dict.fromkeys(seed))
-    callers, capped = await _callers(repo, org, code_ns, seed, caller_limit)
     names = [name for name in touched if name]
-    members = await _member_namespaces(org, code_ns)
-    if members and names:
-        done = await asyncio.gather(
-            *(_member_callers(repo, org, m, names, caller_limit) for m in members)
-        )
-        for rows, cut in done:
-            callers += rows
-            capped = capped or cut
+    # The members' reads need none of the run's own: under the caller's deadline a late
+    # read loses the whole radius, so neither waits for the other.
+    (callers, capped), (theirs, cut) = await asyncio.gather(
+        _callers(repo, org, code_ns, list(dict.fromkeys(seed)), caller_limit),
+        _group_callers(repo, org, code_ns, names, caller_limit),
+    )
+    callers, capped = callers + theirs, capped or cut
     if len(callers) > caller_limit:
         callers, capped = callers[:caller_limit], True
     return Radius(list(touched.items()), callers, capped)
@@ -105,6 +102,19 @@ async def _callers(
         if r.get("path") and r.get("to_qualified_name")
     )
     return list(out), capped
+
+
+async def _group_callers(
+    repo: CodeRepo, org: str, code_ns: str, names: list[str], limit: int
+) -> tuple[list[tuple[str, str, str]], bool]:
+    """`names`' direct callers in the other members of the groups holding `code_ns` that
+    the caller reads, each member's of its own definitions of the names, in member
+    order."""
+    if not names:
+        return [], False
+    members = await _member_namespaces(org, code_ns)
+    done = await asyncio.gather(*(_member_callers(repo, org, m, names, limit) for m in members))
+    return [c for rows, _ in done for c in rows], any(cut for _, cut in done)
 
 
 async def _member_namespaces(org: str, code_ns: str) -> list[str]:
