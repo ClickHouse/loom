@@ -611,8 +611,8 @@ read-your-writes alike.
 
 `leases (name)` takes the lease and claim keys of `loom._migration_lock`: in Postgres mode
 every lease and claim `server/core/leases.py` takes but `keeper_holding`'s is a row, the
-provider configuration lock (`server/insights/store/provider_lock.py`) among them. These
-keys stay in the KeeperMap in both modes: the boot migrator's and the workers supervisor's
+provider configuration lock (`server/insights/store/provider_lock.py`) among them. Other
+keys stay in the KeeperMap: the boot migrator's and the workers supervisor's
 (`server/core/schema/migrate_lease.py`), the storage authority's first-boot claim, which a
 replica configured for either authority contends for (`leases.keeper_holding`), the key a
 request writes to prove `knowledge_mirror_latch` absent
@@ -954,7 +954,7 @@ deletion names its table here too (`tests/unit/test_storage_layout_rows.py`).
 | `namespace_write_keys` (KeeperMap), `namespace_write_marks`                                                                    | Postgres `write_marks (org, namespace, surface)`                                                                                                                                                                                                                              | none                                                                                                                                                                                                                                                                                                       |
 | `graph_projections` (KeeperMap)                                                                                                | Postgres `graph_inflight`, `graph_writes`                                                                                                                                                                                                                                     | none; moved ahead of the waves ([rolling upgrades](rolling-upgrades.md), rule 246)                                                                                                                                                                                                                         |
 | KeeperMap `task_leases`, `agent_run_claims`                                                                                    | columns and keys of the rows they guard                                                                                                                                                                                                                                       | none                                                                                                                                                                                                                                                                                                       |
-| the keys of `_migration_lock` but those that stay in the KeeperMap ([leases](#leases))                                         | `leases`                                                                                                                                                                                                                                                                      | none; moved ahead of the waves                                                                                                                                                                                                                                                                             |
+| the keys of `_migration_lock` but those that stay in the KeeperMap ([leases](#leases))                                         | Postgres `leases`                                                                                                                                                                                                                                                             | none; moved ahead of the waves                                                                                                                                                                                                                                                                             |
 | `knowledge_ingest_cancels`                                                                                                     | deleted: replaced by `knowledge_jobs.cancel_requested_at`                                                                                                                                                                                                                     | retires by rolling-upgrades rule 8                                                                                                                                                                                                                                                                         |
 
 Checked and kept: `memory` against `memory_embeddings` (`memory` is about 91 B per row
@@ -1618,9 +1618,9 @@ requirement below; the first wave's pull request is reviewed on them all:
    flipped and has the refusing views, the shape of an upgraded deployment.
 
 The nonce key `cell-probe` the `loom cell` commands write ([cells](cells.md)) proves the
-ClickHouse service is the cell's own and live, so it stays in KeeperMap in both modes with
-the other keys [leases](#leases) names, and a ClickHouse-only deployment keeps every key
-there. `_migration_lock` stays a KeeperMap table, checked at boot (`require_keeper` in
+ClickHouse service is the cell's own and live, so it stays in KeeperMap with the other keys
+[leases](#leases) names, and a ClickHouse-only deployment keeps every key there.
+`_migration_lock` stays a KeeperMap table, checked at boot (`require_keeper` in
 `server/boot.py`) and by `loom doctor`, and `run_pass` in `server/workers/keeper_sweep.py`
 sweeps its dead keys in both modes and, in Postgres mode, the dead `loom.leases` rows too.
 `idempotency` does not move: under the Postgres authority every idempotent write op records
