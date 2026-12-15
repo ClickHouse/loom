@@ -49,6 +49,25 @@ COMPUTED_TARGETS = {
         "a chunk table's own rows rewritten as tombstones: every column, the stamps "
         "included, comes from the source row"
     ),
+    ("server/code/store/index/store_reclaim.py", "copy_member_out"): (
+        "a code index table's rows copied from the store into the member's own namespace: "
+        "every column, the stamps included, comes from the source row"
+    ),
+    ("server/code/store/index/store_reclaim.py", "recompute_store_stats"): (
+        "the store's lexical statistics: counts of terms, no row of a stamped table"
+    ),
+    ("server/code/store/index/store_publish.py", "publish_store_rows"): (
+        "a code index table's rows copied into the repository's store: every column, the "
+        "stamps included, comes from the source row"
+    ),
+    ("server/code/store/index/store_publish.py", "publish_member_rows"): (
+        "the member rows of a code store: names and lines of rows the member holds, no "
+        "content and no stamp column"
+    ),
+    ("server/code/store/index/store_publish.py", "publish_member_tombstones"): (
+        "the member rows of a code store rewritten as tombstones: every column comes from "
+        "the source row"
+    ),
     ("server/core/ch.py", "_fenced_statement"): "ch.insert's own statement, rows stamped",
     ("server/core/chdb.py", "_command_with"): "the embedded client under ch.insert",
     ("server/core/chdb.py", "_fenced_insert"): "the embedded client under ch.insert",

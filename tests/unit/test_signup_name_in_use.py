@@ -205,6 +205,15 @@ needs_clickhouse = pytest.mark.skipif(
 )
 
 
+def _ddl(table: str) -> str:
+    """The table as schema.sql defines it; a KeeperMap table (the store keys) as a plain table,
+    which clickhouse-local, with no Keeper, can hold."""
+    return clickhouse_local.ddl(table).replace(
+        "ENGINE = KeeperMap('/loom/control_state')\nPRIMARY KEY key",
+        "ENGINE = MergeTree\nORDER BY key",
+    )
+
+
 def _local_ch(*rows: str) -> clickhouse_local.LocalCH:
     """Every table the check reads, as schema.sql defines it, plus `rows`."""
     tables = [
@@ -214,7 +223,7 @@ def _local_ch(*rows: str) -> clickhouse_local.LocalCH:
     return clickhouse_local.LocalCH(
         *clickhouse_local.EMBEDDINGS[:1],
         "SET allow_suspicious_codecs = 1",
-        *map(clickhouse_local.ddl, tables),
+        *map(_ddl, tables),
         *rows,
     )
 
@@ -250,6 +259,92 @@ def test_a_memory_row_marks_the_name_in_use_in_its_org_only() -> None:
 def test_a_live_grant_marks_the_name_in_use_and_a_revoked_one_does_not() -> None:
     assert _in_use(_local_ch(_grant("kim", 1)))
     assert not _in_use(_local_ch(_grant("kim", 1), _grant("kim", 2, revoked=True)))
+
+
+def _member(active: bool) -> str:
+    body = (
+        '{"org": "dev", "repository": {"namespace": "crs-r", "active": true}, "members":'
+        f' {{"team": {{"repository": "crs-r", "store": "crs-r", "active": {str(active).lower()}}}}}}}'
+    )
+    return (
+        "INSERT INTO loom.control_state (key, rev, by, gen, body) VALUES"
+        f" ('code_store/dev:r', 1, 'w', 'g', '{body}')"
+    )
+
+
+@needs_clickhouse
+def test_a_live_store_membership_marks_the_name_in_use_and_a_forgotten_one_does_not() -> None:
+    """A member row routes the name's chunk reads to a store, so a new owner of the name
+    would be read through the earlier owner's."""
+    assert _in_use(_local_ch(_member(True)))
+    assert not _in_use(_local_ch(_member(False)))
+
+
+@pytest.mark.parametrize(
+    ("docs", "in_use"),
+    [
+        ([{"org": "dev", "members": {"team": {"repository": "crs-r", "active": True}}}], True),
+        ([{"org": "dev", "members": {"team": {"repository": "crs-r", "active": False}}}], False),
+        ([{"org": "elsewhere", "members": {"team": {"active": True}}}], False),
+        ([{"org": "dev", "members": {"other": {"active": True}}}], False),
+        ([], False),
+    ],
+)
+def test_under_the_postgres_authority_a_store_membership_is_read_from_the_control_backend(
+    monkeypatch: pytest.MonkeyPatch, docs: list[dict[str, Any]], in_use: bool
+) -> None:
+    """Under the Postgres authority a store's document is a row of that backend, not of
+    the ClickHouse table of the same name: the census asks the backend for the
+    `code_store/` keys and leaves the ClickHouse branch of `loom.control_state` out."""
+    from server.core import pg
+    from server.core.control_state import Versioned
+
+    class _Backend:
+        def __init__(self) -> None:
+            self.prefixes: list[str] = []
+
+        async def read_prefix(self, prefix: str) -> list[Versioned]:
+            self.prefixes.append(prefix)
+            return [
+                Versioned(f"code_store/dev:{i}", 1, "g", "w", body) for i, body in enumerate(docs)
+            ]
+
+    class _CH:
+        def __init__(self) -> None:
+            self.statements: list[str] = []
+
+        async def query_one(self, sql: str, params: Any = None) -> Any:
+            self.statements.append(sql)
+            return None
+
+    backend, ch = _Backend(), _CH()
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(namespace_census, "control_state", lambda: backend)
+    assert asyncio.run(namespace_census.in_use("dev", "team", [], ch=ch)) is in_use  # type: ignore[arg-type]
+    assert backend.prefixes == ["code_store/"]
+    assert all("loom.control_state" not in s for s in ch.statements), (
+        "the ClickHouse table of that name holds no store document under this authority"
+    )
+
+
+def test_under_the_clickhouse_authority_a_store_membership_is_read_from_the_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ClickHouse authority keeps the SQL branch of `loom.control_state`; the backend
+    is never asked for it."""
+    from server.core import pg
+
+    def _backend() -> Any:
+        raise AssertionError("the ClickHouse authority reads the table, not the backend")
+
+    class _CH:
+        async def query_one(self, sql: str, params: Any = None) -> Any:
+            assert "loom.control_state" in sql
+            return {"in_use": 1}
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(namespace_census, "control_state", _backend)
+    assert asyncio.run(namespace_census.in_use("dev", "team", [], ch=_CH()))  # type: ignore[arg-type]
 
 
 @needs_clickhouse
@@ -325,6 +420,8 @@ def test_every_table_the_lookup_reads_is_ordered_by_org_and_namespace() -> None:
         "loom.erasure_requests": "org, scope_type, scope_value",
     }
     for table in [*namespace_tables(), *namespace_census.STATE_TABLES]:
+        if table == "loom.control_state":
+            continue  # a key per subject: its members are read from the key's value
         body = schema.split(f"CREATE TABLE IF NOT EXISTS {table}\n", 1)[1].split(";", 1)[0]
         if table in projected:
             keys = re.findall(r"PROJECTION \w+\s+\(\s+SELECT[^)]*?ORDER BY\s+([^)]*)\)", body)

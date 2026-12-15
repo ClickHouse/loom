@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from server.code.app.index import retire
+from server.code.app.index.store_control.keeper import membership
 from server.erasure.app import saga_steps
 from server.erasure.store import census as erasure_census
 from server.erasure.store import mutations as erasure_mutations
@@ -65,7 +66,7 @@ def _schema_code_tables_keyed_by_namespace() -> set[str]:
         cols = set(re.findall(r"^\s*`(\w+)`", body, re.M))
         if {"org", "namespace"} <= cols:
             out.add(f"loom.{name}")
-    return out - retire.KEEP_TABLES - {"loom.code_repos"}
+    return out - retire.KEEP_TABLES - retire.REGISTRY_TABLES
 
 
 def test_the_step_purges_every_code_table_the_schema_keys_by_namespace() -> None:
@@ -189,7 +190,11 @@ def test_the_saga_step_reads_the_code_tables_through_retire(monkeypatch) -> None
         )
         return 7
 
+    async def no_succession(org, namespace, **_kw):
+        return 0  # the handover of a trunk reads the store registry: its own tests
+
     monkeypatch.setattr(memory_steps, "purge_code_index_by_namespace", fake_purge)
+    monkeypatch.setattr(membership, "succeed_trunk", no_succession)
     assert asyncio.run(saga_steps._step_purge_code_index_by_ns("o", "ns")) == 7
     assert seen == {
         "org": "o",

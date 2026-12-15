@@ -13,6 +13,16 @@ from server.code.app import backport as code_backport
 from server.code.app import search_fanout as fanout
 
 
+@pytest.fixture(autouse=True)
+def _published(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No first index in flight: `common.seeding` reads index state."""
+
+    async def seeding(org: str, ns: str) -> bool:
+        return False
+
+    monkeypatch.setattr("server.code.app.common.seeding", seeding)
+
+
 def _patch_readable(monkeypatch: pytest.MonkeyPatch, readable: set[str]) -> None:
     async def row_reach(org: str, ns: str, role: object) -> bool:
         return ns in readable

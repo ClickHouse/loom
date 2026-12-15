@@ -12,6 +12,7 @@ from server.code.app.search import handler
 from server.code.app.search.state import CodeSearchResult
 from server.code.domain.deadline import Budget
 from server.code.domain.units import CodeUnit
+from server.core.errors import IndexingError
 from server.transport.code_lean import lean_code
 from server.transport.lean_results import lean
 from tests.unit import test_code_search_deadline as search_fixture
@@ -55,6 +56,33 @@ def test_an_outage_abstention_keeps_its_warning(monkeypatch: pytest.MonkeyPatch)
     assert shaped["partial"] is True
     assert shaped["partial_reason"] == "retrieval unavailable: vector"
     assert "health" in shaped["note"]
+
+
+class _IndexingLexical(search_fixture._HandlerRepo):
+    """A member whose shared store this process cannot read: the chunk scan itself
+    refuses the read (`content_store.ChunkSource` -> IndexingError)."""
+
+    async def lexical_search_chunks(self, *args: Any, **kwargs: Any) -> Any:
+        raise IndexingError("this branch's index is being moved; retry shortly")
+
+
+class _IndexingVector(search_fixture._HandlerRepo):
+    async def vector_search_chunks(self, *args: Any, **kwargs: Any) -> Any:
+        raise IndexingError("this branch's index is being moved; retry shortly")
+
+
+@pytest.mark.parametrize("repo_type", [_IndexingLexical, _IndexingVector])
+def test_an_indexing_refusal_is_not_an_empty_search(
+    monkeypatch: pytest.MonkeyPatch, repo_type: Any
+) -> None:
+    """`code.grep` answers this namespace 503 INDEXING. Search must answer the same
+    state the same way: the error taxonomy says "retry later, never an empty result"
+    (`server/core/errors.py`, IndexingError), so a refused chunk read is the answer,
+    not a leg to degrade past."""
+    with pytest.raises(IndexingError) as refused:
+        search_fixture._handle(monkeypatch, repo_type(vector_s=0.0))
+    assert refused.value.code == "INDEXING" and refused.value.status_code == 503
+    assert refused.value.to_detail()["retry_after_s"] == 60
 
 
 def test_failed_retrieval_and_a_deadline_are_both_disclosed() -> None:

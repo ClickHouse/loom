@@ -68,3 +68,8 @@ def test_blame_ledger_reads_the_trunk_of_a_main_repository(
     )
     assert ok and rows == [] and skipped == []
     assert asked == [("code-app-2-1", "2.1"), ("code-app", "main")]
+
+
+@pytest.fixture(autouse=True)
+def _first_index_published(no_first_index_in_flight: None) -> None:
+    """The fan-out asks whether a namespace is on its first index (`common.seeding`)."""

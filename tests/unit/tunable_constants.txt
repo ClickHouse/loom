@@ -281,7 +281,7 @@ server/erasure/store/mutations.py::_MUTATION_FIRST_SEEN_GRACE_S
 server/erasure/store/mutations.py::_MUTATION_POLL_S
 server/erasure/store/mutations.py::_MUTATION_POLL_SLOW_AFTER_S
 server/erasure/store/mutations.py::_MUTATION_POLL_SLOW_S
-server/identity/app/namespace_classification.py::_TTL_S
+server/identity/app/namespace_classification.py::TTL_S
 server/identity/app/namespace_kinds.py::_TTL_S
 server/identity/app/namespace_visibility.py::_TTL_S
 server/identity/domain/policy_rules.py::MAX_LEAVES_PER_RULE

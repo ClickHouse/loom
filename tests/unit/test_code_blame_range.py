@@ -1205,3 +1205,8 @@ async def test_a_namespace_no_entry_indexes_reads_no_mirror(wired, monkeypatch, 
         CodeBlameRangeInput(stage="last_touched", org=ORG, namespace=NS, **window)
     )
     assert out.window["error"] == "" and out.candidates and set(dirs) == {GIT}
+
+
+@pytest.fixture(autouse=True)
+def _first_index_published(no_first_index_in_flight: None) -> None:
+    """The fan-out asks whether a namespace is on its first index (`common.seeding`)."""

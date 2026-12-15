@@ -10,6 +10,8 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
+import pytest
+
 from server.code.api.models_symbol import CodeSymbolInput
 from server.code.app.symbol import symbol as h
 from server.observability import degradations
@@ -17,8 +19,12 @@ from server.observability import degradations
 
 def _cfgs(deps: tuple[str, ...]) -> list[Any]:
     return [
-        SimpleNamespace(org="clickhouse", namespace="code-lumen", depends_on=deps),
-        SimpleNamespace(org="clickhouse", namespace="code-weave", depends_on=()),
+        SimpleNamespace(
+            org="clickhouse", namespace="code-lumen", depends_on=deps, store_member=False
+        ),
+        SimpleNamespace(
+            org="clickhouse", namespace="code-weave", depends_on=(), store_member=False
+        ),
     ]
 
 
@@ -115,3 +121,8 @@ def test_a_dependency_whose_grant_could_not_be_read_is_noted_unnamed() -> None:
     out, calls = _run("weave::x", deps=("code-weave", "code-secret"), unverified=("code-secret",))
     assert calls[0][0] == ["code-weave"]
     assert degradations.current() == ["identity: dependency_unverified"]
+
+
+@pytest.fixture(autouse=True)
+def _first_index_published(no_first_index_in_flight: None) -> None:
+    """The fan-out asks whether a namespace is on its first index (`common.seeding`)."""

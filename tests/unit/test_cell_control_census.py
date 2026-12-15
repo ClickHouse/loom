@@ -209,6 +209,31 @@ GENERIC_SQL_EXCLUSIONS = {
         ("SeedCopyMixin.seed_discard", "INSERT INTO", "{t.table}"): 1,
         ("SeedCopyMixin.seed_retire_chunks", "INSERT INTO", "{table}"): 1,
     },
+    # A multi-branch repository's store: reclaiming deletes, its recomputed statistics
+    # and its intents; the eligibility move copies a member's view into its own namespace.
+    "server/code/store/index/store_reclaim.py": {
+        ("StoreReclaimMixin.reclaim_store_rows", "DELETE FROM", "{table}"): 1,
+        ("StoreReclaimMixin.delete_store_view_stats", "DELETE FROM", "{table}"): 1,
+        ("StoreReclaimMixin.recompute_store_stats", "INSERT INTO", "{TERM_DF_TABLE}"): 2,
+        ("StoreReclaimMixin.recompute_store_stats", "DELETE FROM", "{TERM_DF_TABLE}"): 1,
+        ("StoreReclaimMixin.copy_member_out", "INSERT INTO", "{table}"): 1,
+        ("StoreReclaimMixin.drop_member_rows", "DELETE FROM", "{MEMBERS_TABLE}"): 1,
+        ("StoreReclaimMixin.drop_store_member_rows", "DELETE FROM", "{MEMBERS_TABLE}"): 1,
+        ("StoreReclaimMixin.drop_store_content", "DELETE FROM", "{table}"): 1,
+        ("StoreReclaimMixin.drop_own_chunk_rows", "DELETE FROM", "{table}"): 1,
+    },
+    # The store control's statements: a process's key revisions and the writers' intents (the
+    # keys themselves are `server/core/control_state.py`'s).
+    "server/code/store/index/store_control.py": {
+        ("StoreControlStatements.delete_store_intents", "DELETE FROM", "{INTENTS_TABLE}"): 1,
+    },
+    # A pinned member's publication writes its member rows and the store's chunk rows.
+    "server/code/store/index/store_publish.py": {
+        ("StorePublishMixin.publish_member_rows", "INSERT INTO", "{MEMBERS_TABLE}"): 1,
+        ("StorePublishMixin.publish_member_tombstones", "INSERT INTO", "{MEMBERS_TABLE}"): 1,
+        ("StorePublishMixin.publish_store_rows", "INSERT INTO", "{table}"): 1,
+    },
+>>>>>>> 74a7d658e (Bring the store tests to the floor-8 contract API)
     "server/core/ch.py": {("_fenced_statement", "INSERT INTO", "{qualify(table)}"): 1},
     # Session-local external data and the embedded adapter's guarded data insert.
     "server/core/chdb.py": {

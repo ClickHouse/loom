@@ -109,14 +109,14 @@ async def test_an_access_change_on_a_page_branch_keeps_every_column(org: str) ->
     )
     after = await CodeRepo().code_repo_row(org, "code-page")
     assert before is not None and after is not None
-    changed = {"classification", "join_policy", "created_by", "updated_at", "version"}
+    changed = {"classification", "join_policy", "updated_at", "version"}
     assert {k: v for k, v in after.items() if k not in changed} == {
         k: v for k, v in before.items() if k not in changed
     }
     assert (after["row_kind"], after["classification"], after["created_by"]) == (
         "page",
         "restricted",
-        "admin",
+        "member",  # the registration's creator, not the administrator who changed access
     )
 
 
@@ -173,6 +173,7 @@ async def test_an_operator_entry_over_an_inactive_access_row_writes_a_fresh_one(
         "row_kind": "access",
         "git_proxy_identity": "",
         "base_namespace": "",
+        "store_member": 0,
         "embed_exclude": [],
         "forge": "",
         "depends_on": [],

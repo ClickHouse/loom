@@ -231,6 +231,18 @@ def _retention_clauses_name_namespaces(request: pytest.FixtureRequest) -> Iterat
     ) = before
 
 
+@pytest.fixture
+def no_first_index_in_flight(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No namespace is on its first index: `common.seeding_each` reads index state from
+    ClickHouse, which the fan-out and `readable_subset` ask of every namespace they read
+    (`common.require_published`). A test of the first-index refusal sets its own answer."""
+
+    async def _published(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        return []
+
+    monkeypatch.setattr("server.code.app.common.seeding_each", _published)
+
+
 @pytest.fixture(autouse=True)
 def _no_page_documents(request: pytest.FixtureRequest) -> Iterator[None]:
     """A `knowledge.search` page reads its hits' documents for their title, link and
@@ -1009,17 +1021,20 @@ def org_registry_unread(monkeypatch: pytest.MonkeyPatch) -> None:
 def _code_registry_read() -> Iterator[None]:
     """Every reader of the configured repositories refuses until the self-service
     registry has been read; unit tests fake that read. A test of an unread registry
-    sets `repos._registry_loaded` itself. A gate's refusal of the default namespace
+    sets `repos._registry_loaded` itself; likewise `stores._loaded`. A gate's refusal of the default namespace
     is one request's; no test inherits another's."""
     from server.code.app import common
-    from server.code.domain.index import repos
+    from server.code.domain.index import repos, stores
 
     before = repos._registry_loaded
+    stores_before = stores._loaded
     repos._registry_loaded = True
+    stores._loaded = True  # the multi-branch registry too: a namespace no store holds reads plain
     token = common._GATE_DEFAULT_REFUSED.set(None)
     yield
     common._GATE_DEFAULT_REFUSED.reset(token)
     repos._registry_loaded = before
+    stores._loaded = stores_before
 
 
 @pytest.fixture(autouse=True)

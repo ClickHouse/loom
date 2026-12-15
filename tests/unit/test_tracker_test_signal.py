@@ -771,6 +771,7 @@ async def test_a_churn_namespace_whose_grant_could_not_be_read(
     assert degradations.current() == ([] if named else ["identity: churn_unverified"])
 
 
+@pytest.mark.seeding_read
 @pytest.mark.asyncio
 async def test_a_churn_namespace_being_built_from_a_base_is_read_by_no_leg(
     monkeypatch, wired
@@ -783,7 +784,7 @@ async def test_a_churn_namespace_being_built_from_a_base_is_read_by_no_leg(
 
     monkeypatch.setattr(code_common, "seeding_among", _seeding)
     org, ns, why = await tsig._code_namespace_authorized(ORG, "code-clickhouse")
-    assert (org, ns) == (ORG, "code-clickhouse") and "being built from another branch" in why
+    assert (org, ns) == (ORG, "code-clickhouse") and "is being built (from another branch" in why
     name = "tests/queries/0_stateless/02345_keeper_session.sql"
     churn = await tsig.churn_leg(ORG, "code-clickhouse", name, days=30)
     smell = await tsig.smell_leg(ORG, "code-clickhouse", name, {})

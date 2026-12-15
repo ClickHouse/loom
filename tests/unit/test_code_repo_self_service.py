@@ -25,8 +25,11 @@ from server.code.api.models_repos import (
     CodeRepoAddInput,
     CodeRepoRemoteBranchesInput,
 )
+from server.code.app.index.store_control.keeper import lifecycle
 from server.core.errors import AuthInsufficientError, RepoQuotaError, ValidationError
 from server.operations.base import Role
+from tests.integration._store_registry import seed_registry
+from tests.unit.store_keys_fake import with_control_state
 
 # The scalar code repository these tests model (none is configured by default).
 pytestmark = pytest.mark.usefixtures("scalar_code_repo")
@@ -118,7 +121,9 @@ def test_row_to_config_is_a_registry_entry(monkeypatch: pytest.MonkeyPatch) -> N
 
     monkeypatch.setattr(settings, "code_repos_root", "var/code_repos/self")
     cfg = reg.row_to_config(_row())
+    # standard and open: joinable and store-eligible, and no right to read without a grant
     assert cfg.source == "registry" and cfg.public is True and cfg.org_readable is False
+    assert cfg.store_eligible is True
     assert cfg.git_remote == "https://github.com/acme/acme.git"
     assert cfg.git_dir == "var/code_repos/self/acme__acme.git"
     assert cfg.scip_checkout_dir.endswith(
@@ -126,6 +131,8 @@ def test_row_to_config_is_a_registry_entry(monkeypatch: pytest.MonkeyPatch) -> N
     )  # its own tree, never the operator's
     restricted = reg.row_to_config(_row(classification="restricted", join_policy="approval"))
     assert restricted.public is False and restricted.classification == "restricted"
+    assert restricted.org_readable is False and restricted.store_eligible is False
+    assert reg.row_to_config(_row(join_policy="approval")).store_eligible is False
     # a row from before the column, or with none, takes the deployment's default identity
     assert cfg.git_proxy_identity == ""
     assert reg.row_to_config(
@@ -158,12 +165,70 @@ def test_configured_repos_appends_registry_and_operator_wins(
     reg.reset_for_tests()
 
 
+def test_store_of_refuses_until_the_store_registry_is_read() -> None:
+    from server.code.domain.index import stores
+
+    stores.reset_for_tests()
+    with pytest.raises(repos.RegistryUnread):
+        stores.store_of(ORG, "code-widgets")
+    stores.set_store_rows(
+        [
+            {
+                "org": ORG,
+                "namespace": "crs-" + "a" * 24,
+                "row_kind": "repository",
+                "store": "crs-" + "a" * 24,
+                "active": True,
+            },
+            {
+                "org": ORG,
+                "namespace": "code-widgets",
+                "row_kind": "member",
+                "repository": "crs-" + "a" * 24,
+                "store": "crs-" + "a" * 24,
+                "active": True,
+            },
+            {
+                "org": ORG,
+                "namespace": "code-widgets-dev",
+                "row_kind": "member",
+                "repository": "crs-" + "a" * 24,
+                "store": "",
+                "active": True,
+            },
+            {
+                "org": ORG,
+                "namespace": "code-gone",
+                "row_kind": "member",
+                "repository": "crs-" + "a" * 24,
+                "store": "crs-" + "a" * 24,
+                "active": False,
+            },
+        ]
+    )
+    assert stores.store_of(ORG, "code-widgets") == "crs-" + "a" * 24
+    assert stores.store_of(ORG, "code-widgets-dev") == ""  # content of its own
+    assert stores.store_of(ORG, "code-gone") == "" and stores.store_of(ORG, "code-x") == ""
+    assert stores.members_of(ORG, "crs-" + "a" * 24) == ["code-widgets"]
+    stores.reset_for_tests()
+
+
+def test_the_fleet_gate_names_the_last_migration_of_the_stores() -> None:
+    from server.code.domain.index import stores
+    from server.core.paths import MIGRATIONS_DIR
+
+    assert (
+        MIGRATIONS_DIR / f"{stores.STORES_MIGRATION:03d}_code_chunk_member_doc_lines.sql"
+    ).exists()
+
+
 # --- handlers ---------------------------------------------------------------------------
 
 
 class _CH:
     def __init__(self) -> None:
         self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
+        self.executed: list[tuple[str, dict[str, Any]]] = []
         self.taken: set[str] = set()
         self.count = 0
         self.heads: dict[str, str] = {"code-clickhouse": "a" * 40}  # namespace -> git_head
@@ -193,6 +258,14 @@ class _CH:
                 for r in rows
                 if t == "loom.namespaces" and r["classification"] == "restricted"
             ]
+        if "loom.code_stores" in sql:  # the latest row per key, as FINAL reads it
+            latest = {
+                (r["org"], r["namespace"]): r
+                for t, rows in self.inserted
+                for r in rows
+                if t == "loom.code_stores"
+            }
+            return list(latest.values())
         return [
             {"active": True, **r, "classification": "standard"}
             for _t, rows in self.inserted
@@ -203,6 +276,11 @@ class _CH:
     async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
         self.inserted.append((table, rows))
 
+    async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+        # A member's keyed delete: `_create_store` clears the bindings a name re-added
+        # over an unpurged earlier incarnation kept, so its build adopts nothing.
+        self.executed.append((sql, params or {}))
+
 
 @pytest.fixture
 def plane(monkeypatch: pytest.MonkeyPatch):
@@ -210,7 +288,7 @@ def plane(monkeypatch: pytest.MonkeyPatch):
     from server.identity.store import grants as grants_repo
     from server.settings import settings
 
-    ch = _CH()
+    ch = with_control_state(_CH())
     monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
     monkeypatch.setattr(
         settings,
@@ -224,6 +302,8 @@ def plane(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(settings, "code_self_service_max_repos", 3)
     monkeypatch.setattr(settings, "jwt_secret", "unit-test-secret")
     reg.reset_for_tests()
+    # a fleet that reads stores
+    monkeypatch.setattr(lifecycle, "fleet", SimpleNamespace(require_fleet_reads_stores=AsyncMock()))
 
     async def _remote_ok(repo: str, branch: str, token: str, **_: Any) -> str:
         if token == "no-access":
@@ -239,6 +319,16 @@ def plane(monkeypatch: pytest.MonkeyPatch):
         grants.append(row)
 
     monkeypatch.setattr(grants_repo, "insert_row", _insert_grant)
+
+    async def _no_people(*_a: Any, **_k: Any) -> list[Any]:
+        return []
+
+    async def _all_ours(org: str, subjects: list[str], **_k: Any) -> set[str]:
+        return {s.lower() for s in subjects}
+
+    # No grant admits a reader outside the org rule: a store member stays eligible.
+    monkeypatch.setattr(grants_repo, "people_page", _no_people)
+    monkeypatch.setattr(grants_repo, "org_principals", _all_ours)
 
     async def _registered(cfg: Any, **_: Any) -> bool:
         ch.inserted.append(
@@ -768,6 +858,54 @@ def _link_rows(plane: Any) -> list[tuple[str, str, str, str]]:
 
     keys = (binding.OVERRIDE_KEY, binding.BRANCH_OF_KEY)
     return [r for r in plane.states if r[2] in keys]
+
+
+async def _multi_source(
+    plane: Any, *namespaces: str, share: bool = True, rho: float | None = None
+) -> str:
+    """Make `namespaces` the trunk and members of one multi-branch repository: its store
+    row and their member rows written, the registry read. A member whose `store` is empty
+    holds content of its own, as a store that does not admit it would leave it; a `rho`
+    above the admission mark keeps every member on its own content, so a branch added from
+    one copies nothing."""
+    from server.code.store.index import CodeRepo
+
+    store = "crs-" + "c" * 24
+    common = {
+        "org": ORG,
+        "repository": store,
+        "active": True,
+        "store": store,
+        "rho_admit": 2.0,
+    }
+    await seed_registry(
+        CodeRepo(),
+        [
+            {
+                **common,
+                "namespace": store,
+                "row_kind": "repository",
+                "trunk_namespace": namespaces[0],
+                "id_seed": namespaces[0],
+            },
+            *[
+                {
+                    **common,
+                    "namespace": ns,
+                    "row_kind": "member",
+                    "trunk_namespace": namespaces[0],
+                    "store": store if share else "",
+                }
+                for ns in namespaces
+            ],
+        ],
+    )
+    if rho is not None:
+        from server.code.store.index.store_reclaim import RHO_KEY
+
+        await CodeRepo().set_state(ORG, store, RHO_KEY, json.dumps({"rho": rho}))
+    await reg.read_stores()
+    return store
 
 
 @pytest.fixture
@@ -1855,6 +1993,9 @@ async def test_a_branch_added_from_the_page_embeds_no_chunk_its_source_holds(
     await admin.handle_code_repo_add(
         CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", join_policy="open")
     )
+    # A store that admits nobody: the source keeps its content, the branch copies nothing
+    # and embeds its own chunks, which is the embed-reuse path this test is about.
+    await _multi_source(plane, "code-widgets", share=False, rho=3.0)
     out = await admin.handle_code_repo_add_branch(
         CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
     )
@@ -2008,3 +2149,406 @@ def test_the_indexing_fields_of_a_row_reach_its_entry() -> None:
     assert (cfg.scip_extra_producers, cfg.scip_ts_projects) == (("typescript",), ("web",))
     assert cfg.include_contrib and cfg.include_contrib_paths == ("contrib/weave",)
     assert cfg.ignore_file == ".indexignore"
+
+
+# --- a repository's store: creation, membership and the registration that owns it ----------
+
+
+@pytest.mark.asyncio
+async def test_an_add_never_creates_a_store(plane) -> None:
+    out = await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main")
+    )
+    assert out.namespace == "code-widgets"
+    assert not plane.ch.control_state.store_keys
+    assert reg.stores.store_of(ORG, "code-widgets") == ""
+    entry = next(r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows)
+    assert entry["store_member"] == 0
+
+
+async def _store_for(namespace: str = "code-widgets", **extra: Any) -> str:
+    return await admin._create_store(
+        org=ORG,
+        namespace=namespace,
+        repo="acme/widgets",
+        git_remote="https://github.com/acme/widgets.git",
+        branch="main",
+        classification=extra.pop("classification", "standard"),
+        join_policy="open",
+        path_prefixes=[],
+        exclude=[],
+        exclude_generated=True,
+        **extra,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_store_is_one_key_holding_its_repository_and_its_first_member(plane) -> None:
+    from server.code.domain.index import stores
+
+    name = await _store_for()
+    assert len(plane.ch.control_state.store_keys) == 1, "one key per repository's store"
+    rows = plane.ch.control_state.by_namespace()
+    repo_row, member_row = rows[name], rows["code-widgets"]
+    assert name.startswith("crs-") and len(name) == 28
+    assert repo_row["row_kind"] == "repository" and repo_row["store"] == name
+    assert repo_row["trunk_namespace"] == "code-widgets" == repo_row["id_seed"]
+    assert repo_row["repo_key"] == "github.com/acme/widgets"
+    assert len(repo_row["profile_digest"]) == 64 and repo_row["rho_admit"] == 2.0
+    assert member_row["namespace"] == "code-widgets" and member_row["store"] == name
+    assert member_row["pinned"] == 0
+    assert stores.store_of(ORG, "code-widgets") == name
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_first_branch_belongs_to_the_store_and_reads_none(plane) -> None:
+    from server.code.domain.index import stores
+
+    name = await _store_for(pinned=True)
+    member_row = plane.ch.control_state.by_namespace()["code-widgets"]
+    assert member_row["pinned"] == 1 and member_row["store"] == ""
+    assert stores.store_of(ORG, "code-widgets") == ""
+    assert stores.membership(ORG, "code-widgets") == name
+    assert stores.is_pinned(ORG, "code-widgets")
+
+
+@pytest.mark.asyncio
+async def test_a_restricted_first_branch_keeps_content_of_its_own(plane) -> None:
+    from server.code.domain.index import stores
+
+    await _store_for(classification="restricted")
+    member = stores.member(ORG, "code-widgets")
+    assert member is not None and member.store == "" and member.repository.startswith("crs-")
+    assert not member.pinned
+
+
+@pytest.mark.asyncio
+async def test_a_second_store_is_not_made_for_a_repository_that_holds_one(plane) -> None:
+    await _store_for(pinned=True)
+    with pytest.raises(ValidationError) as ei:
+        await _store_for("code-widgets-dev")
+    assert ei.value.to_detail()["code"] == "REPO_EXISTS"
+
+
+@pytest.fixture
+def published(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, bool]]:
+    """Every call of `store_publish.publish` (org, namespace, full), none run."""
+    from server.code.app.index import store_publish
+
+    calls: list[tuple[str, str, bool]] = []
+
+    async def _publish(
+        org: str, ns: str, paths: Any = None, *, full: bool = False, **_: Any
+    ) -> Any:
+        calls.append((org, ns, full))
+        return store_publish.Published()
+
+    monkeypatch.setattr(store_publish, "publish", _publish)
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_add_branch_converts_a_source_that_holds_no_store(plane, published) -> None:
+    """The first additional branch creates the store: the source becomes a pinned member,
+    seeded with the ids it holds; the branch joins unpinned, its member row written before its
+    registry row; the add returns without publishing (the source's own ingest pass does, in
+    the background). The source's own rows and registry row stay as they were."""
+    from server.code.domain.index import stores
+
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main"))
+    start = len(plane.ch.inserted)
+    out = await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+    )
+    assert plane.ch.control_state.store_keys, (
+        "the store is written beside the branch's registry row"
+    )
+    source = stores.member(ORG, "code-widgets")
+    assert source is not None and source.pinned and source.store == ""
+    assert stores.store_of(ORG, "code-widgets") == ""  # it keeps reading plain
+    head = stores.store(ORG, source.repository)
+    assert head is not None and head.id_seed == "code-widgets"
+    assert published == []
+    branch = stores.member(ORG, out.namespace)
+    assert branch is not None and not branch.pinned and branch.repository == source.repository
+    assert out.store is not None and out.store.shared
+    registry = [r for t, rows in plane.ch.inserted[start:] if t == "loom.code_repos" for r in rows]
+    assert [r["namespace"] for r in registry] == [out.namespace]  # the source's row stays
+
+
+@pytest.mark.asyncio
+async def test_add_of_a_new_branch_of_a_stored_repository_joins_its_store(plane, published) -> None:
+    """`code.repo.add` of another branch of a repository the org already indexes joins its
+    store as a plain member, as `add_branch` does, and holds no full copy of its own
+    beside the members."""
+    from server.code.domain.index import stores
+
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main"))
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="v2")
+    )
+    out = await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="v3")
+    )
+    source = stores.member(ORG, "code-widgets")
+    member = stores.member(ORG, out.namespace)
+    assert source is not None and member is not None
+    assert member.repository == source.repository and not member.pinned
+    assert out.store is not None and out.store.shared
+
+
+@pytest.mark.asyncio
+async def test_add_with_branches_joins_every_branch_to_the_store(plane, published) -> None:
+    from server.code.domain.index import stores
+
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main"))
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="v2")
+    )
+    out = await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="v3", branches=["v4", "v5"])
+    )
+    repository = stores.member(ORG, "code-widgets").repository  # type: ignore[union-attr]
+    assert [e["branch"] for e in out.also] == ["v4", "v5"]
+    for namespace in [out.namespace, *[e["namespace"] for e in out.also]]:
+        member = stores.member(ORG, namespace)
+        assert member is not None and member.repository == repository and not member.pinned
+
+
+@pytest.mark.asyncio
+async def test_add_of_a_repository_with_one_branch_creates_no_store(plane, published) -> None:
+    from server.code.domain.index import stores
+
+    out = await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main")
+    )
+    assert stores.member(ORG, out.namespace) is None
+    assert not plane.ch.control_state.store_keys
+
+
+@pytest.mark.asyncio
+async def test_add_branch_with_pinned_adds_a_second_first_class_branch(plane, published) -> None:
+    from server.code.domain.index import stores
+
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main"))
+    out = await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="v2", pinned=True)
+    )
+    branch = stores.member(ORG, out.namespace)
+    assert branch is not None and branch.pinned and stores.store_of(ORG, out.namespace) == ""
+    assert stores.membership(ORG, out.namespace) == stores.membership(ORG, "code-widgets")
+
+
+@pytest.mark.asyncio
+async def test_a_second_branch_publishes_nothing_while_it_is_added(plane, published) -> None:
+    """A source that is already a pinned member is not published by the add either: its next
+    ingest pass is, and the new branch's first index waits for the published marker."""
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main"))
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="v2")
+    )
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="v3")
+    )
+    assert published == []
+
+
+@pytest.mark.asyncio
+async def test_a_shared_only_branch_is_added_only_while_every_live_process_reads_stores(
+    plane, published, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An older process would read a shared-only branch's empty partition as the branch:
+    the add answers OVERLOADED, retry, and writes nothing, until the fleet is up. A pinned
+    branch keeps rows of its own an older build reads, so it is not gated; nor is a member
+    that holds content of its own."""
+    from server.code.domain.index import stores
+    from server.core.errors import OverloadedError
+
+    reads = {"fleet": True}
+
+    async def gate(_ch: Any = None) -> None:
+        if not reads["fleet"]:
+            raise OverloadedError("not every process reads multi-branch repositories yet; retry")
+
+    monkeypatch.setattr(lifecycle, "fleet", SimpleNamespace(require_fleet_reads_stores=gate))
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main"))
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="v2", pinned=True)
+    )
+    reads["fleet"] = False
+    statements = len(plane.ch.control_state.statements)
+    with pytest.raises(OverloadedError):
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="v3")
+        )
+    assert len(plane.ch.control_state.statements) == statements, "no store write"
+    assert stores.member(ORG, "code-widgets-v3") is None
+    pinned = await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="v4", pinned=True)
+    )
+    own = await admin._join_store(
+        ORG, "code-widgets", "code-widgets-v5", org_readable=False
+    )  # content of its own: nothing shared
+    member = stores.member(ORG, pinned.namespace)
+    assert member is not None and member.pinned and own == ""
+    reads["fleet"] = True
+    shared = await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="v3")
+    )
+    assert stores.store_of(ORG, shared.namespace) != ""
+
+
+@pytest.mark.asyncio
+async def test_a_store_is_created_only_while_every_live_process_reads_stores(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A process below the stores migration would read a member's empty partition as the
+    branch: the add answers OVERLOADED, retry, and writes nothing, until the fleet is up."""
+    from server.code.app.index.store_control.keeper import fleet as store_fleet
+    from server.code.domain.index import stores
+    from server.core import instances
+    from server.core.errors import OverloadedError
+
+    old = {"instance_id": "old", "schema_version": stores.STORES_MIGRATION - 1}
+    new = {"instance_id": "new", "schema_version": stores.STORES_MIGRATION}
+
+    async def live(_ch: Any, *, all_deployments: bool = False) -> list[dict[str, Any]]:
+        return [old, new]
+
+    monkeypatch.setattr(instances, "read_live", live)
+    assert not await store_fleet.fleet_reads_stores(plane.ch)
+    with pytest.raises(OverloadedError):
+        await store_fleet.require_fleet_reads_stores(plane.ch)
+
+
+@pytest.mark.asyncio
+async def test_a_name_taken_at_the_claim_leaves_no_member_row_and_no_offer(
+    plane, published, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Registration owns membership: the name's claim comes first, then the member row and
+    the seed offer, inside it. An add that loses the name at the claim (another replica
+    took it after the checks above) has written neither: not a member row, and not the
+    inactive one a membership written before the claim is undone with. The member row is not written
+    before the claim is asked for."""
+    from server.code.domain.index import stores
+
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main"))
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="v2")
+    )
+    real = admin._namespace_taken
+    asked: list[str] = []
+
+    async def taken_at_the_claim(org: str, namespace: str) -> bool:
+        asked.append(namespace)
+        if namespace == "code-widgets-v3" and asked.count(namespace) >= 2:
+            return True  # free at the handler's check, taken by the time the claim is held
+        return await real(org, namespace)
+
+    monkeypatch.setattr(admin, "_namespace_taken", taken_at_the_claim)
+    states = len(plane.states)
+    members_before = set(plane.ch.control_state.by_namespace())
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="v3")
+        )
+    assert ei.value.to_detail()["code"] == "REPO_EXISTS"
+    assert asked.count("code-widgets-v3") >= 2, "the claim's own check was reached"
+    assert set(plane.ch.control_state.by_namespace()) == members_before, "no member entry"
+    assert stores.member(ORG, "code-widgets-v3") is None
+    assert not [s for s in plane.states[states:] if s[1] == "code-widgets-v3"], "no seed offer"
+
+
+@pytest.mark.asyncio
+async def test_a_registration_that_fails_after_the_claim_leaves_no_member_row(
+    plane, published, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The member row and the offer are written inside the claim, and taken back when the
+    registry row cannot be written: the member is inactive, the offer cleared, and the
+    branch is no member of its store."""
+    from server.code.domain.index import stores
+
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main"))
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="v2")
+    )
+    real_insert = reg.insert_entry
+
+    async def refused(**kw: Any) -> None:
+        if kw["namespace"] == "code-widgets-v3":
+            raise RuntimeError("clickhouse refused the registry row")
+        await real_insert(**kw)
+
+    monkeypatch.setattr(reg, "insert_entry", refused)
+    start = len(plane.ch.inserted)
+    with pytest.raises(RuntimeError):
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="v3")
+        )
+    member = plane.ch.control_state.by_namespace()["code-widgets-v3"]
+    assert member["active"] is False, "the member entry was taken back"
+    assert stores.member(ORG, "code-widgets-v3") is None
+    from server.code.app.index import seed_state
+
+    doc = await seed_state.body(ORG, "code-widgets-v3")
+    assert doc.get("phase") in (None, "", seed_state.DONE), "the offer was cleared"
+    assert not [
+        r for t, rows_ in plane.ch.inserted[start:] if t == "loom.code_repos" for r in rows_
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rho", "shares"), [(None, True), (1.5, True), (3.0, False), (-1.0, False)]
+)
+async def test_a_branch_added_to_a_member_is_a_member_written_before_its_registry_row(
+    plane, monkeypatch: pytest.MonkeyPatch, rho: float | None, shares: bool
+) -> None:
+    """Its member row first (sharing the store unless the store's last recorded rho is
+    above the admission mark, or unbounded), then its registry row flagged as a store
+    member when it shares. The source is open, so the branch is org-readable."""
+    from server.code.domain.index import stores
+    from server.settings import settings
+
+    monkeypatch.setattr(
+        settings,
+        "code_repos_json",
+        json.dumps(
+            [{"namespace": "code-clickhouse", "repo": "ClickHouse/ClickHouse", "public": True}]
+        ),
+    )
+    store = await _multi_source(plane, "code-clickhouse", rho=rho)
+    start = len(plane.ch.inserted)
+    out = await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-clickhouse", branch="26.8")
+    )
+    written = plane.ch.inserted[start:]
+    assert plane.ch.control_state.store_keys, (
+        "the store is written beside the branch's registry row"
+    )
+    member = stores.member(ORG, out.namespace)
+    assert member is not None and member.repository == store
+    assert member.store == (store if shares else "")
+    entry = next(r for t, rows in written if t == "loom.code_repos" for r in rows)
+    assert entry["store_member"] == int(shares)
+
+
+@pytest.mark.asyncio
+async def test_a_branch_that_is_not_org_readable_is_a_member_with_content_of_its_own(
+    plane,
+) -> None:
+    """The source's join policy is approval (it is not public): the branch could never be
+    eligible to share the store, so its member row names none and its registry row is no
+    store member."""
+    from server.code.domain.index import stores
+
+    store = await _multi_source(plane, "code-clickhouse")
+    start = len(plane.ch.inserted)
+    out = await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-clickhouse", branch="26.8")
+    )
+    member = stores.member(ORG, out.namespace)
+    assert member is not None and member.repository == store and member.store == ""
+    entry = next(r for t, rows in plane.ch.inserted[start:] if t == "loom.code_repos" for r in rows)
+    assert entry["store_member"] == 0
+    assert out.store is not None and not out.store.shared

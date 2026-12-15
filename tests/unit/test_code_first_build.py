@@ -589,3 +589,8 @@ def test_sdk_and_mcp_surfaces_name_the_op() -> None:
     assert {"sha", "pr_number"} <= set(params)
     assert "not_yet_built" in TOOL_DESCRIPTIONS["code.first_build"]
     assert "master builds" in TOOL_DESCRIPTIONS["code.first_build"]
+
+
+@pytest.fixture(autouse=True)
+def _first_index_published(no_first_index_in_flight: None) -> None:
+    """The fan-out asks whether a namespace is on its first index (`common.seeding`)."""

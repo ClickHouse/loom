@@ -84,6 +84,8 @@ server/code/app/index/reconcile.py::_record_heal::1                             
 server/code/app/index/reconcile.py::find_stale_paths._one::1                           logged_only_nonanswer  # a step of the build from a base that the ingest worker runs; its failure is recorded in the pass result
 server/code/app/index/reconcile.py::resolve_owed_dependents::1                         logged_only_nonanswer  # a step of the build from a base that the ingest worker runs; its failure is recorded in the pass result
 server/code/app/index/registry.py::ensure_registered::1                                write
+server/code/app/index/repo_registry.py::read_registry_at_boot::1                                                  logged_only_nonanswer  # the earlier registry is loaded again at the next boot; the read that follows still serves
+server/code/app/index/repo_registry.py::_resume_unpins::1                                 logged_only_nonanswer
 server/code/app/index/retire.py::refresh_code_views::1                                 write
 server/code/app/index/review_brief_build.py::_denylist::1                              settings  # the repository config, read in process: the default refuses fewer files
 server/code/app/index/review_brief_build.py::build_for_merge::1                        write
@@ -119,6 +121,7 @@ server/code/app/prose_candidates.py::discover_candidates::timeout::1            
 server/code/app/repo_admin.py::_deactivate_branch::1                                   write  # a failure after the registry write landed is logged and the retirement goes on
 server/code/app/repo_admin.py::_erase_retired::1                                       answer  # an erasure that could not start moves every branch retired so far to `refused`, as retired and not erased
 server/code/app/repo_admin.py::_inherit_tracker_links::1                               write
+server/code/app/repo_admin.py::_undo_registration::1                                      write  # best effort: the failure that stopped the add is the one reported
 server/code/app/repo_admin.py::handle_code_repo_remove_all::1                          answer  # a branch that could not be retired is answered in `refused` with its code and why, beside the others
 server/code/app/repo_admin.py::handle_code_repo_remove_all::2                          answer  # a retired branch whose directory delete failed is answered in `refused`, as retired and not erased
 server/code/app/repos.py::_code_repo_rows::1                                           full_answer_fallback
@@ -636,3 +639,6 @@ server/tracker/app/sources.py::handle_tracker_source_remove::1                  
 server/tracker/app/test_signal.py::_baseline::1                                        full_answer_fallback  # the live statement reads the window's baseline
 server/tracker/app/test_signal.py::_rollup_leg::1                                      full_answer_fallback  # the live read takes the whole window
 server/tracker/app/test_signal.py::_storm_leg::1                                       full_answer_fallback  # the live read takes every failing hour
+server/code/app/common.py::_run_after::1                                               logged_only_nonanswer  # a memo write never sinks a served answer
+server/memory/app/decision_purge.py::_purge_group::1                                    logged_only_nonanswer  # summaries of a purged key kept; the next pass retries
+server/core/vectors/index/state.py::request_purge_within::1                                logged_only_nonanswer  # an unread state asks for the rebuild now and is logged

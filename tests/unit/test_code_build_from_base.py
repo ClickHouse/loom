@@ -11,24 +11,29 @@ from __future__ import annotations
 import contextlib
 import importlib
 import json
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
 from server.code.app.index import seed, seed_access, seed_state
+from server.code.domain.index import stores
 from tests.unit.code_fixtures import repo_config
 
 pytestmark = pytest.mark.asyncio
 
 
 @pytest.fixture(autouse=True)
-def _same_readers(monkeypatch: pytest.MonkeyPatch) -> None:
+def _same_readers(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """The readers of the two namespaces are compared in the tests that say so."""
 
     async def same(base: Any, cfg: Any) -> str:
         return ""
 
     monkeypatch.setattr(seed, "access_refusal", same)
+    stores.set_store_rows([])  # the store registry is read, and no store holds these branches
+    yield
+    stores.reset_for_tests()
 
 
 _ORG = "o"

@@ -111,3 +111,16 @@ def test_the_census_counts_every_table_the_purge_deletes_from() -> None:
     assert "loom.code_files" in owned and "loom.code_symbols" in owned
     # a table a refreshable view replaces whole is rebuilt, not counted
     assert "loom.code_term_df" not in owned
+
+
+def test_the_multi_branch_stores_tables_are_classified() -> None:
+    """The member rows and the store's statistics are keyed by (org, namespace) and counted
+    under `code_index.purge`; the registry, its versions and the writers' pins are no
+    namespace's content, named in the census's exemptions."""
+    owned = set(erasure_census.step_owners("namespace")["code_index.purge"])
+    assert {"loom.code_chunk_members", "loom.code_store_term_df"} <= owned
+    for table in ("loom.code_stores", "loom.code_registry_versions", "loom.code_store_intents"):
+        assert table not in erasure_census.census_tables("namespace")
+        assert table in erasure_census.NO_MEMORY_CONTENT
+    # a store step that deletes no table of the census still has to be named
+    assert {"code_store.release", "code_store.forget"} <= set(erasure_census.STEP_ONLY_TABLES)

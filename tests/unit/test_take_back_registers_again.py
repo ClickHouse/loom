@@ -444,3 +444,45 @@ async def test_a_tracker_name_taken_back_keeps_its_restriction(
         classification="restricted",
         join_policy=join_policy,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("row", "shares"),
+    [
+        (_deleted(classification="restricted"), False),
+        (_deleted(classification="restricted", join_policy="closed"), False),
+        (_deleted(), True),
+        (None, True),
+    ],
+    ids=["restricted", "restricted closed", "standard", "never registered"],
+)
+async def test_a_branch_taking_back_a_restricted_name_joins_no_shared_store(
+    monkeypatch: pytest.MonkeyPatch, row: dict[str, Any] | None, shares: bool
+) -> None:
+    """The join was judged on the source branch's open standard access; a restriction the
+    name held stays, so the member is written with content of its own."""
+    from server.code.app import repo_admin
+
+    _stub_rows(monkeypatch, row)
+    _stub_code_add(monkeypatch)
+    joined = AsyncMock(return_value="crs-1" if shares else "")
+    monkeypatch.setattr(repo_admin, "_join_store", joined)
+    monkeypatch.setattr(repo_admin.seed, "offer", AsyncMock())
+    out = await repo_admin._register(
+        org="acme",
+        namespace="code-p",
+        repo="acme/p",
+        git_remote="https://github.com/acme/p",
+        provider="github",
+        branch="master",
+        classification="standard",
+        join_policy="open",
+        github_token="",
+        path_prefixes=[],
+        exclude=[],
+        remote_head="abc",
+        join=repo_admin.StoreJoin(source="code-main", org_readable=True),
+    )
+    assert joined.await_args.kwargs["org_readable"] is shares
+    assert out.store is not None
