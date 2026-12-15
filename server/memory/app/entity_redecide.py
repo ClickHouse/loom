@@ -49,19 +49,18 @@ from server.memory.domain.entity_redecide import (
     SWEEP_HOPS,
     Cursor,
     Summary,
-    endpoint_fate,
+    fates,
     fitting,
     flatten,
     flush_bound,
     groups,
-    named_in,
     variant_head,
 )
 from server.memory.domain.graph_quality import compact_canonical, identifier_kind
 from server.memory.domain.triple_provenance import classify, normalize
 from server.memory.domain.triples_follow_rows import SortKey
 from server.memory.domain.upstream import claim_text
-from server.memory.store import entity_identity as names
+from server.memory.store import entity_identity as identity_store
 from server.memory.store import entity_repair as repair
 from server.memory.store import entity_type_rows
 from server.memory.store.entity_repair import EDGES, FIRST_ID, TRIPLES, LinkTable
@@ -186,7 +185,7 @@ class _Pass:
     def _move(self, cursor: Cursor) -> None:
         """Stand at `cursor`; leave it for the next pass when no delete is pending."""
         self.progress.cursor = cursor
-        if not any(b.ends for b in self.batches.values()):
+        if not self._pending():
             self.saved = cursor
             pass_context.set_cursor(cursor.text())
 
@@ -220,7 +219,7 @@ class _Pass:
             at = replace(
                 at,
                 t0=await repair.clock_ns(self.ch),
-                total=await names.namespace_count(self.ch),
+                total=await identity_store.namespace_count(self.ch),
                 orgs_seq=org_registry.work_seq(),
                 orgs_at=naive_utc_now().isoformat(),
             )
@@ -298,11 +297,11 @@ class _Pass:
         while True:
             at = self.cursor
             if at.namespace:
-                if await self._visits(at.org, at.namespace, skipped, within_org):
+                if await self._visits(step, at.org, at.namespace, skipped, within_org):
                     pass_context.set_namespace(at.namespace)
                     await run_step(at.org, at.namespace)
             nxt = await self._read(
-                names.next_namespace(
+                identity_store.next_namespace(
                     self.ch,
                     org=at.org,
                     namespace=at.namespace,
@@ -317,10 +316,11 @@ class _Pass:
             self._move(_restart(self.cursor, org=nxt[0], namespace=nxt[1], swept=swept))
 
     async def _visits(
-        self, org: str, namespace: str, skipped: Collection[str], within_org: bool
+        self, step: str, org: str, namespace: str, skipped: Collection[str], within_org: bool
     ) -> bool:
         """Whether the step acts on the namespace: its org takes work, and in a catch-up
-        the sweep has not passed it."""
+        the sweep has not passed it. A catch-up's repair skips a namespace with a summary
+        row: its repair finished and the flush covering it returned."""
         if org in skipped or not org_registry.takes_work(org, self.refused):
             if org_registry.gate_shut():
                 raise _End("")  # the gate shut mid-pass: the next pass starts here
@@ -328,9 +328,12 @@ class _Pass:
         if not within_org:
             return True
         row = await self._read(
-            names.pass_summary(self.ch, org=org, namespace=namespace), self._paging_end(True)
+            identity_store.pass_summary(self.ch, org=org, namespace=namespace),
+            self._paging_end(True),
         )
-        return row is None or Summary.parse(row.reason).swept_at is None
+        if row is None:
+            return True
+        return step != "repair" and Summary.parse(row.reason).swept_at is None
 
     # --- paging ------------------------------------------------------------------------
 
@@ -388,13 +391,18 @@ class _Pass:
             end = await self._gate(org, namespace, repair_step=False)
             after = self.cursor.after[0] if self.cursor.after else ""
             page = await self._read(
-                names.map_page(self.ch, org=org, namespace=namespace, after=after, limit=PAGE), end
+                identity_store.map_page(
+                    self.ch, org=org, namespace=namespace, after=after, limit=PAGE
+                ),
+                end,
             )
             if not page:
                 return
             rows = page[: fitting(self.cursor, [(r.mention,) for r in page])]
             named = sorted({n for r in rows for n in (r.mention, r.canonical)})
-            await names.insert_keys(self.ch, names.key_rows(org, namespace, named))
+            await identity_store.insert_keys(
+                self.ch, identity_store.key_rows(org, namespace, named)
+            )
             self.progress.keyed += len(named)
             self._move(replace(self.cursor, after=(rows[-1].mention,)))
             if len(page) < PAGE and len(rows) == len(page):
@@ -431,7 +439,7 @@ class _Pass:
         if self._pending():
             self.pending += rows  # written once the flush covering its pages returns
         else:
-            await names.insert_decision_rows(self.ch, rows)
+            await identity_store.insert_decision_rows(self.ch, rows)
 
     async def _links(self, table: LinkTable, org: str, namespace: str, by_name: _Groups) -> None:
         batch = self.batches[table.name]
@@ -566,7 +574,9 @@ class _Pass:
             healed, variant_groups = await self._read(
                 repair.sweep_counts(self.ch, org=org, namespace=namespace), end
             )
-            row = await self._read(names.pass_summary(self.ch, org=org, namespace=namespace), end)
+            row = await self._read(
+                identity_store.pass_summary(self.ch, org=org, namespace=namespace), end
+            )
         before = Summary.parse(row.reason) if row is not None else Summary()
         swept_at = naive_utc_now()
         summary = Summary(
@@ -577,7 +587,11 @@ class _Pass:
             variant_groups,
             swept_at.isoformat(),
         )
-        await names.insert_decision_rows(self.ch, _summary_rows(org, namespace, summary, swept_at))
+        # Above the repair's row whatever the clocks of the processes that wrote them.
+        rows = _summary_rows(
+            org, namespace, summary, swept_at, after=row.version if row is not None else 0
+        )
+        await identity_store.insert_decision_rows(self.ch, rows)
 
     async def _flatten(self, org: str, namespace: str) -> None:
         """Flatten chains, end cycles at their smallest name and heal the joins the gate
@@ -587,7 +601,10 @@ class _Pass:
             end = await self._gate(org, namespace, repair_step=False)
             after = self.cursor.after[0] if self.cursor.after else ""
             page = await self._read(
-                names.map_page(self.ch, org=org, namespace=namespace, after=after, limit=PAGE), end
+                identity_store.map_page(
+                    self.ch, org=org, namespace=namespace, after=after, limit=PAGE
+                ),
+                end,
             )
             if not page:
                 return
@@ -598,7 +615,7 @@ class _Pass:
             entries = [
                 row
                 for m, partner in plan.separated
-                for row in names.decision_rows(
+                for row in identity_store.decision_rows(
                     org=org,
                     namespace=namespace,
                     decision_id=str(
@@ -615,8 +632,8 @@ class _Pass:
                 )
             ]
             # Entries first: a self row with no entry would leave a join no later run finds.
-            await names.insert_decision_rows(self.ch, entries)
-            await names.insert_map_rows(
+            await identity_store.insert_decision_rows(self.ch, entries)
+            await identity_store.insert_map_rows(
                 self.ch,
                 [_rewritten(org, namespace, facts.forward[m], c) for m, c in plan.rows.items()],
             )
@@ -648,7 +665,7 @@ class _Pass:
         for part in chunks(sorted(wanted)):
             found.update(
                 await self._read(
-                    names.map_rows(self.ch, org=org, namespace=namespace, names=part), end
+                    identity_store.map_rows(self.ch, org=org, namespace=namespace, names=part), end
                 )
             )
         return found
@@ -662,7 +679,10 @@ class _Pass:
             end = await self._gate(org, namespace, repair_step=False)
             after = self.cursor.after[0] if self.cursor.after else ""
             page = await self._read(
-                names.map_page(self.ch, org=org, namespace=namespace, after=after, limit=PAGE), end
+                identity_store.map_page(
+                    self.ch, org=org, namespace=namespace, after=after, limit=PAGE
+                ),
+                end,
             )
             if not page:
                 return
@@ -686,9 +706,9 @@ class _Pass:
         joins them."""
         end = self._paging_end(False)
         decisions = await self._read(
-            names.namespace_decisions(self.ch, org=org, namespace=namespace), end
+            identity_store.namespace_decisions(self.ch, org=org, namespace=namespace), end
         )
-        person = {n for d in decisions for n in (d.entity, d.other, d.keep) if n}
+        person = {n for d in decisions for n in d.decision().names()}
         own = await self._map_rows(org, namespace, person, end)
         return frozenset(own[n].canonical if n in own else n for n in person)
 
@@ -699,7 +719,7 @@ class _Pass:
         filed: dict[str, set[str]] = {}
         for part in chunks([("c", k) for k in keys]):
             for _kind, key, _clen, name in await self._read(
-                names.candidates_by_point(
+                identity_store.candidates_by_point(
                     self.ch, org=org, namespace=namespace, windowed=(), plain=part
                 ),
                 end,
@@ -724,7 +744,7 @@ class _Pass:
             while True:
                 end = await self._gate(org, namespace, repair_step=False)
                 found, after = await self._read(
-                    names.members_page(
+                    identity_store.members_page(
                         self.ch, org=org, namespace=namespace, head=head, after=after, limit=PAGE
                     ),
                     end,
@@ -739,7 +759,7 @@ class _Pass:
         for part in chunks(sorted(star_names)):
             degree.update(
                 await self._read(
-                    names.degree(self.ch, org=org, namespace=namespace, names=part),
+                    identity_store.degree(self.ch, org=org, namespace=namespace, names=part),
                     self._paging_end(False),
                 )
             )
@@ -750,11 +770,11 @@ class _Pass:
         smaller = [h for h in heads if h != largest]
         for head in smaller:
             for page in pages[head]:
-                await names.insert_map_rows(
+                await identity_store.insert_map_rows(
                     self.ch, [_variant(org, namespace, m, largest) for m in page]
                 )
                 self.progress.rejoined += len(page)
-        await names.insert_map_rows(
+        await identity_store.insert_map_rows(
             self.ch, [_variant(org, namespace, h, largest) for h in smaller]
         )
         self.progress.rejoined += len(smaller)
@@ -770,7 +790,7 @@ class _Pass:
             self.progress.cursor = self.saved
             return
         if self.pending:
-            await names.insert_decision_rows(self.ch, self.pending)
+            await identity_store.insert_decision_rows(self.ch, self.pending)
             self.pending = []
         self._move(self.cursor)
 
@@ -809,8 +829,11 @@ def _restart(cursor: Cursor, **changes: Any) -> Cursor:
     return replace(cursor, **{**start, **changes})
 
 
-def _summary_rows(org: str, namespace: str, summary: Summary, at: datetime) -> list[dict[str, Any]]:
-    return names.decision_rows(
+def _summary_rows(
+    org: str, namespace: str, summary: Summary, at: datetime, *, after: int = 0
+) -> list[dict[str, Any]]:
+    """The namespace's `pass_summary` row, at a version above `after`."""
+    return identity_store.decision_rows(
         org=org,
         namespace=namespace,
         decision_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{org}\x1f{namespace}\x1fentity-redecide")),
@@ -820,17 +843,17 @@ def _summary_rows(org: str, namespace: str, summary: Summary, at: datetime) -> l
         actor=ACTOR,
         source_class=_SOURCE_CLASS,
         decided_at=at,
-        version=time.time_ns(),
+        version=max(time.time_ns(), after + 1),
     )
 
 
 def _rewritten(org: str, namespace: str, row: MapRow, canonical: str) -> dict[str, Any]:
     """A flattened join keeps its strategy and confidence; a cut one is a self row."""
     if canonical == row.mention:
-        return names.map_row(
+        return identity_store.map_row(
             org, namespace, row.mention, row.mention, strategy="self", created_at=row.created_at
         )
-    return names.map_row(
+    return identity_store.map_row(
         org,
         namespace,
         row.mention,
@@ -842,18 +865,14 @@ def _rewritten(org: str, namespace: str, row: MapRow, canonical: str) -> dict[st
 
 
 def _variant(org: str, namespace: str, mention: str, head: str) -> dict[str, Any]:
-    return names.map_row(org, namespace, mention, head, strategy="variant")
+    return identity_store.map_row(org, namespace, mention, head, strategy="variant")
 
 
 def _rederives(value: str, entities: Sequence[str], by_name: _Groups) -> bool:
     """Whether a stored value holds a group's name its text does not name while naming
     exactly one other name of the group."""
-    text = claim_text(value)
-    return any(
-        endpoint_fate(named_in(text, by_name[e]), e) not in (None, e)
-        for e in entities
-        if e in by_name
-    )
+    fate = fates(normalize(claim_text(value)), entities, by_name)
+    return any(z not in (None, name) for name, z in fate.items())
 
 
 def _judge(
@@ -864,46 +883,46 @@ def _judge(
     texts: dict[tuple[str, str], dict[str, Any]],
     by_name: _Groups,
 ) -> _Page:
-    """Re-derive each link row's endpoints from its own value's text. A row with a
-    qualifying endpoint gets one new row with each substituted (none when the value
-    already links that, or when both ends are then one name), and each old endpoint's
-    hash goes to the delete batch."""
+    """Re-derive each link row's endpoints from its own value's text, judged once per
+    value. A row with a qualifying endpoint gets one new row with each substituted (none
+    when the value already links that), and each (value, old endpoint) hash goes to the
+    delete batch once. A row whose two ends would become one name is left as stored and
+    counted as not re-derived: the value would be left with no link of its own, and a
+    read would then judge it by its key's old link."""
     a, b = table.ends
     page = _Page()
     linked = {(str(r["id"]), str(r["sha"]), *_link_names(table, r)) for r in links}
-    now = naive_utc_now()
+    rows_of: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for r in links:
-        value = texts.get((str(r["id"]), str(r["sha"])))
+        rows_of.setdefault((str(r["id"]), str(r["sha"])), []).append(r)
+    ends: dict[int, None] = {}
+    now = naive_utc_now()
+    for (mid, sha), rows in rows_of.items():
+        value = texts.get((mid, sha))
         if value is None:
             continue  # no stored text to judge it by
-        text = claim_text(str(value["value"]))
-        new: dict[str, str] = {}
-        lost = False
-        for end in (a, b):
-            name = str(r[end])
-            if name not in by_name:
+        norm = normalize(claim_text(str(value["value"])))
+        fate = fates(norm, {str(r[end]) for r in rows for end in (a, b)}, by_name)
+        for r in rows:
+            held = {end: str(r[end]) for end in (a, b)}
+            judged = {end: fate[name] for end, name in held.items() if name in fate}
+            new = {end: z for end, z in judged.items() if z is not None and z != held[end]}
+            renamed = {**held, **new}
+            collapsed = bool(new) and renamed[a] == renamed[b]
+            page.not_rederived += None in judged.values() or collapsed
+            if not new or collapsed:
                 continue
-            fate = endpoint_fate(named_in(text, by_name[name]), name)
-            if fate is None:
-                lost = True
-            elif fate != name:
-                new[end] = fate
-        page.not_rederived += lost
-        if not new:
-            continue
-        page.repaired += 1
-        page.ends += [int(r["end_a"] if end == a else r["end_b"]) for end in new]
-        mid, sha = str(r["id"]), str(r["sha"])
-        page.votes.setdefault((mid, sha), {}).update({str(r[end]): z for end, z in new.items()})
-        renamed = {**r, **new}
-        if renamed[a] == renamed[b]:
-            continue
-        if table is EDGES:
-            renamed[a], renamed[b] = sorted((str(renamed[a]), str(renamed[b])))
-        names_ = (mid, sha, *_link_names(table, renamed))
-        if names_ not in linked:
-            linked.add(names_)
-            _add_link(page, table, org, namespace, renamed, value, text, now)
+            page.repaired += 1
+            ends.update((int(r["end_a"] if end == a else r["end_b"]), None) for end in new)
+            page.votes.setdefault((mid, sha), {}).update({held[e]: z for e, z in new.items()})
+            if table is EDGES:
+                renamed[a], renamed[b] = sorted((renamed[a], renamed[b]))
+            link = {**r, **renamed}
+            names = (mid, sha, *_link_names(table, link))
+            if names not in linked:
+                linked.add(names)
+                _add_link(page, table, org, namespace, link, value, norm, now)
+    page.ends = list(ends)
     return page
 
 
@@ -914,10 +933,11 @@ def _add_link(
     namespace: str,
     r: dict[str, Any],
     value: dict[str, Any],
-    text: str,
+    text_norm: str,
     now: datetime,
 ) -> None:
-    """A re-derived link row `r` with its aggregate rows, as the projection writes them."""
+    """A re-derived link row `r` with its aggregate rows, as the projection writes them;
+    `text_norm` is its value's text as `normalize` writes it."""
     mid, sha = str(r["id"]), str(r["sha"])
     key = SortKey(str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
     valid_from, valid_to = value.get("valid_at"), value.get("valid_to")
@@ -952,7 +972,7 @@ def _add_link(
             s,
             v,
             o,
-            provenance=classify(s, o, normalize(text)),
+            provenance=classify(s, o, text_norm),
             confidence=confidence,
             adapter_name=_ADAPTER,
             last_seen=now,

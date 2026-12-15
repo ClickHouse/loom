@@ -24,7 +24,7 @@ from server.core.ch_params import chunks_multi, rendered_width
 from server.core.ch_writes import async_insert_settings
 from server.core.repo_base import _CHClient, query_all_sliced
 from server.memory.domain.temporal_sql import served_status_sql
-from server.memory.store.graph_relink import _ROW_KEY, _past
+from server.memory.store.graph_relink import ROW_KEY, past_sql
 
 # A memory id before every other: the first page of a link table reads from it.
 FIRST_ID: Final = "00000000-0000-0000-0000-000000000000"
@@ -209,16 +209,16 @@ async def residue_keys(
     past = ""
     params: dict[str, Any] = {"org": org, "ns": namespace, "t0": t0, "limit": limit}
     if after:
-        past = f"AND ({_past(_ROW_KEY.split(', '))})"
+        past = f"AND ({past_sql(ROW_KEY.split(', '))})"
         params.update({f"after_{i}": value for i, value in enumerate(after)})
     rows = await ch.query_all(
         f"""
         {_PAIR_NAMES}
-        SELECT {_ROW_KEY} FROM loom.memory
+        SELECT {ROW_KEY} FROM loom.memory
         WHERE org = {{org:String}} AND namespace = {{ns:String}} {past}
           AND version <= {{t0:UInt64}} AND arrayExists(e -> e IN pair_names, entities)
-        GROUP BY {_ROW_KEY}
-        ORDER BY {_ROW_KEY}
+        GROUP BY {ROW_KEY}
+        ORDER BY {ROW_KEY}
         LIMIT {{limit:UInt32}}
         SETTINGS optimize_aggregation_in_order = 1
         """,
@@ -241,7 +241,7 @@ async def residue_heads(
         f"""
         SELECT value, entities FROM loom.memory FINAL
         PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND ({_ROW_KEY}) IN {{keys:Array(Tuple(String, String, String, String))}}
+          AND ({ROW_KEY}) IN {{keys:Array(Tuple(String, String, String, String))}}
         WHERE tombstoned_at IS NULL AND {served_status_sql()}
         """,
         {"org": org, "ns": namespace, "keys": list(keys)},

@@ -1,8 +1,9 @@
 """The one-time identity pass against ClickHouse, step by step on one namespace: keys
-every stored name, re-derives a link written under a join from its value's text and
-deletes the old row, counts the residue, then flattens a chain, heals a join the gate
-refuses with an entry, joins two spelling variants, and a second sweep writes no map
-row. `memory.health` then reads the namespace as swept."""
+every stored name, re-derives an edge and a triple link written under a join from their
+value's text, copies the old name's type vote and deletes the old rows, counts the
+residue, then flattens a chain, heals a join the gate refuses with an entry, joins two
+spelling variants, and a second sweep writes no map row. `memory.health` then reads the
+namespace as swept."""
 
 from __future__ import annotations
 
@@ -12,11 +13,15 @@ from typing import Any
 
 import pytest
 
+from server.core.ch_writes import async_insert_settings
 from server.core.hashing import sha256_value
 from server.memory.app import entity_redecide as app
+from server.memory.app.projections import triple_row_link
 from server.memory.domain.entity_redecide import Cursor, Summary
+from server.memory.domain.triples_follow_rows import SortKey
 from server.memory.store import entity_identity as names
 from server.memory.store import entity_repair as repair
+from server.memory.store import entity_type_rows
 from tests.integration._resources import unique_org
 from tests.integration.same_key._rows import NS, _mentions, _row
 
@@ -88,6 +93,30 @@ async def _seed(ch: Any, org: str) -> dict[str, Any]:
     )
     await M.insert_memory_versions([row], ch=ch)
     await _mentions(ch, org, row, "beta", "gamma")
+    mid, sha = str(row["memory_id"]), str(row["content_sha256"])
+    key = SortKey(row["agent"], row["user_id"], row["session_id"], row["memory_key"])
+    await ch.insert(
+        "loom.entity_triple_rows",
+        [triple_row_link(org, NS, mid, sha, ("beta", "meet", "gamma"), key=key)],
+        settings=async_insert_settings(),
+    )
+    await entity_type_rows.insert_rows(
+        ch,
+        [
+            {
+                "org": org,
+                "namespace": NS,
+                "entity": "beta",
+                "entity_type": "person",
+                "memory_id": mid,
+                "user_id": key.user_id,
+                "content_sha256": sha,
+                "agent": key.agent,
+                "session_id": key.session_id,
+                "memory_key": key.memory_key,
+            }
+        ],
+    )
     return row
 
 
@@ -98,6 +127,24 @@ async def _links(ch: Any, org: str) -> set[tuple[str, str]]:
         params={"org": org, "ns": NS},
     )
     return {(r["entity_a"], r["entity_b"]) for r in rows}
+
+
+async def _triples(ch: Any, org: str) -> set[tuple[str, str, str]]:
+    rows = await ch.query_all(
+        "SELECT subject, relation, object FROM loom.entity_triple_rows FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String}",
+        params={"org": org, "ns": NS},
+    )
+    return {(r["subject"], r["relation"], r["object"]) for r in rows}
+
+
+async def _types(ch: Any, org: str) -> set[tuple[str, str]]:
+    rows = await ch.query_all(
+        "SELECT entity, entity_type FROM loom.entity_type_rows FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String}",
+        params={"org": org, "ns": NS},
+    )
+    return {(r["entity"], r["entity_type"]) for r in rows}
 
 
 @pytest.mark.asyncio
@@ -111,6 +158,7 @@ async def test_the_pass_keys_repairs_and_sweeps_a_namespace(ch: Any, monkeypatch
     org = unique_org("redecide")
     await _seed(ch, org)
     assert await _links(ch, org) == {("beta", "gamma")}
+    assert await _triples(ch, org) == {("beta", "meet", "gamma")}
     t0 = await repair.clock_ns(ch)
 
     await _pass(ch, org, t0)._keys(org, NS)
@@ -121,13 +169,17 @@ async def test_the_pass_keys_repairs_and_sweeps_a_namespace(ch: Any, monkeypatch
 
     work = _pass(ch, org, t0)
     await work._repair(org, NS)
-    assert work.cursor.counts == (1, 0, 1)  # one link re-derived, one head still served
+    # An edge and a triple link re-derived; one head still served.
+    assert work.cursor.counts == (2, 0, 1)
     assert work.pending  # its summary waits for the flush
     await work.end("")
     assert work.progress.waiting == ""
     assert await _links(ch, org) == {("alpha", "gamma")}
+    assert await _triples(ch, org) == {("alpha", "meet", "gamma")}
+    # The type vote is copied to the re-derived name; the old name's vote stays.
+    assert await _types(ch, org) == {("alpha", "person"), ("beta", "person")}
     summary = await names.pass_summary(ch, org=org, namespace=NS)
-    assert summary is not None and Summary.parse(summary.reason) == Summary(1, 0, 1)
+    assert summary is not None and Summary.parse(summary.reason) == Summary(2, 0, 1)
 
     await _pass(ch, org, t0)._sweep(org, NS)
     joins = await names.namespace_joins(ch, org=org, namespace=NS)
@@ -149,7 +201,7 @@ async def test_the_pass_keys_repairs_and_sweeps_a_namespace(ch: Any, monkeypatch
     ]
     swept = Summary.parse((await names.pass_summary(ch, org=org, namespace=NS)).reason)
     assert (swept.repaired_rows, swept.residue_rows, swept.healed, swept.variant_groups) == (
-        1,
+        2,
         1,
         1,
         1,

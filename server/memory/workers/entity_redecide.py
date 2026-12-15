@@ -15,7 +15,6 @@ import logging
 import time
 from typing import Any
 
-from server.core.ch import set_query_tag
 from server.core.repo_base import _CHClient
 from server.memory.domain.entity_redecide import MAX_PASS_S, WORKER, Cursor, furthest
 from server.workers import pass_context
@@ -34,7 +33,6 @@ async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
     from server.workers import status_store
     from server.workers.registry import pass_deadline_seconds
 
-    set_query_tag(f"worker.{WORKER}")
     ch = ch or _default_client()
     with record_pass(WORKER) as rec:
         # A pass cancelled at a lease handover writes its row after the new holder's, so

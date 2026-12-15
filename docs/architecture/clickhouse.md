@@ -2299,8 +2299,8 @@ bundle and older versions.
   module; it does not see a table that a caller passes in or another module names.
 
 - **The one-time identity pass** (`entity_redecide`) deletes the link rows of
-  `loom.entity_edge_rows` and `loom.entity_triple_rows` whose endpoint it re-derived
-  under another name, after it inserted their replacements
+  `loom.entity_edge_rows` and `loom.entity_triple_rows` that hold an endpoint it
+  re-derived under another name, after it inserted the re-derived links of that value
   (`server/memory/store/entity_repair.py`). The same full mutation as a pair-link drop,
   for the same projection, waited for on every replica: the pass saves its cursor only
   once every statement returns. Each names its rows by `cityHash64` of (org, namespace,

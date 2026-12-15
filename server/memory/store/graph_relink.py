@@ -80,7 +80,7 @@ async def namespaces_from(
     return [(str(r["org"]), str(r["namespace"])) for r in rows]
 
 
-def _past(columns: Sequence[str]) -> str:
+def past_sql(columns: Sequence[str]) -> str:
     """`columns` past `{after_0}`, `{after_1}`, ... in the tables' order, spelled as
     `a > x OR (a = x AND (...))` so the read starts at that place in the sort key."""
     cond = ""
@@ -91,7 +91,7 @@ def _past(columns: Sequence[str]) -> str:
 
 
 # `loom.memory`'s sort key after (org, namespace).
-_ROW_KEY = "agent, user_id, session_id, memory_key"
+ROW_KEY = "agent, user_id, session_id, memory_key"
 # What the legs read of a head.
 _HEAD = "memory_id, memory_key, agent, user_id, session_id, content_sha256"
 
@@ -109,8 +109,8 @@ def _heads_sql(columns: str, found: str, kept: str) -> str:
             SELECT {columns}
             FROM loom.memory FINAL
             PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND ({_ROW_KEY}) IN (
-                  SELECT {_ROW_KEY} FROM loom.memory
+              AND ({ROW_KEY}) IN (
+                  SELECT {ROW_KEY} FROM loom.memory
                   WHERE org = {{org:String}} AND namespace = {{ns:String}}
                     AND {found}){where}"""
 
@@ -212,7 +212,7 @@ async def unlinked_page(
     inside = placed and bool(after[-1])
     if placed:
         params.update({f"after_{i}": value for i, value in enumerate(after[:-1])})
-        keys_where = f"AND ({_past(columns)})"
+        keys_where = f"AND ({past_sql(columns)})"
     if inside:
         # The rest of one key link's rows.
         same = " AND ".join(f"{col} = {{after_{i}:String}}" for i, col in enumerate(columns))
@@ -369,7 +369,7 @@ async def retired_page(
     params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit}
     where = written = ""
     if len(after) == len(columns):
-        where = f"AND ({_past(columns)})"
+        where = f"AND ({past_sql(columns)})"
         params.update({f"after_{i}": value for i, value in enumerate(after)})
     if since is not None:
         # A retirement carries `updated_at` forward. A duplicate's stamps `invalid_at`,
@@ -384,11 +384,11 @@ async def retired_page(
           {written}"""
     keys = await ch.query_all(
         f"""
-        SELECT DISTINCT {_ROW_KEY}
+        SELECT DISTINCT {ROW_KEY}
         FROM loom.memory
         WHERE org = {{org:String}} AND namespace = {{ns:String}} {where}
           AND {retired}
-        ORDER BY {_ROW_KEY}
+        ORDER BY {ROW_KEY}
         LIMIT {{limit:UInt32}}
         SETTINGS select_sequential_consistency = 1
         """,
@@ -402,9 +402,9 @@ async def retired_page(
         SELECT toString(memory_id) AS id, superseded_by
         FROM loom.memory FINAL
         PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND ({_ROW_KEY}) IN {{keys:Array(Tuple(String, String, String, String))}}
+          AND ({ROW_KEY}) IN {{keys:Array(Tuple(String, String, String, String))}}
         WHERE {retired}
-        ORDER BY {_ROW_KEY}
+        ORDER BY {ROW_KEY}
         SETTINGS select_sequential_consistency = 1
         """,
         params={**params, "keys": page},

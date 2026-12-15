@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from server.core.ch import sequential_reads_active
 from server.core.errors import BackendTimeoutError
 from server.memory.app import entity_redecide as app
 from server.memory.domain.entity_identity import Facts, MapRow, gate_reason, star, walk_end
@@ -20,6 +21,7 @@ from server.memory.domain.entity_redecide import (
     Cursor,
     Summary,
     endpoint_fate,
+    fates,
     fitting,
     flatten,
     flush_bound,
@@ -28,8 +30,11 @@ from server.memory.domain.entity_redecide import (
     named_in,
     variant_head,
 )
-from server.memory.domain.graph_quality import identifier_mismatch
+from server.memory.domain.graph_quality import compact_canonical, identifier_mismatch
+from server.memory.domain.triple_provenance import normalize
+from server.memory.store.entity_identity import DecisionRow
 from server.memory.store.entity_repair import EDGES, TRIPLES
+from server.workers import pass_context
 
 WALKING = Cursor(t0=7, step="repair", org="o", namespace="n", orgs_at="2026-01-01T00:00:00")
 
@@ -92,6 +97,10 @@ def test_may_visit_while_walking_or_catching_up_an_org_not_yet_passed() -> None:
     assert catching.may_visit("m") and catching.may_visit("z") and not catching.may_visit("a")
 
 
+def test_the_cursor_width_is_the_status_row_width() -> None:
+    assert MAX_CURSOR == pass_context.MAX_CURSOR
+
+
 def test_flush_bound() -> None:
     assert flush_bound(300.0, 900.0) == 300.0
     assert flush_bound(600.0, 900.0) == 450.0
@@ -119,12 +128,19 @@ def test_groups_join_every_stored_version() -> None:
 
 def test_an_endpoint_is_rederived_to_the_one_other_name_its_text_names() -> None:
     group = frozenset({"acme corp", "acme-labs", "globex"})
-    assert named_in("Met Acme Labs today.", group) == {"acme-labs"}
-    assert endpoint_fate(named_in("Met Acme Labs today.", group), "globex") == "acme-labs"
-    assert endpoint_fate(named_in("Globex and Acme Labs", group), "globex") == "globex"
-    both = named_in("Acme Corp bought Acme Labs", group)
+    met = normalize("Met Acme Labs today.")
+    assert named_in(met, group) == {"acme-labs"}
+    assert named_in(normalize("acme laboratories"), group) == frozenset()  # whole tokens only
+    assert endpoint_fate(named_in(met, group), "globex") == "acme-labs"
+    assert endpoint_fate(named_in(normalize("Globex and Acme Labs"), group), "globex") == "globex"
+    both = named_in(normalize("Acme Corp bought Acme Labs"), group)
     assert endpoint_fate(both, "globex") is None
     assert endpoint_fate(named_in("nothing", group), "globex") is None
+    by_name = {name: group for name in group}
+    assert fates(met, ["globex", "acme-labs", "other"], by_name) == {
+        "globex": "acme-labs",
+        "acme-labs": "acme-labs",
+    }
 
 
 def _link(
@@ -157,7 +173,7 @@ def test_judge_rewrites_edges_from_their_own_text() -> None:
         _link("3", "beta", "delta"),  # the text names neither: not re-derived
         _link("4", "beta", "zeta"),  # re-derived to a link the value already holds
         _link("4", "alpha", "zeta"),
-        _link("5", "alpha", "beta"),  # both ends become one name: no new link
+        _link("5", "alpha", "beta"),  # both ends would become one name: left as stored
     ]
     texts = {
         ("1", "s"): _text("alpha met gamma"),
@@ -174,13 +190,28 @@ def test_judge_rewrites_edges_from_their_own_text() -> None:
         ("alpha", "gamma", 1)
     ]
     assert page.memories[0]["memory_key"] == "k/1"
-    assert (page.repaired, page.not_rederived) == (3, 1)
-    assert page.ends == [links[0]["end_a"], links[3]["end_a"], links[5]["end_b"]]
-    assert page.votes == {
-        ("1", "s"): {"beta": "alpha"},
-        ("4", "s"): {"beta": "alpha"},
-        ("5", "s"): {"beta": "alpha"},
-    }
+    assert (page.repaired, page.not_rederived) == (2, 2)
+    assert page.ends == [links[0]["end_a"], links[3]["end_a"]]
+    assert page.votes == {("1", "s"): {"beta": "alpha"}, ("4", "s"): {"beta": "alpha"}}
+
+
+def test_judge_names_each_old_endpoint_of_a_value_once() -> None:
+    by_name = groups([("beta", "alpha")])
+    links = [_link("6", "beta", "gamma"), _link("6", "beta", "delta"), _link("6", "gamma", "delta")]
+    page = app._judge(EDGES, "o", "n", links, {("6", "s"): _text("alpha, gamma, delta")}, by_name)
+    assert page.ends == [links[0]["end_a"]] and links[0]["end_a"] == links[1]["end_a"]
+    assert [(r["entity_a"], r["entity_b"]) for r in page.links] == [
+        ("alpha", "gamma"),
+        ("alpha", "delta"),
+    ]
+    assert (page.repaired, page.not_rederived) == (2, 0)
+    # A collapsed row of the same value goes with that endpoint's rows: the value keeps
+    # the other row's replacement.
+    collapsed = [*links, _link("6", "alpha", "beta")]
+    again = app._judge(
+        EDGES, "o", "n", collapsed, {("6", "s"): _text("alpha, gamma, delta")}, by_name
+    )
+    assert again.ends == page.ends and (again.repaired, again.not_rederived) == (2, 1)
 
 
 def test_judge_rewrites_triples_with_their_relation_and_provenance() -> None:
@@ -286,6 +317,300 @@ def test_variant_head_joins_the_largest_star_unless_a_member_would_be_cut() -> N
     assert variant_head(["readme"], weight, {"readme": []}, set()) is None
 
 
+class _Crash(Exception):
+    pass
+
+
+class _Map:
+    """The identity store the sweep reads and writes, over an in-memory alias map. Each
+    read notes whether it ran with sequential consistency; the map insert numbered
+    `crash_at` (from 0) raises `_Crash`."""
+
+    def __init__(
+        self,
+        joins: dict[str, str],
+        *,
+        degree: dict[str, int] | None = None,
+        decisions: list[DecisionRow] | None = None,
+        summary: DecisionRow | None = None,
+    ) -> None:
+        self.joins = dict(joins)
+        self.degrees = degree or {}
+        self.decisions = decisions or []
+        self.summary = summary
+        self.reads: list[tuple[str, bool]] = []
+        self.inserts = 0
+        self.crash_at: int | None = None
+        self.entries: list[dict[str, Any]] = []
+
+    def install(self, monkeypatch) -> None:
+        for name in (
+            "map_page",
+            "map_rows",
+            "candidates_by_point",
+            "members_page",
+            "degree",
+            "namespace_decisions",
+            "pass_summary",
+            "insert_map_rows",
+            "insert_decision_rows",
+        ):
+            monkeypatch.setattr(app.identity_store, name, getattr(self, name))
+
+        async def counts(ch: Any, *, org: str, namespace: str) -> tuple[int, int]:
+            return 0, 0
+
+        async def no_erasure(*a: Any, **kw: Any) -> list[dict[str, Any]]:
+            return []
+
+        monkeypatch.setattr(app.repair, "sweep_counts", counts)
+        monkeypatch.setattr(app.ledger_reads, "unfinished_reaching", no_erasure)
+        monkeypatch.setattr(app.graph_write_marks, "note_write", lambda org, namespace: None)
+
+    def _read(self, name: str) -> None:
+        self.reads.append((name, sequential_reads_active()))
+
+    async def map_page(self, ch: Any, *, org: str, namespace: str, after: str, limit: int):
+        self._read("map_page")
+        return [MapRow(m, self.joins[m]) for m in sorted(self.joins) if m > after][:limit]
+
+    async def map_rows(self, ch: Any, *, org: str, namespace: str, names: Any):
+        self._read("map_rows")
+        return {n: MapRow(n, self.joins[n]) for n in names if n in self.joins}
+
+    async def candidates_by_point(self, ch: Any, *, org: str, namespace: str, windowed, plain):
+        self._read("candidates_by_point")
+        keys = {key for _kind, key in plain}
+        return [
+            ("c", compact_canonical(n), 0, n)
+            for n in sorted(self.joins)
+            if compact_canonical(n) in keys
+        ]
+
+    async def members_page(
+        self, ch: Any, *, org: str, namespace: str, head: str, after: str, limit: int
+    ):
+        self._read("members_page")
+        found = sorted(m for m, c in self.joins.items() if c == head != m and m > after)
+        return found[:limit], (found[limit - 1] if len(found) >= limit else "")
+
+    async def degree(self, ch: Any, *, org: str, namespace: str, names: Any):
+        self._read("degree")
+        return {n: self.degrees[n] for n in names if n in self.degrees}
+
+    async def namespace_decisions(self, ch: Any, *, org: str, namespace: str):
+        self._read("namespace_decisions")
+        return self.decisions
+
+    async def pass_summary(self, ch: Any, *, org: str, namespace: str):
+        self._read("pass_summary")
+        return self.summary
+
+    async def insert_map_rows(self, ch: Any, rows: list[dict[str, Any]]) -> None:
+        if not rows:
+            return
+        if self.inserts == self.crash_at:
+            raise _Crash
+        self.inserts += 1
+        self.joins.update({r["mention_text"]: r["canonical_text"] for r in rows})
+
+    async def insert_decision_rows(self, ch: Any, rows: list[dict[str, Any]]) -> None:
+        self.entries.extend(rows)
+
+
+SWEEPING = replace(WALKING, step="sweep")
+
+
+def _decision(kind: str, entity: str, other: str = "", keep: str = "") -> DecisionRow:
+    return DecisionRow(kind, kind, entity, other, keep, "person", datetime(2026, 1, 1))
+
+
+@pytest.mark.asyncio
+async def test_variant_reads_sequential(monkeypatch) -> None:
+    store = _Map(
+        {
+            "a1": "b1",
+            "b1": "c1",
+            "c1": "c1",
+            "github actions": "github actions",
+            "github-actions": "github-actions",
+        }
+    )
+    store.install(monkeypatch)
+    monkeypatch.setattr(app, "PAGE", 1)  # the flatten reads the rows a page's chain leads to
+    await app._Pass(None, SWEEPING, time.monotonic() + 900)._sweep("o", "n")
+    assert store.joins["a1"] == "c1" and store.joins["github-actions"] == "github actions"
+    # The variant phase starts with the person decisions: every read from there on is
+    # sequential, every flatten read before it plain.
+    first = [name for name, _ in store.reads].index("namespace_decisions")
+    flatten_reads, variant_reads = store.reads[:first], store.reads[first:]
+    assert {name for name, _ in flatten_reads} == {"map_page", "map_rows"}
+    assert not any(seq for _, seq in flatten_reads)
+    assert {name for name, _ in variant_reads} >= {"members_page", "degree", "pass_summary"}
+    assert all(seq for _, seq in variant_reads)
+
+
+@pytest.mark.asyncio
+async def test_variant_crash_mid_key(monkeypatch) -> None:
+    joins = {
+        "github actions": "github actions",
+        "github-actions": "github-actions",
+        "gh-actions": "github-actions",
+        "gha": "github-actions",
+    }
+    store = _Map(joins, degree={"github actions": 5})
+    store.install(monkeypatch)
+    monkeypatch.setattr(app, "PAGE", 1)  # one member per member page
+    store.crash_at = 1
+    work = app._Pass(None, SWEEPING, time.monotonic() + 900)
+    with pytest.raises(_Crash):
+        await work._sweep("o", "n")
+    # Every member was read before the first insert; the crash came after one member
+    # page, so the smaller head is still a self-row head with its other member.
+    assert store.reads.count(("members_page", True)) == 4
+    assert store.joins == {**joins, "gh-actions": "github actions"}
+    assert work.cursor.table == "variants" and work.cursor.after == ("gha",)
+
+    store.crash_at = None
+    await app._Pass(None, work.cursor, time.monotonic() + 900)._sweep("o", "n")
+    assert set(store.joins.values()) == {"github actions"}
+    done = store.inserts
+    await app._Pass(None, SWEEPING, time.monotonic() + 900)._sweep("o", "n")
+    assert store.inserts == done  # a second run writes nothing
+
+
+@pytest.mark.asyncio
+async def test_person_held_stars_are_left_out_of_variant_joins(monkeypatch) -> None:
+    joins = {
+        "x": "hx",
+        "hx": "hx",
+        "y": "y",
+        "entity": "big",  # a member literally named as a `keep` side
+        "big": "big",
+        "github actions": "github actions",
+        "github-actions": "github-actions",
+    }
+    decisions = [
+        _decision("same", "x", "y", keep="entity"),
+        _decision("not_entity", "z"),
+        _decision("different", "github-actions", "q"),
+    ]
+    store = _Map(joins, decisions=decisions)
+    store.install(monkeypatch)
+    work = app._Pass(None, SWEEPING, time.monotonic() + 900)
+    assert await work._held("o", "n") == {"hx", "y", "z", "github-actions", "q"}
+    await work._variants("o", "n")
+    assert store.joins == joins and store.inserts == 0
+
+
+def _fence_free(monkeypatch) -> None:
+    async def no_erasure(*a: Any, **kw: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(app.ledger_reads, "unfinished_reaching", no_erasure)
+
+
+@pytest.mark.asyncio
+async def test_page_enters_batch_whole(monkeypatch) -> None:
+    by_name = groups([("beta", "alpha")])
+    link = _link("1", "beta", "gamma")
+    inserted: list[dict[str, Any]] = []
+
+    async def page_ids(ch: Any, table: Any, **kw: Any) -> list[str]:
+        return ["1"]
+
+    async def link_rows(ch: Any, table: Any, **kw: Any) -> list[dict[str, Any]]:
+        return [link]
+
+    async def value_texts(ch: Any, **kw: Any) -> dict[tuple[str, str], dict[str, Any]]:
+        return {("1", "s"): _text("alpha met gamma")}
+
+    async def insert_rederived(ch: Any, table: Any, **kw: Any) -> None:
+        inserted.append(kw)
+
+    async def type_rows(ch: Any, **kw: Any) -> list[dict[str, Any]]:
+        return []
+
+    _fence_free(monkeypatch)
+    for name, fake in (
+        ("page_ids", page_ids),
+        ("link_rows", link_rows),
+        ("value_texts", value_texts),
+        ("insert_rederived", insert_rederived),
+        ("type_rows", type_rows),
+    ):
+        monkeypatch.setattr(app.repair, name, fake)
+    at = replace(WALKING, table="edges")
+    full = list(range(10**18, 10**18 + 4000))
+    work = app._Pass(None, at, time.monotonic() + 900)
+    work.batches[EDGES.name].add(("o", "m"), full)
+    with pytest.raises(app._End):
+        await work._links(EDGES, "o", "n", by_name)
+    assert inserted == [] and work.cursor == at and work.batches[EDGES.name].ends == full
+
+    # The next pass starts with an empty batch, which takes the page whole.
+    work = app._Pass(None, at, time.monotonic() + 900)
+    await work._links(EDGES, "o", "n", by_name)
+    assert len(inserted) == 1 and work.batches[EDGES.name].ends == [link["end_a"]]
+    assert work.cursor.after == ("1",) and work.cursor.counts == (1, 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_type_votes_follow_the_rederived_name(monkeypatch) -> None:
+    by_name = groups([("beta", "alpha")])
+    links = [_link("1", "beta", "gamma"), _link("2", "beta", "gamma")]
+    texts = {("1", "s"): _text("alpha met gamma"), ("2", "s"): _text("beta met gamma")}
+    page = app._judge(EDGES, "o", "n", links, texts, by_name)
+    asked: list[tuple[list[str], list[str]]] = []
+    typed: list[dict[str, Any]] = []
+
+    def vote(mid: str) -> dict[str, Any]:
+        return {
+            "entity": "beta",
+            "entity_type": "org",
+            "id": mid,
+            "sha": "s",
+            "user_id": "u",
+            "agent": "ag",
+            "session_id": "-",
+            "memory_key": f"k/{mid}",
+        }
+
+    async def insert_rederived(ch: Any, table: Any, **kw: Any) -> None:
+        return None
+
+    async def type_rows(
+        ch: Any, *, org: str, namespace: str, names: list[str], ids: list[str]
+    ) -> list[dict[str, Any]]:
+        asked.append((names, ids))
+        return [vote("1"), vote("2")]  # value 2 names beta itself: its vote stays
+
+    async def insert_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
+        typed.extend(rows)
+
+    monkeypatch.setattr(app.repair, "insert_rederived", insert_rederived)
+    monkeypatch.setattr(app.repair, "type_rows", type_rows)
+    monkeypatch.setattr(app.entity_type_rows, "insert_rows", insert_rows)
+    await app._Pass(None, WALKING, time.monotonic() + 900)._insert(
+        EDGES, "o", "n", ["1", "2"], page
+    )
+    assert asked == [(["beta"], ["1", "2"])]
+    assert typed == [
+        {
+            "entity": "alpha",
+            "entity_type": "org",
+            "user_id": "u",
+            "agent": "ag",
+            "session_id": "-",
+            "memory_key": "k/1",
+            "org": "o",
+            "namespace": "n",
+            "memory_id": "1",
+            "content_sha256": "s",
+        }
+    ]
+
+
 # --- a pass that ends early ------------------------------------------------------------
 
 
@@ -369,7 +694,7 @@ async def test_an_early_end_flushes_then_saves_and_a_cut_flush_saves_nothing(
         inserted.append(rows)
 
     monkeypatch.setattr(app.repair, "delete_ends", delete_ends)
-    monkeypatch.setattr(app.names, "insert_decision_rows", insert_decision_rows)
+    monkeypatch.setattr(app.identity_store, "insert_decision_rows", insert_decision_rows)
     later = replace(WALKING, namespace="p")
     for cut in (False, True):
         timeout = cut
@@ -395,7 +720,6 @@ async def test_an_early_end_flushes_then_saves_and_a_cut_flush_saves_nothing(
 @pytest.mark.asyncio
 async def test_health_reads_the_pass_state(monkeypatch) -> None:
     from server.memory.app import health
-    from server.memory.store.entity_identity import DecisionRow
 
     summary: list[DecisionRow | None] = [None]
     cursors: list[list[str] | Exception] = [[]]
@@ -481,9 +805,9 @@ async def test_the_walk_runs_each_step_over_every_namespace_then_catches_up(monk
     monkeypatch.setattr(org_registry, "work_refused", refused)
     monkeypatch.setattr(org_registry, "changed_since", changed_since)
     monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
-    monkeypatch.setattr(app.names, "next_namespace", next_namespace)
-    monkeypatch.setattr(app.names, "namespace_count", count)
-    monkeypatch.setattr(app.names, "pass_summary", no_summary)
+    monkeypatch.setattr(app.identity_store, "next_namespace", next_namespace)
+    monkeypatch.setattr(app.identity_store, "namespace_count", count)
+    monkeypatch.setattr(app.identity_store, "pass_summary", no_summary)
     monkeypatch.setattr(app.repair, "clock_ns", clock)
     for name in ("keys", "repair", "sweep"):
         monkeypatch.setattr(app._Pass, f"_{name}", step(name))
@@ -508,3 +832,53 @@ async def test_the_walk_runs_each_step_over_every_namespace_then_catches_up(monk
     end = caught.cursor
     assert (end.catch_at, end.org) == ("", "")
     assert end.orgs_at > at.orgs_at and not end.may_visit("c")
+
+
+@pytest.mark.asyncio
+async def test_a_catch_up_sweeps_a_namespace_the_walk_repaired_without_repairing_it_again(
+    monkeypatch,
+) -> None:
+    from server.core import org_registry
+
+    # The walk repaired c/1, then c's registry row changed before its sweep step.
+    repaired = replace(
+        _decision("pass_summary", ""),
+        reason=Summary(5, 1, 2).text(),
+        version=time.time_ns() + 10**12,  # written by a process whose clock runs ahead
+    )
+    store = _Map({"c1": "c1"}, summary=repaired)
+    store.install(monkeypatch)
+    done: list[tuple[str, str, str]] = []
+
+    async def next_namespace(
+        ch: Any, *, org: str, namespace: str, refused: Any, within_org: bool = False
+    ) -> tuple[str, str] | None:
+        return ("c", "1") if (org, namespace) < ("c", "1") else None
+
+    async def refused() -> list[str]:
+        return []
+
+    async def changed_since(seq: int, at: datetime) -> list[str]:
+        return ["c"]
+
+    def step(name: str) -> Any:
+        async def run(self: Any, org: str, namespace: str) -> None:
+            done.append((name, org, namespace))
+
+        return run
+
+    _fleet(monkeypatch)
+    monkeypatch.setattr(org_registry, "work_refused", refused)
+    monkeypatch.setattr(org_registry, "changed_since", changed_since)
+    monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
+    monkeypatch.setattr(app.identity_store, "next_namespace", next_namespace)
+    for name in ("keys", "repair"):
+        monkeypatch.setattr(app._Pass, f"_{name}", step(name))
+
+    idle = Cursor(t0=7, walked=True, orgs_seq=1, orgs_at="2026-01-01T00:00:00")
+    await app.run(None, idle, deadline=time.monotonic() + 900)
+    assert done == [("keys", "c", "1")]
+    (swept,) = store.entries
+    counts = Summary.parse(swept["reason"])
+    assert (counts.repaired_rows, counts.not_rederived, counts.residue_rows) == (5, 1, 2)
+    assert counts.swept_at and swept["version"] == repaired.version + 1

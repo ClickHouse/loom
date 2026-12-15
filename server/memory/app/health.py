@@ -317,16 +317,20 @@ async def handle_memory_health(input: MemoryHealthInput) -> MemoryHealthOutput:
     # The served rows' `day` is the UTC date the server wrote; the cutoff is bound in it
     # too, whatever the ClickHouse server's own zone.
     since = naive_utc_now().date() - timedelta(days=input.silent_after_days)
-    # Never raises, and is cut at its slice.
+    # Never raises and is cut at its slice; beside the parts below, which may raise.
     identity = asyncio.ensure_future(_identity(input.org, input.namespace))
-    rows, events, conflicted, store_writes, corrections, upstream = await asyncio.gather(
-        _live_rows(input, since),
-        _event_fields(input.org, input.namespace),
-        conflicted_count(input.org, input.namespace),
-        _store_writes(input, since),
-        _correction_rate(input),
-        count_upstream_flagged(input.org, input.namespace, scope=request_scope()),
-    )
+    try:
+        rows, events, conflicted, store_writes, corrections, upstream = await asyncio.gather(
+            _live_rows(input, since),
+            _event_fields(input.org, input.namespace),
+            conflicted_count(input.org, input.namespace),
+            _store_writes(input, since),
+            _correction_rate(input),
+            count_upstream_flagged(input.org, input.namespace, scope=request_scope()),
+        )
+    except BaseException:
+        identity.cancel()
+        raise
     report = summarise(rows, silent_after_days=input.silent_after_days, top_k=input.top_k)
     report["staleness"].update(
         events,
