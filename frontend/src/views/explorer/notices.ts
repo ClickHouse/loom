@@ -1,4 +1,5 @@
-import type { Coverage, TaxonomyResponse } from "../../api";
+import type { Coverage, IdentityEntry, TaxonomyResponse } from "../../api";
+import { hiddenNotice, matchedThrough } from "../../lib/entityIdentity";
 import { relativeTime } from "../../lib/format";
 import { parseChTime } from "../../lib/chTime";
 import { NODE_CAP, shorten } from "./model";
@@ -20,6 +21,10 @@ import { NODE_CAP, shorten } from "./model";
  *
  * `graphDateNotice` is what the Facets date control shows under a chosen day: the graph
  * keeps no history, so the answer is today's graph filtered by the date, never complete.
+ *
+ * `identityNotices` reads a walk's `identity` block: the seed matched through other names
+ * of its cluster ("Matched through memorycard.tsx"), or a seed a person marked not an
+ * entity, with who did it and the decision a Revoke… undoes.
  */
 
 export interface ExpandOutcome {
@@ -125,4 +130,27 @@ export function communitiesCopy(
     computed: rel || null,
     absolute: at ? absoluteUtc(at) : null,
   };
+}
+
+export interface IdentityNotice {
+  asked: string;
+  line: string;
+  /** A person marked `asked` not an entity. */
+  hidden: boolean;
+  /** The `not_entity` that hides `asked`; null for a name matched through others. */
+  hiddenBy: string | null;
+}
+
+/** The walk's identity notices, from its `identity` block: one per asked name it widened or
+ *  hides; none for an answer without the block. */
+export function identityNotices(entries: IdentityEntry[] | null | undefined): IdentityNotice[] {
+  return (entries ?? []).flatMap<IdentityNotice>((e) => {
+    if (e.hidden) {
+      const d = e.decision?.decision === "not_entity" ? e.decision : null;
+      const line = hiddenNotice(e.asked, d?.actor ?? null, d?.decided_at ?? null);
+      return [{ asked: e.asked, line, hidden: true, hiddenBy: d?.decision_id ?? null }];
+    }
+    const line = matchedThrough(e);
+    return line ? [{ asked: e.asked, line, hidden: false, hiddenBy: null }] : [];
+  });
 }

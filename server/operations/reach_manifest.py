@@ -396,8 +396,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_example",
         "plugin_hook",
     ),
-    "entity.decide": ("sdk_method",),
-    "entity.history": ("sdk_method",),
+    "entity.decide": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "entity.history": (
+        "sdk_method",
+        "dashboard",
+    ),
     "erasure.export": (
         "sdk_method",
         "dashboard",

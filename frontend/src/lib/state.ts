@@ -128,8 +128,9 @@ export const STEWARDSHIP_ITEM_KEYS = ["target_kind", "target_key", "target_agent
  * `?seed=` rode along into every other view's URL. */
 const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // Patterns mode links a cell or an issue with
-  // `?mode=patterns&component=…&severity=…&issue=N`; path mode links `?path=a->b`.
-  graph: ["seed", "mode", "component", "severity", "issue", "path"],
+  // `?mode=patterns&component=…&severity=…&issue=N`; path mode links `?path=a->b`;
+  // `?seed=<entity>&panel=identity` opens the seed's Identity section (Open identity).
+  graph: ["seed", "mode", "component", "severity", "issue", "path", "panel"],
   // Repositories carries the open repository and its tab (`?tab=`), and a session's timeline
   // (`?session=`, the session it is compared with and the hours it reads).
   code: ["repo", "tab", "session", "compare", "hours"],

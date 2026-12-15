@@ -9,21 +9,26 @@ import {
   traverseFacts,
   type Coverage,
   type Identity,
+  type IdentityEntry,
   type PathResponse,
   type TrackerBinding,
   type TaxonomyResponse,
 } from "../../api";
+import type { DecideAnswer, DecideInput } from "../../api/entity";
+import { DecisionHost } from "../../components/entityDecisions";
 import { BackLink } from "../../components/BackLink";
 import { MemoryInspector } from "../../components/MemoryInspector";
 import { toast, toastErrorLine } from "../../components/Toast";
 import { Loading } from "../../components/ui";
 import { useAbortableEffect } from "../../lib/hooks";
+import { doneLine } from "../../lib/entityIdentity";
 import { humanizeError } from "../../lib/errorWords";
 import { isRecord } from "../../lib/guards";
 import { useIdentity } from "../../lib/state";
 import { Bar } from "./Bar";
 import { Canvas, HOP_COLORS, HOP_EMPHASIS, type LabelMode } from "./Canvas";
 import { Facets } from "./Facets";
+import { HiddenNameNotice } from "./IdentitySection";
 import { Inspector } from "./Inspector";
 import { Outline } from "./Outline";
 import { Patterns } from "./patterns/Patterns";
@@ -47,7 +52,14 @@ import {
   type Selection,
   type WalkModel,
 } from "./model";
-import { COMMUNITIES_SHOWN, expandFailure, expandNotice, graphDateNotice, type ExpandNotice } from "./notices";
+import {
+  COMMUNITIES_SHOWN,
+  expandFailure,
+  expandNotice,
+  graphDateNotice,
+  identityNotices,
+  type ExpandNotice,
+} from "./notices";
 
 /**
  * Explorer — the three-pane Graph view. Bar on top (scope, omnibox, Walk, Path, trail);
@@ -72,6 +84,13 @@ import { COMMUNITIES_SHOWN, expandFailure, expandNotice, graphDateNotice, type E
  * An expand's result — including one that changed nothing — is a toast (ok, 4 s, one at a
  * time), a line in the Inspector under the node it is about (a polite live region), and
  * the status line; the words come from `./notices`.
+ *
+ * Identity: the walk's `identity` block says when the seed matched through other names of
+ * its cluster, or is marked not an entity (with Revoke…). A decision made from the
+ * Inspector's Identity section walks again, from the seed, or from the cluster's display
+ * name when the seed was one of its names or is now hidden, and selects that display name;
+ * when a `not_entity` hid every name, focus moves to the Graph search. `?panel=identity`
+ * (Open identity) selects the seed once walked and focuses its Identity section.
  */
 
 /** An expand's toast stays 4 s. */
@@ -92,7 +111,13 @@ interface PatternsQuery {
   issue: number | null;
 }
 
-function queryFromUrl(): { seed: string; path: [string, string] | null; patterns: boolean; pq: PatternsQuery } {
+function queryFromUrl(): {
+  seed: string;
+  path: [string, string] | null;
+  patterns: boolean;
+  pq: PatternsQuery;
+  identityPanel: boolean;
+} {
   try {
     const p = new URLSearchParams(window.location.search);
     const raw = (p.get("path") || "").trim().toLowerCase();
@@ -102,6 +127,7 @@ function queryFromUrl(): { seed: string; path: [string, string] | null; patterns
       seed: (p.get("seed") || "").trim().toLowerCase(),
       path: m ? [m[1].trim(), m[2].trim()] : null,
       patterns: p.get("mode") === "patterns",
+      identityPanel: p.get("panel") === "identity",
       pq: {
         component: p.has("component") ? p.get("component") : null,
         severity: p.get("severity") || null,
@@ -109,7 +135,13 @@ function queryFromUrl(): { seed: string; path: [string, string] | null; patterns
       },
     };
   } catch {
-    return { seed: "", path: null, patterns: false, pq: { component: null, severity: null, issue: null } };
+    return {
+      seed: "",
+      path: null,
+      patterns: false,
+      pq: { component: null, severity: null, issue: null },
+      identityPanel: false,
+    };
   }
 }
 
@@ -140,8 +172,9 @@ function writePatternsUrl(on: boolean, pq: PatternsQuery | null): void {
   }
 }
 
-function graphUrl(seed: string, path: [string, string] | null): string {
+function graphUrl(seed: string, path: [string, string] | null, keepPanel = true): string {
   const params = new URLSearchParams(window.location.search);
+  if (!keepPanel) params.delete("panel");
   if (path) {
     params.set("path", `${path[0]}->${path[1]}`);
     params.delete("seed");
@@ -158,7 +191,7 @@ function graphUrl(seed: string, path: [string, string] | null): string {
 function pushEntry(seed: string, path: [string, string] | null): void {
   try {
     const state: GraphHistoryState = { graphSeed: seed, graphSelected: null, graphPath: path };
-    history.pushState(state, "", graphUrl(seed, path));
+    history.pushState(state, "", graphUrl(seed, path, false));
   } catch {
     /* history unavailable */
   }
@@ -183,6 +216,16 @@ function rememberInEntry(seed: string, selected: string | null, path: [string, s
   } catch {
     /* history unavailable */
   }
+}
+
+/** Where the focus goes once a walk after a decision, or an Open identity link, has landed:
+ *  the cluster's node in the outline, the selected node's Identity section, or the Graph
+ *  search when the node left the canvas. */
+function focusAfterWalk(focus: "node" | "search" | "identity", entity: string | null, heading: HTMLElement | null) {
+  if (focus === "identity") heading?.focus();
+  else if (focus === "node" && entity)
+    document.querySelector<HTMLElement>(`[role="treeitem"][data-entity="${CSS.escape(entity)}"]`)?.focus();
+  else document.getElementById("graph-seed")?.focus();
 }
 
 function readHistoryState(raw: unknown): GraphHistoryState | null {
@@ -231,6 +274,16 @@ export function Explorer() {
   const [trail, setTrail] = useState<string[]>([]);
   const [inspectKey, setInspectKey] = useState<string | null>(null);
   const [walkedAs, setWalkedAs] = useState<string | null>(null);
+  // The walk's identity block, its decisions' count and what a decision asks to select.
+  const [walkIdentity, setWalkIdentity] = useState<IdentityEntry[] | null>(null);
+  const [identityVersion, setIdentityVersion] = useState(0);
+  const [rewalk, setRewalk] = useState(0);
+  const [focusDecision, setFocusDecision] = useState<string | null>(null);
+  const afterWalk = useRef<{ select: string | null; focus: "node" | "search" | "identity" | null }>({
+    select: null,
+    focus: initial.identityPanel ? "identity" : null,
+  });
+  const identityHeading = useRef<HTMLDivElement>(null);
   // The QA binding decides whether Patterns mode exists.
   const [binding, setBinding] = useState<TrackerBinding | null>(null);
   const [patterns, setPatterns] = useState<boolean>(initial.patterns);
@@ -373,6 +426,7 @@ export function Explorer() {
         replaceModel(null);
         setWalkedAs(null);
         setDateCoverage(null);
+        setWalkIdentity(null);
         return;
       }
       setLoading(true);
@@ -391,16 +445,27 @@ export function Explorer() {
         });
         if (!live()) return;
         setDateCoverage(r.coverage ?? null);
+        setWalkIdentity(r.identity ?? null);
         const m = fromTraverse(r);
         replaceModel(m);
         setWalkedAs(r.seed !== seed ? r.seed : null);
+        const want = afterWalk.current;
+        const select = want.focus === "identity" ? m.seed : want.select;
+        const found = select !== null && (m.nodes.has(select) || select === m.seed);
         setSelection((prev) =>
-          prev &&
-          ((prev.kind === "node" && (m.nodes.has(prev.entity) || prev.entity === m.seed)) ||
-            (prev.kind === "edge" && m.nodes.has(prev.child)))
-            ? prev
-            : null,
+          found
+            ? { kind: "node", entity: select }
+            : prev &&
+                ((prev.kind === "node" && (m.nodes.has(prev.entity) || prev.entity === m.seed)) ||
+                  (prev.kind === "edge" && m.nodes.has(prev.child)))
+              ? prev
+              : null,
         );
+        if (want.focus) {
+          const focus = found ? want.focus : "search";
+          afterWalk.current = { select: null, focus: null };
+          window.setTimeout(() => focusAfterWalk(focus, select, identityHeading.current), 0);
+        }
         setTrail((t) => (t[t.length - 1] === r.seed ? t : [...t, r.seed].slice(-12)));
         setPinned((p) => new Set([...p].filter((e) => m.nodes.has(e))));
         setCollapsed((c) => new Set([...c].filter((e) => m.nodes.has(e) || e === m.seed)));
@@ -412,7 +477,36 @@ export function Explorer() {
         if (live()) setLoading(false);
       }
     },
-    [mode, seed, hops, perHop, typed, asOf, identity.org, identity.namespace],
+    [mode, seed, hops, perHop, typed, asOf, identity.org, identity.namespace, rewalk],
+  );
+
+  // After a decision the canvas walks again, nodes being keyed by name: from the seed, or
+  // from the cluster's display name when the seed was one of its names or is now hidden.
+  const onDecided = useCallback(
+    (input: DecideInput, answer: DecideAnswer) => {
+      setIdentityVersion((v) => v + 1);
+      const after = answer.cluster_after;
+      const display =
+        after && !after.members.find((x) => x.name === after.display_name)?.hidden ? after.display_name : null;
+      const changed = new Set([
+        ...(answer.cluster_before?.members ?? []).map((x) => x.name),
+        ...(after?.members ?? []).map((x) => x.name),
+      ]);
+      const from = changed.has(seed) && display ? display : seed;
+      setFocusDecision(input.decision === "different" ? (answer.decision_id ?? null) : null);
+      afterWalk.current = {
+        select: display,
+        focus: input.decision === "same" ? "node" : input.decision === "different" ? null : display ? null : "search",
+      };
+      const line = doneLine(input, answer);
+      setNotice({ entity: display ?? seed, line, toast: line, tone: "ok" });
+      if (from !== seed && mode === "walk") {
+        rememberInEntry(from, null, null);
+        setDraft(from);
+        setSeed(from);
+      } else setRewalk((n) => n + 1);
+    },
+    [seed, mode],
   );
 
   // Path mode: one bounded search, drawn as a chain or stated as none.
@@ -644,6 +738,11 @@ export function Explorer() {
         onPatterns={togglePatterns}
       />
 
+      <DecisionHost />
+      {mode === "walk" && !inPatterns && !loading && (
+        <IdentityLines scope={identity} notices={identityNotices(walkIdentity)} onDecided={onDecided} />
+      )}
+
       {bindingPending && <Loading label="Loading patterns" />}
       {needsSource && <SourcePicker org={identity.org} current={identity.namespace} />}
 
@@ -847,6 +946,10 @@ export function Explorer() {
             onPin={togglePin}
             onCollapse={setCollapse}
             onOpenMemory={setInspectKey}
+            identityVersion={identityVersion}
+            focusDecision={focusDecision}
+            identityHeadingRef={identityHeading}
+            onDecided={onDecided}
           />
         </div>
       )}
@@ -869,6 +972,40 @@ export function Explorer() {
           // Another memory opens in this drawer, not in a second one over it.
           onInspectMemory={setInspectKey}
         />
+      )}
+    </div>
+  );
+}
+
+/** The walk's identity notices under the bar: a seed matched through other names of its
+ *  cluster, or one marked not an entity, with Revoke…. */
+function IdentityLines({
+  scope,
+  notices,
+  onDecided,
+}: {
+  scope: { org: string; namespace: string };
+  notices: ReturnType<typeof identityNotices>;
+  onDecided: (input: DecideInput, answer: DecideAnswer) => void;
+}) {
+  if (notices.length === 0) return null;
+  return (
+    <div className="space-y-1 text-xs text-text-muted" data-testid="identity-notices">
+      {notices.map((n) =>
+        n.hidden ? (
+          <HiddenNameNotice
+            key={n.asked}
+            scope={{ org: scope.org, namespace: scope.namespace }}
+            asked={n.asked}
+            line={n.line}
+            hiddenBy={n.hiddenBy}
+            onDecided={onDecided}
+          />
+        ) : (
+          <p key={n.asked} className="m-0">
+            {n.line}
+          </p>
+        ),
       )}
     </div>
   );

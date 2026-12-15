@@ -1,0 +1,231 @@
+import { cleanup, render, screen, waitFor, within } from "../test/rtl";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DecisionView, HistoryInput } from "../api/entity";
+import { ApiError } from "../lib/errors";
+import * as E from "../lib/entityIdentity";
+import { useStore } from "../lib/state";
+import { EntityIdentityPanel } from "./EntityIdentityPanel";
+
+const getTaxonomy = vi.hoisted(() => vi.fn());
+vi.mock("../api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api")>()),
+  getTaxonomy: (...a: unknown[]) => getTaxonomy(...a),
+}));
+vi.mock("../api/entity", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/entity")>()),
+  entityHistory: vi.fn(),
+  entityDecide: vi.fn(),
+  readIdentityPass: vi.fn(),
+}));
+vi.mock("../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
+import { entityDecide, entityHistory, readIdentityPass } from "../api/entity";
+
+const scope = { org: "acme", namespace: "team" };
+const AT = "2026-03-02 10:00:00";
+const active: DecisionView = {
+  decision_id: "d1",
+  decision: "different",
+  names: ["memorycard.tsx", "memory-card.tsx"],
+  actor: "ana@x",
+  decided_at: AT,
+  reason: "two files",
+};
+const revoked: DecisionView = {
+  ...active,
+  decision_id: "d2",
+  names: ["todo"],
+  decision: "not_entity",
+  revoked_by: "<erased>",
+  revoked_at: AT,
+};
+const join = {
+  mention: "payment.py",
+  canonical: "payments.py",
+  strategy: "edit",
+  strategy_label: "spelling variant",
+  confidence: 0.91,
+  confidence_band: "medium" as const,
+};
+const separated = {
+  decision_id: "s1",
+  mention: "k8s",
+  former_canonical: "kubernetes",
+  gate_reason: "digit_runs",
+  separated_at: AT,
+  joinable: true,
+};
+
+let joinsAnswered = 0;
+function answer(input: HistoryInput) {
+  if (input.only === "decisions") return { decisions: [active, revoked] };
+  if (input.only === "automatic_joins") return { decisions: [], automatic_joins: joinsAnswered++ ? [] : [join] };
+  if (input.only === "upgrade_separated")
+    return {
+      decisions: [],
+      upgrade_separated: [separated],
+      upgrade_separated_counts: { digit_runs: 1, file_paths: 3 },
+    };
+  if (input.only === "matches")
+    return {
+      decisions: [],
+      matches: [{ name: "src/payments.py", display_name: "src/payments.py", degree: 2, members: [], members_total: 1 }],
+    };
+  return {
+    decisions: [],
+    entity: {
+      name: "todo",
+      display_name: "todo",
+      members: [{ name: "todo" }, { name: "to-do", source: "automatic" }],
+      members_total: 2,
+    },
+  };
+}
+
+function signIn(role: "admin" | "viewer") {
+  useStore.setState({
+    whoami: { authenticated: true, subject: "a@x", org: "acme", roles: ["writer"], namespaces: ["team"] },
+    myNamespaces: [{ namespace: "team", role, status: "active" } as never],
+    identity: { ...scope, agent: "loom-ui" },
+  });
+}
+
+const region = (name: string) => screen.findByRole("region", { name });
+
+describe("Settings → Structure → Entity identity", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    joinsAnswered = 0;
+    signIn("admin");
+    getTaxonomy.mockResolvedValue({
+      tags: [],
+      entities: [{ value: "todo", count: 4 }],
+      memory_types: [],
+      communities: [],
+    });
+    vi.mocked(entityHistory).mockImplementation(async (_s, input) => answer(input) as never);
+    vi.mocked(readIdentityPass).mockResolvedValue({ pass_state: "swept", swept_at: new Date().toISOString() });
+    vi.mocked(entityDecide).mockImplementation(async (_s, input) =>
+      input.dry_run === false
+        ? {
+            dry_run: false,
+            applied: true,
+            decision_id: "d9",
+            decision: { ...active, decision_id: "d9", names: [input.entity ?? "", input.other ?? ""] },
+          }
+        : { dry_run: true, applied: false, decision: null },
+    );
+  });
+  afterEach(() => {
+    cleanup();
+    useStore.setState({ whoami: null, myNamespaces: null, identity: null });
+  });
+
+  it("lists the most-written names with their memory counts, and a ticked one's members join the batch", async () => {
+    render(<EntityIdentityPanel readReason={null} decideReason={null} />);
+    const names = await region(E.NAMES);
+    expect(await within(names).findByText("4 memories")).toBeInTheDocument();
+    await userEvent.click(within(names).getByRole("checkbox", { name: "todo" }));
+    // Ticking reads the members as opening does, and ticks them with the row.
+    await waitFor(() => expect(entityHistory).toHaveBeenCalledWith(scope, expect.objectContaining({ entity: "todo" })));
+    expect(await within(names).findByRole("checkbox", { name: "to-do" })).toBeChecked();
+    await userEvent.click(within(names).getByRole("button", { name: E.NOT_AN_ENTITY }));
+    const dialog = await screen.findByRole("dialog", { name: E.BATCH_TITLE.not_entity });
+    expect(within(dialog).getByRole("checkbox", { name: "todo" })).toBeChecked();
+    expect(within(dialog).getByRole("checkbox", { name: "to-do" })).toBeChecked();
+    await waitFor(() =>
+      expect(entityDecide).toHaveBeenCalledWith(scope, { decision: "not_entity", entity: "to-do", dry_run: true }),
+    );
+  });
+
+  it("finds a name from 2 characters, and counts its co-mentions", async () => {
+    render(<EntityIdentityPanel readReason={null} decideReason={null} />);
+    const names = await region(E.NAMES);
+    await userEvent.type(within(names).getByLabelText(E.FIND_NAME), "p");
+    await new Promise((r) => setTimeout(r, E.PREFIX_WAIT_MS + 50));
+    expect(entityHistory).not.toHaveBeenCalledWith(scope, expect.objectContaining({ only: "matches" }));
+    await userEvent.type(within(names).getByLabelText(E.FIND_NAME), "ay");
+    expect(await within(names).findByText("2 co-mentions")).toBeInTheDocument();
+    expect(entityHistory).toHaveBeenCalledWith(scope, { prefix: "pay", only: "matches" }, expect.anything());
+  });
+
+  it("lists decisions, a revoked one with who revoked it and no Revoke…", async () => {
+    render(<EntityIdentityPanel readReason={null} decideReason={null} />);
+    const list = await region(E.DECISIONS);
+    expect(await within(list).findByText("memorycard.tsx and memory-card.tsx are not the same")).toBeInTheDocument();
+    expect(within(list).getByText(E.revokedLine(revoked))).toBeInTheDocument();
+    expect(within(list).getAllByRole("button", { name: /^Revoke: / })).toHaveLength(1);
+  });
+
+  it("takes a decided join out of the list under Hide decided and reads the list again", async () => {
+    render(<EntityIdentityPanel readReason={null} decideReason={null} />);
+    const list = await region(E.AUTOMATIC_JOINS);
+    await userEvent.click(await within(list).findByRole("button", { name: E.notTheSamePair(join) }));
+    expect(entityHistory).toHaveBeenCalledWith(
+      scope,
+      expect.objectContaining({ only: "automatic_joins", exclude_decided: true }),
+      expect.anything(),
+    );
+    const dialog = await screen.findByRole("dialog", { name: E.TITLE.different });
+    await waitFor(() =>
+      expect(entityDecide).toHaveBeenCalledWith(
+        scope,
+        expect.objectContaining({ decision: "different", dry_run: true }),
+      ),
+    );
+    await userEvent.type(within(dialog).getByRole("textbox", { name: E.REASON }), "two modules");
+    await userEvent.click(within(dialog).getByRole("button", { name: E.CONFIRM }));
+    expect(await within(list).findByText(E.NO_JOINS)).toBeInTheDocument();
+    expect(entityDecide).toHaveBeenCalledWith(scope, {
+      decision: "different",
+      entity: "payment.py",
+      other: "payments.py",
+      reason: "two modules",
+      dry_run: false,
+    });
+    await waitFor(() => expect(joinsAnswered).toBe(2));
+  });
+
+  it("lists the upgrade's separations with the reasons' counts until 90 days after the pass", async () => {
+    render(<EntityIdentityPanel readReason={null} decideReason={null} />);
+    const list = await region(E.SEPARATED);
+    expect(await within(list).findByText("k8s and kubernetes")).toBeInTheDocument();
+    expect(within(list).getByText(/^Listed until /)).toBeInTheDocument();
+    expect(within(list).getByRole("button", { name: E.sameEntityAsName("k8s") })).toBeInTheDocument();
+    expect(entityHistory).toHaveBeenCalledWith(
+      scope,
+      expect.objectContaining({ only: "upgrade_separated", exclude_restored: true }),
+      expect.anything(),
+    );
+  });
+
+  it("leaves the upgrade's list out where the pass never ran, and says when the pass could not be read", async () => {
+    vi.mocked(readIdentityPass).mockResolvedValueOnce({ pass_state: "not_needed" });
+    render(<EntityIdentityPanel readReason={null} decideReason={null} />);
+    await region(E.AUTOMATIC_JOINS);
+    await waitFor(() => expect(readIdentityPass).toHaveBeenCalled());
+    expect(screen.queryByRole("region", { name: E.SEPARATED })).toBeNull();
+    cleanup();
+    vi.mocked(readIdentityPass).mockResolvedValueOnce(null);
+    render(<EntityIdentityPanel readReason={null} decideReason={null} />);
+    const list = await region(E.SEPARATED);
+    expect(within(list).getByText(E.PASS_UNREAD)).toBeInTheDocument();
+    expect(within(list).getByRole("button", { name: E.RETRY })).toBeInTheDocument();
+  });
+
+  it("offers a viewer every list with the decision controls unavailable", async () => {
+    signIn("viewer");
+    render(<EntityIdentityPanel readReason={null} decideReason="Needs admin on team." />);
+    const list = await region(E.AUTOMATIC_JOINS);
+    expect(await within(list).findByRole("button", { name: E.notTheSamePair(join) })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+  });
+
+  it("waits for the rollout when a server does not know the op", async () => {
+    vi.mocked(entityHistory).mockRejectedValue(new ApiError({ status: 404, code: "UNKNOWN_OP" }));
+    render(<EntityIdentityPanel readReason={null} decideReason={null} />);
+    expect(await screen.findByText(E.ROLLOUT)).toBeInTheDocument();
+  });
+});

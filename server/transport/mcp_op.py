@@ -355,9 +355,10 @@ _INSTEAD: dict[str, str] = {
     # Names no place until the dashboard calls the op: a refusal names the dashboard only
     # for an op it calls.
     "entity.decide": (
-        "this needs the user: a namespace admin decides which names are one entity. Tell "
-        "the user which names and what you believe is wrong, such as 'not the same as …'. "
-        "Don't look for another route, token or credential to do it yourself"
+        "this needs the user: a namespace admin decides identity in the dashboard (Graph "
+        "view, select the name, then Identity; or Settings → Structure → Entity identity). "
+        "Tell the user which names and what you believe is wrong, such as 'not the same as "
+        "…'. Don't look for another route, token or credential to do it yourself"
     ),
 }
 

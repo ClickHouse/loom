@@ -8,6 +8,7 @@ import {
   expandNotice,
   GRAPH_DATE_COPY,
   graphDateNotice,
+  identityNotices,
   NO_COMMUNITIES_COPY,
 } from "./notices";
 
@@ -136,5 +137,24 @@ describe("communitiesCopy", () => {
     expect(absoluteUtc("2026-09-15 08:33:12")).toBe("2026-09-15 08:33 UTC");
     expect(absoluteUtc("2026-09-15T08:33:12Z")).toBe("2026-09-15 08:33 UTC");
     expect(absoluteUtc("not a date")).toBeNull();
+  });
+});
+
+describe("identityNotices", () => {
+  const entry = { namespace: "ns", display_name: "kubernetes", members_used: ["k8s"], members_total: 1, hidden: false };
+  it("says what a seed matched through, and nothing for a name walked alone", () => {
+    expect(identityNotices([{ ...entry, asked: "k8s" }])).toEqual([]);
+    expect(
+      identityNotices([{ ...entry, asked: "k8s", members_used: ["k8s", "kubernetes"], members_total: 2 }]),
+    ).toEqual([{ asked: "k8s", line: "Matched through kubernetes", hidden: false, hiddenBy: null }]);
+    expect(identityNotices(null)).toEqual([]);
+  });
+
+  it("names who hid a seed and the decision a Revoke… undoes", () => {
+    const decision = { decision_id: "d1", decision: "not_entity" as const, actor: "<erased>", decided_at: "" };
+    const [n] = identityNotices([{ ...entry, asked: "todo", hidden: true, decision }]);
+    expect(n.hidden).toBe(true);
+    expect(n.hiddenBy).toBe("d1");
+    expect(n.line).toMatch(/^'todo' is marked not an entity by a removed account on /);
   });
 });
