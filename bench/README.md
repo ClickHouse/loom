@@ -494,6 +494,19 @@ Latency, throughput and storage at scale.
   providers, and `--build` refuses a ClickHouse that holds another organization's
   memory
   ([results](../docs/benchmarks/results.md#graph-read-cost)).
+- **`upstream_note_cost.py`** — what upstream notes add to the reads that carry them:
+  writes a namespace of 1,000,000 edges, 1,000 of them the `depends_on` edges of
+  memories resting on one memory that is then revised, and a namespace of the same
+  memories with no edge; the edges go straight into ClickHouse over twelve month
+  partitions. Sends `memory.get`, `memory.search`, `memory.health` and
+  `namespace.worklist` to both, alone and beside a writer, and reports the p50, p95 and
+  p99 with the round trip, the p99 the notes add, and what each request's statements
+  read (`system.query_log`). Exits 1 when a read's p99 passes its bound (get 25 ms,
+  search 200 ms, health 400 ms, worklist 3,000 ms) or a read answered without its notes.
+  `python -m bench.upstream_note_cost --base-url <url> --org <org>` with `--build`,
+  `--run` or `--erase`; `--other-edges` writes more edges in namespaces beside them.
+  Free: the server runs the fake providers, and `--build` refuses a ClickHouse that
+  holds another organization's memory.
 - **`source_worker_copies.py`** — how many owner-only source worker copies one Loom
   process keeps served: sources set up through the worker setup operations, then fixed
   sync passes, recording per-copy and per-check latency, copies confirmed per pass,
