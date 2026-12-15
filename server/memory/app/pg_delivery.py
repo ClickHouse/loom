@@ -397,7 +397,7 @@ class _Pass:
     # Claims handed to sends beside the pass, which answer for them from then on.
     handed: set[tuple[str, str, int]] = field(default_factory=set)
     # Claims the pass renewed for a send: a pass that stops holds back the others unsent,
-    # and these only while their publish has no outcome.
+    # and these only while still held: refused, with no outcome recorded.
     sent: set[tuple[str, str, int]] = field(default_factory=set)
     landed: int = 0  # revisions published
     failed: int = 0  # failed attempts counted
@@ -592,7 +592,7 @@ async def _send(group: list[Claimed], run: _Pass) -> None:
 
 
 def _halves(parts: list[list[Claimed]]) -> list[list[Claimed]]:
-    """These groups of claims in two halves, the first possibly empty."""
+    """Two or more groups of claims in two halves by group, neither empty."""
     half = len(parts) // 2
     return [[c for part in side for c in part] for side in (parts[:half], parts[half:])]
 

@@ -1928,9 +1928,10 @@ UNANSWERED_ALONE = "no answer to a send of this row alone while other inserts la
 
 async def hold_back(claims: Sequence[Claimed], *, started: bool = False) -> None:
     """Hand back claims a pass has no send out for, due again in 0.2 s, uncounted: ones it
-    sent nothing for, or with `started` ones whose publish started and has no outcome yet
-    (`held`), as a refused send's claims waiting for their split. A settled or taken-over
-    one is left alone, and with `started` one whose outcome was recorded."""
+    sent nothing for, or with `started` ones whose publish started and is still `held`, as a
+    refused send's claims waiting for their split, with no outcome recorded. A settled or
+    taken-over one is left alone, and with `started` one no longer held: its outcome
+    recorded, or handed back after a silent send (`release_unanswered`)."""
     if not claims:
         return
     where = "d.held AND NOT d.settled" if started else "NOT d.settled"
