@@ -5,14 +5,16 @@ of it reads, and the other decision of the document stays.
 A defect these fail on: a statement of `DECISION_PURGE_TABLES` the table refuses, an id
 of an earlier incarnation left in a table, an edge written `deleted` while a row of its
 key is readable, the history's mutation sent twice, and a purge that reaches another
-key. Under the Postgres authority also the heads, revisions and content keys, and the
-evidence the purge keeps (the `integration-postgres` job).
+key. Under the Postgres authority also the heads, revisions, their unconfirmed markers
+and content keys, and the evidence the purge keeps (the `integration-postgres` job).
 """
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from typing import Any
+from uuid import UUID
 
 import pytest
 
@@ -99,10 +101,11 @@ async def _ids_left(org: str, ns: str, key: str, ids: list[str]) -> dict[str, in
     return out
 
 
-async def _purge_one_of_two(org: str) -> tuple[str, str]:
+async def _purge_one_of_two(org: str) -> tuple[str, str, list[int]]:
     """Mine the document's two decisions, purge one and check ClickHouse: no row of the
     purged one, its edge `deleted`, a repeat that sends no second history mutation, the
-    other decision live. Answers the purged memory id and the kept one."""
+    other decision live. Answers the purged memory id, the kept one and the markers put
+    on the purged one's revisions (`_mark`)."""
     ns = "decisions"
     await lineage.add(org, ns, URI)
     keys = sorted(await lineage.mine(org, ns, URI))
@@ -112,6 +115,7 @@ async def _purge_one_of_two(org: str) -> tuple[str, str]:
     gone_id, kept_id = rows[gone]["memory_id"], rows[kept]["memory_id"]
     assert await _ids_left(org, ns, gone, [gone_id])
 
+    marked = await _mark(org, [gone_id])
     answers = await _purge(org, ns, gone)
     assert answers[-1] == 1
     assert await _ids_left(org, ns, gone, [gone_id]) == {}
@@ -143,7 +147,7 @@ async def _purge_one_of_two(org: str) -> tuple[str, str]:
     after = await lineage.rows(org, ns)
     assert set(after) == {kept} and after[kept]["memory_id"] == kept_id
     assert {e["state"] for e in await lineage.edges(org, memory_key=kept)} == {"live"}
-    return gone_id, kept_id
+    return gone_id, kept_id, marked
 
 
 @pytest.mark.skipif(pg.enabled(), reason="the Postgres authority's case checks this too")
@@ -153,16 +157,19 @@ async def test_a_purged_decision_leaves_every_table_and_the_other_stays(org: str
 
 @pytest.mark.skipif(not pg.enabled(), reason="the Postgres authority's heads and evidence")
 async def test_a_purged_decision_leaves_postgres_and_its_id_stays_as_evidence(org: str) -> None:
-    """Under the Postgres authority the purged decision has no head, revision or content
-    key left and its id is kept in `loom.erased_memories`; the other keeps its head."""
-    gone_id, kept_id = await _purge_one_of_two(org)
-    assert await _pg_left(org, [gone_id]) == {"erased": 1}
+    """Under the Postgres authority the purged decision has no head, revision, unconfirmed
+    marker or content key left and its id is kept in `loom.erased_memories`; the other
+    keeps its head."""
+    gone_id, kept_id, marked = await _purge_one_of_two(org)
+    assert marked
+    assert await _pg_left(org, [gone_id], marked) == {"erased": 1}
     assert (await _pg_left(org, [kept_id]))["heads"] == 1
 
 
-async def _purge_both_incarnations(org: str) -> list[str]:
+async def _purge_both_incarnations(org: str) -> tuple[list[str], list[int]]:
     """A key deleted and written again holds two memory ids; the purge reads both from
-    the history and deletes the ClickHouse rows of both. Answers the two ids."""
+    the history and deletes the ClickHouse rows of both. Answers the two ids and the
+    markers put on their revisions (`_mark`)."""
     ns = "decisions"
     await lineage.add(org, ns, URI)
     await lineage.mine(org, ns, URI)
@@ -174,9 +181,11 @@ async def _purge_both_incarnations(org: str) -> list[str]:
     second_id = (await lineage.rows(org, ns))[key]["memory_id"]
     assert second_id != first_id
 
+    ids = [first_id, second_id]
+    marked = await _mark(org, ids)
     await _purge(org, ns, key)
-    assert await _ids_left(org, ns, key, [first_id, second_id]) == {}
-    return [first_id, second_id]
+    assert await _ids_left(org, ns, key, ids) == {}
+    return ids, marked
 
 
 @pytest.mark.skipif(pg.enabled(), reason="the Postgres authority's case checks this too")
@@ -186,9 +195,11 @@ async def test_every_incarnation_of_a_key_is_purged(org: str) -> None:
 
 @pytest.mark.skipif(not pg.enabled(), reason="the Postgres authority's heads and evidence")
 async def test_every_incarnation_of_a_key_leaves_postgres(org: str) -> None:
-    """Under the Postgres authority neither id keeps a head, revision or content key,
-    and both are kept in `loom.erased_memories`."""
-    assert await _pg_left(org, await _purge_both_incarnations(org)) == {"erased": 2}
+    """Under the Postgres authority neither id keeps a head, revision, unconfirmed marker
+    or content key, and both are kept in `loom.erased_memories`."""
+    ids, marked = await _purge_both_incarnations(org)
+    assert marked
+    assert await _pg_left(org, ids, marked) == {"erased": 2}
 
 
 async def _write_again(org: str, ns: str, key: str) -> None:
@@ -226,11 +237,37 @@ async def _tombstone(org: str, ns: str, key: str) -> None:
     await lineage.projected(org, ns)
 
 
-async def _pg_left(org: str, ids: list[str]) -> dict[str, int]:
-    """Under the Postgres authority: heads, revisions and content keys of the ids, and
-    how many of them the purge kept as evidence."""
-    from uuid import UUID
+async def _mark(org: str, ids: list[str]) -> list[int]:
+    """Under the Postgres authority, the unconfirmed marker a clear on a replicated
+    ClickHouse leaves on each revision of the ids (`pg_memory._mark_sql`): the markers'
+    ids. On one server Loom writes no marker and neither sweeps nor waits on one, so these
+    stay until a delete. Under ClickHouse none."""
+    if not pg.enabled():
+        return []
+    from server.memory.store import pg_memory
 
+    revisions = await pg.fetch(
+        "SELECT namespace, seq FROM loom.memory_revisions WHERE org = $1"
+        " AND memory_id = ANY($2::uuid[])",
+        org,
+        [UUID(i) for i in ids],
+    )
+    n = len(revisions)
+    markers = await pg.fetch(
+        f"{pg_memory._mark_sql()} RETURNING id",
+        [org] * n,
+        [r["namespace"] for r in revisions],
+        [r["seq"] for r in revisions],
+        [pg_memory.MEMORY_ROW] * n,
+        [""] * n,
+    )
+    return [int(m["id"]) for m in markers]
+
+
+async def _pg_left(org: str, ids: list[str], marked: Sequence[int] = ()) -> dict[str, int]:
+    """Under the Postgres authority: heads, revisions and content keys of the ids, the
+    `marked` unconfirmed markers left (`_mark`), and how many of the ids the purge kept as
+    evidence."""
     async with pg.connection() as conn:
         out = {
             "heads": await conn.fetchval(
@@ -250,6 +287,12 @@ async def _pg_left(org: str, ids: list[str]) -> dict[str, int]:
                 " AND key_id = ANY($2::uuid[])",
                 org,
                 [UUID(i) for i in ids],
+            ),
+            "markers": await conn.fetchval(
+                "SELECT count(*) FROM loom.memory_unconfirmed WHERE org = $1"
+                " AND id = ANY($2::bigint[])",
+                org,
+                list(marked),
             ),
             "erased": await conn.fetchval(
                 "SELECT count(DISTINCT memory_id) FROM loom.erased_memories WHERE org = $1"
