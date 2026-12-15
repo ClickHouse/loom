@@ -161,8 +161,10 @@ def test_a_written_ref_keeps_no_scheme_or_user_info(ref: str, shown: str) -> Non
     assert written_ref(ref) == shown
 
 
-# The same rows as the Python SDK's cases (tests/unit/test_checkout.py) and the plugins'
+# The same forms as the Python SDK's cases (tests/unit/test_checkout.py) and the plugins'
 # (integrations/claude-code-plugin/tests/code-shunt.test.mjs): the three hold one rule.
+# The plugins' cases hold the last two rows too: an empty user info, and white space
+# around the value.
 @pytest.mark.parametrize(
     ("remote", "read"),
     [
@@ -179,14 +181,17 @@ def test_a_written_ref_keeps_no_scheme_or_user_info(ref: str, shown: str) -> Non
         ("ssh://git@git.example:2222/acme/api.git", "ssh://git.example:2222/acme/api.git"),
         ("helper::https://ci:made-up@git.example/acme/api", "helper::https://git.example/acme/api"),
         ("a::b::https://ci:made-up@git.example/acme/api", "a::b::https://git.example/acme/api"),
+        ("https://@git.example/acme/api.git", "https://git.example/acme/api.git"),
+        ("  https://ci:made-up@git.example/acme/api.git \n", "https://git.example/acme/api.git"),
     ],
 )
 def test_a_remote_is_read_without_the_user_info_of_a_url_with_a_scheme(
     remote: str, read: str
 ) -> None:
     """Fails when a checkout's remote is read with the user info of a URL with a scheme
-    (its authority up to the last `@`, after any remote-helper prefixes too), or when
-    anything else of the URL changes."""
+    (its authority up to the last `@`, an empty user info too, after any remote-helper
+    prefixes and after white space before the value), or when anything else of the URL
+    changes."""
     assert without_user_info(remote) == read
 
 

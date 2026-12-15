@@ -139,6 +139,8 @@ test("repoIdentity reads a remote without the user info of its URL", () => {
   assert.deepEqual(repoIdentity("https://git.example/acme/api.git"), NAMED);
   // The cut goes through the last `@` of the authority: the repository's own id.
   assert.deepEqual(repoIdentity(LOGIN_WITH_AT), NAMED);
+  // An empty user info is cut too.
+  assert.deepEqual(repoIdentity("https://@git.example/acme/api.git"), NAMED);
   // Behind remote-helper prefixes, and after a scheme that holds `-`: the identity of
   // the same address without user info.
   for (const [url, bare] of [

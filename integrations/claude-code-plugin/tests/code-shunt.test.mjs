@@ -70,8 +70,9 @@ test("repoSlug reads a remote that ends in a slash as the repository it names wi
   for (const url of ["/", "///", "name/", "/name/", "name.git/"]) assert.equal(repoSlug(url), "", url);
 });
 
-// The same rows as the Python SDK's cases (tests/unit/test_checkout.py) and the server
-// package's (tests/unit/test_code_remote_spec.py): the three hold one rule.
+// The same forms as the Python SDK's cases (tests/unit/test_checkout.py) and the server
+// package's (tests/unit/test_code_remote_spec.py): the three hold one rule. The server
+// package's cases hold the last row too, an empty user info.
 const READ_WITHOUT_USER_INFO = [
   ["https://ci:made-up@git.example/acme/api.git", "https://git.example/acme/api.git"],
   ["https://made-up@git.example/api.git", "https://git.example/api.git"],
@@ -80,6 +81,7 @@ const READ_WITHOUT_USER_INFO = [
   ["ssh://git@git.example:2222/acme/api.git", "ssh://git.example:2222/acme/api.git"],
   ["helper::https://ci:made-up@git.example/acme/api", "helper::https://git.example/acme/api"],
   ["a::b::https://ci:made-up@git.example/acme/api", "a::b::https://git.example/acme/api"],
+  ["https://@git.example/acme/api.git", "https://git.example/acme/api.git"],
 ];
 const READ_AS_GIVEN = [
   "https://git.example/acme/api.git",
@@ -107,6 +109,7 @@ test("repoSlug names a remote by its host and name when its path has one part, w
     "helper::https://ci:made-up@git.example/api",
     "HTTPS://ci:made-up@Git.Example/Api.git",
     "ssh://git@git.example/api.git",
+    "https://@git.example/api.git",
     "https://git.example/api.git",
   ]) {
     assert.equal(repoSlug(url), "git.example/api", url);
