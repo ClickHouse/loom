@@ -7,7 +7,8 @@ without the agent hearing of it. This module is the store telling it: the four
 audit checks that are cheap and decisive — `exact_key_store`,
 `double_encoded_values`, `unembedded_rows`, `coordination_as_memory` — run over
 the two summary reads they need, reduced to counts, shares and remedies (no samples), cached per
-(org, namespace) for `settings.namespace_health_ttl_seconds`, and rendered
+(org, namespace) for `settings.namespace_health_ttl_seconds` (past it the old answer serves
+while one background audit replaces it), and rendered
 as one compact block that `context.pack` places after the profile section
 when the namespace is unhealthy. A healthy namespace renders nothing.
 
@@ -18,11 +19,14 @@ row. Nothing raises.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import math
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from server.core.background import detached_task
 from server.core.datetimes import naive_utc_now
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
@@ -76,10 +80,14 @@ class NamespaceHealth:
         return self.criticals >= 1 or self.warnings >= 2
 
 
-# (org, namespace) -> (health or None, why it is None or "")
-_cache: TtlCache[tuple[str, str], tuple[NamespaceHealth | None, str]] = TtlCache(
-    lambda: settings.namespace_health_ttl_seconds, name="memory.namespace_health", maxsize=2048
+# (org, namespace) -> (health or None, why it is None or "", monotonic time it is due again).
+# An entry past due still serves until its replacement lands.
+_Entry = tuple[NamespaceHealth | None, str, float]
+_cache: TtlCache[tuple[str, str], _Entry] = TtlCache(
+    math.inf, name="memory.namespace_health", maxsize=2048
 )
+# The audit running now for each (org, namespace).
+_computing: dict[tuple[str, str], asyncio.Task[_Entry]] = {}
 
 
 def reset_cache() -> None:
@@ -126,30 +134,49 @@ async def namespace_health(
 ) -> NamespaceHealth | None:
     """The cached health of (org, namespace); None when the TTL is 0 (the
     section is off), when the lookup failed, or when a failure is still
-    remembered. Never raises."""
+    remembered. Past due, the cached answer serves while one audit replaces it; only a
+    namespace with no answer yet waits, on that same audit. Never raises."""
     ttl = int(settings.namespace_health_ttl_seconds)
     if ttl <= 0:
         return None
     key = (str(org), str(namespace))
     hit = _cache.get(key)
-    if hit is None:
-        started = time.monotonic()
-        failure = ""
-        try:
-            health = await _compute(org, namespace, window_seconds)
-            failure = "" if health is not None else "a check could not run"
-        except Exception as exc:  # noqa: BLE001 — advisory; the pack must not fail on it
-            log.warning("namespace_health %s/%s failed: %s", org, namespace, exc)
-            health, failure = None, caller_text(exc)
-        life = ttl
-        if health is None:
-            life = min(ttl, settings.memory_namespace_health_failure_ttl_s)
-        hit = (health, failure)
-        _cache.put(key, hit, ttl_s=life, started=started)
+    if hit is None or time.monotonic() >= hit[2]:
+        task = _computing.get(key)
+        if task is None:
+            # Every pack of the namespace reads its answer: no caller's context.
+            task = detached_task(_audit(key, window_seconds, ttl), name="memory.namespace_health")
+            _computing[key] = task
+            task.add_done_callback(lambda _: _computing.pop(key, None))
+        if hit is None:
+            hit = await asyncio.shield(task)
     if hit[1]:
         # every pack served from the remembered failure says so
         degradations.partial("context.pack", "namespace_health_dropped", hit[1])
     return hit[0]
+
+
+async def _audit(key: tuple[str, str], window_seconds: int, ttl: int) -> _Entry:
+    """Compute and cache one namespace's health; a failure is cached, for at most
+    `memory_namespace_health_failure_ttl_s`, as None with its reason."""
+    from server.auth.context import org_quota_key
+    from server.core.ch import set_query_tag, set_quota_key
+
+    org, namespace = key
+    set_query_tag("memory.namespace_health")
+    set_quota_key(org_quota_key(org))
+    started = time.monotonic()
+    failure = ""
+    try:
+        health = await _compute(org, namespace, window_seconds)
+        failure = "" if health is not None else "a check could not run"
+    except Exception as exc:  # noqa: BLE001 — advisory; the pack must not fail on it
+        log.warning("namespace_health %s/%s failed: %s", org, namespace, exc)
+        health, failure = None, caller_text(exc)
+    life = ttl if health is not None else min(ttl, settings.memory_namespace_health_failure_ttl_s)
+    entry = (health, failure, started + life)
+    _cache.put(key, entry, fresh_s=life)
+    return entry
 
 
 def _first_clause(remedy: str) -> str:

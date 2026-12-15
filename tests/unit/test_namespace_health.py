@@ -160,17 +160,47 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
 
 def test_service_caches_by_ttl(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> None:
     ch = _wire(monkeypatch, _SICK)
-    first = asyncio.run(nh.namespace_health("o", "ns"))
-    n = len(ch.sqls)
-    clock.advance(3599.0)
-    again = asyncio.run(nh.namespace_health("o", "ns"))
-    assert again is first and len(ch.sqls) == n  # served from the cache
-    clock.advance(2.0)
-    third = asyncio.run(nh.namespace_health("o", "ns"))
-    assert third is not first and len(ch.sqls) == 2 * n  # TTL passed: recomputed
-    # Another namespace is its own entry.
-    asyncio.run(nh.namespace_health("o", "other"))
-    assert len(ch.sqls) == 3 * n
+
+    async def packs() -> None:
+        first = await nh.namespace_health("o", "ns")
+        n = len(ch.sqls)
+        clock.advance(3599.0)
+        again = await nh.namespace_health("o", "ns")
+        assert again is first and len(ch.sqls) == n  # served from the cache
+        clock.advance(2.0)
+        # TTL passed: no pack waits for the audit; the old answer serves while one
+        # recompute replaces it.
+        assert await nh.namespace_health("o", "ns") is first
+        assert await nh.namespace_health("o", "ns") is first
+        await asyncio.gather(*nh._computing.values())
+        assert len(ch.sqls) == 2 * n
+        assert await nh.namespace_health("o", "ns") is not first
+        # Another namespace is its own entry.
+        await nh.namespace_health("o", "other")
+        assert len(ch.sqls) == 3 * n
+
+    asyncio.run(packs())
+
+
+def test_first_packs_at_once_share_one_audit(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Slow(_CH):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+            await asyncio.sleep(0)
+            return await super().query_all(sql, params)
+
+        async def query_one(self, sql: str, params: dict[str, Any] | None = None):
+            await asyncio.sleep(0)
+            return await super().query_one(sql, params)
+
+    ch = _Slow(_SICK)
+    monkeypatch.setattr(na, "get_client", lambda: ch)
+
+    async def packs() -> list[Any]:
+        return await asyncio.gather(*(nh.namespace_health("o", "ns") for _ in range(3)))
+
+    first, second, third = asyncio.run(packs())
+    assert first is not None and first is second is third
+    assert len(ch.sqls) == 6
 
 
 def test_zero_ttl_disables_without_touching_the_store(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -195,7 +225,12 @@ def test_lookup_failure_returns_none_never_raises_and_is_held_briefly(
         "context.pack: namespace_health_dropped"
     ]
     clock.advance(2)
-    asyncio.run(nh.namespace_health("o", "ns"))
+
+    async def retried() -> None:
+        await nh.namespace_health("o", "ns")
+        await asyncio.gather(*nh._computing.values())
+
+    asyncio.run(retried())
     assert len(ch.sqls) > n
 
     # A client that cannot even be built is the same answer.
