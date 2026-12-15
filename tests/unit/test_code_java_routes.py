@@ -160,6 +160,9 @@ def test_a_controller_that_may_inherit_its_mapping_is_skipped() -> None:
         ('@RequestMapping("/base")', []),
         ("@RepositoryRestController", []),  # Spring Data REST's base path
         ('@BasePathAwareController @RequestMapping("/e")', []),
+        # its own mapping and a stereotype: only Spring Data REST's skip decides
+        ('@RestController @RepositoryRestController @RequestMapping("/e")', []),
+        ('@Controller @BasePathAwareController @RequestMapping("/e")', []),
         ('@RestController @ApiV1 @RequestMapping("/f")', ["GET /f/x"]),  # its own mapping wins
     ],
 )

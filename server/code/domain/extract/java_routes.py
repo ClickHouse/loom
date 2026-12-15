@@ -243,7 +243,7 @@ class _JavaRoutes:
     def _method(self, decl: Any, controller: _Controller) -> None:
         framework, source = controller.framework, self.source
         anns = [a for a in annotations_of(decl, source) if self._counts(a, framework)]
-        if framework is SPRING_WEB:
+        if framework == SPRING_WEB:
             for a in anns:
                 if a.name in _SPRING_VERBS:
                     verbs = [_SPRING_VERBS[a.name]]
@@ -255,7 +255,7 @@ class _JavaRoutes:
                 if _HTTP_VERBS.issuperset(verbs):
                     paths = _element_strings(a, ("value", "path"), source, controller.scope) or [""]
                     self._add(verbs or ["ANY"], controller, paths, a.line)
-        elif framework is JAX_RS:
+        elif framework == JAX_RS:
             path = next((a for a in anns if a.name == "Path"), None)
             paths = (
                 [""]
@@ -312,7 +312,7 @@ def _tidy(paths: list[str | None], framework: tuple[str, ...]) -> list[str]:
         if path is None or "${" in path:
             continue
         path = "".join(path.split())
-        if framework is MICRONAUT:
+        if framework == MICRONAUT:
             path = _RFC6570_DROP.sub("", path).replace("{/", "/{").replace("{+", "{")
         out.append(path)
     return out

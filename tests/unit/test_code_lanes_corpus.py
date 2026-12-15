@@ -13,6 +13,9 @@ import pytest
 
 from tests.code_lanes.corpus import EXPECTED, ROOT, fixture_paths, lane_settings_on, summarize
 
+if TYPE_CHECKING:
+    from server.code.domain.extract.treesitter import ParsedFile
+
 # The JVM fixture files whose declared names no other corpus file declares: a name another
 # file shares turns that file's repository-unique 0.6 edges ambiguous and moves its prefix.
 # Names may repeat inside the list, as an override's does.
@@ -21,9 +24,6 @@ _NEW_JVM_FIXTURES = (
     "java/src/main/java/com/acme/web/OrderResource.java",
     "java/src/main/java/com/acme/web/BookController.java",
 )
-
-if TYPE_CHECKING:
-    from server.code.domain.extract.treesitter import ParsedFile
 
 
 @pytest.fixture(scope="module")

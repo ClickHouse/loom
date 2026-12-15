@@ -572,9 +572,7 @@ def _facets_ride_symbols(
         from server.code.domain.extract.java_routes import may_have_routes
 
         if may_have_routes(pf):
-            # The route reader gives a whole file up on a syntax error or a skipped class:
-            # the key-diff then tombstones the routes of its last read, which would
-            # otherwise stay live at lines another handler may now cover
+            # A file whose routes the reader gives up still rides, so the key-diff tombstones them
             return True
     if (pf.lang == "python" and _py_islands_on()) or (pf.lang in CODE_ISLAND_LANGS):
         # Only a file that runs SQL carries facet rows — the live-facets read per file
