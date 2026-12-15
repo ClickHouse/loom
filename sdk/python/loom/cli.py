@@ -1,7 +1,8 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
-copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
-instructions | repo-group | docs | agent-use | rename-plan | suites | definitions |
-learnings | stewardship | tasks | git-hook | runs | guardrails | why | catch-up`:
+copy-rule | proposals | history | corrections | reports | worklist | holds | memory |
+namespace | instructions | repo-group | docs | agent-use | rename-plan | suites |
+definitions | learnings | stewardship | tasks | git-hook | runs | guardrails | why |
+catch-up`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -547,7 +548,10 @@ def _pointers_parser(sub: Any) -> None:
         help="written before each path: the checkout's directory under the agent's "
         "working directory, such as repo/",
     )
-    p.add_argument("--server", help="server URL (default: LOOM_BASE_URL or localhost)")
+    p.add_argument(
+        "--server",
+        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+    )
     p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
 
 
@@ -560,7 +564,10 @@ def _connect_parser(sub: Any) -> None:
     )
     p.add_argument("provider", choices=tuple(_CONNECT_KINDS))
     p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
-    p.add_argument("--server", help="server URL (default: the one `loom login` signed in to)")
+    p.add_argument(
+        "--server",
+        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+    )
 
 
 def _token_target(entries: list[Any], saves_to: str | None) -> tuple[Any, str | None]:
@@ -606,7 +613,10 @@ def _token_parser(sub: Any) -> None:
     common.add_argument(
         "--profile", help="credentials profile (default: LOOM_PROFILE or 'default')"
     )
-    common.add_argument("--server", help="server URL (default: the one `loom login` signed in to)")
+    common.add_argument(
+        "--server",
+        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+    )
     p = sub.add_parser(
         "token",
         help="make, list and revoke your tokens for CI and agents",
@@ -686,7 +696,10 @@ def _call_parser(sub: Any) -> None:
         help="print this help, or with an op name its reference",
     )
     p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
-    p.add_argument("--server", help="server URL (default: LOOM_BASE_URL or localhost)")
+    p.add_argument(
+        "--server",
+        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+    )
     p.add_argument(
         "target",
         nargs="?",

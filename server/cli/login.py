@@ -1,7 +1,8 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
-copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
-instructions | repo-group | docs | agent-use | rename-plan | suites | definitions |
-learnings | stewardship | tasks | git-hook | runs | guardrails | why | catch-up`:
+copy-rule | proposals | history | corrections | reports | worklist | holds | memory |
+namespace | instructions | repo-group | docs | agent-use | rename-plan | suites |
+definitions | learnings | stewardship | tasks | git-hook | runs | guardrails | why |
+catch-up`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -51,7 +52,7 @@ SDK_COMMANDS = {
     "repo-group": "List, set and delete the repository groups of an org: named sets of code "
     "namespaces a maintainer of every member edits (`loom repo-group --help`).",
     "docs": "Loom's documents from a terminal with the stored session (`loom docs --help`; "
-    "`loom knowledge` runs on the server host).",
+    "`loom knowledge`, in the server package, manages their sources and schema checks).",
     "agent-use": "Print how coding agents used the code index, one row per repository "
     "(`loom agent-use --help`).",
     "rename-plan": "Print the code index's plan to rename a definition, or with `--patch` "
