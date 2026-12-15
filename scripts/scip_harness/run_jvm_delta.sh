@@ -60,6 +60,7 @@ if [[ -n "${DELTA_OUT:-}" ]]; then
   LOOM_BASE_URL=""
   ORG=""
   NS=""
+  KEEP="" # no entry: every module builds
 else
   LOOM_BASE_URL=${2:?loom url}
   # Optional: address one configured repo entry (multi-repo). Defaults to the
@@ -86,14 +87,16 @@ else
   # the server process that wrote the fast tier's rows (the one that also
   # stamps code_files.created_at). That time is the delta's indexed_at, which
   # the apply writes as the watermark's time: a file the fast tier rewrites
-  # for a later commit while the build runs reads as stale against it. Each
-  # field ends in a NUL, so a name or path holding a space stays one field and
-  # an empty field keeps its place. An entry another Loom instance indexes
-  # ends the read with a non-zero exit, and with it the script: this host
-  # fetches nothing for it.
+  # for a later commit while the build runs reads as stale against it. Last,
+  # the entry's keep rules as JSON: its path prefixes and the path denylist
+  # the apply refuses rows by (`denylist_for`), which pick the modules to
+  # build. Each field ends in a NUL, so a name or path holding a space stays
+  # one field and an empty field keeps its place. An entry another Loom
+  # instance indexes ends the read with a non-zero exit, and with it the
+  # script: this host fetches nothing for it.
   (
     cd "$LOOM_ROOT" && ORG_ARG="$ORG_ARG" NS_ARG="$NS_ARG" "$PYTHON" - <<PYEOF
-import asyncio, os
+import asyncio, dataclasses, json, os
 from server.core.ch import get_client
 from server.settings import settings
 async def m():
@@ -104,6 +107,7 @@ async def m():
         configured_repos,
         externally_indexed,
     )
+    from server.code.app.index.denylist import denylist_for
     from server.code.app.index.repo_registry import read_registry_or_exit
     await read_registry_or_exit("run_jvm_delta")
     repo = CodeRepo()
@@ -126,14 +130,18 @@ async def m():
     extras = tuple(cfg.scip_extra_producers) if cfg else ()
     # only an explicit jvm opt-in, whatever the primary tier is: no build file infers it
     tier = "jvm" if producer == "jvm" or "jvm" in extras else ""
-    print(org, ns, wm or "", head or "", bare, tier, indexed_at, sep="\0", end="\0")
+    keep = {}
+    if cfg:
+        keep = {"path_prefixes": list(cfg.path_prefixes), **dataclasses.asdict(denylist_for(cfg))}
+    fields = (org, ns, wm or "", head or "", bare, tier, indexed_at, json.dumps(keep))
+    print(*fields, sep="\0", end="\0")
     await c.disconnect()
 asyncio.run(m())
 PYEOF
   ) >"$WORK/identity"
   mapfile -d '' -t IDENT <"$WORK/identity"
   ORG=${IDENT[0]} NS=${IDENT[1]} BASE=${IDENT[2]} HEAD_SHA=${IDENT[3]}
-  BARE=${IDENT[4]} TIER=${IDENT[5]} INDEXED_AT=${IDENT[6]}
+  BARE=${IDENT[4]} TIER=${IDENT[5]} INDEXED_AT=${IDENT[6]} KEEP=${IDENT[7]}
   if [[ "$TIER" != "jvm" ]]; then
     echo ">> $NS: the entry names no jvm producer — no jvm tier"
     exit 0
@@ -235,7 +243,7 @@ if [[ -n "$BASE" ]]; then
   # tree. A changed or deleted pom puts every tracked JVM source in the change
   # list, so each document is re-emitted and the retirement rule after the
   # merge retires a source no build documents any more, one a deleted pom left
-  # outside every module included. The pass builds every module either way;
+  # outside every module included. The pass builds the same modules either way;
   # only the delta grows.
   if grep -qzE '(^|/)pom\.xml$' "$WORK/changed.txt" "$WORK/deleted.txt"; then
     head_files '*.java' '*.scala' >>"$WORK/changed.txt"
@@ -304,6 +312,24 @@ fi
 if ((jvm_files > 0 && ${#DIRS[@]} == 0)); then
   echo "jvm harness: JVM sources and no pom.xml in the tree — nothing for the Maven harness to build" >&2
   exit 1
+fi
+
+# An upload builds only the modules the entry keeps a source of: the apply drops
+# every row of a path outside the entry's prefixes or refused by its denylist
+# (`vendor/`, an `exclude` glob), so such a module's build is wasted, and its
+# failure (an IT fixture's pom) would fail every pass. kept.txt: the tracked
+# sources the entry keeps, sorted for `comm`.
+if [[ -n "$KEEP" ]]; then
+  (cd "$LOOM_ROOT" && KEEP="$KEEP" "$PYTHON" -c '
+import json, os, sys
+from server.code.app.index.denylist import Denylist, takes_path
+rules = json.loads(os.environ["KEEP"])
+prefixes = tuple(rules.pop("path_prefixes"))
+deny = Denylist(**{k: tuple(v) if isinstance(v, list) else v for k, v in rules.items()})
+for name in sys.stdin.buffer.read().split(b"\0")[:-1]:
+    if takes_path(prefixes, deny, name.decode("utf-8", "surrogateescape"), declared=False):
+        sys.stdout.buffer.write(name + b"\0")
+' <"$WORK/jvm_files.txt" | LC_ALL=C sort -z) >"$WORK/kept.txt"
 fi
 
 # The root build: sibling artifacts into the local repository (a module's
@@ -390,6 +416,17 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
   if ((n_java == 0 && n_scala == 0)); then
     echo "skip $dir (no JVM sources)"
     return 0
+  fi
+  if [[ -n "$KEEP" ]]; then
+    local n_kept
+    n_kept=$({
+      module_sources "$dir" java
+      module_sources "$dir" scala
+    } | LC_ALL=C sort -z | LC_ALL=C comm -z -12 "$WORK/kept.txt" - | tr -cd '\0' | wc -c)
+    if ((n_kept == 0)); then
+      echo "skip $dir (the entry keeps none of its sources)"
+      return 0
+    fi
   fi
   # scip-java drives the module's own Maven build (its clean verify re-runs
   # the scala compile, so the .semanticdb files are in place after it). It

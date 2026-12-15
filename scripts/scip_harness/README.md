@@ -406,13 +406,18 @@ not declared). A window of deletions only emits the tombstones without a
 rebuild; a window with no JVM change at all uploads one empty delta so the
 watermark still advances. A window that changes or deletes a pom carries every
 tracked JVM source, since a pom reaches modules outside its directory (a child
-names its parent by `<relativePath>`) and the pass builds every module either
+names its parent by `<relativePath>`) and the pass builds the same modules either
 way. A full backfill emits only the tracked JVM files
 — scip-java also indexes what javac compiles out of untracked derived
 sources, and those rows would never be re-emitted or tombstoned. Each
 `pom.xml` directory is a module; a module of `pom` packaging (a reactor's root,
 a parent) compiles nothing, so it claims no source and the harness runs no
-build there. A tree with JVM sources and no `pom.xml` at all fails the pass.
+build there. An upload builds only a module the entry keeps a source of: one
+whose sources all lie outside the entry's `path_prefixes` or are refused by its
+path denylist (`exclude` globs, the built-in `vendor/` and `build/` rules) is
+a skip line, since the apply drops every row of those paths, and its build
+(an IT fixture's pom Maven cannot resolve) cannot fail the pass. A tree with
+JVM sources and no `pom.xml` at all fails the pass.
 One rule retires compiler rows: a Java or Scala source of the pass's change
 list (every tracked source in a full run) that the pass index holds no
 document for (its pom deleted, a source outside every module, compiler

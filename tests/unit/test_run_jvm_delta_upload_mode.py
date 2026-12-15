@@ -11,6 +11,7 @@ scip-java and mvn run as stubs."""
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -258,13 +259,16 @@ def _script(r: dict[str, object], *args: str, **extra: str) -> subprocess.Comple
 
 # When the fast tier reached git_head, as the identity read gives it.
 _REACHED_AT = 1_760_000_000
+# The keep rules of an entry that keeps the whole tree.
+_KEEP_ALL = json.dumps({"path_prefixes": [""]})
 
 
-def _ident(wm: object, head: object, bare: object, tier: str = "jvm") -> str:
+def _ident(wm: object, head: object, bare: object, tier: str = "jvm", keep: str = _KEEP_ALL) -> str:
     """The identity read's fields as the stub `python` takes them: org, namespace,
-    watermark, git_head, bare clone, tier and indexed_at, `|`-separated, an empty
-    field for one the state does not hold."""
-    return "|".join(("org", "code-x", str(wm), str(head), str(bare), tier, str(_REACHED_AT)))
+    watermark, git_head, bare clone, tier, indexed_at and the keep rules,
+    `|`-separated, an empty field for one the state does not hold."""
+    fields = ("org", "code-x", str(wm), str(head), str(bare), tier, str(_REACHED_AT), keep)
+    return "|".join(fields)
 
 
 def _run(
@@ -429,6 +433,32 @@ def test_only_an_entry_naming_jvm_gets_the_jvm_pass(
     assert capsys.readouterr().out.split("\0")[5] == tier
 
 
+def test_the_identity_read_of_a_namespace_without_an_entry_gives_no_tier(
+    monkeypatch, capsys
+) -> None:
+    """A namespace no configured entry names reads as one without a jvm tier, so the
+    script stops before it reads the keep rules it has none of."""
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import repo_registry
+    from server.code.domain.index import repos
+    from server.code.store import index as store_index
+    from server.core import ch
+
+    repo = AsyncMock()
+    repo.all_state.return_value = {}
+    monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
+    monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
+    monkeypatch.setattr(repos, "configured_repos", lambda: [])
+    monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
+    monkeypatch.setenv("ORG_ARG", "org")
+    monkeypatch.setenv("NS_ARG", "code-x")
+
+    exec(_ident_snippet(), {})
+
+    assert capsys.readouterr().out.split("\0")[5:8] == ["", "0", "{}"]
+
+
 def test_the_identity_read_gives_when_the_fast_tier_reached_git_head(monkeypatch, capsys) -> None:
     """The delta's indexed_at is git_head's write time on the clock of the server that
     wrote it, not the harness host's: the watermark's time then says which fast-tier
@@ -460,9 +490,46 @@ def test_the_identity_read_gives_when_the_fast_tier_reached_git_head(monkeypatch
 
     *fields, end = capsys.readouterr().out.split("\0")
     assert end == ""  # every field ends in a NUL
-    org, ns, wm, head, _bare, tier, indexed_at = fields
+    org, ns, wm, head, _bare, tier, indexed_at, _keep = fields
     assert (org, ns, wm, head, tier) == ("org", "code-x", "a" * 40, "b" * 40, "jvm")
     assert int(indexed_at) == 1_796_117_405  # 2026-12-01T09:30:05Z
+
+
+def test_the_identity_read_gives_the_rules_the_apply_keeps_paths_by(monkeypatch, capsys) -> None:
+    """The last field is the entry's path prefixes and its path denylist as the apply
+    builds it (`denylist_for`): the harness picks the modules to build by them."""
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import repo_registry
+    from server.code.app.index.denylist import Denylist, denylist_for
+    from server.code.domain.index import repos
+    from server.code.store import index as store_index
+    from server.core import ch
+    from tests.unit.code_fixtures import repo_config
+
+    repo = AsyncMock()
+    repo.all_state.return_value = {}
+    monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
+    monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
+    cfg = repo_config(
+        org="org",
+        namespace="code-x",
+        scip_producer="jvm",
+        path_prefixes=("app/", "lib/"),
+        exclude=("src/it/**",),
+        include_contrib_paths=("contrib/x",),
+    )
+    monkeypatch.setattr(repos, "configured_repos", lambda: [cfg])
+    monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
+    monkeypatch.setenv("ORG_ARG", "org")
+    monkeypatch.setenv("NS_ARG", "code-x")
+
+    exec(_ident_snippet(), {})
+
+    keep = json.loads(capsys.readouterr().out.split("\0")[7])
+    assert keep.pop("path_prefixes") == ["app/", "lib/"]
+    rules = Denylist(**{k: tuple(v) if isinstance(v, list) else v for k, v in keep.items()})
+    assert rules == denylist_for(cfg)
 
 
 def test_the_identity_read_keeps_a_field_holding_a_space_whole(monkeypatch, capsys) -> None:
@@ -632,7 +699,7 @@ def test_an_unreadable_registry_stops_the_identity_read(monkeypatch) -> None:
 def _coord_snippet() -> str:
     """The coordinate reader the script runs per module, as written in it."""
     text = _SCRIPT.read_text()
-    start = text.index("-c '") + len("-c '")
+    start = text.index("""coord=$("$PYTHON" -c '""") + len("""coord=$("$PYTHON" -c '""")
     return text[start : text.index("\n' ", start)]
 
 
@@ -1940,3 +2007,61 @@ def test_names_a_locale_collates_equal_both_reach_the_converter(tmp_path: Path) 
     for c in _SAME_IN_EN_US:
         assert f"changed X{c}.java" in calls
         assert f"deleted Y{c}.java" in calls
+
+
+def test_an_upload_builds_only_the_modules_the_entry_keeps(tmp_path: Path) -> None:
+    """`vendor/lib` (the built-in denylist) and `src/it/fixture` (an `exclude` glob,
+    an IT fixture whose pom Maven cannot resolve) hold sources the apply refuses, and
+    their builds fail. The upload skips both with a skip line, builds `app`, and
+    uploads its documents: the pass stays green."""
+    work = _payload_work(
+        tmp_path,
+        "keep-work",
+        {
+            "app/pom.xml": _POM.replace("__ARTIFACT__", "app"),
+            "app/src/main/java/A.java": "class A {}\n",
+            "vendor/lib/pom.xml": _POM.replace("__ARTIFACT__", "lib"),
+            "vendor/lib/src/main/java/V.java": "class V {}\n",
+            "src/it/fixture/pom.xml": _POM.replace("__ARTIFACT__", "${artifactId}"),
+            "src/it/fixture/src/main/java/F.java": "class F {}\n",
+        },
+    )
+    head = _git(work, "rev-parse", "HEAD")
+    refused_fail = _FAKE_SCIP_JAVA.replace(
+        "#!/usr/bin/env bash\n",
+        '#!/usr/bin/env bash\ncase "$PWD" in */vendor/* | */src/it/*) exit 1 ;; esac\n',
+        1,
+    )
+    r = {"checkout": work, "bin": _bins(tmp_path, scip_java=refused_fail), "calls": "calls"}
+    keep = json.dumps({"path_prefixes": [""], "builtin": True, "patterns": ["src/it/**"]})
+    done = _script(r, FAKE_IDENT=_ident("", head, "", keep=keep))
+    assert done.returncode == 0, done.stderr
+    assert "skip vendor/lib (the entry keeps none of its sources)" in done.stdout
+    assert "skip src/it/fixture (the entry keeps none of its sources)" in done.stdout
+    calls = (tmp_path / "calls").read_text()
+    assert calls.count("scip-java index") == 1  # app's build alone
+    assert "--prefix app" in calls
+
+
+def test_an_upload_builds_no_module_outside_the_entry_s_prefixes(tmp_path: Path) -> None:
+    """An entry indexing `app/` only: the `tools` module's sources are out of its
+    scope, so its failing build never runs."""
+    work = _payload_work(
+        tmp_path,
+        "prefix-work",
+        {
+            "app/pom.xml": _POM.replace("__ARTIFACT__", "app"),
+            "app/src/main/java/A.java": "class A {}\n",
+            "tools/pom.xml": _POM.replace("__ARTIFACT__", "tools"),
+            "tools/src/main/java/T.java": "class T {}\n",
+        },
+    )
+    head = _git(work, "rev-parse", "HEAD")
+    tools_fail = _FAKE_SCIP_JAVA.replace(
+        "#!/usr/bin/env bash\n", '#!/usr/bin/env bash\ncase "$PWD" in */tools) exit 1 ;; esac\n', 1
+    )
+    r = {"checkout": work, "bin": _bins(tmp_path, scip_java=tools_fail), "calls": "calls"}
+    done = _script(r, FAKE_IDENT=_ident("", head, "", keep=json.dumps({"path_prefixes": ["app/"]})))
+    assert done.returncode == 0, done.stderr
+    assert "skip tools (the entry keeps none of its sources)" in done.stdout
+    assert (tmp_path / "calls").read_text().count("scip-java index") == 1

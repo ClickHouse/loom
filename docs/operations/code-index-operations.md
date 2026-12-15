@@ -595,7 +595,9 @@ fails. Inside the sandbox Maven reaches public repositories through the job's re
 `~/.m2/settings.xml`, so a build that resolves through a private mirror or a repository
 that needs credentials fails. A failed build uploads nothing. Scala needs the SemanticDB
 compiler plugin declared in the module's pom; the harness README has the setup and the
-module rules. A JVM upload from any other uploader (`scip_to_delta.py --producer scip-java` in a
+module rules. An upload builds only a module the entry keeps a source of: one whose sources
+all lie outside its `path_prefixes` or are refused by its `exclude` globs or the built-in
+denylist is a skip line, never a build. A JVM upload from any other uploader (`scip_to_delta.py --producer scip-java` in a
 CI job) must name `--indexed-at`, the Unix second the fast tier reached the commit: the
 converter refuses to upload without it, and `code_scip_apply` fails such a batch before
 it writes a row or moves `scip_commit_jvm`.
