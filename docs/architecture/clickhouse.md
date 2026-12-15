@@ -2612,12 +2612,13 @@ Every statement carries a `log_comment` setting naming its origin, so `system.qu
 groups by operation and joins Loom's ledger. It is a setting, not query text, so plans and
 query hashes are unaffected.
 
-| Origin              | `log_comment`                                         |
-| ------------------- | ----------------------------------------------------- |
-| HTTP or MCP request | `<op> <request_id>` (for example `memory.search 5f…`) |
-| Worker pass         | `worker.<name>`                                       |
-| `loom` command      | `cli.<command>[.<subcommand>]` (not `loom serve`)     |
-| Anything else       | `untagged:<module>.<function>` of the caller          |
+| Origin                          | `log_comment`                                                            |
+| ------------------------------- | ------------------------------------------------------------------------ |
+| HTTP or MCP request             | `<op> <request_id>` (for example `memory.search 5f…`)                    |
+| Caller-API request (`/v1/me/*`) | `me.<route> <request_id>` in the route, `me <request_id>` before it runs |
+| Worker pass                     | `worker.<name>`                                                          |
+| `loom` command                  | `cli.<command>[.<subcommand>]` (not `loom serve`)                        |
+| Anything else                   | `untagged:<module>.<function>` of the caller                             |
 
 Request statements also send
 `query_id = "<request_id>:<n>:<nonce>"`. `n` counts the request's statements and the

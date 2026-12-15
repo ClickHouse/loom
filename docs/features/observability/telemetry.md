@@ -339,6 +339,12 @@ beside such a field it does not take. The row of a call that did not succeed, wh
 not take an identity field the call sent, holds no `memory_key` and no argument of the call
 ([after the handler](../../architecture/system-overview.md#http)).
 
+A caller-API route (`/v1/me/*`) files one row for a request it answers, named by the route:
+`operation` is `me.` and the route's path after `/v1/me/`
+(`POST /v1/me/service_accounts.create` is `me.service_accounts.create`), under the verified
+caller's org and subject, `-` without one. A request under `/v1/me/` that no route answers
+files no row.
+
 What counts against the server:
 
 - A write refused because its history policy could not be evaluated.

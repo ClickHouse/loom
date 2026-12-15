@@ -48,6 +48,7 @@ from server.core.errors import (
     unverified_class,
 )
 from server.core.naming import present
+from server.identity.app.me_callers import route_operation
 from server.memory.domain.request_repo import (
     set_request_branch,
     set_request_client,
@@ -1121,28 +1122,24 @@ def attach(app: FastAPI) -> None:
     app.openapi = openapi  # type: ignore[method-assign]
 
 
-def me_operation_name(path: str) -> str:
-    """`/v1/me/service_accounts.create` → `me.service_accounts.create`,
-    `/v1/me/set-default-namespace` → `me.set-default-namespace`."""
-    tail = path[len("/v1/me/") :].strip("/").replace("/", ".")
-    return f"me.{tail}" if tail else "me"
-
-
 async def me_route_measured(request: Request, call_next: Any) -> Response:
-    """A `/v1/me/*` route is an operation. It gets the
-    request id, the query tag, the work bag, `Server-Timing`
-    (`server_timing_header`) and one ledger row (`operation = me.<route>`,
-    `kind = request`, the verified subject the handler recorded on
-    `request.state.loom_caller`), the same as every registered operation.
-    Other paths pass straight through."""
+    """A `/v1/me/*` route is an operation. Every request under `/v1/me/` gets
+    the request id, the work bag, `Server-Timing` (`server_timing_header`) and
+    the query tag `me <request_id>`, which the matched route's `tag_route`
+    dependency replaces with `<operation> <request_id>` for its handler. A
+    request a route answers, whatever its status, files one ledger row
+    (`operation` from the route's path template, `route_operation`;
+    `kind = request`; the verified subject the handler recorded on
+    `request.state.loom_caller`), the same as every registered operation. A
+    request no route answers (no template matches, or a layer inside this one
+    answered before routing) files none. Other paths pass straight through."""
     if not request.url.path.startswith("/v1/me/"):
         passthrough: Response = await call_next(request)
         return passthrough
     from server.transport._common import begin_request
 
-    op_name = me_operation_name(request.url.path)
     request_id = request_id_from(request.headers.get("X-Request-Id"))
-    bind_request(op_name, request_id)
+    bind_request("me", request_id)
     begin_request()
     set_current_consumer("")
     set_current_traffic_class("")
@@ -1151,6 +1148,11 @@ async def me_route_measured(request: Request, call_next: Any) -> Response:
     elapsed_ms = request_work.ms_since(began)
     response.headers["X-Request-Id"] = request_id
     _stamp_timing(response, elapsed_ms)
+    # The router leaves the route it matched in the scope: its template names the row.
+    template = getattr(request.scope.get("route"), "path", "")
+    if not template.startswith("/v1/me/"):
+        return response
+    op_name = route_operation(template)
     subject, org = getattr(request.state, "loom_caller", ("", "")) or ("", "")
     try:
         emit_agent_event(
