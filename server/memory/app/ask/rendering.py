@@ -3,7 +3,6 @@ and the assembly of one call's system and user prompts."""
 
 from __future__ import annotations
 
-import json
 import logging
 from typing import Any
 
@@ -16,6 +15,7 @@ from server.memory.app.ask.question_shapes import (
 from server.memory.app.ask.result import _keys_of
 from server.memory.domain import served_label
 from server.memory.domain.ask_definitions import WindowClaims, window_claims
+from server.memory.domain.excerpt import readable_excerpt
 from server.memory.domain.search_types import is_computed_row
 
 logger = logging.getLogger(__name__)
@@ -115,34 +115,13 @@ _UNDECIDED_MARK = "undecided, not a rule"
 _UPSTREAM_MARK = "rests on a memory that changed after this one was written or last confirmed"
 
 
-def _readable_json(raw: str) -> str:
-    """Render a complete JSON preview without asking the model to decode escapes."""
-    if "\\u" not in raw or not raw.startswith(('"', "{", "[")):
-        return raw
-    try:
-        value = json.loads(raw)
-        if not isinstance(value, (str, dict, list)):
-            return raw
-        readable = json.dumps(value, ensure_ascii=False)
-        # A lone surrogate is valid escaped JSON, but not valid UTF-8.
-        readable.encode("utf-8")
-    except (ValueError, RecursionError):
-        return raw
-    return readable
-
-
 def _memory_text(m: Any) -> str:
     """The row's served text (`served_label.text`), capped."""
     excerpt = getattr(m, "content_excerpt", "") or ""
     stage = getattr(m, "stage", "") or ""
     served = served_label.text(excerpt, stage, getattr(m, "memory_type", "") or "", json_text=True)
-    key = getattr(m, "memory_key", "")
-    suffix = f" (#{key})" if key else ""
-    if suffix and served.endswith(suffix):
-        served = _readable_json(served.removesuffix(suffix)) + suffix
-    else:
-        served = _readable_json(served)
-    return served[:_EXCERPT_CHAR_LIMIT]
+    key = getattr(m, "memory_key", "") or ""
+    return readable_excerpt(served, memory_key=key)[:_EXCERPT_CHAR_LIMIT]
 
 
 def _memory_line(m: Any, *, nonce: str, mark: str = "") -> str:
