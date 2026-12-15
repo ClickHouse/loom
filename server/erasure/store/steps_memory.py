@@ -1757,13 +1757,14 @@ def _users_own_originals() -> tuple[str, dict[str, Any]]:
     """The statement above, with the legal-hold filter of the block on its outer WHERE,
     whose `sha` is the union's alias: the originals a hold keeps are never read, so neither
     their objects nor their catalog rows are deleted. Under the Postgres authority it leaves
-    out the uploads, which are Postgres's: `_others_owed_originals` reads other users' for
-    the pairs of a batch, so none of theirs is bound into ClickHouse."""
+    out the uploads and the jobs, which are Postgres's: `_others_owed_originals` reads other
+    users' for the pairs of a batch, so none of theirs is bound into ClickHouse, and a job's
+    projection left open after it ended holds nothing."""
     from server.core import pg
 
-    uploads = "" if pg.enabled() else _OTHERS_UPLOADS_HOLD
+    holds = "" if pg.enabled() else _OTHERS_UPLOADS_HOLD + _OTHERS_INGESTIONS_HOLD
     held, params = doc_filter_sql("loom.document_blobs", sha="sha")
-    return _USERS_ORIGINALS_HEAD + uploads + _OTHERS_INGESTIONS_HOLD + ")" + held, params
+    return _USERS_ORIGINALS_HEAD + holds + ")" + held, params
 
 
 # The catalog rows of those originals, by the pairs bound: reading the subquery
@@ -2201,8 +2202,10 @@ async def delete_ingestions_by_namespace(
     return n
 
 
-# A cancel the user asked for on another writer's open job still cancels it: the
-# row is copied without the user's identity before the user's rows go.
+# A cancel the user asked for on another writer's open job still cancels it: the row is
+# copied without the user's identity before the user's rows go. Under the Postgres authority
+# a cancel is the job's `cancel_requested_at` in loom.knowledge_jobs, which names no one, and
+# no request path or worker reads this table, so nothing is copied.
 _KEEP_OTHERS_CANCELS = (
     "INSERT INTO loom.knowledge_ingest_cancels (org, namespace, ingestion_id, requested_at)"
     " SELECT org, namespace, ingestion_id, requested_at FROM loom.knowledge_ingest_cancels"
@@ -2215,12 +2218,14 @@ _KEEP_OTHERS_CANCELS = (
 
 
 async def delete_ingestions_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
+    from server.core import pg
+
     ch = ch or _default_client()
     f = current_doc_filter()
     # Sequential: a replica behind the cancel or the job would copy nothing, and the
     # delete below still takes the cancel. A release runner or an erasable page deletes
     # no cancel (the pending tables take ` AND 0` under its filter), so it copies none.
-    if f is None or f.mode != "include":
+    if not pg.enabled() and (f is None or f.mode != "include"):
         with sequential_reads():
             await ch.execute(
                 _KEEP_OTHERS_CANCELS,
