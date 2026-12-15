@@ -959,15 +959,15 @@ only. A draft at a new address also stores its frontmatter's `replaces` entries
 named what it replaces. The row keeps one list: an entry the write sent spelled as its
 frontmatter spells one is stored once and publishes as the frontmatter's, so a later
 revision that drops that frontmatter line ends the link, and a next write that leaves
-out `replaces` and drops the line names nothing live and publishes unreviewed. The dry run's three lists are the marks' parts the publish would
-clear (`clears`), the marks it would leave open (`keeps_open`) and the commits it would
-anchor at (`anchor_commits`). The same insert writes `outdated` on the stale open drafts
-it read. `knowledge.bulk_add` decides its entries the same way through one
-`drafts.DraftBatch`: one read of every held document's drafts, the limits counted across
-the batch (an entry past them reads nothing more), a dry run only for an entry that
-stores a draft, and one insert of every version once all are decided. A write judged
-`draft` before the claim but `publish` under it answers 503 `rules_changed` (it has no
-embedding); a bulk entry is refused the same way.
+out `replaces` and drops the line names nothing live and publishes unreviewed. The dry
+run's three lists are the marks' parts the publish would clear (`clears`), the marks it
+would leave open (`keeps_open`) and the commits it would anchor at (`anchor_commits`).
+The same insert writes `outdated` on the stale open drafts it read. `knowledge.bulk_add`
+decides its entries the same way through one `drafts.DraftBatch`: one read of every held
+document's drafts, the limits counted across the batch (an entry past them reads nothing
+more), a dry run only for an entry that stores a draft, and one insert of every version
+once all are decided. A write judged `draft` before the claim but `publish` under it
+answers 503 `rules_changed` (it has no embedding); a bulk entry is refused the same way.
 
 **Effective state.** A stored `open` draft is open while its base holds: the live
 revision equals its `base_revision`. A draft at a new address that replaces others (base
@@ -1024,7 +1024,11 @@ it cannot replace one. It lists the sources the publish records
 (`links_read.named_sources`), each at the revision the draft names in the state its new
 link would take (`document_links.new_state`), unreadable when the publish would refuse
 it (`link_targets.usable_source`: deleted, or named past its head, and no live edge of
-the page holds it at that revision); whether publishing writes a revision
+the page holds it at that revision); the links the publish ends (`links_read.ended`,
+`document_links.ended`, compared by address as the plans compare them): each document
+the page replaces that neither the field nor the frontmatter names, the field's kept
+when the draft sends no `replaces` (`ends_replaces`), and each source a sent
+`derived_from` leaves out (`ends_derived_from`); whether publishing writes a revision
 (`writes_revision`, `drafts._writes_revision`, through the write path's own
 `settle_text`); and the other open drafts publishing outdates only when it does.
 

@@ -511,6 +511,14 @@ class DraftReviewOut(BaseModel):
     # The sources publishing records the text as built from (the draft's `derived_from`),
     # each at the revision it names, in the state its link would take now.
     derived_from: list[DerivedFromOut] = Field(default_factory=list)
+    # The documents publishing stops marking replaced, which readers then find again
+    # while they are live: those the document replaces now that neither the draft's
+    # `replaces` nor its text's frontmatter names (a draft that sends no `replaces` keeps
+    # the field's).
+    ends_replaces: list[ReplacesOut] = Field(default_factory=list)
+    # The sources publishing stops recording the text as built from: those the document
+    # records now that the draft's `derived_from` leaves out.
+    ends_derived_from: list[DerivedFromOut] = Field(default_factory=list)
     # The other open drafts of the document publishing this one outdates.
     outdates: list[OpenDraftOut] = Field(default_factory=list)
     # Whether publishing writes a revision: false for a draft of the live text whose

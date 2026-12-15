@@ -265,7 +265,9 @@ async def run_publish(args: argparse.Namespace, agent: Agent) -> int:
     _done(
         args,
         answer,
-        "cli.review.published_links" if links_only else "cli.review.published",
+        "cli.review.published"
+        if _wrote_revision(answer["draft"])
+        else "cli.review.published_links",
         shown=read.answer,
         id=read.short_id,
         uri=read.source_uri,
@@ -293,6 +295,12 @@ async def run_reject(args: argparse.Namespace, agent: Agent) -> int:
         uri=read.source_uri,
     )
     return EXIT_OK
+
+
+def _wrote_revision(draft: Mapping[str, Any]) -> bool:
+    """Whether the publish of `draft` wrote a revision: one of the live text that applied
+    only its links records its base revision as the one it published."""
+    return int(draft.get("published_revision") or 0) > int(draft.get("base_revision") or 0)
 
 
 def _done(
@@ -389,8 +397,9 @@ class _DraftRead:
 
     def _publishing(self, args: argparse.Namespace) -> None:
         """The document publishing creates, those it marks replaced and the sources it
-        records, the marks it clears and those it leaves, the drafts it outdates and the
-        source whose next sync replaces it."""
+        records, those it no longer marks replaced and the sources it no longer records,
+        the marks it clears and those it leaves, the drafts it outdates and the source
+        whose next sync replaces it."""
         review = self.review or {}
         if creates(self.draft):
             say_text(args, "cli.review.creates", uri=self.source_uri)
@@ -399,19 +408,13 @@ class _DraftRead:
             for r in replaced:
                 key = "cli.review.replaced" if r.get("readable") else "cli.review.replaced_refused"
                 say_text(args, key, name=self._name(r))
-        if sources := review.get("derived_from") or []:
-            say_text(args, "cli.review.sources")
-            for s in sources:
-                if not s.get("readable"):
-                    say_text(args, "cli.review.source_refused")
-                    continue
-                say_text(
-                    args,
-                    f"cli.review.source.{s['state']}",
-                    name=self._name(s),
-                    revision=s.get("revision", 0),
-                    now=s.get("revision_now", 0),
-                )
+        self._sources(args, "cli.review.sources", review.get("derived_from"), refused=True)
+        if unreplaced := review.get("ends_replaces") or []:
+            say_text(args, "cli.review.unreplaces")
+            for r in unreplaced:
+                key = "cli.review.replaced" if r.get("readable") else "cli.review.unread"
+                say_text(args, key, name=self._name(r))
+        self._sources(args, "cli.review.unrecords", review.get("ends_derived_from"), refused=False)
         for key, marks in (
             ("cli.review.clears", review.get("clears_marks") or []),
             ("cli.review.after_draft", review.get("after_draft_marks") or []),
@@ -430,6 +433,27 @@ class _DraftRead:
             say_text(args, "cli.review.outdates", drafts=names)
         if source := review.get("synced_from"):
             say_text(args, "cli.review.synced", source=source)
+
+    def _sources(
+        self, args: argparse.Namespace, heading: str, sources: list[Any] | None, *, refused: bool
+    ) -> None:
+        """`heading` over each source of `sources` at the revision it names; one the
+        reviewer cannot read is one their publish would refuse to record (`refused`), or
+        one it stops recording."""
+        if not sources:
+            return
+        say_text(args, heading)
+        for s in sources:
+            if not s.get("readable"):
+                say_text(args, "cli.review.source_refused" if refused else "cli.review.unread")
+                continue
+            say_text(
+                args,
+                f"cli.review.source.{s['state']}",
+                name=self._name(s),
+                revision=s.get("revision", 0),
+                now=s.get("revision_now", 0),
+            )
 
     def _name(self, doc: Mapping[str, Any]) -> str:
         """A linked document's address, with its namespace when not the draft's."""

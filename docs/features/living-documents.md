@@ -1285,21 +1285,21 @@ on it and leaves either field out keeps the draft's; `replaces: []` drops the dr
 while the document's own `replaces` field links nothing. A write the live revision
 already holds answers `outcome: "unchanged"` with no draft, unless it sends
 `derived_from` or a non-empty `replaces`: then it is held as a draft of the live text
-that carries them. A write without `expected_draft_sha256` opens one draft of a document per author
-and session. The author's next write of the document sends `expected_draft_sha256`, the
-`content_sha256` of one of its open drafts, and replaces that draft, from any session:
-`your_draft` serves the author's newest open draft whatever session wrote it. A write
-without the field while its session holds an open draft, or with a hash none of the
-author's open drafts has while it holds one, answers `outcome: "conflict"`, `conflict:
-true`, with the `draft_id` and `content_sha256` of the draft `draft: "mine"` serves and
-a `note` that says to redo the edit on it (`Not written: your draft of doc://billing.md
-waits for review. …`). A write naming a draft a person has since decided, or that a
-newer revision outdated, while the author holds no open draft, answers `outcome:
-"conflict"` with a `note` that says what became of it (`Not written: the draft you built
-on was rejected: …`), and one naming a hash none of the author's drafts has says so;
-both notes say to redo the edit on the live revision and send it without
-`expected_draft_sha256`. None of these stores anything. A resend of the same draft
-answers it again. A write answer also carries `last_decision`: what became of the
+that carries them. A write without `expected_draft_sha256` opens one draft of a document
+per author and session. The author's next write of the document sends
+`expected_draft_sha256`, the `content_sha256` of one of its open drafts, and replaces
+that draft, from any session: `your_draft` serves the author's newest open draft whatever
+session wrote it. A write without the field while its session holds an open draft, or
+with a hash none of the author's open drafts has while it holds one, answers `outcome:
+"conflict"`, `conflict: true`, with the `draft_id` and `content_sha256` of the draft
+`draft: "mine"` serves and a `note` that says to redo the edit on it (`Not written: your
+draft of doc://billing.md waits for review. …`). A write naming a draft a person has
+since decided, or that a newer revision outdated, while the author holds no open draft,
+answers `outcome: "conflict"` with a `note` that says what became of it (`Not written:
+the draft you built on was rejected: …`), and one naming a hash none of the author's
+drafts has says so; both notes say to redo the edit on the live revision and send it
+without `expected_draft_sha256`. None of these stores anything. A resend of the same
+draft answers it again. A write answer also carries `last_decision`: what became of the
 author's last draft of the document in the last 30 days.
 
 An author holds at most 20 open drafts in a namespace, and a namespace at most 100: a
@@ -1430,6 +1430,8 @@ a writer of the namespace reads:
 | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `replaces`                                                                   | **Publishing marks replaced**: each document by its title, or `<address>: you can't replace it, so publishing is refused`                                     |
 | `derived_from`                                                               | **Publishing records it built from**: each source at the revision named and what changed since, or `A source you can't read or record: publishing is refused` |
+| `ends_replaces`                                                              | **Publishing no longer marks replaced**: each document the draft's `replaces` and text leave out, which readers find again, or `A document you can't read`    |
+| `ends_derived_from`                                                          | **Publishing no longer records it built from**: each source the draft's `derived_from` leaves out, at the revision recorded                                   |
 | `clears_marks`                                                               | **Publishing clears**: the open marks the draft settled when it was made                                                                                      |
 | `after_draft_marks`                                                          | **Opened after this draft; publishing does not address it**: they stay open after publish                                                                     |
 | `outdates`                                                                   | `Publishing outdates N other open drafts (<authors>)`; none when publishing writes no revision                                                                |

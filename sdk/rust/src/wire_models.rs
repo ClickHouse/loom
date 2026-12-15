@@ -4737,6 +4737,10 @@ pub struct DraftReviewOut {
     #[serde(default)]
     pub derived_from: Option<Vec<DerivedFromOut>>,
     #[serde(default)]
+    pub ends_replaces: Option<Vec<ReplacesOut>>,
+    #[serde(default)]
+    pub ends_derived_from: Option<Vec<DerivedFromOut>>,
+    #[serde(default)]
     pub outdates: Option<Vec<OpenDraftOut>>,
     #[serde(default = "default_draft_review_out_writes_revision")]
     pub writes_revision: bool,

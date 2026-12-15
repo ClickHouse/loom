@@ -5933,8 +5933,9 @@ full stop covers it.
      the frontmatter one, which it does not judge and publishes. N-1 reads N's drafts as
      N does: it derives a base-0 draft with stored `replaces` as open while nothing is
      live at its address. N-1 serves no `replaces` in `DraftOut` or `DraftReviewOut` and
-     no `derived_from` or `writes_revision` in `DraftReviewOut` (a client reads a missing
-     `writes_revision` as a publish that writes one), and its `knowledge.draft_decide`
+     no `derived_from`, `ends_replaces`, `ends_derived_from` or `writes_revision` in
+     `DraftReviewOut` (a client reads a missing `writes_revision` as a publish that
+     writes one, and missing ended links as none), and its `knowledge.draft_decide`
      publishes such a draft without its links: the text of an edit or a new document
      lands and the links do not, and a draft of the live text answers 409 `draft_live`.
      An author's next write that builds on such a draft and leaves its links out keeps

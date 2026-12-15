@@ -340,3 +340,57 @@ async def test_a_drafts_review_refuses_a_source_its_publish_could_not_record(
         (False, "deleted", ""),
         (False, "revised", ""),
     ]
+
+
+async def test_a_drafts_review_names_the_links_its_publish_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a draft's review hides the links its publish ends: a `replaces` subset
+    stops replacing the field's other documents, which readers find again, and a
+    `derived_from` subset stops recording the sources it leaves out; each is served as
+    the reviewer may know of it, a document they cannot read without its address. Fails
+    too when a review whose publish ends nothing reads more than the page's edges."""
+    from server.knowledge.api.models_anchors import DerivedFromIn
+
+    kept, dropped = (NS, "kb/kept.md"), (NS, "kb/dropped.md")
+    edges = [
+        _edge("r1", kept, kind="replaces", declared_by="field"),
+        _edge("r2", dropped, kind="replaces", declared_by="field"),
+        _edge("r3", HIDDEN_SRC, kind="replaces", declared_by="field"),
+        _edge("s1", OPEN_SRC),
+        _edge("s2", dropped),
+    ]
+    reads: list[str] = []
+
+    async def of_documents(_org: str, docs: list[tuple[str, str]], **_k: Any) -> list[LinkRow]:
+        assert docs == [PAGE]
+        reads.append("edges")
+        return edges
+
+    async def readable(_org: str, targets: Any) -> set[tuple[str, str]]:
+        reads.append("readable")
+        return {t for t in targets if t != HIDDEN_SRC}
+
+    async def page_documents(_org: str, addresses: Any) -> list[PageDocument]:
+        return [_title_row(a, "Dropped") for a in addresses if a == dropped]
+
+    monkeypatch.setattr(document_links, "of_documents", of_documents)
+    monkeypatch.setattr(link_targets, "readable", readable)
+    monkeypatch.setattr(documents, "page_documents", page_documents)
+    sources = [DerivedFromIn(source_uri=OPEN_SRC[1], revision=3)]
+    unreplaced, unrecorded = await links_read.ended(
+        ORG, PAGE, sources=sources, field={kept}, frontmatter=set()
+    )
+    assert [(r.readable, r.source_uri, r.title, r.live) for r in unreplaced] == [
+        (True, dropped[1], "Dropped", True),
+        (False, "", "", False),
+    ]
+    assert [(s.readable, s.source_uri, s.title) for s in unrecorded] == [
+        (True, dropped[1], "Dropped")
+    ]
+    reads.clear()
+    assert await links_read.ended(ORG, PAGE, sources=None, field=None, frontmatter=set()) == (
+        [],
+        [],
+    )
+    assert reads == ["edges"]

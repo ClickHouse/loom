@@ -514,6 +514,38 @@ async def test_an_unchanged_write_that_would_rebuild_its_links_is_held(ns: str) 
     ]
 
 
+async def test_a_drafts_review_names_the_links_its_publish_ends(ns: str) -> None:
+    """A draft whose `replaces` and `derived_from` leave out links the document holds ends
+    them on publish, so its review names each: the document it stops replacing, which
+    readers find again, and the source it stops recording."""
+    with acting(PERSON, ns):
+        for uri in ("old.md", "older.md", "sources/a.md", "sources/b.md"):
+            await _write(ns, uri, f"# {uri}\n")
+        sources = [{"source_uri": f"sources/{n}.md", "revision": 1} for n in ("a", "b")]
+        await _write(
+            ns, URI, TEXT, revision=1, replaces=["old.md", "older.md"], derived_from=sources
+        )
+    with acting(AGENT, ns, http=False):
+        held = await _write(
+            ns, URI, TEXT, revision=2, replaces=["old.md"], derived_from=sources[:1]
+        )
+    assert held.outcome == "draft", held.note
+    with acting(PERSON, ns):
+        review = (await _get(ns, draft_id=held.draft_id)).draft.review
+    assert review.replaces == [] and review.writes_revision is False
+    assert [(r.readable, r.source_uri, r.live) for r in review.ends_replaces] == [
+        (True, "older.md", True)
+    ]
+    assert [(d.readable, d.source_uri, d.revision) for d in review.ends_derived_from] == [
+        (True, "sources/b.md", 1)
+    ]
+    with acting(PERSON, ns):
+        await _decide(ns, held.draft_id, "publish", approved_sha256=held.content_sha256)
+        older, live = await _get(ns, "older.md"), await _get(ns)
+    assert older.replaced_by is None
+    assert [d.source_uri for d in live.derived_from or ()] == ["sources/a.md"]
+
+
 async def test_a_links_publish_leaves_the_revision_history_notes_alone(ns: str) -> None:
     """A draft of the live text that carries links writes no revision: once a later draft
     publishes the next revision, the history names that draft's note on it and none on

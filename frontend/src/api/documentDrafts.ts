@@ -3,7 +3,7 @@
 // re-exported by `api.ts`: only the Library and the Review queue read it.
 import { post } from "../api";
 import type { Identity } from "../api";
-import type { DerivedFromOut, ReplacedByOut } from "./knowledge";
+import type { DerivedFromOut, ReplacedByOut, ReplacesOut } from "./knowledge";
 import { parseChTime } from "../lib/chTime";
 import { isCollectionName } from "../lib/namespace";
 
@@ -41,6 +41,10 @@ export interface DraftReview {
   replaces?: ReplacedByOut[];
   /** The sources publishing records the text as built from; absent from an older server. */
   derived_from?: DerivedFromOut[];
+  /** The documents publishing stops marking replaced; absent from an older server. */
+  ends_replaces?: ReplacesOut[];
+  /** The sources publishing stops recording; absent from an older server. */
+  ends_derived_from?: DerivedFromOut[];
   outdates: OpenDraft[];
   /** False for a draft of the live text whose links alone publishing applies, keeping the
    *  live revision; absent from an older server. */

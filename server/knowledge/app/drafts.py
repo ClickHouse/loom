@@ -46,12 +46,14 @@ from server.core.hashing import sha256_document_text
 from server.core.repo_base import _CHClient
 from server.knowledge.api.models_anchors import (
     DerivedFromIn,
+    DerivedFromOut,
     DraftOut,
     DraftReviewOut,
     LastDecisionOut,
     MarkRef,
     OpenDraftOut,
     ReplacedByOut,
+    ReplacesOut,
 )
 from server.knowledge.api.models_drafts import KnowledgeDraftDecideInput, KnowledgeDraftDecideOutput
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
@@ -1064,8 +1066,8 @@ async def reviewed(
 ) -> DraftReviewOut:
     """What publishing `row` does against the document's head `prior`: the live revision
     it replaces and who published that and, for an effective-open draft, whether it
-    writes a revision (`_writes_revision`), the documents it newly marks replaced
-    (`_replaced`), the sources it records the text as built from
+    writes a revision (`_writes_revision`), the documents it newly marks replaced and the
+    links it ends (`_replaced`), the sources it records the text as built from
     (`links_read.named_sources`), all read at once, then what `_publishing` reads;
     nothing more for a draft that can no longer be published."""
     live = live_of(prior)
@@ -1079,11 +1081,11 @@ async def reviewed(
     )
     if drafts.effective_state(row, live) != "open":
         return published
-    page, sources = (row.namespace, row.source_uri), _sent_sources(row) or []
-    writes, replaces, derived_from = await asyncio.gather(
+    page, sources = (row.namespace, row.source_uri), _sent_sources(row)
+    writes, (replaces, ends_replaces, ends_derived_from), derived_from = await asyncio.gather(
         _writes_revision(row, prior),
-        _replaced(org, row),
-        links_read.named_sources(org, page, sources),
+        _replaced(org, row, sources),
+        links_read.named_sources(org, page, sources or []),
     )
     clears, after, outdates = await _publishing(org, row, outdating=writes)
     return published.model_copy(
@@ -1092,6 +1094,8 @@ async def reviewed(
             "after_draft_marks": after,
             "replaces": replaces,
             "derived_from": derived_from,
+            "ends_replaces": ends_replaces,
+            "ends_derived_from": ends_derived_from,
             "outdates": outdates,
             "writes_revision": writes,
         }
@@ -1134,16 +1138,24 @@ async def _publishing(
     )
 
 
-async def _replaced(org: str, row: DraftRow) -> list[ReplacedByOut]:
+async def _replaced(
+    org: str, row: DraftRow, sources: Sequence[DerivedFromIn] | None
+) -> tuple[list[ReplacedByOut], list[ReplacesOut], list[DerivedFromOut]]:
     """The documents publishing `row` newly marks replaced (`link_targets.newly_replaced`):
     those named by the `replaces` its publish sends and by its text's frontmatter, each
     with its title while live; then each entry of its `replaces` the reviewer cannot
     replace, which refuses their publish, unreadable and named as its author sent it, as
-    `DraftOut.replaces` names it, never saying why."""
+    `DraftOut.replaces` names it, never saying why. With them, the links its publish ends
+    (`links_read.ended`, `sources` the `derived_from` it sends): the documents the
+    document stops replacing and the sources it stops recording."""
     page = (row.namespace, row.source_uri)
     declared = await link_targets.declared_of(page, row.tags, row.content)
-    field = drafts.publish_replaces(row, {raw for _, raw in declared.links}) or ()
-    newly, refused = await link_targets.newly_replaced(org, declared, field)
+    field = drafts.publish_replaces(row, {raw for _, raw in declared.links})
+    frontmatter, sent = link_targets.named(declared, field)
+    (newly, refused), (unreplaced, dropped) = await asyncio.gather(
+        link_targets.newly_replaced(org, declared, field or ()),
+        links_read.ended(org, page, sources=sources, field=sent, frontmatter=frontmatter),
+    )
     targets = [(t.namespace, t.source_uri) for t in newly]
     titles = await links_read.titles(org, targets) if targets else {}
     named = [
@@ -1151,7 +1163,7 @@ async def _replaced(org: str, row: DraftRow) -> list[ReplacedByOut]:
         for ns, uri in targets
     ]
     refusals = [ReplacedByOut(readable=False, namespace=ns, source_uri=uri) for ns, uri in refused]
-    return named + refusals
+    return named + refusals, unreplaced, dropped
 
 
 # ---- Expiry ----

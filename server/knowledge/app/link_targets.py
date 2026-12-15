@@ -531,6 +531,19 @@ async def declares_replaces(org: str, doc: Address) -> bool:
     return any(e["declared_by"] == "field" for e in edges)
 
 
+def _field(doc: Declared, field: Sequence[str]) -> list[_Entry]:
+    """The entries of a write of `doc` that sends `replaces` `field`, read as its
+    frontmatter's are."""
+    return _bounded(Declared(doc.key, doc.tags, [("replaces", raw) for raw in field]), [])
+
+
+def named(doc: Declared, field: Sequence[str] | None) -> tuple[set[Address], set[Address] | None]:
+    """The documents the frontmatter of `doc` names, and those the `replaces` `field` of
+    its write names (None when not sent)."""
+    frontmatter = {at for _, _, at in _bounded(doc, [])}
+    return frontmatter, None if field is None else {at for _, _, at in _field(doc, field)}
+
+
 async def newly_replaced(
     org: str, doc: Declared, field: Sequence[str]
 ) -> tuple[list[ResolvedTarget], list[Address]]:
@@ -539,7 +552,7 @@ async def newly_replaced(
     (`_usable_targets`), once, unless a live replaces edge of the document names it
     already; and the addresses of the field's entries they would not hold, each of which
     refuses the write (`resolve`)."""
-    sent = _bounded(Declared(doc.key, doc.tags, [("replaces", raw) for raw in field]), [])
+    sent = _field(doc, field)
     entries: dict[Address, _Entry] = {}
     for entry in (*sent, *_bounded(doc, [])):
         entries.setdefault(entry[2], entry)

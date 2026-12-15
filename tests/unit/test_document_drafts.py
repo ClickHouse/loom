@@ -705,6 +705,7 @@ async def test_a_get_is_the_servers_when_an_unread_writer_check_alone_withholds_
     monkeypatch.setattr(app.document_marks, "open_of_documents", AsyncMock(return_value={}))
     monkeypatch.setattr(store, "open_rows", AsyncMock(return_value=[]))
     monkeypatch.setattr(app.document_parses, "sections_of_many", AsyncMock(return_value={}))
+    monkeypatch.setattr(app.links_read.document_links, "of_documents", AsyncMock(return_value=[]))
     request_work.begin()
     reads = await app.get_reads("o", "ns", "a.md", mine=False, draft_id=named.draft_id)
     served = await reads.served("o", _head("a.md").model_copy(update={"revision": 3}))

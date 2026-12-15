@@ -193,6 +193,35 @@ describe("DraftReview", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  // Fails if a draft whose replaces or derived_from leaves out links the document holds
+  // reads as one that ends none: each document publishing stops marking replaced and each
+  // source it stops recording, one the reader can't read without its address.
+  it("names the links publishing ends", async () => {
+    vi.mocked(draftsApi.getDraft).mockResolvedValue(
+      read(
+        draft({
+          review: review({
+            ends_replaces: [
+              { readable: true, declared_by: "field", namespace: "team", source_uri: "docs/b.md", title: "Old B" },
+              { readable: false, declared_by: "field" },
+            ],
+            ends_derived_from: [
+              { readable: true, state: "live", namespace: "ops", source_uri: "plan.md", revision: 2 },
+              { readable: false, state: "live" },
+            ],
+          }),
+        }),
+      ),
+    );
+    const { container } = view();
+    expect(await screen.findByRole("heading", { name: "Publishing no longer marks replaced" })).toBeInTheDocument();
+    expect(screen.getByText("Old B")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Publishing no longer records it built from" })).toBeInTheDocument();
+    expect(screen.getByText("ops/plan.md · revision 2 · Current")).toBeInTheDocument();
+    expect(screen.getAllByText("A document you can't read")).toHaveLength(2);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
   // Fails if an edit's draft that also sends replaces is read as a new document.
   it("reads an edit that sends replaces as building on its revision", async () => {
     vi.mocked(draftsApi.getDraft).mockResolvedValue(read(draft({ replaces: ["docs/old.md"] })));

@@ -6281,6 +6281,8 @@ type DraftReviewOut struct {
 	AfterDraftMarks     *[]MarkRef        `json:"after_draft_marks,omitempty"`
 	Replaces            *[]ReplacedByOut  `json:"replaces,omitempty"`
 	DerivedFrom         *[]DerivedFromOut `json:"derived_from,omitempty"`
+	EndsReplaces        *[]ReplacesOut    `json:"ends_replaces,omitempty"`
+	EndsDerivedFrom     *[]DerivedFromOut `json:"ends_derived_from,omitempty"`
 	Outdates            *[]OpenDraftOut   `json:"outdates,omitempty"`
 	WritesRevision      *bool             `json:"writes_revision,omitempty"`
 	SyncedFrom          *string           `json:"synced_from,omitempty"`

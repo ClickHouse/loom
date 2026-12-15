@@ -11,6 +11,7 @@ import {
   type DraftRead,
   type MarkRef,
 } from "../../api/documentDrafts";
+import type { DerivedFromOut } from "../../api/knowledge";
 import { DiffView } from "../../components/DiffView";
 import { sourceChip, sourceName } from "../../components/docs/BuiltFromPanel";
 import { RevealedText } from "../../components/docs/RevealedText";
@@ -22,7 +23,7 @@ import { ListState } from "../../components/ui/ListState";
 import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
-import { docsCount, docsText, linkedName } from "../../lib/docsText";
+import { docsCount, docsText, linkedName, type DocsTextKey } from "../../lib/docsText";
 import { fmtInt } from "../../lib/format";
 import { countAdded } from "../../lib/invisibleChars";
 import { isOpAbsent } from "../../lib/opAbsent";
@@ -85,15 +86,23 @@ function Side({ heading, text }: { heading: string; text: string }) {
   );
 }
 
+/** One source a review names, at the revision it names; `unread` for one the reader
+ *  can't read. */
+const sourceLine = (s: DerivedFromOut, namespace: string, unread: DocsTextKey) =>
+  s.readable ? `${sourceName(s, namespace)} · ${sourceChip(s).text}` : docsText(unread);
+
 /** The review's lines for publishing: the document it creates or the live revision it
- *  keeps, those it marks replaced and the sources it records, the marks it clears, those
- *  it leaves, the drafts it outdates and the source that syncs the document. */
+ *  keeps, those it marks replaced and the sources it records, those it no longer marks
+ *  replaced and the sources it no longer records, the marks it clears, those it leaves,
+ *  the drafts it outdates and the source that syncs the document. */
 function Consequences({ draft, namespace }: { draft: Draft; namespace: string }) {
   const review = draft.review;
   if (!review) return null;
   const others = review.outdates.map((o) => authorLabel(o.author, o.author_kind)).join(", ");
   const replaced = review.replaces ?? [];
   const sources = review.derived_from ?? [];
+  const unreplaced = review.ends_replaces ?? [];
+  const unrecorded = review.ends_derived_from ?? [];
   return (
     <div className="flex flex-col gap-2 text-sm">
       {createsDocument(draft) && <p className="m-0">{docsText("ui.review.creates", { uri: draft.source_uri })}</p>}
@@ -120,9 +129,31 @@ function Consequences({ draft, namespace }: { draft: Draft; namespace: string })
           <ul className="m-0 pl-5">
             {sources.map((s, i) => (
               <li key={s.readable ? `${s.namespace ?? ""}\n${s.source_uri ?? ""}` : `refused-${i}`}>
-                {s.readable
-                  ? `${sourceName(s, namespace)} · ${sourceChip(s).text}`
-                  : docsText("ui.review.sources_refused")}
+                {sourceLine(s, namespace, "ui.review.sources_refused")}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {unreplaced.length > 0 && (
+        <div>
+          <h3 className="m-0 text-xs font-semibold text-text-muted">{docsText("ui.review.unreplaces")}</h3>
+          <ul className="m-0 pl-5">
+            {unreplaced.map((r, i) => (
+              <li key={r.readable ? `${r.namespace ?? ""}\n${r.source_uri ?? ""}` : `unread-${i}`}>
+                {r.readable ? linkedName(r, namespace) : docsText("ui.review.unread")}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {unrecorded.length > 0 && (
+        <div>
+          <h3 className="m-0 text-xs font-semibold text-text-muted">{docsText("ui.review.unrecords")}</h3>
+          <ul className="m-0 pl-5">
+            {unrecorded.map((s, i) => (
+              <li key={s.readable ? `${s.namespace ?? ""}\n${s.source_uri ?? ""}` : `unread-${i}`}>
+                {sourceLine(s, namespace, "ui.review.unread")}
               </li>
             ))}
           </ul>

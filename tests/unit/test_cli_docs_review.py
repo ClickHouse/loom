@@ -154,7 +154,9 @@ def test_publish_sends_the_hash_it_read(
     server = wired(
         ScriptedServer(
             knowledge_get=[_get()],
-            knowledge_draft_decide=[{"outcome": "published", "revision": 7, "draft": _draft()}],
+            knowledge_draft_decide=[
+                {"outcome": "published", "revision": 7, "draft": _published(7)}
+            ],
         )
     )
     code, out, _ = docs(capsys, "publish", DRAFT, "--uri", ADDRESS, "--note", "checked")
@@ -185,6 +187,11 @@ def test_publish_sends_the_hash_it_read(
     assert out.endswith(f"published draft 3f2a9c1e of {URI} as revision 7\n")
 
 
+def _published(revision: int, **more: Any) -> dict[str, Any]:
+    """A knowledge.draft_decide answer's draft, published as `revision`."""
+    return _draft(state="published", published_revision=revision, **more)
+
+
 @pytest.mark.parametrize(
     ("over", "review", "revision", "prompt", "done"),
     [
@@ -202,6 +209,13 @@ def test_publish_sends_the_hash_it_read(
             f"Publish draft 3f2a9c1e, creating {URI}? [y/N] ",
             f"published draft 3f2a9c1e of {URI} as revision 3",
         ),
+        (
+            {},
+            {"live_revision": 6},
+            6,
+            f"Publish draft 3f2a9c1e of {URI} as revision 7? [y/N] ",
+            f"published the links of draft 3f2a9c1e of {URI}; revision 6 stays live",
+        ),
     ],
 )
 def test_publish_names_no_revision_it_does_not_write(
@@ -216,10 +230,12 @@ def test_publish_names_no_revision_it_does_not_write(
 ) -> None:
     """Fails when the person confirms a revision that never exists: a draft whose links
     alone publishing applies keeps the live revision, and a new document's draft lands
-    past any document deleted at its address, so its prompt names no revision."""
+    past any document deleted at its address, so its prompt names no revision. Fails
+    too when the line after the publish says what the review read before it said
+    publishing would do, not what the publish answer says it did."""
     shown = terminal(monkeypatch, "y")
     draft = _draft(review=_review() | review, **over)
-    answer = {"outcome": "published", "revision": revision, "draft": draft}
+    answer = {"outcome": "published", "revision": revision, "draft": _published(revision, **over)}
     wired(
         ScriptedServer(knowledge_get=[_get() | {"draft": draft}], knowledge_draft_decide=[answer])
     )
@@ -378,6 +394,43 @@ def test_the_diff_names_the_sources_publishing_records(
         "  knowledge:ops/b.md at revision 1, since revised to 3\n"
         "  c.md at revision 4, since deleted\n"
         "  a source you cannot read or record: publishing is refused\n"
+    ) in out
+
+
+def test_the_diff_names_the_links_publishing_ends(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a draft whose `replaces` or `derived_from` leaves out links the document
+    holds reads as one that ends none: the person must see each document publishing
+    stops marking replaced and each source it stops recording, an unreadable one
+    without its address."""
+    unreplaced = [
+        {"readable": True, "declared_by": "field", "namespace": "team", "source_uri": "b.md"},
+        {"readable": False, "declared_by": "field"},
+    ]
+    dropped = [
+        {
+            "readable": True,
+            "state": "live",
+            "namespace": "ops",
+            "source_uri": "s.md",
+            "revision": 2,
+        },
+        {"readable": False, "state": "live"},
+    ]
+    review = _review() | {"ends_replaces": unreplaced, "ends_derived_from": dropped}
+    read = {"found": True, "revision": 6, "content": "# Deploy\n"}
+    read |= {"draft": _draft(content="# Deploy\n", review=review)}
+    wired(ScriptedServer(knowledge_get=[read]))
+    code, out, _ = docs(capsys, "diff", DRAFT, "--uri", ADDRESS)
+    assert code == 0
+    assert (
+        "Publishing no longer marks replaced:\n"
+        "  b.md\n"
+        "  a document you cannot read\n"
+        "Publishing no longer records it built from:\n"
+        "  knowledge:ops/s.md at revision 2\n"
+        "  a document you cannot read\n"
     ) in out
 
 
@@ -555,7 +608,7 @@ def test_publish_under_json_prints_the_answer_alone_on_stdout(
 ) -> None:
     """Fails when `--json` prints prose on standard output or leaves the answer out."""
     terminal(monkeypatch, "y")
-    answer = {"outcome": "published", "revision": 7, "draft": _draft(state="published")}
+    answer = {"outcome": "published", "revision": 7, "draft": _published(7)}
     wired(ScriptedServer(knowledge_get=[_get()], knowledge_draft_decide=[answer]))
     code, out, err = docs(capsys, "publish", DRAFT, "--uri", ADDRESS, "--json")
     assert code == 0 and json.loads(out) == answer

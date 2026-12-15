@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Literal, cast
 
@@ -341,6 +341,39 @@ async def named_sources(org: str, page: Key, sent: Sequence[DerivedFromIn]) -> l
         display = rules.display(*at, page[0])
         out.append(ServedSource(True, state, *at, display, shown.get(at, ""), s.revision, now))
     return derived_from_out(out)
+
+
+async def ended(
+    org: str,
+    page: Key,
+    *,
+    sources: Sequence[DerivedFromIn] | None,
+    field: Collection[Address] | None,
+    frontmatter: Collection[Address],
+) -> tuple[list[ReplacesOut], list[DerivedFromOut]]:
+    """The links of `page` a write ends (`rules.ended`: `sources` its `derived_from`,
+    `field` the documents its `replaces` names, each None when not sent, `frontmatter`
+    those its text names), as the reader may know of them: the documents the page stops
+    replacing and the sources it stops recording. One read of the page's edges, then
+    `serve`'s reads for the ended ones."""
+    links = await page_links(org, [page], replaces=True)
+    current = links.declared.get(page, ())
+    sent = None
+    if sources is not None:
+        sent = {link_targets.address(org, page[0], s.namespace, s.source_uri) for s in sources}
+    ending = {
+        e.edge_id
+        for e in rules.ended(
+            [document_links.facts(e) for e in current],
+            sources=sent,
+            field=field,
+            frontmatter=frontmatter,
+        )
+    }
+    if not ending:
+        return [], []
+    served = await serve(org, PageLinks({page: [e for e in current if e["edge_id"] in ending]}))
+    return list(served.replaces.get(page, ())), derived_from_out(served.sources(page))
 
 
 async def derived_from(org: str, docs: Sequence[Key]) -> dict[Key, list[DerivedFromOut]]:

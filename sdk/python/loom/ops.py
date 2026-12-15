@@ -16785,6 +16785,8 @@ class DraftReviewOut(TypedDict, total=False):
     after_draft_marks: NotRequired[list["MarkRef"]]
     replaces: NotRequired[list["ReplacedByOut"]]
     derived_from: NotRequired[list["DerivedFromOut"]]
+    ends_replaces: NotRequired[list["ReplacesOut"]]
+    ends_derived_from: NotRequired[list["DerivedFromOut"]]
     outdates: NotRequired[list["OpenDraftOut"]]
     writes_revision: NotRequired[bool]
     synced_from: NotRequired[str]
@@ -16792,6 +16794,17 @@ class DraftReviewOut(TypedDict, total=False):
     published_author: NotRequired[str]
     published_author_kind: NotRequired[Literal["person", "agent", "worker", ""]]
     published_at: NotRequired[Optional[str]]
+
+
+class ReplacesOut(TypedDict, total=False):
+    "One document this one replaces, as you may know of it."
+
+    readable: Required[bool]
+    declared_by: Required[Literal["field", "frontmatter"]]
+    namespace: NotRequired[str]
+    source_uri: NotRequired[str]
+    title: NotRequired[str]
+    live: NotRequired[bool]
 
 
 class OpenDraftOut(TypedDict, total=False):
@@ -16977,17 +16990,6 @@ class KnowledgeGetOutput(TypedDict, total=False):
     discussion: NotRequired[Optional["DiscussionDocument"]]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
-
-
-class ReplacesOut(TypedDict, total=False):
-    "One document this one replaces, as you may know of it."
-
-    readable: Required[bool]
-    declared_by: Required[Literal["field", "frontmatter"]]
-    namespace: NotRequired[str]
-    source_uri: NotRequired[str]
-    title: NotRequired[str]
-    live: NotRequired[bool]
 
 
 class DocumentPassage(TypedDict, total=False):

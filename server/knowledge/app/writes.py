@@ -579,8 +579,9 @@ def settle_text(
     for a guarded write or one that sends `derived_from` or `replaces` (its list still
     applies), since an unguarded one that sends the text the document holds means to store
     it again (a reindex, a rechunk, a new embedding)."""
-    sends_links = body.derived_from is not None or body.replaces is not None
-    decides = body.expected_revision is not None or sends_links
+    # `replaces: []` counts: it ends the links the document's field declares.
+    sends_link_fields = body.derived_from is not None or body.replaces is not None
+    decides = body.expected_revision is not None or sends_link_fields
     unchanged = decides and write_outcome.is_unchanged(head, _proposed(body, stamp, fresh_sha))
     return write_outcome.settle(
         body.expected_revision, write_outcome.live_of(head), unchanged=unchanged
