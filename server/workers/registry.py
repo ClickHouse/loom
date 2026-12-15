@@ -723,7 +723,9 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.code.workers.pr_history",
         "code_pr_history_enabled",
         "code_pr_history_interval_seconds",
-        # An entry's open-PR heads are read from its mirror: each workers pod syncs its own.
+        # An entry's open-PR heads and pending run links are read from its mirror: each
+        # workers pod fills its own entries', and the legs that read GitHub alone stay with
+        # the workers lease.
         sharded=True,
     ),
     _Worker(

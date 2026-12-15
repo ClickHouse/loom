@@ -322,8 +322,8 @@ async def _clone_candidates() -> list[Any]:
 
 async def warm_up() -> None:
     """Clone every mirror `_clone_candidates` names, `code_mirror_warmup_concurrency`
-    at a time, each after a random wait. A workers pod of a cell with no member joins
-    first (`shards.join_cold_cell`)."""
+    at a time, each after a random wait. A workers pod of a forming cell joins first and
+    waits for the pods starting with it (`shards.join_cold_cell`)."""
     await shards.join_cold_cell()
     todo = await _clone_candidates()
     _QUEUED.update(c.git_dir for c in todo)

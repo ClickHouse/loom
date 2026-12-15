@@ -149,7 +149,7 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     reconciliation is off, the reconcile heal and the extractor re-chunk; their cursors
     are written per leg) → the repositories' Markdown files as documents
     (`repo_documents`) → the cheap post-steps (the `embedding` → `ready` flip and the
-    table counts), after the last leg, or in the leader's pass in Postgres mode right
+    table counts), after the last leg, or in a polling pass in Postgres mode right
     after each entry's own last unit (`_serve`). Each loop checks the pass budget before
     starting a unit; past it the pass records where it stopped and returns a success with
     `partial: true`."""

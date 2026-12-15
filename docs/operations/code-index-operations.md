@@ -581,11 +581,13 @@ pod (`kubectl exec`) runs every entry it is asked to.
 A pod becomes a member once its mirror warm-up has cloned the mirrors it would own, and then
 keeps its presence row `code_shard/<host>` in `loom.leases`. It counts as a member while
 that row was renewed within `LOOM_CODE_SHARD_GRACE_S` (600 s): a restart or a rollout within
-the grace moves no entry, and the entries of a pod gone for longer go to the others. On a
-cell with no member (every pod stopped for longer than the grace, a restore, a scale from
-zero) the pods join before the warm-up and then clone their shares, so no pod clones every
-mirror. A pod standing aside for a drifted configuration or a shut cell gate gives up its
-row at once.
+the grace moves no entry, and the entries of a pod gone for longer go to the others. A cell
+with no member (every pod stopped for longer than the grace, a restore, a scale from zero)
+forms instead: each pod that starts within five minutes of the first one joins at once, and
+none of them clones or runs an entry until those five minutes have passed, so each clones
+only its share among them. A pod that starts later joins once it has cloned its share, as a
+pod added to a running cell does, and the earlier pods hold its entries until then. A pod
+standing aside for a drifted configuration or a shut cell gate gives up its row at once.
 
 A pod keeps the mirrors and compiler checkouts of the entries it would own: the warm-up
 clones only those, and the mirror sweep removes the ones it has neither kept nor run for the

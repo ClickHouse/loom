@@ -6,6 +6,10 @@ since `pr_cursor` (the max `updated_at` seen; re-seeing the tail is absorbed by
 deterministic RMT upserts), then walks GitHub entries back through
 `code_pr_backfill_months` from `pr_backfill_date`, a day at a time. A rate limit
 or 5xx leaves the cursor it hit unmoved.
+
+In Postgres mode every workers pod runs the pass: each fills the open-PR heads and
+resolves the pending run links of the entries its shard owns from their mirrors, and the
+holder of the workers lease alone syncs and walks every entry (`_reads_lists`).
 """
 
 from __future__ import annotations
@@ -32,8 +36,8 @@ logger = logging.getLogger("loom.workers.code_pr_history")
 
 _warned_no_token = False
 _BUDGET_FRACTION = 0.75
-# The history walk's state, this process's: the worker runs under one lease, so a
-# restart or a lease handover can spend one more hour's share once.
+# The history walk's state, this process's: the walk runs under the workers lease
+# (`_reads_lists`), so a restart or a lease handover can spend one more hour's share once.
 _walked: list[tuple[float, int]] = []  # (when, PRs read)
 _searched: dict[str, float] = {}  # token -> when its last search request went out
 _HOUR_S = 3600.0  # not a setting: the share and the back-off after a GitHub error are hourly
@@ -105,8 +109,12 @@ async def _run(result: CodePrHistoryResult) -> None:
     # An org that is not active on this cell waits; a shut cell gate takes no entry.
     refused = await org_registry.work_refused()
     configured = [c for c in configured_repos() if org_registry.takes_work(c.org, refused)]
-    # A workers pod in Postgres mode syncs the entries its shard owns: it holds their mirrors.
-    configured = await shards.owned(configured)
+    # In Postgres mode every workers pod runs this pass for the head fill and the link
+    # resolution of the entries its shard owns, which read their mirrors (`shards.owned`);
+    # the legs that read GitHub alone stay with the workers lease (`_reads_lists`).
+    fills = {(c.org, c.namespace) for c in await shards.owned(configured)}
+    if not _reads_lists():
+        configured = [c for c in configured if (c.org, c.namespace) in fills]
     repos = rotate_to(configured, pass_context.resume_cursor())
     walkable: list[Any] = []  # the entries whose forge answered this pass's sync
     for i, cfg in enumerate(repos):
@@ -134,18 +142,38 @@ async def _run(result: CodePrHistoryResult) -> None:
             if await awaits_first_index(cfg, repo):
                 result.note = f"{cfg.label}: no git_head watermark yet; run `loom code backfill`"
                 continue
-            if await _sync_repo(cfg, repo, result):
+            lists = _reads_lists()  # asked per entry: the lease may go during the pass
+            mine = (cfg.org, cfg.namespace) in fills
+            if lists and await _sync_repo(cfg, repo, result):
                 walkable.append(cfg)
             if cfg.pr_source == "github":  # issues, PR heads and reviews are GitHub's alone
-                await _sync_items(cfg, repo, result)
-                await _fill_pr_heads(cfg, repo, result)
-            # After the ledger and the PR heads are current; the trunk entry's alone.
-            await run_links.resolve_pending(cfg, repo, result)
+                if lists:
+                    await _sync_items(cfg, repo, result)
+                if mine:
+                    await _fill_pr_heads(cfg, repo, result)
+            if mine:
+                # After the ledger and the PR heads are current; the trunk entry's alone. It
+                # reads the mirror, as the head fill does.
+                await run_links.resolve_pending(cfg, repo, result)
         except Exception as e:
             result.errors.append(f"{cfg.label}: {type(e).__name__}: {e}")
             logger.exception("code_pr_history: repo %s failed", cfg.label)
             pass_context.note_failure(e, cfg.namespace)
     await _backfill_windows(walkable, repo, budget, result)
+
+
+def _reads_lists() -> bool:
+    """Whether this process runs the legs that read GitHub alone (the sync, the items and
+    the history walk) for every entry. Their budgets are this process's (`_walked`,
+    `_searched`), and an entry with no token of its own spends the deployment's, so on a
+    workers pod in Postgres mode only the holder of a fresh workers lease runs them; the
+    other pods fill their own entries' PR heads alone. Elsewhere always."""
+    from server.workers import leader
+
+    if not leader.runs_shards():
+        return True
+    lease = leader.current()
+    return lease is not None and lease.fresh()
 
 
 async def _backfill_windows(
@@ -164,10 +192,13 @@ async def _backfill_windows(
     def wrote(n: int) -> None:
         result.prs_backfilled += n
 
+    def stop() -> bool:
+        return budget.exhausted() or not _reads_lists()
+
     limited: set[str] = set()
     for cfg in repos:
         left = _hour_left()
-        if left <= 0 or budget.exhausted():
+        if left <= 0 or stop():
             return
         if not await _walkable(cfg, limited):
             continue
@@ -178,7 +209,7 @@ async def _backfill_windows(
                 repo,
                 months=settings.code_pr_backfill_months,
                 max_prs=left,
-                stop=budget.exhausted,
+                stop=stop,
                 wrote=wrote,
             )
         except Exception as e:  # one entry's walk must not stop the others'

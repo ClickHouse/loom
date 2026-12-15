@@ -108,12 +108,16 @@ async def test_the_holder_reads_see_a_live_row_only(dsn: str) -> None:
     assert not await leases.has_live_holder("never taken")
 
 
-async def _seed(name: str, holder: str, *, idle_s: float, ttl_s: float = 60) -> None:
-    """A row of `holder`, last renewed `idle_s` ago on the Postgres clock."""
+async def _seed(
+    name: str, holder: str, *, idle_s: float, ttl_s: float = 60, held_s: float = 0
+) -> None:
+    """A row of `holder`, taken `held_s` ago (at least `idle_s`) and last renewed `idle_s`
+    ago on the Postgres clock."""
     await pg.execute(
         "INSERT INTO loom.leases (name, holder, nonce, token, acquired_at, renewed_at, ttl_s) "
         "VALUES ($1, $2, gen_random_uuid(), nextval('loom.lease_tokens'), "
-        "now() - make_interval(secs => $3), now() - make_interval(secs => $3), $4) "
+        "now() - make_interval(secs => GREATEST($3::float8, $5::float8)), "
+        "now() - make_interval(secs => $3), $4) "
         "ON CONFLICT (name) DO UPDATE SET holder = excluded.holder, nonce = excluded.nonce, "
         "token = excluded.token, acquired_at = excluded.acquired_at, "
         "renewed_at = excluded.renewed_at, ttl_s = excluded.ttl_s",
@@ -121,20 +125,21 @@ async def _seed(name: str, holder: str, *, idle_s: float, ttl_s: float = 60) -> 
         holder,
         float(idle_s),
         float(ttl_s),
+        float(held_s),
     )
 
 
 async def test_the_rows_renewed_within_a_window_are_read_expired_ones_too(dsn: str) -> None:
     """The entry shards' members (server/code/app/index/shards.py): a row whose holder
-    stopped renewing still counts within the window."""
-    await _seed("code_shard/live", "a", idle_s=0)
+    stopped renewing still counts within the window, and each says how long it was held."""
+    await _seed("code_shard/live", "a", idle_s=0, held_s=400)
     await _seed("code_shard/expired", "b", idle_s=120)
     await _seed("code_shard/gone", "c", idle_s=700)
     await _seed("other/live", "d", idle_s=0)
-    assert await leases.names_renewed_within("code_shard/", 600) == [
-        "code_shard/expired",
-        "code_shard/live",
-    ]
+    rows = await leases.rows_renewed_within("code_shard/", 600)
+    assert sorted(rows) == ["code_shard/expired", "code_shard/live"]
+    assert rows["code_shard/live"] == pytest.approx(400, abs=5)
+    assert rows["code_shard/expired"] == pytest.approx(120, abs=5)
 
 
 @pytest.mark.parametrize("meanwhile", ["replaced", "renewed", "unchanged"])

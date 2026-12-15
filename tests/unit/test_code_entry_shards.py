@@ -3,7 +3,9 @@ over the code entries it owns: the rendezvous winner of an entry's mirror among 
 whose presence row was renewed within `code_shard_grace_s`. A pod that does not lead
 starts only those workers, which run while it does not stand aside, whatever the workers
 lease says, and resume at its own cursor. A pod keeps only its shard's mirrors, and those
-of an entry a run here still works on. A cell with no member joins before its warm-up.
+of an entry a run here still works on. The pods of a forming cell join before their
+warm-ups. Of the PR history pass, each pod fills its own entries' heads and only the
+leader reads GitHub's lists.
 ClickHouse-only, and an operator command in a workers pod, run every entry and send no
 statement for it (server/code/app/index/shards.py)."""
 
@@ -634,11 +636,29 @@ async def test_the_mirror_gauge_publishes_nothing_off_a_workers_pod(
 # ---------------------------------------------------------------------------
 
 
+async def _starts(monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows, pod: str) -> float | None:
+    """`pod` starts: how long its `join_cold_cell` waits for a forming cell, with its
+    presence row then taken as its presence loop would; None when it joins after its
+    warm-up instead."""
+    shards._reset_for_tests()
+    _on(monkeypatch, pod)
+    task = asyncio.create_task(shards.join_cold_cell())
+    await _until(lambda: task.done() or shards._warm.is_set())
+    if task.done():
+        await task
+        return None
+    wait = shards._forming_until - time.monotonic()
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    table.seed(shards.MEMBER_PREFIX + pod, f"{pod}:2")
+    return wait
+
+
 @pytest.mark.asyncio
 async def test_on_a_cell_with_no_member_a_pod_joins_before_its_warm_up_clones(
     monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
 ) -> None:
-    monkeypatch.setattr(shards, "_PRESENCE_TTL_S", 0.0)
+    monkeypatch.setattr(shards, "_FORMING_S", 0.0)
     for pod in PODS:
         table.age(shards.MEMBER_PREFIX + pod, GRACE_S + 1)
     joined_first: list[bool] = []
@@ -653,10 +673,60 @@ async def test_on_a_cell_with_no_member_a_pod_joins_before_its_warm_up_clones(
 
 
 @pytest.mark.asyncio
-async def test_on_a_cell_with_members_a_pod_joins_after_its_warm_up(
+async def test_the_pods_starting_within_the_forming_window_split_a_cold_cells_warm_up(
     monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
 ) -> None:
-    await shards.join_cold_cell()
+    """The cell has no member and its pods start minutes apart. Each that starts within
+    `_FORMING_S` of the first joins before its warm-up and waits until then, so every
+    warm-up places its mirrors among all of them; one that starts later joins after its
+    warm-up, as one added to a running cell does."""
+    for pod in PODS:
+        table.age(shards.MEMBER_PREFIX + pod, GRACE_S + 1)
+    first = await _starts(monkeypatch, table, PODS[0])
+    table.advance(40)
+    second = await _starts(monkeypatch, table, PODS[1])
+    table.advance(200)
+    third = await _starts(monkeypatch, table, PODS[2])
+    assert first == pytest.approx(shards._FORMING_S, abs=1)
+    assert second == pytest.approx(shards._FORMING_S - 40, abs=1)
+    assert third == pytest.approx(shards._FORMING_S - 240, abs=1)
+    table.advance(100)
+    assert await _starts(monkeypatch, table, "loom-workers-3") is None
+    entries = _repos(30, 1)
+    kept: dict[str, list[str]] = {}
+    for pod in PODS:
+        _on(monkeypatch, pod)
+        kept[pod] = [c.namespace for c in await shards.kept(entries)]
+    assert sorted(ns for pod in PODS for ns in kept[pod]) == sorted(c.namespace for c in entries)
+    assert all(0 < len(kept[pod]) < len(entries) for pod in PODS), "no pod keeps every mirror"
+
+
+@pytest.mark.asyncio
+async def test_a_pod_waiting_for_a_forming_cell_runs_no_entry(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
+) -> None:
+    for pod in PODS:
+        table.age(shards.MEMBER_PREFIX + pod, GRACE_S + 1)
+    wait = await _starts(monkeypatch, table, PODS[0])
+    assert wait is not None
+    entries = _repos(6, 1)
+    assert PODS[0] in await shards.members()
+    assert await shards.owned(entries) == [], "a member, but the cell is still forming"
+    later = time.monotonic() + wait + 1
+    monkeypatch.setattr(shards, "time", SimpleNamespace(monotonic=lambda: later))
+    assert await shards.owned(entries) == entries, "alone in the cell once it formed"
+
+
+@pytest.mark.asyncio
+async def test_with_an_older_member_or_its_own_row_a_pod_joins_after_its_warm_up(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
+) -> None:
+    # A restart: the pod's own row still counts, however young the others are.
+    assert await _starts(monkeypatch, table, PODS[0]) is None
+    # A pod added to a running cell, whose members took their rows long ago.
+    for pod in PODS:
+        table.seed(shards.MEMBER_PREFIX + pod, f"{pod}:1", held_s=shards._FORMING_S)
+    assert await _starts(monkeypatch, table, "loom-workers-3") is None
     assert not shards._warm.is_set()
 
 
@@ -728,22 +798,27 @@ async def test_a_link_recheck_runs_only_the_repositories_of_its_shard(
     assert ran == ["code-b"]
 
 
-@pytest.mark.asyncio
-async def test_a_pr_history_pass_syncs_only_its_shards_entries(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def _pr_history_legs(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """One PR history pass over two GitHub entries: (leg, namespace) for each leg it ran,
+    the history walk as ("walk", the namespaces it was handed)."""
     from server.code.app.index import bootstrap
     from server.code.workers import pr_history
 
-    entries = [repo_config(org="o", namespace=n) for n in ("code-a", "code-b")]
-    synced: list[str] = []
+    entries = [
+        repo_config(org="o", namespace=n, git_remote="https://github.com/Org/Repo.git")
+        for n in ("code-a", "code-b")
+    ]
+    ran: list[tuple[str, str]] = []
 
-    async def sync(cfg: Any, repo: Any, result: Any) -> bool:
-        synced.append(cfg.namespace)
-        return False
+    def leg(name: str, answer: Any = None) -> Callable[..., Any]:
+        async def run(cfg: Any, *_a: Any) -> Any:
+            ran.append((name, cfg.namespace))
+            return answer
 
-    async def nothing(*_a: Any, **_k: Any) -> Any:
-        return None
+        return run
+
+    async def walk(repos: list[Any], *_a: Any) -> None:
+        ran.append(("walk", ",".join(c.namespace for c in repos)))
 
     async def not_first(cfg: Any, repo: Any) -> bool:
         return False
@@ -751,13 +826,87 @@ async def test_a_pr_history_pass_syncs_only_its_shards_entries(
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: entries)
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: object())
     monkeypatch.setattr(bootstrap, "awaits_first_index", not_first)
-    monkeypatch.setattr(pr_history, "_sync_repo", sync)
-    monkeypatch.setattr(pr_history, "_sync_items", nothing)
-    monkeypatch.setattr(pr_history, "_fill_pr_heads", nothing)
-    monkeypatch.setattr(pr_history, "_backfill_windows", nothing)
-    _mine(monkeypatch, "code-b")
+    monkeypatch.setattr(pr_history, "_sync_repo", leg("sync", True))
+    monkeypatch.setattr(pr_history, "_sync_items", leg("items"))
+    monkeypatch.setattr(pr_history, "_fill_pr_heads", leg("heads"))
+    monkeypatch.setattr(pr_history.run_links, "resolve_pending", leg("links"))
+    monkeypatch.setattr(pr_history, "_backfill_windows", walk)
     await pr_history._run(pr_history.CodePrHistoryResult())
-    assert synced == ["code-b"]
+    return ran
+
+
+@pytest.mark.asyncio
+async def test_a_workers_pod_fills_its_shards_pr_heads_and_reads_github_only_as_leader(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The head fill and the link resolution read the mirror, so each pod runs them for its
+    own entries; the sync, the items and the walk spend one process's GitHub budgets, so
+    only the holder of the workers lease runs them, for every entry."""
+    _mine(monkeypatch, "code-b")
+    monkeypatch.setattr(leader, "_CURRENT", _StaleLease())
+    assert await _pr_history_legs(monkeypatch) == [
+        ("heads", "code-b"),
+        ("links", "code-b"),
+        ("walk", ""),
+    ]
+    monkeypatch.setattr(leader, "_CURRENT", SimpleNamespace(fresh=lambda: True))
+    assert await _pr_history_legs(monkeypatch) == [
+        ("sync", "code-a"),
+        ("items", "code-a"),
+        ("sync", "code-b"),
+        ("items", "code-b"),
+        ("heads", "code-b"),
+        ("links", "code-b"),
+        ("walk", "code-a,code-b"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_clickhouse_only_a_pr_history_pass_runs_every_leg_for_every_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(leader, "_CURRENT", None)
+    assert await _pr_history_legs(monkeypatch) == [
+        ("sync", "code-a"),
+        ("items", "code-a"),
+        ("heads", "code-a"),
+        ("links", "code-a"),
+        ("sync", "code-b"),
+        ("items", "code-b"),
+        ("heads", "code-b"),
+        ("links", "code-b"),
+        ("walk", "code-a,code-b"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_leader_that_loses_the_workers_lease_stops_its_history_walk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.workers import pr_history
+
+    fresh = [True]
+    monkeypatch.setattr(leader, "runs_shards", lambda: True)
+    monkeypatch.setattr(leader, "_CURRENT", SimpleNamespace(fresh=lambda: fresh[0]))
+    stops: list[bool] = []
+
+    async def walkable(cfg: Any, limited: set[str]) -> bool:
+        return True
+
+    async def walk(cfg: Any, repo: Any, *, stop: Callable[[], bool], **_k: Any) -> Any:
+        stops.append(stop())
+        fresh[0] = False
+        stops.append(stop())
+        return pr_history.WindowStep()
+
+    monkeypatch.setattr(pr_history, "_walked", [])  # this process's hour: nothing read yet
+    monkeypatch.setattr(pr_history, "_walkable", walkable)
+    monkeypatch.setattr(pr_history, "walk_window", walk)
+    budget = SimpleNamespace(exhausted=lambda: False)
+    entries = [repo_config(namespace=n) for n in ("code-a", "code-b")]
+    await pr_history._backfill_windows(entries, object(), budget, pr_history.CodePrHistoryResult())
+    assert stops == [False, True], "the walk stops, and the next entry's is not started"
 
 
 # ---------------------------------------------------------------------------

@@ -969,7 +969,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.decision_cascade:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2074,7 +2075,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.decision_cascade:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -3468,7 +3470,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.decision_cascade:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -4658,7 +4661,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.decision_cascade:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
