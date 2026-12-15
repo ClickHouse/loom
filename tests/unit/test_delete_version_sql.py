@@ -2176,10 +2176,22 @@ async def test_a_worker_pass_runs_at_most_its_batch(
     assert [c["done"] for c in await _recorded_checks(ch)] == [1, 1]
 
 
-def _label(row: dict[str, Any], version: int, **change: Any) -> dict[str, Any]:
-    """memory.apply's label of `row`, and its demotion (or another change in place of it,
-    with `change`): its value carried forward at a later version."""
-    return {**row, "version": version, "tags": ["reviewed"], "confidence": 0.5, **change}
+async def _label(ch: KeptCH, version: int, **change: Any) -> dict[str, Any]:
+    """memory.apply's label and demotion of the key's head, built as apply builds them (the
+    head read back, every column carried forward) at a later version, and stored with the
+    retention stamps `ch.insert` gives a row after its namespace's retention changed;
+    `change` makes it another change in place."""
+    head = await _read_back(ch)
+    row = memory_repo.build_memory_version_row(
+        head,
+        version=version,
+        tags=["reviewed"],
+        confidence=0.5,
+        updated_at=memory_repo.written_now(),
+        **change,
+    )
+    await ch.insert("loom.memory", [{**row, "retention_days": 30, "warm_days": 7}])
+    return row
 
 
 async def _replacing(ch: KeptCH, head_row: dict[str, Any], *, sha: str = "") -> Any:
@@ -2205,8 +2217,7 @@ async def test_a_set_lands_above_a_label_of_the_row_it_replaces(ch: KeptCH, sha:
     # removed the row its precondition read.
     head_row = _row("Tuesdays", _FIXED_HEAD)
     w = await _replacing(ch, head_row, sha=sha)
-    label = _label(head_row, w.version + 5_000_000)
-    await ch.insert("loom.memory", [label])
+    label = await _label(ch, w.version + 5_000_000)
     await set_commit._lift_above_deletes(w, ch)
     assert label["version"] < w.version == w.memory_row["version"]
     assert w.version <= label["version"] + 1_000
@@ -2222,12 +2233,20 @@ async def test_a_set_is_written_again_above_a_label_that_landed_after_its_fence_
     head_row = _row("Tuesdays", _FIXED_HEAD)
     w = await _replacing(ch, head_row, sha=sha)
     drawn = w.version
-    label = _label(head_row, w.version + 5_000_000)
-    await ch.insert("loom.memory", [w.memory_row, label])
+    label = await _label(ch, w.version + 5_000_000)
+    await ch.insert("loom.memory", [w.memory_row])
     assert await set_commit._lift_after_insert(w, ch) == w.memory_row["version"]
     got = await _read_back(ch)
-    assert got is not None and got.value == "Thursdays"
-    assert drawn < label["version"] < got.version == w.version
+    assert got is not None and drawn < label["version"] < got.version == w.version
+    # The set's row, not the label's: its value, its tags and confidence, its retention.
+    row = w.memory_row
+    served = (got.value, got.tags, got.confidence, got.memory_id)
+    assert served == ("Thursdays", row["tags"], row["confidence"], row["memory_id"])
+    stamps = await ch.query_all(
+        "SELECT retention_days FROM loom.memory_versions WHERE version = {v:UInt64}",
+        {"v": got.version},
+    )
+    assert stamps == [{"retention_days": 0}]
 
 
 # Changes in place that keep the value: a pin, a lock, a touch's expiry, the entity
@@ -2258,8 +2277,7 @@ async def test_a_set_under_a_change_in_place_of_the_row_it_replaces_is_sent_back
     head_row = _row("Tuesdays", _FIXED_HEAD)
     w = await _replacing(ch, head_row)
     drawn = w.version
-    changed = _label(head_row, drawn + 5_000_000, **change)
-    await ch.insert("loom.memory", [changed])
+    changed = await _label(ch, drawn + 5_000_000, **change)
     with pytest.raises(ContendedBeforeCommitError):
         await set_commit._lift_above_deletes(w, ch)
     await ch.insert("loom.memory", [w.memory_row])
@@ -2314,18 +2332,19 @@ async def test_a_bulk_write_lands_above_a_label_of_the_row_it_replaces(
     for i, value in enumerate(("Tuesdays", "Thursdays")):
         state.memory_rows.append(_row(value, drawn + i))
         state.results.append(_BulkSetResult(memory_key=_KEY, version=drawn + i))
-    label = _label(head_row, drawn + 5_000_000)
+    labels = []
     if landed == "before_the_fence_read":
-        await ch.insert("loom.memory", [label])
+        labels.append(await _label(ch, drawn + 5_000_000))
     else:
         insert = bulk_set._insert_batch
 
         async def _label_first(*a: Any, **k: Any) -> None:
-            await ch.insert("loom.memory", [label])
+            labels.append(await _label(ch, drawn + 5_000_000))
             await insert(*a, **k)
 
         monkeypatch.setattr(bulk_set, "_insert_batch", _label_first)
     await bulk_set._bulk_insert(ch, state)
+    (label,) = labels
     got = await _read_back(ch)
     assert got is not None and got.value == "Thursdays"
     assert label["version"] < got.version == state.results[1].version
@@ -2354,7 +2373,7 @@ async def test_a_bulk_write_under_a_pin_of_a_row_it_replaces_stores_nothing(
     state.results += [
         _BulkSetResult(memory_key=r["memory_key"], version=drawn) for r in state.memory_rows
     ]
-    await ch.insert("loom.memory", [_label(head_row, drawn + 5_000_000, pinned=1)])
+    await _label(ch, drawn + 5_000_000, pinned=1)
     with pytest.raises(ContendedBeforeCommitError):
         await bulk_set._bulk_insert(ch, state)
     stored = await ch.query_all("SELECT count() AS n FROM loom.memory_versions")

@@ -14,6 +14,7 @@ from server.core import pg, usage_counters
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text, served_content_sha256
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.tag_sql import TagFilter, tag_where
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
@@ -1901,28 +1902,20 @@ async def _locate_then_preview(
     return out
 
 
-# The columns a copy of a row may change and a write of a new value still replaces from
-# its own input, whatever the row it read held: memory.apply's label and demotion and the
-# observer's tags change only these.
-COPY_FREE_COLUMNS = ("version", "updated_at", "tags", "confidence")
-
-
 async def versions_above(
     org: str,
     namespace: str,
     rows: list[dict[str, Any]],
     *,
-    read: Sequence[tuple[str, str, str, str, int]] = (),
     ch: _CHClient | None = None,
-) -> dict[tuple[str, str, str, str], list[tuple[int, bool, int, tuple[str, int] | None]]]:
+) -> dict[tuple[str, str, str, str], list[tuple[int, bool, int, str]]]:
     """Every committed version of each row's key (agent, user_id, session_id, memory_key)
-    above the lowest version among `rows`, and each version `read` names (the rows a
-    write read), newest first: its version, whether it is a delete's tombstone (a
-    blacklist sweep's is not one), for memory.delete_version's tombstone the version it
-    removed (0 otherwise), and for a live version its content_sha256 and a hash of every
-    column but COPY_FREE_COLUMNS (None for any tombstone). From loom.memory_versions,
-    which keeps every version (a merge of loom.memory keeps only the newest). Read with
-    sequential consistency, since the answer feeds the write."""
+    above the lowest version among `rows`, newest first, with whether it is a delete's
+    tombstone (a blacklist sweep's is not one), for memory.delete_version's tombstone the
+    version it removed (0 otherwise), and the content_sha256 of a live version ('' for
+    any tombstone). From loom.memory_versions, which keeps every version (a merge of
+    loom.memory keeps only the newest). Read with sequential consistency, since the answer
+    feeds the write."""
     if not rows:
         return {}
     ch = ch or _default_client()
@@ -1932,36 +1925,28 @@ async def versions_above(
         "ns": namespace,
         "keys": keys,
         "v": min(int(r["version"]) for r in rows),
-        "read": list(read),
         "sweep": SWEEP_REASON_PREFIX,
         "dv": DELETE_VERSION_TRACE,
     }
     found = await ch.query_all(
         f"""
         SELECT agent, user_id, session_id, memory_key,
-               arrayReverseSort(groupArray((version, deleted, target, live, sha, kept)))
-                   AS versions
+               arrayReverseSort(groupArray((version, deleted, target, live_sha))) AS versions
         FROM (
             SELECT agent, user_id, session_id, memory_key, version,
-                   tombstoned_at IS NULL AS live,
-                   toString(content_sha256) AS sha,
-                   cityHash64(tuple(* EXCEPT ({", ".join(COPY_FREE_COLUMNS)}))) AS kept,
                    tombstoned_at IS NOT NULL
                        AND NOT startsWith(expire_reason, {{sweep:String}}) AS deleted,
                    if(
                        tombstoned_at IS NOT NULL AND startsWith(source_trace, {{dv:String}}),
                        toUInt64OrZero(substring(source_trace, length({{dv:String}}) + 1)),
                        0
-                   ) AS target
+                   ) AS target,
+                   if(tombstoned_at IS NULL, toString(content_sha256), '') AS live_sha
             FROM loom.memory_versions
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND (agent, user_id, session_id, memory_key)
                   IN {{keys:Array(Tuple(String, String, String, String))}}
-              AND (
-                  version > {{v:UInt64}}
-                  OR (agent, user_id, session_id, memory_key, version)
-                      IN {{read:Array(Tuple(String, String, String, String, UInt64))}}
-              )
+              AND version > {{v:UInt64}}
         )
         GROUP BY agent, user_id, session_id, memory_key
         {_SEQUENTIAL if read_your_writes_enabled() else ""}
@@ -1970,9 +1955,56 @@ async def versions_above(
     )
     return {
         (f["agent"], f["user_id"], f["session_id"], f["memory_key"]): [
-            (int(v), bool(d), int(t), (hash_text(sha), int(kept)) if live else None)
-            for v, d, t, live, sha, kept in f["versions"]
+            (int(v), bool(d), int(t), hash_text(sha)) for v, d, t, sha in f["versions"]
         ]
+        for f in found
+    }
+
+
+# The columns a copy of a row may change that a write of a new value replaces from its own
+# input or its insert, whatever the row it read held: the tags and confidence a label or
+# demotion changes, the value (a copy keeps its hash) and the retention `ch.insert` stamps.
+COPY_FREE_COLUMNS = (
+    "version",
+    "updated_at",
+    "tags",
+    "confidence",
+    "value",
+    "value_json",
+    *STAMP_COLUMNS,
+)
+
+
+async def copy_hashes(
+    org: str,
+    namespace: str,
+    versions: Sequence[tuple[str, str, str, str, int]],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str, str, str, int], int]:
+    """A hash of every column but COPY_FREE_COLUMNS of each version named by (agent,
+    user_id, session_id, memory_key, version), from loom.memory_versions: two versions with
+    one hash differ only in what a write of a new value replaces. Read with sequential
+    consistency, since the answer feeds the write."""
+    if not versions:
+        return {}
+    ch = ch or _default_client()
+    found = await ch.query_all(
+        f"""
+        SELECT agent, user_id, session_id, memory_key, version,
+               cityHash64(tuple(* EXCEPT ({", ".join(COPY_FREE_COLUMNS)}))) AS kept
+        FROM loom.memory_versions
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND (agent, user_id, session_id, memory_key, version)
+              IN {{versions:Array(Tuple(String, String, String, String, UInt64))}}
+        {_SEQUENTIAL if read_your_writes_enabled() else ""}
+        """,
+        params={"org": org, "ns": namespace, "versions": list(versions)},
+    )
+    return {
+        (f["agent"], f["user_id"], f["session_id"], f["memory_key"], int(f["version"])): int(
+            f["kept"]
+        )
         for f in found
     }
 
