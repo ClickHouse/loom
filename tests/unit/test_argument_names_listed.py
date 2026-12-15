@@ -282,8 +282,8 @@ def test_the_refusal_row_of_an_op_that_retains_no_payload_holds_only_its_identit
 def test_no_close_match_is_looked_up_for_names_that_cannot_be_listed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the refusal is made after the close-match search, whose cost grows with
-    the number of names: 20,000 unread names are refused without one lookup."""
+    """Fails when a call whose unread names cannot be listed reaches the close-match
+    search: 20,000 unread names are refused without one lookup."""
 
     def _looked_up(*_a: Any, **_k: Any) -> None:
         raise AssertionError("a close match was looked up for a call that is refused")

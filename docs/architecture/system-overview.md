@@ -178,8 +178,11 @@ naming its path), so a misspelt predicate cannot widen a filter.
 
 **After the handler.** The ledger row carries latency and the embedding and LLM spend of the
 call. It takes `memory_key` only as the string the call sent, and the row of a call that
-was refused takes each identity field the same way: a list, an object or a number in one of
-them is filed as unset. Latency runs from the outermost ASGI layer (`HTTPApplication`,
+did not succeed takes each identity field the same way: a list, an object or a number in one
+of them is filed as unset. That row also files as unset a string the call sent past its
+field's bound: 2,048 bytes for `org`, 128 characters for `namespace`, and 1,024 characters
+for `agent`, `user_id`, `session_id` and `memory_key`. Latency runs from the outermost ASGI
+layer (`HTTPApplication`,
 whose entry stamps the
 request in `request_work.http_owner`) to the handler's return, so the middleware and the
 gates above count against the budget; `Server-Timing` carries it as `app` and the handler's

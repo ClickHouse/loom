@@ -85,6 +85,7 @@ from server.transport._common import (
     op_audit_actor,
     request_id_from,
     request_identity,
+    row_takes,
     sli_columns,
     validation_errors,
     validation_note,
@@ -1070,10 +1071,13 @@ def _emit_event(
     error: BaseException | None = None,
     answered: BaseException | None = None,
 ) -> None:
-    identity = ledger_identity(raw_body, refused=not success)
-    # memory_key (memory.* family) lets cost.summary roll up per key; empty
-    # for ops without one, and for a value that is not a string.
+    identity = ledger_identity(raw_body, failed=not success)
+    # memory_key (memory.* family) lets cost.summary roll up per key; empty for ops
+    # without one, for a value that is not a string, and on the row of a call that did
+    # not succeed for a string past its bound.
     memory_key = raw_body.get("memory_key")
+    if not isinstance(memory_key, str) or not (success or row_takes("memory_key", memory_key)):
+        memory_key = ""
     from server.auth.context import current_auth as _current_auth
 
     auth = _current_auth()
@@ -1085,7 +1089,7 @@ def _emit_event(
         latency_ms=latency_ms,
         success=success,
         error_code=error_code,
-        memory_key=memory_key if isinstance(memory_key, str) else "",
+        memory_key=memory_key,
         impersonated_by=impersonated_by,
         raw_args=raw_body,
         result=result,

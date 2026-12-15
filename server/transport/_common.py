@@ -41,6 +41,26 @@ def op_audit_actor(auth: AuthInfo | None) -> str:
 
 IDENTITY_FIELDS: tuple[str, ...] = ("org", "namespace", "agent", "user_id", "session_id")
 
+# The most characters of an `agent`, `user_id`, `session_id` or `memory_key` that the ledger
+# row of a call that did not succeed holds: no op's input that bounds one admits a longer one.
+ROW_NAME_CHARS = 1024
+
+
+def row_takes(field: str, value: Any) -> bool:
+    """Whether the ledger row of a call that did not succeed takes `value` as `field`, an
+    identity field or `memory_key`: a string within the field's bound, which is an org
+    name's bytes, a namespace name's characters and `ROW_NAME_CHARS` for the rest."""
+    from server.core.cell import ORG_MAX_BYTES
+    from server.core.naming import NAMESPACE_MAX_LEN
+
+    if not isinstance(value, str):
+        return False
+    if field == "org":
+        # A character is a byte at least, so a longer string is not encoded to be measured.
+        fits = len(value) <= ORG_MAX_BYTES
+        return fits and len(value.encode(errors="surrogatepass")) <= ORG_MAX_BYTES
+    return len(value) <= (NAMESPACE_MAX_LEN if field == "namespace" else ROW_NAME_CHARS)
+
 
 def request_identity(args: dict[str, Any]) -> dict[str, str]:
     """The identity tuple as a request's raw arguments state it, for the
@@ -54,7 +74,7 @@ def request_identity(args: dict[str, Any]) -> dict[str, str]:
     return out
 
 
-def ledger_identity(args: dict[str, Any], *, refused: bool = False) -> dict[str, str]:
+def ledger_identity(args: dict[str, Any], *, failed: bool = False) -> dict[str, str]:
     """`request_identity` with the identity a narrowed token acts as: the user (and
     session) its read scope pins, and always its `read_user_id` pin, so a refused
     call naming another user is logged as the caller, never as that user. A history
@@ -63,15 +83,17 @@ def ledger_identity(args: dict[str, Any], *, refused: bool = False) -> dict[str,
     or "-") is the one the gate admitted the call against, so a call served on
     a default is the tenant's row; one refused before that names the token's
     own org, unless the token is org-wide (`*`). Whatever stays absent is "-";
-    a padded name is stripped. On the row of a call that was `refused`, a field that
-    is not a string is absent: the row holds no text of a list, an object or a number
-    the call sent in its place."""
+    a padded name is stripped. On the row of a call that `failed` (it did not succeed:
+    it was refused, or it ran and failed), a field the call sent is absent unless
+    `row_takes` it: the row holds no text of a list, an object or a number the call
+    sent in its place, and no string the call sent past the field's bound. An org or
+    namespace absent that way is filled as one the body left out."""
     from server.core import request_work
     from server.core.naming import SENTINEL, present
 
+    if failed:
+        args = {k: args[k] for k in IDENTITY_FIELDS if row_takes(k, args.get(k))}
     out = request_identity(args)
-    if refused:
-        out.update({k: SENTINEL for k in IDENTITY_FIELDS if not isinstance(args.get(k), str)})
     admitted = request_work.admitted_scope()
     auth = current_auth()
     token_org = present(auth.org) if auth is not None else None
