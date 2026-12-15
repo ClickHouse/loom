@@ -543,3 +543,13 @@ async def test_the_sweep_cursor_continues_past_a_live_page_and_across_prefixes(
     assert set(deleted) == {"f:d", "f:e", "g:a"}
     assert ("g:", 1, None) in calls
     assert await cs.sweep_dead(max_docs=2, budget_s=30) == 0
+
+
+async def test_a_delete_whose_answer_was_lost_reads_back_as_gone() -> None:
+    ch = _Ch()
+    state = cs.KeeperControlState(ch)
+    ch.raises, ch.row = RuntimeError("timeout"), None
+    assert await state.delete_if("f:k", 2, "g1") is True
+    ch.raises, ch.row = RuntimeError("timeout"), _row(2)
+    with pytest.raises(RuntimeError):
+        await state.delete_if("f:k", 2, "g1")

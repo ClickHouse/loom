@@ -203,10 +203,10 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/cli/cell_prepare.py": {("write_nonces", "INSERT INTO", "{leases.LOCK_TABLE}"): 1},
     "server/code/store/index/prefix_twin.py": {("fill_sql", "INSERT INTO", "{table}"): 1},
     # Versioned control state, one Keeper key per subject: a create, a compare-and-set on the
-    # revision and a delete at the revision.
+    # revision, a revive from a tombstone and a tombstone delete at the revision.
     "server/core/control_state.py": {
         ("", "INSERT INTO", "{TABLE}"): 1,
-        ("", "ALTER TABLE", "{TABLE}"): 2,
+        ("", "ALTER TABLE", "{TABLE}"): 3,
     },
     "server/core/ch.py": {("_fenced_statement", "INSERT INTO", "{qualify(table)}"): 1},
     # Session-local external data and the embedded adapter's guarded data insert.

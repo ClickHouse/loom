@@ -7,8 +7,9 @@ Keeper, or, under `tests/integration/_lite_server.py` with `LOOM_IT_LITE=1`, Loo
 chDB through its HTTP shim: the same test, no chDB code here) and the Postgres backend on a
 database of its own (`LOOM_PG_DSN`: skipped without one). A write that read an older value than
 the key holds changes nothing; of two writers that read one value one lands and the other decides
-again, with no lost update. A key deleted and created again is another incarnation: a write or
-delete that read the first one is refused.
+again, with no lost update. A delete is a tombstone: the key reads as gone, its revision keeps
+climbing when create revives it, the revived key is another incarnation, and a write or delete
+that read the first one is refused.
 """
 
 from __future__ import annotations
@@ -104,19 +105,23 @@ async def test_a_recreated_key_is_another_incarnation_and_stale_writes_are_refus
     key = _key()
     assert await store.create(key, {"n": 0})
     first = await store.read(key)
-    assert first is not None and first.gen
+    assert first is not None and first.rev == 1 and first.gen
     assert await store.delete_if(key, first.rev, first.gen) is True
-    assert await store.create(key, {"n": 5})
+    assert await store.read(key) is None, "a tombstone reads as gone"
+    tomb_rev = first.rev + 1
+    assert await store.create(key, {"n": 5}) is True
     second = await store.read(key)
-    assert second is not None and second.rev == 1
-    assert second.gen != first.gen, "erase and recreate is another incarnation"
+    assert second is not None and second.gen != first.gen, "revive is another incarnation"
+    assert second.rev == tomb_rev + 1, "the revision keeps climbing across delete and revive"
     assert await store.cas(key, first.rev, first.gen, {"n": 9}) is False
+    assert await store.cas(key, tomb_rev, first.gen, {"n": 9}) is False
     assert await store.delete_if(key, first.rev, first.gen) is False
+    assert await store.delete_if(key, tomb_rev, first.gen) is False
     now = await store.read(key)
     assert now is not None and now.gen == second.gen and now.body["n"] == 5
     assert await store.cas(key, second.rev, second.gen, {"n": 6}) is True
     final = await store.read(key)
-    assert final is not None and final.rev == 2 and final.body["n"] == 6
+    assert final is not None and final.rev == second.rev + 1 and final.body["n"] == 6
 
 
 async def test_two_writers_that_read_one_value_one_lands_and_the_other_decides_again(
@@ -234,3 +239,81 @@ async def test_a_feature_sweeps_the_keys_it_lets_die(store: ControlStore) -> Non
 
         _DEAD.pop(prefix, None)
     assert await store.read(a) is None and await store.read(b) is not None
+
+
+async def test_read_prefix_skips_tombstones_and_pages_in_key_order(store: ControlStore) -> None:
+    prefix = f"live-prefix:{unique_org('cs')}:{os.urandom(4).hex()}:"
+    a, b, c = prefix + "a", prefix + "b", prefix + "c"
+    for key in (c, a, b):
+        assert await store.create(key, {"n": key[-1]})
+    middle = await store.read(b)
+    assert middle is not None
+    assert await store.delete_if(b, middle.rev, middle.gen) is True
+    assert [v.key for v in await store.read_prefix(prefix)] == [a, c]
+    assert [v.key for v in await store.read_prefix(prefix, limit=1)] == [a]
+    assert [v.key for v in await store.read_prefix(prefix, limit=10, after_key=a)] == [c]
+    assert await store.read(b) is None
+
+
+async def test_a_sweep_continues_past_a_live_page_into_the_next_prefix(
+    store: ControlStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core import control_state as cs
+
+    base = f"sweep-page:{unique_org('cs')}:{os.urandom(4).hex()}:"
+    prefix1, prefix2 = base + "a:", base + "b:"
+    live = [prefix1 + f"{i:02d}" for i in range(4)]
+    dead1, dead2 = prefix1 + "zz", prefix2 + "a"
+    for key in live:
+        assert await store.create(key, {"dead": False})
+    assert await store.create(dead1, {"dead": True})
+    assert await store.create(dead2, {"dead": True})
+
+    async def is_dead(doc: Versioned) -> bool:
+        return bool(doc.body["dead"])
+
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: store)
+    cs.register_dead(prefix1, is_dead)
+    cs.register_dead(prefix2, is_dead)
+    for _ in range(6):
+        await cs.sweep_dead(max_docs=2, budget_s=30.0)
+    assert await store.read(dead1) is None and await store.read(dead2) is None
+    for key in live:
+        assert await store.read(key) is not None
+
+
+async def test_a_deleted_key_keeps_its_keeper_row_as_a_tombstone(ch_client: Any) -> None:
+    from server.core.ch import get_client
+    from server.core.control_state import TOMBSTONE_JSON, KeeperControlState
+
+    await get_client().connect()
+    store = KeeperControlState(get_client())
+    key = _key()
+    assert await store.create(key, {"n": 0})
+    doc = await store.read(key)
+    assert doc is not None
+    assert await store.delete_if(key, doc.rev, doc.gen) is True
+    row = await get_client().query_one(
+        "SELECT rev, gen, body FROM loom.control_state WHERE key = {key:String}", {"key": key}
+    )
+    assert row is not None, "the physical KeeperMap key is kept"
+    assert (int(row["rev"]), str(row["gen"]), str(row["body"])) == (
+        doc.rev + 1,
+        doc.gen,
+        TOMBSTONE_JSON,
+    )
+
+
+async def test_a_decision_returning_the_same_body_leaves_the_revision(store: ControlStore) -> None:
+    key = _key()
+    assert await store.create(key, {"n": 0})
+
+    async def same(cur: Versioned | None) -> Change[str]:
+        assert cur is not None
+        return write({**cur.body}, "same")
+
+    done = await mutate(store, key, same)
+    assert (done.result, done.rev) == ("same", 1)
+    got = await store.read(key)
+    assert got is not None and got.rev == 1
