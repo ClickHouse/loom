@@ -98,7 +98,9 @@ Commands fall into three kinds:
   `loom login` to its end.
   - `loom login [--server URL] [--profile NAME] [--no-browser] [--org ORG [--wait S]]`
     signs in with a one-time code, with `--org` at that org's
-    [cell](../architecture/cells.md), as the router's lookup names it.
+    [cell](../architecture/cells.md), as the router's lookup names it. `--server` takes
+    the server's address alone, and `loom login` refuses one that holds a
+    `user:password@`, a query or a fragment before it sends anything.
   - A command takes `--profile`, and one that calls a server also takes `--server`, whose
     default is `LOOM_BASE_URL`, then the server `loom login` signed in to, then
     `http://localhost:7777`; with `--profile` it is the server that profile signed in to.
