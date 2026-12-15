@@ -291,7 +291,9 @@ pass's output; a reused checkout's `target/` would keep payloads an earlier
 build wrote, which a build that emits none for a file (the plugin removed, an
 incremental compile that skipped it) would leave to be published. The checkout
 is neither written nor cleaned: its tracked files, local edits and build output
-stay as they are. A `DELTA_OUT` run needs `<head>` in the checkout.
+stay as they are. A `DELTA_OUT` run needs `<head>` in the checkout. The worktree
+holds no submodule content, whatever the checkout has initialized: a build that
+reads a submodule fails, and nothing uploads.
 
 The Scala route rides the same build: wherever a pom declares the
 [semanticdb-scalac](https://scalameta.org/docs/semanticdb/guide.html)
@@ -358,7 +360,11 @@ harness's environment (`PATH`, `HOME`, `JAVA_HOME`, `MAVEN_OPTS`, `LANG`,
 temporary directory and the Maven cache, never the pass's lists or index. Inside
 the sandbox its one route out is the job's relay: Maven reads no proxy variable,
 so the job writes the relay into a `settings.xml` of its own `HOME` and points
-`user.home` there. `JVM_BUILD_TIMEOUT` is the seconds each Maven or scip-java
+`user.home` there. Maven there reaches public repositories through the relay
+alone (Maven Central, unless a pom names another) and never reads the
+operator's `~/.m2/settings.xml`, so a build that resolves through a private
+mirror or a repository that needs credentials fails, and nothing uploads.
+`JVM_BUILD_TIMEOUT` is the seconds each Maven or scip-java
 job may run (default 7200). The delta is `delta_version` 3: a
 server that applies versions 1 and 2 only refuses the batch instead of applying
 it as the C++ tier's. The path lists are NUL-separated, as every harness's are

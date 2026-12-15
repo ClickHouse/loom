@@ -584,7 +584,11 @@ on a host or CI job that has `mvn`, a JDK 11 or later and scip-java, under
 pass runs on the entry at the same time and the run is recorded as the tier's health.
 `code_scip_apply` must be on: it applies the upload and moves `scip_commit_jvm`. Each Maven
 module builds as a repository job in a worktree of the indexed commit, so the checkout is
-neither written nor cleaned. Scala needs the SemanticDB compiler plugin declared in the
+neither written nor cleaned. The worktree holds no submodule content, so a build that reads
+a submodule fails. Inside the sandbox Maven reaches public repositories through the job's
+relay alone (Maven Central, unless a pom names another) and never reads the operator's
+`~/.m2/settings.xml`, so a build that resolves through a private mirror or a repository
+that needs credentials fails. A failed build uploads nothing. Scala needs the SemanticDB compiler plugin declared in the
 module's pom; the harness README has the setup and the module rules.
 
 An entry that names no `scip_producer` gets every tier whose build file its tree carries:
