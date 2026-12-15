@@ -183,6 +183,13 @@ def test_every_clickhouse_table_keyed_by_namespace_is_read_or_exempt() -> None:
     assert set(EXEMPT) <= keyed, f"exempt but gone: {sorted(set(EXEMPT) - keyed)}"
 
 
+def test_the_in_use_check_reads_no_org_admin_row() -> None:
+    """A personal org's owner whose account write failed retakes the name its admin row
+    names (`jit.free_name`). If the check counted that row, the retry would take another."""
+    read = set(namespace_tables()) | set(STATE_TABLES) | set(PG_IN_USE_TABLES)
+    assert "loom.org_admins" not in read
+
+
 def test_every_postgres_table_keyed_by_namespace_is_read_or_exempt() -> None:
     sql = "\n".join(
         p.read_text() for p in sorted((ROOT / "schemas" / "pg_migrations").glob("*.sql"))
