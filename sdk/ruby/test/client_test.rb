@@ -338,6 +338,8 @@ class ClientTest < LoomTest
     ["https://ci:ma^de@loom.example", "ftp://loom.example", "localhost:7777", "not a url"].each do |given|
       build = [-> { Loom::Client.new(base_url: given) },
                lambda {
+                 # A base_url that configure holds wins over LOOM_BASE_URL.
+                 Loom.reset_configuration!
                  ENV["LOOM_BASE_URL"] = given
                  Loom::Client.new
                },
