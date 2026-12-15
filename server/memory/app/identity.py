@@ -672,12 +672,18 @@ async def widen(
 
 
 async def hidden_among(
-    identity: EntityIdentity, names: Iterable[str], *, op: str, ch: Any = None
+    identity: EntityIdentity,
+    names: Iterable[str],
+    *,
+    op: str,
+    ch: Any = None,
+    strict: bool = False,
 ) -> frozenset[str]:
     """Those of `names` a person hides: the far side of a read, read for the names its
     gather did not reach in the identity's consistency mode. An identity no key read set
     reads its key beside the names, and the names again sequentially when the key is in
-    the window. A failed read hides nothing and notes `identity_unavailable`."""
+    the window. A failed read hides nothing and notes `identity_unavailable`; under
+    `strict` it raises `IdentityUnavailable` instead."""
     wanted = {n for n in names if n}
     known = {n for n in wanted if identity.hidden(n)}
     unknown = sorted(n for n in wanted if n not in identity.by_name)
@@ -691,7 +697,9 @@ async def hidden_among(
             found = await reads.hidden(unknown, sequential=bool(identity.sequential))
             if keys is not None and await _in_window(keys, identity.namespace):
                 found = await reads.hidden(unknown, sequential=True)
-    except Exception as e:  # noqa: BLE001 — an unread far side hides nothing
+    except Exception as e:  # re-raised under strict; else an unread far side hides nothing
+        if strict:
+            raise IdentityUnavailable(type(e).__name__) from e
         degradations.partial(op, "identity_unavailable", e)
         return frozenset(known)
     finally:

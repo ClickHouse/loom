@@ -225,7 +225,9 @@ async def _by_entity(
     """The name's cluster and the lists of it: its decisions newest first, the joins the
     gather read, the upgrade's entries naming its names. When the identity cannot be
     read, the name as written: no cluster and no joins, and the decisions and entries
-    naming the name itself (`degraded` names `identity_unavailable`)."""
+    naming the name itself (`degraded` names `identity_unavailable`); a continuation
+    then answers its cursor's positions unmoved, so the next call resumes the cluster's
+    lists where they stopped."""
     identity = await identity_app.resolve_stored(input.org, input.namespace, [entity], op=OP, ch=ch)
     facts = identity.facts
     names: Sequence[str] = (entity,)
@@ -282,6 +284,9 @@ async def _by_entity(
             positions["automatic_joins"] = ("", last.confidence, last.mention)
     if "upgrade_separated" in lists:
         positions.update(_entity_separated(out, input, facts, set(names), separated, after))
+    if identity.degraded and after:
+        # The name as written is not the listing the cursor's positions belong to.
+        return dict(after)
     return positions
 
 

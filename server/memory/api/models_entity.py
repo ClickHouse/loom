@@ -157,19 +157,23 @@ class EntityDecideOutput(BaseModel):
     cluster_before: ClusterView | None = None
     # The same cluster as reads answer it once the decision is in force (or revoked).
     cluster_after: ClusterView | None = None
-    # Triple and row counts per name of the two clusters; null when not counted in time.
+    # Triple and row counts per name of the two clusters; null when named in
+    # `preview_incomplete`.
     facts_by_name: dict[str, FactCounts] | None = None
     # Values of single-valued relations that stop being current, at most 20.
     facts_no_longer_current: list[NoLongerCurrent] = Field(default_factory=list)
-    # How many values stop being current; null when not counted in time, never 0 then.
+    # How many values stop being current; null when named in `preview_incomplete`,
+    # never 0 then.
     facts_no_longer_current_total: int | None = None
     # Served memory rows a `different` cannot separate: stored under one name of the pair
-    # while their text names only the other. Search's entity filter still matches them.
+    # while their text names only the other; null when named in `preview_incomplete`.
+    # Search's entity filter still matches them.
     rows_not_separated: int | None = None
     # Each entity type of the two sides and the names of that type, when the two sides'
-    # types differ; null when they agree.
+    # types differ; null when they agree or when named in `preview_incomplete`.
     type_conflict: dict[str, list[str]] | None = None
-    # The preview counts the time slice ended before; each named field is null.
+    # The preview counts not answered: the slice ended before them, their read failed, or
+    # it passed its cap; each named field is null.
     preview_incomplete: list[PreviewCount] = Field(default_factory=list)
     # What to read before committing: names that look like different identifiers, a name
     # with no stored rows, two entity types, or clusters too large to read whole.

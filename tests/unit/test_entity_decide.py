@@ -1,7 +1,8 @@
 """`entity.decide` and `entity.history` on a store held in memory: a commit's four
 steps in order, each fatal, and a retry after its rows landed; a capped gather; the
-preview counts the slice cuts or that fail, null and named in `preview_incomplete`; and
-the history of a name whose identity cannot be read, as written."""
+preview counts the slice cuts or that fail, null and named in `preview_incomplete`; the
+values a revoked `not_entity` stops serving as current; and the history of a name whose
+identity cannot be read, as written, on a first page and on a continuation."""
 
 from __future__ import annotations
 
@@ -89,13 +90,35 @@ class _Store:
         self, org: str, namespace: str, names: Any, **_: Any
     ) -> EntityIdentity:
         in_force = [r.decision() for r in self.made() if r.revoked_at is None]
+        # The asked names and every name a decision in force names: what the gather reaches.
+        gathered = list(dict.fromkeys([*names, *(n for d in in_force for n in d.names())]))
         facts = Facts(
-            forward={n: MapRow(n, n) for n in names},
+            forward={n: MapRow(n, n) for n in gathered},
             decisions=decisions(in_force),
             capped=self.capped,
         )
         return EntityIdentity(
-            org, namespace, facts=facts, by_name=clusters(facts, names), sequential=True
+            org, namespace, facts=facts, by_name=clusters(facts, gathered), sequential=True
+        )
+
+    async def decision_by_id(
+        self, ch: Any, *, org: str, namespace: str, decision_id: str
+    ) -> store.DecisionRow | None:
+        return next((r for r in self.made() if r.decision_id == decision_id), None)
+
+    def decide(self, decision_id: str, kind: str, entity: str, other: str, day: int) -> None:
+        """Hold a decision in force, made on `day` of January."""
+        self.rows += store.decision_rows(
+            org=ORG,
+            namespace=NS,
+            decision_id=decision_id,
+            kind=kind,
+            entity=entity,
+            other=other,
+            actor="ana",
+            source_class="asserted",
+            decided_at=datetime(2026, 1, day, tzinfo=UTC),
+            version=1,
         )
 
 
@@ -121,6 +144,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
     monkeypatch.setattr(entity_history, "get_client", object)
     monkeypatch.setattr(identity_app, "resolve_stored", held.resolve_stored)
     monkeypatch.setattr(store, "decisions_naming", held.decisions_naming)
+    monkeypatch.setattr(store, "decision_by_id", held.decision_by_id)
     monkeypatch.setattr(audit, "emit_strict", lambda *a, **k: step("audit"))
     monkeypatch.setattr(namespace_write_marks, "land_identity_key", lambda *a, **k: step("key"))
     monkeypatch.setattr(graph_write_marks, "record_write_now", lambda *a, **k: step("mark"))
@@ -204,6 +228,42 @@ def test_a_type_read_that_fails_is_named_incomplete_not_read_as_types_that_agree
     assert "preview count type_conflict unread (RuntimeError)" in caplog.text
 
 
+# Decision ids are UUIDs: a cursor position carries one.
+_HIDES, _JOINS, _OLD, _MID, _NEW = (f"00000000-0000-4000-8000-00000000000{i}" for i in range(5))
+
+
+@pytest.mark.parametrize(
+    ("hidden_seen", "listed"),
+    [(1, []), (3, [("joanna", "work_at", "globex", "acme")])],
+    ids=["hidden_value_older", "hidden_value_newer"],
+)
+def test_a_revoked_not_entity_lists_only_values_that_were_current(
+    monkeypatch: pytest.MonkeyPatch, held: _Store, hidden_seen: int, listed: list[Any]
+) -> None:
+    """`jo`, hidden by a `not_entity`, shares a cluster with `joanna`. Revoking the
+    `not_entity` serves `jo`'s value again: it never was current, so it never stops
+    being current; `joanna`'s value, current while `jo` was hidden, stops when `jo`'s
+    is newer. Fails when the preview lists a value no read served before."""
+    held.decide(_JOINS, "same", "jo", "joanna", 1)
+    held.decide(_HIDES, "not_entity", "jo", "", 2)
+    relations = [
+        ("jo", "work_at", "acme", datetime(2026, 2, hidden_seen, tzinfo=UTC)),
+        ("joanna", "work_at", "globex", datetime(2026, 2, 2, tzinfo=UTC)),
+    ]
+
+    async def subject_facts(*_: Any, **__: Any) -> list[Any]:
+        return relations
+
+    monkeypatch.setattr(store, "subject_facts", subject_facts)
+    answer = _decide(decision="revoke", entity="", other="", decision_id=_HIDES)
+    assert answer.preview_incomplete == []
+    assert [
+        (f.subject, f.relation, f.losing_value, f.winning_value)
+        for f in answer.facts_no_longer_current
+    ] == listed
+    assert answer.facts_no_longer_current_total == len(listed)
+
+
 def _history(**fields: Any) -> EntityHistoryOutput:
     sent = {"org": ORG, "namespace": NS, **fields}
     return asyncio.run(entity_history.handle_entity_history(EntityHistoryInput(**sent)))
@@ -278,3 +338,28 @@ def test_a_prefix_match_lists_no_members_when_identity_cannot_be_read(
     out = _history(prefix="todo", only="matches")
     assert out.matches is not None
     assert [(m.name, m.members, m.members_total) for m in out.matches] == [("todo", None, None)]
+
+
+def test_a_continuation_whose_identity_cannot_be_read_resumes_where_the_cluster_stopped(
+    monkeypatch: pytest.MonkeyPatch, held: _Store, unread_identity: None
+) -> None:
+    """A first page of the cluster of `billing-svc` (joined to `payments-ledger`) shows
+    its newest decision. The next call cannot read the identity: it answers the name's
+    own decisions and the cursor it was sent, so the call after that lists the decision
+    naming only `payments-ledger`. Fails when the name as written moves a position of
+    the cluster's listing, or drops it and answers no cursor."""
+    held.decide(_OLD, "same", "billing-svc", "payments-ledger", 1)
+    held.decide(_MID, "different", "payments-ledger", "ledger-v2", 2)
+    held.decide(_NEW, "different", "billing-svc", "billing-old", 3)
+    with monkeypatch.context() as healthy:
+        healthy.setattr(identity_app, "resolve_stored", held.resolve_stored)
+        first = _history(entity="billing-svc", limit=1)
+        assert [d.decision_id for d in first.decisions] == [_NEW]
+        assert first.next_cursor is not None
+    degraded = _history(entity="billing-svc", limit=1, cursor=first.next_cursor)
+    assert [d.decision_id for d in degraded.decisions] == [_OLD]
+    assert degraded.next_cursor == first.next_cursor
+    with monkeypatch.context() as healthy:
+        healthy.setattr(identity_app, "resolve_stored", held.resolve_stored)
+        resumed = _history(entity="billing-svc", limit=1, cursor=degraded.next_cursor)
+    assert [d.decision_id for d in resumed.decisions] == [_MID]

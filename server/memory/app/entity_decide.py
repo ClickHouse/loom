@@ -8,7 +8,8 @@ each check passes on the empty view a degraded read leaves, so a failed or slow 
 answers 503 `identity_unavailable` and writes nothing. Then the preview: the clusters
 before and after, and in the time left the fact counts, the values that stop being
 current, the type conflict and the rows a separation cannot reach; a count the slice
-ends before answers null and is named in `preview_incomplete`, never 0.
+ends before, whose read fails or passes its cap, answers null and is named in
+`preview_incomplete`, never 0.
 
 A commit writes, in this order and each fatal: the audit row, the namespace's identity
 key (a read on any replica that starts after the answer reads decisions sequentially),
@@ -609,8 +610,9 @@ async def _no_longer_current(
     single = [f for part in parts for f in part if is_single_valued_relation(f[1], declared)]
     before = identity.by_name
     # The objects the gather did not reach: their hidden state is the same on both sides.
+    # Read strictly, so an unread far side names the count incomplete.
     far = await identity_app.hidden_among(
-        identity, {f[2] for f in single if f[2] not in before}, op=OP, ch=ch
+        identity, {f[2] for f in single if f[2] not in before}, op=OP, ch=ch, strict=True
     )
 
     def served(by_name: Mapping[str, Cluster]) -> list[tuple[str, str, str, datetime]]:
@@ -620,11 +622,14 @@ async def _no_longer_current(
 
         return [f for f in single if not hidden(f[0]) and not hidden(f[2])]
 
-    was = not_current_across_names(served(before), before)
+    served_before = served(before)
+    # The values `facts.list` serves as current before the decision.
+    not_current = not_current_across_names(served_before, before)
+    current = {f[:3] for f in served_before if f[:3] not in not_current}
     gone = [
-        NoLongerCurrent(subject=s, relation=r, losing_value=o, winning_value=current)
-        for (s, r, o), (_, current) in not_current_across_names(served(after), after).items()
-        if (s, r, o) not in was
+        NoLongerCurrent(subject=s, relation=r, losing_value=o, winning_value=winner)
+        for (s, r, o), (_, winner) in not_current_across_names(served(after), after).items()
+        if (s, r, o) in current
     ]
     return sorted(gone, key=lambda f: (f.subject, f.relation, f.losing_value))
 
