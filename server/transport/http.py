@@ -89,13 +89,8 @@ from server.transport._common import (
     validation_errors,
     validation_note,
 )
-from server.transport.arg_check import (
-    PRIVATE_ARGUMENT_NAME_ERROR,
-    named_argument_error,
-    private_argument_names_fit,
-    unencodable_identity,
-)
 from server.transport.arg_check import header_value as arg_header_value
+from server.transport.arg_check import named_argument_error, unencodable_identity
 from server.transport.arg_check import response_body as arg_response_body
 from server.transport.post_rows import post_handler_rows
 
@@ -324,7 +319,8 @@ def _checked_body(
     """The parsed body as a JSON object: JSON that is not an object is the op's
     validation 422, an identity field UTF-8 cannot encode is a 422 that names the field,
     ledgered with an empty body before any gate after the early charge reads the identity,
-    and a field removed from the wire is a named 422."""
+    and a field removed from the wire is a named 422. A call whose unread argument names
+    cannot all be listed is a 422 that names no key (`named_argument_error`)."""
     if not isinstance(parsed, dict):
         # Every op's input is an object, so the model refuses it; the ledger
         # and identity readers here and below read the body as a dict.
@@ -336,12 +332,6 @@ def _checked_body(
         _emit_event(op, request_id, {}, 0, success=False, error_code=unencodable.code)
         raise HTTPException(status_code=422, detail=unencodable.to_detail())
     set_current_consumer(explicit_consumer(raw_body))
-    if op.retains_no_payload and not private_argument_names_fit(op.input_model, raw_body):
-        _emit_event(op, request_id, {}, 0, success=False, error_code="VALIDATION_FAILED")
-        raise HTTPException(
-            status_code=422,
-            detail={"code": "VALIDATION_FAILED", "message": PRIVATE_ARGUMENT_NAME_ERROR},
-        )
     # A write's misspelled argument is refused by name, not dropped.
     refused = named_argument_error(op, raw_body)
     if refused is not None:
@@ -1080,10 +1070,10 @@ def _emit_event(
     error: BaseException | None = None,
     answered: BaseException | None = None,
 ) -> None:
-    identity = ledger_identity(raw_body)
+    identity = ledger_identity(raw_body, refused=not success)
     # memory_key (memory.* family) lets cost.summary roll up per key; empty
-    # for ops without one.
-    raw_memory_key = raw_body.get("memory_key", "")
+    # for ops without one, and for a value that is not a string.
+    memory_key = raw_body.get("memory_key")
     from server.auth.context import current_auth as _current_auth
 
     auth = _current_auth()
@@ -1095,7 +1085,7 @@ def _emit_event(
         latency_ms=latency_ms,
         success=success,
         error_code=error_code,
-        memory_key=str(raw_memory_key) if raw_memory_key else "",
+        memory_key=memory_key if isinstance(memory_key, str) else "",
         impersonated_by=impersonated_by,
         raw_args=raw_body,
         result=result,

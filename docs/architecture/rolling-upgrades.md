@@ -5903,7 +5903,10 @@ full stop covers it.
      naming the argument, refuses with the same code a write whose handler builds a
      memory value nested deeper, and refuses a `namespace.restore` or an instance import
      of a memory whose value nests deeper, naming the memory. N-1 accepts each and stores
-     the value. Where an answer of N holds a value nested deeper than the encoder writes,
+     the value. N also refuses, before validation and with the same code, a call whose
+     unread argument names cannot all be listed, which N-1 serves. A retry that reaches N
+     after N-1 served the call is refused, so the caller reads the state before it writes
+     again. Where an answer of N holds a value nested deeper than the encoder writes,
      it is served with the arrays and objects below level 116 as `null` and
      `answer: nesting_cut` in `degraded`, trimmed by neither transport; a memory whose
      stored text nests deeper than the parser reads is served as that text and deleted

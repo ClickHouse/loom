@@ -62,13 +62,7 @@ from server.transport._common import (
     validation_note,
 )
 from server.transport._common import validation_errors as _validation_errors
-from server.transport.arg_check import (
-    PRIVATE_ARGUMENT_NAME_ERROR,
-    asks_namespace,
-    named_argument_error,
-    private_argument_names_fit,
-    served_cut,
-)
+from server.transport.arg_check import asks_namespace, named_argument_error, served_cut
 from server.transport.arg_feedback import (
     feedback,
     filled_identity_keys,
@@ -1102,13 +1096,8 @@ def _validated_input(
 ) -> BaseModel | dict[str, Any]:
     """Phase 4 of `_call_tool`: the misspelled-argument refusal, then
     Pydantic validation. Returns the input model, or the refusal response
-    (a dict) when the call ends here."""
-    if op.retains_no_payload and not private_argument_names_fit(op.input_model, arguments):
-        _emit_refused(op.name, {}, error_code="VALIDATION_FAILED", request_id=request_id)
-        return _ok(
-            req_id,
-            tool_error(PRIVATE_ARGUMENT_NAME_ERROR, {"code": "VALIDATION_FAILED"}),
-        )
+    (a dict) when the call ends here. A call whose unread argument names cannot all be
+    listed ends here and names no key (`named_argument_error`)."""
     refused = named_argument_error(op, arguments)
     if refused is not None:
         _emit_refused(

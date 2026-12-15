@@ -670,7 +670,11 @@ arguments."` followed by each field error, every unknown key with the field
   validation (`UNKNOWN_ARGUMENT`, nothing written) with `did_you_mean` and the
   op's arguments. Any op given an argument that nests more than 100 arrays and
   objects is refused there too, with `VALIDATION_FAILED` and the argument as
-  `field` ([nesting](./http-api.md#request)).
+  `field` ([nesting](./http-api.md#request)). A call whose unread keys cannot
+  all be listed is refused before validation with `VALIDATION_FAILED`: the
+  refusal names no key and nothing runs
+  ([unknown fields](./http-api.md#unknown-and-removed-fields)). A nested
+  object's unknown keys that cannot all be listed are left out of `unknown`.
 
 - **Refusals.** A handler's 4xx other than 401 (`LOCKED`, `PINNED_CONFLICT`,
   `BLACKLISTED`, `RESOURCE_NOT_FOUND`, `RATE_LIMITED`, …) is a tool result whose

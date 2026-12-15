@@ -886,7 +886,7 @@ def _emit_mcp_event(
 
     emit_agent_event(
         op_name=op_name,
-        identity=ledger_identity(raw_args),
+        identity=ledger_identity(raw_args, refused=not success),
         request_id=request_id,
         latency_ms=latency_ms,
         success=success,

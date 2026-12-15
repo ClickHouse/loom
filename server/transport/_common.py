@@ -54,7 +54,7 @@ def request_identity(args: dict[str, Any]) -> dict[str, str]:
     return out
 
 
-def ledger_identity(args: dict[str, Any]) -> dict[str, str]:
+def ledger_identity(args: dict[str, Any], *, refused: bool = False) -> dict[str, str]:
     """`request_identity` with the identity a narrowed token acts as: the user (and
     session) its read scope pins, and always its `read_user_id` pin, so a refused
     call naming another user is logged as the caller, never as that user. A history
@@ -63,11 +63,15 @@ def ledger_identity(args: dict[str, Any]) -> dict[str, str]:
     or "-") is the one the gate admitted the call against, so a call served on
     a default is the tenant's row; one refused before that names the token's
     own org, unless the token is org-wide (`*`). Whatever stays absent is "-";
-    a padded name is stripped."""
+    a padded name is stripped. On the row of a call that was `refused`, a field that
+    is not a string is absent: the row holds no text of a list, an object or a number
+    the call sent in its place."""
     from server.core import request_work
     from server.core.naming import SENTINEL, present
 
     out = request_identity(args)
+    if refused:
+        out.update({k: SENTINEL for k in IDENTITY_FIELDS if not isinstance(args.get(k), str)})
     admitted = request_work.admitted_scope()
     auth = current_auth()
     token_org = present(auth.org) if auth is not None else None

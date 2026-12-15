@@ -25,6 +25,9 @@ call (`search_ignored_block`).
 
 An identity field UTF-8 cannot encode is refused by name (`unencodable_identity`).
 
+A call whose unread argument names cannot all be listed is refused
+(`unlisted_names_refusal`), so `ignored_args` always names every key the op did not read.
+
 An argument nested deeper than `MAX_NESTING` is refused by name (`nesting_refusal`), and
 an answer nested deeper than the encoder writes is served cut and noted (`served`).
 """
@@ -33,6 +36,7 @@ from __future__ import annotations
 
 import difflib
 import json
+from collections.abc import Iterable, Iterator
 from contextvars import ContextVar
 from typing import Any
 from urllib.parse import quote
@@ -78,20 +82,29 @@ def unencodable_identity(args: Any) -> ValidationError | None:
 CLOSE_MATCH_CUTOFF = 0.8
 
 
-def unknown_args(model: type[BaseModel], args: Any) -> list[str]:
-    """The top-level keys of `args` that `model` would silently drop."""
+def _unknown(model: type[BaseModel], args: Any) -> Iterator[str]:
+    """The top-level keys of `args` that `model` would silently drop, in the call's order."""
     if not isinstance(args, dict) or not args:
-        return []
+        return
     known = known_fields(model)
     if known is None:
-        return []
+        return
     skip = TRANSPORT_KEYS | IDENTITY_KEYS
-    return sorted(k for k in args if isinstance(k, str) and k not in known and k not in skip)
+    yield from (k for k in args if isinstance(k, str) and k not in known and k not in skip)
 
 
-# Reserve a fixed share of a private op's response for argument names.
-_PRIVATE_IGNORED_ARGUMENT_BYTES = 1024
-PRIVATE_ARGUMENT_NAME_ERROR = "Ignored argument names are invalid or too large"
+def unknown_args(model: type[BaseModel], args: Any) -> list[str]:
+    """The top-level keys of `args` that `model` would silently drop, sorted."""
+    return sorted(_unknown(model, args))
+
+
+# The bytes of names an answer lists. A response head then fits one 4,096-byte page: at most
+# 2,046 of unread names, 1,202 of an op's own unapplied fields and about 300 of other headers.
+_LISTED_NAME_BYTES = 2048
+UNLISTED_NAMES_ERROR = (
+    "The call holds argument names the operation does not read that are not valid UTF-8 "
+    "or too long to list; nothing ran"
+)
 
 
 def bounded_json_string_size(value: str, budget: int) -> int | None:
@@ -110,24 +123,29 @@ def bounded_json_string_size(value: str, budget: int) -> int | None:
 _NAME_SEPARATOR_BYTES = 2
 
 
-def private_argument_names_fit(model: type[BaseModel], args: dict[str, Any]) -> bool:
-    """Bound the unknown names echoed in a private op's response by their escaped JSON
-    size. A name's `did_you_mean` copy and its percent-encoded header form can each add
-    about as much again, so the budget limits the echo's order of size, not its exact
-    bytes."""
-    return names_fit(unknown_args(model, args))
-
-
-def names_fit(names: list[str]) -> bool:
-    """Whether `names` can be echoed: each encodes as UTF-8, and together they stay within
-    `_PRIVATE_IGNORED_ARGUMENT_BYTES` of escaped JSON."""
-    budget = _PRIVATE_IGNORED_ARGUMENT_BYTES
+def names_fit(names: Iterable[str]) -> bool:
+    """Whether `names` can be listed: each encodes as UTF-8, and together they stay within
+    `_LISTED_NAME_BYTES`, a name counted as the longer of its escaped JSON form and its
+    percent-encoded header form. It reads no name after the first that does not fit."""
+    budget = _LISTED_NAME_BYTES
     for name in names:
         size = bounded_json_string_size(name, budget - _NAME_SEPARATOR_BYTES)
         if size is None:
             return False
+        size = max(size, len(quote(name, safe="")))
+        if size > budget - _NAME_SEPARATOR_BYTES:
+            return False
         budget -= size + _NAME_SEPARATOR_BYTES
     return True
+
+
+def unlisted_names_refusal(op: Any, args: Any) -> dict[str, Any] | None:
+    """The 422 detail for a call whose unread argument names cannot all be listed
+    (`names_fit`), else None. Every op, read or write. It names no key: `ignored_args`
+    and `X-Loom-Ignored-Args` list every unread name of a call that is served."""
+    if names_fit(_unknown(op.input_model, args)):
+        return None
+    return ValidationError(UNLISTED_NAMES_ERROR).to_detail()
 
 
 # Synonyms models send for a field the op has (seen in session transcripts
@@ -256,8 +274,9 @@ def _merged(own: list[Any], unknown: list[str]) -> list[str]:
 
 
 class ArgumentRefused:
-    """A refusal made before validation (an argument nested too deep, a time field the op
-    cannot honour, a write's close-match unknown key), raised by the transports as a 422."""
+    """A refusal made before validation (an argument nested too deep, unread argument
+    names that cannot all be listed, a time field the op cannot honour, a write's
+    close-match unknown key), raised by the transports as a 422."""
 
     def __init__(self, detail: dict[str, Any]) -> None:
         self._detail = detail
@@ -314,9 +333,12 @@ def nesting_refusal(op: Any, args: Any) -> dict[str, Any] | None:
 
 def named_argument_error(op: Any, args: Any) -> Any:
     """The 422 a call must answer before validation, or None: an argument nested too
-    deep, a time field the op cannot honour, or a write's misspelled argument."""
+    deep, unread argument names that cannot all be listed, a time field the op cannot
+    honour, or a write's misspelled argument. Every builder after the second reads names
+    that can be listed."""
     refused = (
         nesting_refusal(op, args)
+        or unlisted_names_refusal(op, args)
         or past_time_refusal(op, args)
         or refusal(op, ignored_block(op, args))
     )
