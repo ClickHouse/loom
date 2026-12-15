@@ -81,8 +81,8 @@ def world(monkeypatch):
         plan.marked = state.marked
         return plan
 
-    async def collect(actual, input, *, namespaces, cursor):
-        assert actual is plan and namespaces == ["team"] and cursor is None
+    async def collect(actual, input, *, namespaces, cursor, covered):
+        assert actual is plan and namespaces == ["team"] and cursor is None and covered is None
         if not state.allowed:
             return source_listing.Listing([], ListProofs(plan, input.include_superseded, ()))
         proofs = ListProofs(plan, input.include_superseded, tuple(items.values()))

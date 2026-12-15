@@ -4881,6 +4881,24 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::CollectionCreateOutput>, crate::CallFailure> {
         self.call("collection.create", &request, options)
     }
+    /// Call `collection.document_rules_set`.
+    pub fn collection_document_rules_set(
+        &self,
+        request: crate::CollectionDocumentRulesSetInput,
+    ) -> Result<crate::CollectionDocumentRulesSetOutput, crate::Error> {
+        self.collection_document_rules_set_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `collection.document_rules_set` with per-request options and metadata.
+    pub fn collection_document_rules_set_with_options(
+        &self,
+        request: crate::CollectionDocumentRulesSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CollectionDocumentRulesSetOutput>, crate::CallFailure>
+    {
+        self.call("collection.document_rules_set", &request, options)
+    }
     /// Call `collection.move`.
     pub fn collection_move(
         &self,

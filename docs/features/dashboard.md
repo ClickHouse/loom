@@ -1601,6 +1601,42 @@ one that does not serve `run.compare_revisions` answers the first press of **Com
 with a line saying that it cannot compare revisions, and the section then draws no
 checkbox and no button.
 
+### Document rules and protection
+
+A place's rules for its documents ([living documents](living-documents.md#protected-documents))
+are set in two places, with the same two controls: **Agent drafts** (Off, or Agent
+drafts, which first lists what it changes and saves from there) and **Protected
+prefixes** (each with who set it and when, **Remove**, **Add a prefix**, and **Protect
+every document here** for `""`). Both are unavailable, with the reason, to a token that
+is not a person's and on a server without sign-in that is not single-user. Each prefix
+change is applied to the prefixes read from `namespace.get` just before it is sent, so a
+prefix another admin set since the dialog opened stays.
+
+- **A namespace's** are the **Documents** section of its settings, read from
+  `namespace.get` and saved through `namespace.register`, above **Automatic anchors** and
+  **Documents here describe repository**. A server that serves no rules shows no section,
+  and one that ignores a field says so beside the control.
+- **A collection's** are in **Document rules…** in its menu (`collection.document_rules_set`),
+  read from `namespace.get` as it opens; until that read answers, it offers no change.
+  Its **Documents** section holds the same four controls as a namespace's. They apply to
+  that collection only, and no weekly reminder covers it, which the dialog says. It lists
+  the collections inside it with their rules, marks those the last save named as lacking
+  a rule, and **Apply to child collections** adds its prefixes and Agent drafts to each
+  one the person administers, read just before, removing nothing they hold and listing
+  each result. Anyone who reads the collection opens it; only its admins change anything.
+  **Protect every document…** in the same menu adds `""` to the prefixes it reads just
+  before, naming the collections inside it, which it does not cover. In the tree, a lock
+  marks a collection with a protected prefix and a pencil one with Agent drafts on.
+
+In the Library, a lock on a row says the document is protected (its words name who
+protected it and when, or the prefix that covers it), and the preview says the same with
+**Remove protection** for a document protected one by one. **Protected only**, beside
+**Dates**, lists only protected documents (`knowledge.list` `protected`); a server that
+ignores it drops the filter and says why. With documents selected, **Protect…** protects
+each one (`knowledge.update_metadata` `protected`), skipping a repository's documents
+(protected in the repository) and those protected already, and **Remove protection**
+removes each one's protection; a document the server refuses is named with its reason.
+
 ### Ask AI
 
 ![The Ask AI panel answering a refunds question, its numbered citations checked against what Loom holds](../assets/screenshots/assistant-answer.webp)
@@ -2899,6 +2935,9 @@ routes serve the dashboard; they are not an integration surface.
 - `code.repo_group.set` and `code.repo_group.delete` (hidden from MCP): the Repositories
   page's **Repository groups** section creates, edits and deletes a group with them, with
   the maintainer role on every member, stored and sent.
+- `collection.document_rules_set` (hidden from MCP): a collection's **Document rules…**
+  dialog saves with it, and its **Apply to child collections** calls it once per child
+  the person administers that lacks a rule ([document rules](#document-rules-and-protection)).
 - `knowledge.source.worker_capabilities`: the **What this server supports** panel reads
   it each time it opens, for the person's own worker account, and keeps no answer.
 - `knowledge.source.worker_resources`: **Pick from a list**, in the dialogs that take a

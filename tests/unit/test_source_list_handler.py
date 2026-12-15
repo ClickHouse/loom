@@ -10,8 +10,9 @@ import pytest
 
 from server.knowledge.api.models_knowledge import KnowledgeListInput
 from server.knowledge.app import document_reads as app
-from server.knowledge.app import source_access, source_listing
+from server.knowledge.app import document_rules, source_access, source_listing
 from server.knowledge.app.source_list_proofs import ListProofs
+from server.knowledge.domain.document_review import ProtectedPrefix, ReviewRules
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.domain.text_owner import TextOwner
 from server.knowledge.store import documents
@@ -117,3 +118,27 @@ async def test_unmarked_plan_preserves_ordinary_listing_and_skips_checked_leg(wo
     assert [r.source_uri for r in result.rows] == ["ordinary"]
     assert calls == ["prepare", "ordinary"]
     source_listing.collect.assert_not_awaited()
+
+
+@pytest.mark.review_rules
+async def test_protected_keeps_the_copies_a_prefix_covers(world, monkeypatch):
+    """A mirrored copy holds no protection of its own, but a protected prefix covers its
+    address as it covers a document's: `protected` keeps the mirrored leg and has it keep
+    the copies a prefix of their namespace covers, which list as protected. A plain list
+    passes no rule. Fails when the filter skips the leg or keeps an uncovered copy."""
+    state, _calls, row = world
+    rfc = ProtectedPrefix("rfc/", "human:dana", datetime(2026, 12, 1))
+    rules = {"team": ReviewRules(protected_prefixes=(rfc,))}
+    monkeypatch.setattr(document_rules, "rules_for_many", AsyncMock(return_value=rules))
+    state.mirrored = [row("rfc/001.md", 100)]
+    result = await app.handle_knowledge_list(
+        KnowledgeListInput(org="acme", namespace="team", protected=True)
+    )
+    covered = source_listing.collect.await_args.kwargs["covered"]
+    assert covered("team", "rfc/001.md")
+    assert not covered("team", "notes/a.md") and not covered("ops", "rfc/001.md")
+    assert [(r.source_uri, r.protected, r.protected_prefix) for r in result.rows] == [
+        ("rfc/001.md", True, "rfc/")
+    ]
+    await app.handle_knowledge_list(KnowledgeListInput(org="acme", namespace="team"))
+    assert source_listing.collect.await_args.kwargs["covered"] is None

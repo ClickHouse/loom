@@ -29,6 +29,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "document_review": "document_rules",
         "protected_prefixes": "document_rules",
     },
+    # A server that counts answers the counts on the rows it may; `ignored_args` tells.
+    "namespace.list_mine": {"include_review_counts": ""},
     "knowledge.source.add": {"repo": "", "members_notified": "", "backfill_days": ""},
     "knowledge.source.update": {"repo": "", "members_notified": ""},
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
@@ -69,6 +71,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "mine": "",
         "my_drafts": "",
         "property_equals": "",
+        "protected": "",
         "repo": "",
         "stale": "",
     },

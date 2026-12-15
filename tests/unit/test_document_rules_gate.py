@@ -483,6 +483,7 @@ _PERSON_REFUSALS = [
     ),
     ("policy", {"reason": "person_only", "refused_action": "policy"}, "policy_person_only"),
     ("draft", {"reason": "person_only", "refused_action": "draft"}, "draft_person_only"),
+    ("rules", {"reason": "person_only", "refused_action": "rules"}, "rules_person_only"),
 ]
 
 

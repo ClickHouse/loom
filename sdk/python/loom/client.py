@@ -733,6 +733,15 @@ class CollectionOps:
             await self._agent.call("collection.delete", body, **options),
         )
 
+    async def document_rules_set(
+        self, body: _ops.CollectionDocumentRulesSetBody | None = None, /, **options: Any
+    ) -> _ops.CollectionDocumentRulesSetOutput:
+        """`collection.document_rules_set`."""
+        return cast(
+            "_ops.CollectionDocumentRulesSetOutput",
+            await self._agent.call("collection.document_rules_set", body, **options),
+        )
+
     async def list(
         self, body: _ops.CollectionListBody | None = None, /, **options: Any
     ) -> _ops.CollectionListOutput:

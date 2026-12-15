@@ -7940,6 +7940,66 @@ def test_a_viewer_lists_no_other_caller_s_report(control_plane_url, mint_test_to
             assert not any(s in r.text for s in (key_nonce, problem_nonce, *ids)), (who, op)
 
 
+def test_list_mine_review_counts_reach_publishers_only(control_plane_url, mint_test_token) -> None:
+    """`namespace.list_mine` `include_review_counts` counts a collection's open document
+    drafts only on the rows of a caller who publishes there. Fails when a viewer of the
+    collection, a viewer of a namespace by its token alone, or a caller outside it is
+    answered a count, or a row naming a collection they cannot read."""
+    org = unique_org("counts-leak")
+    tag = uuid.uuid4().hex[:6]
+    col, team = f"col-runbooks-{tag}", f"team-{tag}"
+
+    def token(subject: str, namespaces: list[str], role: str, *, person: bool = True) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=[role],
+            subject=subject,
+            is_service_account=not person,
+        )
+
+    owner = token(f"dana-{tag}", ["*"], "admin")
+    agent = token(f"ci-bot-{tag}", ["*"], "writer", person=False)
+    viewer = token(f"vic-{tag}", ["*"], "writer")
+    team_viewer = token(f"tess-{tag}", [team], "viewer")
+    outsider = token(f"olga-{tag}", ["*"], "writer")
+
+    def ok(tok: str, op: str, **body: Any) -> dict[str, Any]:
+        r = _post(control_plane_url, tok, op, {"org": org, **body})
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+        return r.json()
+
+    ok(owner, "collection.create", namespace=col)
+    ok(owner, "grants.create", namespace=col, subject=f"ci-bot-{tag}", role="writer")
+    ok(owner, "grants.create", namespace=col, subject=f"vic-{tag}", role="viewer")
+    ok(owner, "knowledge.upsert", namespace=col, source_uri="deploy.md", content="# Deploy\n")
+    ok(owner, "collection.document_rules_set", namespace=col, document_review="agent_drafts")
+    held = ok(agent, "knowledge.upsert", namespace=col, source_uri="deploy.md", content="# v2\n")
+    assert held["outcome"] == "draft", held
+
+    def rows(tok: str) -> dict[str, dict[str, Any]]:
+        answer = ok(tok, "namespace.list_mine", include_review_counts=True)
+        return {r["namespace"]: r for r in answer["rows"]}
+
+    # Positive control: the collection's admin is counted the draft.
+    assert rows(owner)[col]["open_document_drafts"] == 1
+    # A viewer of the collection gets its row without a count.
+    seen = rows(viewer)[col]
+    assert (seen["role"], seen.get("open_document_drafts"), seen.get("open_marks")) == (
+        "viewer",
+        None,
+        None,
+    )
+    # A viewer by token alone is counted nothing on that namespace (their own personal
+    # namespace, where they publish, is counted), and neither they nor a caller with no
+    # grant is answered a row for the collection.
+    by_token = rows(team_viewer)
+    assert by_token[team]["role"] == "jwt"
+    assert by_token[team].get("open_document_drafts") is None, by_token[team]
+    assert col not in by_token
+    assert col not in rows(outsider)
+
+
 def test_a_report_s_search_serves_an_administrator_no_key_of_another_namespace(
     control_plane_url, mint_test_token
 ) -> None:

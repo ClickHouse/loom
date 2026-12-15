@@ -2920,6 +2920,44 @@ export interface CollectionDeleteOutput {
   erasure_status?: string;
 }
 
+export interface CollectionDocumentRulesSetInput {
+  org: string;
+  namespace: string;
+  document_review?: "off" | "agent_drafts" | null;
+  protected_prefixes?: string[] | null;
+  document_auto_anchors?: boolean | null;
+  document_repo?: string | null;
+  client_channel?: "dashboard" | "cli" | "cli_unattended" | "http";
+}
+
+export interface DocumentRulesOut {
+  namespace: string;
+  document_repo?: string;
+  document_repo_name?: string;
+  document_repo_ref?: string;
+  document_auto_anchors?: boolean;
+  auto_anchors_set_by?: string;
+  auto_anchors_set_at?: string | null;
+  protected_prefixes?: ProtectedPrefixOut[];
+  document_review?: "off" | "agent_drafts";
+  review_set_by?: string;
+  review_set_at?: string | null;
+  updated_by?: string;
+  updated_at?: string | null;
+}
+
+export interface ProtectedPrefixOut {
+  prefix: string;
+  set_by: string;
+  set_at: string; // date-time
+}
+
+export interface CollectionDocumentRulesSetOutput {
+  namespace: string;
+  rules: DocumentRulesOut;
+  children_without: string[];
+}
+
 export interface CollectionListInput {
   org: string;
   /** Collections per page. */
@@ -2941,6 +2979,7 @@ export interface CollectionEntry {
   document_count?: number | null;
   /** Whether you took the collection up, so the coding plugins' file hook offers its documents; null when the state could not be read, or where the knowledge fan-out */
   in_sessions?: boolean | null;
+  document_rules?: DocumentRulesOut | null;
 }
 
 export interface CollectionListOutput {
@@ -6896,6 +6935,7 @@ export interface KnowledgeListInput {
   fields?: string[] | null;
   has_open_draft?: boolean;
   my_drafts?: boolean;
+  protected?: boolean;
   stale?: boolean;
   repo?: string;
   mine?: boolean;
@@ -13668,28 +13708,6 @@ export interface NamespaceGetInput {
   namespace: string;
 }
 
-export interface DocumentRulesOut {
-  namespace: string;
-  document_repo?: string;
-  document_repo_name?: string;
-  document_repo_ref?: string;
-  document_auto_anchors?: boolean;
-  auto_anchors_set_by?: string;
-  auto_anchors_set_at?: string | null;
-  protected_prefixes?: ProtectedPrefixOut[];
-  document_review?: "off" | "agent_drafts";
-  review_set_by?: string;
-  review_set_at?: string | null;
-  updated_by?: string;
-  updated_at?: string | null;
-}
-
-export interface ProtectedPrefixOut {
-  prefix: string;
-  set_by: string;
-  set_at: string; // date-time
-}
-
 export interface NamespaceGetOutput {
   found: boolean;
   namespace: string;
@@ -13945,6 +13963,7 @@ export interface NamespaceListCategoriesOutput {
 export interface NamespaceListMineInput {
   org: string;
   subject?: string | null;
+  include_review_counts?: boolean;
 }
 
 export interface MineEntry {
@@ -13962,6 +13981,8 @@ export interface MineEntry {
   is_new?: boolean;
   inherited?: boolean;
   in_sessions?: boolean | null;
+  open_document_drafts?: number | null;
+  open_marks?: number | null;
 }
 
 export interface NamespaceListMineOutput {
@@ -17888,6 +17909,7 @@ export type OpName =
   | "collection.budget_set"
   | "collection.create"
   | "collection.delete"
+  | "collection.document_rules_set"
   | "collection.list"
   | "collection.move"
   | "conflicts.allowlist_list"
@@ -18399,6 +18421,7 @@ export interface OpMap {
   "collection.budget_set": { input: CollectionBudgetSetInput; output: CollectionBudgetSetOutput };
   "collection.create": { input: CollectionCreateInput; output: CollectionCreateOutput };
   "collection.delete": { input: CollectionDeleteInput; output: CollectionDeleteOutput };
+  "collection.document_rules_set": { input: CollectionDocumentRulesSetInput; output: CollectionDocumentRulesSetOutput };
   "collection.list": { input: CollectionListInput; output: CollectionListOutput };
   "collection.move": { input: CollectionMoveInput; output: CollectionMoveOutput };
   "conflicts.allowlist_list": { input: ConflictsAllowlistListInput; output: ConflictsAllowlistListOutput };
@@ -18910,6 +18933,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "collection.budget_set", group: "collection", method: "budgetSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "collection.create", group: "collection", method: "create", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "collection.delete", group: "collection", method: "delete", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
+  { name: "collection.document_rules_set", group: "collection", method: "documentRulesSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "collection.list", group: "collection", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "collection.move", group: "collection", method: "move", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "conflicts.allowlist_list", group: "conflicts", method: "allowlistList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
@@ -19018,7 +19042,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.ingest_cancel", group: "knowledge", method: "ingestCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },
   { name: "knowledge.ingest_status", group: "knowledge", method: "ingestStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true },
   { name: "knowledge.inspect", group: "knowledge", method: "inspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true, appliedFields: {"check_texts": "", "document_budget_bytes": "", "finding": "", "sample_cursor": "", "section_budget_bytes": ""} },
-  { name: "knowledge.list", group: "knowledge", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"delimiter": "", "exclude_replaced": "", "has_open_draft": "", "hidden_not_checked": "", "holds_hidden_text": "", "mine": "", "my_drafts": "", "property_equals": "", "repo": "", "stale": ""} },
+  { name: "knowledge.list", group: "knowledge", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"delimiter": "", "exclude_replaced": "", "has_open_draft": "", "hidden_not_checked": "", "holds_hidden_text": "", "mine": "", "my_drafts": "", "property_equals": "", "protected": "", "repo": "", "stale": ""} },
   { name: "knowledge.move", group: "knowledge", method: "move", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 8000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "knowledge.outline", group: "knowledge", method: "outline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"include_hidden": ""} },
   { name: "knowledge.query", group: "knowledge", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
@@ -19200,7 +19224,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.leave", group: "namespace", method: "leave", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "namespace.list", group: "namespace", method: "list", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: false },
   { name: "namespace.list_categories", group: "namespace", method: "listCategories", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
-  { name: "namespace.list_mine", group: "namespace", method: "listMine", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true },
+  { name: "namespace.list_mine", group: "namespace", method: "listMine", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"include_review_counts": ""} },
   { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true },
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "protected_prefixes": "document_rules"} },

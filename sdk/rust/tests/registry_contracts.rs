@@ -9906,6 +9906,19 @@ fn collection_create() {
     );
 }
 #[test]
+fn collection_document_rules_set() {
+    let value: clickhouse_loom::CollectionDocumentRulesSetInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CollectionDocumentRulesSetOutput = serde_json::from_str(
+        "{\"namespace\":\"sample\",\"rules\":{\"namespace\":\"sample\"},\"children_without\":[]}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn collection_move() {
     let value: clickhouse_loom::CollectionMoveInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();

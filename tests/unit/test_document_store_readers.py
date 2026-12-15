@@ -185,6 +185,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "path_after_sql",
             "prefixes_sql",
             "property_equals_sql",
+            "protected_term",  # a term over the protection columns, no statement
             "publish",
             "row_of",
             "serves_original",

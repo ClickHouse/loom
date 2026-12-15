@@ -3674,16 +3674,39 @@ type CollectionDeleteOutput struct {
 	ErasureStatus *string            `json:"erasure_status,omitempty"`
 }
 
+// CollectionDocumentRulesSetInput is the request to collection.document_rules_set.
+type CollectionDocumentRulesSetInput struct {
+	Org                 string             `json:"org"`
+	Namespace           string             `json:"namespace"`
+	DocumentReview      Optional[string]   `json:"document_review,omitempty"`
+	ProtectedPrefixes   Optional[[]string] `json:"protected_prefixes,omitempty"`
+	DocumentAutoAnchors Optional[bool]     `json:"document_auto_anchors,omitempty"`
+	DocumentRepo        Optional[string]   `json:"document_repo,omitempty"`
+	ClientChannel       *string            `json:"client_channel,omitempty"`
+}
+
+// CollectionDocumentRulesSetOutput is the response from collection.document_rules_set.
+type CollectionDocumentRulesSetOutput struct {
+	IgnoredArgs     *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored        *bool              `json:"mirrored,omitempty"`
+	Degraded        *[]string          `json:"degraded,omitempty"`
+	Namespace       string             `json:"namespace"`
+	Rules           DocumentRulesOut   `json:"rules"`
+	ChildrenWithout []string           `json:"children_without"`
+}
+
 // CollectionEntry is a model used by Loom operations.
 type CollectionEntry struct {
-	Namespace     string          `json:"namespace"`
-	Parent        string          `json:"parent"`
-	Personal      bool            `json:"personal"`
-	Role          string          `json:"role"`
-	Description   *string         `json:"description,omitempty"`
-	Title         *string         `json:"title,omitempty"`
-	DocumentCount Optional[int64] `json:"document_count,omitempty"`
-	InSessions    Optional[bool]  `json:"in_sessions,omitempty"`
+	Namespace     string                     `json:"namespace"`
+	Parent        string                     `json:"parent"`
+	Personal      bool                       `json:"personal"`
+	Role          string                     `json:"role"`
+	Description   *string                    `json:"description,omitempty"`
+	Title         *string                    `json:"title,omitempty"`
+	DocumentCount Optional[int64]            `json:"document_count,omitempty"`
+	InSessions    Optional[bool]             `json:"in_sessions,omitempty"`
+	DocumentRules Optional[DocumentRulesOut] `json:"document_rules,omitempty"`
 }
 
 // CollectionListInput is the request to collection.list.
@@ -8433,6 +8456,7 @@ type KnowledgeListInput struct {
 	Fields            Optional[[]string] `json:"fields,omitempty"`
 	HasOpenDraft      *bool              `json:"has_open_draft,omitempty"`
 	MyDrafts          *bool              `json:"my_drafts,omitempty"`
+	Protected         *bool              `json:"protected,omitempty"`
 	Stale             *bool              `json:"stale,omitempty"`
 	Repo              *string            `json:"repo,omitempty"`
 	Mine              *bool              `json:"mine,omitempty"`
@@ -13789,20 +13813,22 @@ type Message struct {
 
 // MineEntry is a model used by Loom operations.
 type MineEntry struct {
-	Namespace     string           `json:"namespace"`
-	Role          string           `json:"role"`
-	Status        *string          `json:"status,omitempty"`
-	PendingRole   Optional[string] `json:"pending_role,omitempty"`
-	PendingSince  Optional[string] `json:"pending_since,omitempty"`
-	PendingAdmins *[]string        `json:"pending_admins,omitempty"`
-	Visibility    *string          `json:"visibility,omitempty"`
-	Kind          *string          `json:"kind,omitempty"`
-	Title         *string          `json:"title,omitempty"`
-	Description   *string          `json:"description,omitempty"`
-	JoinedAt      Optional[string] `json:"joined_at,omitempty"`
-	IsNew         *bool            `json:"is_new,omitempty"`
-	Inherited     *bool            `json:"inherited,omitempty"`
-	InSessions    Optional[bool]   `json:"in_sessions,omitempty"`
+	Namespace          string           `json:"namespace"`
+	Role               string           `json:"role"`
+	Status             *string          `json:"status,omitempty"`
+	PendingRole        Optional[string] `json:"pending_role,omitempty"`
+	PendingSince       Optional[string] `json:"pending_since,omitempty"`
+	PendingAdmins      *[]string        `json:"pending_admins,omitempty"`
+	Visibility         *string          `json:"visibility,omitempty"`
+	Kind               *string          `json:"kind,omitempty"`
+	Title              *string          `json:"title,omitempty"`
+	Description        *string          `json:"description,omitempty"`
+	JoinedAt           Optional[string] `json:"joined_at,omitempty"`
+	IsNew              *bool            `json:"is_new,omitempty"`
+	Inherited          *bool            `json:"inherited,omitempty"`
+	InSessions         Optional[bool]   `json:"in_sessions,omitempty"`
+	OpenDocumentDrafts Optional[int64]  `json:"open_document_drafts,omitempty"`
+	OpenMarks          Optional[int64]  `json:"open_marks,omitempty"`
 }
 
 // ModelCodeRepoRemoveOutput is a model used by Loom operations.
@@ -14312,8 +14338,9 @@ type NamespaceListInput struct {
 
 // NamespaceListMineInput is the request to namespace.list_mine.
 type NamespaceListMineInput struct {
-	Org     string           `json:"org"`
-	Subject Optional[string] `json:"subject,omitempty"`
+	Org                 string           `json:"org"`
+	Subject             Optional[string] `json:"subject,omitempty"`
+	IncludeReviewCounts *bool            `json:"include_review_counts,omitempty"`
 }
 
 // NamespaceListMineOutput is the response from namespace.list_mine.
