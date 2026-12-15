@@ -209,10 +209,10 @@ export async function getMemoryById(
   return post<MemoryById>("/v1/memory.get_by_id", body, opts.signal);
 }
 
-/** POST /v1/memory.bulk_get — N keys in one CH round-trip. `agent: "*"` is the
- *  namespace-wide lookup the Memories list needs: the page mixes writers, and under the
- *  wildcard the server opens the unset user/session axes the same way memory.get does.
- *  `results` holds the hits keyed by memory_key; `missing` the keys with no live row. */
+/** Read a page of keys in one call. With `agent: "*"`, an omitted user or session
+ *  matches all values just like an explicit `"*"`. Named IDs still narrow the read.
+ *  Only the newest matching row answers for each key, so check its writer before
+ *  using the value as a preview. */
 export async function bulkGetMemories(
   id: Identity,
   keys: string[],

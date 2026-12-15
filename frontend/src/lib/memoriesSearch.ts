@@ -20,16 +20,17 @@ import { SENTINEL_AGENTS } from "./format";
 export const KEYWORD_PAGE = 100;
 
 /** Whether a row carries a stored writer tuple: a server that predates the fields, the `*`
- *  wildcard and a chunk without them do not. A `-` or `_shared` writer is stored, so a listed
- *  row and its search hit share one identity (`rowIdOf`) even though nothing acts as it. */
+ *  wildcard and a chunk without them do not. Even a namespace-wide or shared row
+ *  and its search hit share one identity (`rowIdOf`). */
 export function hasWriterTuple(r: { agent?: string; user_id?: string; session_id?: string }): boolean {
   return Boolean(r.agent && r.agent !== "*" && r.user_id && r.session_id);
 }
 
-/** Whether a row names a writer a viewer can inspect or act as: a tuple whose agent is neither
- *  a sentinel nor `_shared`. */
+/** A row under agent `-` may still belong to a particular user or session.
+ *  Only namespace-wide and shared rows open by key without a writer. */
 export function namesWriter(r: { agent?: string; user_id?: string; session_id?: string }): boolean {
-  return hasWriterTuple(r) && !SENTINEL_AGENTS.has(r.agent as string) && r.agent !== "_shared";
+  if (!hasWriterTuple(r) || r.agent === "_shared") return false;
+  return r.agent !== "-" || r.user_id !== "-" || r.session_id !== "-";
 }
 
 /** The pages of one list read, until the list ends or `MAX_PAGES` are read. The server may
@@ -92,8 +93,9 @@ export async function resolveSearchWriter(
   signal: AbortSignal,
 ): Promise<SearchWriter | undefined> {
   const { agent, user_id, session_id } = hit;
-  if (!agent || SENTINEL_AGENTS.has(agent) || agent === "_shared" || hit.memory_key.startsWith("chunk:")) return;
+  if (hit.memory_key.startsWith("chunk:")) return;
   if (namesWriter(hit)) return hit;
+  if (!agent || SENTINEL_AGENTS.has(agent) || agent === "_shared") return;
   // A hit that names no writer is told from a namesake only by its revision: without one, or
   // against a row at another revision, it stays a preview.
   if (!hit.version_text) return;

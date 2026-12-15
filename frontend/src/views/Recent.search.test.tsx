@@ -911,6 +911,29 @@ describe("Recent search with one key written by two sessions", () => {
     });
   });
 
+  it.each([
+    ["user", "-"],
+    ["-", "one"],
+    ["user", "one"],
+  ])("opens only the selected row under agent - for user %s and session %s", async (user_id, session_id) => {
+    feed(
+      written("-", { agent: "-", user_id: "-", value: "namespace-wide note" }),
+      written(session_id, { agent: "-", user_id, value: "personal note" }),
+    );
+    render(<Recent />);
+    await userEvent.click(await screen.findByText("personal note"));
+    expect(useStore.getState()).toMatchObject({
+      inspectedMemoryKey: "deploy_note",
+      inspectedAgent: "-",
+      inspectedOwner: { user_id, session_id },
+      inspectedScope: { namespace: "alice", exact: true },
+    });
+    expect(document.querySelectorAll("[data-active]")).toHaveLength(1);
+    await userEvent.click(screen.getByText("namespace-wide note"));
+    expect(useStore.getState().inspectedOwner).toBeNull();
+    expect(document.querySelectorAll("[data-active]")).toHaveLength(1);
+  });
+
   it("opens the page's own namespace-wide row by key in the page's namespace", async () => {
     feed(written("-", { agent: "-", user_id: "-", value: "namespace-wide note" }));
     render(<Recent />);

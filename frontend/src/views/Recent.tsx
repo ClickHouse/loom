@@ -1375,9 +1375,10 @@ function MemoryList({
                       inspectedKey === e.memory_key &&
                       (e.namespace || identity.namespace) === (inspectedScope?.namespace || identity.namespace) &&
                       (!inspectedAgent || inspectedAgent === "*" || inspectedAgent === e.agent) &&
-                      (!inspectedOwner ||
-                        (inspectedOwner.user_id === (e.user_id || "-") &&
-                          inspectedOwner.session_id === (e.session_id || "-")));
+                      (inspectedOwner
+                        ? inspectedOwner.user_id === (e.user_id || "-") &&
+                          inspectedOwner.session_id === (e.session_id || "-")
+                        : inspectedAgent !== "-" || !namesWriter(e));
                     return (
                       <ListRow
                         key={rowId}
