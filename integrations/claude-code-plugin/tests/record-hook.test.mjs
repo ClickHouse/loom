@@ -68,8 +68,11 @@ async function heldLoom({ replies = {}, now = [], refuse = () => null } = {}) {
       bodies.push({ op, raw: sent });
       const refusal = refuse(op, sent);
       if (refusal) {
-        res.writeHead(refusal.status, { "content-type": "application/json" });
-        res.end(JSON.stringify(refusal.body));
+        // A refusal may come late (`delayMs`).
+        setTimeout(() => {
+          res.writeHead(refusal.status, { "content-type": "application/json" });
+          res.end(JSON.stringify(refusal.body));
+        }, refusal.delayMs ?? 0);
       } else if (open || now.includes(op)) answer(res, op);
       else held.push([res, op]);
     });
@@ -2381,6 +2384,43 @@ test("a test run in code mode is reported at once with its check, and the close 
     const done = JSON.parse(loom.bodies.find((b) => b.op === "run.complete").raw);
     assert.deepEqual(done.checks, [...report.checks, ...passed]);
     assert.equal(fs.existsSync(checksLog(box)), false);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("the copy holds for a report the run's limit of checks refuses, so the report without them lands", async () => {
+  const box = sandbox();
+  begin(box);
+  const limit = { detail: { code: "RUN_CHECKS_LIMIT", message: "past 2000", limit: 2000, held: 2000 } };
+  // The refusal comes after the copy's exit grace has run from its scripts' return.
+  const loom = await heldLoom({
+    refuse: (op, raw) =>
+      op === "run.progress" && JSON.parse(raw).checks ? { status: 409, body: limit, delayMs: 800 } : null,
+  });
+  loom.release();
+  try {
+    const now = Date.now();
+    seedMarker(box, { at: now - 10_000, turn_open: true, waiting: "", seq: now - 10_000 });
+    const run = payload("PostToolUse", box, {
+      tool_name: "Bash",
+      tool_use_id: "toolu_limit",
+      tool_input: { command: "pytest -q" },
+      tool_response: { stdout: "==== 2 passed in 0.31s ====\n", stderr: "", interrupted: false },
+    });
+    const r = await runLauncher(
+      ["PostToolUse"],
+      env(box, loom.url, { LOOM_MODE: "code", LOOM_HOOK_EXIT_MS: "200" }),
+      run,
+    );
+    assert.deepEqual(r, { code: 0, stdout: "", stderr: "" });
+    await until(() => reports(loom).length === 2, 5000);
+    await quiet(box);
+    const [refused, resent] = reports(loom);
+    assert.equal(refused.checks.length, 1);
+    const { checks: _refused, ...rest } = refused;
+    assert.deepEqual(resent, rest);
   } finally {
     await loom.close();
     await removeSandbox(box);

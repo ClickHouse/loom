@@ -129,11 +129,11 @@ end of this section are the exceptions. The plugin sends:
   `go test` and never a command's arguments, its result, the runner's summary line
   (`1 failed, 12 passed in 0.52s`), redacted and cut to 300 characters, and the command,
   redacted and then cut to 300 characters from the part that runs the check. A check is
-  read from a summary line pytest, unittest, vitest, ruff or mypy printed, or from the
-  exit status of a command such as `go test`, `cargo test`, `npm test`, `tsc`, `eslint`,
-  `make test`, `make lint` or one `LOOM_CHECK_COMMANDS` names. Readers of the run's
-  namespace see them ([checks](../runs.md#checks)). A session off the record sends none
-  (`LOOM_RUN_LEDGER=off` stops all of it);
+  read from a summary line pytest, unittest, vitest, ruff (where the command runs ruff) or
+  mypy printed, or from the exit status of a command such as `go test`, `cargo test`,
+  `npm test`, `tsc`, `eslint`, `make test`, `make lint` or one `LOOM_CHECK_COMMANDS`
+  names. Readers of the run's namespace see them ([checks](../runs.md#checks)). A session
+  off the record sends none (`LOOM_RUN_LEDGER=off` stops all of it);
 - a session brief at each compaction and at session end: the client's compaction summary
   of the whole context window (up to 15,000 characters) and a log of the session's events,
   with each ask and reply, command, file read or edited, search pattern, web address or

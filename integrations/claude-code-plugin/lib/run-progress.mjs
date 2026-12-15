@@ -309,9 +309,10 @@ async function sendChecks(body, opts) {
 
 /** Send a run.progress. `wait` holds the process for the answer, within
  *  `timeoutMs`, where it would otherwise exit before the request is written
- *  (a Codex hook with a one-second budget); else fire and forget. A lost
- *  report is healed by the next one; only a report with checks has its
- *  answer read (`sendChecks`). */
+ *  (a Codex hook with a one-second budget) or before a refused report goes
+ *  again (Claude Code's copy); else fire and forget. A lost report is healed
+ *  by the next one; only a report with checks has its answer read
+ *  (`sendChecks`). */
 export async function sendProgress(body, { token, serverUrl, wait = false, timeoutMs } = {}) {
   const opts = { token, serverUrl, timeoutMs };
   if (body.checks) {
@@ -369,9 +370,13 @@ export async function afterToolProgress(
       fields.checks = checks;
     }
   }
+  // Claude Code's copy, which nothing waits on, holds for the answer: its
+  // process exits a grace after its scripts return (runHooksTogether), which
+  // would cut short the resend of a report the run's limit of checks refused.
   await sendProgress(progressBody(scope, sid, fields, { marker, turns, off }), {
     token,
     serverUrl: resolveServerUrl(),
+    wait: !inHook,
   });
 }
 

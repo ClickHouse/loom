@@ -54,19 +54,24 @@ test("each summary line names its check and reads its result", () => {
     ["==== 120 passed, 2 skipped in 3.41s ====", ["pytest", "pass"]],
     ["3 failed, 117 passed, 1 error in 4.02s", ["pytest", "fail"]],
     ["1 error in 0.20s", ["pytest", "error"]],
+    ["2 xfailed in 0.20s", ["pytest", "pass"]],
+    // A run that counts no test that ran is skipped, whatever else it counts.
     ["no tests ran in 0.01s", ["pytest", "skipped"]],
+    ["3 deselected in 0.01s", ["pytest", "skipped"]],
+    ["2 skipped, 1 warning in 0.01s", ["pytest", "skipped"]],
     ["Tests  1 failed | 2 passed (3)", ["vitest", "fail"]],
     ["Tests  3 passed (3)", ["vitest", "pass"]],
-    ["All checks passed!", ["ruff", "pass"]],
-    ["Found 2 errors.", ["ruff", "fail"]],
+    ["Tests  3 skipped (3)", ["vitest", "skipped"]],
+    ["All checks passed!", ["ruff", "pass"], "ruff check ."],
+    ["Found 2 errors.", ["ruff", "fail"], "ruff check ."],
     ["Success: no issues found in 12 source files", ["mypy", "pass"]],
     ["Found 3 errors in 2 files (checked 12 source files)", ["mypy", "fail"]],
     ["Ran 4 tests in 0.12s\n\nOK (skipped=1)", ["unittest", "pass"]],
     ["Ran 4 tests in 0.12s\n\nFAILED (failures=1, errors=1)", ["unittest", "fail"]],
     ["Ran 4 tests in 0.12s\n\nFAILED (errors=2)", ["unittest", "error"]],
   ];
-  for (const [output, [name, result]] of cases) {
-    const [check] = checksOf(...shell("./check.sh", `noise\n${output}\n`), { env: {}, now: NOW });
+  for (const [output, [name, result], command = "./check.sh"] of cases) {
+    const [check] = checksOf(...shell(command, `noise\n${output}\n`), { env: {}, now: NOW });
     assert.deepEqual([check?.name, check?.result], [name, result], output);
   }
   // The summary is the line, its rule dropped; unittest's two lines read as one.
@@ -219,12 +224,38 @@ test("one call that runs two checks reports both, each from its own line", () =>
   ]);
   const many =
     "All checks passed!\nSuccess: no issues found in 3 source files\nTests  1 passed (1)\n1 passed in 0.1s\n";
-  const capped = ran(shell("make check", `${many}Ran 1 test in 0.0s\n\nOK\n`));
+  const capped = ran(shell("ruff check . && make check", `${many}Ran 1 test in 0.0s\n\nOK\n`));
   assert.equal(capped.length, CHECKS_PER_CALL);
   assert.deepEqual(
     capped.map(([name]) => name),
     ["ruff", "mypy", "vitest", "pytest"],
   );
+});
+
+test("ruff's lines name it only where a part of the command starts ruff", () => {
+  // Biome ends a failing check with ruff's line, and a passing one with none.
+  const biome = "Checked 3 files in 2ms. No fixes applied.\nFound 2 errors.\nFound 1 warning.\n";
+  assert.deepEqual(ran(shell("npx biome check .", biome, { failed: true })), [["biome check", "fail", ""]]);
+  assert.deepEqual(ran(shell("npx biome check .", "Checked 3 files in 2ms. No fixes applied.\n")), [
+    ["biome check", "pass", ""],
+  ]);
+  // A wrapper's ruff lines name no check, failing or passing: its own status does.
+  assert.deepEqual(ran(shell("make lint", "All checks passed!\n")), [["make lint", "pass", ""]]);
+  assert.deepEqual(ran(shell("make lint", "Found 1 error.\n", { failed: true })), [["make lint", "fail", ""]]);
+  for (const command of [
+    "uvx ruff check .",
+    "cd api && uv run ruff check src | tail -3",
+    ".venv/bin/python -m ruff check .",
+    "(ruff check .)",
+  ]) {
+    assert.deepEqual(
+      ran(shell(command, "Found 1 error.\n", { failed: true })),
+      [["ruff", "fail", "Found 1 error."]],
+      command,
+    );
+  }
+  // A path under a directory named ruff is no ruff.
+  assert.deepEqual(ran(shell("python ruff/lint.py", "All checks passed!\n")), []);
 });
 
 test("LOOM_CHECK_COMMANDS names more commands by their leading words", () => {

@@ -365,7 +365,10 @@ at the end of the call's output by pytest (`1 failed, 12 passed in 0.52s`), unit
 vitest, ruff or mypy, named after that tool, or a command whose exit status is its
 result: `go test`, `cargo test`, `npm test`, `pnpm test`, `yarn test`, `bun test`,
 `vitest`, `jest`, `tsc`, `eslint`, `biome check`, `biome ci`, `biome lint`, `make test`,
-`make lint`, `make check`, or a prefix the client's `LOOM_CHECK_COMMANDS` names. A
+`make lint`, `make check`, or a prefix the client's `LOOM_CHECK_COMMANDS` names. ruff's
+lines are read only where the command runs ruff: Biome ends a failing check with the same
+`Found 2 errors.`. A test run's line that counts no test that ran
+(`3 deselected in 0.01s`) is `skipped`. A
 leading `npx`, `uv run`, `time` or `VAR=value` is skipped in the command and in the
 prefix alike, and so is a redirect (`2>&1`, `> lint.log`) anywhere in the command.
 `tsc --version` or `jest --help` is no check, and neither is `make` given a second

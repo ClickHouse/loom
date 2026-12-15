@@ -1880,7 +1880,12 @@ they had already run; none had the flag on its first <program> run.` The
   (a count line with no time, as other test runners print, is none),
   vitest's `Tests 3 passed (3)`, ruff's `All checks passed!` or
   `Found 2 errors.`, mypy's last line, unittest's `Ran 4 tests in 0.1s` with
-  the `OK` or `FAILED` after it. A command that only reads (`tail` of a
+  the `OK` or `FAILED` after it. ruff's lines count only where a part of the
+  command starts ruff (`ruff`, `uv run ruff`, `uvx ruff`,
+  `python -m ruff`): Biome ends a failing check with the same
+  `Found 2 errors.`. A pytest or vitest line that counts no test that ran,
+  only skipped, deselected or warnings (`3 deselected in 0.01s`), or says
+  `no tests ran`, is `skipped`. A command that only reads (`tail` of a
   saved log, `cat`) is no check, whatever it prints: each read would report
   an earlier run again. A command of the exit-status table is a check whose
   result is the call's exit status: `go test`, `cargo test`, `npm test`,

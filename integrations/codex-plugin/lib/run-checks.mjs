@@ -4,7 +4,8 @@
 // A check is read from what the call printed or from its command. A summary
 // line a runner prints names the check and its result (pytest's `1 failed,
 // 12 passed in 0.52s`, ruff's `All checks passed!`, mypy's and unittest's last
-// lines). A command of the exit-status table (`go test`, `make lint`, a prefix
+// lines); ruff's lines name it only where the command starts ruff. A command
+// of the exit-status table (`go test`, `make lint`, a prefix
 // LOOM_CHECK_COMMANDS names) is a check whose result is the call's exit
 // status, read only where the host tells a pass from a failure and the
 // command's last list part runs it with no pipe and no `&`: the status is
@@ -75,9 +76,11 @@ export const CHECK_SUMMARY =
 // `FAILED (failures=1)`. Neither line alone says a test run ended.
 export const UNITTEST = /^Ran \d+ tests? in [\d.]+s\s+(?:OK|FAILED)(?: \([^)\n]*\))?$/gm;
 // The checkers whose summary lines CHECK_SUMMARY reads and that are no test
-// runner, at a part's start: bare, by a path or through `uv run`, `poetry run`
-// or `python -m`. A file path such as `mypy/build.py` is none.
-const CHECKER = /^\s*(?:\(\s*)?(?:(?:uv|poetry)\s+run\s+)?(?:\S*\/)?(?:python[\d.]*\s+-m\s+)?(?:mypy|ruff)(?![\w./-])/;
+// runner, at a part's start, by name: bare, by a path or through `uv run`,
+// `uvx`, `poetry run` or `python -m`. A file path such as `mypy/build.py` is
+// none.
+const CHECKER =
+  /^\s*(?:\(\s*)?(?:(?:uv|poetry)\s+run\s+|uvx\s+)?(?:\S*\/)?(?:python[\d.]*\s+-m\s+)?(mypy|ruff)(?![\w./-])/;
 const PART_END = /\n|;|&&|\|\|/g;
 const SETS_UP = /^\s*(?:\(\s*)?(?:cd|export|source|\.)\s/;
 
@@ -112,20 +115,24 @@ export function runnerPart(command, max, startsCheck = startsSummaryCheck) {
   return text.slice(starts[at]).trim();
 }
 
-/** A test runner's result from its summary line. */
+/** A test runner's result from its summary line: skipped where it counts no
+ *  test that ran, only skipped, deselected or warnings (`3 deselected in
+ *  0.01s`), or says `no tests ran`. */
 const testsResult = (line) => {
   if (/\b\d+ failed\b/i.test(line)) return "fail";
   if (/\b\d+ errors?\b/i.test(line)) return "error";
-  return /no tests ran/i.test(line) ? "skipped" : "pass";
+  return /\b\d+ (?:passed|xpassed|xfailed)\b/i.test(line) ? "pass" : "skipped";
 };
 
 // Which check a CHECK_SUMMARY line is, and its result: the first rule whose
 // shape it has, and none for a line no rule claims. vitest leads its counts
 // with `Tests`; pytest ends them with its time, else says `no tests ran`. A
 // count line with neither is another runner's (Playwright's `2 skipped`).
+// ruff's lines name it only where a part of the command starts ruff
+// (`started`): Biome ends a failing check with the same `Found 2 errors.`.
 const SUMMARY_RULES = [
-  { name: "ruff", line: /^All checks passed/i, result: () => "pass" },
-  { name: "ruff", line: /^Found \d+ errors?\.$/i, result: () => "fail" },
+  { name: "ruff", line: /^All checks passed/i, result: () => "pass", started: true },
+  { name: "ruff", line: /^Found \d+ errors?\.$/i, result: () => "fail", started: true },
   { name: "mypy", line: /^Success: no issues found/i, result: () => "pass" },
   { name: "mypy", line: /^Found \d+ errors? in /i, result: () => "fail" },
   { name: "vitest", line: /^Tests\s/i, result: testsResult },
@@ -222,13 +229,17 @@ function exitCheckName(part, prefixes) {
   return prefixes.find((prefix) => leads(prefix, words))?.join(" ") ?? "";
 }
 
+/** The checkers (CHECKER) the command's list parts start. */
+const startedCheckers = (parts) => new Set(parts.flatMap(({ part }) => CHECKER.exec(part)?.[1] ?? []));
+
 /** The checks the summary lines of `output` name, by name in the order they
- *  first appear: each name's last line counts, unittest's after the others. */
-function summaryChecks(output) {
+ *  first appear: each name's last line counts, unittest's after the others.
+ *  `started`: the checkers the command starts (startedCheckers). */
+function summaryChecks(output, started) {
   const found = new Map();
   for (const line of outputLines(output)) {
     if (!CHECK_SUMMARY.test(line)) continue;
-    const rule = SUMMARY_RULES.find((r) => r.line.test(line));
+    const rule = SUMMARY_RULES.find((r) => r.line.test(line) && (!r.started || started.has(r.name)));
     if (rule) found.set(rule.name, { result: rule.result(line), summary: line });
   }
   for (const closing of output.match(UNITTEST) || []) {
@@ -239,9 +250,11 @@ function summaryChecks(output) {
 
 /** The checks the summary lines of the call's output name, none for a
  *  command that only reads: `tail` of a saved log prints an earlier run's
- *  line, and each read would report that run again. */
-function printedChecks(command, payload) {
-  return readsOnly(command) ? new Map() : summaryChecks(visibleOutput(payload).slice(-OUTPUT_TAIL));
+ *  line, and each read would report that run again. `parts`: the command's
+ *  list parts (`listParts`). */
+function printedChecks(command, parts, payload) {
+  if (readsOnly(command)) return new Map();
+  return summaryChecks(visibleOutput(payload).slice(-OUTPUT_TAIL), startedCheckers(parts));
 }
 
 /** The call's result as an object, {} for none or a text. */
@@ -315,8 +328,8 @@ const durationOf = (ms) => (Number.isFinite(ms) ? Math.min(DURATION_MAX, Math.ma
 function foundChecks(event, payload, { env = process.env, statusByEvent = false } = {}) {
   if (normalizeToolName(payload.tool_name || "") !== "Bash") return new Map();
   const command = commandText(payload.tool_input);
-  const found = printedChecks(command, payload);
   const parts = listParts(command);
+  const found = printedChecks(command, parts, payload);
   const last = statusPart(parts);
   const name = last ? exitCheckName(last, checkCommandsEnv(env)) : "";
   const failed = name && !found.has(name) ? callFailed(event, payload, statusByEvent) : null;
