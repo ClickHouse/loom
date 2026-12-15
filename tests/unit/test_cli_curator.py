@@ -18,6 +18,7 @@ import httpx
 import pytest
 from loom import cli, cli_curator
 
+from tests.unit.cli_commands import session_of
 from tests.unit.cli_notes import NOTED, NOTES
 
 HASH = "ab" * 32
@@ -90,6 +91,16 @@ REPORT = [
 ]
 
 
+def _with_org(*lines: str) -> list[str]:
+    """`lines` as a run given `--org acme` prints them: the command between the backticks
+    of each ends with the option."""
+    return [" --org acme`".join(line.rsplit("`", 1)) for line in lines]
+
+
+# The report of a run given `--org acme`.
+REPORT_ORG = [*REPORT[:-1], *_with_org(REPORT[-1])]
+
+
 class _Wire:
     """A server that answers every `curator.status` with one reply and keeps the bodies."""
 
@@ -137,7 +148,7 @@ def test_status_prints_one_line_per_finding(
     wire = _wired(monkeypatch, tmp_path, _Wire(ANSWER))
     code, out, err = _status(capsys, "--org", "acme")
     assert (code, err) == (0, "")
-    assert out.split("\n") == [*REPORT, ""]
+    assert out.split("\n") == [*REPORT_ORG, ""]
     # Every finding of the answer has its line, and the lines hold no fact's value, no
     # id and no content hash: those are the write's arguments, which `--json` prints.
     findings = [i for name in ("flagged", "stale") for i in ANSWER[name]["items"]]
@@ -796,8 +807,9 @@ def test_status_prints_the_stewardship_counts_and_the_inbox(
         *REPORT[:-1],
         "stewardship: 3 overdue, 1 due, 2 with nobody to act",
         "reminders: inbox support-reviews",
-        *REMINDER,
-        REPORT[-1],
+        REMINDER[0],
+        *_with_org(*REMINDER[1:]),
+        REPORT_ORG[-1],
     ]
     # An inbox name is its writer's text: a line break in it stays on its line.
     broken = {**STEWARDSHIP, "reminder_inbox": "support\nreminders: off", "last_reminder": None}
@@ -872,7 +884,7 @@ def test_a_server_without_the_section_prints_no_line(
     null, prints a stewardship or a reminders line."""
     wire.reply = ANSWER
     _, out, _ = _status(capsys, "--org", "acme")
-    assert out.split("\n") == [*REPORT, ""]
+    assert out.split("\n") == [*REPORT_ORG, ""]
     assert "stewardship" not in out and "reminders" not in out
     assert _stewardship_lines(wire, capsys, None) == [""]
 
@@ -1356,7 +1368,7 @@ def test_a_draft_line_names_its_report(
         # escaped.
         f"  {DRAFT_IDS[0]}  curator/report/7c1d0a9e44b2: report rep-7c1d\\n, evidence found",
         DRAFT_LINES[1],
-        *DRAFT_POINTER,
+        *_with_org(*DRAFT_POINTER),
         "",
     ]
 
@@ -1397,7 +1409,7 @@ def test_a_draft_value_is_printed_only_as_json(
     assert out.split("\n") == [
         "drafts: 2 of 20 waiting for review",
         *DRAFT_LINES,
-        *DRAFT_POINTER,
+        *_with_org(*DRAFT_POINTER),
         "",
     ]
     first = DRAFTED["items"][0]
@@ -1725,6 +1737,30 @@ class _Asker:
         }
 
 
+def test_each_command_the_report_prints_carries_the_session_options(
+    wire: _Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a command the report prints (the reminder task's read and its
+    dismissal, the read and the list of the drafts, the report's `--json` form) leaves
+    out the `--org` and `--server` the report was read with: copied, it runs on the
+    server and org of the default session."""
+    wire.reply = {**ANSWER, "stewardship": STEWARDSHIP, "drafts": DRAFTED}
+    session = ["--org", "acme", "--server", "https://loom.example"]
+    code, out, _ = _status(capsys, *session, prog="loom")
+    assert code == 0
+    commands = [line.split("`")[1] for line in out.splitlines() if "`loom " in line]
+    assert sorted(" ".join(command.split()[1:3]) for command in commands) == [
+        "curator status",
+        "learnings list",
+        "learnings show",
+        "tasks dismiss",
+        "tasks show",
+    ]
+    for command in commands:
+        assert command.endswith(" --org acme --server https://loom.example")
+        assert session_of(command) == ("acme", "https://loom.example", None)
+
+
 @pytest.fixture
 def asker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Asker:
     return _wired(monkeypatch, tmp_path, _Asker())
@@ -1771,11 +1807,26 @@ def test_apply_sends_the_request_and_names_the_status_command(
         "asks the model about 3 proposals:",
         *PLAN_LINES,
         f"sent: request {REQUEST_ID} is queued",
-        "`loom curator status --namespace support` shows its state and the opinions",
+        "`loom curator status --namespace support --org acme` shows its state and the opinions",
     ]
     (sent,) = asker.requests
     assert sent["dry_run"] is False
     assert asker.calls == ["memory.proposals", "curator.opinions_request"]
+
+
+def test_the_status_command_of_a_sent_request_carries_the_session_options(
+    asker: _Asker, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the command that shows a sent request's state leaves out the `--server`
+    the request was sent with: copied, it reads the default session's server, which
+    holds no such request."""
+    code, out, _ = _opinions(capsys, *ALL_KEYS, "--apply", "--server", "https://loom.example")
+    assert code == 0
+    command = out[-1].split("`")[1]
+    assert command == (
+        "loom curator status --namespace support --org acme --server https://loom.example"
+    )
+    assert session_of(command) == ("acme", "https://loom.example", None)
 
 
 def test_a_key_with_several_pending_rows_needs_an_id(
@@ -2510,7 +2561,7 @@ def test_notes_go_to_standard_error_and_json_prints_none(
     }
     wire.reply = noted
     code, out, err = _status(capsys, "--org", "acme")
-    assert code == 0 and out.split("\n") == [*REPORT, ""]
+    assert code == 0 and out.split("\n") == [*REPORT_ORG, ""]
     assert err.splitlines() == cli_output.notes(noted)
     assert err.splitlines() == [
         "not applied by the server: sections",
@@ -2544,7 +2595,7 @@ def test_the_notes_follow_the_report_in_a_file_that_takes_both_streams(
         code = cli.main(["curator", "status", "--namespace", "support", "--org", "acme"])
     assert code == 0
     assert both.read_text(encoding="utf-8").splitlines() == [
-        *REPORT,
+        *REPORT_ORG,
         "not applied by the server: sections",
         "degraded: flagged: the reports could not be read",
     ]

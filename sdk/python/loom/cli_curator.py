@@ -86,6 +86,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from loom import cli_output
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_declaration import agent_options
 from loom.cli_output import _entries, notes, print_notes
@@ -503,12 +504,19 @@ def _plural(count: int, noun: str) -> str:
     return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
 
 
-def render_request(answer: Mapping[str, Any], command: str, namespace: str, *, sent: bool) -> str:
+def render_request(
+    answer: Mapping[str, Any],
+    command: str,
+    namespace: str,
+    *,
+    sent: bool,
+    session: Sequence[str] = (),
+) -> str:
     """The plan of a request for opinions as lines: the proposals asked about with
     their ids, the ones passed over with why, the estimated cost and the wait; then the
     dry-run line, or for a request that was `sent` its id and the `command` that shows
-    its state. An answer that asks about nothing says so and lists what it passed
-    over."""
+    its state, which ends with `session`, the session options the run was given. An
+    answer that asks about nothing says so and lists what it passed over."""
     asked = [a for a in answer.get("asked") or [] if isinstance(a, Mapping)]
     passed = [
         f"  {_line(p.get('memory_key') or p.get('memory_id'))}: "
@@ -543,7 +551,8 @@ def render_request(answer: Mapping[str, Any], command: str, namespace: str, *, s
         return "\n".join([*out, APPLY_HINT])
     out += [
         f"sent: request {_line(answer.get('request_id'))} is queued",
-        f"`{command} --namespace {namespace}` shows its state and the opinions",
+        f"`{command} --namespace {namespace}{cli_output.session_tail(session)}` "
+        "shows its state and the opinions",
     ]
     return "\n".join(out)
 
@@ -853,7 +862,9 @@ def _drafts_decided(section: Mapping[str, Any], *, zeros: bool = True) -> list[s
     ]
 
 
-def _drafts(section: Mapping[str, Any], program: str, namespace: str) -> list[str]:
+def _drafts(
+    section: Mapping[str, Any], program: str, namespace: str, session: Sequence[str] = ()
+) -> list[str]:
     """The drafted answers that wait for review, against the most that may, then the
     drafts decided in the last 30 days, then one line a
     draft with its id, its key, whether its question is still kept, or the report it
@@ -889,6 +900,7 @@ def _drafts(section: Mapping[str, Any], program: str, namespace: str) -> list[st
         )
     if pointed:
         scope = f"--namespace {namespace} --source-kind {DRAFT_SOURCE_KIND}"
+        scope += cli_output.session_tail(session)
         out += [
             f"  read one with `{program} learnings show ID {scope}`",
             f"  list them with `{program} learnings list {scope}`",
@@ -1061,7 +1073,9 @@ def _program(command: str) -> str:
     return " ".join(command.split(" ")[:-2])
 
 
-def _stewardship(section: Mapping[str, Any], program: str, namespace: str) -> list[str]:
+def _stewardship(
+    section: Mapping[str, Any], program: str, namespace: str, session: Sequence[str] = ()
+) -> list[str]:
     """The stewardship lines: the items that wait by state, `current` left out, then the
     items nobody can act on; the reminder's inbox, or that reminders are off or not
     posted; and the newest reminder: its week and status, when it was posted and its
@@ -1099,10 +1113,11 @@ def _stewardship(section: Mapping[str, Any], program: str, namespace: str) -> li
         out.append(said + (f", task {_line(task)}" if task else ""))
         if task and section.get("inbox_ok"):
             named = f"{_line(task)} --namespace {namespace}"
-            out.append(f"  read it with `{program} tasks show {named}`")
+            tail = cli_output.session_tail(session)
+            out.append(f"  read it with `{program} tasks show {named}{tail}`")
             if last.get("status") == "blocked":
                 # A reminder waits `blocked` on a person: no claim takes it.
-                out.append(f"  close it with `{program} tasks dismiss {named} --reason TEXT`")
+                out.append(f"  close it with `{program} tasks dismiss {named} --reason TEXT{tail}`")
     return out
 
 
@@ -1138,13 +1153,15 @@ def render(
     now: datetime | None = None,
     sections: Sequence[str] = (),
     limit: int | None = None,
+    session: Sequence[str] = (),
 ) -> str:
     """The report as lines: the state and the newest pass, then each section the
     answer holds with its findings. `now` is the time the oldest open report's age is
     counted to, and the one the reach of the stored opinions is compared with: this
     machine's clock in UTC unless given. `sections` and `limit` are what the call
     sent, for the last line's command; a list as long as the limit, the operation's
-    default when none was sent, says that it may be cut."""
+    default when none was sent, says that it may be cut. `session` holds the session
+    options the run was given, which each command the report prints ends with."""
     out = _state(answer)
     at = now or datetime.now(UTC)
     asked = LIMIT_DEFAULT if limit is None else limit
@@ -1158,7 +1175,7 @@ def render(
             out += _primer(section)
             continue
         if name == "stewardship":
-            out += _stewardship(section, program, namespace)
+            out += _stewardship(section, program, namespace, session)
             continue
         if section.get("unavailable"):
             out.append(f"{name}: not computed ({_line(section['unavailable'])})")
@@ -1174,7 +1191,7 @@ def render(
             out += _proposals(section, at)
             continue
         if name == "drafts":
-            out += _drafts(section, program, namespace)
+            out += _drafts(section, program, namespace, session)
             continue
         if name == "opinions":
             out += _opinions(section, answer.get("proposals"), asked) + _request(section)
@@ -1186,9 +1203,8 @@ def render(
         # The command that prints the answer this report was made from.
         flags = "".join(f" --section {name}" for name in sections)
         flags += "" if limit is None else f" --limit {limit}"
-        out.append(
-            f"`{command} --namespace {namespace}{flags} --json` prints each write's arguments."
-        )
+        flags += f" --json{cli_output.session_tail(session)}"
+        out.append(f"`{command} --namespace {namespace}{flags}` prints each write's arguments.")
     return "\n".join(out)
 
 
@@ -1206,7 +1222,17 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         print(json.dumps(answer, indent=2, default=str))
         return 0
     sections = _status_body(args).get("sections", ())
-    print(render(answer, args.command, args.namespace, sections=sections, limit=args.limit))
+    session = cli_output.session_words(args)
+    print(
+        render(
+            answer,
+            args.command,
+            args.namespace,
+            sections=sections,
+            limit=args.limit,
+            session=session,
+        )
+    )
     # After the report, and on standard error: a script reads the report alone.
     sys.stdout.flush()
     for note in notes(answer):
@@ -1230,7 +1256,12 @@ def _printed(args: argparse.Namespace, base_url: str | None) -> int:
             # The answer holds its own notes.
             print(json.dumps(plan, indent=2, default=str))
             return 0
-        print(render_request(plan, args.command, args.namespace, sent=not args.dry_run))
+        session = cli_output.session_words(args)
+        print(
+            render_request(
+                plan, args.command, args.namespace, sent=not args.dry_run, session=session
+            )
+        )
         print_notes(plan)
         return 0
     if args.action == "reminders":

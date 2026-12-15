@@ -85,7 +85,6 @@ import argparse
 import asyncio
 import difflib
 import json
-import shlex
 import sys
 import uuid
 from collections.abc import AsyncIterator, Sequence
@@ -95,6 +94,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from loom import cli_output
 from loom.cli_declaration import agent_options
 from loom.cli_output import print_notes
 from loom.errors import LoomError
@@ -673,13 +673,15 @@ def _count_line(answer: dict[str, Any]) -> str:
     return f"{held:,} of {answer['total']:,} skills; {more:,} more (raise --limit)"
 
 
-def render_list(answer: dict[str, Any], count: str = "", session: str = "") -> str:
+def render_list(answer: dict[str, Any], count: str = "", session: Sequence[str] = ()) -> str:
     """The catalog as text: one line a skill, then `count`, or without one how many
     skills are listed and how many follow them, then the namespaces the list left
     unread and the ones no session of the caller is listed, each with the command that
-    reaches one. `session` is the text of `_repeated_session`, which each command ends
-    with."""
+    reaches one. `session` holds the session options the run was given
+    (`cli_output.session_words`), which each command ends with."""
     skills = answer.get("skills") or []
+    # Text, not words: a shell quote would change the `<namespace>` placeholder.
+    tail = cli_output.session_tail(session)
     lines = []
     for skill in skills:
         # A namespace's skill is named as `show` takes it; a built-in has no namespace.
@@ -701,14 +703,14 @@ def render_list(answer: dict[str, Any], count: str = "", session: str = "") -> s
             f"Not read: {', '.join(str(name) for name in skipped[:SKIPPED_NAMED])}{rest}",
             "  A list reads the namespace addressed and a capped number of your others. "
             "To list one of these:",
-            f"  loom skill list --namespace <namespace> --scope this{session}",
+            f"  loom skill list --namespace <namespace> --scope this{tail}",
         ]
     not_listed = answer.get("namespaces_not_listed") or []
     if not_listed:
         lines += [
             f"Not listed to your sessions: {', '.join(not_listed)}",
             "  You can read these namespaces and have not taken them up. To take one up:",
-            f"  loom namespace take-up <namespace>{session}",
+            f"  loom namespace take-up <namespace>{tail}",
         ]
     return "\n".join(_shown(line) for line in lines)
 
@@ -941,18 +943,6 @@ def _print_notes(args: argparse.Namespace, answer: object) -> None:
         print_notes(answer)
 
 
-def _repeated_session(args: argparse.Namespace) -> str:
-    """The `--org`, `--server` and `--profile` this run was given, as a command the
-    output prints repeats them: a space, then the word quoted for a shell, for each.
-    The text goes after a command's last word and never through `shlex.join`, which
-    would quote it a second time."""
-    # Imported here: the modules take their helpers from this one.
-    from loom.cli_namespace import _repeated
-    from loom.cli_stewardship import _session_flags
-
-    return _repeated(_session_flags(args))
-
-
 def _named(args: argparse.Namespace) -> tuple[str, str] | None:
     """The namespace and the name of `<namespace>/<name>`; None, said on standard
     error, for anything else."""
@@ -1026,11 +1016,11 @@ def _list(args: argparse.Namespace, server: str | None) -> int:
     if args.json:
         print(json.dumps(answer, indent=2))
     elif failure is None:
-        print(render_list(answer, session=_repeated_session(args)))
+        print(render_list(answer, session=cli_output.session_words(args)))
     else:
         read, total = len(answer["skills"]), answer.get("total", 0)
         count = f"{read:,} of {total:,} skills read before the failure"
-        print(render_list(answer, count, _repeated_session(args)))
+        print(render_list(answer, count, cli_output.session_words(args)))
     _print_notes(args, answer)
     if failure is not None:
         # Raised after what was read is printed: the caller prints the error and exits 1.
@@ -1303,14 +1293,15 @@ def render_plan(
     *,
     source_class: str = "",
     given: Sequence[str] = (),
-    session: str = "",
+    session: Sequence[str] = (),
 ) -> str:
     """What a save would do, and the command that does it, each word quoted for a shell.
     `dropped` is the line of `evidence_drop_line`. A `source_class` declared for the plan
     is named, and the command carries it: a save run from the plan without it would
     record the text as the writer's own. `given` holds the other flags of the run the
-    save sends, each with its value, and `session` the text of `_repeated_session`: the
-    command saves what the plan showed, on the server the plan read."""
+    save sends, each with its value, and `session` the session options the run was given
+    (`cli_output.session_words`): the command saves what the plan showed, on the server
+    the plan read."""
     command = ["loom", "skill", "save", folder, "--namespace", namespace, "--apply"]
     lines = replaces_lines(replaced)
     if replaced:
@@ -1330,7 +1321,7 @@ def render_plan(
     lines.append("nothing was saved. To save this folder as a draft:")
     # A line feed and a tab of a quoted value stay as they are: a shell would send the
     # escape printed in their place.
-    run = _shown(shlex.join([*command, *given]) + session, keep="\t\n")
+    run = _shown(cli_output.shell_command([*command, *given], session), keep="\t\n")
     return "\n".join(_shown(line) for line in lines) + f"\n  {run}"
 
 
@@ -1476,7 +1467,7 @@ def _plan(
                     dropped,
                     source_class=args.source_class or "",
                     given=[word for flag, value in sent.items() if value for word in (flag, value)],
-                    session=_repeated_session(args),
+                    session=cli_output.session_words(args),
                 )
             )
     _print_notes(args, answer)
@@ -1499,12 +1490,15 @@ def delete_plan(revision: int, answer: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def render_delete_plan(skill: str, revision: int, plan: dict[str, Any]) -> str:
-    """The plan as text, and the command that deletes."""
-    command = f"loom skill delete {skill} --apply"
+def render_delete_plan(
+    skill: str, revision: int, plan: dict[str, Any], session: Sequence[str] = ()
+) -> str:
+    """The plan as text, and the command that deletes, which ends with `session`, the
+    session options the run was given."""
+    words = ["loom", "skill", "delete", skill, "--apply"]
     if revision:
         lines = [f"would delete: revision {revision} of {skill}"]
-        command += f" --revision {revision}"
+        words += ["--revision", str(revision)]
     else:
         numbers = ", ".join(str(n) for n in plan["revisions"])
         lines = [f"would delete: every revision of {skill} ({numbers}), and the skill"]
@@ -1518,6 +1512,7 @@ def render_delete_plan(skill: str, revision: int, plan: dict[str, Any]) -> str:
         )
     else:
         lines.append("the published revision is not among them")
+    command = cli_output.printed_command(words, session)
     lines += ["the audit rows stay", "nothing was deleted. To delete:", f"  {command}"]
     return "\n".join(_shown(line) for line in lines)
 
@@ -1568,7 +1563,7 @@ def _delete(args: argparse.Namespace, server: str | None) -> int:
             print(
                 json.dumps(plan, indent=2)
                 if args.json
-                else render_delete_plan(args.skill, revision, plan)
+                else render_delete_plan(args.skill, revision, plan, cli_output.session_words(args))
             )
         # The plan is built here and holds neither key, so the read's notes follow it
         # with `--json` too.
@@ -1625,16 +1620,20 @@ def diff_lines(base: dict[str, str], review: dict[str, str], labels: tuple[str, 
     return lines
 
 
-def render_diff(skill: str, lines: list[str], review: dict[str, Any]) -> str:
+def render_diff(
+    skill: str, lines: list[str], review: dict[str, Any], session: Sequence[str] = ()
+) -> str:
     """The diff, then the revision and hash it showed and the command that publishes
-    them."""
+    them, which ends with `session`, the session options the run was given."""
     revision, sha = review.get("revision"), review.get("content_sha256")
+    publish = ["loom", "skill", "publish", skill, "--revision", str(revision)]
+    publish += ["--sha256", str(sha), "--apply"]
     shown = [_shown(line, keep="\t") for line in lines] or ["no file differs"]
     shown += [
         "",
         _shown(f"revision {revision} ({review.get('revision_state')})  content_sha256 {sha}"),
         "To publish the revision this diff showed:",
-        _shown(f"  loom skill publish {skill} --revision {revision} --sha256 {sha} --apply"),
+        f"  {cli_output.printed_command(publish, session)}",
     ]
     return "\n".join(shown)
 
@@ -1692,7 +1691,7 @@ def _diff(args: argparse.Namespace, server: str | None) -> int:
         }
         print(json.dumps(report, indent=2))
     else:
-        print(render_diff(args.skill, lines, review))
+        print(render_diff(args.skill, lines, review, cli_output.session_words(args)))
     # The report is built from the two reads and holds neither key, so their notes
     # follow it with `--json` too.
     print_notes(first, review)
@@ -1816,19 +1815,19 @@ def _decide(args: argparse.Namespace, server: str | None) -> int:
     namespace, name = named
     decision = args.action
     sent: dict[str, Any] = {"name": name, "decision": decision}
-    command = f"loom skill {decision} {args.skill}"
+    words = ["loom", "skill", decision, args.skill]
     if decision != "archive":
         sent["revision"] = args.revision
-        command += f" --revision {args.revision}"
+        words += ["--revision", str(args.revision)]
     if decision == "publish":
         sent["approved_sha256"] = args.sha256
-        command += f" --sha256 {args.sha256}"
+        words += ["--sha256", args.sha256]
     elif args.note:
         sent["note"] = args.note
         # Quoted for a shell: the printed command sends a note of printable characters,
         # line feeds and tabs as it was given. The plan prints any other character as
         # its escape, which a shell would send in its place.
-        command += f" --note {shlex.quote(args.note)}"
+        words += ["--note", args.note]
     if args.apply:
         answer, _ = _ask(args, server, DECIDE_OP, sent, namespace)
         if answer is None:
@@ -1851,7 +1850,8 @@ def _decide(args: argparse.Namespace, server: str | None) -> int:
     if args.json:
         print(json.dumps(plan, indent=2))
     else:
-        print(render_decision_plan(args.skill, plan, f"{command} --apply"))
+        command = cli_output.shell_command([*words, "--apply"], cli_output.session_words(args))
+        print(render_decision_plan(args.skill, plan, command))
     # The plan is built here and holds neither key, so the read's notes follow it with
     # `--json` too.
     print_notes(read)

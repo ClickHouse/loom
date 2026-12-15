@@ -15,6 +15,7 @@ standard output.
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 from datetime import UTC, datetime
@@ -25,6 +26,7 @@ import httpx
 import pydantic
 import pytest
 from loom import cli, cli_proposals, cli_tasks
+from loom.errors import LoomError
 from loom.ops import OPS
 
 from server.cli.login import SDK_COMMANDS
@@ -53,6 +55,7 @@ from server.tasks.app.common import TERMINAL
 from server.tasks.domain import reminders as task_reminders
 from server.tasks.domain.states import TaskStatus
 from server.tasks.store.repo import TASK_FIELDS
+from tests.unit.cli_commands import parsed, session_of
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_cli_curator import _wired
 
@@ -817,7 +820,7 @@ def test_a_lost_fence_says_the_task_was_taken_and_exits_1(
     taken = (
         "loom tasks complete: the task was taken by another claimant{who} before it could "
         "be completed; nothing was completed. Run "
-        f'"loom tasks show {TID} --namespace support" to see who holds it.\n'
+        f'"loom tasks show {TID} --namespace support --org acme" to see who holds it.\n'
     )
     won = {"code": "TASK_ALREADY_CLAIMED", "message": "another claimant won the lease"}
     server.refusals[CLAIM] = (409, won)
@@ -873,6 +876,36 @@ def test_a_complete_that_fails_after_its_own_claim_says_to_run_it_again(
     assert server.calls == [(GET, asked), (COMPLETE, {**asked, "fence": 4, "agent": "-"})]
 
 
+def test_the_commands_a_refused_complete_names_carry_the_session_options(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the `tasks show` a lost claim names, or the `tasks dismiss` a reminder's
+    refusal names, leaves out the `--org` and `--server` the run was given: copied, it
+    reads or dismisses a task of the default session's server and org. Fails too when a
+    run given neither prints one."""
+    server = _wired(monkeypatch, tmp_path, _Server([_task()]))
+    given = ("acme", "https://loom.example", None)
+    won = {"code": "TASK_ALREADY_CLAIMED", "message": "another claimant won the lease"}
+    server.refusals[CLAIM] = (409, won)
+    _, _, err = _run(capsys, "complete", TID, tail=("--server", "https://loom.example"))
+    show = err.split('"')[1]
+    assert show == (
+        f"loom tasks show {TID} --namespace support --org acme --server https://loom.example"
+    )
+    assert session_of(show) == given
+    # A run given no session option.
+    cli_tasks._taken(argparse.Namespace(task_id=TID, namespace="support"), LoomError("lost"))
+    assert capsys.readouterr().err.split('"')[1] == f"loom tasks show {TID} --namespace support"
+
+    server.tasks[TID] = _reminder()
+    blocked = {"code": "TASK_NOT_CLAIMABLE", "message": "task is blocked; next: task.unblock"}
+    server.refusals[CLAIM] = (409, blocked)
+    _, _, err = _run(capsys, "complete", TID, tail=("--server", "https://loom.example"))
+    dismiss = parsed(err.split('"')[1])
+    assert (dismiss.action, dismiss.task_id, dismiss.reason) == ("dismiss", TID, "TEXT")
+    assert (dismiss.org, dismiss.server, dismiss.profile) == given
+
+
 def test_a_claim_the_server_refuses_sends_no_complete(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -889,7 +922,7 @@ def test_a_claim_the_server_refuses_sends_no_complete(
     # The server names task.unblock; a reminder is closed with dismiss.
     assert err == (
         "loom tasks complete: a weekly reminder is not completed; close it with "
-        f'"loom tasks dismiss {TID} --namespace support --reason TEXT"\n{refused}'
+        f'"loom tasks dismiss {TID} --namespace support --reason TEXT --org acme"\n{refused}'
     )
     later = {"code": "TASK_NOT_YET", "message": "task is scheduled for later"}
     server.refusals[CLAIM] = (409, later)

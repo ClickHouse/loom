@@ -39,6 +39,7 @@ from server.memory.api.models_lifecycle import (
     MemoryDefinitionsDisputesInput,
     MemoryDefinitionsDisputesOutput,
 )
+from tests.unit.cli_commands import parsed
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_cli_curator import _wired
 
@@ -896,9 +897,27 @@ def test_withdraw_with_no_record_and_a_pair_that_is_gone_exit_1(
     assert err == (
         'loom definitions withdraw: no definitions of "sla" differ in team; a pair is removed '
         "by its keys with: loom call conflicts.allowlist_remove memory_key_a=<key> "
-        "memory_key_b=<key> --namespace team\n"
+        "memory_key_b=<key> --namespace team --org acme\n"
     )
     assert server.ops() == [READ]
+
+
+def test_the_call_that_removes_a_pair_by_its_keys_carries_the_session_options(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the `loom call conflicts.allowlist_remove` a withdraw names leaves out
+    the `--org` and `--server` the withdraw was given: copied, it removes a pair in the
+    org and on the server of the default session."""
+    _wired(monkeypatch, tmp_path, _Server([_dispute()]))
+    flags = ("--apply", "--server", "https://loom.example")
+    _, _, err = _run(capsys, *_decide("withdraw", *flags, name="sla"))
+    line = err.strip().partition("with: ")[2]
+    assert line.endswith(" --namespace team --org acme --server https://loom.example")
+    # `<key>` stands for a key the reader names.
+    call = parsed(line.replace("<key>", "k"))
+    assert (call.target, call.namespace) == ("conflicts.allowlist_remove", "team")
+    assert call.body["memory_key_a"] == call.body["memory_key_b"] == "k"
+    assert (call.org, call.server, call.profile) == ("acme", "https://loom.example", None)
 
 
 def test_a_reason_is_one_line_of_words(

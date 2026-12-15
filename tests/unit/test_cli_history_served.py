@@ -45,6 +45,7 @@ from server.tasks.api.models_run import (
     RunRelianceOutput,
     RunRelianceRevision,
 )
+from tests.unit.cli_commands import parsed, session_of
 from tests.unit.test_cli_curator import _wired
 from tests.unit.test_cli_history import COVERAGE
 
@@ -294,7 +295,8 @@ def test_revisions_prints_one_line_a_revision(
         f"{V1}  reads 4  runs 3  pass 1  fail 0  ungraded 1  ambiguous 1  {SERVED_AT}",
         f"by content  reads 2  runs 1  pass 0  fail 0  ungraded 1  {SERVED_AT}",
         f"not recorded  reads 1  runs 0  pass 0  fail 0  ungraded 0  {SERVED_AT}",
-        "compare two: loom history compare 'deploy\\nwindow' BASELINE COMPARED --namespace team",
+        "compare two: loom history compare 'deploy\\nwindow' BASELINE COMPARED --namespace team "
+        "--org acme",
         LISTED,
         "",
     ]
@@ -304,7 +306,7 @@ def test_revisions_prints_one_line_a_revision(
     assert out.splitlines()[0] == "document  doc://runbook"
     assert out.splitlines()[-2] == (
         "compare two: loom history compare doc://runbook BASELINE COMPARED --namespace team "
-        "--kind document"
+        "--kind document --org acme"
     )
     # One revision with a version has nothing to be compared with.
     server.listing = {"revisions": [both, by_content, unrecorded], "revisions_total": 3}
@@ -525,7 +527,9 @@ def test_compare_of_a_version_the_record_does_not_hold_exits_1(
     said = f"The record holds no read of version {V4} of deploy_window in the window."
     missing = {"found": False, "baseline": None, "compared": None, "missing": ["compared"]}
     server.comparison = {**missing, "statement": said}
-    listing = "  list the versions with: loom history revisions deploy_window --namespace team"
+    listing = (
+        "  list the versions with: loom history revisions deploy_window --namespace team --org acme"
+    )
     code, out, err = _run(capsys, "compare", "deploy_window", V2, V4)
     assert (code, out) == (1, "")
     assert err.splitlines() == [f"loom history compare: {said}", listing]
@@ -535,8 +539,41 @@ def test_compare_of_a_version_the_record_does_not_hold_exits_1(
     _, _, err = _run(capsys, "compare", "doc://runbook", "3", "4", "--kind", "document")
     assert err.splitlines()[1] == (
         "  list the versions with: loom history revisions doc://runbook --namespace team "
-        "--kind document"
+        "--kind document --org acme"
     )
+
+
+def test_the_commands_of_revisions_and_compare_carry_the_session_options(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the `compare` command a listing names, or the `revisions` command a
+    refused comparison names, leaves out the `--org` and `--server` the run was given:
+    copied, it reads the served record of the default session's server and org. Fails
+    too when a renderer given no session option prints one."""
+    given = ("acme", "https://loom.example", None)
+    tail = ("--server", "https://loom.example")
+    both = _revision(V2, V3, runs=7, runs_elsewhere=2)
+    one = _revision(V1, receipts=4, runs=3, grades={"pass": 1, "ungraded": 1})
+    server.listing = {"revisions": [both, one], "revisions_total": 2}
+    _, out, _ = _run(capsys, "revisions", "deploy_window", tail=tail)
+    compare = out.splitlines()[-2].removeprefix("compare two: ")
+    assert compare == (
+        "loom history compare deploy_window BASELINE COMPARED --namespace team "
+        "--org acme --server https://loom.example"
+    )
+    assert session_of(compare) == given
+    plain = cli_history_served.render_served(server.answers[-1], "team")[-2]
+    assert (
+        plain
+        == "compare two: loom history compare deploy_window BASELINE COMPARED --namespace team"
+    )
+
+    missing = {"found": False, "baseline": None, "compared": None, "missing": ["compared"]}
+    server.comparison = {**missing, "statement": "The record holds no read of that version."}
+    _, _, err = _run(capsys, "compare", "deploy_window", V2, V4, tail=tail)
+    listing = parsed(err.splitlines()[1].partition("with: ")[2])
+    assert (listing.key, listing.namespace) == ("deploy_window", "team")
+    assert (listing.org, listing.server, listing.profile) == given
 
 
 def test_compare_usage_errors_send_nothing(

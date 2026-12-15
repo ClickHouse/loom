@@ -66,7 +66,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import shlex
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
@@ -474,9 +473,8 @@ def _show(args: argparse.Namespace, base_url: str | None) -> int:
         return 1
     if served is None:
         return _print(args, answer, render_run(answer), answer)
-    command = _line(
-        shlex.join(["loom", "history", "run", args.run_id, "--namespace", args.namespace])
-    )
+    words = ["loom", "history", "run", args.run_id, "--namespace", args.namespace]
+    command = cli_output.printed_command(words, cli_output.session_words(args))
     lines = [*render_run(answer), *render_served(served, command)]
     return _print(args, {**answer, "served": served}, lines, answer, served)
 

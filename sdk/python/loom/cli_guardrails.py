@@ -90,7 +90,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import shlex
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
@@ -545,23 +544,13 @@ def _list(args: argparse.Namespace, base_url: str | None) -> int:
     return _print(args, answer, render_list(answer, args.namespace, args.scope), answer)
 
 
-def _option(flag: str, value: str) -> list[str]:
-    """An option and its value as a printed command carries them: one word when the
-    value begins with `-`, which as a word of its own a parser reads as an option."""
-    return [f"{flag}={value}"] if value.startswith("-") else [flag, value]
-
-
 def _sweep_command(args: argparse.Namespace, pattern_id: str) -> str:
     """The command that sweeps with `pattern_id`, as one shell line a person runs as
     printed: the program as this one was run and the session options it was given. As
     printed it is a dry run."""
-    given = (("--org", args.org), ("--server", args.server), ("--profile", args.profile))
     words = [*args.command.split(), "never-save", "sweep", pattern_id]
-    words += _option("--namespace", args.namespace)
-    for flag, value in given:
-        if value:
-            words += _option(flag, value)
-    return _line(shlex.join(words))
+    words += cli_output.option("--namespace", args.namespace)
+    return cli_output.printed_command(words, cli_output.session_words(args))
 
 
 def _add(args: argparse.Namespace, base_url: str | None) -> int:
