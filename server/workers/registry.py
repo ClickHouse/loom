@@ -735,6 +735,9 @@ _WORKERS: tuple[_Worker, ...] = (
         3600,
         behind_interval="knowledge_retired_purge_behind_interval_seconds",
     ),
+    # Backfills the lineage edge of each standing mined decision that has none; a
+    # namespace whose write mark has not moved costs no statement.
+    _Worker("decision_cascade", "server.memory.workers.decision_cascade", None, 300),
     # Builds, verifies and drops the document vector index of each namespace whose
     # method is `hnsw`; one read of the state table when there is none.
     _Worker(
@@ -1141,6 +1144,13 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.memory.store.curator.opted_in", "server.memory.workers.curator._tick"
     ),
     "namespace_reminder": _picks("server.memory.app.reminders.run"),
+    "decision_cascade": _picks(
+        (
+            "server.memory.store.decision_sources.edge_namespaces",
+            "server.memory.store.decision_sources.extractor_namespaces",
+        ),
+        "server.memory.app.decision_cascade.sweep_namespace",
+    ),
     "copy_rule_runs": _picks(
         "server.memory.store.copy_rules.due", "server.memory.workers.copy_rule_runs._pass"
     ),

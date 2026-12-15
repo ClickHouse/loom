@@ -13,6 +13,7 @@ from server.core.hashing import served_row_value
 from server.knowledge.app.document_reads import ordinary_source_uris
 from server.memory.api.models_procedure import ProcedureStatus
 from server.memory.domain.decision_schema import SOURCE_CHANGED_TAG
+from server.memory.store import decision_sources
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
@@ -45,7 +46,8 @@ async def _readable_documents(org: str, namespace: str, uris: set[str]) -> set[t
 
 
 async def guidance_source_states(org: str, rows: Sequence[Mapping[str, Any]]) -> list[str]:
-    """The recorded change marker applies only to a currently readable source."""
+    """The recorded change marker applies only to a currently readable source; a mined
+    decision kept after its document was removed reads `missing` (source gone)."""
     references = [_changed_document(row) for row in rows]
     by_ns: dict[str, set[str]] = defaultdict(set)
     for ref in references:
@@ -57,7 +59,33 @@ async def guidance_source_states(org: str, rows: Sequence[Mapping[str, Any]]) ->
         for checked in await asyncio.gather(*reads):
             visible.update(checked)
     # Readability confirms a change marker may be shown. It does not prove a revision matches.
-    return ["changed" if ref and ref in visible else "unknown" for ref in references]
+    states = ["changed" if ref and ref in visible else "unknown" for ref in references]
+    kept = await _kept_rows(org, rows)
+    return [
+        "missing" if str(row.get("memory_id") or "") in kept else state
+        for row, state in zip(rows, states, strict=True)
+    ]
+
+
+async def _kept_rows(org: str, rows: Sequence[Mapping[str, Any]]) -> set[str]:
+    """Ids of the rows citing a document whose lineage edge is kept: the decision stayed
+    when its document left."""
+    ids = sorted(
+        {
+            str(row["memory_id"])
+            for row in rows
+            if row.get("memory_id")
+            and str(row.get("source_resource_id") or "").startswith("knowledge:")
+        }
+    )
+    if not ids:
+        return set()
+    try:
+        return await decision_sources.kept_ids(org, ids)
+    except Exception as exc:  # noqa: BLE001 — optional source evidence cannot fail a memory read
+        degradations.partial("use_guidance", "lineage_unread", exc)
+        log.debug("Guidance lineage read unavailable: %s", type(exc).__name__)
+        return set()
 
 
 def procedure_status_for_row(

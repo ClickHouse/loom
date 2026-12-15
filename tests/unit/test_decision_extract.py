@@ -7,6 +7,7 @@ import argparse
 import json
 import sys
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -14,10 +15,12 @@ import httpx
 import pytest
 
 from server.cli import decisions as cli
+from server.knowledge.app.document_state import HeadFacts
 from server.memory.app import decision_extract as de
 from server.memory.app import decisions as svc
 from server.memory.app.search.scoring import per_key_fetch
 from server.memory.domain import decision_extract as dx
+from server.memory.domain import lineage
 from server.memory.domain.corpus_synthesis import CorpusChunk, Window
 from server.memory.domain.decision_provenance import DecisionProvenance
 from server.memory.store import WriterRecord
@@ -91,11 +94,47 @@ def _row(key: str, **over: Any) -> _Row:
         value="Decided spill.",
         version=7,
         source_resource_id=f"knowledge:ns/doc.md#{SECTION}",
+        status="active",
     )
     base.update(over)
     base.setdefault("memory_id", f"id-{key}-{base['agent']}")
     base.setdefault("memory_type", "decision")
     return _Row(**base)
+
+
+def _doc(content: str, title: str = "", *, found: bool = True) -> SimpleNamespace:
+    """What `knowledge.get` answers for the extracted document."""
+    return SimpleNamespace(
+        found=found, content=content, title=title, revision=3, metadata={}, tags=[]
+    )
+
+
+def _edge(row: Any, uri: str = "doc.md", **over: Any) -> lineage.LineageEdge:
+    """The lineage edge of a row of the extractor citing `uri` in its namespace."""
+    parsed = lineage.parse_citation(row.source_resource_id)
+    dns = parsed[0] if parsed else "ns"
+    base: dict[str, Any] = dict(
+        org=row.org,
+        key=(row.namespace, row.agent, row.user_id, row.session_id, row.memory_key),
+        doc_namespace=dns,
+        source_uri=uri,
+        memory_id=row.memory_id,
+        section=lineage.cited_section(row.source_resource_id, dns, uri),
+        doc_revision=0,
+        origin="document",
+        item_type="other_document",
+        item_time=None,
+        quotes=(),
+        outcome_quote_sha256="",
+        check_flags=(),
+        state="live",
+        cause="",
+        kept_by="",
+        pass_id="",
+        version=1,
+    )
+    base.update(over)
+    return lineage.LineageEdge(**base)
 
 
 def _flat(text: str) -> str:
@@ -149,6 +188,18 @@ class _World:
         # Keys rewritten between the run's read and its delete.
         self.moved_on: set[str] = set()
         self.deleted_before: set[str] = set()
+        # The lineage edges stored, when a test sets them; else each extractor row's live
+        # edge to the document its citation names.
+        self.edges: list[lineage.LineageEdge] | None = None
+        # key -> the author of the row's current content; unset: the sync worker.
+        self.authors: dict[str, str | None] = {}
+        self.edge_writes: list[lineage.LineageEdge] = []
+        self.edge_rewrites: list[tuple[lineage.LineageEdge, int]] = []
+        self.edge_drops: list[lineage.LineageEdge] = []
+        # (namespace, document) of each read of rows with no edge of their own.
+        self.unbacked_reads: list[tuple[str, tuple[str, str] | None]] = []
+        # decision.record stores a row for what it records, which the edge step reads.
+        self.keep_written = False
         self.index_down = False
         # memory_ids deleted between the run's read and its tag write.
         self.gone: set[str] = set()
@@ -237,6 +288,17 @@ class _World:
                 heir = i
         return said and key not in self.gone_keys, heir
 
+    def stored_edges(self) -> list[lineage.LineageEdge]:
+        if self.edges is not None:
+            return self.edges
+        out = []
+        for r in self.rows:
+            parsed = lineage.parse_citation(r.source_resource_id)
+            extractor = (r.agent, r.user_id, r.session_id) == (de.EXTRACTOR_AGENT, "-", "-")
+            if parsed and extractor and not getattr(r, "tombstoned_at", None):
+                out.append(_edge(r, lineage.pick_cited(parsed[1], self.docs)))
+        return out
+
     def add(self, key: str, **row: Any) -> _Row:
         r = _row(key, **row)
         self.rows.append(r)
@@ -274,9 +336,7 @@ class _World:
                 return SimpleNamespace(text=json.dumps({"decisions": reply}), stop_reason="")
 
         async def knowledge_get(inp):
-            return SimpleNamespace(
-                found=inp.source_uri in world.docs, content=world.content, title=world.title
-            )
+            return _doc(world.content, world.title, found=inp.source_uri in world.docs)
 
         async def chunks(org, ns, uri):
             return [CorpusChunk(uri, 0, BODY, ("Spilling", "Final DISTINCT"))]
@@ -301,21 +361,65 @@ class _World:
                 hits = [r for r in rows if r.memory_key == key and same(ident, r)]
             return hits[-1] if hits else None
 
-        async def many(ident, keys, *, scope, strong=False):
+        async def edges_of_documents(org, dns, uris, *, namespace=None, ch=None):
             world.bulk_reads += 1
             return [
-                r
-                for r in world.rows
-                if r.memory_key in keys and same(ident, r) and r.namespace == ident.namespace
+                e
+                for e in world.stored_edges()
+                if e.doc_namespace == dns
+                and e.source_uri in uris
+                and (namespace is None or e.key[0] == namespace)
             ]
 
-        async def list_rows(ident, *, scope, memory_type, order_by="", limit=200, offset=0, **kw):
-            rows = [r for r in world.rows if same(ident, r) and r.namespace == ident.namespace]
-            if kw.get("pinned_only"):
-                rows = [r for r in rows if r.pinned]
-            if kw.get("key_prefix"):
-                rows = [r for r in rows if r.memory_key.startswith(kw["key_prefix"])]
-            return rows[offset : offset + limit]
+        async def edges_of_decisions(org, keys, *, ch=None):
+            out: dict[Any, list[Any]] = {}
+            for e in world.stored_edges():
+                if e.key in keys:
+                    out.setdefault(e.key, []).append(e)
+            return out
+
+        async def content_authors(org, ns, pairs, *, ch=None):
+            authors = {k: world.authors.get(k, "worker:knowledge-source-sync") for k, _ in pairs}
+            return {k: a for k, a in authors.items() if a is not None}
+
+        async def write_edges(edges, *, version=None, ch=None):
+            world.edge_writes.extend(edges)
+            if world.edges is not None:
+                world.edges.extend(edges)
+
+        async def unbacked_keys(org, ns, limit, *, after="", doc=None, ch=None):
+            world.unbacked_reads.append((ns, doc))
+            cited = "knowledge:" if doc is None else lineage.citation_prefix(*doc)
+            # With a document, only the edges at its address back a row.
+            backed = {
+                (e.key, e.memory_id)
+                for e in world.stored_edges()
+                if e.state != "deleted" and doc in (None, e.address)
+            }
+            return sorted(
+                r.memory_key
+                for r in world.rows
+                if r.namespace == ns
+                and (r.agent, r.user_id, r.session_id) == (de.EXTRACTOR_AGENT, "-", "-")
+                and not getattr(r, "tombstoned_at", None)
+                and r.source_resource_id.startswith(cited)
+                and ((ns, r.agent, "-", "-", r.memory_key), r.memory_id) not in backed
+                and r.memory_key > after
+            )[:limit]
+
+        async def rewrite_edge(edge, *, over, ch=None):
+            world.edge_rewrites.append((edge, over))
+            return True
+
+        async def drop_edges(org, edges, *, ch=None):
+            world.edge_drops.extend(edges)
+
+        async def head_facts(org, ns, keys):
+            return {
+                uri: HeadFacts(1, False, None, "u", "d", 3, {}, ())
+                for uri in keys
+                if uri in world.docs
+            }
 
         async def mem_search(inp):
             world.search_queries.append(inp.query)
@@ -330,6 +434,10 @@ class _World:
             if world.refuse_record:
                 raise world.refuse_record
             world.recorded.append(inp)
+            if world.keep_written:
+                key = svc.decision_key(inp.category, inp.scenario)
+                world.rows = [r for r in world.rows if r.memory_key != key]
+                world.add(key, source_resource_id=inp.source_resource_id, version=9)
 
         async def mem_update(inp):
             if world.refuse_update:
@@ -377,8 +485,20 @@ class _World:
         mp.setattr(document_reads, "document_chunks", chunks)
         mp.setattr(de, "live_writer_record", writer)
         mp.setattr(de, "get_by_key", get_by_key)
-        mp.setattr(de, "list_by_namespace", list_rows)
-        mp.setattr(de, "get_many_by_keys", many)
+        from server.knowledge.app import document_state
+        from server.memory.store import decision_sources
+
+        for name, fake in (
+            ("edges_of_documents", edges_of_documents),
+            ("edges_of_decisions", edges_of_decisions),
+            ("content_authors", content_authors),
+            ("write_edges", write_edges),
+            ("rewrite_edge", rewrite_edge),
+            ("drop_edges", drop_edges),
+            ("unbacked_keys", unbacked_keys),
+        ):
+            mp.setattr(decision_sources, name, fake)
+        mp.setattr(document_state, "head_facts", head_facts)
 
         async def actors(org, keys, *, scope):
             return {
@@ -390,12 +510,13 @@ class _World:
                 for ns, k in keys
             }
 
-        async def by_identity(idents):
+        async def by_identity(idents, **kw):
             wanted = {(i[2], i[3], i[4], i[5]) for i in idents}
             return {
                 (r.org, r.namespace, r.agent, r.user_id, r.session_id, r.memory_key): r
                 for r in world.rows
                 if (r.agent, r.user_id, r.session_id, r.memory_key) in wanted
+                and (kw.get("include_tombstoned") or not getattr(r, "tombstoned_at", None))
             }
 
         from server.observability import audit
@@ -407,6 +528,9 @@ class _World:
         mp.setattr(audit, "emit", emit)
         mp.setattr(de, "actors_by_key", actors)
         mp.setattr(de, "memory_rows_by_identity_keys", by_identity)
+        from server.memory.app import decision_cascade
+
+        mp.setattr(decision_cascade, "memory_rows_by_identity_keys", by_identity)
         mp.setattr(search, "handle_memory_search", mem_search)
         mp.setattr(conflicts, "resolve_conflict_floor", floor)
         mp.setattr(decision, "handle_decision_record", decision_record)
@@ -1293,16 +1417,17 @@ async def test_retire_reads_the_extractors_own_record_not_another_writers(monkey
 
 @pytest.mark.asyncio
 async def test_a_hash_in_a_heading_or_in_a_source_uri_is_told_apart(monkeypatch) -> None:
-    world = _World(monkeypatch, [])
-    assert await de.cites_document("o", "knowledge:ns/doc.md#Intro", "ns", "doc.md")
+    def cited(resource_id: str, known: set[str]) -> str | None:
+        parsed = lineage.parse_citation(resource_id)
+        return None if parsed is None else f"{parsed[0]}/{lineage.pick_cited(parsed[1], known)}"
+
+    assert cited("knowledge:ns/doc.md#Intro", {"doc.md"}) == "ns/doc.md"
     # A heading holding `#` still cites this document while no `doc.md#<part>` exists.
-    assert await de.cites_document("o", "knowledge:ns/doc.md#C# bindings", "ns", "doc.md")
-    assert await de.cites_document("o", "knowledge:ns/doc.md#v2#Intro", "ns", "doc.md")
-    world.docs.add("doc.md#v2")
-    assert not await de.cites_document("o", "knowledge:ns/doc.md#v2#Intro", "ns", "doc.md")
-    assert await de.cites_document("o", "knowledge:ns/doc.md#v2#Intro", "ns", "doc.md#v2")
-    assert not await de.cites_document("o", "knowledge:ns/doc.md", "ns", "doc.md")
-    assert not await de.cites_document("o", "knowledge:other/doc.md#Intro", "ns", "doc.md")
+    assert cited("knowledge:ns/doc.md#C# bindings", {"doc.md"}) == "ns/doc.md"
+    assert cited("knowledge:ns/doc.md#v2#Intro", {"doc.md"}) == "ns/doc.md"
+    assert cited("knowledge:ns/doc.md#v2#Intro", {"doc.md", "doc.md#v2"}) == "ns/doc.md#v2"
+    assert cited("knowledge:ns/doc.md", {"doc.md"}) is None
+    assert cited("knowledge:other/doc.md#Intro", {"doc.md"}) == "other/doc.md"
 
 
 @pytest.mark.asyncio
@@ -2139,13 +2264,14 @@ def test_an_error_goes_to_stderr(capsys) -> None:
 
 def test_an_attestation_binding_the_value_of_a_row_with_no_hash_column_freezes_it() -> None:
     from server.core.hashing import sha256_value_json
-    from server.memory.app.decision_extract import _frozen
+    from server.memory.app.decision_extract import _frozen, _Kept
 
     value = "Decided spill."
     bound = sha256_value_json(json.dumps(value))
     row = _row("decision:k", value=value, content_sha256="", verified_by="human:alice")
-    assert _frozen(_Row(**{**vars(row), "verified_sha256": bound}))
-    assert not _frozen(_Row(**{**vars(row), "verified_sha256": "other"}))
+    state = _Kept(1, authors={"decision:k": "worker:knowledge-source-sync"})
+    assert _frozen(_Row(**{**vars(row), "verified_sha256": bound}), {}, state)
+    assert not _frozen(_Row(**{**vars(row), "verified_sha256": "other"}), {}, state)
 
 
 def test_a_list_field_the_model_filled_with_something_else_reads_empty() -> None:
@@ -2644,7 +2770,9 @@ async def test_unreadable_extractor_rows_stop_the_run_before_any_model_call(monk
     async def down(*a: Any, **k: Any) -> Any:
         raise httpx.ConnectError("store down")
 
-    monkeypatch.setattr(de, "list_by_namespace", down)
+    from server.memory.store import decision_sources
+
+    monkeypatch.setattr(decision_sources, "edges_of_documents", down)
     report = await _run()
     assert report.error == "could not read the extractor's rows: failed: ConnectError"
     assert world.prompts == [] and world.recorded == [] and cli.exit_code(report) == 1
@@ -2834,7 +2962,7 @@ async def test_a_captioned_diagram_is_not_sent_and_is_reported_image_only(monkey
     doc = DOC.replace("![diagram](img.png)\n", caption + "\n")
 
     async def knowledge_get(inp):
-        return SimpleNamespace(found=True, content=doc, title="")
+        return _doc(doc)
 
     async def chunks(org, ns, uri):
         return [
@@ -2889,7 +3017,7 @@ async def test_a_long_sections_last_chunk_with_an_image_and_a_short_tail_is_sent
     doc = DOC.replace(BODY, f"{BODY}\n\n{tail}")
 
     async def knowledge_get(inp):
-        return SimpleNamespace(found=True, content=doc, title="")
+        return _doc(doc)
 
     async def chunks(org, ns, uri):
         return [
@@ -2928,7 +3056,7 @@ async def test_a_parent_sections_captioned_picture_is_not_sent(monkeypatch) -> N
     doc = f"# Spilling\n\n{caption}\n\n## Final DISTINCT\n\n{BODY}\n"
 
     async def knowledge_get(inp):
-        return SimpleNamespace(found=True, content=doc, title="")
+        return _doc(doc)
 
     async def chunks(org, ns, uri):
         return [
@@ -2988,7 +3116,7 @@ async def test_a_badge_and_caption_preamble_is_not_sent_and_is_reported(
     doc = f"{badge}\n\n{DOC}"
 
     async def knowledge_get(inp):
-        return SimpleNamespace(found=True, content=doc, title="")
+        return _doc(doc)
 
     async def chunks(org, ns, uri):
         return [
@@ -3018,7 +3146,7 @@ async def test_chunks_stored_with_no_section_path_are_judged_on_their_own_text(
     doc = f"{badge}\n\n{DOC}"
 
     async def knowledge_get(inp):
-        return SimpleNamespace(found=True, content=doc, title="")
+        return _doc(doc)
 
     async def chunks(org, ns, uri):
         # Chunked when no heading was seen: every chunk has the preamble's empty path.
@@ -3147,7 +3275,7 @@ async def test_a_linked_badge_and_caption_preamble_is_not_sent(monkeypatch) -> N
     doc = f"{badge}\n\n{DOC}"
 
     async def knowledge_get(inp):
-        return SimpleNamespace(found=True, content=doc, title="")
+        return _doc(doc)
 
     async def chunks(org, ns, uri):
         return [
@@ -3174,7 +3302,7 @@ async def test_a_headingless_document_of_a_captioned_picture_is_not_sent(
     picture = "![flow](flow.png)\n\nFigure 1: the spill path."
 
     async def knowledge_get(inp):
-        return SimpleNamespace(found=True, content=picture, title="")
+        return _doc(picture)
 
     async def chunks(org, ns, uri):
         return [CorpusChunk(uri, 0, picture, ())]
@@ -3248,7 +3376,7 @@ async def test_a_captioned_picture_in_a_preamble_with_text_is_sent(monkeypatch) 
     doc = f"{picture}\n\n{BODY}\n\n{DOC}"
 
     async def knowledge_get(inp):
-        return SimpleNamespace(found=True, content=doc, title="")
+        return _doc(doc)
 
     async def chunks(org, ns, uri):
         return [CorpusChunk(uri, 0, picture, ()), CorpusChunk(uri, 1, BODY, ())]
@@ -3392,18 +3520,20 @@ def _link_repo(
         seen["writer"].append(ns)
         return await writer(org, ns, key)
 
-    listing = de.list_by_namespace
+    from server.memory.store import decision_sources
 
-    async def list_in(ident, **kw):
-        seen["list"].append(ident.namespace)
-        return await listing(ident, **kw)
+    listing = decision_sources.edges_of_documents
+
+    async def list_in(org, dns, uris, *, namespace=None, ch=None):
+        seen["list"].append(namespace)
+        return await listing(org, dns, uris, namespace=namespace)
 
     monkeypatch.setattr(repo_scope, "repo_trunk", trunk)
     monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: ns in code_namespaces or None)
     monkeypatch.setattr(de, "row_in_scope", may)
     monkeypatch.setattr(code_symbol, "handle_code_symbol", code_symbol_handler)
     monkeypatch.setattr(de, "live_writer_record", writer_in)
-    monkeypatch.setattr(de, "list_by_namespace", list_in)
+    monkeypatch.setattr(decision_sources, "edges_of_documents", list_in)
     return seen
 
 
@@ -3665,6 +3795,27 @@ async def test_a_run_that_would_leave_the_documents_rows_behind_refuses(
     report = await _run(**kw)
     assert report.error == error
     assert world.prompts == [] and world.recorded == [] and world.deletes == []
+
+
+@pytest.mark.parametrize("dry_run", [True, False], ids=["dry run", "apply"])
+@pytest.mark.asyncio
+async def test_a_row_elsewhere_with_no_edge_yet_refuses_the_run_unwritten(
+    monkeypatch, dry_run: bool
+) -> None:
+    """Fails when a dry run sends the caller to --apply over the document's edgeless rows
+    in the other namespace, where --apply refuses too, or when a run writes their edges
+    there, where its rows do not go."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(_key(c), _same_fields(c), namespace=TRUNK, files=[HEADER])
+    world.edges = []  # mined there before lineage
+    _link_repo(monkeypatch, world)
+    report = await _run(dry_run=dry_run, repo="acme/widgets", into="source")
+    assert report.error == (
+        f"this document's decisions are in o/{TRUNK}; run as the run that wrote "
+        "them (with no --repo, or its --repo and --into), or delete them there first"
+    )
+    assert world.edge_writes == [] and world.edge_rewrites == [] and world.prompts == []
 
 
 @pytest.mark.asyncio
@@ -4865,3 +5016,367 @@ async def test_an_unjudged_revise_keeps_source_changed(monkeypatch) -> None:
     assert [r.action for r in report.records] == ["revised"]
     (inp,) = world.recorded
     assert SOURCE_CHANGED in inp.tags
+
+
+# ------------------------------------------------------------------ lineage edges
+
+
+@pytest.mark.asyncio
+async def test_a_written_row_gets_one_live_edge_with_the_candidates_quotes(monkeypatch) -> None:
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.keep_written = True
+    world.edges = []  # nothing stored yet
+    report = await _run()
+    assert [r.action for r in report.records] == ["written"]
+    (edge,) = world.edge_writes
+    assert edge.key == ("ns", de.EXTRACTOR_AGENT, "-", "-", _key(c))
+    assert (edge.doc_namespace, edge.source_uri, edge.section) == ("ns", "doc.md", SECTION)
+    assert edge.state == "live" and edge.cause == "" and edge.doc_revision == 3
+    assert edge.doc_user_id == "u" and edge.judged_version == 9
+    assert edge.quotes[0].text == "We spill into sorted runs like ORDER BY."
+    assert edge.outcome_quote_sha256 == lineage.quote_sha256(edge.quotes[0].text)
+    assert all(q.char_start is None and q.char_end is None for q in edge.quotes)
+    assert world.edge_rewrites == []
+
+
+@pytest.mark.asyncio
+async def test_a_revised_row_rewrites_its_edge_over_the_version_read(monkeypatch) -> None:
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(_key(c), _same_fields(c) | {"reasoning": "We spill like ORDER BY does."})
+    report = await _run()
+    assert [r.action for r in report.records] == ["revised"]
+    ((edge, over),) = world.edge_rewrites
+    assert over == 1 and edge.memory_id == f"id-{_key(c)}-{de.EXTRACTOR_AGENT}"
+    assert edge.quotes and edge.state == "live" and world.edge_writes == []
+
+
+@pytest.mark.asyncio
+async def test_an_unchanged_row_whose_edge_says_the_same_writes_none(monkeypatch) -> None:
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(_key(c), _same_fields(c), files=[HEADER])
+    await _run()
+    ((edge, _over),) = world.edge_rewrites
+    world.edges = [replace(edge, version=2)]
+    world.edge_rewrites.clear()
+    report = await _run()
+    assert [r.action for r in report.records] == ["unchanged"]
+    assert world.edge_rewrites == [] and world.edge_writes == []
+
+
+@pytest.mark.asyncio
+async def test_a_run_with_no_edge_to_write_settles_when_writes_stop_after_its_candidates(
+    monkeypatch,
+) -> None:
+    """Fails when the edge step asks `may_write` with no edge to write: a sync run whose
+    lease ends after its last candidate reads as stopped, and the sync mines its
+    document again with a full model run."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(_key(c), _same_fields(c), files=[HEADER])
+    await _run()
+    ((edge, _over),) = world.edge_rewrites
+    world.edges = [replace(edge, version=2)]
+    world.edge_rewrites.clear()
+    answers = [True]
+    report = await _run(may_write=lambda: answers.pop(0) if answers else False)
+    assert [r.action for r in report.records] == ["unchanged"]
+    assert not report.write_stopped and report.error == "" and world.edge_rewrites == []
+
+
+@pytest.mark.asyncio
+async def test_an_edge_is_not_written_once_writes_stop(monkeypatch) -> None:
+    """Fails when the edge step writes after `may_write` said no."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(_key(c), _same_fields(c) | {"reasoning": "We spill like ORDER BY does."})
+    answers = [True]
+    report = await _run(may_write=lambda: answers.pop(0) if answers else False)
+    assert [r.action for r in report.records] == ["revised"]
+    assert report.write_stopped and world.edge_rewrites == [] and world.edge_writes == []
+
+
+@pytest.mark.asyncio
+async def test_a_row_whose_own_edge_is_at_another_document_is_the_runs_own(
+    monkeypatch,
+) -> None:
+    """Fails when the run's backfill counts an own edge at any document: a row revised
+    from this document whose edge write here failed keeps only its edge at the document
+    it was mined from before, and the run reads it as another writer's."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(_key(c), _same_fields(c) | {"reasoning": "We spill like ORDER BY does."})
+    (row,) = world.rows
+    world.edges = [_edge(row, "first.md")]
+    report = await _run()
+    assert world.unbacked_reads == [("ns", ("ns", "doc.md"))]
+    assert [r.action for r in report.records] == ["revised"]
+    (backfilled,) = world.edge_writes
+    assert (backfilled.source_uri, backfilled.quotes) == ("doc.md", ())
+    ((rewritten, _over),) = world.edge_rewrites
+    assert rewritten.source_uri == "doc.md" and rewritten.quotes
+
+
+@pytest.mark.asyncio
+async def test_a_retired_row_drops_its_live_edge(monkeypatch) -> None:
+    world = _World(monkeypatch, [])
+    world.record("decision:old", {"reasoning": "gone"})
+    world.gone_keys = {"decision:old"}
+    report = await _run()
+    assert report.retired == ["decision:old"]
+    (dropped,) = world.edge_drops
+    assert dropped.key[4] == "decision:old" and dropped.state == "live"
+
+
+@pytest.mark.asyncio
+async def test_a_row_whose_author_is_not_read_is_neither_revised_nor_deleted(monkeypatch) -> None:
+    world = _World(monkeypatch, [])
+    world.record("decision:old", {"reasoning": "gone"})
+    world.gone_keys = {"decision:old"}
+    world.authors = {"decision:old": None}
+    report = await _run()
+    assert report.retired == [] and world.deletes == [] and world.edge_drops == []
+
+
+@pytest.mark.asyncio
+async def test_a_row_edited_by_a_person_is_flagged_as_edited(monkeypatch) -> None:
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(_key(c), _same_fields(c) | {"reasoning": "We spill like ORDER BY does."})
+    world.authors = {_key(c): "human:ana"}
+    report = await _run()
+    (rec,) = report.records
+    assert rec.action == "flagged" and rec.note.startswith("edited since it was extracted")
+    assert world.recorded == []
+
+
+@pytest.mark.parametrize(
+    ("reasoning", "action"),
+    [("We keep a hash set.", "flagged"), (None, "outcome_known")],
+    ids=["no longer stated", "only its fields changed"],
+)
+@pytest.mark.asyncio
+async def test_a_row_whose_outcome_a_person_recorded_reads_by_its_outcome(
+    monkeypatch, reasoning: str | None, action: str
+) -> None:
+    """Fails when a row whose outcome a person recorded, which makes that person the
+    author of its text, reads as edited: the run would print a body whose re-record drops
+    the outcome."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    fields = {**_same_fields(c), "realized_outcome": "it held"}
+    world.record(
+        _key(c),
+        fields | ({"reasoning": reasoning} if reasoning else {}),
+        files=[] if reasoning is None else [HEADER],
+        tags=["decision", "decision:outcome-known"],
+    )
+    world.authors = {_key(c): "human:ana"}
+    report = await _run()
+    (rec,) = report.records
+    assert rec.action == action
+    assert rec.note.startswith("its outcome is recorded; re-recording would lose it")
+    assert world.recorded == []
+
+
+@pytest.mark.asyncio
+async def test_a_restored_row_carrying_the_outcome_tag_without_an_outcome_stays_frozen(
+    monkeypatch,
+) -> None:
+    """Fails when an outcome tag the record does not back hides the restored reason."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(
+        _key(c),
+        _same_fields(c) | {"reasoning": "We keep a hash set."},
+        files=[HEADER],
+        tags=["decision", "decision:outcome-known"],
+    )
+    (row,) = world.rows
+    world.edges = [_edge(row, state="kept", kept_by="restored", cause="deleted")]
+    report = await _run()
+    (rec,) = report.records
+    assert rec.action == "flagged" and rec.note.startswith("restored by a person")
+    assert world.recorded == []
+
+
+@pytest.mark.asyncio
+async def test_a_row_an_older_build_mined_is_revised_as_the_runs_own(monkeypatch) -> None:
+    """Fails when a row citing the document with no edge of its own reads as another
+    writer's (the document's change would never reach it) instead of getting its edge
+    before the run reads its rows."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(_key(c), _same_fields(c) | {"reasoning": "We spill like ORDER BY does."})
+    world.record("decision:old", {"reasoning": "gone"})
+    world.gone_keys = {"decision:old"}
+    world.edges = []  # mined before lineage
+    report = await _run()
+    assert world.unbacked_reads == [("ns", ("ns", "doc.md"))]
+    assert [r.action for r in report.records] == ["revised"] and report.retired == ["decision:old"]
+    backfilled = [e for e in world.edge_writes if e.quotes == ()]
+    assert sorted(e.key[4] for e in backfilled) == sorted([_key(c), "decision:old"])
+    ((edge, _over),) = world.edge_rewrites
+    assert edge.key[4] == _key(c) and edge.quotes
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_stops_at_a_row_with_no_edge(monkeypatch) -> None:
+    """Fails when a dry run writes an edge, or reads the document past a row it would
+    take for another writer's."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(_key(c), _same_fields(c))
+    world.edges = []
+    report = await _run(dry_run=True)
+    assert "have no lineage edge yet" in report.error and "--apply" in report.error
+    assert world.edge_writes == [] and world.prompts == []
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_goes_on_past_a_row_no_backfill_gives_an_edge(monkeypatch) -> None:
+    """Fails when a dry run stops for good at a row whose address holds an earlier
+    incarnation's erasure-stamped edge, which neither --apply nor the lineage worker
+    replaces."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(_key(c), _same_fields(c), memory_id="m2")
+    (row,) = world.rows
+    world.edges = [_edge(row, memory_id="m1", cause="erasure")]
+    report = await _run(dry_run=True)
+    assert report.error == "" and world.prompts
+    assert world.edge_writes == [] and world.edge_rewrites == []
+
+
+@pytest.mark.asyncio
+async def test_the_edges_are_read_back_sequentially_after_the_backfill(monkeypatch) -> None:
+    """Fails when the run reads its rows' edges without sequential consistency right after
+    the backfill wrote them: on a replicated ClickHouse the read can miss them, and the
+    rows an older build mined would read as another writer's."""
+    from server.core.ch import sequential_reads_active
+    from server.memory.store import decision_sources
+
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(_key(c), _same_fields(c) | {"reasoning": "We spill like ORDER BY does."})
+    world.edges = []  # mined before lineage
+    real = decision_sources.edges_of_documents
+    sequential: list[bool] = []
+
+    async def read(*a: Any, **kw: Any) -> Any:
+        sequential.append(sequential_reads_active())
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(decision_sources, "edges_of_documents", read)
+    report = await _run()
+    assert len(world.edge_writes) == 1 and world.edge_writes[0].quotes == ()
+    assert sequential and all(sequential)
+    assert [r.action for r in report.records] == ["revised"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_edge_write_is_no_refusal(monkeypatch) -> None:
+    """Fails when an edge the run could not write counts as a refused write, which makes
+    the sync mine the document again with a full model run that cannot repair it."""
+    from server.knowledge.app.source_sync import _counts_as_try
+    from server.memory.store import decision_sources
+
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.keep_written = True
+    world.edges = []
+
+    async def down(*a: Any, **kw: Any) -> None:
+        raise TimeoutError("edges down")
+
+    monkeypatch.setattr(decision_sources, "edges_of_decisions", down)
+    report = await _run()
+    assert [r.action for r in report.records] == ["written"] and report.refused == []
+    assert report.edges_unwritten == [f"{_key(c)}: failed: TimeoutError"]
+    assert not _counts_as_try(report)
+
+
+@pytest.mark.asyncio
+async def test_the_runs_edges_are_one_read_and_one_insert(monkeypatch) -> None:
+    """Fails when the edges of the rows a run wrote are read or inserted row by row."""
+    from server.memory.store import decision_sources
+
+    cands = [
+        _candidate(),
+        _candidate(scenario="how the merge reads its runs", outcome="merge runs by key"),
+    ]
+    world = _World(monkeypatch, cands)
+    world.keep_written = True
+    world.edges = []
+    reads: list[int] = []
+    real = decision_sources.edges_of_decisions
+
+    async def counted(org: str, keys: Any, **kw: Any) -> Any:
+        reads.append(len(keys))
+        return await real(org, keys, **kw)
+
+    monkeypatch.setattr(decision_sources, "edges_of_decisions", counted)
+    report = await _run()
+    assert [r.action for r in report.records] == ["written", "written"]
+    assert reads == [2] and len(world.edge_writes) == 2
+
+
+@pytest.mark.asyncio
+async def test_an_earlier_incarnations_edge_at_this_document_is_not_the_rows(monkeypatch) -> None:
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.docs.add("other.md")
+    world.record(
+        _key(c),
+        _same_fields(c) | {"reasoning": "We spill like ORDER BY does."},
+        memory_id="m2",
+        source_resource_id="knowledge:ns/other.md#Intro",
+    )
+    (row,) = world.rows
+    earlier = _edge(row, memory_id="m1", state="retired", cause="deleted", section="Intro")
+    world.edges = [earlier]
+    own, error = await de._read_own(
+        "o", de.Target("ns", "ns", "ns"), "doc.md", lin := de._Lineage(), dry_run=False
+    )
+    assert own == [] and error == "" and lin.edges == {}
+    assert not await de._rows_elsewhere("o", "ns", "ns", "doc.md")
+    report = await _run()
+    assert [r.action for r in report.records] == ["not_ours"]
+    assert world.updates == [] and world.deletes == [] and report.retired == []
+
+
+@pytest.mark.parametrize(
+    ("edge_state", "tombstoned", "refused"),
+    [
+        ("retired", True, False),
+        ("deleted", True, False),
+        ("kept", True, False),
+        ("live", False, True),
+        ("deleted", False, True),
+    ],
+    ids=[
+        "retired, row gone",
+        "deleted, row gone",
+        "kept, row deleted by a person",
+        "live",
+        "deleted, row mined again with no edge",
+    ],
+)
+@pytest.mark.asyncio
+async def test_rows_elsewhere_are_live_rows_of_their_own_edges(
+    monkeypatch, edge_state: str, tombstoned: bool, refused: bool
+) -> None:
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    gone = {"tombstoned_at": "2026-01-01"} if tombstoned else {}
+    world.record(_key(c), _same_fields(c), namespace=TRUNK, files=[HEADER], **gone)
+    (row,) = world.rows
+    world.edges = [_edge(row, state=edge_state)]
+    _link_repo(monkeypatch, world)
+    report = await _run(repo="acme/widgets", into="source")
+    if refused:
+        assert report.error.endswith("or delete them there first")
+    else:
+        assert "delete them there first" not in report.error

@@ -1,0 +1,388 @@
+"""The lineage worker's pass (docs/architecture/decision-lineage.md): for each namespace
+holding mined decisions, the backfill gives each standing extractor row that has no edge
+of its own one, so a row an older build wrote, or one written while its edge failed, is
+read through its lineage like any other.
+
+A pass visits the namespaces that hold edges and those a discovery read found holding
+extractor rows, in key order from the cursor the worker supervisor stores, so a pass cut
+by its deadline continues where it stopped. A namespace is backfilled only when its write
+mark moved, its last run stopped at its row bound, or six hours went by: a quiet
+namespace costs no statement. One namespace's turn runs under its lease, and every write
+is an edge, never a memory row."""
+
+from __future__ import annotations
+
+import bisect
+import itertools
+import json
+import logging
+import time
+import uuid
+from collections import Counter, OrderedDict
+from collections.abc import Collection, Mapping, Sequence
+from contextvars import ContextVar
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any, Final, NamedTuple
+
+from server.core import leases, namespace_write_marks, org_registry
+from server.core.ch import own_write_reads
+from server.knowledge.domain.sources import json_object
+from server.memory.app import decision_lineage
+from server.memory.domain.lineage import (
+    DECIDABLE_STATUSES,
+    EXTRACTOR_AGENT,
+    LineageEdge,
+    MemoryKey,
+    cited_section,
+    item_time_of,
+    item_type_of,
+    origin_of,
+    source_name_of,
+)
+from server.memory.domain.trust import row_content_sha256
+from server.memory.store import decision_sources as store
+from server.memory.store import memory_rows_by_identity_keys
+from server.workers import pass_context
+from server.workers.status import record_pass, set_worker_identity
+
+log = logging.getLogger(__name__)
+
+WORKER: Final = "decision_cascade"
+# not a setting: pass bounds
+ROWS_PER_NAMESPACE: Final = 2000
+BACKFILL_BATCH: Final = 500
+DISCOVERY_EVERY: Final = timedelta(hours=6)
+DISCOVERY_RETRY: Final = timedelta(minutes=30)  # after a failed discovery
+FORCED_SWEEP_EVERY: Final = timedelta(hours=6)
+STOP_SHARE: Final = 0.8  # no namespace starts past 80% of the deadline
+NAMESPACE_LEASE_TTL_S: Final = 120
+SEEN_MAX: Final = 20000  # not a setting: the process memory bound of _SEEN
+# The counts a pass's status row keeps (server.workers.status.PUBLIC_COUNTS).
+PUBLIC: Final = frozenset({"retired", "deleted", "kept", "backfilled", "namespaces"})
+
+
+@dataclass(slots=True)
+class _Seen:
+    """What this process last did in a namespace; losing it costs one extra backfill."""
+
+    mark: datetime | None = None  # the write mark at the last backfill
+    backfilled_at: float = 0.0
+    backfill_behind: bool = False  # the last backfill stopped at ROWS_PER_NAMESPACE
+    backfill_after: str = ""  # the last key that run read, where the next one starts
+
+
+_SEEN: OrderedDict[tuple[str, str], _Seen] = OrderedDict()  # LRU, at most SEEN_MAX
+_DISCOVERED: set[tuple[str, str]] = set()  # the last good discovery
+_discovered_here = False
+# The pass an edge was written by, and the keys whose unparsable citation it logged.
+_PASS_ID: ContextVar[str] = ContextVar("decision_cascade_pass_id", default="")
+_UNPARSABLE: ContextVar[set[tuple[str, str]] | None] = ContextVar(
+    "decision_cascade_unparsable", default=None
+)
+
+
+class Backfill(NamedTuple):
+    read: int  # the keys the run read
+    written: int  # the edges it wrote or rewrote
+    after: str  # the last key it read
+
+
+async def run(worker: str = WORKER) -> dict[str, Any]:
+    """One pass; its outcome counts the edges backfilled and the namespaces reached."""
+    from server.workers.registry import pass_deadline_seconds
+
+    with record_pass(worker) as rec:
+        started = time.monotonic()
+        deadline = pass_deadline_seconds(worker)
+        refused = await org_registry.work_refused()
+        if refused is None:  # a shut cell gate: nothing may be taken
+            pass_context.mark_idle()
+            rec.outcome = {"idle": "cell_gate"}
+            return rec.outcome
+        _PASS_ID.set(uuid.uuid4().hex)
+        _UNPARSABLE.set(set())
+        # {"discovered_at": epoch, "retry_at": epoch, "after": [org, namespace]}: under
+        # 512 characters, an org and a namespace being at most 128 each.
+        cursor = json_object(pass_context.resume_cursor())
+        namespaces = await _namespaces(refused, cursor)
+        order = sorted(namespaces)
+        after = _after(cursor)
+        start = bisect.bisect_right(order, after) if after else 0
+        ring = order[start:] + order[:start]
+        counts: Counter[str] = Counter()
+        marks: dict[str, dict[str, datetime]] = {}
+        finished = True
+        for org, ns in ring:
+            pass_context.check_stop()
+            if time.monotonic() - started > STOP_SHARE * deadline:
+                pass_context.mark_behind()
+                finished = False
+                break
+            if org not in marks:
+                marks[org] = await _write_marks(org, [n for o, n in ring if o == org])
+            await sweep_namespace(org, ns, counts, refused, mark=marks[org].get(ns))
+            cursor["after"] = [org, ns]
+            pass_context.set_cursor(json.dumps(cursor))
+        if finished:
+            cursor.pop("after", None)
+        pass_context.set_cursor(json.dumps(cursor))
+        pass_context.public_counts(**{k: n for k, n in counts.items() if k in PUBLIC})
+        rec.outcome = dict(counts)
+        return rec.outcome
+
+
+async def _namespaces(refused: Collection[str], cursor: dict[str, Any]) -> set[tuple[str, str]]:
+    """The (org, namespace) pairs holding edges, with those the last good discovery found
+    holding extractor rows. Discovery runs at a process's first pass and every
+    DISCOVERY_EVERY; a failed one keeps the pairs found before and is retried after
+    DISCOVERY_RETRY. Updates `cursor`'s `discovered_at` and `retry_at`."""
+    global _discovered_here
+    found = set(await store.edge_namespaces(refused=refused))
+    now = time.time()
+    due = not _discovered_here or _epoch(cursor.get("discovered_at")) + _s(DISCOVERY_EVERY) <= now
+    if due and _epoch(cursor.get("retry_at")) <= now:
+        try:
+            discovered = await store.extractor_namespaces(refused=refused)
+        except Exception as e:  # noqa: BLE001 — a failed discovery keeps the namespaces found before
+            pass_context.note_failure(e, "discovery")
+            cursor["retry_at"] = int(now + _s(DISCOVERY_RETRY))
+        else:
+            _DISCOVERED.clear()
+            _DISCOVERED.update(discovered)
+            _discovered_here = True
+            cursor["discovered_at"] = int(now)
+            cursor.pop("retry_at", None)
+    return found | _DISCOVERED
+
+
+def _s(span: timedelta) -> float:
+    return span.total_seconds()
+
+
+def _epoch(raw: Any) -> float:
+    """A stored epoch second; 0 for anything else (a cursor an operator edited)."""
+    return float(raw) if type(raw) in (int, float) else 0.0
+
+
+def _after(cursor: Mapping[str, Any]) -> tuple[str, str] | None:
+    raw = cursor.get("after")
+    if isinstance(raw, list) and len(raw) == 2 and all(isinstance(p, str) for p in raw):
+        return (raw[0], raw[1])
+    return None
+
+
+async def _write_marks(org: str, namespaces: list[str]) -> dict[str, datetime]:
+    """namespace → its last write (`namespace_write_marks.last_writes`, this process's
+    unflushed marks folded in), raised to the org-wide mark, which every writing process
+    moves when it starts."""
+    got = await namespace_write_marks.last_writes(org, namespaces)
+    floor = got.get(namespace_write_marks.ORG_WIDE)
+    marks: dict[str, datetime] = {}
+    for ns in namespaces:
+        times = [t for t in (got.get(ns), floor) if t is not None]
+        if times:
+            marks[ns] = max(times)
+    return marks
+
+
+def _backfill_due(seen: _Seen | None, mark: datetime | None) -> bool:
+    """Never backfilled here, its write mark moved, its last run stopped at the row
+    bound, or the forced interval went by."""
+    return (
+        seen is None
+        or seen.backfill_behind
+        or mark != seen.mark
+        or time.time() - seen.backfilled_at >= _s(FORCED_SWEEP_EVERY)
+    )
+
+
+def _remember(key: tuple[str, str], entry: _Seen) -> None:
+    _SEEN[key] = entry
+    _SEEN.move_to_end(key)
+    while len(_SEEN) > SEEN_MAX:
+        _SEEN.popitem(last=False)
+
+
+async def sweep_namespace(
+    org: str,
+    namespace: str,
+    counts: Counter[str],
+    refused: Collection[str] | None,
+    *,
+    mark: datetime | None = None,
+) -> None:
+    """One namespace's turn: the backfill when it is due, under the namespace's lease.
+    A namespace another holder keeps is left to it; a failure is noted and retried at
+    the next pass."""
+    if not org_registry.takes_work(org, refused):
+        return
+    seen = _SEEN.get((org, namespace))
+    if not _backfill_due(seen, mark):
+        return  # no lease, no statement
+    set_worker_identity(WORKER, org=org, namespace=namespace)
+    try:
+        async with leases.cluster_lease(f"{WORKER}:{org}:{namespace}", ttl_s=NAMESPACE_LEASE_TTL_S):
+            entry = seen or _Seen()
+            start = entry.backfill_after if entry.backfill_behind else ""
+            done = await backfill_namespace(org, namespace, after=start)
+            counts["backfilled"] += done.written
+            entry.mark, entry.backfilled_at = mark, time.time()
+            entry.backfill_behind = done.read >= ROWS_PER_NAMESPACE
+            entry.backfill_after = done.after if entry.backfill_behind else ""
+            _remember((org, namespace), entry)
+            counts["namespaces"] += 1
+    except leases.LeaseBusy:
+        return
+    except Exception as e:  # noqa: BLE001 — one namespace's failure must not stop the others
+        log.warning("%s: %s/%s failed: %s", WORKER, org, namespace, e)
+        pass_context.note_failure(e, "namespace")  # not remembered: retried next pass
+
+
+async def backfill_namespace(org: str, namespace: str, *, after: str = "") -> Backfill:
+    """Own edges for the namespace's standing extractor rows that have none, at most
+    ROWS_PER_NAMESPACE rows after key `after`; running it twice writes the same edges.
+
+    The edge of a row whose document is live is `live`. The edge of a served row whose
+    document is gone is `kept` when the row is frozen (cause `unknown`, so the cascade
+    infers it), else `live`; a row whose author is not read gets none this run. An edge
+    an earlier incarnation left at the cited address is rewritten over the version read,
+    unless it is refused or erasure-marked."""
+    read = written = 0
+    while read < ROWS_PER_NAMESPACE:
+        pass_context.check_stop()
+        keys = await store.unbacked_keys(org, namespace, BACKFILL_BATCH, after=after)
+        if not keys:
+            break
+        after = keys[-1]
+        read += len(keys)
+        written += await _backfill_batch(org, namespace, keys)
+        if len(keys) < BACKFILL_BATCH:
+            break
+    return Backfill(read, written, after)
+
+
+async def backfill_cited(
+    org: str, namespace: str, doc: decision_lineage.DocRef, *, dry_run: bool = False
+) -> int:
+    """Own edges at the document `doc` for the namespace's standing extractor rows whose
+    citation names it and that have none there, at most ROWS_PER_NAMESPACE; the edges
+    written, or with `dry_run` the edges it would write, writing none. A row whose
+    citation resolves to a longer address (a heading holding a `#`) is that document's,
+    left to the pass. The extractor runs it before it reads its rows on the document, so
+    a row an older build mined there, or one whose edge write failed, is read as its own
+    before a pass reaches the namespace."""
+    keys = await store.unbacked_keys(org, namespace, ROWS_PER_NAMESPACE, doc=doc)
+    written = 0
+    for part in itertools.batched(keys, BACKFILL_BATCH):
+        written += await _backfill_batch(org, namespace, part, dry_run=dry_run, doc=doc)
+    return written
+
+
+async def _backfill_batch(
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    dry_run: bool = False,
+    doc: decision_lineage.DocRef | None = None,
+) -> int:
+    """The edges written for `keys`' rows (those citing `doc` alone, when given), or with
+    `dry_run` the edges it would write."""
+    mkeys: list[MemoryKey] = [(namespace, EXTRACTOR_AGENT, "-", "-", k) for k in keys]
+    found = await memory_rows_by_identity_keys([(org, *k) for k in mkeys], sequential=True)
+    cited, heads = await decision_lineage.cited_heads(org, list(found.values()))
+    rows = [r for r in found.values() if doc is None or cited.get(r.memory_key) == doc]
+    # A new edge is written at the time its absence was read: an edge the extractor
+    # writes for the row since (with its quotes) outranks it under FINAL. The read is
+    # sequential, so one it wrote before, perhaps through another replica, is seen here
+    # and never written over by an edge without its quotes.
+    read_at = time.time_ns()
+    with own_write_reads():
+        stored = await store.edges_of_decisions(
+            org, [decision_lineage.memory_key_of(r) for r in rows]
+        )
+    authors = await store.content_authors(
+        org,
+        namespace,
+        [
+            (r.memory_key, row_content_sha256(r))
+            for r in rows
+            if r.status in DECIDABLE_STATUSES and _gone(heads, cited.get(r.memory_key))
+        ],
+    )
+    pass_id = _PASS_ID.get()
+    edges: list[LineageEdge] = []
+    rewrites: list[tuple[LineageEdge, int]] = []
+    for row in rows:
+        ref = cited.get(row.memory_key)
+        if ref is None:
+            _log_unparsable(org, row.memory_key)  # never an edge
+            continue
+        doc_ns, uri = ref
+        head = heads.get(ref)
+        state, kept_by = "live", ""
+        # A standing row that is not served stays live; the cascade judges it.
+        if _gone(heads, ref) and row.status in DECIDABLE_STATUSES:
+            author = authors.get(row.memory_key)
+            if author is None:
+                continue  # unknown author: no edge this run
+            kept_by = decision_lineage.frozen_by(row, None, content_author=author)
+            state = "kept" if kept_by else "live"
+        md: Mapping[str, Any] = head.metadata if head is not None else {}
+        edge = LineageEdge(
+            org=org,
+            key=decision_lineage.memory_key_of(row),
+            doc_namespace=doc_ns,
+            source_uri=uri,
+            memory_id=row.memory_id,
+            section=cited_section(row.source_resource_id, doc_ns, uri),
+            doc_revision=0,
+            origin=origin_of(md),
+            item_type=item_type_of(md),
+            item_time=item_time_of(md),
+            quotes=(),
+            outcome_quote_sha256="",
+            check_flags=(),
+            state=state,
+            cause="unknown" if state == "kept" else "",
+            kept_by=kept_by,
+            pass_id=pass_id,
+            source_name=source_name_of(head.tags if head is not None else ()),
+            judged_version=0,
+            doc_user_id=head.user_id if head is not None else "",
+        )
+        at = decision_lineage.stored_at(stored.get(edge.key, ()), ref)
+        if at is None:
+            edges.append(edge)
+        elif at.memory_id != row.memory_id and decision_lineage.replaceable(at):
+            # An earlier incarnation's edge at the cited address: rewritten over the
+            # version read, never written over, so a scrub stamped since stays.
+            rewrites.append((edge, at.version))
+        # A refused or erasure-marked edge stays, and the key is answered again next run;
+        # the row's own edge here means another writer recorded it since the key read.
+    if dry_run:
+        return len(edges) + len(rewrites)
+    await store.write_edges(edges, version=read_at)
+    landed = 0
+    for edge, over in rewrites:
+        landed += await store.rewrite_edge(edge, over=over)  # False: rewritten since the read
+    return len(edges) + landed
+
+
+def _gone(heads: Mapping[tuple[str, str], Any], ref: tuple[str, str] | None) -> bool:
+    """The cited document has no head, or a deleted one."""
+    if ref is None:
+        return False
+    head = heads.get(ref)
+    return head is None or bool(head.deleted)
+
+
+def _log_unparsable(org: str, key: str) -> None:
+    """Warn once per pass for each key whose citation names no document; never its text."""
+    logged = _UNPARSABLE.get()
+    if logged is not None:
+        if (org, key) in logged:
+            return
+        logged.add((org, key))
+    log.warning("%s: decision %s cites no document it can parse", WORKER, key)

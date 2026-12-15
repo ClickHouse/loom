@@ -296,6 +296,7 @@ def test_the_journal_files() -> None:
         "242_document_drafts.sql",
         "243_run_intents.sql",
         "244_legal_holds.sql",
+        "245_decision_sources.sql",
     ]
 
 

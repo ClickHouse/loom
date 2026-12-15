@@ -229,6 +229,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `corrections` | `ReplacingMergeTree(version)` | `(org, namespace, correction_id)` |  |  |  |
 | `dataset_rows` | `MergeTree` | `(org, namespace, dataset_id, snapshot_id, row_id)` |  |  |  |
 | `datasets` | `ReplacingMergeTree(version)` | `(org, namespace, source_uri, dataset_id, doc_version)` |  |  |  |
+| `decision_sources` | `ReplacingMergeTree(version)` | `(org, namespace, agent, user_id, session_id, memory_key, doc_namespace, source_uri)` |  |  | 2 skip index (bloom_filter) |
 | `delete_version_checks` | `ReplacingMergeTree(updated_at)` | `(org, namespace, agent, user_id, session_id, memory_key, tombstone)` |  | `created_at + toIntervalDay(30)` |  |
 | `deployment_config` | `ReplacingMergeTree(version)` | `name` |  |  |  |
 | `derived_facts` | `MergeTree` | `(org, namespace, subject, predicate, category)` | `toYYYYMM(created_at)` |  |  |

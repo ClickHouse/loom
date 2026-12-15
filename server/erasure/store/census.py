@@ -34,6 +34,7 @@ from server.erasure.store.predicates import (
     DECISION_PERSON,
     DOCUMENT_PERSON,
     DRAFT_PERSON,
+    EDGE_NS_EQ,
     HOOK_CALLER_UP_TO,
     LABEL_ACTOR,
     MISS_ASKER,
@@ -51,6 +52,7 @@ from server.erasure.store.predicates import (
     USER_CHUNKS,
     USER_COMMUNITY_ROWS,
     USER_CONFLICT_RECORD_IDS,
+    USER_DOC_EDGES,
     USER_GRAPH_KEYS,
     USER_LIVE_SEARCH_NAMESPACES,
     USER_MEMORY_KEYS,
@@ -649,6 +651,18 @@ _CENSUS: tuple[Substrate, ...] = (
         "documents.tombstone",
     ),
     Substrate("loom.document_blobs", None, "documents.tombstone", None),
+    # Lineage edges of mined decisions: quotes are document text. Every row of the scope
+    # counts. In the user scope the edges holding text of the user's documents count:
+    # every edge is the extractor's (`user_id` '-'), so the user is found by
+    # `doc_user_id` or through the documents; the scrub step stamps them
+    # `cause = 'erasure'` with no text, and leaves the decision rows as they are.
+    Substrate(
+        "loom.decision_sources",
+        user_pred=USER_DOC_EDGES,
+        ns_step="decision_sources.delete",
+        user_step="decision_sources.scrub",
+        ns_pred=EDGE_NS_EQ,
+    ),
     # What Loom derives from a document's text: its sections, frontmatter properties and
     # anchor warnings, and one row per anchor with the declaration as written. A user's
     # keys go whole, so every version counts.

@@ -320,6 +320,31 @@ async def known_uris(
     return set(await _newest(org, namespace, source_uris, True, ch, _SOURCE_VERSION))
 
 
+# What a reader that compares a stored reference with a document's head selects: no
+# title and no text.
+_HEAD_FACTS = (
+    "source_uri",
+    "version",
+    "superseded_at",
+    "user_id",
+    "doc_id",
+    "revision",
+    "metadata",
+    "tags",
+    "blob_path",
+    "artifact_sha256",
+)
+
+
+async def head_facts(
+    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """Each source's newest row as `get_many_by_uris` finds it, deleted and user-owned ones
+    included, `_HEAD_FACTS` only. Under the Postgres authority the newer of the head and
+    the ClickHouse row (`_newest`)."""
+    return await _newest(org, namespace, source_uris, True, ch, _HEAD_FACTS)
+
+
 _SOURCE_METADATA = (
     "source_uri",
     "version",

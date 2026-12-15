@@ -1,0 +1,242 @@
+"""In-process steps of the lineage integration tests: a document written as a person or a
+shared one, its decisions mined with the fake model, which answers one decision per section
+of two sentences or more (`server/llm/fake.py`), the lineage worker's backfill, and the
+rows and edges as ClickHouse holds them.
+
+Every call runs on the test's event loop with this process's ClickHouse client connected
+(the `lineage` fixture of each test module). Under the Postgres authority the steps that
+read ClickHouse's copy of memory (the backfill, the extractor's read of rows with no edge,
+`rows`) first wait until it holds every revision the namespace committed."""
+
+from __future__ import annotations
+
+import contextlib
+import time
+from collections.abc import Iterator
+from typing import TYPE_CHECKING, Any
+
+from server.memory.domain.lineage import EXTRACTOR_AGENT
+
+if TYPE_CHECKING:
+    from server.memory.app.decision_extract import ExtractReport
+
+# Two sections of two sentences each: the fake model mines one decision from each.
+DOC = (
+    "# Storage\n\n"
+    "## Page reads\n\n"
+    "Readers fetch one page of rows at a time. "
+    "A whole-table read would hold every row of a large table in memory.\n\n"
+    "## Retries\n\n"
+    "Writes retry three times with backoff. "
+    "A fourth failure is returned to the caller so it can decide.\n"
+)
+
+
+@contextlib.contextmanager
+def as_person(org: str, namespaces: list[str], subject: str, user_id: str = "") -> Iterator[None]:
+    """Run the block with a person's token for `subject` (its actor `human:<subject>`),
+    whose end user is `user_id`: a document it writes belongs to that user."""
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+
+    set_current_auth(
+        AuthInfo(
+            subject=subject,
+            org=org,
+            namespaces=tuple(namespaces),
+            roles=(Role.WRITER,),
+            is_service_account=False,
+            read_user_id=user_id,
+        )
+    )
+    try:
+        yield
+    finally:
+        set_current_auth(None)
+
+
+async def add(org: str, namespace: str, uri: str, content: str = DOC) -> int:
+    """Write the document; its revision."""
+    from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
+    from server.knowledge.app.writes import handle_knowledge_upsert
+
+    out = await handle_knowledge_upsert(
+        KnowledgeUpsertInput(org=org, namespace=namespace, source_uri=uri, content=content)
+    )
+    assert out.written, out
+    return int(out.revision)
+
+
+async def delete(org: str, namespace: str, uri: str) -> None:
+    from server.knowledge.api.models_knowledge import KnowledgeDeleteInput
+    from server.knowledge.app.writes import handle_knowledge_delete
+
+    await handle_knowledge_delete(
+        KnowledgeDeleteInput(org=org, namespace=namespace, source_uri=uri)
+    )
+
+
+async def projected(org: str, namespace: str) -> None:
+    """Under the Postgres authority, return once ClickHouse holds the memory row of every
+    revision the namespace committed, publishing what a writer left as an admission does;
+    under ClickHouse at once."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return
+    from server.memory.app import pg_admission
+    from server.memory.store import pg_memory
+    from tests.integration._publisher_wait import publisher_wait_s
+
+    _generations, current = await pg_memory.capture(org, namespace)
+    deadline = time.monotonic() + publisher_wait_s()
+    await pg_admission.wait_searchable(org, namespace, current, deadline=deadline)
+
+
+async def extract(org: str, namespace: str, uri: str) -> ExtractReport:
+    """Mine the document as the source sync worker does; the run's report, with no error
+    or refusal."""
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+    from server.memory.app.decision_extract import extract_document
+    from server.memory.domain.provenance import pipeline_actor
+
+    await projected(org, namespace)
+    with pipeline_actor(SYNC_WORKER_ACTOR):
+        report = await extract_document(org, namespace, uri, dry_run=False)
+    assert report.error == "" and not report.refused and not report.edges_unwritten, report
+    return report
+
+
+async def mine(org: str, namespace: str, uri: str) -> list[str]:
+    """Mine the document as the source sync worker does; the keys written."""
+    report = await extract(org, namespace, uri)
+    return [r.memory_key for r in report.records if r.action == "written"]
+
+
+async def forget_edges(org: str) -> None:
+    """Delete every edge of the org, as a build without lineage leaves its rows."""
+    from server.core.ch import get_client
+
+    await get_client().execute(
+        "DELETE FROM loom.decision_sources WHERE org = {org:String}"
+        " SETTINGS lightweight_deletes_sync = 2",
+        {"org": org},
+    )
+
+
+async def record_as_extractor(
+    org: str, namespace: str, citation: str, scenario: str, outcome: str
+) -> str:
+    """A decision written under the extractor's identity with no edge, as a build without
+    lineage writes one; its key."""
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+    from server.memory.api.models_decision import DecisionRecordInput
+    from server.memory.app.decision import handle_decision_record
+    from server.memory.domain.provenance import pipeline_actor
+
+    with pipeline_actor(SYNC_WORKER_ACTOR):
+        out = await handle_decision_record(
+            DecisionRecordInput(
+                org=org,
+                namespace=namespace,
+                agent=EXTRACTOR_AGENT,
+                category="design:fake",
+                scenario=scenario,
+                reasoning=outcome,
+                outcome=outcome,
+                confidence=0.5,
+                source_class="derived",
+                source_resource_id=citation,
+            )
+        )
+    return str(out.memory_key)
+
+
+async def record_mined(
+    org: str, namespace: str, key: str, doc_namespace: str, uri: str, section: str, quote: str
+) -> None:
+    """The edge the extractor writes for the extractor's row of `key`, mined from `uri`
+    with one quote."""
+    from server.memory.app import decision_lineage
+    from server.memory.domain.lineage import Quote
+    from server.memory.store import memory_rows_by_identity_keys
+
+    ident = (org, namespace, EXTRACTOR_AGENT, "-", "-", key)
+    row = (await memory_rows_by_identity_keys([ident], sequential=True))[ident]
+    fresh = decision_lineage.fresh_edge(
+        org,
+        row,
+        doc_namespace=doc_namespace,
+        source_uri=uri,
+        section=section,
+        doc_revision=1,
+        doc_metadata={},
+        quotes=[Quote(quote, None, "", None, None, None, "")],
+        check_flags=(),
+    )
+    await decision_lineage.record_mined(org, [(row, fresh)])
+
+
+async def backfill(org: str, namespace: str) -> int:
+    """One backfill of the namespace, as the lineage worker runs it; the edges written."""
+    from server.memory.app import decision_cascade
+
+    await projected(org, namespace)
+    return (await decision_cascade.backfill_namespace(org, namespace)).written
+
+
+async def rows(org: str, namespace: str) -> dict[str, dict[str, Any]]:
+    """key -> the extractor's head row of each decision key in the namespace."""
+    from server.core.ch import get_client
+
+    await projected(org, namespace)
+    got = await get_client().query_all(
+        """SELECT memory_key, toString(memory_id) AS memory_id, version, pinned, tombstoned_at,
+            source_resource_id
+        FROM loom.memory FINAL
+        WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String}
+          AND user_id = '-' AND session_id = '-' AND memory_type = 'decision'""",
+        {"org": org, "ns": namespace, "agent": EXTRACTOR_AGENT},
+    )
+    return {str(r["memory_key"]): dict(r) for r in got}
+
+
+async def edges(org: str, **where: str) -> list[dict[str, Any]]:
+    """Every edge head of the org whose columns equal `where`, in key order."""
+    from server.core.ch import get_client
+
+    filters = "".join(f" AND {column} = {{{column}:String}}" for column in sorted(where))
+    got = await get_client().query_all(
+        f"""SELECT *, toString(memory_id) AS memory_id FROM loom.decision_sources FINAL
+        WHERE org = {{org:String}}{filters}
+        ORDER BY namespace, memory_key, doc_namespace, source_uri""",
+        {"org": org, **where},
+    )
+    return [dict(r) for r in got]
+
+
+async def pin(org: str, namespace: str, key: str) -> None:
+    """A person pins the extractor's row of `key` through `memory.pin`, with its value,
+    tags and citation unchanged, so the row stays the document's decision."""
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app.handlers import handle_memory_pin
+    from server.memory.store import memory_rows_by_identity_keys
+
+    ident = (org, namespace, EXTRACTOR_AGENT, "-", "-", key)
+    row = (await memory_rows_by_identity_keys([ident], sequential=True))[ident]
+    with as_person(org, [namespace], "ana@example.com"):
+        await handle_memory_pin(
+            MemorySetInput(
+                org=org,
+                namespace=namespace,
+                agent=EXTRACTOR_AGENT,
+                memory_key=key,
+                memory_type="decision",
+                value=row.value,
+                tags=list(row.tags),
+                confidence=row.confidence,
+                source_class="derived",
+                source_resource_id=row.source_resource_id,
+            )
+        )

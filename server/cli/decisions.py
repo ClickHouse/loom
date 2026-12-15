@@ -75,7 +75,8 @@ def register_decisions_cli(sub: Any) -> None:
         "namespace it may not use, --into without --repo or source on another repository's "
         "namespace, a --repo with no remote to tag rows with, the dashboard's repositories "
         "unread, its own rows unreadable, left in another namespace or linked to another "
-        "repository, no window read), 2 when a write, or a read it needed (a window or its "
+        "repository, or in a dry run without their lineage edge yet, no window read), 2 when "
+        "a write, or a read it needed (a window or its "
         "support check included), was refused or failed (a row changed since the run read "
         "it is reported, not counted).",
     )
@@ -142,10 +143,11 @@ def exit_code(report: ExtractReport) -> int:
     unknown --repo or a namespace it may not use, --into without --repo or source on another
     repository's namespace, a --repo with no remote to tag rows with, the dashboard's
     repositories unread, the extractor's rows unreadable, left in another namespace or linked
-    to another repository, no window read), 2 when a write, or a read it needed (a window
-    or its support check the model could not answer readably included), was refused or
-    failed (in a dry run too), else 0. A row deleted or rewritten since the run read it is
-    reported, not counted: the next run settles it."""
+    to another repository, or in a dry run without their lineage edge yet, no window read),
+    2 when a write, or a read it needed (a window or its support check the model could not
+    answer readably included), was refused or failed (in a dry run too), else 0. A row
+    deleted or rewritten since the run read it, or one whose lineage edge was not written,
+    is reported, not counted: a later run settles it."""
     if report.error:
         return 1
     return 2 if report.refused or any(d.refused for d in report.dropped) else 0
@@ -197,6 +199,11 @@ def print_report(report: ExtractReport) -> None:
         print(f"- {tag} {key} with the repository")
     for line in report.refused + report.races:
         print(f"- not changed {line}")
+    for line in report.edges_unwritten:
+        print(
+            f"- lineage edge may not be written {line}; "
+            "a later run or the lineage worker writes a missing one"
+        )
     in_records = {r.memory_key for r in report.records}
     for key in report.flagged:
         if key not in in_records:

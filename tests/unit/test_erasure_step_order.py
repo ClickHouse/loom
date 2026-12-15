@@ -201,6 +201,12 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.memory_record_versions"),
         ),
     ),
+    # the namespace's edges deleted, then the other namespaces' edges quoting its
+    # documents stamped and their older versions deleted
+    (
+        "decision_sources.delete",
+        ((L, "loom.decision_sources"), ("OTHER", "INSERT"), (L, "loom.decision_sources")),
+    ),
     ("entity_communities.delete", ((D, "loom.entity_communities"),)),
     ("ask_precedents.delete", ((D, "loom.memory_ask_precedents"),)),
     ("llm_response_cache.delete", ((D, "loom.llm_response_cache"),)),
@@ -474,6 +480,8 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("chunks.supersede", ((L, "loom.chunks"),)),
     _CHUNK_TERMS,
     _CHUNK_VECTORS_USER,
+    # the edges quoting the user's documents stamped, their older versions deleted
+    ("decision_sources.scrub", (("OTHER", "INSERT"), (L, "loom.decision_sources"))),
     (
         "documents.tombstone",
         (

@@ -1914,10 +1914,21 @@ the `crawl` credential mode it also refuses `false` named alone (`BAD_CONFIG`): 
 switch changes nothing there, and an update of such a source registers it again.
 
 Nobody has to confirm a row: an unpinned extracted row is served as it is, and a later
-write of the document revises or retires the extractor's own rows. A pinned or attested
-row, or one with a recorded outcome, is never rewritten: it is tagged `source-changed`
-and counted `flagged_pinned`, and `loom decisions extract` without `--apply` prints the
-body a maintainer may record instead.
+write of the document revises or retires the extractor's own rows. A frozen row (pinned,
+attested, edited since it was mined, restored by a person, or with a recorded outcome:
+[the frozen rule](../architecture/decision-lineage.md#the-frozen-rule)) is never
+rewritten: it is tagged `source-changed` and counted `flagged_pinned`, and
+`loom decisions extract` without `--apply` prints the body a maintainer may record
+instead.
+
+Each mined decision records the document it was mined from in a lineage edge: the
+section, the quotes that ground it and the document's revision
+([decision lineage](../architecture/decision-lineage.md)). A mining turn reads the rows it
+mined from a document through those edges, and the `decision_cascade` worker writes the
+edge of a decision that has none, such as one an older build mined. A frozen decision
+that worker finds with its document gone gets a `kept` edge and reads "source gone":
+`use_guidance` answers `freshness.source: missing` for it, and `curator.status` and the
+worklist's `evidence_changed` kind list it `source_gone`.
 
 The model calls bill the source's namespace (operation `worker.knowledge_source_sync`
 in `loom.agent_events`). Before each document the pass reads the namespace's spend: one
@@ -1970,7 +1981,7 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `pending_extract`        | Documents whose stored revision is not yet mined for decisions, as of the last pass.                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `last_extracted_at`      | When the last mining turn ended.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `extracted`              | Documents that turn mined, each with or without a decision.                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `flagged_pinned`         | Decision rows it tagged `source-changed` rather than rewriting them: pinned, attested, or with a recorded outcome.                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `flagged_pinned`         | Decision rows it tagged `source-changed` rather than rewriting them: frozen (pinned, attested, edited, restored) or with a recorded outcome.                                                                                                                                                                                                                                                                                                                                                                                   |
 | `unextracted`            | Documents it gave up on: three failed tries, or too large for a pass.                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `extract_error`          | Why an extraction failed in the last mining turn (`not_run`, `refused`, `out_of_time`, `too_large_for_pass`, `failed:<error>`), or why documents wait (`over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`, `held:<code>`, `pass_bound`).                                                                                                                                                                                                                                                                          |
 
