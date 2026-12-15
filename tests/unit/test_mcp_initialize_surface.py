@@ -201,54 +201,42 @@ def test_initialize_result_carries_instructions(monkeypatch: pytest.MonkeyPatch)
     assert "tools" in result["capabilities"]
 
 
-def test_initialize_passes_the_client_name_to_the_instructions(
+def test_startup_instructions_name_the_agent_the_session_writes_as(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    seen: list[str | None] = []
-
-    async def _instr(
-        auth: Any,
-        toolset: str | None = None,
-        *,
-        schema_profile: str | None = None,
-        client_name: str | None = None,
-    ) -> str:
-        seen.append(client_name)
-        return "SESSION-START-PRIMER"
-
-    monkeypatch.setattr(mcp, "_initialize_instructions", _instr)
-    asyncio.run(
-        handle_request(
-            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
-            auth=None,
-            client_name="claude-code",
-        )
-    )
-    assert seen == ["claude-code"]
-
-
-def test_initialize_names_the_agent_the_session_writes_as(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The workspace line reports the agent the server fills in from the client's
-    name, not the default an unnamed client gets."""
+    """`initialize` and `server/discover` report the agent the server fills in from
+    the client's name, and read the mentor hint for it, not for the default an
+    unnamed client gets."""
     from server.transport.mcp_identity import _client_name_to_agent
 
     async def _defaults(auth: Any, client_name: str | None = None, **_: Any) -> dict[str, Any]:
         return {"org": "o", "namespace": "ns", "agent": _client_name_to_agent(client_name)}
 
-    async def _empty(*a: Any, **k: Any) -> str:
+    async def _no_profile(*a: Any, **k: Any) -> str:
         return ""
 
+    async def _mentor(auth: Any, defaults: Any, toolset: Any) -> str:
+        return f"\n\nMENTOR-FOR {defaults['agent']}"
+
     monkeypatch.setattr(mcp_primer, "_caller_defaults", _defaults)
-    monkeypatch.setattr(mcp_primer, "_profile_section", _empty)
-    monkeypatch.setattr(mcp_primer, "_mentor_line", _empty)
-    out = asyncio.run(
-        mcp_primer._initialize_instructions(object(), "core", client_name="claude-code")
-    )
-    assert "agent=`claude-code`" in out
-    unnamed = asyncio.run(mcp_primer._initialize_instructions(object(), "core"))
-    assert f"agent=`{_client_name_to_agent(None)}`" in unnamed
+    monkeypatch.setattr(mcp_primer, "_profile_section", _no_profile)
+    monkeypatch.setattr(mcp_primer, "_mentor_line", _mentor)
+
+    def instructions(method: str, client_name: str | None) -> str:
+        resp = asyncio.run(
+            handle_request(
+                {"jsonrpc": "2.0", "id": 1, "method": method, "params": {}},
+                auth=object(),
+                client_name=client_name,
+            )
+        )
+        return resp["result"]["instructions"]
+
+    for method in ("initialize", "server/discover"):
+        named = instructions(method, "claude-code")
+        assert "agent=`claude-code`" in named and "MENTOR-FOR claude-code" in named, method
+        default = _client_name_to_agent(None)
+        assert f"agent=`{default}`" in instructions(method, None), method
 
 
 def test_initialize_survives_instructions_failure(monkeypatch: pytest.MonkeyPatch) -> None:

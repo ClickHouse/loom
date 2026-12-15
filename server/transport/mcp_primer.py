@@ -435,8 +435,8 @@ def _loom_rules(
         task_context = (
             f"With a default memory namespace, call {tool['context.pack']} first with the task "
             "as `query`, for the memories, decisions and procedures that bear on it in one "
-            "bounded bundle. It holds the memories a search for the task returns, so search "
-            f"after it only for what it lacks. Skip it when {FIRST_STEP_HOOK}. "
+            "bounded bundle. It runs a memory search for the task, so search after it only "
+            f"for what it lacks. Skip it when {FIRST_STEP_HOOK}. "
         )
     elif defaults and defaults.get("namespace"):
         task_context = _linked_history_guidance(tool["context.pack"])
@@ -585,8 +585,8 @@ async def _initialize_instructions(
     code tools alone (`code_only_listing`) carries no memory, workspace or
     `loom_op` text, and a coding-agent plugin's (`_plugin_instructions`) one
     paragraph, since its hooks carry the routing. Clients control display and
-    context limits. ``client_name`` names the agent the workspace line reports, the
-    one the session's writes carry. The profile comes only with a verified
+    context limits. ``client_name`` sets the agent the workspace line reports and the
+    mentor line reads, the one the session's writes carry. The profile comes only with a verified
     bearer: an anonymous probe (discovery_only / open modes) must not read
     profile content. A plugin's connection in code mode reads no memory at
     `initialize`, so its paragraph is the whole text (`inlines_profile`).
