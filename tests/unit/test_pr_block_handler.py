@@ -452,7 +452,7 @@ def test_length_trim_refuses_rather_than_drop_the_last_entry(world: World) -> No
 
 def test_length_trim_empties_the_block_to_remove_a_private_entry(world: World) -> None:
     """The sent block's one entry turned private, and the new entry does not fit: the
-    emptied block, which does, removes the private one and counts the new one in `more`."""
+    emptied block, which does, removes the private one, and its last line counts both."""
     world.decide(1)
     one = len(_call(run_id="r1").block)
     applied = _call(run_id="r1", body="x" * (pb.MAX_BODY_CHARS - one - 3)).body or ""
@@ -462,7 +462,10 @@ def test_length_trim_empties_the_block_to_remove_a_private_entry(world: World) -
     out = _call(run_id="r1", body=applied)
     assert out.degraded == [] and out.changed and out.more == 1 and out.decisions == []
     assert [(r.key, r.why) for r in out.removed] == [(_key(1), "private")]
-    assert pb.empty_line(["r1"]) in out.block and len(out.body or "") <= pb.MAX_BODY_CHARS
+    assert "\nNot shown here: 1 more decision, 1 kept private. In ClickHouse Loom: run r1.\n" in (
+        out.block
+    )
+    assert pb.empty_line(["r1"]) not in out.block and len(out.body or "") <= pb.MAX_BODY_CHARS
 
 
 def test_broken_markers(world: World) -> None:

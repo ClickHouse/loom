@@ -419,9 +419,10 @@ def empty_line(run_ids: Sequence[str]) -> str:
     return escape_folded(inert(line))
 
 
-def render_empty(run_ids: Sequence[str]) -> Rendered:
-    """The markers around `empty_line`, which replace a block whose decisions all left."""
-    return _framed([HEADING, "", empty_line(run_ids)], (), run_ids, 0)
+def render_empty(run_ids: Sequence[str], last: str = "") -> Rendered:
+    """The markers around `last`, by default `empty_line`, which replace a block that shows
+    no decision."""
+    return _framed([HEADING, "", last or empty_line(run_ids)], (), run_ids, 0)
 
 
 def splice(body: str, rendered: Rendered, found: Found | Broken | None) -> Spliced:

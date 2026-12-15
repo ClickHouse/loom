@@ -672,7 +672,8 @@ async def key_row_facts(
     whether a public text may show it (`pr_block_select.served_privacy`). `scope` is
     required, as for every store reader of memory rows. ClickHouse's projection under
     either authority. Raises `RowsCutError` when a slice of the keys reaches
-    `KEY_ROW_FACTS_LIMIT` rows: a missing row could show a private text or drop a key."""
+    `KEY_ROW_FACTS_LIMIT` rows: a missing writer row would withhold a public decision, and a
+    key with no row read would drop."""
     sql, params = _in_scope(_KEY_ROW_FACTS, org, namespace, keys, scope)
     client = ch or _default_client()
     rows: list[dict[str, Any]] = []

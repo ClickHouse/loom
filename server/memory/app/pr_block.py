@@ -497,7 +497,8 @@ async def _successor_lines(
 
 def _render(sel: Selection, sent: Found | None) -> tuple[pr_block.Rendered, str]:
     """The block and its last line. With nothing to show, a sent block keeps its markers
-    around the empty-state line, and a body without one gets nothing."""
+    around the empty-state line, or around the footer when the length trim left entries
+    out, so they are still counted; a body without one gets nothing."""
     private = len(sel.withheld)
     if sel.shown or sel.kept_raw:
         rendered = pr_block.render(
@@ -509,7 +510,12 @@ def _render(sel: Selection, sent: Found | None) -> tuple[pr_block.Rendered, str]
         )
         return rendered, pr_block.footer_line(sel.more, private, sel.run_ids)
     if sent is not None:
-        return pr_block.render_empty(sel.run_ids), pr_block.empty_line(sel.run_ids)
+        line = (
+            pr_block.footer_line(sel.more, private, sel.run_ids)
+            if sel.more
+            else pr_block.empty_line(sel.run_ids)
+        )
+        return pr_block.render_empty(sel.run_ids, line), line
     return pr_block.Rendered("", "", 0), ""
 
 
