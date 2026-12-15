@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from server.code.store.index.base import CodeRepoBase
+from server.code.store.index.base import CodeRepoBase, _fenced
 from server.code.store.index.rows import version_now
 
 
@@ -92,12 +92,13 @@ class SeedCopyMixin(CodeRepoBase):
         if expected:
             # The inner query filters; the outer SELECT only rewrites the two columns
             # (a REPLACE alias in a WHERE would filter on the new value).
-            await self._ch.execute(
-                f"INSERT INTO {t.table} SELECT * REPLACE "
-                "({target:String} AS namespace, {v:UInt64} AS version) "
-                f"FROM ({inner})",
-                params,
-            )
+            with _fenced():
+                await self._ch.execute(
+                    f"INSERT INTO {t.table} SELECT * REPLACE "
+                    "({target:String} AS namespace, {v:UInt64} AS version) "
+                    f"FROM ({inner})",
+                    params,
+                )
         landed = await self._ch.query_one(
             f"SELECT count() AS n FROM {t.table} WHERE org = {{org:String}}"
             " AND namespace = {target:String} AND version = {v:UInt64}",
@@ -137,12 +138,13 @@ class SeedCopyMixin(CodeRepoBase):
             row = await self._ch.query_one(f"SELECT count() AS n FROM ({inner})", params)
             n = int(row["n"]) if row else 0
             if n:
-                await self._ch.execute(
-                    f"INSERT INTO {t.table} SELECT * REPLACE "
-                    "(now() AS tombstoned_at, {v:UInt64} AS version) "
-                    f"FROM ({inner})",
-                    params,
-                )
+                with _fenced():
+                    await self._ch.execute(
+                        f"INSERT INTO {t.table} SELECT * REPLACE "
+                        "(now() AS tombstoned_at, {v:UInt64} AS version) "
+                        f"FROM ({inner})",
+                        params,
+                    )
             total += n
         return total
 
@@ -183,12 +185,13 @@ class SeedCopyMixin(CodeRepoBase):
             row = await self._ch.query_one(f"SELECT count() AS n FROM ({inner})", params)
             n = int(row["n"]) if row else 0
             if n:
-                await self._ch.execute(
-                    f"INSERT INTO {table} SELECT * REPLACE "
-                    "(now() AS tombstoned_at, {v:UInt64} AS version) "
-                    f"FROM ({inner})",
-                    params,
-                )
+                with _fenced():
+                    await self._ch.execute(
+                        f"INSERT INTO {table} SELECT * REPLACE "
+                        "(now() AS tombstoned_at, {v:UInt64} AS version) "
+                        f"FROM ({inner})",
+                        params,
+                    )
             total += n
         return total
 

@@ -2075,3 +2075,52 @@ async def test_overlapping_refreshes_keep_a_seed_remembered_between_them(
     await asyncio.wait_for(second, 2)
     assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
     id_seed.reset()
+
+
+async def test_seed_copy_writes_are_fenced_by_the_entry_lease() -> None:
+    from server.code.app.index import entry_lock
+    from server.code.store.index import CodeRepo
+    from server.code.store.index.seed_copy import MANIFEST
+
+    class _Lease:
+        def __init__(self) -> None:
+            self.held, self.holder = True, "holder"
+
+    class _Ch:
+        def __init__(self) -> None:
+            self.executed = 0
+
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+            return {"n": 1}
+
+        async def execute(self, sql: str, params: dict[str, Any]) -> None:
+            self.executed += 1
+
+    lease, ch = _Lease(), _Ch()
+    with entry_lock.fenced(lease):
+        lease.held = False
+        with pytest.raises(entry_lock.EntryLockLost):
+            await CodeRepo(ch).seed_copy_table(MANIFEST, _ORG, "code-main", "code-feat")
+    assert ch.executed == 0
+
+
+async def test_a_seed_control_write_under_a_lost_entry_lease_writes_nothing(
+    seed_control: Any,
+) -> None:
+    from server.code.app.index import entry_lock
+
+    class _Lease:
+        def __init__(self) -> None:
+            self.held, self.holder = True, "holder"
+
+    _hold(seed.HEAL, base="code-main")
+    rev = seed_control.rev(_ORG, "code-feat")
+    lease = _Lease()
+    with entry_lock.fenced(lease):
+        lease.held = False
+        with pytest.raises(entry_lock.EntryLockLost):
+            await seed_state.advance(
+                _ORG, "code-feat", seed.EDGES, expect=(seed.HEAL,), through="a"
+            )
+    assert seed_control.rev(_ORG, "code-feat") == rev
+    assert _doc()["phase"] == seed.HEAL

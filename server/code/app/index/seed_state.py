@@ -32,8 +32,10 @@ does: published branches keep a `done` document with their seed. A namespace tha
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import secrets
 import time
+from collections.abc import Iterator
 from typing import Any
 
 from server.core import control_state as cs
@@ -80,6 +82,24 @@ def generation(doc: cs.Versioned | None) -> tuple[str, int]:
     if doc is None:
         return ("", 0)
     return (str(doc.body.get("epoch") or ""), doc.rev)
+
+
+def _check_held() -> None:
+    """Raise `EntryLockLost` when the enclosing entry lease was lost (no-op outside one)."""
+    from server.code.app.index import entry_lock
+
+    entry_lock.check_held()
+
+
+@contextlib.contextmanager
+def _fenced_writes() -> Iterator[None]:
+    """Fence every write attempt of the control-state change on the enclosing entry lease:
+    a seeder whose lease moved writes no seed document, driver retries included."""
+    from server.core.ch import checked_attempts
+
+    _check_held()
+    with checked_attempts(_check_held):
+        yield
 
 
 class SeedMoved(Exception):
@@ -143,7 +163,8 @@ async def offer(org: str, ns: str, candidates: list[str]) -> None:
             None,
         )
 
-    await cs.mutate(cs.control_state(), key_for(org, ns), decide)
+    with _fenced_writes():
+        await cs.mutate(cs.control_state(), key_for(org, ns), decide, before_write=_check_held)
 
 
 async def advance(org: str, ns: str, phase: str, *, expect: tuple[str, ...], **detail: Any) -> int:
@@ -181,7 +202,10 @@ async def advance(org: str, ns: str, phase: str, *, expect: tuple[str, ...], **d
         kept = {k: have[k] for k in _STABLE if k in have}
         return cs.write({**kept, "phase": phase, **merged, "at": int(time.time())}, True)
 
-    done = await cs.mutate(cs.control_state(), key_for(org, ns), decide)
+    with _fenced_writes():
+        done = await cs.mutate(
+            cs.control_state(), key_for(org, ns), decide, before_write=_check_held
+        )
     if not done.result:
         raise SeedMoved(f"{ns}: the build is no longer in {'/'.join(expect)}")
     return done.rev
@@ -201,7 +225,8 @@ async def note(org: str, ns: str, **fields: Any) -> None:
             body["epoch"] = _new_epoch()
         return cs.write(body, None)
 
-    await cs.mutate(cs.control_state(), key_for(org, ns), decide)
+    with _fenced_writes():
+        await cs.mutate(cs.control_state(), key_for(org, ns), decide, before_write=_check_held)
 
 
 async def settle(org: str, ns: str, **fields: Any) -> None:
@@ -221,7 +246,8 @@ async def settle(org: str, ns: str, **fields: Any) -> None:
             return cs.keep(None)
         return cs.write({**ended, "at": int(time.time())}, None)
 
-    await cs.mutate(cs.control_state(), key_for(org, ns), decide)
+    with _fenced_writes():
+        await cs.mutate(cs.control_state(), key_for(org, ns), decide, before_write=_check_held)
 
 
 async def complete(org: str, ns: str, **fields: Any) -> None:
@@ -241,7 +267,11 @@ async def complete(org: str, ns: str, **fields: Any) -> None:
         }
         return cs.write({**keep, "phase": DONE, **fields, "at": int(time.time())}, True)
 
-    if not (await cs.mutate(cs.control_state(), key_for(org, ns), decide)).result:
+    with _fenced_writes():
+        done = await cs.mutate(
+            cs.control_state(), key_for(org, ns), decide, before_write=_check_held
+        )
+    if not done.result:
         raise SeedMoved(f"{ns}: the build ended before it could complete")
 
 
