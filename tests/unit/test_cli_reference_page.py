@@ -19,6 +19,7 @@ from server.cli import login
 from server.cli._client import SERVER_PLACEHOLDER
 from server.cli.login import SDK_COMMANDS
 from server.operations.registry import OPERATIONS_BY_NAME
+from tests.unit._docs_tables import table
 from tests.unit.markdown_links import FENCE, HEADING, anchors
 from tests.unit.test_knowledge_factory_surfaces import commands, section
 from tests.unit.test_sdk_cli_declaration import _LOCAL, _NO_SESSION
@@ -27,26 +28,13 @@ ROOT = Path(__file__).resolve().parents[2]
 PAGE = ROOT / "docs/reference/cli.md"
 TREE = json.loads((ROOT / "tests/unit/snapshots/cli_tree.json").read_text(encoding="utf-8"))
 FIELDS_LINK = re.compile(r"\[fields\]\(#([a-z-]+)\) of `([^`]+)`")
-# A cell ends at a pipe no backslash escapes.
-CELL_END = re.compile(r"(?<!\\)\|")
+COLUMNS = ["Command", "Summary", "Arguments and flags"]
 SERVER_HOST = "`loom knowledge` runs on the server host"
 
 
-def _table() -> str:
-    """The generated region of the page: the table of commands."""
-    found = next(m for m in gen.REGION.finditer(PAGE.read_text(encoding="utf-8")))
-    assert found.group("name") == "cli"
-    return found.group("body")
-
-
-def _rows() -> dict[str, list[str]]:
-    """Each row of the table by its command: its cells."""
-    rows = {}
-    for line in _table().splitlines():
-        if line.startswith("| `loom"):
-            cells = [cell.strip() for cell in CELL_END.split(line)[1:-1]]
-            rows[cells[0].strip("`")] = cells
-    return rows
+def _rows() -> dict[str, dict[str, str]]:
+    """Each row of the generated table by its command."""
+    return {row["Command"].strip("`"): row for row in table(PAGE, "## Commands", COLUMNS)}
 
 
 def _hand_written() -> str:
@@ -70,24 +58,23 @@ def _parsers(parser: argparse.ArgumentParser) -> list[argparse.ArgumentParser]:
 
 def test_the_table_lists_sdk_subcommands_with_their_flags() -> None:
     rows = _rows()
-    assert "`--diff`" in rows["loom history versions"][2]
-    assert "`<rule_id>`" in rows["loom copy-rule run"][2]
-    assert "`--apply`" in rows["loom copy-rule run"][2]
+    flags = {command: row["Arguments and flags"] for command, row in rows.items()}
+    assert "`--diff`" in flags["loom history versions"]
+    assert "`<rule_id>`" in flags["loom copy-rule run"]
+    assert "`--apply`" in flags["loom copy-rule run"]
     assert "loom memory user-corrections list" in rows
-    assert "`<EVENT_ID\\|MEMORY_KEY>`" in rows["loom memory user-corrections dismiss"][2]
-    assert "`<target>`" in rows["loom call"][2]
-    assert "--help" not in rows["loom call"][2]
-    assert "`loom reports`" in rows["loom report"][1]
+    assert "`<EVENT_ID|MEMORY_KEY>`" in flags["loom memory user-corrections dismiss"]
+    assert "`<target>`" in flags["loom call"]
+    assert "--help" not in flags["loom call"]
+    assert "`loom reports`" in rows["loom report"]["Summary"]
     for command in ("loom down", "loom claim-release"):
-        assert "`--yes`" in rows[command][2]
-        assert "`-y`" not in rows[command][2]
+        assert "`--yes`" in flags[command]
+        assert "`-y`" not in flags[command]
 
 
 def test_every_row_has_three_cells() -> None:
-    rows = _rows()
-    assert rows
-    wrong = [command for command, cells in rows.items() if len(cells) != 3]
-    assert not wrong, wrong
+    """`table` raises for a row that does not split into the three columns."""
+    assert _rows()
 
 
 def test_the_sdk_commands_are_the_last_rows() -> None:
@@ -101,7 +88,7 @@ def test_the_sdk_commands_are_the_last_rows() -> None:
 
 
 def test_every_fields_link_names_a_registered_op_and_a_heading() -> None:
-    links = FIELDS_LINK.findall(_table())
+    links = FIELDS_LINK.findall(section(PAGE, "## Commands"))
     assert links
     assert {anchor for anchor, _ in links} == {"operation-fields"}
     assert "operation-fields" in anchors(PAGE)
