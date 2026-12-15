@@ -375,8 +375,10 @@ calls on `RestTemplate`, `WebClient` and `RestClient` variables, and the methods
 OpenFeign, MicroProfile REST Client and Micronaut `@Client` interfaces. A URL that is only
 a path is read as after an unknown base. An interface that extends another gives no call,
 nor does a Feign interface that carries `@RequestMapping`, because a base or a prefix may
-come from elsewhere. A method that maps more than one verb or path gives no call, because
-one call sends one request. A declarative client interface in a file holding syntax the
+come from elsewhere. A Micronaut `@Client` whose value is a relative path, such as
+`@Client("/")`, gives no call, because Micronaut sends its requests to the application's
+own server. A method that maps more than one verb or path gives no call, because one call
+sends one request. A declarative client interface in a file holding syntax the
 parser does not read gives no call, because its base and prefix rules check that an
 annotation is absent, and `code.index_errors` does not list such a file; calls on
 `RestTemplate`, `WebClient` and `RestClient` variables are read from the text and still

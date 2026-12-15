@@ -329,10 +329,14 @@ def _java_url(expr: str) -> str | None:
     expr = expr.strip()
     if '"""' in expr:
         return None  # a text block, whose indentation and line rules are not read
-    if fmt := _JAVA_FORMAT_RE.match(expr):
-        url = _literal(_split(expr, ",", fmt.end())[0][0])
-    else:
+    fmt = _JAVA_FORMAT_RE.match(expr)
+    if fmt is None:
         url = _ts_url(expr)
+    else:
+        args, close = _split(expr, ",", fmt.end())
+        # the format string spells the URL only when the call is the whole expression;
+        # otherwise the call is one operand of a concatenation
+        url = _literal(args[0]) if close == len(expr) - 1 else _ts_url(expr)
     return None if url is None else _after_base(url)
 
 

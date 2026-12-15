@@ -12,7 +12,9 @@ gives.
   `@Path` under the interface's, after its `baseUri` when that is an absolute literal and
   after an unknown base otherwise.
 - Micronaut: a `@Client` interface's `@Get` … `@Options`, under its `path`, after its
-  `value` or `id` when that is an absolute literal and after an unknown base otherwise.
+  `value` or `id` when that is an absolute literal and after an unknown base otherwise. A
+  `value` or `id` that starts with `/` gives the interface none: Micronaut reads it as
+  relative to the application's own server, so the calls never leave it.
 
 A Spring HTTP interface (`@HttpExchange`, `@GetExchange` …) is not read: a controller can
 implement one to serve its API, and nothing in the interface's file tells that from a
@@ -132,7 +134,7 @@ class _Client(NamedTuple):
     framework: tuple[str, ...]
     base: str
     prefix: str | None
-    default: tuple[str, ...] = ()
+    default_verbs: tuple[str, ...] = ()
 
 
 class _JavaClients:
@@ -172,44 +174,48 @@ class _JavaClients:
         # OpenFeign core marks only the methods, after the base the client's builder sets
         clients = [_Client(FEIGN_CORE, HOLE, "")]
         feign = self._own(anns, "FeignClient", FEIGN)
-        if feign is not None and not any(a.name == "RequestMapping" for a in anns):
+        if feign is not None:
+            if any(a.name == "RequestMapping" for a in anns):
+                return  # some Feign versions read it as a prefix, others refuse it
             urls = self._head(feign, scope, "url")
             base = "" if urls in ([], [""]) else _absolute(urls) or HOLE
             prefix = _prefix(self._head(feign, scope, "path"), SPRING_WEB)
             # Feign sends a mapping that names no `method` as a GET
             clients.append(_Client(SPRING_WEB, base, prefix, ("GET",)))
-        client = self._own(anns, "RegisterRestClient", MP_REST_CLIENT)
-        if client is not None:
+        rest_client = self._own(anns, "RegisterRestClient", MP_REST_CLIENT)
+        if rest_client is not None:
             path = self._own(anns, "Path", JAX_RS)
             prefix = "" if path is None else _prefix(self._head(path, scope, "value"), JAX_RS)
-            base = _absolute(self._head(client, scope, "baseUri")) or HOLE
+            base = _absolute(self._head(rest_client, scope, "baseUri")) or HOLE
             clients.append(_Client(JAX_RS, base, prefix))
-        client = self._own(anns, "Client", MICRONAUT_CLIENT)
-        if client is not None:
-            prefix = _prefix(self._head(client, scope, "path"), MICRONAUT)
-            base = _absolute(self._head(client, scope, "value", "id")) or HOLE
-            clients.append(_Client(MICRONAUT, base, prefix))
+        micronaut = self._own(anns, "Client", MICRONAUT_CLIENT)
+        if micronaut is not None:
+            bases = self._head(micronaut, scope, "value", "id")
+            if any((b or "").startswith("/") for b in bases):
+                return  # a relative base is the application's own server
+            prefix = _prefix(self._head(micronaut, scope, "path"), MICRONAUT)
+            clients.append(_Client(MICRONAUT, _absolute(bases) or HOLE, prefix))
         for member in body_members(decl):
             if (
                 member.type != "method_declaration"
                 or member.child_by_field_name("body") is not None
             ):
                 continue  # a client sends no request through a `default` or `static` method
-            method = annotations_of(member, self.source)
-            found = [(c, m) for c in clients for m in self._mappings(method, c.framework, scope)]
+            on_method = annotations_of(member, self.source)
+            found = [(c, m) for c in clients for m in self._mappings(on_method, c.framework, scope)]
             if len(found) != 1:  # a call of the method sends one request
                 continue
-            (framework, base, prefix, default), (verbs, paths, line) = found[0]
+            (framework, base, prefix, default_verbs), (verbs, paths, line) = found[0]
             if prefix is not None:
-                yield from _call(verbs or [*default], base, prefix, paths, line, framework)
+                yield from _call(verbs or [*default_verbs], base, prefix, paths, line, framework)
 
     def _mappings(
-        self, method: list[Annotation], framework: tuple[str, ...], scope: TypeScope
+        self, on_method: list[Annotation], framework: tuple[str, ...], scope: TypeScope
     ) -> list[Mapping]:
         """`java_routes.mappings` of a method's annotations that count for `framework`, and
         for OpenFeign core its `@RequestLine("M /p")`: the verb before the first space, the
         path after it (None when the line is not read)."""
-        anns = self._of(method, framework)
+        anns = self._of(on_method, framework)
         if framework != FEIGN_CORE:
             return mappings(anns, framework, self.source, scope)
         out: list[Mapping] = []

@@ -3,8 +3,8 @@
 `@Client`, each under its own gate and its method mappings' gates; the base each client
 reads, a path only after it; the rules that give an interface or a method up rather than
 state a call it may not make (a tree with an error, a supertype, a Feign `@RequestMapping`,
-a path not read, a method that maps more than one verb or path, a Spring HTTP interface);
-and the fact cap."""
+a relative Micronaut base, a path not read, a method that maps more than one verb or path,
+a Spring HTTP interface); and the fact cap."""
 
 from __future__ import annotations
 
@@ -61,8 +61,11 @@ def test_feign_client_with_and_without_url() -> None:
 
     # no `url`: the service its name finds, where the path is absolute
     assert feign("") == _exact("GET /api/users/{}", 6, "~GET /users/{}")
-    # a `url` from configuration is an unknown base
+    # an empty `url` is no `url`, as Feign reads it
+    assert feign(', url = ""') == feign("")
+    # a `url` from configuration, or one that is not absolute, is an unknown base
     assert feign(', url = "${users.url}"') == [("^GET /api/users/{}", 6, 0.8)]
+    assert feign(', url = "users-host:8080"') == [("^GET /api/users/{}", 6, 0.8)]
     assert feign(', url = "https://users.example/v1"') == _exact(
         "GET /v1/api/users/{}", 6, "~GET /api/users/{}", "~GET /users/{}"
     )
@@ -72,13 +75,14 @@ def test_feign_client_with_and_without_url() -> None:
 
 
 def test_feign_reads_spring_mappings_as_feign_sends_them() -> None:
-    """A `@RequestMapping` with no `method` is a GET; a verb outside the route methods, or a
-    `path` element that is not read, states nothing."""
+    """A `@RequestMapping` with no `method` is a GET; a verb outside the route methods, a
+    `method` that is not read, or a `path` element that is not read, states nothing."""
     assert _calls(
         f'{FEIGN}@FeignClient("orders")\ninterface OrdersClient {{\n'
         '  @RequestMapping("/orders") List<Order> all();\n'
         '  @RequestMapping(value = "/orders", method = RequestMethod.POST) Order make(Order o);\n'
         '  @RequestMapping(value = "/orders", method = RequestMethod.TRACE) void trace();\n'
+        '  @RequestMapping(value = "/orders", method = VERB) void some();\n'
         "}\n"
     ) == [("GET /orders", 6, 1.0), ("POST /orders", 7, 1.0)]
     for path in ("Paths.API", '"${api.prefix}"'):
@@ -197,6 +201,9 @@ def test_micronaut_client() -> None:
     assert _calls(f'{MICRONAUT}@Client("https://users.example/v1") {body}') == _exact(
         "GET /v1/u/{}", 4, "~GET /u/{}"
     )
+    # a relative value is the application's own server, so the calls never leave it
+    assert _calls(f'{MICRONAUT}@Client("/") {body}') == []
+    assert _calls(f'{MICRONAUT}@Client(id = "/api") {body}') == []
     no_import = MICRONAUT.replace("import io.micronaut.http.client.annotation.Client;\n", "")
     assert _calls(f'{no_import}@Client("https://users.example/v1") {body}') == []
     # written with its package, the marker counts without the import
@@ -210,8 +217,12 @@ def test_a_client_whose_base_or_prefix_may_come_from_elsewhere_states_nothing() 
     versions read a Feign interface's own `@RequestMapping` as one."""
     method = '  @GetMapping("/users/{id}") User one(long id);\n}\n'
     assert _calls(f'{FEIGN}@FeignClient("users")\ninterface A extends Base {{\n{method}') == []
+    line = '  @RequestLine("GET /x") X x();\n'
     assert (
-        _calls(f'{FEIGN}@FeignClient("users")\n@RequestMapping("/v2")\ninterface A {{\n{method}')
+        _calls(
+            f"{FEIGN}import feign.RequestLine;\n"
+            f'@FeignClient("users")\n@RequestMapping("/v2")\ninterface A {{\n{line}{method}'
+        )
         == []
     )
 
