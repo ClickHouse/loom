@@ -87,7 +87,7 @@ async def run_pass() -> CodeScipApplyResult:
 
 
 async def _run(result: CodeScipApplyResult) -> None:
-    from server.code.app.index.scip_delta import DELTA_VERSIONS, ScipDelta, apply_delta
+    from server.code.app.index.scip_delta import UPLOAD_DELTA_VERSIONS, ScipDelta, apply_delta
     from server.code.store.index import CodeRepo
 
     repo = CodeRepo()
@@ -119,7 +119,7 @@ async def _run(result: CodeScipApplyResult) -> None:
                 # The uploader reads `code.scip_status`: the first bad field, not its value.
                 where = ".".join(str(x) for x in e.errors()[0]["loc"]) or "the top"
                 raise ValidationError(f"the batch is not a SCIP delta (at {where})") from e
-            if delta.delta_version not in DELTA_VERSIONS:
+            if delta.delta_version not in UPLOAD_DELTA_VERSIONS:
                 raise ValidationError(f"unsupported delta_version {delta.delta_version}")
             at = watermark_time(delta.indexed_at)
             stats = await apply_delta(
