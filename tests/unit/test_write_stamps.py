@@ -356,6 +356,7 @@ async def test_a_marker_that_fails_fails_the_direct_write_with_503(
             {**KEYED["loom.memory_records"], "namespace": ""},
             id="no-namespace",
         ),
+        pytest.param("loom.shared", ROW, id="key-left-to-clickhouse"),
     ],
 )
 @pytest.mark.usefixtures("replicated")

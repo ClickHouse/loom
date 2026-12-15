@@ -103,18 +103,19 @@ async def test_the_owed_deliveries_and_the_markers_are_read_in_one_statement(
 async def test_a_search_over_two_namespaces_reads_the_markers_of_each(
     fake: _PG, waits: list[tuple[str, int]]
 ) -> None:
-    """The markers clause filters by the same namespace array as the owed probe, so a
-    marker of b counts."""
+    """The markers clause probes each namespace of the owed probe's array, so a marker of
+    b counts."""
     fake.rows = [MARKED]
     assert await pg_validation.admit("o", ["a", "b"]) is True
     assert waits == []  # nothing owed, nothing waited for
     ((sql, args),) = fake.calls
     assert args[2] == ["a", "b"]
-    assert "g.scope = ANY($3::text[])" in sql and "u.namespace = ANY($3::text[])" in sql
+    assert "g.scope = ANY($3::text[])" in sql
+    assert "unnest($3::text[]) AS n(namespace)" in sql and "u.namespace = n.namespace" in sql
     fake.calls.clear()
     assert await pg_validation.admit("o", None) is True
     ((sql, args),) = fake.calls
-    assert "ANY(" not in sql and "u.org = $1" in sql  # the whole org's markers
+    assert "$3" not in sql and "u.org = $1" in sql  # the whole org's markers
 
 
 @pytest.mark.usefixtures("shared")

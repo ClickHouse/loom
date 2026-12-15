@@ -126,8 +126,9 @@ async def raise_noted(conn: Any, noted: Noted) -> None:
 async def mark_direct(table: str, rows: Sequence[Mapping[str, Any]]) -> None:
     """After a direct write returned, on a replicated ClickHouse: note its markers
     (`unconfirmed.direct_markers`) into the open block, which inserts them before its
-    commit, else insert them now in a transaction of their own. On one server an insert
-    is visible at its acknowledgement: no statement."""
+    commit, else insert them now in a transaction of their own. A write with none sends no
+    statement, and neither does one on one server, where an insert is visible at its
+    acknowledgement."""
     from server.core import pg
 
     if not pg.enabled():
@@ -139,7 +140,7 @@ async def mark_direct(table: str, rows: Sequence[Mapping[str, Any]]) -> None:
     if listing is None:
         return
     markers = unconfirmed.direct_markers(table, direct, listing)
-    if note(markers=markers):
+    if not markers or note(markers=markers):
         return
     async with pg.transaction() as conn:
         await unconfirmed.insert(conn, markers)

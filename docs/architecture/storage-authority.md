@@ -1400,7 +1400,8 @@ confirm is sent and no marker is written.
   nothing and is not. Every direct write (`write_stamps.mark_direct`) inserts one per table,
   namespace and partition of its insert, witnessed by its newest row there, found by the
   columns that pick its row (`unconfirmed.spec`), in the transaction of the
-  `pg.transaction()` block it runs in, else in one of its own before it returns.
+  `pg.transaction()` block it runs in, else in one of its own before it returns. A direct
+  write none of whose rows carries those columns sends Postgres nothing.
 - **The barrier** ([search](#search)) captures, in its one statement, the newest marker of
   the namespaces it reads: one backward probe of the primary key for each namespace, or of
   `(org, id)` for a search of all its org's namespaces. On SharedMergeTree a marker makes
